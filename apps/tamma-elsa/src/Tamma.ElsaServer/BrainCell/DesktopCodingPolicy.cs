@@ -169,6 +169,12 @@ public sealed record DesktopCodingState
     /// <summary>The client declared <see cref="BrainCellCapabilities.RefusalDispute"/> and has not taken it back.</summary>
     public bool RefusalDisputeSupported { get; init; }
 
+    /// <summary>The client declared <see cref="BrainCellCapabilities.RefusalFlows"/>, has not taken it back, and the run may start another level.</summary>
+    public bool RefusalFlowsSupported { get; init; }
+
+    /// <summary>The id of the client's run, for the flows a refusal starts.</summary>
+    public string? RunId { get; init; }
+
     /// <summary>A hash of this instance's id, which its refusal ids are made from.</summary>
     public string? InstanceKey { get; init; }
 
@@ -474,7 +480,9 @@ public static partial class DesktopCodingPolicy
         bool redTestsEditedSupported = false,
         string? refusalRoutes = null,
         bool refusalDisputeSupported = false,
-        string? instanceId = null)
+        string? instanceId = null,
+        bool refusalFlowsSupported = false,
+        string? runId = null)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
@@ -490,6 +498,8 @@ public static partial class DesktopCodingPolicy
             RedTestsEditedSupported = redTestsEditedSupported,
             RefusalRoutes = refusalDisputeSupported ? DesktopRefusals.ReadRoutes(refusalRoutes) : null,
             RefusalDisputeSupported = refusalDisputeSupported,
+            RefusalFlowsSupported = refusalDisputeSupported && refusalFlowsSupported,
+            RunId = refusalFlowsSupported ? runId : null,
             InstanceKey = refusalDisputeSupported ? DesktopRefusals.HashOf(instanceId ?? string.Empty)[..16] : null,
             MaxGreenAttempts = Math.Clamp(maxGreenAttempts <= 0 ? DefaultMaxGreenAttempts : maxGreenAttempts, 1, 10),
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
@@ -663,7 +673,8 @@ public static partial class DesktopCodingPolicy
     public static bool IsDebugFanOut(DesktopCodingState s) => s.Stage == Debug && s.PendingWait is null && !s.IsTerminal;
 
     public static string? StepJsonFor(DesktopCodingState s)
-        => s.IsTerminal || s.PendingWait is not null || IsDebugFanOut(s) ? null : BrainCellWire.Serialize(StepFor(s));
+        => s.IsTerminal || s.PendingWait is not null || IsDebugFanOut(s) ? null
+            : s.Stage == RefusalFlow ? RefusalFlowJson(s) : BrainCellWire.Serialize(StepFor(s));
 
     /// <summary>The debug child request (<c>debug</c> stage only).</summary>
     public static string? FanOutJsonFor(DesktopCodingState s)
@@ -1158,6 +1169,7 @@ public static partial class DesktopCodingPolicy
         _ when waitingForHuman && waitReason == RedTestsEdited => "A test change was refused: waiting for you",
         _ when waitingForHuman && waitReason == RefusalDisputed => "A refusal is disputed: waiting for a decision",
         VerifyRefusal => "Checking a disputed refusal",
+        RefusalFlow => "Settling a disputed refusal",
         FileIssue when waitingForHuman => "Filing the deferred issue: waiting for you",
         FileIssue => "Filing the deferred issue",
         Settle or SettleOrchestrator when waitingForHuman => "Settling the review: waiting for you",

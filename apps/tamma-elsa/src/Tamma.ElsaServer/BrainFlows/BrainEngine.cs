@@ -203,6 +203,9 @@ public static class BrainEngine
     /// <summary>A refusal can be disputed once, on what was measured (<c>refusalRoutes</c>), and <c>needs_debug</c> hands on the measured failure.</summary>
     public const string RuleRefusalDispute = "desktop-coding refusal_disputed";
 
+    /// <summary>Two outcomes of a disputed refusal can start a flow (<c>refusal_flow</c>).</summary>
+    public const string RuleRefusalFlows = "desktop-coding refusal_flow";
+
     /// <summary>
     /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
     /// a version of the flow that counts on the rule declares the engine.
@@ -215,6 +218,7 @@ public static class BrainEngine
         [RuleRedChangeRepeat] = 21,
         [RuleRefusals] = 21,
         [RuleRefusalDispute] = 22,
+        [RuleRefusalFlows] = 22,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>

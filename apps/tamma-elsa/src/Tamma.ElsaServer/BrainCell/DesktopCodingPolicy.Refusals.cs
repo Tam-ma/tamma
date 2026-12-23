@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Tamma.Activities.BrainCell;
 
 namespace Tamma.ElsaServer.BrainCell;
@@ -29,6 +30,16 @@ public sealed record CodingRefusal
 
     /// <summary>What the last check allows, when the run asks.</summary>
     public IReadOnlyList<string>? Allowed { get; init; }
+
+    /// <summary>Why the tool counts as missing: a code of the last check.</summary>
+    public string? MissingCode { get; init; }
+
+    /// <summary>The flow the refusal started, and the outcome it was started for.</summary>
+    public string? Flow { get; init; }
+    public string? Outcome { get; init; }
+
+    /// <summary>The flow could not settle it, so only the person answers.</summary>
+    public bool PersonOnly { get; init; }
 }
 
 /// <summary>One thing that was refused and disputed.</summary>
@@ -36,7 +47,9 @@ public sealed record CodingRefusal
 /// <param name="MeasuredSeq">The last measurement a dispute of it was judged on.</param>
 /// <param name="Closed">The person was asked about it, so it cannot be disputed again.</param>
 /// <param name="Refunded">Its attempt was given back.</param>
-public sealed record DisputedSubject(string Key, IReadOnlyList<string> Evidence, uint MeasuredSeq = 0, bool Closed = false, bool Refunded = false);
+/// <param name="Flows">The flows it started: each at most once.</param>
+public sealed record DisputedSubject(
+    string Key, IReadOnlyList<string> Evidence, uint MeasuredSeq = 0, bool Closed = false, bool Refunded = false, IReadOnlyList<string>? Flows = null);
 
 /// <summary>A test run of the client after the red tests.</summary>
 public sealed record CodingMeasurement(
@@ -61,6 +74,9 @@ public static partial class DesktopCodingPolicy
 {
     public const string VerifyRefusal = "verify_refusal";
 
+    /// <summary>The run waits for the flow a disputed refusal started.</summary>
+    public const string RefusalFlow = "refusal_flow";
+
     /// <summary>The reason code of the question about a disputed refusal.</summary>
     public const string RefusalDisputed = "refusal_disputed";
 
@@ -78,6 +94,7 @@ public static partial class DesktopCodingPolicy
         if (s.IsTerminal) return s;
         var receipt = Read(receiptJson);
         if (s.Stage == VerifyRefusal) return AfterRecheck(s, outcome, receipt);
+        if (s.Stage == RefusalFlow) return AfterRefusalFlow(s, outcome, receipt, childResultsJson);
         if (!s.DisputesOn)
         {
             if (s.IsAtLeastV2 && receipt?.Dispute is { } dropped)
@@ -275,7 +292,7 @@ public static partial class DesktopCodingPolicy
             s = s with { LastMeasured = new CodingMeasurement(v.MeasuredSeq, r.Stage, m.TestsTotal, m.TestsFailed, m.FailedChecks, m.RedTestsSha256?.ToLowerInvariant(), m.ChangeSha256?.ToLowerInvariant()) };
         var own = AllowedBy(s, r, v);
         var allowed = own.Where(v.AllowedOutcomes.Contains).Append(DesktopRefusals.Unsettled).Distinct().ToList();
-        s = Say(s with { Refusal = r with { Allowed = allowed, CheckPassed = PassedIn(v, s, r) } }, RefusalEvent.Verified, r.Stage, v.Verdict, r.Code,
+        s = Say(s with { Refusal = r with { Allowed = allowed, CheckPassed = PassedIn(v, s, r), MissingCode = MissingCodeOf(v) } }, RefusalEvent.Verified, r.Stage, v.Verdict, r.Code,
             ("verdict", v.Verdict), ("factCodes", v.Facts.Select(f => f.Code).Distinct().ToArray()), ("measuredSeq", v.MeasuredSeq), ("allowedOutcomes", allowed.ToArray()),
             ("onlyCell", own.Except(v.AllowedOutcomes).ToArray()), ("onlyClient", v.AllowedOutcomes.Except(own).Distinct().ToArray()));
         if (allowed.Contains(DesktopRefusals.RefusalWrong))
@@ -320,8 +337,16 @@ public static partial class DesktopCodingPolicy
         }).ToList();
     }
 
+    private static string? MissingCodeOf(RefusalVerification v)
+        => v.Facts.Any(f => f.Code == DesktopRefusals.CommandNotFound) ? DesktopRefusals.MissingExit127
+            : v.Facts.Any(f => f.Code == DesktopRefusals.CheckUnavailable) ? DesktopRefusals.MissingCheck : null;
+
+    /// <summary>The route of an outcome. A flow this run cannot start, or already started for the same thing, leaves it to the person.</summary>
     private static string TargetOf(DesktopCodingState s, string outcome)
-        => s.RefusalRoutes?.TryGetValue(outcome, out var target) == true ? target : DesktopRefusals.Person;
+        => s.RefusalRoutes?.TryGetValue(outcome, out var target) != true ? DesktopRefusals.Person
+            : DesktopRefusals.FlowOf(target!) is { } flow
+              && (!s.RefusalFlowsSupported || (s.Refusal is { } r && Find(s, KeyOf(r))?.Flows?.Contains(flow) == true)) ? DesktopRefusals.Person
+            : target!;
 
     // ── the decision ────────────────────────────────────────────────────
 
@@ -337,13 +362,16 @@ public static partial class DesktopCodingPolicy
         _ => "None of these: go on with my answer",
     };
 
+    private static bool OrchestratorMayPick(DesktopCodingState s, string outcome)
+        => !s.Refusal!.PersonOnly && outcome != DesktopRefusals.RefusalWrong && TargetOf(s, outcome) != DesktopRefusals.Person;
+
     /// <summary>Asks, also in a child run. The Orchestrator may pick what the flow sends somewhere; the rest is the person's.</summary>
     private static DesktopCodingState RefusalWait(DesktopCodingState s)
     {
         var r = s.Refusal!;
         var seq = s.WaitSeq + 1;
         var options = r.Allowed!.OrderBy(o => o == DesktopRefusals.RefusalWrong)
-            .Select(o => new DesktopWaitOption(o, OutcomeLabel(o), o != DesktopRefusals.RefusalWrong && TargetOf(s, o) != DesktopRefusals.Person))
+            .Select(o => new DesktopWaitOption(o, OutcomeLabel(o), OrchestratorMayPick(s, o)))
             .Append(new DesktopWaitOption("abort", "Stop this work")).ToList();
         return s with
         {
@@ -354,7 +382,8 @@ public static partial class DesktopCodingPolicy
                 WaitId = $"wait-{r.BackTo}-{seq}",
                 Kind = "escalation",
                 ReasonCode = RefusalDisputed,
-                Question = $"The {r.Stage} result was refused ({r.Code}) and the refusal is disputed. How does the work go on?",
+                Question = $"The {r.Stage} result was refused ({r.Code}) and the refusal is disputed."
+                    + (r.PersonOnly ? " The tool it needs is not available." : string.Empty) + " How does the work go on?",
                 Options = options,
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = RefusalDisputed,
@@ -370,7 +399,7 @@ public static partial class DesktopCodingPolicy
         if (s.Refusal?.Allowed is null || !s.DisputesOn) return Stands(cleared);
         var person = by == DesktopLoopSettle.ByPerson;
         var option = asked.Options.FirstOrDefault(o => o.Id == choice);
-        if (option is null || !(person || option.Orchestrator)) return RefusalWait(cleared);
+        if (option is null || !(person || (option.Orchestrator && OrchestratorMayPick(s, choice)))) return RefusalWait(cleared);
         if (choice == "abort") return Terminal(cleared, Escalate, RefusalDisputed, $"The {DesktopAuthors.Name(by)} stopped this work.");
         var target = TargetOf(s, choice);
         if (choice == DesktopRefusals.RefusalWrong) target = DesktopRefusals.Continue;
@@ -414,6 +443,14 @@ public static partial class DesktopCodingPolicy
                         ? $"The last measured run has {bug.TestsFailed.ToString(CultureInfo.InvariantCulture)} failing tests."
                         : $"The last measured run failed these checks: {string.Join(", ", bug.FailedChecks)}.",
                 });
+            case var _ when DesktopRefusals.FlowOf(target) is { } flow:
+                var known = Find(s, KeyOf(r))!;
+                return Put(back, known with { Flows = (known.Flows ?? Array.Empty<string>()).Append(flow).ToList() }) with
+                {
+                    Stage = RefusalFlow,
+                    IsRevision = false,
+                    Refusal = back.Refusal! with { Flow = flow, Outcome = outcome },
+                };
             case DesktopRefusals.ToDesign:
                 return back with { Stage = Design, Refusal = null, ProposedRedTestsSha256 = null, ProposedRedChangeReason = null };
             case DesktopRefusals.ToRedReview when r.Code == DesktopRefusals.RedTestsEdited:
@@ -436,6 +473,56 @@ public static partial class DesktopCodingPolicy
                 return back;
         }
     }
+
+    // ── a flow the refusal started ──────────────────────────────────────
+
+    /// <summary>Starts the flow with closed codes only. The client adds the texts from its own store.</summary>
+    private static string RefusalFlowJson(DesktopCodingState s)
+    {
+        var r = s.Refusal!;
+        var inputs = r.Flow == DesktopRefusals.RequirementQuestion
+            ? new Dictionary<string, string>
+            {
+                ["question_code"] = r.Dispute?.ClaimCode == "requirement_conflict" ? "requirement_conflict" : DesktopRefusals.RequirementUnclear,
+            }
+            : new Dictionary<string, string> { ["needed_for"] = r.Stage, ["missing_code"] = r.MissingCode! };
+        if (s.RunId is { } run) inputs["from_run_id"] = run;
+        return WaitForDesktopStepActivity.SubFlowJson(new DesktopChildRequest(r.Flow!, "orchestrator", CatalogFlowPolicy.SafeIssueJson(), inputs));
+    }
+
+    /// <summary>
+    /// The flow ended. <paramref name="receipt"/> has its outcome from the cell's own record. An answer sends the work back to
+    /// the same stage; without one the refusal stands. Neither costs another attempt.
+    /// </summary>
+    private static DesktopCodingState AfterRefusalFlow(DesktopCodingState s, string outcome, StepReceipt? receipt, string? childResultsJson)
+    {
+        s = s with { Steps = s.Steps + 1 };
+        if (outcome == WaitForDesktopStepActivity.OutcomeExpired) return Terminal(s, Halt, "wait_expired", "The step was not finished in time.");
+        if (s.Refusal is not { Flow: { } flow, Outcome: { } settled } r) return Terminal(s, Escalate, "unknown_stage", "No refusal started a flow.");
+        var result = receipt?.Result;
+        var note = (flow, result) switch
+        {
+            (DesktopRefusals.RequirementQuestion, DesktopRefusals.Answered) => "The question about the requirement was answered (answered). Go on with that answer.",
+            (DesktopRefusals.ToolAvailability, DesktopRefusals.Available) => "The missing tool was looked into (available): it can be used. Go on with it.",
+            (DesktopRefusals.ToolAvailability, DesktopRefusals.Alternative) => "The missing tool was looked into (alternative): use the other tool that was named.",
+            (DesktopRefusals.ToolAvailability, DesktopRefusals.ProceedWithout) => "The missing tool was looked into (proceed_without): go on without the checks that need it.",
+            _ => null,
+        };
+        // The flow alone cannot say that a person stopped it: the cell has to have their answer on record.
+        if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.StoppedByPerson && AnsweredByPerson(childResultsJson))
+            return Terminal(Went(DesktopRefusals.Person), Escalate, RefusalDisputed, $"The {DesktopAuthors.Name(DesktopLoopSettle.ByPerson)} stopped this work.");
+        if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.NotAvailable)
+            return RefusalWait(Went(DesktopRefusals.Person) with { Refusal = r with { PersonOnly = true } });
+        s = Went(DesktopRefusals.SameStage) with { Stage = r.BackTo, IsRevision = true };
+        return note is null ? s : s with { LastNotes = note, LastNotesBy = null };
+
+        DesktopCodingState Went(string target)
+            => Say(s, RefusalEvent.Routed, r.Stage, settled, target, ("outcome", settled), ("target", target), ("flow", flow), ("result", result ?? "none"));
+    }
+
+    private static bool AnsweredByPerson(string? childResultsJson)
+        => !string.IsNullOrWhiteSpace(childResultsJson)
+           && JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json) is [{ AnsweredByPerson: true }];
 
     // ── a refusal that was wrong ────────────────────────────────────────
 
