@@ -1273,8 +1273,8 @@ public static partial class CatalogFlowPolicy
             return FailOrRetry(progressed, stage, proofReason!, $"Stage '{stage.StageId}' failed proof validation ({proofReason}).", mayRetry);
         progressed = progressed with { JustReported = CountsOf(stage, receipt) };
         // A call that asks for revision did nothing, so it does not say done. Its revise route decides, when it has one.
-        var refused = receipt.Status == ReceiptStatus.NeedsRevision && receipt.ActionOutcome is null && stage.Routes?.ContainsKey(CatalogRouteKeys.Revise) == true;
-        if (stage.Call is not null && proofState != ProofOutcome.NeedsRevision && !refused && receipt.ActionOutcome != ActionOutcome.Done)
+        var asksRevision = receipt.Status == ReceiptStatus.NeedsRevision && receipt.ActionOutcome is null && stage.Routes?.ContainsKey(CatalogRouteKeys.Revise) == true;
+        if (stage.Call is not null && proofState != ProofOutcome.NeedsRevision && !asksRevision && receipt.ActionOutcome != ActionOutcome.Done)
             return FailOrRetry(progressed, stage, "missing_action_done", $"Stage '{stage.StageId}' did not confirm its call.", mayRetry);
 
         if (proofState == ProofOutcome.NeedsRevision
