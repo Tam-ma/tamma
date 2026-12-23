@@ -374,7 +374,7 @@ public class DesktopCodingDisputeBridgeTests
         """;
     private static readonly List<string> WithFlows = Capable.Append("refusal_flows").ToList();
 
-    /// <summary>Made up: one step whose result is how the flow ends, or a question first.</summary>
+    /// <summary>Made up: one step whose result is how the flow ends, or a question first. After <c>ask_next</c> a second step says how it ends.</summary>
     private static BrainFlowFile Made(string id, string codes, string inputs)
     {
         var all = codes.Split(' ');
@@ -383,6 +383,7 @@ public class DesktopCodingDisputeBridgeTests
         {
             ["give_up"] = "escalate", ["failed"] = "escalate",
             ["ask"] = new JsonObject { ["ask"] = new JsonObject { ["choices"] = new JsonObject { ["yes"] = End(all[^1]), ["no"] = "halt" } } },
+            ["ask_next"] = new JsonObject { ["ask"] = new JsonObject { ["answers"] = "orchestrator", ["choices"] = new JsonObject { ["on"] = "next" } } },
         };
         var spec = new JsonObject
         {
@@ -390,7 +391,11 @@ public class DesktopCodingDisputeBridgeTests
             ["stages"] = new JsonArray(new JsonObject
             {
                 ["stage_id"] = "look", ["title"] = "Look", ["role"] = "developer", ["kind"] = "work", ["max_retries"] = 0,
-                ["result"] = JsonSerializer.SerializeToNode(all.Append("give_up").Append("ask")), ["routes"] = routes,
+                ["result"] = JsonSerializer.SerializeToNode(all.Append("give_up").Append("ask").Append("ask_next")), ["routes"] = routes,
+            }, new JsonObject
+            {
+                ["stage_id"] = "close", ["title"] = "Close", ["role"] = "developer", ["kind"] = "work", ["max_retries"] = 0,
+                ["result"] = JsonSerializer.SerializeToNode(all), ["routes"] = new JsonObject(all.Select(c => KeyValuePair.Create(c, (JsonNode?)End(c)))),
             }),
         };
         var contract = JsonSerializer.Serialize(new
@@ -519,18 +524,33 @@ public class DesktopCodingDisputeBridgeTests
     }
 
     /// <summary>Only the cell's record of who answered the flow's own question makes it the person's stop.</summary>
-    [TestCase(true)]
-    [TestCase(false)]
-    public async Task A_stop_ends_the_run_only_when_the_person_gave_it(bool asked)
+    [TestCase(AnsweredBy.User)]
+    [TestCase(AnsweredBy.Auto)]
+    [TestCase(null)]
+    public async Task A_stop_ends_the_run_only_when_the_person_gave_it(AnsweredBy? by)
     {
         await SeedFlowsAsync(Tool(), Question());
         var r = await ToolMissingAsync(await GreenAsync());
         var at = At(Spawned(r));
-        var ended = await NextAsync(at, "look", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Result = asked ? "ask" : "stopped_by_person" });
-        if (asked) Value(await AnswerAsync(ended, "yes", AnsweredBy.User));
+        StepReceipt Look(string result) => new() { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Result = result };
+        var asked = await NextAsync(at, "look", Look(by is null ? "stopped_by_person" : "ask_next"));
+        // The Orchestrator may answer a question that only moves the flow on; that makes no stop of the person's.
+        if (by is { } who) await NextAsync(Value(await AnswerAsync(asked, "on", who)), "close", Look("stopped_by_person"));
         r = Value(await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Completed));
-        if (asked) r.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+        if (by == AnsweredBy.User) r.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
         else Execute(r, P.Green);
+    }
+
+    /// <summary>A coding child starts only its refusal flows, so what else its version lists does not stop the issue run, as before.</summary>
+    [Test]
+    public async Task Another_flow_the_coding_version_lists_does_not_stop_the_issue_run()
+    {
+        var coding = JsonNode.Parse(CodingWithFlows().Json)!;
+        coding["requires"]!["flows"]!["sample-absent"] = "^1.0.0";
+        await SampleFlowCell.SeedAsync(_provider, SampleFlowCell.Flows.Where(f => f.FlowId != P.WorkflowId)
+            .Append(BrainFlowCatalog.Parse(coding.ToJsonString())).Append(Tool()).Append(Question()).ToArray());
+        (await Bridge(b => b.StartAsync(Start(P.WorkflowId, WithFlows), default))).Error.Should().Be("subflow_unavailable");
+        Spawned(await ToolMissingAsync((await ChildAtGreenAsync(WithFlows)).Child)).WorkflowId.Should().Be(ToolFlow);
     }
 
     /// <summary>The rule every flow has: what it lists in <c>requires.flows</c> must be there and switched on.</summary>
