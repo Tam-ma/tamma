@@ -252,7 +252,7 @@ public class DesktopReviewProgressOtherFlowsTests
 
         // Later rounds keep the direction in their briefs.
         s = C.Advance(s with { Stage = C.Review }, W.OutcomeNeedsRevision, CycleReview(("ac9", "major", "acceptance")));
-        C.StepFor(s).Brief.Should().Contain("Keep to this direction: Sort NaN keys last.");
+        C.StepFor(s).Brief.Should().Contain("Keep to this direction from the Orchestrator: Sort NaN keys last.");
     }
 
     [Test]

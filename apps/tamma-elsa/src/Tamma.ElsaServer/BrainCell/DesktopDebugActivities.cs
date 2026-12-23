@@ -52,7 +52,8 @@ public class DesktopDebugInitActivity : CodeActivity
             MaxReproAttempts.GetOrDefault(context), MaxRounds.GetOrDefault(context), MaxFixRounds.GetOrDefault(context),
             WaitTimeoutSeconds.GetOrDefault(context), MaxInstrumentRounds.GetOrDefault(context), MaxReviewRounds.GetOrDefault(context),
             DesktopFileIssue.IsSupported(context), protocolVersion,
-            MaxIntakeRounds.GetOrDefault(context), MaxRetries.GetOrDefault(context));
+            MaxIntakeRounds.GetOrDefault(context), MaxRetries.GetOrDefault(context),
+            DesktopAssumptions.OfIssue(context)?.Assumptions, DesktopAssumptions.OfIssue(context)?.OriginalRequest);
         DebugStateJson.Set(context, DesktopDebugPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopFileIssue.RecordFollowUpStart(context, DesktopDebugPolicy.WorkflowId);
@@ -166,7 +167,8 @@ public class DesktopDebugApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
-        var next = DesktopDebugPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context));
+        var next = DesktopDebugPolicy.ApplyHumanResponse(
+            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context), DesktopAuthors.Of(context));
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
         DesktopFileIssue.Record(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.FileIssue, current.Filing, next.Filing);

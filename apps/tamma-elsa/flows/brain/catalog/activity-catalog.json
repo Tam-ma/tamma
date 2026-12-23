@@ -318,7 +318,8 @@
       "inputs_added": [],
       "spec_fields_added": [],
       "coded_rules_added": [
-        "desktop-issue-cycle unverified_change"
+        "desktop-issue-cycle unverified_change",
+        "desktop cycles assumptions"
       ]
     }
   ],

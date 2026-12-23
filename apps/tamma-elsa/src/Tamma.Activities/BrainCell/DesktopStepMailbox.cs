@@ -222,6 +222,10 @@ public sealed record DesktopStepDirective
     /// <summary>AwaitHuman: why the document went ahead on stated assumptions.</summary>
     public string? AssumptionReason { get; init; }
 
+    /// <summary>Complete: the wire list of what Tamma assumed, when it assumed something.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AssumptionsJson { get; init; }
+
     /// <summary>Complete: the workflow the client should start next with the document.</summary>
     public string? NextWorkflowId { get; init; }
 
@@ -277,6 +281,7 @@ public sealed record DesktopChildRequest(
 /// <param name="FlowOutcome">Of a <c>sub_flow</c> child: the outcome its flow declared, from the cell's record.</param>
 /// <param name="Refusal">Of a <c>sub_flow</c> child: a push, a pull request or a merge in it, or below it, was refused. A closed code.</param>
 /// <param name="Stopped">Of a <c>sub_flow</c> child: a person stopped it, or one below it, from the cell's record.</param>
+/// <param name="AssumptionsJson">Of a completed child: the wire list of what it assumed, from the cell's record.</param>
 public sealed record DesktopChildResult(
     string InstanceId,
     string Outcome,
@@ -286,7 +291,8 @@ public sealed record DesktopChildResult(
     string? DeferralsJson = null,
     string? FlowOutcome = null,
     string? Refusal = null,
-    bool Stopped = false);
+    bool Stopped = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AssumptionsJson = null);
 
 /// <summary>
 /// One lifecycle or stage event persisted inside the cell's workflow instance state

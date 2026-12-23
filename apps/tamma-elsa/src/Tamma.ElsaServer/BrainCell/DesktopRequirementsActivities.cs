@@ -37,7 +37,8 @@ public class DesktopRequirementsInitActivity : CodeActivity
             MaxRounds.GetOrDefault(context),
             WaitTimeoutSeconds.GetOrDefault(context),
             protocolVersion,
-            MaxRetries.GetOrDefault(context));
+            MaxRetries.GetOrDefault(context),
+            DesktopAssumptions.OfIssue(context)?.Assumptions);
         RequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);
@@ -77,6 +78,7 @@ public class DesktopRequirementsPrepareStepActivity : Activity
         var state = DesktopRequirementsPolicy.Deserialize(RequirementsStateJson.Get(context));
         StageId.Set(context, state.Stage);
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RoundProperty] = state.Rounds;
+        DesktopAssumptions.SetOnWait(context, state.Stage == DesktopRequirementsPolicy.Approve && state.PendingWait is not null ? state.Assumptions : null);
 
         if (state.IsTerminal)
         {
@@ -149,7 +151,8 @@ public class DesktopRequirementsApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopRequirementsPolicy.Deserialize(RequirementsStateJson.Get(context));
-        var next = DesktopRequirementsPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context));
+        var next = DesktopRequirementsPolicy.ApplyHumanResponse(
+            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), DesktopAuthors.Of(context));
         NextRequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(next));
         DesktopRequirementsAdvanceActivity.StageChanged(context, current.Stage, next);
     }

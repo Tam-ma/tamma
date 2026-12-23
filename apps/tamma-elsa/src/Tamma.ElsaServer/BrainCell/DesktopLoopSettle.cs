@@ -15,7 +15,7 @@ public abstract record LoopAnswer
     /// <summary>Ask again (a stricter action to approve, or a direction without text).</summary>
     public sealed record AskAgain(ReviewSettle Settle, string Prefix) : LoopAnswer;
 
-    /// <summary>The person cancelled the run.</summary>
+    /// <summary>The run was cancelled at the question; the settle says by whom.</summary>
     public sealed record Cancel(ReviewSettle Settle) : LoopAnswer;
 }
 
@@ -35,6 +35,9 @@ public static class DesktopLoopSettle
 
     public const string ByOrchestrator = "orchestrator";
     public const string ByPerson = "person";
+
+    /// <summary>The client did not say who answered. Never treated as the person.</summary>
+    public const string ByUnknown = "unknown";
 
     /// <summary>
     /// The wait for a decided loop settle. continue / replan / known issue / tech debt: an
@@ -98,8 +101,9 @@ public static class DesktopLoopSettle
            && (wait.ReasonCode == trigger
                || (wait.ReasonCode == DesktopReviewSettle.ReasonApproval && wait.OriginalReasonCode == trigger));
 
-    /// <summary>The answer to a loop settle's wait.</summary>
-    public static LoopAnswer Answer(ReviewSettle settle, PendingHumanWait wait, string? choice, string? answer)
+    /// <summary>The answer to a loop settle's wait, given by <paramref name="by"/>. An approved choice stays the Orchestrator's.</summary>
+    public static LoopAnswer Answer(
+        ReviewSettle settle, PendingHumanWait wait, string? choice, string? answer, string by = ByPerson)
     {
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         switch (c)
@@ -118,16 +122,16 @@ public static class DesktopLoopSettle
                 };
             }
             case ChoiceRetry when DesktopReviewSettle.Text(answer) is { } direction:
-                return new LoopAnswer.Continue(settle, direction, Replan: false, ByPerson);
+                return new LoopAnswer.Continue(settle, direction, Replan: false, by);
             case ChoiceRetry:
                 return new LoopAnswer.AskAgain(settle with { Decision = DesktopReviewSettle.Person }, "A direction needs text: write it as the answer. ");
             case ChoiceKnownIssue or ChoiceKnownIssueFixNext or ChoiceTechDebt or ChoiceTechDebtFixNext:
                 return new LoopAnswer.Defer(settle,
                     c.StartsWith(DesktopFindingRisk.TechDebt, StringComparison.Ordinal) ? DesktopFindingRisk.TechDebt : DesktopFindingRisk.KnownIssue,
                     c.EndsWith(DesktopFindingRisk.WhenFixNext, StringComparison.Ordinal) ? DesktopFindingRisk.WhenFixNext : DesktopFindingRisk.WhenBacklog,
-                    ByPerson, DesktopReviewSettle.Text(answer) ?? settle.Loop?.SuggestedFix);
+                    by, DesktopReviewSettle.Text(answer) ?? settle.Loop?.SuggestedFix);
             case ChoiceAbort:
-                return new LoopAnswer.Cancel(settle with { ResolvedBy = ByPerson, Resolution = "cancel" });
+                return new LoopAnswer.Cancel(settle with { ResolvedBy = by, Resolution = "cancel" });
             default:
                 // Only an explicit abort cancels. A typo, an empty answer or an option this card does
                 // not offer (approve on a person card) asks again; nothing is decided for the person.

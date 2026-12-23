@@ -394,6 +394,17 @@ public sealed class IssueContext
     [JsonPropertyName("language")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Language { get; init; }
+
+    /// <summary>What Tamma chose where nobody stated a preference (<see cref="DesktopAssumptions"/>). Never the person's answers.</summary>
+    [JsonPropertyName("assumptions")]
+    [JsonConverter(typeof(AssumptionListConverter))]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<Assumption>? Assumptions { get; init; }
+
+    /// <summary>Set by the cell on a child run whose instructions left no room for the request; one a client sends is dropped.</summary>
+    [JsonPropertyName("original_request")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OriginalRequest { get; init; }
 }
 
 public sealed class InternalCaller
@@ -481,6 +492,15 @@ public sealed class StepReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
     [JsonPropertyName("documents")] public List<DocumentSummary> Documents { get; init; } = new();
+
+    /// <summary>
+    /// What Tamma chose in this step where nobody stated a preference. Coded Desktop flows only. In
+    /// <c>desktop-requirements</c> it is the full list; in every other flow it is added to the run's list.
+    /// </summary>
+    [JsonPropertyName("assumptions")]
+    [JsonConverter(typeof(AssumptionListConverter))]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<Assumption>? Assumptions { get; init; }
 
     [JsonPropertyName("tests_passed")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -892,7 +912,7 @@ public sealed class CodingResult
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FixWhen { get; init; }
 
-    /// <summary>With <see cref="DeferredAs"/>: <c>orchestrator</c> or <c>person</c>.</summary>
+    /// <summary>With <see cref="DeferredAs"/>: <c>orchestrator</c>, <c>person</c>, or <c>unknown</c> when the client did not say who answered.</summary>
     [JsonPropertyName("deferred_by")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DeferredBy { get; init; }
@@ -1985,6 +2005,12 @@ public sealed class InternalAwaitHuman
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AssumptionReason { get; init; }
 
+    /// <summary>What Tamma chose, on the approval of <c>desktop-requirements</c>. Beside the person's answers, never among them.</summary>
+    [JsonPropertyName("assumptions")]
+    [JsonConverter(typeof(AssumptionListConverter))]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<Assumption>? Assumptions { get; init; }
+
     /// <summary>0 when the wait has no deadline.</summary>
     [JsonPropertyName("expires_at_ms")] public required long ExpiresAtMs { get; init; }
 
@@ -2046,6 +2072,12 @@ public sealed class CompleteBody
 
     /// <summary>True when the document went ahead on stated assumptions (questions skipped or the round cap hit).</summary>
     [JsonPropertyName("assumed")] public bool Assumed { get; init; }
+
+    /// <summary>What Tamma chose where nobody stated a preference; the client hands it to the next flow with the issue.</summary>
+    [JsonPropertyName("assumptions")]
+    [JsonConverter(typeof(AssumptionListConverter))]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<Assumption>? Assumptions { get; init; }
 
     /// <summary>The workflow the client should start next with this document (<c>desktop-issue-cycle</c> or <c>desktop-debug</c>).</summary>
     [JsonPropertyName("next_workflow_id")]

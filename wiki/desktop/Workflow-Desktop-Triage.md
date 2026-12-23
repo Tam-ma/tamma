@@ -6,7 +6,7 @@
 
 ## Purpose
 
-The Desktop version of [Triage Item Cycle](/saas/workflows/triage-item-cycle). It runs in the tamma-brain cell. The cell holds the steps, counters and the fixed label values. The user's computer runs every step and keeps the issue text, questions, answers and documents. Step briefs never contain issue text.
+The Desktop version of [Triage Item Cycle](/saas/workflows/triage-item-cycle). It runs in the tamma-brain cell. The cell holds the steps, counters and the fixed label values. The user's computer runs every step and keeps the issue text, questions, answers and documents. Step briefs never contain issue text; the one exception is what Tamma assumed.
 
 ## Steps
 
@@ -29,7 +29,9 @@ The user's answer to the questions is one of: **answer** (fold the answers in), 
 
 The triage fields come back on the step receipt under `triage` (`clarity`, `kind`, `priority`, `automation`, `split`, `child_count`, `cause_unknown`).
 
-Triage never starts work. When the decision is a bug kind (`ui-bug`, `backend-bug`, `security-bug`, `investigation`) and says `cause_unknown`, a v2 `complete` directive carries a body with `next_workflow_id = desktop-debug`, so whoever starts work on the issue uses [Desktop Debug](Workflow-Desktop-Debug). Otherwise `complete` has no body.
+Triage never starts work. When the decision is a bug kind (`ui-bug`, `backend-bug`, `security-bug`, `investigation`) and says `cause_unknown`, a v2 `complete` directive carries a body with `next_workflow_id = desktop-debug`, so whoever starts work on the issue uses [Desktop Debug](Workflow-Desktop-Debug). Otherwise `complete` has no body, unless the run assumed something.
+
+What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). The fold, criteria and draft steps can report `assumptions`; the cell keeps the list, shows it in every brief and sends it on `complete` (v2 and later). The decision and split reviews compare with the original issue, which they read on the computer, and with existing behaviour. The fold step is told whether the person, the Orchestrator or an unknown author gave the answers.
 
 ## Failures
 

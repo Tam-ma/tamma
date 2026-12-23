@@ -38,6 +38,20 @@ A follow-up round runs only when `incorporate` reported that the answers opened 
 
 At `approve`, **change** goes back to `incorporate` and then `assess`.
 
+## Assumptions and answers stay apart
+
+When the person has no preference ("no preference", "use your judgment", a skipped question), what Tamma chooses is an assumption, never the person's answer. Existing behaviour the request does not ask to change stays as it is.
+
+- A step reports its choices in `assumptions`, at the top level of the receipt, beside `requirements`. `assess`, `ask` and `incorporate` can only add to the list. `write` reports the full list, so one that an answer or a requested change settled goes away there; an empty list drops them all. A step that reports no list, or one nobody can read, keeps the last one.
+- Each entry is `{description, about, chose, keeps_existing, why}`, with `ask_id` (the question's id) and `changes` when they apply. `description` is one plain sentence saying what was chosen; the cell always sends it. The cell never refuses a step because of the list: unknown keys are ignored, and an entry that does not say it keeps existing behaviour counts as one that may change it. Secrets and personal data are redacted before the text is stored. At most 16 are kept.
+- The approval carries the list in its own `assumptions` field, beside `question` and `questions` and never inside a question object. The question text names the ones that may change existing behaviour.
+- `complete` carries the list too. The client sends it on in `issue.assumptions` when it starts the next workflow, and every review and verification there gets it.
+- Each acceptance criterion in the document has a `source`: `request`, `answer`, `existing` or `assumption`.
+- The cell keeps who gave each answer and who asked for each change (the person, or the Orchestrator answering with `answered_by: auto`), and every later brief names them. What the Orchestrator said is Tamma's own choice. When the client did not say who answered, the author is unknown: it is never taken for the person, or for an approval of an assumption. The text stays on the computer.
+- No question asks what the request or the repository already answers.
+
+The assumptions are the only text of the work the cell keeps here besides the questions. They are in no log and no event. The rules are in `DesktopAssumptions.cs`.
+
 ## Settings
 
 Set by the flow definition, within the bounds the cell enforces:
@@ -51,7 +65,7 @@ Set by the flow definition, within the bounds the cell enforces:
 
 | End | Directive | When |
 |---|---|---|
-| Complete | `complete` with a body | The user approved. The body carries the document's kind, sha256 and size, `assumed`, and `next_workflow_id`: `desktop-debug` when the latest `assess` reported `cause_unknown`, otherwise `desktop-issue-cycle`. The client starts that workflow with it. |
+| Complete | `complete` with a body | The user approved. The body carries the document's kind, sha256 and size, `assumed`, `assumptions` when there are any, and `next_workflow_id`: `desktop-debug` when the latest `assess` reported `cause_unknown`, otherwise `desktop-issue-cycle`. The client starts that workflow with it. |
 | Escalate | `escalate` (`needs_person`) | The user chose escalate at the questions, or `abort` at a "step keeps failing" question. |
 | Halt | `halt` (`wait_expired`) | The gateway closed a run whose client was away for the whole suspension window, or a wait with a set timeout ran out. |
 | Halt | `halt` (`cancelled`) | The owning seat called `POST /workflows/cancel`. |

@@ -10,8 +10,8 @@ namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>
 /// The state a <c>desktop-requirements</c> run carries in one persisted variable. Immutable.
-/// Holds stage names, counters, the open questions and the accepted document's hash. Never the
-/// request text, the user's answers or the document text: those stay on the computer.
+/// Holds stage names, counters, the open questions, what Tamma assumed and the accepted document's hash.
+/// Never the request text, the user's answers or the document text: those stay on the computer.
 /// </summary>
 public sealed record DesktopRequirementsState
 {
@@ -40,6 +40,12 @@ public sealed record DesktopRequirementsState
 
     /// <summary>The document goes ahead on stated assumptions.</summary>
     public bool Assumed { get; init; }
+
+    /// <summary>What Tamma chose where nobody stated a preference. Never the person's answers.</summary>
+    public IReadOnlyList<Assumption>? Assumptions { get; init; }
+
+    /// <summary>Who gave each answer and asked for each change so far; never the text.</summary>
+    public IReadOnlyList<SaidAtWait> Said { get; init; } = Array.Empty<SaidAtWait>();
 
     /// <summary>The latest <c>assess</c> said this is a bug report whose cause is not known (→ <c>desktop-debug</c>).</summary>
     public bool CauseUnknown { get; init; }
@@ -152,10 +158,12 @@ public static partial class DesktopRequirementsPolicy
         int maxRounds = DefaultMaxRounds,
         int waitTimeoutSeconds = DefaultWaitTimeoutSeconds,
         string? protocolVersion = null,
-        int retryLimit = MaxRetries)
+        int retryLimit = MaxRetries,
+        IReadOnlyList<Assumption>? assumptions = null)
         => new()
         {
             Stage = Assess,
+            Assumptions = assumptions,
             RetryLimit = Math.Clamp(retryLimit, 0, 10),
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             MaxRounds = Math.Clamp(maxRounds <= 0 ? DefaultMaxRounds : maxRounds, 1, 10),
@@ -186,8 +194,9 @@ public static partial class DesktopRequirementsPolicy
         _ => null,
     };
 
-    /// <summary>The cell keeps a fixed marker in place of the request; the computer has the request.</summary>
-    public static string SafeIssueJson() => BrainCellWire.Serialize(new IssueContext { Title = "Desktop request" });
+    /// <summary>The cell keeps a fixed marker in place of the request, and what was assumed so far; the computer has the request.</summary>
+    public static string SafeIssueJson(IssueContext issue)
+        => BrainCellWire.Serialize(new IssueContext { Title = "Desktop request", Assumptions = issue.Assumptions });
 
     /// <summary>
     /// The receipt fields this flow reads, and nothing else (no notes, no document summaries).
@@ -216,6 +225,7 @@ public static partial class DesktopRequirementsPolicy
             Documents = receipt.Documents
                 .Select(d => new DocumentSummary { Kind = d.Kind, Sha256 = d.Sha256.ToLowerInvariant(), ByteLen = d.ByteLen })
                 .ToList(),
+            Assumptions = receipt.Assumptions,
             Requirements = r is null ? null : new RequirementsReceipt
             {
                 Verdict = r.Verdict,
@@ -249,24 +259,28 @@ public static partial class DesktopRequirementsPolicy
                 + "`proceed` (a reasonable engineer would not have to guess), `clarify` (they would have to guess what is wanted) "
                 + "or `escalate` (a person must decide: the request conflicts with itself or with the project, or is not something Tamma should do). "
                 + "Also report requirements.cause_unknown = true when the request is a bug report whose cause is not known "
-                + "(something is broken and nobody knows why), false otherwise.",
+                + "(something is broken and nobody knows why), false otherwise."
+                + DesktopAssumptions.AskRule,
                 "requirements.verdict reported"),
             Ask => (ModelTier.Balanced, "clarify-requirements",
                 $"Write 1 to {MaxQuestions} plain questions that remove the guesswork. Each question asks one thing. "
-                + $"Give each question up to {MaxOptions - 1} short suggested answers the user can pick. Do not ask a question that was already asked. "
+                + $"Give each question up to {MaxOptions - 1} short suggested answers the user can pick. Do not ask a question that was already asked."
+                + DesktopAssumptions.AskRule + " "
                 + "Report them as requirements.questions ([{\"text\": \"...\", \"options\": [\"...\"]}]).",
                 "1 or more questions reported"),
             Incorporate => (ModelTier.Balanced, "incorporate-answers",
                 (s.IsChange
-                    ? "Apply the change the user asked for (kept on this computer) to the clarified requirement."
-                    : "Fold the user's answers (kept on this computer) into the clarified requirement.")
-                + " Report requirements.new_questions = true only when the answers open a real new question that was not asked before.",
+                    ? $"Apply the change the {DesktopAuthors.Name(s.Said.LastOrDefault()?.By)} asked for (kept on this computer) to the clarified requirement."
+                    : $"Fold the {DesktopAuthors.Name(s.Said.LastOrDefault()?.By)}'s answers (kept on this computer) into the clarified requirement.")
+                + " Report requirements.new_questions = true only when the answers open a real new question that was not asked before."
+                + DesktopAssumptions.RecordRule,
                 "clarified requirement written; requirements.new_questions reported"),
             Write => (ModelTier.Frontier, "define-acceptance-criteria",
                 "Write the requirements document from the clarified requirement: what is being built, the acceptance criteria "
                 + "(testable, one per line), what is out of scope, and the assumptions"
                 + (s.Assumed ? " (state every assumption you made where a question was not answered)" : string.Empty)
-                + ". Keep it on this computer and report it as one document with its sha256.",
+                + ", in a section of their own, apart from the answers. Keep it on this computer and report it as one document with its sha256."
+                + DesktopAssumptions.CriteriaRule + DesktopAssumptions.RecordRule + DesktopAssumptions.FullListRule + DesktopAssumptions.RequestOnComputer,
                 "requirements document reported"),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
@@ -298,6 +312,10 @@ public static partial class DesktopRequirementsPolicy
             return Retry(next);
 
         var receipt = Read(receiptJson);
+        // Only the document's step reports the full list, so only it can drop one (an empty list drops all).
+        // The others add to it. A list nobody can read reads as none reported, and keeps what is there.
+        if (receipt?.Assumptions is { } assumed)
+            next = next with { Assumptions = s.Stage == Write ? assumed : DesktopAssumptions.Merge(s.Assumptions, assumed) };
         switch (s.Stage)
         {
             case Assess:
@@ -344,8 +362,9 @@ public static partial class DesktopRequirementsPolicy
         return Go(s, Ask);
     }
 
-    /// <summary>The user's answer at <c>ask</c> or <c>approve</c>, or the wait's expiry.</summary>
-    public static DesktopRequirementsState ApplyHumanResponse(DesktopRequirementsState s, bool timedOut, string? choice)
+    /// <summary>The answer at <c>ask</c> or <c>approve</c>, given by <paramref name="by"/>, or the wait's expiry.</summary>
+    public static DesktopRequirementsState ApplyHumanResponse(
+        DesktopRequirementsState s, bool timedOut, string? choice, string by = DesktopLoopSettle.ByPerson)
     {
         if (s.IsTerminal) return s;
         var cleared = s with { PendingWait = null };
@@ -360,10 +379,18 @@ public static partial class DesktopRequirementsPolicy
             return cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() };
         return (s.Stage, c) switch
         {
-            (Ask, ChoiceAnswer) => Go(cleared with { IsChange = false }, Incorporate),
+            (Ask, ChoiceAnswer) => Go(cleared with
+            {
+                IsChange = false,
+                Said = DesktopAuthors.Add(s.Said, "answers to " + string.Join(", ", s.OpenQuestions.Select(q => q.Id)), by),
+            }, Incorporate),
             (Ask, ChoiceProceed) => ToWrite(cleared, "user_skipped"),
             (Approve, ChoiceApprove) => Terminal(cleared, Complete, "approved", "Requirements approved."),
-            (Approve, ChoiceChange) => Go(cleared with { Changes = s.Changes + 1, IsChange = true }, Incorporate),
+            (Approve, ChoiceChange) => Go(cleared with
+            {
+                Changes = s.Changes + 1, IsChange = true,
+                Said = DesktopAuthors.Add(s.Said, "requested change " + (s.Changes + 1).ToString(CultureInfo.InvariantCulture), by),
+            }, Incorporate),
             _ => Terminal(cleared, Escalate, "needs_person", "A person needs to decide on this request."),
         };
     }
@@ -378,6 +405,7 @@ public static partial class DesktopRequirementsPolicy
             StageId = "complete",
             Document = s.Document,
             Assumed = s.Assumed,
+            AssumptionsJson = DesktopAssumptions.Json(s.Assumptions),
             NextWorkflowId = DesktopDebugPolicy.RouteFor(s.CauseUnknown),
         },
         Halt => new DesktopStepDirective
@@ -529,7 +557,8 @@ public static partial class DesktopRequirementsPolicy
                 ActionKey = ApproveActionKey,
                 Assumed = s.Assumed ? true : null,
                 AssumptionReason = s.Assumed ? s.AssumptionReason : null,
-                Question = "Approve these requirements, or ask for a change.",
+                // The list itself is in the wait's own field (DesktopAssumptions.WaitProperty).
+                Question = "Approve these requirements, or ask for a change." + DesktopAssumptions.ChangesNote(s.Assumptions),
                 Options = new[]
                 {
                     new DesktopWaitOption(ChoiceApprove, "Approve"),
@@ -566,6 +595,7 @@ public static partial class DesktopRequirementsPolicy
               .Append(". Use the clarified requirement, not the raw request.\n");
         if (s.Stage == Ask && s.AskedKeys.Count > 0)
             sb.Append("\nThe questions already asked are in this thread. Do not ask them again.\n");
+        sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(s.Assumptions));
         if (s.IsRevision)
         {
             var attempt = s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0;

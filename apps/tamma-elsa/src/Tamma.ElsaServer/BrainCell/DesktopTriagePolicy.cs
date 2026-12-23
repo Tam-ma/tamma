@@ -43,6 +43,12 @@ public sealed record DesktopTriageState
     /// <summary>The clarifying questions were not answered; triage carries on as written.</summary>
     public bool Assumed { get; init; }
 
+    /// <summary>What Tamma chose where nobody stated a preference. Never the person's answers.</summary>
+    public IReadOnlyList<Assumption>? Assumptions { get; init; }
+
+    /// <summary>Who gave each answer and asked for each change so far; never the text.</summary>
+    public IReadOnlyList<SaidAtWait> Said { get; init; } = Array.Empty<SaidAtWait>();
+
     public string? Kind { get; init; }
     public string? Priority { get; init; }
     public string? Automation { get; init; }
@@ -193,6 +199,7 @@ public static class DesktopTriagePolicy
         var state = new DesktopTriageState
         {
             Stage = Mark,
+            Assumptions = issue.Assumptions,
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion),
             StepBudget = Math.Clamp(stepBudget, 1, MaxStepBudget),
             ReviewRoundLimit = Math.Clamp(reviewRoundLimit, 0, MaxReviewRoundLimit),
@@ -204,13 +211,14 @@ public static class DesktopTriagePolicy
             : state;
     }
 
-    // Forward a fixed eligibility marker in place of the issue fields. The original
+    // Forward a fixed eligibility marker, and what was assumed so far, in place of the issue fields. The original
     // issue and human labels are only needed by the local Desktop client.
     public static string SafeIssueJson(IssueContext issue)
         => BrainCellWire.Serialize(new IssueContext
         {
             Title = "Desktop triage issue",
             Labels = TriageLabels.SkipTriage(issue.Labels) ? [TriageLabels.NeedsHuman] : [],
+            Assumptions = issue.Assumptions,
         });
 
     public static string ReceiptJsonFor(StepReceipt receipt, string? stageId = null)
@@ -225,6 +233,7 @@ public static class DesktopTriagePolicy
             Status = receipt.Status,
             ReviewApproved = receipt.ReviewApproved,
             ExecutedRole = executedRole,
+            Assumptions = receipt.Assumptions,
             Triage = triage is null ? null : new TriageReceipt
             {
                 Clarity = triage.Clarity is "clear" or "ambiguous" ? triage.Clarity : null,
@@ -296,25 +305,29 @@ public static class DesktopTriagePolicy
                 new List<string> { "triage.clarity reported" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.ProductOwner, ModelTier.Balanced, read) }),
             Ask => (BrainRole.ProductOwner, ModelTier.Balanced,
-                "Write 1 to 5 clarifying questions that would remove the guesswork, and show them to the user in the triage thread.",
+                "Write 1 to 5 clarifying questions that would remove the guesswork, and show them to the user in the triage thread." + DesktopAssumptions.AskRule,
                 new List<string> { "1 to 5 questions shown to the user" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.ProductOwner, ModelTier.Balanced, read) }),
             Fold => (BrainRole.ProductOwner, ModelTier.Balanced,
-                "Fold the user's answers into one clarified requirement document. Later steps read it instead of the raw issue.",
+                $"Fold the {DesktopAuthors.Name(s.Said.LastOrDefault()?.By)}'s answers into one clarified requirement document. Later steps read it with the original issue."
+                + DesktopAssumptions.RecordRule,
                 new List<string> { "clarified requirement written" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.ProductOwner, ModelTier.Balanced, read) }),
             Criteria => (BrainRole.ProductOwner, ModelTier.Balanced,
-                "If the issue has no acceptance criteria, write them (testable, one per line). If it already has them, report done.",
+                "If the issue has no acceptance criteria, write them (testable, one per line). If it already has them, report done."
+                + DesktopAssumptions.CriteriaRule + DesktopAssumptions.RecordRule,
                 new List<string> { "acceptance criteria exist" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.ProductOwner, ModelTier.Balanced, read) }),
             Draft => (BrainRole.ProductOwner, ModelTier.Frontier,
                 "Draft the triage decision from the requirement, the findings and the acceptance criteria. Report triage.kind ("
-                + KindList + "), triage.priority (p0..p3), triage.automation (auto | assist | needs-human), triage.split (true when the work has two or more parts that can be built and reviewed on their own) and triage.cause_unknown (true when the issue is a bug whose cause is not known). Labels people set on the issue are hints only.",
+                + KindList + "), triage.priority (p0..p3), triage.automation (auto | assist | needs-human), triage.split (true when the work has two or more parts that can be built and reviewed on their own) and triage.cause_unknown (true when the issue is a bug whose cause is not known). Labels people set on the issue are hints only."
+                + DesktopAssumptions.RecordRule,
                 new List<string> { "triage.kind, triage.priority, triage.automation and triage.split reported" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.ProductOwner, ModelTier.Frontier, read) }),
             var stage when IsCurrentDecisionReviewStage(stage, s.ReviewIndex) => BuildDecisionReviewStep(s.ReviewIndex, s.IsV3, read, out reviewVote, out outputSchema),
             Decompose => (BrainRole.Developer, ModelTier.Frontier,
-                $"Break the issue into {TriageFlowLimits.MinChildren} to {TriageFlowLimits.MaxChildren} ordered child issues that can each be built and reviewed on their own, each with its own acceptance criteria and the children it depends on. Reuse the findings; do not gather context again. Report triage.child_count.",
+                $"Break the issue into {TriageFlowLimits.MinChildren} to {TriageFlowLimits.MaxChildren} ordered child issues that can each be built and reviewed on their own, each with its own acceptance criteria and the children it depends on. Reuse the findings; do not gather context again. Report triage.child_count."
+                + " Give each child the assumptions it rests on, marked as Tamma's own choices.",
                 new List<string> { "triage.child_count reported" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Developer, ModelTier.Frontier, read) }),
             var stage when IsCurrentSplitReviewStage(stage, s.SplitReviewIndex) => BuildSplitReviewStep(s.SplitReviewIndex, read, out reviewVote, out outputSchema),
@@ -389,7 +402,7 @@ public static class DesktopTriagePolicy
             ? $"Review the draft triage decision from the {seatName} perspective (`{TriageLensFor(seatName)}`). Report your own verdict as review_approved. Keep any concerns on this computer."
             : $"Review the draft triage decision from the {(seatRole == BrainRole.Pentester ? "security" : seatName)} perspective. Report your own verdict as review_approved. Keep any concerns on this computer.";
         return (seatRole, ModelTier.Frontier,
-            goal,
+            goal + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
             new List<string> { "review_approved reported" },
             new List<ExactCall> { new ExactCall.ProviderTurn(seatRole, ModelTier.Frontier, readTools) });
     }
@@ -401,7 +414,8 @@ public static class DesktopTriagePolicy
         reviewVote = true;
         outputSchema = ReviewVoteOutputSchema;
         return (seatRole, ModelTier.Frontier,
-            $"Review the proposed split decomposition from the {seatName} perspective. Verify the child issues are well-scoped, properly ordered, and independently testable. Report your verdict as review_approved.",
+            $"Review the proposed split decomposition from the {seatName} perspective. Verify the child issues are well-scoped, properly ordered, and independently testable. Report your verdict as review_approved."
+            + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
             new List<string> { "review_approved reported" },
             new List<ExactCall> { new ExactCall.ProviderTurn(seatRole, ModelTier.Frontier, readTools) });
     }
@@ -412,7 +426,8 @@ public static class DesktopTriagePolicy
         reviewVote = true;
         outputSchema = ReviewVoteOutputSchema;
         return (BrainRole.Orchestrator, ModelTier.Frontier,
-            "The triage team did not reach majority agreement on the split decomposition after the review rounds. Decide whether to proceed with the proposed split (review_approved: true) or keep this as a single issue (review_approved: false).",
+            "The triage team did not reach majority agreement on the split decomposition after the review rounds. Decide whether to proceed with the proposed split (review_approved: true) or keep this as a single issue (review_approved: false)."
+            + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
             new List<string> { "review_approved reported" },
             new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Orchestrator, ModelTier.Frontier, readTools) });
     }
@@ -449,6 +464,8 @@ public static class DesktopTriagePolicy
             && ReadExecutedRole(receiptJson) is { } executed && executed != seatRole)
             return Retry(next, WaitForDesktopStepActivity.OutcomeNeedsRevision);
 
+        if (DesktopAssumptions.Of(receiptJson) is { Count: > 0 } assumed)
+            next = next with { Assumptions = DesktopAssumptions.Merge(s.Assumptions, assumed) };
         var triage = ReadTriage(receiptJson);
         switch (s.Stage)
         {
@@ -565,7 +582,8 @@ public static class DesktopTriagePolicy
     }
 
     /// <summary>The user's answer to the clarifying questions (no timeout on Desktop).</summary>
-    public static DesktopTriageState ApplyHumanResponse(DesktopTriageState s, bool timedOut, string? choice)
+    public static DesktopTriageState ApplyHumanResponse(
+        DesktopTriageState s, bool timedOut, string? choice, string by = DesktopLoopSettle.ByPerson)
     {
         if (s.IsTerminal) return s;
         var cleared = s with { PendingWait = null };
@@ -582,7 +600,7 @@ public static class DesktopTriagePolicy
                 WriteLabels => Go(cleared with { ReasonCode = "labels_not_written" }, Unmark),
                 _ => Fail(cleared, "step_failed"),
             },
-            "answer" or "answered" => Go(cleared, Fold),
+            "answer" or "answered" => Go(cleared with { Said = DesktopAuthors.Add(s.Said, "answers to the clarifying questions", by) }, Fold),
             "needs-human" or "needs_human" => ToLabels(cleared, "user_asked_for_human"),
             // skip (and anything else): carry on with the issue as written and note it.
             _ => Go(cleared with { Assumed = true }, Criteria),
@@ -599,6 +617,7 @@ public static class DesktopTriagePolicy
             // Triage never starts work. It names desktop-debug for whoever starts work on the issue.
             // v1 clients keep the unit complete.
             NextWorkflowId = s.IsAtLeastV2 && RoutesToDebug(s) ? DesktopDebugPolicy.WorkflowId : null,
+            AssumptionsJson = s.IsAtLeastV2 ? DesktopAssumptions.Json(s.Assumptions) : null,
         },
         Halt => new DesktopStepDirective
         {
@@ -850,6 +869,7 @@ public static class DesktopTriagePolicy
             sb.Append("\nDecision so far: kind `").Append(s.Kind).Append("`, priority `").Append(s.Priority)
               .Append("`, automation `").Append(s.Automation).Append("`, split `")
               .Append(s.Split ? "true" : "false").Append("`.\n");
+        sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(s.Assumptions));
         if (s.IsRevision)
         {
             var attempt = Math.Max(Math.Max(s.ReviewRounds, s.SplitReviewRounds), s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0);

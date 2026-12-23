@@ -139,7 +139,8 @@ public class DesktopCodingAdvanceActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
-        var next = DesktopCodingPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
+        var next = DesktopCodingPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context),
+            ChildResultsJson.GetOrDefault(context));
         next = next with { ChildDeferrals = DesktopFileIssue.Carry(next.ChildDeferrals, ChildResultsJson.GetOrDefault(context)) };
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, current.SelfReviewLoop, next.SelfReviewLoop);
@@ -172,7 +173,7 @@ public class DesktopCodingApplyHumanResponseActivity : CodeActivity
     {
         var current = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
         var next = DesktopCodingPolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context));
+            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context), DesktopAuthors.Of(context));
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);
         DesktopFileIssue.Record(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.FileIssue, current.Filing, next.Filing);

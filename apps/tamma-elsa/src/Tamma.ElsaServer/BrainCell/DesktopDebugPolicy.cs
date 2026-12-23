@@ -63,6 +63,18 @@ public sealed record DesktopDebugState
     /// spending a new round of attempts on it (port of tamma-desktop #538).</summary>
     public string? AnsweredResultCode { get; init; }
 
+    /// <summary>What Tamma chose where nobody stated a preference. Never the person's answers.</summary>
+    public IReadOnlyList<Assumption>? Assumptions { get; init; }
+
+    /// <summary>
+    /// The original request, only for a child of <c>desktop-coding</c>, which has it already. The report of a run
+    /// a person starts stays on the computer (<see cref="DesktopDebugPolicy.SafeIssueJson"/>).
+    /// </summary>
+    public string? OriginalRequest { get; init; }
+
+    /// <summary>Who gave each answer and asked for each change so far; never the text.</summary>
+    public IReadOnlyList<SaidAtWait> Said { get; init; } = Array.Empty<SaidAtWait>();
+
     // reproduce
     public int ReproAttempts { get; init; }
     public int MaxReproAttempts { get; init; } = DesktopDebugPolicy.DefaultMaxReproAttempts;
@@ -130,6 +142,9 @@ public sealed record DesktopDebugState
 
     /// <summary>The direction a stuck fix-review loop carries on with (Orchestrator or person), kept in later fix briefs.</summary>
     public string? LoopDirection { get; init; }
+
+    /// <summary>Who gave <see cref="LoopDirection"/>.</summary>
+    public string? LoopDirectionBy { get; init; }
 
     /// <summary>The fix review's open findings were deferred: known_issue | tech_debt (null when not).</summary>
     public string? DeferredAs { get; init; }
@@ -412,10 +427,13 @@ public static partial class DesktopDebugPolicy
         bool fileIssueSupported = false,
         string? protocolVersion = null,
         int intakeRoundLimit = MaxIntakeRounds,
-        int retryLimit = MaxRetries)
+        int retryLimit = MaxRetries,
+        IReadOnlyList<Assumption>? assumptions = null, string? originalRequest = null)
         => new()
         {
             Stage = Intake,
+            OriginalRequest = originalRequest,
+            Assumptions = assumptions,
             IntakeRoundLimit = Math.Clamp(intakeRoundLimit, 0, 10),
             RetryLimit = Math.Clamp(retryLimit, 0, 10),
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
@@ -432,8 +450,9 @@ public static partial class DesktopDebugPolicy
                     : Math.Clamp(waitTimeoutSeconds, 60, WaitForHumanResponseActivity.MaxTimeoutSeconds),
         };
 
-    /// <summary>The cell keeps a fixed marker in place of the bug report; the computer has the report.</summary>
-    public static string SafeIssueJson() => BrainCellWire.Serialize(new IssueContext { Title = "Desktop bug report" });
+    /// <summary>The cell keeps a fixed marker in place of the bug report, and what was assumed so far; the computer has the report.</summary>
+    public static string SafeIssueJson(IssueContext issue)
+        => BrainCellWire.Serialize(new IssueContext { Title = "Desktop bug report", Assumptions = issue.Assumptions });
 
     /// <summary>
     /// The receipt fields this flow reads, and nothing else (no notes, no document summaries).
@@ -493,6 +512,7 @@ public static partial class DesktopDebugPolicy
             Documents = receipt.Documents
                 .Select(doc => new DocumentSummary { Kind = doc.Kind, Sha256 = doc.Sha256.ToLowerInvariant(), ByteLen = doc.ByteLen })
                 .ToList(),
+            Assumptions = receipt.Assumptions,
             Debug = d is null ? null : new DebugReceipt
             {
                 Verdict = d.Verdict,
@@ -651,7 +671,8 @@ public static partial class DesktopDebugPolicy
                 + "\"Cloudflare Workers via wrangler dev\", staging or prod), what changed, and the evidence the user gave (logs and screenshots, "
                 + "as document references). Report debug.environment (local | target_runtime | staging | prod) and debug.verdict: `ready`, "
                 + $"or `clarify` with 1 to {DesktopRequirementsPolicy.MaxQuestions} plain questions in debug.questions when the report is too thin "
-                + "to reproduce. Keep the report on this computer and report it as one document.",
+                + "to reproduce. Keep the report on this computer and report it as one document."
+                + DesktopAssumptions.AskRule + DesktopAssumptions.RecordRule,
                 new List<string> { "debug.verdict and debug.environment reported", "bug report document reported" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Balanced, read) }),
             Gather => (BrainRole.Tester, ModelTier.Balanced,
@@ -720,7 +741,7 @@ public static partial class DesktopDebugPolicy
                 new List<string> { "review_approved reported" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read) }),
             Fix => (BrainRole.Implementer, ModelTier.Balanced,
-                FixGoal(s),
+                FixGoal(s) + DesktopAssumptions.RecordRule,
                 new List<string>
                 {
                     s.NoRepro ? "a regression test covers the root cause" : "the reproduction passes in the target runtime",
@@ -742,7 +763,8 @@ public static partial class DesktopDebugPolicy
                 + "a repair or migration exists if one is needed) and `traces` (the trace shows the fixed path). Read the diff against "
                 + "the root-cause document. Report debug.masking with every way the fix hides the symptom instead of removing the cause ("
                 + string.Join(" | ", MaskingCodes) + "; empty when none), debug.matches_root_cause (the diff changes what the document "
-                + "names), debug.repro_passed, tests_passed, and the commands with their summarized output as one evidence document.",
+                + "names), debug.repro_passed, tests_passed, and the commands with their summarized output as one evidence document."
+                + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
                 new List<string>
                 {
                     "repro and logs checked with commands",
@@ -756,7 +778,7 @@ public static partial class DesktopDebugPolicy
                 }),
             Review => (BrainRole.Reviewer, ModelTier.Frontier,
                 "Review the fix against the root-cause document and the regression test. Approve it, or list the changes it needs. "
-                + FixReviewRules + RecheckOnly(s),
+                + FixReviewRules + RecheckOnly(s) + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
                 new List<string> { "the fix removes the documented cause", "review_approved reported", "every finding in review_issues with a stable id" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read) }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
@@ -828,7 +850,7 @@ public static partial class DesktopDebugPolicy
         if (s.Rejection.Contains(DifferentApproach) && s.ReviewLoop is { } loop)
             sb.Append(' ').Append(DesktopReviewProgress.DifferentApproachNote(loop));
         if (s.Rejection.Contains(ReviewChanges) && !string.IsNullOrWhiteSpace(s.LoopDirection))
-            sb.Append(" Keep to this direction: ").Append(s.LoopDirection);
+            sb.Append(" Keep to this direction from the ").Append(DesktopAuthors.Name(s.LoopDirectionBy)).Append(": ").Append(s.LoopDirection);
         return sb.ToString();
     }
 
@@ -838,6 +860,8 @@ public static partial class DesktopDebugPolicy
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null, IsRevision = false };
+        if (DesktopAssumptions.Of(receiptJson) is { Count: > 0 } assumed)
+            next = next with { Assumptions = DesktopAssumptions.Merge(s.Assumptions, assumed) };
 
         // The file_issue step decides only whether the deferral was filed: the fix is done either way.
         if (s.Stage == FileIssue && s.Filing is { } filing)
@@ -1064,13 +1088,14 @@ public static partial class DesktopDebugPolicy
     /// The answer to a stuck fix-review loop's wait: a direction (back to fix), a re-plan (the cause may
     /// be wrong: a new hypothesis round), a deferral (complete, the findings deferred), or cancel.
     /// </summary>
-    private static DesktopDebugState AfterLoopSettleAnswer(DesktopDebugState s, ReviewSettle settle, PendingHumanWait wait, string choice, string? answer)
+    private static DesktopDebugState AfterLoopSettleAnswer(
+        DesktopDebugState s, ReviewSettle settle, PendingHumanWait wait, string choice, string? answer, string by)
     {
-        switch (DesktopLoopSettle.Answer(settle, wait, choice, answer))
+        switch (DesktopLoopSettle.Answer(settle, wait, choice, answer, by))
         {
             case LoopAnswer.Continue c:
             {
-                var extra = c.By == DesktopLoopSettle.ByOrchestrator
+                var extra = c.By != DesktopLoopSettle.ByPerson
                     ? new Dictionary<string, int>(s.SettleExtraRounds) { [Review] = (s.SettleExtraRounds.TryGetValue(Review, out var u) ? u : 0) + 1 }
                     : s.SettleExtraRounds;
                 var next = s with
@@ -1079,6 +1104,7 @@ public static partial class DesktopDebugPolicy
                     SettleExtraRounds = extra,
                     ReviewLoop = DesktopReviewProgress.AfterDirection(s.ReviewLoop),
                     LoopDirection = c.Direction,
+                    LoopDirectionBy = c.By,
                     Rejection = new[] { ReviewChanges },
                 };
                 if (!c.Replan) return Go(next, Fix);
@@ -1099,7 +1125,7 @@ public static partial class DesktopDebugPolicy
                     FixWhen = d.When,
                     DeferredBy = d.By,
                     DeferMessage = "Root cause found and fixed; the "
-                        + (d.By == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
+                        + DesktopAuthors.Name(d.By)
                         + (d.Kind == DesktopFindingRisk.TechDebt ? " deferred the review's open findings as tech debt" : " accepted the review's open findings as a known issue")
                         + (d.When == DesktopFindingRisk.WhenFixNext ? " (fix queued next)." : " (backlog)."),
                 };
@@ -1116,7 +1142,7 @@ public static partial class DesktopDebugPolicy
                 return LoopSettleWait(s, a.Settle, a.Prefix);
             case LoopAnswer.Cancel x:
                 return Terminal(s with { Settle = x.Settle }, Halt, "cancelled",
-                    "The person cancelled the run when the fix review loop could not go on by itself.");
+                    $"The {DesktopAuthors.Name(by)} cancelled the run when the fix review loop could not go on by itself.");
             default:
                 throw new InvalidOperationException("unknown loop answer");
         }
@@ -1159,7 +1185,8 @@ public static partial class DesktopDebugPolicy
     }
 
     /// <summary>The user's choice at a wait, or the wait's expiry.</summary>
-    public static DesktopDebugState ApplyHumanResponse(DesktopDebugState s, bool timedOut, string? choice, string? answer = null)
+    public static DesktopDebugState ApplyHumanResponse(
+        DesktopDebugState s, bool timedOut, string? choice, string? answer = null, string by = DesktopLoopSettle.ByPerson)
     {
         if (s.IsTerminal) return s;
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
@@ -1181,7 +1208,16 @@ public static partial class DesktopDebugPolicy
         // A stuck loop's settle first: its "retry" is the person's direction, not a "not done" answer.
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { Trigger: not null } loopSettle
             && DesktopLoopSettle.IsLoopWait(loopSettle, s.PendingWait))
-            return AfterLoopSettleAnswer(cleared, loopSettle, s.PendingWait, c, answer);
+            return AfterLoopSettleAnswer(cleared, loopSettle, s.PendingWait, c, answer, by);
+        cleared = cleared with
+        {
+            Said = c switch
+            {
+                ChoiceAnswer => DesktopAuthors.Add(s.Said, "answers to " + string.Join(", ", s.PendingWait.Questions?.Select(q => q.Id) ?? new[] { "the questions" }), by),
+                ChoiceMoreInfo or ChoiceRetry => DesktopAuthors.Add(s.Said, $"added what the {s.Stage} step needed", by),
+                _ => s.Said,
+            },
+        };
         if (c == ChoiceRetry)
             // The person answered a "not done" question: the counters start over and the flow carries on.
             // The answered result is kept, so the same result straight after it asks again at once.
@@ -1219,6 +1255,7 @@ public static partial class DesktopDebugPolicy
             Document = s.RootCause,
             Fix = s.Fix,
             RegressionTest = s.Reproduction,
+            AssumptionsJson = DesktopAssumptions.Json(s.Assumptions),
         },
         Halt => new DesktopStepDirective
         {
@@ -1544,6 +1581,8 @@ public static partial class DesktopDebugPolicy
             sb.Append(s.Rehypothesized && s.Rejection.Count > 0
                 ? $"\nThe fix for the last root cause kept being sent back ({string.Join(", ", s.Rejection)}). The cause may be wrong: look for another one."
                 : "\nThe independent reviewer did not accept the last root cause. Use the review on this computer.");
+        if (!string.IsNullOrWhiteSpace(s.OriginalRequest)) sb.Append("\n\n## Original request\n\n").Append(DesktopCyclePolicy.Truncate(s.OriginalRequest, 4_000)).Append('\n');
+        sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(s.Assumptions));
         if (s.IsRevision)
         {
             var attempt = s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0;

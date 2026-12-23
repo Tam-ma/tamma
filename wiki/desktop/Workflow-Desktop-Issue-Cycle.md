@@ -31,6 +31,16 @@ The push, pull-request and merge stages run with protocol v2. A v1 run completes
 
 The step text, checks and tool lists are in `DesktopCyclePolicy.StepFor` (`DesktopCyclePolicy.cs:255`).
 
+### The original request and the assumptions
+
+What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). The run starts with the list in `issue.assumptions`; `plan` and `implement` steps, and finished children, can add to it. Every brief shows the original issue and the list, marked as Tamma's own choices. `verify`, `review` and `accept` compare the result with the original request and the existing behaviour as well as the criteria. A criterion that rests on an assumption (`source: assumption`) and conflicts with either is a finding; at `accept` it is marked unmet.
+
+Children get the list too. When a child's instructions leave no room for the whole request, it gets the request in a section of its own.
+
+The plan approval and the final-acceptance question carry the list, and their text names the assumptions that may change existing behaviour. A run that asks neither shows them only in the body of `complete`; no question is added for them.
+
+An answer or a direction given at a question is shown with its author, the person, the Orchestrator or unknown (the client did not say), in every later brief of the run.
+
 ### Implement delegates coding
 
 The issue cycle is the general flow; coding happens in [Desktop Coding](Workflow-Desktop-Coding). The task kind comes from the triage label `tamma:<kind>`, the same kinds as the SaaS cycle's `FlowSwitchByKind`:
@@ -128,14 +138,14 @@ A denied or skipped push or pull request falls back to local merge. If the merge
 
 | Input | Type | Description |
 |-------|------|-------------|
-| `issueJson` | string | The wire `IssueContext`: title, summary, labels, language |
+| `issueJson` | string | The wire `IssueContext`: title, summary, labels, language, and `assumptions` (optional) |
 | `protocolVersion` | string | Selects the v1 or v2 cycle behavior |
 
 The bridge also sets instance properties: tenant, pool, run id, workflow id, pack version and the issue.
 
 ## Outputs
 
-`brainOutcome` records `completed`, `escalated` or `halted`. The v2 terminal directive and run event distinguish `not_delivered` from completion.
+`complete` has a body with `assumptions` when the run has any. `brainOutcome` records `completed`, `escalated` or `halted`. The v2 terminal directive and run event distinguish `not_delivered` from completion.
 
 ## Events
 

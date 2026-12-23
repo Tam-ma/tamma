@@ -134,6 +134,8 @@ public class DesktopCyclePrepareStepActivity : Activity
     {
         var state = DesktopCyclePolicy.Deserialize(CycleStateJson.Get(context));
         StageId.Set(context, state.Stage);
+        DesktopAssumptions.SetOnWait(context, state.PendingWait is { } open && DesktopCyclePolicy.ShowsAssumptions(state.Stage, open.Kind)
+            ? DesktopCyclePolicy.ParseIssue(state.IssueJson).Assumptions : null);
 
         if (state.IsTerminal)
         {
@@ -264,7 +266,7 @@ public class DesktopCycleApplyHumanResponseActivity : CodeActivity
         var choice = Choice.GetOrDefault(context);
         var answer = Answer.GetOrDefault(context);
 
-        var next = DesktopCyclePolicy.ApplyHumanResponse(current, timedOut, choice, answer);
+        var next = DesktopCyclePolicy.ApplyHumanResponse(current, timedOut, choice, answer, DesktopAuthors.Of(context));
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopCyclePolicy.RootWorkflowId, current.Settle, next.Settle);
         DesktopFileIssue.Record(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.FileIssue, current.Filing, next.Filing);
