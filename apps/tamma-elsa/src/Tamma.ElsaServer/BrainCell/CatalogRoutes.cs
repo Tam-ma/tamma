@@ -209,8 +209,8 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
 
     private static void Only(Dictionary<string, JsonElement> fields, params string[] known)
     {
-        if (fields.Keys.Any(k => !known.Contains(k, StringComparer.Ordinal)))
-            throw new FormatException($"only {string.Join(", ", known)} may be used together here");
+        if (fields.Keys.FirstOrDefault(k => !known.Contains(k, StringComparer.Ordinal)) is { } other)
+            throw new FormatException($"only {string.Join(", ", known)} may be used together here, not '{JsonEncodedText.Encode(other)}'");
     }
 
     private static string Text(Dictionary<string, JsonElement> fields, string name)

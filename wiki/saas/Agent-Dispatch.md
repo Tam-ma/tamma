@@ -114,7 +114,11 @@ The agent's report can make a run fail. It can never make one pass: `success` al
 
 **The provider key.** From runner 1.27.0 the agent runs as a user of its own on the job's machine, without `sudo` and without Docker. The model provider's key is held by a small proxy that another user runs. The agent gets the proxy's address, not the key. The proxy passes on only calls to the model, only to the address set in the workflow file on the default branch, and stops when the agent's step ends. Only the key of the provider in use is given to the run.
 
-**Every run needs runner 1.27.0**, on the dispatched branch and on the default branch. Tamma reads the version before it dispatches; an older runner, or one it cannot read, is refused with `RUNNER_OUTDATED`. See [upgrading](GitHub-Integration#upgrading-to-runner-1270).
+**Tests that need Docker or `sudo`** cannot run in the agent's job. The run names each one ("needs Docker, which is not available in the agent's job; CI runs it") and counts it as neither passed nor failed, so it causes no extra turn and no failed run. CI on the pushed commit decides.
+
+**The network.** From runner 1.28.0 the agent, the project's tests and the scan reach only GitHub, the package registries the project uses, Tamma's server, the machine itself and the model provider (through the proxy). The repository or organization variable `TAMMA_ALLOWED_HOSTS` adds addresses, for example `db.example.com:5432 *.example.org`. A database step needs its database there. Refused addresses are recorded and shown as a warning in the run, in its summary and in the issue comment.
+
+**Every run needs runner 1.28.0**, on the dispatched branch and on the default branch. Tamma reads the version before it dispatches; an older runner, or one it cannot read, is refused with `RUNNER_OUTDATED`. See [upgrading](GitHub-Integration#upgrading-to-runner-1280).
 
 ## A structured report from a run
 

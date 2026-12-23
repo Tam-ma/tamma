@@ -82,7 +82,7 @@ The cycle uses the same commit again later: see "Only the judged commit is merge
 
 ## When the runner is too old
 
-The scan needs runner 1.27.0 on the base branch. If the runner is older, the scan is not dispatched. The workflow reports `unavailable` with `runnerOutdated = true`, and the pull request comment says how to upgrade. The cycle then hands the issue to a person instead of ending in an error. See [GitHub Integration](GitHub-Integration) for the upgrade steps.
+The scan needs runner 1.28.0 on the base branch. If the runner is older, the scan is not dispatched. The workflow reports `unavailable` with `runnerOutdated = true`, and the pull request comment says how to upgrade. The cycle then hands the issue to a person instead of ending in an error. See [GitHub Integration](GitHub-Integration) for the upgrade steps.
 
 ## Inputs
 

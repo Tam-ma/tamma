@@ -97,6 +97,11 @@ jobs:
         # A made-up provider and key on this machine, and two throwaway users; no network.
         run: bash apps/tamma-elsa/runner/github-actions/tests/agent-user.test.sh
 
+      - name: Test the runner's limited network
+        # The list and the gate; then what a throwaway user can reach (github.com,
+        # registry.npmjs.org) and what not (example.com, bare addresses, DNS, UDP).
+        run: bash apps/tamma-elsa/runner/github-actions/tests/agent-network.test.sh
+
       - name: Test the runner partial push after a provider limit
         run: bash apps/tamma-elsa/runner/github-actions/tests/partial-push.test.sh
 

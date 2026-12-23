@@ -280,13 +280,30 @@ import xml.etree.ElementTree as ET
 fmt, report, log, cap, name_chars = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
 # Each test's last result, by its full name (a retried test counts once).
 results = {}
+# Failed tests that could not run here: the agent's user has no Docker and no sudo.
+# They are neither passed nor failed; CI runs them. {name: "docker" | "sudo"}
+unavailable = {}
+NEEDS = (
+    ("docker", re.compile(r"Cannot connect to the Docker daemon|permission denied while trying to connect to the docker"
+        r"|Docker is either not running or misconfigured|DockerUnavailableException|Could not find a valid Docker environment"
+        r"|Could not find a working container runtime strategy|Error while fetching server API version|rootless Docker not found"
+        r"|(?:unix|EACCES|ENOENT):? /var/run/docker\.sock|docker: (?:command )?not found|spawn docker ENOENT", re.I)),
+    ("sudo", re.compile(r"sudo: a (?:password|terminal) is required|is not in the sudoers file|sudo: (?:command )?not found", re.I)),
+)
 
-def add(kind, name):
+def needs(text):
+    return next((what for what, rx in NEEDS if text and rx.search(text)), None)
+
+def add(kind, name, text=""):
     if not name:
         return
     name = " ".join(str(name).split())
     if name:
         results.pop(name, None)
+        unavailable.pop(name, None)
+        what = needs(text) if kind == "failed" else None
+        if what:
+            kind, unavailable[name] = "skipped", what
         results[name] = kind
 
 def local(tag):
@@ -315,11 +332,12 @@ def jest(path):
         for a in results_:
             name = "%s > %s" % (file, a.get("fullName") or a.get("title") or "")
             status = a.get("status")
-            add("passed" if status == "passed" else "failed" if status == "failed" else "skipped", name)
+            add("passed" if status == "passed" else "failed" if status == "failed" else "skipped", name,
+                "\n".join(str(m) for m in a.get("failureMessages") or []))
         # A file that failed outside its tests (it did not load, or a hook
         # failed) counts as one failed test named by the file.
         if suite.get("status") == "failed" and not any(a.get("status") == "failed" for a in results_):
-            add("failed", file)
+            add("failed", file, str(suite.get("message") or suite.get("failureMessage") or ""))
 
 def junit(path):
     # node --test puts each describe() or parent test around its cases as a
@@ -346,7 +364,7 @@ def junit(path):
             if key in seen and rank[seen[key]] >= rank[kind]:
                 return
             seen[key] = kind
-            add(kind, name)
+            add(kind, name, "\n".join((k.get("message") or "") + "".join(k.itertext()) for k in el if local(k.tag) in ("failure", "error")))
             return
         inner = suites + [el.get("name")] if tag == "testsuite" and el.get("name") else suites
         for child in el:
@@ -380,16 +398,19 @@ def trx(folder):
             cls = classes.get(r.get("testId"))
             if name and cls and not name.startswith(cls + "."):
                 name = "%s.%s" % (cls, name)
-            add("passed" if outcome == "passed" else "failed" if outcome in TRX_FAILED else "skipped", name)
+            add("passed" if outcome == "passed" else "failed" if outcome in TRX_FAILED else "skipped", name,
+                "\n".join("".join(k.itertext()) for k in r.iter() if local(k.tag) == "ErrorInfo"))
 
 def go(path):
-    packages, failed_pkgs = {}, set()
+    packages, failed_pkgs, said = {}, set(), {}
     for e in objects(path):
         action, test, pkg = e.get("Action"), e.get("Test"), e.get("Package") or ""
+        if action == "output":
+            said[(pkg, test)] = (said.get((pkg, test), "") + str(e.get("Output") or ""))[-20000:]
         if action not in ("pass", "fail", "skip"):
             continue
         if test:
-            add({"pass": "passed", "fail": "failed", "skip": "skipped"}[action], "%s.%s" % (pkg, test))
+            add({"pass": "passed", "fail": "failed", "skip": "skipped"}[action], "%s.%s" % (pkg, test), said.get((pkg, test), ""))
             if action == "fail":
                 failed_pkgs.add(pkg)
         else:
@@ -397,7 +418,7 @@ def go(path):
     # A package that fails with no failed test (a build failure) counts as one failed test.
     for pkg, action in packages.items():
         if action == "fail" and pkg not in failed_pkgs:
-            add("failed", pkg)
+            add("failed", pkg, said.get((pkg, None), ""))
 
 def libtest(path):
     for e in objects(path):
@@ -405,7 +426,7 @@ def libtest(path):
             continue
         kind = {"ok": "passed", "failed": "failed", "ignored": "skipped"}.get(e.get("event"))
         if kind:
-            add(kind, e.get("name"))
+            add(kind, e.get("name"), str(e.get("stdout") or ""))
 
 COLOUR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 LINES = [
@@ -415,12 +436,15 @@ LINES = [
 ]
 
 def lines(path):
-    for line in open(path, encoding="utf-8", errors="replace"):
-        line = COLOUR.sub("", line)
+    text = COLOUR.sub("", open(path, encoding="utf-8", errors="replace").read())
+    # cargo prints what each failed test wrote in a block of its own.
+    said = {m.group(1): m.group(2) for m in re.finditer(r"^---- (.+?) stdout ----\n(.*?)(?=^---- |^failures:|\Z)", text, re.S | re.M)}
+    for line in text.splitlines():
         for rx, name_group, word_group, kinds in LINES:
             m = rx.match(line)
             if m:
-                add(kinds[m.group(word_group)], m.group(name_group))
+                name = m.group(name_group)
+                add(kinds[m.group(word_group)], name, line + "\n" + said.get(name, ""))
                 break
 
 source = "report"
@@ -441,6 +465,13 @@ if not results:
     if not results:
         # A report that was read and lists no tests is a measured zero.
         source = "report" if read else "none"
+        # ... unless the command never got to its tests because of what is missing here.
+        try:
+            missing = needs(open(log, encoding="utf-8", errors="replace").read())
+        except OSError:
+            missing = None
+        if missing:
+            source, unavailable[""] = "none", missing
 
 # Counted by full name; the lists hold at most `cap` names of `name_chars`
 # characters (0: whole names).
@@ -454,6 +485,8 @@ print(json.dumps({
     "reason": "nothing_readable" if source == "none" else None,
     "counts": counts,
     "passed": names("passed"), "failed": names("failed"), "skipped": names("skipped"),
+    # name "": the test command itself.
+    "unavailable": [{"name": n[:name_chars] if name_chars > 0 else n, "needs": w} for n, w in unavailable.items()][:cap],
 }))
 PY
 }
@@ -511,12 +544,29 @@ measure_tests() {
   parsed="$(parse_test_report "$fmt" "$out" "$log" 1000000 0 2>/dev/null)" || parsed=""
   printf '%s' "$parsed" | jq -e 'type == "object"' >/dev/null 2>&1 \
     || parsed='{"source":"none","reason":"parser_failed","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'
+  needs_note "$parsed" "$cmd" >> "$tailf"
   printf '%s' "$parsed" | jq -c --arg phase "$phase" --arg format "$fmt" --argjson code "$code" \
       --argjson timed_out "$timed_out" --rawfile tail "$tailf" \
-      '{phase: $phase, source, reason, format: $format, exit_code: $code, timed_out: $timed_out, counts, passed, failed, skipped, tail: $tail}' \
+      '{phase: $phase, source, reason, format: $format, exit_code: $code, timed_out: $timed_out, counts, passed, failed, skipped, unavailable: (.unavailable // []), tail: $tail}' \
       > "$full" 2>/dev/null || printf '{}' > "$full"
-  jq -c --argjson cap "$MAX_TEST_NAMES" 'def names: [.[0:$cap][] | .[0:200]]; .passed |= names | .failed |= names | .skipped |= names' "$full" || true
+  jq -c --argjson cap "$MAX_TEST_NAMES" 'def names: [.[0:$cap][] | .[0:200]]; .passed |= names | .failed |= names | .skipped |= names | del(.unavailable)' "$full" || true
   echo "Tests (${phase}): $(printf '%s' "$parsed" | jq -r '"\(.counts.passed) passed, \(.counts.failed) failed, \(.counts.skipped) skipped (\(.source))"' 2>/dev/null)." >> "$LOG"
+  needs_note "$parsed" "$cmd" >> "$LOG"
+  # After green also in the Actions run itself (stdout is the measurement).
+  [ "$phase" != green ] || needs_note "$parsed" "$cmd" | sed 's/^/::notice::/' >&2
+}
+
+# One plain line for each thing the tests needed and this job does not have.
+# $1 = the parsed report, $2 = the test command. Nothing when all could run.
+needs_note() {
+  local what label names
+  for what in docker sudo; do
+    names="$(printf '%s' "$1" | jq -c --arg w "$what" '[(.unavailable // [])[] | select(.needs == $w) | .name]' 2>/dev/null)" || return 0
+    [ "$names" != "[]" ] || continue
+    case "$what" in docker) label=Docker ;; *) label=sudo ;; esac
+    if [ "$names" = '[""]' ]; then names="The test command ($2)"; else names="Not run here: $(note_names "$names")"; fi
+    printf '%s: needs %s, which is not available in the agent'"'"'s job; CI runs it. Counted as neither passed nor failed.\n' "$names" "$label"
+  done
 }
 
 # ── Red and green checks (port of tamma-desktop #553/#574) ─────────────────
@@ -564,7 +614,11 @@ red_verdict() {
     [($r.passed // [])[] | select($ran[.] | not)] as $new_passing |
     [$new_passing[] | select(guard)] as $guards |
     [$new_passing[] | select(guard | not)] as $already_passing |
-    (($b.source // "none") == "none" or ($r.source // "none") == "none") as $unmeasured |
+    # New tests that need Docker or sudo cannot fail here for the right reason: nothing is proven or refused by them.
+    ([($r.unavailable // [])[].name | select($ran[.] | not)] | length > 0) as $new_elsewhere |
+    (($b.source // "none") == "none" or ($r.source // "none") == "none"
+      or ($new_elsewhere and ([$new_failing[] | select(guard | not)] | length) == 0
+          and ($broken | length) == 0 and ($already_passing | length) == 0)) as $unmeasured |
     [ (if $unmeasured then "not_measured" else empty end),
       (if $unmeasured or ([$new_failing[] | select(guard | not)] | length) > 0 then empty else "no_failing_test" end),
       (if $unmeasured or ($broken | length) == 0 then empty else "broke_old_tests" end),
@@ -582,9 +636,12 @@ green_verdict() {
   jq -cn --slurpfile red "$1" --slurpfile g "$2" '
     $red[0] as $red | ($g[0] // {}) as $g |
     (reduce ($g.passed // [])[] as $x ({}; .[$x] = true)) as $passing |
-    [($red.new_failing + $red.guards)[] | select($passing[.] | not)] as $failing |
+    (reduce ($g.unavailable // [])[] as $x ({}; .[$x.name] = true)) as $elsewhere |
+    [($red.new_failing + $red.guards)[] | select($passing[.] | not)] as $not_passing |
+    [$not_passing[] | select(($elsewhere[.] or $elsewhere[""]) | not)] as $failing |
     if $red.outcome != "passed" then {outcome: "unverified", failing: []}
     elif ($failing | length) > 0 then {outcome: "failed", failing: $failing}
+    elif ($not_passing | length) > 0 then {outcome: "unverified", failing: []}
     else {outcome: "passed", failing: []} end'
 }
 
@@ -2138,6 +2195,10 @@ missing_tool_instructions() {
   echo "MISSING_TOOL: <program> — <why it could not be installed>"
   echo
   echo "Tamma then asks the person once what to do."
+  echo
+  echo "Docker and \`sudo\` are not available in this job, and cannot be installed. Do not stop for them. A test that needs one of them cannot run here: do not start Docker, and do not skip, change or delete the test. Say in your report which test it is, and that it needs Docker (or sudo), which is not available in the agent's job; CI runs it. It counts as neither passed nor failed. Wherever these instructions say the tests must pass, that means the tests that can run here."
+  echo
+  echo "This job can reach only GitHub, the package registries this project uses, this machine itself (127.0.0.1) and what the repository's owner allowed. A refused connection ends at once. Do not look for a way around it: say in your report which address the work needs. The run shows refused addresses to the owner."
   program="$(jq -r '.missingTool.program // empty | strings' "${TAMMA_DIR}/plan.json" 2>/dev/null | one_line 80 || true)"
   answer="$(jq -r '.missingTool.answer // empty | strings' "${TAMMA_DIR}/plan.json" 2>/dev/null | one_line 20 || true)"
   note="$(jq -r '.missingTool.note // empty | strings' "${TAMMA_DIR}/plan.json" 2>/dev/null | one_line 1000 || true)"
@@ -2175,6 +2236,11 @@ stop_if_missing_tool() {
   text="$(printf '%s' "${BASH_REMATCH[1]}" | one_line 500 || true)"
   while [[ "$text" == *[\`*\ ] ]]; do text="${text%?}"; done
   [ -n "$text" ] || return 0
+  # Asking the person about these would change nothing: the work goes on, and CI judges it.
+  if [[ "$(printf '%s' "$text" | tr '[:upper:]' '[:lower:]')" =~ ^(docker|podman|testcontainers|sudo)([^a-z0-9]|$) ]]; then
+    echo "The agent says it needs ${text}. That is not available in the agent's job; CI runs what needs it." >> "$LOG"
+    return 0
+  fi
   printf 'missing_tool\n' > "${TAMMA_DIR}/failure-kind"
   fail 70 "missing-tool: ${text}"
 }

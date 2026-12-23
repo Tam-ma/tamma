@@ -65,7 +65,7 @@ artifacts, so there the pipeline's conclusion decides.
 The delivery job runs even when the agent's job failed, was cancelled or ran
 out of time, so such a run still reports a result.
 
-**Upgrade.** Every installation must move to 1.27.0: Tamma refuses to dispatch
+**Upgrade.** Every installation must move to 1.28.0: Tamma refuses to dispatch
 any task to an older runner (`RUNNER_OUTDATED`). Install it with
 `POST /api/v1/repos/{owner}/{repo}/runner/install` (`upgrade: true`) or
 `install-runner.sh --upgrade`, merge it into the default branch, and merge the
@@ -107,7 +107,49 @@ checkout back. **What changes for your project:** tests and setup that need
 `sudo`, `apt` or Docker (Testcontainers, for example) do not work in the agent's
 job. They still run in your CI on the pushed commit.
 
+A test that fails only because of that is counted as neither passed nor failed.
+The run names it: "needs Docker, which is not available in the agent's job; CI
+runs it". It never causes another turn or a failed run, also when the whole test
+command needs Docker: the red and green checks then say `unverified`, and your CI
+decides. The runner recognises it by the error in the test's own report.
+
 `tests/agent-user.test.sh` checks this with a made-up provider and key.
+
+## The agent's job reaches only listed addresses (runner 1.28.0+)
+
+`agent-network.sh` limits what the agent's user can reach: the agent, the
+project's tests and the scan. The runner's own steps are not limited.
+
+| Allowed | Which |
+|---|---|
+| The model provider | through the key proxy only |
+| GitHub | `github.com`, `api.github.com`, `codeload.github.com`, `*.githubusercontent.com`, `ghcr.io`, `*.pkg.github.com`, and your GitHub server if it is another one |
+| Package registries | npm always (the agent's CLI comes from there). NuGet, PyPI, crates.io, Go, Maven and Gradle, RubyGems, Packagist, pub.dev and Hex when the repository has their package files |
+| Tamma | the server of the run's live channel |
+| The machine itself | `127.0.0.1`: dev servers and test databases |
+| What you add | the repository or organization variable `TAMMA_ALLOWED_HOSTS` |
+
+`TAMMA_ALLOWED_HOSTS` is a list separated by spaces, commas or new lines. An entry
+is `name`, `name:port`, `*.name` (every name below it) or an IPv4 address. Without
+a port it means 443 and 80. An entry that cannot be read stops the run before the
+agent starts. **A `db-*` run needs its database here**, for example
+`db.example.com:5432`, and so does a private package registry.
+
+A working branch cannot change the list: it is a variable, and the fixed names are
+in the pinned script. The branch's package files only choose among the public
+registries above.
+
+How it works: the machine's firewall (iptables) sends every connection of the
+agent's user to a small program, the gate, which a user of its own runs. The gate
+connects it when the name is on the list and otherwise ends it. Name look-ups are
+answered on the machine and never sent on. Everything that is not TCP, and IPv6,
+is refused. TLS is passed on unopened, so the gate sees names, not contents.
+
+Each refused address is recorded with the number of tries, and shown as a warning
+in the run, in the run's summary, and in the issue comment.
+
+What it does not do: a listed address is allowed whatever is sent to it, GitHub and
+the public registries included.
 
 ## Secret files are never committed
 
@@ -177,6 +219,7 @@ dead end this template removes.
 | Name | Kind | Required | Meaning |
 |---|---|---|---|
 | `ANTHROPIC_API_KEY` | secret | yes, for `claude-code` | The provider's key. Only the key proxy on your runner holds it: the agent cannot read it, and Tamma never sends, receives, or logs it |
+| `TAMMA_ALLOWED_HOSTS` | variable | no | Addresses the agent's job may reach besides the standard ones, for example `db.example.com:5432 *.example.org`. See above |
 | `TAMMA_RUNNER_LABEL` | variable | no | `runs-on` label of the agent's job, for self-hosted runners (default `ubuntu-latest`) |
 | `TAMMA_PUSH_RUNNER_LABEL` | variable | no | `runs-on` label of the delivery job (default `ubuntu-latest`, whatever `TAMMA_RUNNER_LABEL` says). See below |
 | `TAMMA_RUNNER_TIMEOUT_MINUTES` | variable | no | Budget of the agent's job (default `30`). The delivery job has its own 15 minutes |
@@ -204,8 +247,9 @@ beyond GitHub. If your organization cannot use GitHub's runners, set
 `TAMMA_PUSH_RUNNER_LABEL` to a label that only the delivery job's machines have,
 or to ephemeral runners, which take one job and are then thrown away.
 
-**The agent's machine needs Linux, `python3` and passwordless `sudo` for the
-runner's user** (runner 1.27.0+), to make the agent's own user. Without them the
+**The agent's machine needs Linux, `python3`, `iptables`, `setfacl` (package `acl`)
+and passwordless `sudo` for the runner's user** (runner 1.28.0+), to make the
+agent's own user and limit its network. Without them the
 run stops before the agent starts and says so. Docker's socket must not be open
 to every user. Tools the project needs must be installed for every user of the
 machine, not in the runner user's home. The proxy connects to the provider
@@ -368,9 +412,9 @@ also names the commit that was scanned. The runner and Tamma both check that the
 branch is still at that commit; a report for another commit is not used, and the
 scan is unavailable.
 
-**When the base branch's runner is older than 1.27.0** Tamma cannot scan or
+**When the base branch's runner is older than 1.28.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.27.0 to enable code review and security scan" with the upgrade
+runner to 1.28.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 

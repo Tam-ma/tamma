@@ -1788,6 +1788,11 @@ public sealed class InternalStep
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ReviewVote { get; init; }
 
+    /// <summary>The client refuses every action above a read in the model's turn. Only ever <c>true</c>; <see cref="AfterCalls"/> keep their own rules.</summary>
+    [JsonPropertyName("read_only")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ReadOnly { get; init; }
+
     /// <summary>
     /// The client runs this review once per role, each on its own, and sends one receipt with <c>result</c>
     /// (<c>approved</c> or <c>rejected</c>) and <c>votes</c>. None of them may be the agent that did the work.
@@ -2372,6 +2377,12 @@ public static class BrainCellCapabilities
     /// start a flow that publishes a release for it.
     /// </summary>
     public const string ReleasePublish = "release_publish";
+
+    /// <summary>
+    /// The client refuses every action above a read in a step with <c>read_only</c>. One without it would ignore the
+    /// field and let the step change something, so the cell does not start such a flow for it.
+    /// </summary>
+    public const string ReadOnlySteps = "read_only_steps";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;

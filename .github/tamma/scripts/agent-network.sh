@@ -88,7 +88,7 @@ list() {
       problem "TAMMA_ALLOWED_HOSTS has an entry that is no address: '${entry//[^A-Za-z0-9.:*\/_-]/?}'. Write name, name:port or *.name."
     fi
     printf '%s\n' "$entry" | tr '[:upper:]' '[:lower:]'
-  done < <(allowed | tr -s ' \t\r\n' '\n\n\n\n' | sed '/^$/d') | sort -u
+  done < <(allowed | tr -s '[:space:]' '\n' | sed '/^$/d') | sort -u
 }
 
 # ── The gate ──────────────────────────────────────────────────────────────

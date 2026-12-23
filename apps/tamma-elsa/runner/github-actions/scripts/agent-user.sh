@@ -278,7 +278,7 @@ start() {
   [ "$(uname -s)" = Linux ] || problem "The agent's job needs a Linux runner."
   as_root true 2>/dev/null \
     || problem "The runner's user needs passwordless sudo, to run the agent as a user of its own. See 'Self-hosted runners' in the runner README."
-  for tool in runuser useradd userdel setsid pkill getent git; do
+  for tool in runuser useradd userdel setsid pkill getent git python3; do
     command -v "$tool" >/dev/null 2>&1 || [ -x "/usr/sbin/$tool" ] \
       || problem "The runner machine has no '$tool', which the agent's job needs."
   done
@@ -332,7 +332,7 @@ start() {
     port="$(printf '%s\n' "$PROVIDER_KEY" \
       | as_user "$PROXY_USER" /usr/bin/env -i PATH=/usr/bin:/bin python3 -I "${bin}/key-proxy.py" "$address")" || port=""
     case "$port" in
-      ''|*[!0-9]*) problem "The key proxy did not start. It needs python3, and a key that is one line of text." ;;
+      ''|*[!0-9]*) problem "The key proxy did not start. The key must be one line of text." ;;
     esac
     echo "TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:${port}" >> "$GITHUB_ENV"
     echo "The provider key is held by the key proxy."

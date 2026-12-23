@@ -40,7 +40,7 @@ public static partial class CatalogFlowPolicy
     internal static bool ReachesOutside(CatalogStageSpec stage)
         => CallsChange(stage) || (!stage.IsGate
             && (!string.IsNullOrWhiteSpace(stage.ActionKey) || !string.IsNullOrWhiteSpace(stage.HumanApprovalAction)
-                || stage.ProofKind == CatalogProofKinds.ActionDone || ReachOutside(stage.AllowedTools)));
+                || stage.ProofKind == CatalogProofKinds.ActionDone || (stage.ReadOnly != true && ReachOutside(stage.AllowedTools))));
 
     /// <summary>Editing files stays in the worktree. A shell, or a tool nobody knows, can do anything.</summary>
     internal static bool ReachOutside(IEnumerable<string>? tools)
