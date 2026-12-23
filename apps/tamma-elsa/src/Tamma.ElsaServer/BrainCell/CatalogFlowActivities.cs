@@ -202,7 +202,8 @@ public class AdvanceCatalogFlow : CodeActivity
     {
         var current = CatalogFlowPolicy.Deserialize(StateJson.Get(context));
         var answered = CatalogFlowPolicy.IsAwaitingApproval(current);
-        if (answered && CatalogFlowPolicy.PendingApprovalOf(current) is { TimeoutSeconds: WaitForHumanResponseActivity.NoTimeout })
+        if (answered ? CatalogFlowPolicy.PendingApprovalOf(current) is { TimeoutSeconds: WaitForHumanResponseActivity.NoTimeout }
+            : CatalogFlowPolicy.WaitsForChecks(current.CurrentStage))
         {
             // Retention left the run alone while it waited; its age counts again from now.
             var time = context.GetService<TimeProvider>() ?? TimeProvider.System;

@@ -94,12 +94,13 @@ public class BrainCellCallTests
     public void The_list_covers_every_git_action_a_coded_flow_sends()
     {
         var sent = new[] { "commit", "push", "open_pull_request", "merge", "stage", "hygiene-check", "propose", "apply", "git-commit-push.commit", "git-commit-push.push" };
-        CatalogCalls.KeysOf("git_action").Should().BeEquivalentTo(sent);
+        // Only a catalog flow merges on the code host.
+        CatalogCalls.KeysOf("git_action").Should().BeEquivalentTo(sent.Append("merge_pull_request"));
         CatalogCalls.KeysOf("tracker_action").Should().BeEquivalentTo("triage.mark", "labels.write", "split.create", "triage.unmark", "file_issue",
             "tracker.issue.create", "tracker.issue.comment", "tracker.issue.label", "tracker.doc.publish", "forge.pr.comment", "forge.pr.review.comment",
-            "git.branch.delete.local", "git.release.publish", "worktree.create", "worktree.remove.clean");
+            "git.branch.delete.local", "git.release.publish", "forge.pr.checks.wait", "preview.teardown", "worktree.create", "worktree.remove.clean");
         CatalogCalls.KeysOf("git_action").Where(k => new CatalogCall { Type = "git_action", Key = k }.Delivers)
-            .Should().BeEquivalentTo("push", "open_pull_request", "merge", "git-commit-push.push");
+            .Should().BeEquivalentTo("push", "open_pull_request", "merge", "merge_pull_request", "git-commit-push.push");
     }
 
     [TestCase(""" "type": "shell", "key": "run" """, "is not a call type")]
@@ -213,6 +214,7 @@ public class BrainCellCallTests
     [TestCase("push")]
     [TestCase("open_pull_request")]
     [TestCase("merge")]
+    [TestCase("merge_pull_request")]
     [TestCase("git-commit-push.push")]
     public void A_refused_delivery_ends_as_not_delivered(string key)
     {
