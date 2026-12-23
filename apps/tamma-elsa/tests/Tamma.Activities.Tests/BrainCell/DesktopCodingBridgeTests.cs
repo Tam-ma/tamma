@@ -189,12 +189,12 @@ public class DesktopCodingBridgeTests
         var r = await NextAsync((await Bridge(b => b.StartAsync(start, default))).Value!, P.Design, Ok(P.Design));
         r = await NextAsync(r, P.Red, Red());
         for (var i = 1; i < P.DefaultMaxGreenAttempts; i++)
-            r = await NextAsync(r, P.Green, new StepReceipt { Status = ReceiptStatus.Failed });
+            r = await NextAsync(r, P.Green, new StepReceipt { Status = ReceiptStatus.Failed, TestsPassed = false });
         r = await NextAsync(r, P.Green, new StepReceipt { Status = ReceiptStatus.Blocked });
 
         r = (await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!;
         Execute(r, P.Green);
-        r = await NextAsync(r, P.Green, new StepReceipt { Status = ReceiptStatus.Failed });
+        r = await NextAsync(r, P.Green, new StepReceipt { Status = ReceiptStatus.Failed, TestsPassed = false });
         if (marked) r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.ReasonCode.Should().Be("needs_debug");
         else Execute(r, P.Green);
     }
@@ -247,6 +247,33 @@ public class DesktopCodingBridgeTests
         r = (await AnswerAsync(r, P.ChoiceApproveRedEdit, AnsweredBy.User)).Value!;
         Execute(r, P.Refactor);
         (await EventsAsync(r.ElsaInstanceId)).Should().ContainSingle(e => e.Choice == P.ChoiceApproveRedEdit).Which.AnsweredBy.Should().Be(AnsweredBy.User);
+    }
+
+    /// <summary>A client that can answer <c>red_tests_edited</c> gets it for a change nobody explained; another one gets a question it knows.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Passing_tests_with_an_unexplained_change_are_asked_about(bool declared)
+    {
+        var start = Start(P.WorkflowId, Context(), capability: declared ? BrainCellCapabilities.RedTestsEdited : null);
+        var r = await NextAsync((await Bridge(b => b.StartAsync(start, default))).Value!, P.Design, Ok(P.Design));
+        r = await NextAsync(r, P.Red, Red());
+        for (var i = 0; i < P.DefaultMaxGreenAttempts; i++)
+            r = await NextAsync(r, P.Green, new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded, TestsPassed = true,
+                Coding = new CodingReceipt { Checks = AllDone(P.Green), RedTestsSha256 = new string('b', 64) },
+            });
+
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.ReasonCode.Should().Be(declared ? P.RedTestsEdited : "retries_exhausted");
+        (await ActiveAsync()).Runs.Single().StageLabel.Should().Be(declared
+            ? "A test change was refused: waiting for you" : "Out of attempts: waiting for you");
+        if (declared)
+        {
+            (await AnswerAsync(r, P.ChoiceApproveRedEdit, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+            Execute((await AnswerAsync(r, P.ChoiceApproveRedEdit, AnsweredBy.User)).Value!, P.Refactor);
+        }
+        else Execute((await AnswerAsync(r, "retry", AnsweredBy.User)).Value!, P.Green).Brief.Should().Contain("Restore them");
     }
 
     [TestCase(false)]
@@ -404,7 +431,7 @@ public class DesktopCodingBridgeTests
         c = await NextAsync(c, P.Design, Ok(P.Design));
         c = await NextAsync(c, P.Red, Red());
         for (var i = 0; i < P.DefaultMaxGreenAttempts; i++)
-            c = await NextAsync(c, P.Green, new StepReceipt { Status = ReceiptStatus.Failed });
+            c = await NextAsync(c, P.Green, new StepReceipt { Status = ReceiptStatus.Failed, TestsPassed = false });
         c.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be("needs_debug");
 
         var fanIn = await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
@@ -743,7 +770,7 @@ public class DesktopCodingBridgeTests
         => new() { TenantId = tenant, SeatId = seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
 
     private static InternalCellStartRequest Start(
-        string workflowId, RunContext? context = null, string protocol = "v2", string title = "Add CSV export", List<string>? labels = null, bool marked = false) => new()
+        string workflowId, RunContext? context = null, string protocol = "v2", string title = "Add CSV export", List<string>? labels = null, bool marked = false, string? capability = null) => new()
     {
         RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(),
@@ -751,7 +778,7 @@ public class DesktopCodingBridgeTests
         Issue = new IssueContext { Title = title, Summary = "Export the orders list as CSV.", Labels = labels ?? new() },
         ProtocolVersion = protocol,
         RunContext = context,
-        Capabilities = marked ? new() { BrainCellCapabilities.MarkedAnswers } : null,
+        Capabilities = marked ? new() { BrainCellCapabilities.MarkedAnswers } : capability is null ? null : new() { capability },
     };
 
     private async Task<InternalCellDirectiveResponse> StartAsync()

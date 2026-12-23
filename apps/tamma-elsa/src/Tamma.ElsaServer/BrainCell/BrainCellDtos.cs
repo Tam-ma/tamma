@@ -2485,6 +2485,12 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string MarkedAnswers = "marked_answers";
 
+    /// <summary>
+    /// The person can answer the <c>desktop-coding</c> question <c>red_tests_edited</c> in the client, also when nobody explained
+    /// the change to the tests. One without it is asked <c>retries_exhausted</c> or <c>blocked</c> there.
+    /// </summary>
+    public const string RedTestsEdited = "red_tests_edited";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }

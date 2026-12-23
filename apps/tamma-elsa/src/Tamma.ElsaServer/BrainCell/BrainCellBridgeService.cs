@@ -484,6 +484,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 properties[PropCatalogFlow] = "true";
             if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Acceptance))
                 input[DesktopStepMailbox.InputAcceptanceSupported] = true;
+            if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.RedTestsEdited))
+                input[DesktopStepMailbox.InputRedTestsEditedSupported] = true;
             // file_issue is a v2+ directive: a v1 run never gets it, whatever the client declared.
             if (BrainCellProtocolVersion.IsAtLeastV2(protocolVersion) && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.FileIssue))
             {

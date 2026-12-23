@@ -377,10 +377,10 @@ public class DesktopCodingPolicyTests
     public void The_third_green_failure_hands_off_even_when_mixed_with_verify_failures()
     {
         var s = Walk(Start(protocol: "v1"), (Design, Ok(Design)), (Red, RedOk()), (Green, GreenOk()), (Refactor, RefactorOk()));
-        s = P.Advance(s, W.OutcomeNeedsRevision, Ok(P.Verify));   // 1: verify fails
-        s = P.Advance(s, W.OutcomeNeedsRevision, Ok(P.Green));    // 2: green fails
+        s = P.Advance(s, W.OutcomeNeedsRevision, Failing(P.Verify));   // 1: verify fails
+        s = P.Advance(s, W.OutcomeNeedsRevision, Failing(P.Green));    // 2: green fails
         s.Stage.Should().Be(P.Green);
-        s = P.Advance(s, W.OutcomeNeedsRevision, Ok(P.Green));    // 3
+        s = P.Advance(s, W.OutcomeNeedsRevision, Failing(P.Green));    // 3
         s.ReasonCode.Should().Be("needs_debug");
     }
 
@@ -487,9 +487,9 @@ public class DesktopCodingPolicyTests
     public void The_green_cap_is_policy_and_configurable()
     {
         var s = AtGreen(Start(protocol: "v1", maxGreen: 2));
-        s = P.Advance(s, W.OutcomeFailed, null);
+        s = P.Advance(s, W.OutcomeFailed, Failing(P.Green));
         s.Stage.Should().Be(P.Green);
-        s = P.Advance(s, W.OutcomeFailed, null);
+        s = P.Advance(s, W.OutcomeFailed, Failing(P.Green));
         s.ReasonCode.Should().Be("needs_debug", "the second failure spends a budget of 2");
     }
 
@@ -562,9 +562,12 @@ public class DesktopCodingPolicyTests
 
     private static DesktopCodingState FailGreen(DesktopCodingState s, int times)
     {
-        for (var i = 0; i < times; i++) s = P.Advance(s, W.OutcomeNeedsRevision, Ok(P.Green));
+        for (var i = 0; i < times; i++) s = P.Advance(s, W.OutcomeNeedsRevision, Failing(P.Green));
         return s;
     }
+
+    /// <summary>The client's own run of the tests fails.</summary>
+    private static string Failing(string stage) => P.ReceiptJsonFor(stage, new StepReceipt { Status = ReceiptStatus.Failed, TestsPassed = false })!;
 
     private static CodingCheck Check(string id, string status, string evidence) => new() { Id = id, Status = status, Evidence = evidence };
 
