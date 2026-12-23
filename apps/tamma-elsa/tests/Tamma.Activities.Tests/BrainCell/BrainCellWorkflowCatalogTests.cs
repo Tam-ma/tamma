@@ -22,7 +22,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class BrainCellWorkflowCatalogTests
 {
     private const string Push = """ "call": {"type": "git_action", "key": "push"} """;
-    private static readonly string[] AllCapabilities = { "full_v3", "for_each", "calls_and_fill", "seats", "for_each_flows", "stage_prompts", "data_calls", "release_publish", "read_only_steps", "pr_delivery", "preview_teardown" };
+    private static readonly string[] AllCapabilities = { "full_v3", "for_each", "calls_and_fill", "seats", "for_each_flows", "stage_prompts", "data_calls", "release_publish", "read_only_steps", "pr_delivery", "preview_teardown", "local_flows" };
 
     private CellPool _pool;
     private TestCell _cell = null!;
@@ -240,6 +240,24 @@ public class BrainCellWorkflowCatalogTests
             SampleSubFlows.File("sample-child", Flow("", S("a"), S("b", call, "bookkeeping"))));
         (await CatalogAsync()).Keys.Should().Equal("adr", "plan", "research");
         (await CatalogAsync(capabilities: AllCapabilities.Where(c => c != "data_calls").ToArray())).Keys.Should().Equal("adr");
+    }
+
+    [Test]
+    public async Task A_client_without_local_flows_sees_no_flow_that_needs_it_also_in_a_child()
+    {
+        const string prepare = """ "call": {"type": "tracker_action", "key": "local_flow.run", "params": {"flow": "run.worktrees.prepare"}} """;
+        const string named = """
+            "reads_stages": ["a"], "call": {"type": "tracker_action", "key": "local_flow.run", "params": {"flow": "run.worktrees.prepare", "repository": {"fill": "{a.repo}"}}}
+            """;
+        await CellAsync(
+            SampleSubFlows.File("adr", Flow("", S("a"))),
+            SampleSubFlows.File("plan", Flow("", S("a", """ "output": {"local": {"repo": {"max_chars": 100}}} """), S("b", named, "bookkeeping"))),
+            SampleSubFlows.File("research", Flow("", S("list"), Sub("run", "sample-child", Plain + """, "for_each": {"from_stage": "list", "max": 8} """))),
+            SampleSubFlows.File("sample-child", Flow("", S("prepare", prepare, "bookkeeping"))));
+        var all = await CatalogAsync();
+        all.Keys.Should().Equal("adr", "plan", "research");
+        all["plan"].DeliversChanges.Should().BeFalse("a checkout delivers nothing");
+        (await CatalogAsync(capabilities: AllCapabilities.Where(c => c != "local_flows").ToArray())).Keys.Should().Equal("adr");
     }
 
     [Test]

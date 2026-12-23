@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 18,
+  "engine_version": 19,
   "engines": [
     {
       "engine": 1,
@@ -292,6 +292,19 @@
         "git_action merge_pull_request",
         "tracker_action forge.pr.checks.wait",
         "tracker_action preview.teardown"
+      ]
+    },
+    {
+      "engine": 19,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "tracker_action local_flow.run"
       ]
     }
   ],
@@ -2417,6 +2430,53 @@
               ]
             }
           }
+        },
+        {
+          "key": "local_flow.run",
+          "since_engine": 19,
+          "changes_something": false,
+          "delivers": false,
+          "params": {
+            "flow": {
+              "type": "text",
+              "required": true,
+              "fill": false,
+              "values": [
+                "run.worktrees.prepare"
+              ]
+            }
+          },
+          "flows": [
+            {
+              "flow": "run.worktrees.prepare",
+              "since_engine": 19,
+              "capability": "local_flows",
+              "params": {
+                "repository": {
+                  "type": "text",
+                  "required": false,
+                  "fill": true,
+                  "fill_only": true,
+                  "from_target": true,
+                  "max_chars": 100
+                }
+              },
+              "result": {
+                "branch": {
+                  "type": "text",
+                  "required": true
+                },
+                "checkout_id": {
+                  "type": "text",
+                  "required": true
+                },
+                "repository": {
+                  "type": "text",
+                  "required": true
+                }
+              }
+            }
+          ]
         },
         {
           "key": "preview.teardown",
