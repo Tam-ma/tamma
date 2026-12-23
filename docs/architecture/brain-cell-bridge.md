@@ -180,8 +180,18 @@ The three filters are optional and only narrow the list. Response (newest first,
 ```
 
 - `waiting_for` is `human` (`decision` is `await_human`), `step` (`decision` is `execute`, the
-  step to run) or `children` (no `decision`; `child_instance_ids` plus `children`, one entry
-  per unfinished child in the same shape, each with its own step and `bookmark_token`).
+  step to run) or `children` (no `decision`; the three fields below).
+- The wait in `decision` is the one `next-step` answered, with every field it had there:
+  also `binds`, `question_fill`, `questions_from`, `reads_stages`, `action_key`, `assumed`,
+  `allow_auto_answer` and `answer_stays_local`. `expires_at_ms` is 0 when the wait has no deadline.
+- A run that waits for children has:
+  - `child_instance_ids`: every child of the open stage.
+  - `children`: one entry per unfinished child that waits for something, in the same shape as a
+    root and nested, each with its own step or wait and `bookmark_token`.
+  - `child_states`: `{child_run_id, state, target?}` per unfinished child. `state` is `running` or
+    `waiting_for_person` (also when a child of that child waits for one). A stage with `for_each`
+    also lists its finished children, as `ended`, and gives each child's `target`. In any other
+    stage a child that is in `child_instance_ids` but not here has finished.
 - `round` is the number of question rounds (`desktop-requirements`) or hypothesis rounds
   (`desktop-debug`); 0 for other workflows.
 - Only unfinished root runs of the caller's tenant **and** seat in this pool are listed. Anyone
