@@ -111,7 +111,7 @@ public sealed class StatusAnswerGuardTests
         access.Setup(a => a.GetReadScopeAsync(UserId, TenantId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new RepositoryReadScope("member", false, ["acme/vault"]));
 
-        var (sources, _) = await Gather(Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>(), access.Object), "What happened lately?");
+        var (sources, _) = await Gather(Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>(), access.Object), "What's the status?");
 
         sources.Should().HaveCount(shown ? 1 : 0);
     }
