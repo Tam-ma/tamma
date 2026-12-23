@@ -25,7 +25,7 @@ export function InstallError(): JSX.Element {
   const reason = params.get('reason');
   const explanation = reason !== null && Object.hasOwn(EXPLANATIONS, reason) ? EXPLANATIONS[reason] : undefined;
   const retry = connectInstallationPath(params.get('installation_id'));
-  const primary = 'px-4 py-2 text-sm font-medium text-on-action bg-action rounded-md';
+  const primary = 'border border-transparent px-4 py-2 text-sm font-medium text-on-action bg-action rounded-md';
   const secondary = 'px-4 py-2 text-sm font-medium text-gray-700 border border-gray-300 rounded-md';
 
   return (
