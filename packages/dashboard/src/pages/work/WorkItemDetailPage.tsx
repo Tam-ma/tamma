@@ -16,6 +16,7 @@ import {
   formatPriorityLabel,
   formatStatusLabel,
   formatTimestamp,
+  humanizeCode,
   statusTone,
   TRIAGE_ISSUE_TYPES,
   TRIAGE_PRIORITIES,
@@ -450,7 +451,7 @@ export function WorkItemDetailPage(): JSX.Element {
               <option value="">None</option>
               {TRIAGE_ISSUE_TYPES.map((t) => (
                 <option key={t} value={t}>
-                  {t}
+                  {humanizeCode(t)}
                 </option>
               ))}
             </select>
@@ -566,7 +567,6 @@ export function WorkItemDetailPage(): JSX.Element {
       <div className="rounded-lg border border-gray-200 bg-white p-5 dark:border-gray-700 dark:bg-gray-900">
         <WorkItemTimeline
           events={timeline?.events ?? []}
-          issueId={timeline?.issueId ?? item.key}
           hasMore={timeline?.hasMore ?? false}
           loadingMore={loadingMoreTimeline}
           onLoadMore={() => void handleLoadMoreTimeline()}

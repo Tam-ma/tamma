@@ -21,9 +21,9 @@ describe('AssigneePicker (Story 44-6 Tests 11 & 12 / AC7 / D10)', () => {
     expect(screen.getByRole('option', { name: /u-alice/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /u-bob/i })).toBeInTheDocument();
 
-    // Degradation note explicitly explains repo-scoped eligibility is not configured
+    // Degradation note says in plain words that the list is not narrowed
     const note = screen.getByTestId('assignee-source-note');
-    expect(note).toHaveTextContent(/repo-scoped eligibility is not yet configured/i);
+    expect(note).toHaveTextContent(/everyone in your organization, including people who may not have access to this repository/i);
   });
 
   it('resolver_source_shows_no_note (Test 12)', () => {

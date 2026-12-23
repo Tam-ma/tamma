@@ -5,17 +5,23 @@
  * Interleaves tracker events (WORKITEM.*, PROJECT.*, ITERATION.*) with foreign
  * workflow families (DOCUMENT.*, APPROVAL.*, ESCALATION.*) sharing the same
  * `issueId`. Foreign families are rendered read-only and visibly labelled as
- * "Workflow activity".
+ * "Workflow activity". Each event reads in plain words; its raw name and data are
+ * under "Details", for support.
  */
 
 import type { JSX } from 'react';
 import { Link } from 'react-router-dom';
 import type { WorkItemTimelineEventResponse } from '../../services/tracker/tracker-api-client.js';
-import { formatTimestamp, isTrackerEventType } from './work-format.js';
+import {
+  formatEventTitle,
+  formatStatusLabel,
+  formatTimestamp,
+  humanizeCode,
+  isTrackerEventType,
+} from './work-format.js';
 
 export interface WorkItemTimelineProps {
   events: WorkItemTimelineEventResponse[];
-  issueId?: string;
   hasMore?: boolean;
   loadingMore?: boolean;
   onLoadMore?: () => void;
@@ -29,43 +35,40 @@ function extractRunId(evt: WorkItemTimelineEventResponse): string | null {
   return null;
 }
 
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
+/** What the event says beyond its title, in words. The rest of its data is under "Details". */
 function summarizePayload(evt: WorkItemTimelineEventResponse): string | null {
   const data = evt.data ?? {};
-  if (typeof data.from === 'string' && typeof data.to === 'string') {
-    const actor = typeof data.actor === 'string' ? ` (by ${data.actor})` : '';
-    return `${data.from} → ${data.to}${actor}`;
+  const [from, to] = [text(data.from), text(data.to)];
+  if (from && to) {
+    const actor = text(data.actor);
+    const by = actor ? ` (by ${actor === 'loop' ? 'Tamma' : actor})` : '';
+    return `${formatStatusLabel(from)} → ${formatStatusLabel(to)}${by}`;
   }
-  if (typeof data.title === 'string' && data.title.length > 0) {
-    return data.title;
+  // A person's own words with their decision.
+  const said = text(data.title) ?? text(data.feedback) ?? text(data.note);
+  if (said) return said;
+  const reason = text(data.reason);
+  // `model-decision` only says that the model decided, which the Orchestrator's label says already.
+  if (reason && reason !== 'model-decision') {
+    return /^[a-z0-9]+([_-][a-z0-9]+)*$/.test(reason) ? humanizeCode(reason) : reason;
   }
-  if (typeof data.reason === 'string' && data.reason.length > 0) {
-    return data.reason;
-  }
-  if (typeof data.documentType === 'string' && data.documentType.length > 0) {
-    return `Document: ${data.documentType}`;
-  }
-  const keys = Object.keys(data);
-  if (keys.length === 0) return null;
-  return JSON.stringify(data);
+  const documentType = text(data.documentType) ?? text(evt.tags?.documentType);
+  return documentType ? `Document: ${humanizeCode(documentType)}` : null;
 }
 
 export function WorkItemTimeline({
   events,
-  issueId,
   hasMore = false,
   loadingMore = false,
   onLoadMore,
 }: WorkItemTimelineProps): JSX.Element {
   return (
     <section aria-label="Work item timeline" data-testid="work-item-timeline">
-      <div className="mb-3 flex items-center justify-between">
-        <h2 className="text-base font-semibold text-gray-900 dark:text-gray-100">Timeline</h2>
-        {issueId && (
-          <span className="text-xs text-gray-500 dark:text-gray-400">
-            Join key: <code className="font-mono">{issueId}</code>
-          </span>
-        )}
-      </div>
+      <h2 className="mb-3 text-base font-semibold text-gray-900 dark:text-gray-100">Timeline</h2>
 
       {events.length === 0 ? (
         <p className="rounded-md border border-dashed border-gray-200 p-4 text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">
@@ -92,9 +95,9 @@ export function WorkItemTimeline({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <code className="text-xs font-semibold text-gray-900 dark:text-gray-100">
-                      {evt.type}
-                    </code>
+                    <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                      {formatEventTitle(evt.type, evt.data ?? {})}
+                    </h3>
                     {!isTracker && (
                       <span
                         data-testid={`workflow-activity-badge-${evt.id}`}
@@ -108,7 +111,7 @@ export function WorkItemTimeline({
                     dateTime={evt.createdAt}
                     className="text-xs text-gray-500 dark:text-gray-400"
                   >
-                    #{evt.sequenceNumber} · {formatTimestamp(evt.createdAt)}
+                    {formatTimestamp(evt.createdAt)}
                   </time>
                 </div>
 
@@ -133,6 +136,20 @@ export function WorkItemTimeline({
                     </Link>
                   </div>
                 )}
+
+                <details className="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                  <summary className="w-fit cursor-pointer hover:text-gray-700 dark:hover:text-gray-200">
+                    Details
+                  </summary>
+                  <p className="mt-1">
+                    Event <code className="break-all font-mono">{evt.type}</code>, number {evt.sequenceNumber}
+                  </p>
+                  {Object.keys(evt.data ?? {}).length > 0 && (
+                    <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono">
+                      {JSON.stringify(evt.data, null, 2)}
+                    </pre>
+                  )}
+                </details>
               </li>
             );
           })}

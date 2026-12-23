@@ -59,8 +59,8 @@ const STATUS_LABELS: Record<WorkItemStatus, string> = {
   triage: 'Triage',
   backlog: 'Backlog',
   ready: 'Ready',
-  in_progress: 'In Progress',
-  in_review: 'In Review',
+  in_progress: 'In progress',
+  in_review: 'In review',
   blocked: 'Blocked',
   done: 'Done',
   cancelled: 'Cancelled',
@@ -121,4 +121,81 @@ export function isTrackerEventType(eventType: string): boolean {
     eventType.startsWith('PROJECT.') ||
     eventType.startsWith('ITERATION.')
   );
+}
+
+/** Upper-case parts of event names and codes that people know in that form. */
+const ACRONYMS: ReadonlySet<string> = new Set(['ai', 'api', 'ci', 'id', 'llm', 'pr', 'ui', 'url']);
+
+/** `human-required`, `implementation_plan` or `ImplementationPlan` as words: "Human required". */
+export function humanizeCode(code: string): string {
+  const words = code
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[\s._-]+/)
+    .filter((w) => w.length > 0)
+    .map((w) => (w === 'workitem' ? 'work item' : ACRONYMS.has(w) ? w.toUpperCase() : w))
+    .join(' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+const EVENT_TITLES: Readonly<Record<string, string>> = {
+  'WORKITEM.CREATED.SUCCESS': 'Created',
+  'WORKITEM.UPDATED.SUCCESS': 'Details changed',
+  'WORKITEM.STATUS_CHANGED.SUCCESS': 'Status changed',
+  'WORKITEM.REPARENTED.SUCCESS': 'Parent changed',
+  'WORKITEM.MOVED.SUCCESS': 'Order changed',
+  'WORKITEM.COMMITTED.SUCCESS': 'Added to an iteration',
+  'WORKITEM.UNCOMMITTED.SUCCESS': 'Removed from its iteration',
+  'WORKITEM.LINKED.SUCCESS': 'Linked to an outside issue',
+  'WORKITEM.DELETED.SUCCESS': 'Deleted',
+  'APPROVAL.REQUESTED': 'Decision requested',
+  'APPROVAL.REQUEST.FAILED': 'Decision request failed',
+  'APPROVAL.DECISION.EXPIRED': 'Decision time ran out',
+  'DOCUMENT.PRODUCED.SUCCESS': 'Document written',
+  'DOCUMENT.PRODUCED.FAILED': 'Document could not be written',
+  'DOCUMENT.VALIDATED.SUCCESS': 'Document checked',
+  'DOCUMENT.VALIDATED.FAILED': 'Document check failed',
+  'DOCUMENT.REENTERED': 'Work on the document resumed',
+  'DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED': 'A person must decide',
+  'ESCALATION.TRIGGERED': 'Escalated',
+  'TASK.ASSIGNED.SUCCESS': 'Task assigned',
+  'TASK.COMPLETED.SUCCESS': 'Task completed',
+};
+
+/** What a decision came to. Only `accept` may read as an approval. */
+const DECISION_TITLES: Readonly<Record<string, string>> = {
+  accept: 'Approved',
+  'request-revision': 'Changes requested',
+  reject: 'Rejected',
+  escalate: 'Escalated',
+};
+
+const DISPOSITION_TITLES: Readonly<Record<string, string>> = {
+  resolved: 'Escalation resolved',
+  overridden: 'Escalation overridden',
+  abandoned: 'Escalation closed without a decision',
+};
+
+function lookUp(map: Readonly<Record<string, string>>, key: unknown): string | undefined {
+  return typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
+/** An event's name in plain words. An unknown type is read from its name: `FOO.BAR_DONE.SUCCESS` is "Foo bar done". */
+export function formatEventTitle(type: string, data: Record<string, unknown> = {}): string {
+  switch (type) {
+    case 'APPROVAL.PROVIDED':
+      return lookUp(DECISION_TITLES, data.decisionKind) ?? 'Decision made';
+    case 'ESCALATION.RESOLVED':
+      return lookUp(DISPOSITION_TITLES, data.disposition) ?? 'Escalation closed';
+    case 'ORCHESTRATOR.DECISION.MADE': {
+      if (data.routing === 'assign-to-role') return 'Given to a person';
+      const decided =
+        lookUp(DECISION_TITLES, data.decisionKind) ?? lookUp(DISPOSITION_TITLES, data.decisionKind);
+      return decided ? `Orchestrator: ${decided}` : 'Orchestrator decision';
+    }
+    case 'WORKITEM.ASSIGNED.SUCCESS':
+      return data.toAssignee ? 'Assigned' : 'Unassigned';
+    default:
+      return lookUp(EVENT_TITLES, type) ?? (humanizeCode(type.replace(/\.SUCCESS$/, '')) || 'Event');
+  }
 }

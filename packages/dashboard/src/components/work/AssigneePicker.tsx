@@ -2,8 +2,8 @@
  * AssigneePicker — assignee selector wired to GET /api/work-items/assignable
  * with honest degradation rendering (Story 44-6 AC7 / D10).
  *
- * When `source === 'tenant-membership'`, renders a one-line note that
- * repo-scoped eligibility is not yet configured. When `source === 'audience-resolver'`
+ * When `source === 'tenant-membership'`, the list is not
+ * narrowed to the repository, and a one-line note says so. When `source === 'audience-resolver'`
  * (post-39-20), renders no note.
  */
 
@@ -75,7 +75,8 @@ export function AssigneePicker({
           data-testid="assignee-source-note"
           className="mt-1 text-xs text-amber-700 dark:text-amber-300"
         >
-          Showing tenant members — repo-scoped eligibility is not yet configured.
+          This list is everyone in your organization, including people who may not have access to this
+          repository.
         </p>
       )}
     </div>

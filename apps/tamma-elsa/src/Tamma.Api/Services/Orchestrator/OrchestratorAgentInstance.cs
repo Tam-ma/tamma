@@ -880,7 +880,9 @@ public sealed class OrchestratorAgentInstance
 
             var replyText = turn.Success && !string.IsNullOrWhiteSpace(turn.ResponseText)
                 ? turn.ResponseText.Trim()
-                : $"Unable to answer right now: {turn.ErrorMessage ?? "empty response"}";
+                : OrchestratorTurnFailure.ChatText(turn.ErrorCode);
+            if (!turn.Success)
+                _logger.LogWarning("The Orchestrator's chat turn failed for tenant {TenantId}: {Code}", _tenantId, turn.ErrorCode);
 
             var reply = new AgentConversationMessage(
                 message.ConversationId,
