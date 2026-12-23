@@ -95,15 +95,30 @@ agent gets that address (`TAMMA_PROVIDER_ADDRESS`), never the key. The proxy
 - sends to one address only, `TAMMA_ANTHROPIC_ADDRESS` in `tamma-agent.yml` **on the
   default branch**. The value on a working branch is not used. It must be `https`,
   or a server on the runner itself (`http://127.0.0.1:PORT`), for tests;
-- logs nothing, and stops as soon as the agent's step ends.
+- answers only this run's agent: every call must carry a random value made for the run
+  (`TAMMA_PROXY_TOKEN`), which the agent's CLI sends as its key;
+- refuses a call that asks the provider to open an address: web fetch tools,
+  `mcp_servers`, and images or documents given by URL. The provider's web search works;
+- logs nothing, stops as soon as the agent's step ends, and ends by itself after the
+  job's time limit. The step fails when a process of its user is left.
 
 Only the key of the provider in use is given to the run: a scan and a `mock` run
 get none. While the agent runs it can use the model through the proxy, so its use
 still counts on your key.
 
+Before the agent starts, the same step takes other users' write access away from
+`/usr`, `/opt`, `/etc`, the runner's home, its programs, actions and tool cache, and
+every folder on the `PATH`, with what is in them and what their links lead to. It then
+checks as the agent's user that none of them can be written, and stops the run if one
+can. On GitHub's own machines `/usr` and `/opt` are made read-only for the rest of the
+job instead: they hold hundreds of thousands of such files. So a run cannot install programs for the whole machine: the agent installs into
+the checkout or its home. The runner's own scripts find programs only in `/usr/sbin`,
+`/usr/bin`, `/sbin` and `/bin`.
+
 The agent's user has its own home and temp folder, no `sudo` and no Docker. The
 job's last step ends whatever it left running, removes both users and gives the
-checkout back. **What changes for your project:** tests and setup that need
+checkout back. When a job was killed before that, the first step of the next job on
+the machine does it. **What changes for your project:** tests and setup that need
 `sudo`, `apt` or Docker (Testcontainers, for example) do not work in the agent's
 job. They still run in your CI on the pushed commit.
 
@@ -111,7 +126,13 @@ A test that fails only because of that is counted as neither passed nor failed.
 The run names it: "needs Docker, which is not available in the agent's job; CI
 runs it". It never causes another turn or a failed run, also when the whole test
 command needs Docker: the red and green checks then say `unverified`, and your CI
-decides. The runner recognises it by the error in the test's own report.
+decides. The runner recognises it by the test's own error in the report, never by what
+the test printed; for the whole command it takes a failed exit and the last error line.
+A test that passed at the start commit and now fails this way counts as failed.
+`result.json` `unavailable` lists each one (`name`, `needs`: `docker` or `sudo`), Tamma
+records it on the `AGENT_RUN.RECEIVED` event, and the issue comment names the first five.
+When the agent itself says it needs Docker or `sudo` (`MISSING_TOOL`), the run goes on
+and the list says so too.
 
 `tests/agent-user.test.sh` checks this with a made-up provider and key.
 
@@ -214,8 +235,9 @@ or to ephemeral runners, which take one job and are then thrown away.
 runner's user** (runner 1.27.0+), to make the agent's own user. Without them the
 run stops before the agent starts and says so. Docker's socket must not be open
 to every user. Tools the project needs must be installed for every user of the
-machine, not in the runner user's home. The proxy connects to the provider
-directly; it does not use `HTTPS_PROXY`.
+machine, not in the runner user's home. The run takes other users' write access away
+from the machine's program folders (see above) and leaves it that way. The machine must
+reach the provider directly: the proxy does not use `HTTPS_PROXY`.
 
 Set `TAMMA_RUNNER_LABEL`, and make sure the runner images have `git` (2.38 or
 newer for the delivery job), `jq`, `node` (22+, agent's job only), and ideally `gh`. Without `jq` the run still produces a schema-complete
@@ -422,7 +444,10 @@ For these tasks, and `review-migration`, nothing is committed or pushed, and the
 runner posts no issue comment. The agent writes counts to `.tamma/report.json`, never
 row values. `TAMMA_DB_CREDENTIAL` is redacted from logs like every other
 secret-named variable. The files of `write-migration` are pushed
- to its `tamma/` branch.
+to its `tamma/` branch. That run tests the migration up, down and up on an empty database
+the agent starts as itself, with a database program that is on the machine (GitHub's
+machines have PostgreSQL). Without one, the report says that the round trip was not
+tried, and it counts as failed.
 
 The project's database needs its own backups. Before a write or a migration in
 staging or prod the agent reports the newest backup; without one from the last

@@ -35,7 +35,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check unavailable"
 
 # Tamma reads at most this many changed files, and a result of at most 4 MB.
 MAX_FILES=2000
@@ -100,7 +100,7 @@ plain_result() { # <error: fixed text>
   "error_message": "$1",
   "agent_log_summary": null, "tokens_used": 0, "duration_seconds": ${DURATION}, "agent_provider": "$(safe "$PROVIDER")",
   "agent_version": null, "review": null, "security_scan": null, "report": null, "hygiene": null,
-  "failure_kind": null, "phases": null, "agent_model": null, "tests": null, "test_check": null
+  "failure_kind": null, "phases": null, "agent_model": null, "tests": null, "test_check": null, "unavailable": null
 }
 EOF
 }
@@ -149,6 +149,7 @@ if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(wc -c < "$file")" -le "$MAX_REPORT
       phases: (.phases | maybe(list(object and (.phase | text) and (.ms | whole(1000000000000))))),
       tests: (.tests | maybe(list(object))),
       test_check: (.test_check | maybe(object)),
+      unavailable: (.unavailable | maybe(list(object and (.name | text) and (.needs | text)))),
       conflicts: (.conflicts | maybe(list(object and (.path | text) and (.status | text))))
     } | [to_entries[] | select(.value | not) | .key] | join(", ")' "$file" 2>/dev/null)" || unreadable="all"
   if [ -n "$unreadable" ]; then
@@ -565,7 +566,8 @@ jq -n \
       else null end),
     agent_model: ($r.agent_model | text(120)),
     tests: (if $details then ($r.tests | if type == "array" then . else null end) else null end),
-    test_check: (if $details then ($r.test_check | object) else null end)
+    test_check: (if $details then ($r.test_check | object) else null end),
+    unavailable: (if $details then ($r.unavailable | if type == "array" and length > 0 then .[0:100] else null end) else null end)
   }' > "${WORK}/result.json" || return 1
   # The key set must be exactly the contract, and Tamma must be able to read it.
   jq -e --arg keys "$TAMMA_RESULT_KEYS" '(keys_unsorted | sort) == ($keys | split(" ") | sort)' "${WORK}/result.json" >/dev/null \

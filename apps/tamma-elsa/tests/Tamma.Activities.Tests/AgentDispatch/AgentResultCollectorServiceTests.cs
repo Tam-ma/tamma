@@ -176,6 +176,15 @@ public class AgentResultCollectorServiceTests
     }
 
     [Test]
+    public void Unavailable_TravelsOnTheWire_AndReachesTheResult()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":true,"unavailable":[{"name":"a > db","needs":"docker"}]}""");
+        AgentResultCollectorService.MapResponse(parsed!, "claude-code").Unavailable
+            .Should().Equal(new AgentUnavailable("a > db", "docker"));
+    }
+
+    [Test]
     public void TestCheck_TravelsOnTheWire_AndReachesTheResult()
     {
         var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(

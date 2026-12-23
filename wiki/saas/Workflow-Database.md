@@ -80,7 +80,7 @@ UPDATE / DELETE
 MIGRATION
   -> branch (branch-creation, reuse)
   -> agent run: developer / write-migration
-       plan, up and down files, round trip (up, down, up) on a throwaway database
+       plan, up and down files, round trip (up, down, up) on an empty database
   -> round trip failed -> back to the writer (at most 2 retries)
   -> agent run: senior_developer / review-migration (data-loss review)
        concerns -> back to the writer (at most 2 retries)
@@ -137,7 +137,7 @@ Runner **1.27.0** or later is needed on GitHub; other platforms are refused (`ca
 
 - `db-read`, `db-dry-run`, `db-write`, `db-apply` and `review-migration` run in the agent's job, whose token can only read and whose checkout keeps no credentials. They hand over no changes, nothing is pushed and no issue comment is posted by the runner.
 - `TAMMA_DB_CREDENTIAL` is set only for `db-*` tasks, and only from one of those ten secrets. The workflow lists their names one by one, so the job gets no other repository secret this way.
-- `write-migration` runs in the same job; the delivery job pushes its files to the `tamma/` branch.
+- `write-migration` runs in the same job; the delivery job pushes its files to the `tamma/` branch. The agent tests the migration on an empty database it starts as itself, with a database program that is on the machine (GitHub's machines have PostgreSQL). There is no Docker. Without such a program it reports `roundTrip: "fail"` and says in `detail` that it was not tried.
 - Database steps and `review-migration` never load the branch's `.claude/settings.json` (no repository hooks).
 - Result redaction also removes the password part of a connection-string secret on its own. A report that contains it is dropped.
 

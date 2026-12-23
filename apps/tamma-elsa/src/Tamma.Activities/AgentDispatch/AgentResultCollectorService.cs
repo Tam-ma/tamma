@@ -127,6 +127,7 @@ public sealed class AgentResultCollectorService : IAgentResultCollectorService
             AgentModel: ModelIds.IsModelId(response.AgentModel) ? response.AgentModel : null,
             Tests: response.Tests,
             TestCheck: response.TestCheck,
+            Unavailable: response.Unavailable,
             ExactCheck: response.ExactCheck,
             CommitShaFromResult: response.CommitShaFromResult);
     }

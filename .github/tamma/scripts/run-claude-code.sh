@@ -198,8 +198,26 @@ record_tests() {
   local line
   line="$(measure_tests "$1" "$2" "${3:-$1}")" || line=""
   [ -z "$line" ] || TEST_LINES="${TEST_LINES}${line}"$'\n'
+  write_tests_file
+  [ "$1" = baseline ] || keep_unavailable "${3:-$1}"
+}
+write_tests_file() {
   [ -n "$TESTS_FILE" ] || return 0
   { rm -rf "$TESTS_FILE" && printf '%s' "$TEST_LINES" > "$TESTS_FILE"; } 2>/dev/null || true
+}
+
+# What this job could not run, for collect-results.sh ("unavailable"): the tests of the
+# last measurement, and what the agent said about its own work. [{name, needs}]
+UNAVAILABLE_FILE="${TAMMA_UNAVAILABLE_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-unavailable.json}}"
+UNAVAILABLE_TESTS='[]'
+UNAVAILABLE_WORK='[]'
+keep_unavailable() { # [<key of a measurement>]
+  if [ -n "${1:-}" ]; then
+    UNAVAILABLE_TESTS="$(jq -c --argjson cap "$MAX_TEST_NAMES" '[(.unavailable // [])[] | {name: (if .name == "" then "the test command" else .name[0:200] end), needs}] | .[0:$cap]' \
+      "${AGENT_HOME}/tests-$1.full.json" 2>/dev/null)" || UNAVAILABLE_TESTS='[]'
+  fi
+  [ -n "$UNAVAILABLE_FILE" ] || return 0
+  { rm -rf "$UNAVAILABLE_FILE" && jq -cn --argjson w "$UNAVAILABLE_WORK" --slurpfile t <(printf '%s' "${UNAVAILABLE_TESTS:-[]}") '$w + $t[0]' > "$UNAVAILABLE_FILE"; } 2>/dev/null || true
 }
 
 # The test command and its report format, as "<format>\t<command>". The command
@@ -269,19 +287,22 @@ test_plan() {
 # A "none" phase says why (no_test_command, parser_unavailable, parser_failed,
 # nothing_readable) and never counts as a pass.
 # $1 = format, $2 = the report (file or trx folder), $3 = the command's output,
-# $4 = most names per list (default MAX_TEST_NAMES).
+# $4 = most names per list (default MAX_TEST_NAMES), $5 = most characters per name,
+# $6 = the command's exit code, empty when it ran out of time.
 # A report that is missing or unreadable falls back to the output's lines.
 parse_test_report() {
   command -v python3 >/dev/null 2>&1 || { printf '{"source":"none","reason":"parser_unavailable","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'; return 0; }
-  python3 -I - "$1" "$2" "$3" "${4:-$MAX_TEST_NAMES}" "${5:-200}" <<'PY'
+  python3 -I - "$1" "$2" "$3" "${4:-$MAX_TEST_NAMES}" "${5:-200}" "${6:-}" <<'PY'
 import glob, json, os, re, sys
 import xml.etree.ElementTree as ET
 
 fmt, report, log, cap, name_chars = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+exit_code = sys.argv[6]
 # Each test's last result, by its full name (a retried test counts once).
 results = {}
 # Failed tests that could not run here: the agent's user has no Docker and no sudo.
 # They are neither passed nor failed; CI runs them. {name: "docker" | "sudo"}
+# Only the failure itself counts, never what a test or the command printed on the way.
 unavailable = {}
 NEEDS = (
     ("docker", re.compile(r"Cannot connect to the Docker daemon|permission denied while trying to connect to the docker"
@@ -293,6 +314,33 @@ NEEDS = (
 
 def needs(text):
     return next((what for what, rx in NEEDS if text and rx.search(text)), None)
+
+def before_stack(text):
+    return re.split(r"\n\s+at ", text, maxsplit=1)[0]
+
+# The failure of a Go test: its panic, or else the last message it gave to t.
+def go_failure(said):
+    panics = re.findall(r"^panic: (.*?)(?=^\s*$|^goroutine |\Z)", said, re.S | re.M)
+    if panics:
+        return panics[-1]
+    messages = re.findall(r"^[ \t]+\S+\.go:\d+: (.*(?:\n {8}.*)*)", said, re.M)
+    return messages[-1] if messages else ""
+
+# The failure of a Rust test: its last panic, or the error it returned.
+def rust_failure(said):
+    panics = re.findall(r"panicked at (.*?)(?=^note: |^stack backtrace:|\Z)", said, re.S | re.M)
+    if panics:
+        return panics[-1].split("\n\n", 1)[0]
+    last = last_line(said)
+    return last if last.startswith("Error: ") else ""
+
+# Lines that tools add after the error itself.
+HINTS = re.compile(r"^(?:(?:Run|See) '.*--help'.*|For more help on how to use Docker.*|make(?:\[\d+\])?: \*\*\* .*|npm (?:ERR!|error)( .*)?"
+    r"|\s*ELIFECYCLE\s.*|error Command failed with exit code \d+\.?|info Visit https://yarnpkg\.com/.*|exit status \d+|FAIL(\t.*)?)$")
+
+def last_line(text):
+    kept = [l for l in COLOUR.sub("", text).splitlines() if l.strip() and not HINTS.match(l)]
+    return kept[-1].strip() if kept else ""
 
 def add(kind, name, text=""):
     if not name:
@@ -333,11 +381,11 @@ def jest(path):
             name = "%s > %s" % (file, a.get("fullName") or a.get("title") or "")
             status = a.get("status")
             add("passed" if status == "passed" else "failed" if status == "failed" else "skipped", name,
-                "\n".join(str(m) for m in a.get("failureMessages") or []))
+                "\n".join(before_stack(str(m)) for m in a.get("failureMessages") or []))
         # A file that failed outside its tests (it did not load, or a hook
         # failed) counts as one failed test named by the file.
         if suite.get("status") == "failed" and not any(a.get("status") == "failed" for a in results_):
-            add("failed", file, str(suite.get("message") or suite.get("failureMessage") or ""))
+            add("failed", file, before_stack(str(suite.get("message") or suite.get("failureMessage") or "")))
 
 def junit(path):
     # node --test puts each describe() or parent test around its cases as a
@@ -364,7 +412,7 @@ def junit(path):
             if key in seen and rank[seen[key]] >= rank[kind]:
                 return
             seen[key] = kind
-            add(kind, name, "\n".join((k.get("message") or "") + "".join(k.itertext()) for k in el if local(k.tag) in ("failure", "error")))
+            add(kind, name, "\n".join(k.get("message") or before_stack("".join(k.itertext())) for k in el if local(k.tag) in ("failure", "error")))
             return
         inner = suites + [el.get("name")] if tag == "testsuite" and el.get("name") else suites
         for child in el:
@@ -399,7 +447,7 @@ def trx(folder):
             if name and cls and not name.startswith(cls + "."):
                 name = "%s.%s" % (cls, name)
             add("passed" if outcome == "passed" else "failed" if outcome in TRX_FAILED else "skipped", name,
-                "\n".join("".join(k.itertext()) for k in r.iter() if local(k.tag) == "ErrorInfo"))
+                "\n".join("".join(m.itertext()) for k in r.iter() if local(k.tag) == "ErrorInfo" for m in k if local(m.tag) == "Message"))
 
 def go(path):
     packages, failed_pkgs, said = {}, set(), {}
@@ -410,7 +458,7 @@ def go(path):
         if action not in ("pass", "fail", "skip"):
             continue
         if test:
-            add({"pass": "passed", "fail": "failed", "skip": "skipped"}[action], "%s.%s" % (pkg, test), said.get((pkg, test), ""))
+            add({"pass": "passed", "fail": "failed", "skip": "skipped"}[action], "%s.%s" % (pkg, test), go_failure(said.get((pkg, test), "")))
             if action == "fail":
                 failed_pkgs.add(pkg)
         else:
@@ -418,7 +466,7 @@ def go(path):
     # A package that fails with no failed test (a build failure) counts as one failed test.
     for pkg, action in packages.items():
         if action == "fail" and pkg not in failed_pkgs:
-            add("failed", pkg, said.get((pkg, None), ""))
+            add("failed", pkg, last_line(said.get((pkg, None), "")))
 
 def libtest(path):
     for e in objects(path):
@@ -426,7 +474,7 @@ def libtest(path):
             continue
         kind = {"ok": "passed", "failed": "failed", "ignored": "skipped"}.get(e.get("event"))
         if kind:
-            add(kind, e.get("name"), str(e.get("stdout") or ""))
+            add(kind, e.get("name"), rust_failure(str(e.get("stdout") or "")))
 
 COLOUR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 LINES = [
@@ -444,7 +492,8 @@ def lines(path):
             m = rx.match(line)
             if m:
                 name = m.group(name_group)
-                add(kinds[m.group(word_group)], name, line + "\n" + said.get(name, ""))
+                # pytest's summary line ends with the error.
+                add(kinds[m.group(word_group)], name, line[m.end():] if name not in said else rust_failure(said[name]))
                 break
 
 source = "report"
@@ -465,9 +514,10 @@ if not results:
     if not results:
         # A report that was read and lists no tests is a measured zero.
         source = "report" if read else "none"
-        # ... unless the command never got to its tests because of what is missing here.
+        # ... unless the command never got to its tests because of what is missing here:
+        # it failed, and that is the last error it gave.
         try:
-            missing = needs(open(log, encoding="utf-8", errors="replace").read())
+            missing = needs(last_line(open(log, encoding="utf-8", errors="replace").read())) if exit_code not in ("", "0") else None
         except OSError:
             missing = None
         if missing:
@@ -541,19 +591,41 @@ measure_tests() {
   fi
   set -e
   tail -c "$MAX_TEST_TAIL_CHARS" "$log" > "$tailf" 2>/dev/null || : > "$tailf"
-  parsed="$(parse_test_report "$fmt" "$out" "$log" 1000000 0 2>/dev/null)" || parsed=""
+  parsed="$(parse_test_report "$fmt" "$out" "$log" 1000000 0 "$([ "$timed_out" = true ] || echo "$code")" 2>/dev/null)" || parsed=""
   printf '%s' "$parsed" | jq -e 'type == "object"' >/dev/null 2>&1 \
     || parsed='{"source":"none","reason":"parser_failed","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'
+  [ "$key" = red-1 ] || [ "$key" = baseline ] || parsed="$(against_baseline "$parsed")"
   needs_note "$parsed" "$cmd" >> "$tailf"
   printf '%s' "$parsed" | jq -c --arg phase "$phase" --arg format "$fmt" --argjson code "$code" \
       --argjson timed_out "$timed_out" --rawfile tail "$tailf" \
       '{phase: $phase, source, reason, format: $format, exit_code: $code, timed_out: $timed_out, counts, passed, failed, skipped, unavailable: (.unavailable // []), tail: $tail}' \
       > "$full" 2>/dev/null || printf '{}' > "$full"
-  jq -c --argjson cap "$MAX_TEST_NAMES" 'def names: [.[0:$cap][] | .[0:200]]; .passed |= names | .failed |= names | .skipped |= names | del(.unavailable)' "$full" || true
+  recorded_line "$full" || true
   echo "Tests (${phase}): $(printf '%s' "$parsed" | jq -r '"\(.counts.passed) passed, \(.counts.failed) failed, \(.counts.skipped) skipped (\(.source))"' 2>/dev/null)." >> "$LOG"
   needs_note "$parsed" "$cmd" >> "$LOG"
   # After green also in the Actions run itself (stdout is the measurement).
   [ "$phase" != green ] || needs_note "$parsed" "$cmd" | sed 's/^/::notice::/' >&2
+}
+
+# A full result as it is recorded: names capped, without what only the checks use.
+recorded_line() {
+  jq -c --argjson cap "$MAX_TEST_NAMES" 'def names: [.[0:$cap][] | .[0:200]]; .passed |= names | .failed |= names | .skipped |= names | del(.unavailable)' "$1"
+}
+
+# A test that passed at the start commit can run here. When it now fails for want of
+# Docker or sudo, that is a failure like any other. $1 = a result; prints it corrected.
+against_baseline() {
+  local base="${AGENT_HOME}/tests-baseline.full.json"
+  # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
+  { [ -f "$base" ] && printf '%s' "$1" | jq -c --slurpfile b "$base" '
+      (reduce ($b[0].passed // [])[] as $x ({}; .[$x] = true)) as $ran_here
+      | [(.unavailable // [])[].name | select($ran_here[.])] as $broken
+      | if ($broken | length) == 0 then . else
+          (reduce $broken[] as $x ({}; .[$x] = true)) as $is
+          | .unavailable |= map(select($is[.name] | not))
+          | .skipped |= map(select($is[.] | not)) | .failed += $broken
+          | .counts.skipped -= ($broken | length) | .counts.failed += ($broken | length)
+        end' 2>/dev/null; } || printf '%s' "$1"
 }
 
 # One plain line for each thing the tests needed and this job does not have.
@@ -607,6 +679,7 @@ red_verdict() {
     def set(xs): reduce (xs // [])[] as $x ({}; .[$x] = true);
     # A test that was skipped (or absent) at the baseline is new: red may turn on a skipped test.
     set(($b.passed // []) + ($b.failed // [])) as $ran |
+    set(($b.passed // []) + ($b.failed // []) + ($b.skipped // [])) as $listed |
     set($b.passed) as $was_passing | set($b.failed) as $was_failing |
     [($r.failed // [])[] | select($ran[.] | not)] as $new_failing |
     [($r.failed // [])[] | select($was_passing[.])] as $broken |
@@ -615,7 +688,7 @@ red_verdict() {
     [$new_passing[] | select(guard)] as $guards |
     [$new_passing[] | select(guard | not)] as $already_passing |
     # New tests that need Docker or sudo cannot fail here for the right reason: nothing is proven or refused by them.
-    ([($r.unavailable // [])[].name | select($ran[.] | not)] | length > 0) as $new_elsewhere |
+    ([($r.unavailable // [])[].name | select($listed[.] | not)] | length > 0) as $new_elsewhere |
     (($b.source // "none") == "none" or ($r.source // "none") == "none"
       or ($new_elsewhere and ([$new_failing[] | select(guard | not)] | length) == 0
           and ($broken | length) == 0 and ($already_passing | length) == 0)) as $unmeasured |
@@ -638,7 +711,9 @@ green_verdict() {
     (reduce ($g.passed // [])[] as $x ({}; .[$x] = true)) as $passing |
     (reduce ($g.unavailable // [])[] as $x ({}; .[$x.name] = true)) as $elsewhere |
     [($red.new_failing + $red.guards)[] | select($passing[.] | not)] as $not_passing |
-    [$not_passing[] | select(($elsewhere[.] or $elsewhere[""]) | not)] as $failing |
+    # A guard passed at red, so it can run here.
+    (reduce $red.guards[] as $x ({}; .[$x] = true)) as $guard |
+    [$not_passing[] | select($elsewhere[.] and ($guard[.] | not) | not)] as $failing |
     if $red.outcome != "passed" then {outcome: "unverified", failing: []}
     elif ($failing | length) > 0 then {outcome: "failed", failing: $failing}
     elif ($not_passing | length) > 0 then {outcome: "unverified", failing: []}
@@ -703,6 +778,19 @@ measure_baseline() {
   fi
   record_tests baseline "$1" baseline
   restore_red_work || fail 70 "The runner could not put red's work back after measuring the tests at the start commit."
+}
+
+# Red was measured before the baseline: correct it now, and its recorded line with it.
+recheck_red() {
+  local full="${AGENT_HOME}/tests-red-1.full.json" before after
+  before="$(cat "$full" 2>/dev/null)" || return 0
+  after="$(against_baseline "$before")"
+  if [ "$after" != "$before" ]; then
+    printf '%s\n' "$after" > "$full"
+    TEST_LINES="$(recorded_line "$full")"$'\n'"${TEST_LINES#*$'\n'}"
+    write_tests_file
+  fi
+  keep_unavailable red-1
 }
 
 # Put red's work back after the baseline run: the start commit exactly (a test
@@ -1643,13 +1731,13 @@ fi
 
 # Test seams (tests/test-reports.test.sh):
 #   run-claude-code.sh --test-plan                         (in a checkout: "<format>\t<command>" from HEAD)
-#   run-claude-code.sh --parse-tests <format> <report> <output>
+#   run-claude-code.sh --parse-tests <format> <report> <output> [<exit code>]
 if [ "${1:-}" = "--test-plan" ]; then
   test_plan HEAD
   exit $?
 fi
 if [ "${1:-}" = "--parse-tests" ]; then
-  parse_test_report "${2:-}" "${3:-}" "${4:-}"
+  parse_test_report "${2:-}" "${3:-}" "${4:-}" "" "" "${5-1}"
   exit 0
 fi
 
@@ -2123,8 +2211,9 @@ run_turn() {
   set +e
   # The prompt arrives on stdin: INSTRUCTIONS.md carries an untrusted plan slice
   # and can exceed the OS argument limit.
-  # The CLI wants some key; the proxy drops this one and adds the real one.
-  ANTHROPIC_BASE_URL="$TAMMA_PROVIDER_ADDRESS" ANTHROPIC_API_KEY=held-by-the-key-proxy \
+  # What the CLI sends as its key is this run's own value: the proxy asks for it, drops
+  # it and adds the real key.
+  ANTHROPIC_BASE_URL="$TAMMA_PROVIDER_ADDRESS" ANTHROPIC_API_KEY="${TAMMA_PROXY_TOKEN:-none}" \
     NO_PROXY="127.0.0.1${NO_PROXY:+,${NO_PROXY}}" no_proxy="127.0.0.1${no_proxy:+,${no_proxy}}" \
     claude --print --output-format json "${CLAUDE_ARGS[@]}" ${resume[@]+"${resume[@]}"} \
     < "$1" > "$OUTPUT_JSON" 2> "$AGENT_STDERR"
@@ -2236,6 +2325,10 @@ stop_if_missing_tool() {
   # Asking the person about these would change nothing: the work goes on, and CI judges it.
   if [[ "$(printf '%s' "$text" | tr '[:upper:]' '[:lower:]')" =~ ^(docker|podman|testcontainers|sudo)([^a-z0-9]|$) ]]; then
     echo "The agent says it needs ${text}. That is not available in the agent's job; CI runs what needs it." >> "$LOG"
+    case "${BASH_REMATCH[1]}" in sudo) last=sudo ;; *) last=docker ;; esac
+    UNAVAILABLE_WORK="$(printf '%s' "$text" | jq -Rsc --arg needs "$last" --argjson had "$UNAVAILABLE_WORK" \
+      '$had + [{name: ("the agent\u0027s work: " + .)[0:200], needs: $needs}] | unique')" || UNAVAILABLE_WORK='[]'
+    keep_unavailable
     return 0
   fi
   printf 'missing_tool\n' > "${TAMMA_DIR}/failure-kind"
@@ -2299,6 +2392,7 @@ stop_if_waiting_on_person() {
 if runs_red_then_green; then
   RED_START="$(red_start_commit)" || fail 70 "The runner cannot read HEAD, so it cannot tell which tests red writes."
   [ -z "$TESTS_FILE" ] || rm -f "$TESTS_FILE" 2>/dev/null || true
+  [ -z "$UNAVAILABLE_FILE" ] || rm -f "$UNAVAILABLE_FILE" 2>/dev/null || true
   [ -z "$TEST_CHECK_FILE" ] || rm -f "$TEST_CHECK_FILE" 2>/dev/null || true
   TEST_CHECK_ACTIVE=true
   RED_PROMPT="${AGENT_HOME}/red.md"
@@ -2326,6 +2420,7 @@ if runs_red_then_green; then
   RED_TESTS="$(red_test_hashes < "$RED_FILES")"
   record_tests red "$RED_START" red-1
   measure_baseline "$RED_START"
+  recheck_red
   # Verdicts go between jq calls as files: their name lists can be long.
   RED_VERDICT_FILE="${AGENT_HOME}/red-verdict.json"
   UNVERIFIED='{"outcome":"unverified","attempts":1,"reasons":["not_measured"],"new_failing":[],"broken":[],"environment":[],"already_passing":[],"guards":[]}'

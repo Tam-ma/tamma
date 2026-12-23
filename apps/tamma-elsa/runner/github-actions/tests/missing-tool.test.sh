@@ -127,6 +127,8 @@ grep -q 'MISSING_TOOL: <program>' "${WORK}/turns.red" || fail "red's prompt shou
 new_project
 run_agent investigate $'MISSING_TOOL: Docker — permission denied' || fail "Docker should not stop the run, got: $(error_text)"
 grep -q "it needs Docker — permission denied. That is not available in the agent's job; CI runs" "${WORK}/p/.tamma/agent.log" || fail "the log should say the agent asked for Docker"
+[ "$(jq -c . "${WORK}/tmp/tamma-unavailable.json" 2>/dev/null)" = '[{"name":"the agent'"'"'s work: Docker — permission denied","needs":"docker"}]' ] \
+  || fail "the result should say what the agent asked for, got: $(cat "${WORK}/tmp/tamma-unavailable.json" 2>/dev/null)"
 
 # 9. Green stops on a missing program after red: missing_tool too.
 new_project
