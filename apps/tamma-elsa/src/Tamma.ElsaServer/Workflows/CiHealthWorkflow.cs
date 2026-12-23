@@ -410,7 +410,7 @@ public class CiHealthWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(success),
             CommitSha = new Output<string>(commitSha),
-            ErrorMessage = new Output<string?>(error),
+            FailureText = new Output<string?>(error),
         };
         node.SetDisplayText(name);
         return node;

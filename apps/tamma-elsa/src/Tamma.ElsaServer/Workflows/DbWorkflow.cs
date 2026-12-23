@@ -281,7 +281,7 @@ public class DbWorkflow : WorkflowBase
                 TimeoutMinutes = new Input<int>(30),
                 TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
                 Success = new Output<bool>(ok),
-                ErrorMessage = new Output<string?>(agentError),
+                FailureText = new Output<string?>(agentError),
                 ReportJson = new Output<string?>(report),
             };
             run.SetDisplayText(name);

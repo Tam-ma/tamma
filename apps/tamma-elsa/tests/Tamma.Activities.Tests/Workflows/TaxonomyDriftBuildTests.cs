@@ -677,6 +677,34 @@ public class TaxonomyDriftBuildTests
         return pairs;
     }
 
+    /// <summary>
+    /// A run's full error can hold what an agent, a provider or CI wrote. Only the steps below pass it on, and only to
+    /// the next agent run or a diagnosis; every other one uses <c>FailureText</c>. Adding one here needs that same reason.
+    /// </summary>
+    [Test]
+    public void OnlyStepsThatFeedTheNextRunOrADiagnosis_TakeARunsFullError()
+    {
+        var takers = new List<string>();
+        foreach (var workflow in DiscoverWorkflows())
+        {
+            var root = WorkflowTestHelper.BuildWorkflow(workflow).Object.Root;
+            if (root == null) continue;
+            takers.AddRange(Collect<Tamma.Activities.AgentDispatch.WaitForAgentRunActivity>(root)
+                .Where(run => run.ErrorMessage is not null).Select(run => $"{workflow.GetType().Name}/{run.Id}"));
+        }
+
+        takers.Should().BeEquivalentTo(FullErrorTakers);
+    }
+
+    private static readonly string[] FullErrorTakers =
+    [
+        // The failure the retry and its diagnosis start from.
+        "TddWorkflow/DoTask", "SingleIssueCycleWorkflow/TddForTask",
+        // Why the last try did not reproduce the bug: the next try's plan, or the debugging run's evidence.
+        "DebugByEnvironmentWorkflow/ReproduceLocally",
+        "DebugWithoutDataWorkflow/GenerateFakeData", "DebugWithoutDataWorkflow/RebuildPath", "DebugWithoutDataWorkflow/WriteRegressionTest",
+    ];
+
     private static IEnumerable<DispatchWorkflow> CollectDispatchWorkflows(IActivity root) => Collect<DispatchWorkflow>(root);
 
     private static IEnumerable<T> Collect<T>(IActivity root) where T : class, IActivity

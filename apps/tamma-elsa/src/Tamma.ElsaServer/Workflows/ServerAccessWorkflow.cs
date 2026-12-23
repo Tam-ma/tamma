@@ -202,7 +202,6 @@ public abstract class AccessWorkflowBase : WorkflowBase
         var memberCount = builder.WithVariable<int>("MemberCount", 0).Persisted();
         var checkedDecision = builder.WithVariable<string>("Decision", "").Persisted();
         var runOk = builder.WithVariable<bool>("RunOk", false).Persisted();
-        var runError = builder.WithVariable<string?>("RunError", null).Persisted();
         var runReport = builder.WithVariable<string?>("RunReport", null).Persisted();
         var step = builder.WithVariable<string>("Step", "").Persisted();
         var commands = builder.WithVariable<int>("Commands", 0).Persisted();
@@ -399,7 +398,6 @@ public abstract class AccessWorkflowBase : WorkflowBase
             TimeoutMinutes = new Input<int>(ctx => duration.Get(ctx) + 30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(runOk),
-            ErrorMessage = new Output<string?>(runError),
             ReportJson = new Output<string?>(runReport),
         };
         session.SetDisplayText("Use The Access (agent run)");

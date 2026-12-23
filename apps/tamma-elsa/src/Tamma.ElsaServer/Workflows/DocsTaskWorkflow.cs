@@ -200,7 +200,7 @@ public class DocsTaskWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(writeSuccess),
-            ErrorMessage = new Output<string?>(writeError),
+            FailureText = new Output<string?>(writeError),
         };
         writeRun.SetDisplayText("Write Docs (agent run)");
 
@@ -265,7 +265,7 @@ public class DocsTaskWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(reviewSuccess),
-            ErrorMessage = new Output<string?>(reviewError),
+            FailureText = new Output<string?>(reviewError),
             ReviewDecision = new Output<string?>(reviewDecision),
             ReviewSummary = new Output<string?>(reviewSummary),
             ReviewCommentsJson = new Output<string?>(reviewCommentsJson),

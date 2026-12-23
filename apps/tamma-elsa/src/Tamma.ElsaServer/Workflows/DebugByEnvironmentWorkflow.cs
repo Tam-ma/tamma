@@ -241,7 +241,6 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(runOk),
-            ErrorMessage = new Output<string?>(runError),
             ReportJson = new Output<string?>(runReport),
         };
         telemetryRun.SetDisplayText("Collect Telemetry (read-only agent run)");

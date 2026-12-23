@@ -274,7 +274,7 @@ public class ProjectSetupWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(checkOk),
-            ErrorMessage = new Output<string?>(agentError),
+            FailureText = new Output<string?>(agentError),
             ReportJson = new Output<string?>(checkReport),
         };
         check.SetDisplayText("Check CI And .gitignore (read-only agent run)");

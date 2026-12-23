@@ -554,6 +554,33 @@ public class RetryLoopExecutionTests
         run.Events.Last().Should().Be("CYCLE.STEP_FAILED");
     }
 
+    [TestCase("Received", true)]
+    [TestCase("Failed", false)]
+    [TestCase("Timeout", false)]
+    public async Task SingleIssueCycle_GivesATasksFullErrorToTheRetryOnly(string outcome, bool retried)
+    {
+        const string theirText = "what the agent wrote";
+        var run = await Run(new SingleIssueCycleWorkflow(), Input(("workItemJson", """{"title":"x"}""")), (id, _) => Cycle(id) ?? id switch
+        {
+            "ReviewPlan" => Answer.Child(("decision", "approved")),
+            "DispatchDocsTask" => Answer.Child(("success", true), ("status", "approved")),
+            "TddForTask" => new(outcome, ("Success", false), ("ErrorMessage", theirText), ("FailureText", "fixed words")),
+            "DispatchTddRetry" => Answer.Child(("success", false), ("errorMessage", "still fails")),
+            _ => null,
+        });
+
+        run.Events.Last().Should().Be("CYCLE.STEP_FAILED");
+        var retries = run.Dispatched("DispatchTddRetry");
+        if (retried) retries.Should().ContainSingle().Which["failure"].Should().Be(theirText);
+        else
+        {
+            retries.Should().BeEmpty();
+            run.Inputs.SelectMany(i => i.Inputs.Values).Select(v => v?.ToString()).Should().Contain(v => v != null && v.Contains("fixed words"));
+        }
+        run.Inputs.Where(i => i.Id != "DispatchTddRetry").SelectMany(i => i.Inputs.Values)
+            .Select(v => v is string s ? s : System.Text.Json.JsonSerializer.Serialize(v)).Should().NotContain(v => v.Contains(theirText));
+    }
+
     [Test]
     public async Task SingleIssueCycle_WhenEveryPlanNeedsChanges_ReportsThatAPersonIsNeeded()
     {

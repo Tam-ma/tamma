@@ -101,7 +101,6 @@ public class HostingWorkflow : WorkflowBase
         var gateReason = builder.WithVariable<string>("GateReason", "").Persisted();
 
         var runOk = builder.WithVariable<bool>("RunOk", false).Persisted();
-        var runError = builder.WithVariable<string>("RunError", "").Persisted();
         var runReport = builder.WithVariable<string>("RunReport", "").Persisted();
         var runCommit = builder.WithVariable<string>("RunCommit", "").Persisted();
 
@@ -200,7 +199,6 @@ public class HostingWorkflow : WorkflowBase
                 TimeoutMinutes = new Input<int>(30),
                 TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
                 Success = new Output<bool>(runOk),
-                ErrorMessage = new Output<string?>(runError),
                 ReportJson = new Output<string?>(runReport),
                 CommitSha = new Output<string>(runCommit),
             };

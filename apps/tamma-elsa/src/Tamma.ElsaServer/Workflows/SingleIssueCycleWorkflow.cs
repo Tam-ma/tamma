@@ -138,7 +138,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
 
         // Story 40-2 — the per-task agent run's result (TddForTask outputs), read by TddResultOk.
         var tddAgentSuccess = builder.WithVariable<bool>("TddAgentSuccess", false).Persisted();
+        // The full text goes only to the debug retry; events and comments use the fixed words.
         var tddAgentError = builder.WithVariable<string>("TddAgentError", "").Persisted();
+        var tddAgentFailure = builder.WithVariable<string>("TddAgentFailure", "").Persisted();
         var tddAgentFailureKind = builder.WithVariable<string>("TddAgentFailureKind", "").Persisted();
         // The model of the last coding run on the branch (task or rework): the review panel
         // runs each reviewer on a different model (Desktop #503). Empty = not known.
@@ -1390,6 +1392,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             TaskId = new Input<string?>(ctx => ReadTaskId(currentTaskJson.Get(ctx))),
             Success = new Output<bool>(tddAgentSuccess),
             ErrorMessage = new Output<string?>(tddAgentError),
+            FailureText = new Output<string?>(tddAgentFailure),
             FailureKind = new Output<string?>(tddAgentFailureKind),
             AgentModelFallback = new Input<string?>(ctx => authorModel.Get(ctx)),
             AgentModel = new Output<string?>(authorModel),
@@ -1776,7 +1779,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(acceptanceReworkSuccess),
-            ErrorMessage = new Output<string?>(acceptanceReworkError),
+            FailureText = new Output<string?>(acceptanceReworkError),
             AgentModelFallback = new Input<string?>(ctx => authorModel.Get(ctx)),
             AgentModel = new Output<string?>(authorModel),
         };
@@ -2341,7 +2344,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var tddWaitEscalate = StepGate("TddWaitEscalate", "Agent Run Timed Out / Not Dispatched",
             _ => false,
             failedStepId, failedDetail, "tdd-agent-run",
-            ctx => tddAgentError.Get(ctx) ?? "the agent run timed out or could not be dispatched");
+            ctx => tddAgentFailure.Get(ctx) ?? "the agent run timed out or could not be dispatched");
 
         // ================================================================
         // 10z. Docs impact check (docs-task, mode impact). tech_writer/review-docs reads the

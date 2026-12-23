@@ -112,7 +112,7 @@ public class SecurityScanWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(scanSuccess),
-            ErrorMessage = new Output<string?>(scanError),
+            FailureText = new Output<string?>(scanError),
             ErrorCode = new Output<string?>(scanErrorCode),
             SecurityScanJson = new Output<string?>(scanJson),
         };

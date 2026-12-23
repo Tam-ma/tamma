@@ -224,8 +224,11 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "Execution duration in seconds")]
     public Output<int> DurationSeconds { get; set; } = default!;
 
-    [Output(Description = "Error details if the agent failed")]
+    [Output(Description = "The full error of a failed run, as the agent, a provider or the platform wrote it. Only for the next agent run or a diagnosis; anything a person or an event sees uses FailureText")]
     public Output<string?> ErrorMessage { get; set; } = default!;
+
+    [Output(Description = "Why the run failed, in fixed words with the reason code; null when it succeeded")]
+    public Output<string?> FailureText { get; set; } = default!;
 
     [Output(Description = "Machine-readable failure code, when there is one (e.g. RUNNER_OUTDATED from a refused dispatch)")]
     public Output<string?> ErrorCode { get; set; } = default!;
@@ -444,7 +447,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         var sentinel = AgentExecutionResult.Failed(
             $"Agent run timed out after {minutes} minutes with no completion signal",
             request.AgentProvider, ExecutionModeNames.GitHubActions);
-        SetResult(context, sentinel);
+        SetResult(context, sentinel, AgentRunFailure.TimedOut);
         EmitFailed(context, AgentRunFailure.TimedOut, Elapsed(context));
         EmitWait(context, AgentRunWaitEventTypes.TimedOut, new() { ["deadlineMinutes"] = minutes },
             AgentRunFailure.Describe(AgentRunFailure.TimedOut));
@@ -530,7 +533,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             && await TryParkOnAgentQuestionAsync(context, request, result, readable ? monitorResult.WorkflowRunId : null))
             return true;
 
-        SetResult(context, result);
+        SetResult(context, result, reason);
         EmitEnd(context, result, Elapsed(context), reason);
         await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
         return true;
@@ -686,7 +689,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             });
             _logger?.LogInformation("Held session {SessionId} was stopped by {RequestedBy}", stopped.SessionId,
                 stoppedBy ?? "<unknown>");
-            SetResult(context, failed);
+            SetResult(context, failed, AgentRunFailure.StoppedByPerson);
             EmitEnd(context, failed, Elapsed(context), AgentRunFailure.StoppedByPerson);
             await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
             return;
@@ -969,7 +972,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             var stopped = AgentExecutionResult.Failed(
                     "The person stopped the task when the agent asked a question.", request.AgentProvider, ExecutionModeNames.GitHubActions)
                 with { FailureKind = AgentFailureKinds.WaitingOnPerson };
-            SetResult(context, stopped);
+            SetResult(context, stopped, AgentRunFailure.StoppedByPerson);
             EmitEnd(context, stopped, Elapsed(context), AgentRunFailure.StoppedByPerson);
             await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
             return;
@@ -1022,7 +1025,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     {
         var result = AgentExecutionResult.Failed(message, request.AgentProvider, ExecutionModeNames.GitHubActions)
             with { FailureKind = AgentFailureKinds.MissingTool };
-        SetResult(context, result);
+        SetResult(context, result, reason);
         EmitEnd(context, result, Elapsed(context), reason);
         await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
     }
@@ -1141,7 +1144,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     {
         _logger?.LogError("WaitForAgentRunActivity failed for {Repository}/{Branch}: {Reason} ({Code})",
             request.Repository, request.BranchName, reason, AgentRunFailure.Code(errorCode) ?? "none");
-        SetResult(context, AgentExecutionResult.Failed(message, request.AgentProvider, mode) with { ErrorCode = errorCode });
+        SetResult(context, AgentExecutionResult.Failed(message, request.AgentProvider, mode) with { ErrorCode = errorCode }, reason);
         EmitFailed(context, reason, DateTime.UtcNow - startedAt, errorCode);
         await context.CompleteActivityWithOutcomesAsync(OutcomeFailed);
     }
@@ -1365,7 +1368,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             Action: Action.GetOrDefault(context));
     }
 
-    private void SetResult(ActivityExecutionContext context, AgentExecutionResult r)
+    private void SetResult(ActivityExecutionContext context, AgentExecutionResult r, string? reason = null)
     {
         Success.Set(context, r.Success);
         ExecutionMode.Set(context, r.ExecutionMode);
@@ -1379,6 +1382,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         TokensUsed.Set(context, r.TokensUsed);
         DurationSeconds.Set(context, r.DurationSeconds);
         ErrorMessage.Set(context, r.ErrorMessage);
+        FailureText.Set(context, r.Success ? null : AgentRunFailure.Text(reason ?? AgentRunFailure.ReasonOf(r), r.ErrorCode));
         ErrorCode.Set(context, r.ErrorCode);
         AgentLogSummary.Set(context, r.AgentLogSummary);
         ReviewDecision.Set(context, r.ReviewDecision);

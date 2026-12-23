@@ -318,7 +318,7 @@ public class ReleaseWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(agentSuccess),
-            ErrorMessage = new Output<string?>(agentError),
+            FailureText = new Output<string?>(agentError),
             CommitSha = new Output<string>(commitSha),
         };
         changelogRun.SetDisplayText("Changelog And Version (tech_writer/update-changelog)");
