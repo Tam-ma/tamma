@@ -64,16 +64,43 @@ public sealed class TrackerAssigneeResolver(
         var audience = await audienceResolver.EligibleAudienceAsync(
             new TaskRef(tenant, InitiatorUserId: null, RepoKey: null, IssueId: null),
             BroadestRoleWire);
+        // Members of this tenant only, so an id from anywhere else gets no name.
+        var names = await memberships.ListMemberNamesAsync(tenant);
         if (audience.Count > 0)
         {
             return new AssignableResponse(
-                audience.Select(m => new AssignableMemberResponse(m.UserId, m.RoleWire)).ToList(),
-                SourceAudienceResolver);
+                WithNames(audience.Select(m => (m.UserId, m.RoleWire)).ToList(), names), SourceAudienceResolver);
         }
 
         var members = await memberships.ListAllByTenantAsync(tenant);
         return new AssignableResponse(
-            members.Select(m => new AssignableMemberResponse(m.UserId, m.Role)).ToList(),
-            SourceTenantMembership);
+            WithNames(members.Select(m => (m.UserId, m.Role)).ToList(), names), SourceTenantMembership);
+    }
+
+    /// <summary>Each person's name. People whose names are the same also get their GitHub login or, without one, the end of
+    /// their id (the start of an id is its time, so it can be the same for two people).</summary>
+    private static List<AssignableMemberResponse> WithNames(
+        IReadOnlyList<(Guid UserId, string Role)> people, IReadOnlyDictionary<Guid, MemberName> names)
+    {
+        string? Name(Guid id) => names.TryGetValue(id, out var n) ? n.DisplayName ?? n.GitHubLogin : null;
+        var shared = people.Select(p => p.UserId).Distinct()
+            .GroupBy(id => Name(id) ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return people.Select(p =>
+        {
+            var name = Name(p.UserId);
+            if (shared.Contains(name ?? string.Empty))
+            {
+                var login = names.GetValueOrDefault(p.UserId)?.GitHubLogin;
+                var extra = login is not null && !string.Equals(login, name, StringComparison.OrdinalIgnoreCase)
+                    ? login
+                    : p.UserId.ToString("N")[^8..];
+                name = $"{name ?? "Member without a name"} ({extra})";
+            }
+            return new AssignableMemberResponse(p.UserId, p.Role, name);
+        }).ToList();
     }
 }

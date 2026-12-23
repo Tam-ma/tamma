@@ -1,5 +1,5 @@
 
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import { useCurrentUser } from '../../hooks/admin/useCurrentUser.js';
 // Story 23-12 — operator monitoring section nav manifest.
 import { MONITORING_NAV_ITEMS } from '../../pages/monitoring/monitoring-nav.js';
@@ -34,7 +34,7 @@ const MEMBER_NAV_GROUPS: NavGroup[] = [
     // Member-visible — the API scopes every read to the caller's tenant.
     label: 'Workspace',
     items: [
-      { to: '/work', label: 'Work Items', end: true },
+      { to: '/work', label: 'Work Items' },
       { to: '/work/board', label: 'Work Board' },
       { to: '/work/projects', label: 'Work Projects' },
       { to: '/repos', label: 'Repositories' },
@@ -92,7 +92,12 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
   },
 ];
 
+function isUnder(pathname: string, to: string): boolean {
+  return pathname === to || pathname.startsWith(`${to}/`);
+}
+
 export function Sidebar(): JSX.Element {
+  const { pathname } = useLocation();
   const { isAdmin } = useCurrentUser();
 
   const navGroups = isAdmin ? ADMIN_NAV_GROUPS : MEMBER_NAV_GROUPS;
@@ -113,7 +118,13 @@ export function Sidebar(): JSX.Element {
               <li key={item.to}>
                 <NavLink
                   to={item.to}
-                  end={item.end ?? item.to === '/'}
+                  // A page with its own entry (/work/board) must not also highlight its parent (/work).
+                  end={
+                    item.end ??
+                    group.items.some(
+                      (o) => o !== item && isUnder(o.to, item.to) && isUnder(pathname, o.to),
+                    )
+                  }
                   className={({ isActive }) =>
                     `block w-full px-5 py-2.5 text-sm border-l-3 transition-colors ${
                       isActive

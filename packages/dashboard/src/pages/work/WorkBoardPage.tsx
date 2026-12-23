@@ -24,6 +24,7 @@ import { EmptyState } from '../../components/monitoring/EmptyState.js';
 import { ErrorBanner } from '../../components/monitoring/ErrorBanner.js';
 import {
   BOARD_GROUP_BY_OPTIONS,
+  formatAssigneeName,
   formatKindLabel,
   formatPriorityLabel,
   formatStatusLabel,
@@ -45,7 +46,11 @@ export function WorkBoardPage(): JSX.Element {
   const boardNotice = useTrackerStore((s) => s.boardNotice);
   const columnLoading = useTrackerStore((s) => s.columnLoading);
 
+  const assignable = useTrackerStore((s) => s.assignable);
+  const assignableLoading = useTrackerStore((s) => s.assignableLoading);
+
   const loadProjects = useTrackerStore((s) => s.loadProjects);
+  const loadAssignable = useTrackerStore((s) => s.loadAssignable);
   const setSelectedProjectId = useTrackerStore((s) => s.setSelectedProjectId);
   const setBoardGroupBy = useTrackerStore((s) => s.setBoardGroupBy);
   const dismissBoardNotice = useTrackerStore((s) => s.dismissBoardNotice);
@@ -56,6 +61,10 @@ export function WorkBoardPage(): JSX.Element {
   useEffect(() => {
     void loadProjects();
   }, [loadProjects]);
+
+  useEffect(() => {
+    if (boardGroupBy === 'assignee') void loadAssignable();
+  }, [boardGroupBy, loadAssignable]);
 
   useEffect(() => {
     if (selectedProjectId) {
@@ -134,7 +143,7 @@ export function WorkBoardPage(): JSX.Element {
 
   const showAssigneeCapNote =
     board?.groupBy === 'assignee' &&
-    (board.columnCap !== null || board.foldedColumnCount > 0);
+    board.foldedColumnCount > 0;
 
   return (
     <div className="mx-auto max-w-full">
@@ -215,10 +224,7 @@ export function WorkBoardPage(): JSX.Element {
           data-testid="assignee-board-cap-note"
           className="mb-4 rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-xs text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200"
         >
-          Assignee board is capped at the top {board.columnCap ?? 30} assignees
-          {board.foldedColumnCount > 0
-            ? ` — ${board.foldedColumnCount} additional assignee(s) folded into "Other".`
-            : '.'}
+          Showing the {board.columnCap ?? 20} people with the most items. Everyone else is under Other.
         </div>
       )}
 
@@ -253,7 +259,12 @@ export function WorkBoardPage(): JSX.Element {
               <BoardColumn
                 key={col.key}
                 columnKey={col.key}
-                label={col.label}
+                label={
+                  // An assignee column is keyed by the person's id, and the API labels it with that id.
+                  board.groupBy === 'assignee' && col.label === col.key
+                    ? formatAssigneeName(col.key, assignable, assignableLoading)
+                    : col.label
+                }
                 totalCount={col.totalCount}
                 itemIds={col.items.map((it) => it.id)}
                 hasMore={col.hasMore}

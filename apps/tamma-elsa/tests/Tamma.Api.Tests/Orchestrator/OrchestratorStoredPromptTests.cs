@@ -279,7 +279,7 @@ public class OrchestratorStoredPromptTests
             .Should().ThrowAsync<TammaError>();
         var reply = await Chat("hello");
 
-        reply.Text.Should().StartWith("Unable to answer right now");
+        reply.Text.Should().Be("I can't answer right now: the Orchestrator's prompt is missing. Ask an admin to check the Orchestrator's prompt.");
         _rig.Runner.CallCount.Should().Be(0);
         _rig.Instance.Session.Snapshot().Should().Equal(before);
     }

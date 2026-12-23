@@ -2,8 +2,8 @@
  * WorkListPage — `/work` keyset-paged list of tracker work items
  * (Story 44-6 AC1 / AC2 / AC7 / D10).
  *
- * Reuses `DataTable` with keyset cursor paging (never offset), multi-axis
- * filters, and honest visibility-mode notice when `visibilityMode === 'tenant'`.
+ * Reuses `DataTable` with keyset cursor paging (never offset) and multi-axis filters.
+ * The API returns only the items the person may see.
  */
 
 import { useEffect, useMemo, useState, type JSX } from 'react';
@@ -13,7 +13,9 @@ import { EmptyState } from '../../components/monitoring/EmptyState.js';
 import { ErrorBanner } from '../../components/monitoring/ErrorBanner.js';
 import { StatusBadge } from '../../components/monitoring/StatusBadge.js';
 import {
+  formatAssigneeName,
   formatKindLabel,
+  formatMemberName,
   formatPriorityLabel,
   formatStatusLabel,
   statusTone,
@@ -39,7 +41,7 @@ export function WorkListPage(): JSX.Element {
   const assignable = useTrackerStore((s) => s.assignable);
   const items = useTrackerStore((s) => s.listItems);
   const nextCursor = useTrackerStore((s) => s.listNextCursor);
-  const visibilityMode = useTrackerStore((s) => s.listVisibilityMode);
+  const assignableLoading = useTrackerStore((s) => s.assignableLoading);
   const loading = useTrackerStore((s) => s.listLoading);
   const loadingMore = useTrackerStore((s) => s.listLoadingMore);
   const error = useTrackerStore((s) => s.listError);
@@ -52,6 +54,7 @@ export function WorkListPage(): JSX.Element {
   const loadWorkItems = useTrackerStore((s) => s.loadWorkItems);
   const loadMoreWorkItems = useTrackerStore((s) => s.loadMoreWorkItems);
 
+  const [columnsSlot, setColumnsSlot] = useState<HTMLElement | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newKind, setNewKind] = useState<WorkItemKind>('task');
@@ -135,8 +138,8 @@ export function WorkListPage(): JSX.Element {
       {
         key: 'assignee',
         header: 'Assignee',
-        accessor: (w) => w.assigneeUserId ?? '',
-        render: (w) => w.assigneeUserId ?? 'Unassigned',
+        accessor: (w) => formatAssigneeName(w.assigneeUserId, assignable, assignableLoading),
+        render: (w) => formatAssigneeName(w.assigneeUserId, assignable, assignableLoading),
       },
       {
         key: 'iteration',
@@ -146,7 +149,7 @@ export function WorkListPage(): JSX.Element {
           w.iterationId ? iterationById.get(w.iterationId) ?? w.iterationId : '—',
       },
     ],
-    [iterationById],
+    [iterationById, assignable, assignableLoading],
   );
 
   const handleCreate = async (e: React.FormEvent): Promise<void> => {
@@ -182,6 +185,7 @@ export function WorkListPage(): JSX.Element {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <div ref={setColumnsSlot} className="empty:hidden" />
           <Link
             to="/work/board"
             className="rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"
@@ -203,17 +207,6 @@ export function WorkListPage(): JSX.Element {
           </button>
         </div>
       </div>
-
-      {visibilityMode === 'tenant' && (
-        <div
-          role="note"
-          data-testid="tenant-visibility-note"
-          className="mb-4 rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-xs text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200"
-        >
-          Tenant-wide view — showing all work items in this tenant (per-user visibility scoping is
-          not yet configured).
-        </div>
-      )}
 
       {showCreate && (
         <form
@@ -334,7 +327,7 @@ export function WorkListPage(): JSX.Element {
           <option value="">All assignees</option>
           {(assignable?.members ?? []).map((m) => (
             <option key={m.userId} value={m.userId}>
-              {m.userId}
+              {formatMemberName(m)}
             </option>
           ))}
         </select>
@@ -389,6 +382,7 @@ export function WorkListPage(): JSX.Element {
             getRowId={(w) => w.id}
             pageSize={Math.max(items.length, 100)}
             filterable={false}
+            columnsSlot={columnsSlot}
             onRowClick={(w) => navigate(`/work/${encodeURIComponent(w.key)}`)}
             emptyTitle="No work items"
             emptyMessage="No items match the current filters."

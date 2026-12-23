@@ -21,6 +21,11 @@ public interface ITenantMembershipRepository
     Task<List<TenantMembership>> ListAllByTenantAsync(Guid tenantId);
 
     /// <summary>
+    /// The display name and GitHub login of each member of the tenant. Reads no email address.
+    /// </summary>
+    Task<Dictionary<Guid, MemberName>> ListMemberNamesAsync(Guid tenantId);
+
+    /// <summary>
     /// Returns the ids + names of every tenant where the given user is the
     /// sole owner-role member. Drives the admin <c>DeleteUser</c> sole-owner
     /// guard (audit finding auth/019). An empty list means the user can be
@@ -41,3 +46,6 @@ public interface ITenantMembershipRepository
 /// Projection used by <see cref="ITenantMembershipRepository.ListSoleOwnedTenantsAsync"/>.
 /// </summary>
 public sealed record SoleOwnedTenant(Guid TenantId, string Name, string Slug);
+
+/// <summary>What a member can be called; null where nothing is set.</summary>
+public sealed record MemberName(string? DisplayName, string? GitHubLogin);

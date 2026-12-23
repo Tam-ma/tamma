@@ -16,7 +16,6 @@ import {
   type IterationResponse,
   type PatchProjectRequest,
   type ProjectResponse,
-  type VisibilityMode,
   type WorkItemKind,
   type WorkItemResponse,
   type WorkItemStatus,
@@ -56,7 +55,6 @@ export interface TrackerState {
   // Work-item list (keyset-paged)
   listItems: WorkItemResponse[];
   listNextCursor: string | null;
-  listVisibilityMode: VisibilityMode | null;
   listLoading: boolean;
   listLoadingMore: boolean;
   listError: string | null;
@@ -111,7 +109,6 @@ const INITIAL_DATA = {
 
   listItems: [] as WorkItemResponse[],
   listNextCursor: null as string | null,
-  listVisibilityMode: null as VisibilityMode | null,
   listLoading: false,
   listLoadingMore: false,
   listError: null as string | null,
@@ -264,7 +261,6 @@ export const useTrackerStore = create<TrackerState>((set, get) => ({
       set({
         listItems: res.items,
         listNextCursor: res.nextCursor,
-        listVisibilityMode: res.visibilityMode,
         listLoading: false,
       });
     } catch (err) {
@@ -292,7 +288,6 @@ export const useTrackerStore = create<TrackerState>((set, get) => ({
       set((state) => ({
         listItems: [...state.listItems, ...res.items],
         listNextCursor: res.nextCursor,
-        listVisibilityMode: res.visibilityMode,
         listLoadingMore: false,
       }));
     } catch (err) {

@@ -2,13 +2,14 @@
  * AssigneePicker — assignee selector wired to GET /api/work-items/assignable
  * with honest degradation rendering (Story 44-6 AC7 / D10).
  *
- * When `source === 'tenant-membership'`, renders a one-line note that
- * repo-scoped eligibility is not yet configured. When `source === 'audience-resolver'`
+ * When `source === 'tenant-membership'`, the list is not
+ * narrowed to the repository, and a one-line note says so. When `source === 'audience-resolver'`
  * (post-39-20), renders no note.
  */
 
 import { useEffect, type JSX } from 'react';
 import type { AssignableResponse } from '../../services/tracker/tracker-api-client.js';
+import { formatAssigneeName, formatMemberName } from './work-format.js';
 import { useTrackerStore } from '../../stores/tracker/store.js';
 
 export interface AssigneePickerProps {
@@ -63,9 +64,13 @@ export function AssigneePicker({
         className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
       >
         <option value="">Unassigned</option>
+        {/* Without this, an assignee who is not in the list would read as "Unassigned". */}
+        {value && !members.some((m) => m.userId === value) && (
+          <option value={value}>{formatAssigneeName(value, resolved, storeLoading)}</option>
+        )}
         {members.map((m) => (
           <option key={m.userId} value={m.userId}>
-            {m.userId} ({m.role})
+            {formatMemberName(m)} ({m.role})
           </option>
         ))}
       </select>
@@ -75,7 +80,8 @@ export function AssigneePicker({
           data-testid="assignee-source-note"
           className="mt-1 text-xs text-amber-700 dark:text-amber-300"
         >
-          Showing tenant members — repo-scoped eligibility is not yet configured.
+          This list is everyone in your organization, including people who may not have access to this
+          repository.
         </p>
       )}
     </div>

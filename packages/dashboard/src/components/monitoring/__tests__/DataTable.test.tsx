@@ -39,6 +39,25 @@ describe('DataTable', () => {
     expect(bodyText()).toEqual(['charlie', 'bravo', 'alpha']);
   });
 
+  it('announces which column is sorted, and which can be', async () => {
+    render(<DataTable columns={columns} rows={rows} />);
+    const name = screen.getByRole('columnheader', { name: 'Name' });
+    expect(name).toHaveAttribute('aria-sort', 'none');
+    expect(name).not.toHaveTextContent('↕');
+    await userEvent.click(within(name).getByRole('button'));
+    expect(name).toHaveAttribute('aria-sort', 'ascending');
+    await userEvent.click(within(name).getByRole('button'));
+    expect(name).toHaveAttribute('aria-sort', 'descending');
+  });
+
+  it('puts the Columns button in the slot the page gives', () => {
+    const slot = document.body.appendChild(document.createElement('div'));
+    render(<DataTable columns={columns} rows={rows} filterable={false} columnsSlot={slot} />);
+    expect(within(slot).getByRole('button', { name: 'Columns' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Columns' })).toHaveLength(1);
+    slot.remove();
+  });
+
   it('filters rows by the text query across accessors', async () => {
     render(<DataTable columns={columns} rows={rows} />);
     await userEvent.type(screen.getByLabelText('Filter table'), 'alph');

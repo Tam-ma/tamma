@@ -7,6 +7,7 @@
  */
 
 import { useMemo, useState, type JSX, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { EmptyState } from './EmptyState.js';
 
 export type CellValue = string | number | boolean | null | undefined;
@@ -36,6 +37,8 @@ interface DataTableProps<T> {
   emptyTitle?: string;
   emptyMessage?: string;
   onRowClick?: (row: T) => void;
+  /** Where to put the "Columns" button, when the page has a row of its own for it. Null until it is mounted. */
+  columnsSlot?: HTMLElement | null;
   className?: string;
 }
 
@@ -66,6 +69,7 @@ export function DataTable<T>({
   emptyTitle = 'No results',
   emptyMessage = 'Nothing matches the current filters.',
   onRowClick,
+  columnsSlot,
   className = '',
 }: DataTableProps<T>): JSX.Element {
   const [sortKey, setSortKey] = useState<string | null>(initialSort?.key ?? null);
@@ -130,9 +134,44 @@ export function DataTable<T>({
 
   const hideableColumns = columns.filter((c) => c.hideable !== false);
 
+  const columnsMenu = hideableColumns.length > 0 && (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setMenuOpen((o) => !o)}
+        aria-expanded={menuOpen}
+        aria-haspopup="menu"
+        className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"
+      >
+        Columns
+      </button>
+      {menuOpen && (
+        <div
+          role="menu"
+          className="absolute right-0 z-10 mt-1 w-48 rounded-md border border-gray-200 bg-white p-2 shadow-lg dark:border-gray-700 dark:bg-gray-800"
+        >
+          {hideableColumns.map((col) => (
+            <label
+              key={col.key}
+              className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700"
+            >
+              <input
+                type="checkbox"
+                checked={!hidden.has(col.key)}
+                onChange={() => toggleColumn(col.key)}
+              />
+              {col.header}
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div data-testid="data-table" className={className}>
-      {(filterable || hideableColumns.length > 0) && (
+      {columnsSlot && createPortal(columnsMenu, columnsSlot)}
+      {(filterable || (columnsSlot === undefined && hideableColumns.length > 0)) && (
         <div className="mb-3 flex items-center justify-between gap-3">
           {filterable ? (
             <input
@@ -150,39 +189,7 @@ export function DataTable<T>({
             <span />
           )}
 
-          {hideableColumns.length > 0 && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setMenuOpen((o) => !o)}
-                aria-expanded={menuOpen}
-                aria-haspopup="menu"
-                className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"
-              >
-                Columns
-              </button>
-              {menuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 z-10 mt-1 w-48 rounded-md border border-gray-200 bg-white p-2 shadow-lg dark:border-gray-700 dark:bg-gray-800"
-                >
-                  {hideableColumns.map((col) => (
-                    <label
-                      key={col.key}
-                      className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={!hidden.has(col.key)}
-                        onChange={() => toggleColumn(col.key)}
-                      />
-                      {col.header}
-                    </label>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+          {columnsSlot === undefined && columnsMenu}
         </div>
       )}
 
@@ -200,7 +207,7 @@ export function DataTable<T>({
                     <th
                       key={col.key}
                       scope="col"
-                      aria-sort={isSorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
+                      aria-sort={isSorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : sortable ? 'none' : undefined}
                       className={`px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 ${
                         ALIGN_CLASS[col.align ?? 'left']
                       }`}
@@ -209,11 +216,12 @@ export function DataTable<T>({
                         <button
                           type="button"
                           onClick={() => toggleSort(col)}
-                          className="inline-flex items-center gap-1 hover:text-gray-700 dark:hover:text-gray-200"
+                          className="inline-flex items-center gap-1 uppercase tracking-wide hover:text-gray-700 dark:hover:text-gray-200"
                         >
                           {col.header}
+                          {/* Not ↕, which browsers draw as a blue emoji. */}
                           <span aria-hidden="true" className="text-[10px]">
-                            {isSorted ? (sortDir === 'asc' ? '▲' : '▼') : '↕'}
+                            {isSorted ? (sortDir === 'asc' ? '▲' : '▼') : '⇅'}
                           </span>
                         </button>
                       ) : (

@@ -173,35 +173,65 @@ public sealed class ToolLoopTurnRunner : IOrchestratorTurnRunner
             AllowedTools = request.Tools.Select(t => t.Name).ToArray(),
         };
 
-        var loopResult = await _runner.RunConversationAsync(
-            provider,
-            providerConfig,
-            model,
-            request.Messages,
-            config.MaxTokensPerDecision,
-            config.Temperature,
-            request.Tools,
-            loopConfig,
-            registryOverride: request.Registry,
-            correlationId: request.CorrelationId,
-            trailContext: request.TrailContext,
-            ct: ct).ConfigureAwait(false);
+        InlineToolLoopResult loopResult;
+        try
+        {
+            loopResult = await _runner.RunConversationAsync(
+                provider,
+                providerConfig,
+                model,
+                request.Messages,
+                config.MaxTokensPerDecision,
+                config.Temperature,
+                request.Tools,
+                loopConfig,
+                registryOverride: request.Registry,
+                correlationId: request.CorrelationId,
+                trailContext: request.TrailContext,
+                ct: ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            // No connection, a timeout, or an answer that cannot be read: a failed turn, like an error answer. Only the
+            // caller's own cancellation goes on. The exception's text can quote the answer, so only its type is logged.
+            var thrownCode = ex is HttpRequestException or IOException or OperationCanceledException
+                ? OrchestratorTurnFailure.Unreachable
+                : AgentRunFailureCodes.ProviderError;
+            _logger.LogError(
+                "Orchestrator turn failed for tenant={TenantId} correlation={CorrelationId}: {Code} ({Exception}, inner {Inner})",
+                request.TenantId, request.CorrelationId, thrownCode, ex.GetType().Name, ex.InnerException?.GetType().Name);
+            return new OrchestratorTurnResult(
+                false, string.Empty, 0, 0, 0m,
+                ErrorCode: thrownCode,
+                ErrorMessage: "The provider call did not finish.");
+        }
 
         var costUsd = _pricing.Compute(provider, model, loopResult.InputTokens, loopResult.OutputTokens);
 
         if (!loopResult.Response.Success)
         {
+            var code = OrchestratorTurnFailure.CodeOf(loopResult.Response.ProviderError);
             _logger.LogWarning(
                 "Orchestrator turn failed for tenant={TenantId} correlation={CorrelationId}: {Code} (HTTP {Status})",
-                request.TenantId, request.CorrelationId, "PROVIDER_ERROR", loopResult.Response.HttpStatusCode);
+                request.TenantId, request.CorrelationId, code, loopResult.Response.HttpStatusCode);
             return new OrchestratorTurnResult(
                 false,
                 loopResult.Response.ResponseText ?? string.Empty,
                 loopResult.InputTokens,
                 loopResult.OutputTokens,
                 costUsd,
-                ErrorCode: "PROVIDER_ERROR",
+                ErrorCode: code,
                 ErrorMessage: loopResult.Response.ErrorMessage) { NewMessages = loopResult.NewMessages };
+        }
+
+        // Out of steps with nothing said. Not an empty answer that may pass: asking again takes the same steps.
+        if (loopResult.Exhausted && string.IsNullOrWhiteSpace(loopResult.Response.ResponseText))
+        {
+            _logger.LogWarning("Orchestrator turn failed for tenant={TenantId} correlation={CorrelationId}: {Code}",
+                request.TenantId, request.CorrelationId, AgentRunFailureCodes.LoopExhausted);
+            return new OrchestratorTurnResult(false, string.Empty, loopResult.InputTokens, loopResult.OutputTokens, costUsd,
+                ErrorCode: AgentRunFailureCodes.LoopExhausted, ErrorMessage: "The turn used all its steps without an answer.")
+                { NewMessages = loopResult.NewMessages };
         }
 
         // Issue #440 — compliance transcript (tenant opt-in; masked; tenant-key encrypted).

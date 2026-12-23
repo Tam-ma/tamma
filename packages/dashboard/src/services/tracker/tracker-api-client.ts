@@ -338,6 +338,8 @@ export interface IterationSummaryResponse {
 export interface AssignableMemberResponse {
   userId: string;
   role: string;
+  /** Display name, else GitHub login; null when the person has neither. */
+  name: string | null;
 }
 
 export interface AssignableResponse {

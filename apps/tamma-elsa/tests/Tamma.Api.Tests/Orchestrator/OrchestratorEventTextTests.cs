@@ -37,7 +37,7 @@ public class OrchestratorEventTextTests
     public async Task AnAcceptance_HasAFixedReason(string reply, bool success, string reason)
     {
         _rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn(reply, Success: success,
-            ErrorCode: success ? null : "PROVIDER_ERROR", ErrorMessage: success ? null : "The provider answered with an error."));
+            ErrorCode: success ? null : "PROVIDER_KEY_REFUSED", ErrorMessage: success ? null : "The provider refused the key."));
 
         await _rig.Instance.HandleAcceptanceRequestAsync(OrchestratorTestHarness.MakeRequest());
 
@@ -57,5 +57,27 @@ public class OrchestratorEventTextTests
         // The transcript of the turn is kept under the same id.
         _rig.EmittedEvents.Single(e => e.Type == OrchestratorEvents.DecisionMade).Tags.Should().Contain("escalation:esc-1");
         _rig.Runner.RecordedRequests.Single().CorrelationId.Should().Be("escalation:esc-1");
+    }
+
+    [TestCase("PROVIDER_ERROR", "I can't answer right now: the AI provider answered with an error. Try again.")]
+    [TestCase("BUDGET_EXCEEDED", "I can't answer right now: the budget is used up. Try again later, or ask an admin about the spending limit.")]
+    [TestCase("PROMPT.RESOLVE.NO_DEFAULT", "I can't answer right now: the Orchestrator's prompt is missing. Ask an admin to check the Orchestrator's prompt.")]
+    [TestCase("MARKER-5d0e", "I can't answer right now: something went wrong. Try again.")]
+    public async Task AFailedChatTurn_SaysWhatThePersonCanDo_AndNeverTheProvidersText(string code, string said)
+    {
+        var recorder = new Mock<Tamma.Api.Services.Orchestrator.IChatTranscriptRecorder>();
+        _rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn("", Success: false, ErrorCode: code, ErrorMessage: "HTTP 500 MARKER-5d0e"));
+        _rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn("Hello."));
+        var user = Guid.NewGuid();
+        Task<AgentConversationMessage> Chat(string text) => _rig.Instance.HandleConversationAsync(
+            user, new AgentConversationMessage(Guid.NewGuid(), user, "user->agent", text), recorder: recorder.Object);
+
+        (await Chat("hello")).Text.Should().Be(said);
+
+        recorder.Verify(r => r.RecordSentAsync(_rig.TenantId, user, It.Is<AgentConversationMessage>(m => m.Text == said), It.IsAny<CancellationToken>()), Times.Once);
+        Reason(OrchestratorEvents.DecisionMade).Should().Be("turn-failed");
+        // The next turn does not carry it either.
+        await Chat("again");
+        _rig.Runner.RecordedRequests.Last().Messages.Should().NotContain(m => m.Content != null && m.Content.Contains(Marker));
     }
 }
