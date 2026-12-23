@@ -1,7 +1,8 @@
-using Tamma.Data;
 using Microsoft.AspNetCore.Mvc;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Analytics;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Data;
 
 namespace Tamma.Api.Endpoints;
 
@@ -44,6 +45,7 @@ public static class TenantAnalyticsEndpoints
         [FromQuery] string? groupBy,
         ITenantAnalyticsService analytics,
         ILoggerFactory loggerFactory,
+        CallerAccess access,
         CancellationToken ct)
     {
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
@@ -77,8 +79,13 @@ public static class TenantAnalyticsEndpoints
 
         LogWindowDebug(log, tenantId, from, to, window);
 
-        var result = await analytics.GetUsageAsync(tenantId, window, groupByDim, ct);
-        return Results.Ok(result);
+        return await DocumentAccess.AnswerAsync(async () =>
+        {
+            var result = await analytics.GetUsageAsync(tenantId, window, groupByDim, ct);
+            if (groupByDim == AnalyticsDimension.Repo)
+                result = result with { Rows = await ReadableAsync(result.Rows, r => r.Key, access, tenantId, ct) };
+            return Results.Ok(result);
+        });
     }
 
     /// <summary>
@@ -96,6 +103,7 @@ public static class TenantAnalyticsEndpoints
         [FromQuery] int? limit,
         ITenantAnalyticsService analytics,
         ILoggerFactory loggerFactory,
+        CallerAccess access,
         CancellationToken ct)
     {
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
@@ -135,8 +143,28 @@ public static class TenantAnalyticsEndpoints
 
         LogWindowDebug(log, tenantId, from, to, window);
 
-        var result = await analytics.GetBreakdownAsync(tenantId, window, dim, met, clampedLimit, ct);
-        return Results.Ok(result);
+        return await DocumentAccess.AnswerAsync(async () =>
+        {
+            // A member's top list is made from the repositories they may read, so it is cut off after the check.
+            var limited = dim == AnalyticsDimension.Repo && await access.LimitedToAsync(tenantId, ct) is not null;
+            var result = await analytics.GetBreakdownAsync(tenantId, window, dim, met, limited ? int.MaxValue : clampedLimit, ct);
+            if (limited)
+            {
+                var rows = await ReadableAsync(result.Rows, r => r.Key, access, tenantId, ct);
+                result = result with { Limit = clampedLimit, Rows = rows.Take(clampedLimit).ToList() };
+            }
+            return Results.Ok(result);
+        });
+    }
+
+    /// <summary>The rows of repositories the caller may read, and the row of usage without a repository.</summary>
+    private static async Task<IReadOnlyList<T>> ReadableAsync<T>(
+        IReadOnlyList<T> rows, Func<T, string?> repository, CallerAccess access, Guid tenantId, CancellationToken ct)
+    {
+        var readable = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var name in rows.Select(repository).OfType<string>().Distinct(StringComparer.Ordinal))
+            if (await access.CanReadStoredRepositoryAsync(tenantId, name, ct)) readable.Add(name);
+        return rows.Where(r => repository(r) is not { } name || readable.Contains(name)).ToList();
     }
 
     /// <summary>

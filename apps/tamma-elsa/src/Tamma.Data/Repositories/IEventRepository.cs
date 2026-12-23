@@ -225,7 +225,7 @@ public interface IEventRepository
     /// The default implementation leaves nothing out.
     /// </summary>
     async Task<IReadOnlyList<DomainEvent>> ListForReaderAsync(Guid tenantId, EventSearch search, EventReader reader, long? before, int limit) =>
-        (await QueryEventsAsync(tenantId, search.Type, search.TypeIsPrefix, search.CorrelationId, search.Actor, search.From, null, before, limit, false)
+        (await QueryEventsAsync(tenantId, search.Type, search.TypeIsPrefix, search.CorrelationId, search.Actor, search.From, search.To, before, limit, false)
             .ConfigureAwait(false)).Events;
 
     /// <summary>
@@ -335,7 +335,8 @@ public sealed record EventFields(string Tags, string Data);
 
 /// <summary>Which events to look for.</summary>
 public sealed record EventSearch(
-    string? Type = null, bool TypeIsPrefix = false, string? CorrelationId = null, string? Actor = null, DateTimeOffset? From = null);
+    string? Type = null, bool TypeIsPrefix = false, string? CorrelationId = null, string? Actor = null, DateTimeOffset? From = null,
+    DateTimeOffset? To = null, int? IssueNumber = null);
 
 /// <summary>
 /// Who reads: events tagged as another person's, and those tagged with a hidden repository (lower case),

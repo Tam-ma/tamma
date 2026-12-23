@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using Tamma.Api.Tests.Access;
 using Tamma.Api.Authorization;
 using Tamma.Api.Endpoints;
 using Tamma.Data;
@@ -139,7 +140,7 @@ public class TenantScopeEndpointsTests
         await SeedAlertAsync(null); // platform-scoped
 
         var ctx = CtxWithRole("member");
-        var result = await AlertEndpoints.ListTenantAlerts(ctx, _db, tenantA);
+        var result = await AlertEndpoints.ListTenantAlerts(ctx, _db, TestCallerAccess.Engine, tenantA);
         (await Status(result)).Should().Be(StatusCodes.Status200OK);
 
         var body = await Body(result);
@@ -165,7 +166,7 @@ public class TenantScopeEndpointsTests
 
         var ctx = CtxWithRole("member");
         var result = await AlertEndpoints.ListTenantAlerts(
-            ctx, _db, tenantId, severity: "critical");
+            ctx, _db, TestCallerAccess.Engine, tenantId, severity: "critical");
         var body = await Body(result);
         body.Should().Contain("\"count\":1");
     }
@@ -174,7 +175,7 @@ public class TenantScopeEndpointsTests
     public async Task ListTenantAlerts_EmptyTenantGuid_Returns400()
     {
         var ctx = CtxWithRole("member");
-        var result = await AlertEndpoints.ListTenantAlerts(ctx, _db, Guid.Empty);
+        var result = await AlertEndpoints.ListTenantAlerts(ctx, _db, TestCallerAccess.Engine, Guid.Empty);
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
     }
 
@@ -187,7 +188,7 @@ public class TenantScopeEndpointsTests
         var alertId = await SeedAlertAsync(tenantId);
 
         var ctx = CtxWithRole("member");
-        var result = await AlertEndpoints.GetTenantAlert(ctx, _db, tenantId, alertId);
+        var result = await AlertEndpoints.GetTenantAlert(ctx, _db, TestCallerAccess.Engine, tenantId, alertId);
         (await Status(result)).Should().Be(StatusCodes.Status200OK);
     }
 
@@ -200,7 +201,7 @@ public class TenantScopeEndpointsTests
 
         // caller is member of A, asks for alert in B via A's path.
         var ctx = CtxWithRole("member");
-        var result = await AlertEndpoints.GetTenantAlert(ctx, _db, tenantA, alertInB);
+        var result = await AlertEndpoints.GetTenantAlert(ctx, _db, TestCallerAccess.Engine, tenantA, alertInB);
         (await Status(result)).Should().Be(StatusCodes.Status404NotFound);
     }
 
@@ -212,7 +213,7 @@ public class TenantScopeEndpointsTests
 
         var ctx = CtxWithRole("member");
         var result = await AlertEndpoints.GetTenantAlert(
-            ctx, _db, tenantId, platformAlert);
+            ctx, _db, TestCallerAccess.Engine, tenantId, platformAlert);
         (await Status(result)).Should().Be(StatusCodes.Status404NotFound);
     }
 

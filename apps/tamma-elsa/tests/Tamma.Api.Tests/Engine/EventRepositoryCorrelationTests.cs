@@ -109,6 +109,19 @@ public class EventRepositoryCorrelationTests
         var first = (await _events.ListForReaderAsync(tenantId, search, reader, null, 1)).Single();
         (await _events.ListForReaderAsync(tenantId, search, reader, first.SequenceNumber, 50)).Should().HaveCount(3)
             .And.NotContain(e => e.Type == first.Type);
+
+        await using (var db = await _factory.CreateAsync(tenantId))
+        {
+            db.DomainEvents.Add(new DomainEvent
+            {
+                Id = Guid.NewGuid(), Type = "X.LATER", TenantId = tenantId, IssueNumber = 7, Metadata = "{}", Tags = """{"repository":"acme/open"}""", Data = "{}",
+                CreatedAt = Base.AddHours(1),
+            });
+            await db.SaveChangesAsync();
+        }
+        (await _events.ListForReaderAsync(tenantId, search with { IssueNumber = 7 }, reader, null, 50)).Select(e => e.Type).Should().Equal("X.LATER");
+        (await _events.ListForReaderAsync(tenantId, search with { From = Base, To = Base.AddHours(1) }, reader, null, 50)).Should().HaveCount(4)
+            .And.NotContain(e => e.Type == "X.LATER");
     }
 
     [Test]

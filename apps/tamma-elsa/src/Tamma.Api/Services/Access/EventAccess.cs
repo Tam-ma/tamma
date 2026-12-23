@@ -87,27 +87,43 @@ public sealed class EventAccess(IRepoAccessEvaluator access, IEventRepository ev
 
     /// <summary>
     /// The newest events the person may read, up to <paramref name="limit"/>, from before
-    /// <paramref name="cursor"/>. Reads on until it has them or the searched range ends. The database
-    /// already leaves out what the person certainly may not read, and each row is still checked here.
+    /// <paramref name="cursor"/>. Reads on until it has them or the searched range ends.
     /// </summary>
     public async Task<IReadOnlyList<DomainEvent>> NewestReadableAsync(
-        Guid viewer, Guid tenantId, EventSearch search, long? cursor, int limit, CancellationToken ct)
+        Guid viewer, Guid tenantId, EventSearch search, long? cursor, int limit, CancellationToken ct) =>
+        (await ReadableAsync(viewer, tenantId, search, cursor, limit, int.MaxValue, ct).ConfigureAwait(false)).Rows;
+
+    /// <summary>
+    /// The same, looking through at most <paramref name="maxRows"/> events. The database already leaves out
+    /// what the person certainly may not read, and each row is still checked here.
+    /// </summary>
+    public async Task<ReadableEvents> ReadableAsync(
+        Guid viewer, Guid tenantId, EventSearch search, long? cursor, int limit, int maxRows, CancellationToken ct)
     {
         var scope = await DocumentAccess.CheckedAsync(() => access.GetReadScopeAsync(viewer, tenantId, ct)).ConfigureAwait(false);
         var reader = new EventReader(viewer, scope?.HiddenRepositories ?? []);
+        return await ReadableAsync(viewer, tenantId,
+            (before, size) => events.ListForReaderAsync(tenantId, search, reader, before, size), cursor, limit, maxRows, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The same over any list of events that is read newest first, before a sequence number.</summary>
+    public async Task<ReadableEvents> ReadableAsync(
+        Guid viewer, Guid tenantId, Func<long?, int, Task<IReadOnlyList<DomainEvent>>> read, long? cursor, int limit, int maxRows, CancellationToken ct)
+    {
         var readable = new List<DomainEvent>();
-        while (true)
+        for (var seen = 0; ;)
         {
             ct.ThrowIfCancellationRequested();
-            var rows = await events.ListForReaderAsync(tenantId, search, reader, cursor, PageSize).ConfigureAwait(false) ?? [];
+            var rows = await read(cursor, PageSize).ConfigureAwait(false) ?? [];
             foreach (var row in rows)
             {
                 if (!await CanReadAsync(viewer, tenantId, row, ct).ConfigureAwait(false)) continue;
                 readable.Add(row);
-                if (readable.Count == limit) return readable;
+                if (readable.Count == limit) return new ReadableEvents(readable, row.SequenceNumber);
             }
-            if (rows.Count < PageSize) return readable;
+            if (rows.Count < PageSize) return new ReadableEvents(readable, null);
             cursor = rows[^1].SequenceNumber;
+            if ((seen += rows.Count) >= maxRows) return new ReadableEvents(readable, cursor);
         }
     }
 
@@ -167,3 +183,6 @@ public sealed class EventAccess(IRepoAccessEvaluator access, IEventRepository ev
             return true;
         });
 }
+
+/// <summary>Events a person may read, and where to go on from. Null when there are no older ones to look at.</summary>
+public sealed record ReadableEvents(IReadOnlyList<DomainEvent> Rows, long? NextCursor);

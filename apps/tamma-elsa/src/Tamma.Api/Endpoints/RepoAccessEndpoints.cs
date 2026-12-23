@@ -27,14 +27,17 @@ public static class RepoAccessEndpoints
         if (principal.GetUserId() is not Guid userId)
             return Results.Unauthorized();
 
-        var repos = await service.ListReposAsync(tenantId, ct);
-        var result = new List<RegisteredRepoResponse>(repos.Count);
-        foreach (var r in repos)
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            var level = await evaluator.GetEffectiveAccessLevelAsync(userId, tenantId, r.Id, r.RepoFullName, ct);
-            result.Add(MapRepo(r, level));
-        }
-        return Results.Ok(result);
+            var repos = await service.ListReposAsync(tenantId, ct);
+            var result = new List<RegisteredRepoResponse>(repos.Count);
+            foreach (var r in repos)
+            {
+                var level = await DocumentAccess.CheckedAsync(() => evaluator.GetEffectiveAccessLevelAsync(userId, tenantId, r.Id, r.RepoFullName, ct));
+                if (level is not null) result.Add(MapRepo(r, level));
+            }
+            return Results.Ok(result);
+        });
     }
 
     public static async Task<IResult> RegisterRepo(
@@ -93,14 +96,23 @@ public static class RepoAccessEndpoints
         Guid tenantId,
         Guid repoId,
         RepoAccessService service,
+        IRepoAccessEvaluator evaluator,
+        ClaimsPrincipal principal,
         CancellationToken ct)
     {
-        var repo = await service.GetRepoAsync(tenantId, repoId, ct);
-        if (repo is null)
-            return Results.NotFound(new { error = $"Repository '{repoId}' not found in organization." });
+        if (principal.GetUserId() is not Guid userId)
+            return Results.Unauthorized();
 
-        var grants = await service.ListGrantsAsync(repoId, ct);
-        return Results.Ok(grants.Select(MapGrant).ToList());
+        return await DocumentAccess.AnswerAsync(async () =>
+        {
+            var repo = await service.GetRepoAsync(tenantId, repoId, ct);
+            if (repo is null || await DocumentAccess.CheckedAsync(
+                    () => evaluator.GetEffectiveAccessLevelAsync(userId, tenantId, repo.Id, repo.RepoFullName, ct)) is null)
+                return Results.NotFound(new { error = $"Repository '{repoId}' not found in organization." });
+
+            var grants = await service.ListGrantsAsync(repoId, ct);
+            return Results.Ok(grants.Select(MapGrant).ToList());
+        });
     }
 
     public static async Task<IResult> UpsertGrant(

@@ -659,6 +659,13 @@ public class EventRepository(
             var fromUtc = from.UtcDateTime;
             query = query.Where(e => e.CreatedAt >= fromUtc);
         }
+        if (search.To is { } to)
+        {
+            var toUtc = to.UtcDateTime;
+            query = query.Where(e => e.CreatedAt < toUtc);
+        }
+        if (search.IssueNumber is { } issue)
+            query = query.Where(e => e.IssueNumber == issue);
         if (before is { } cursor)
             query = query.Where(e => e.SequenceNumber < cursor);
 

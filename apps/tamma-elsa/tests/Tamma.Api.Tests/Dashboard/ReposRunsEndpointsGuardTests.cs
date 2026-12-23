@@ -3,6 +3,7 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using Tamma.Api.Tests.Access;
 using Tamma.Api.Endpoints;
 using Tamma.Data;
 using Tamma.Data.Entities;
@@ -99,7 +100,7 @@ public class ReposRunsEndpointsGuardTests
         var repo = new RecordingWorkflowRepo();
 
         var result = await ReposRunsEndpoints.ListRuns(
-            repo, new FakeTenantContext(null), limit: null, page: null);
+            repo, new FakeTenantContext(null), limit: null, page: null, TestCallerAccess.Engine);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("no_active_tenant");
@@ -125,7 +126,7 @@ public class ReposRunsEndpointsGuardTests
         };
 
         var result = await ReposRunsEndpoints.ListRuns(
-            repo, new FakeTenantContext(tenant), limit: null, page: null);
+            repo, new FakeTenantContext(tenant), limit: null, page: null, TestCallerAccess.Engine);
 
         StatusOf(result).Should().Be(200);
         repo.RequestedTenant.Should().Be(tenant);
@@ -142,7 +143,7 @@ public class ReposRunsEndpointsGuardTests
         var tenant = Guid.NewGuid();
         var repo = new RecordingWorkflowRepo();
 
-        await ReposRunsEndpoints.ListRuns(repo, new FakeTenantContext(tenant), limit: 500, page: 3);
+        await ReposRunsEndpoints.ListRuns(repo, new FakeTenantContext(tenant), limit: 500, page: 3, TestCallerAccess.Engine);
 
         repo.RequestedPageSize.Should().Be(100);
         repo.RequestedPage.Should().Be(3);

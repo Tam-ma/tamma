@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using Tamma.Api.Tests.Access;
 using Tamma.Api.Endpoints;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -69,7 +70,7 @@ public class OnboardingEndpointsTests
     {
         var principal = new ClaimsPrincipal(new ClaimsIdentity()); // no claims
         var result = await OnboardingEndpoints.GetStatus(
-            principal, _users, _memberships, _installations, _events);
+            principal, _users, _memberships, _installations, _events, TestCallerAccess.Engine);
 
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status401Unauthorized);
     }
@@ -79,7 +80,7 @@ public class OnboardingEndpointsTests
     {
         var principal = Principal(Guid.NewGuid()); // unknown user id
         var result = await OnboardingEndpoints.GetStatus(
-            principal, _users, _memberships, _installations, _events);
+            principal, _users, _memberships, _installations, _events, TestCallerAccess.Engine);
 
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status401Unauthorized);
     }
@@ -394,7 +395,7 @@ public class OnboardingEndpointsTests
     {
         var principal = Principal(user.Id);
         var result = await OnboardingEndpoints.GetStatus(
-            principal, _users, _memberships, _installations, _events);
+            principal, _users, _memberships, _installations, _events, TestCallerAccess.Engine);
         // GetStatus returns Results.Ok which we can introspect via the
         // strongly-typed Ok<T> wrapper.
         result.Should().BeOfType<Ok<OnboardingStatusResponse>>();

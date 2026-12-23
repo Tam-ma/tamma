@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Tamma.Api.Services.Access;
 using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -98,7 +99,9 @@ public static class ReposRunsEndpoints
         IWorkflowRepository workflows,
         ITenantContext tc,
         int? limit,
-        int? page)
+        int? page,
+        CallerAccess access,
+        CancellationToken ct = default)
     {
         if (tc.TenantId is not Guid tenantId || tenantId == Guid.Empty)
         {
@@ -108,19 +111,22 @@ public static class ReposRunsEndpoints
         var pageSize = Math.Clamp(limit ?? DefaultRunLimit, 1, MaxRunLimit);
         var pageNumber = Math.Max(page ?? 1, 1);
 
-        var (instances, total) = await workflows
-            .ListInstancesAsync(definitionId: null, tenantId: tenantId, page: pageNumber, pageSize: pageSize)
-            .ConfigureAwait(false);
-
-        var runs = instances.Select(ToRunSummary).ToList();
-
-        return Results.Ok(new
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            tenantId,
-            total,
-            page = pageNumber,
-            pageSize,
-            runs,
+            var (instances, total, truncated) = await ReadableRunsAsync(
+                workflows, access, tenantId, definitionId: null, pageNumber, pageSize, ct).ConfigureAwait(false);
+
+            var runs = instances.Select(ToRunSummary).ToList();
+
+            return Results.Ok(new
+            {
+                tenantId,
+                total,
+                page = pageNumber,
+                pageSize,
+                truncated,
+                runs,
+            });
         });
     }
 
@@ -284,6 +290,25 @@ public static class ReposRunsEndpoints
                 .Select(d => new { definitionId = d.DefinitionId, definitionName = d.DefinitionName, count = d.Count })
                 .ToList(),
         });
+    }
+
+    /// <summary>
+    /// A page of the organization's runs, newest first. A member gets the runs they may read, not how many
+    /// there are (null), and <c>Truncated</c> when the search stopped before the last run.
+    /// </summary>
+    internal static async Task<(IReadOnlyList<WorkflowInstance> Runs, int? Total, bool Truncated)> ReadableRunsAsync(
+        IWorkflowRepository workflows, CallerAccess access, Guid tenantId, Guid? definitionId, int page, int pageSize, CancellationToken ct)
+    {
+        if (await access.LimitedToAsync(tenantId, ct).ConfigureAwait(false) is null)
+        {
+            var (all, total) = await workflows.ListInstancesAsync(definitionId, tenantId, page, pageSize).ConfigureAwait(false);
+            return (all, total, false);
+        }
+        var (runs, truncated) = await CallerAccess.KeepAsync<WorkflowInstance>(
+            async (number, size) => (await workflows.ListInstancesAsync(definitionId, tenantId, number, size).ConfigureAwait(false)).Instances,
+            run => access.CanReadRunAsync(tenantId, run.Id.ToString(), ct),
+            skip: (int)Math.Min((page - 1L) * pageSize, int.MaxValue), take: pageSize).ConfigureAwait(false);
+        return (runs, null, truncated);
     }
 
     // ─── Projections / helpers ────────────────────────────────────────────

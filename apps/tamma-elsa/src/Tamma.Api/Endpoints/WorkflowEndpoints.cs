@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Tamma.Api.Dtos.Workflows;
+using Tamma.Api.Services.Access;
 using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -67,14 +68,24 @@ public static class WorkflowEndpoints
         ITenantContext tc,
         Guid? definitionId,
         int? page,
-        int? pageSize)
+        int? pageSize,
+        CallerAccess access,
+        CancellationToken ct = default)
     {
-        var (instances, total) = await workflowRepo.ListInstancesAsync(definitionId, tc.TenantId, page ?? 1, pageSize ?? 20);
-        return Results.Ok(new
+        if (tc.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
+
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            instances = instances.Select(i =>
-                new InstanceResponse(i.Id, i.DefinitionId, i.Status, i.CurrentActivity, i.CreatedAt, i.UpdatedAt)),
-            total
+            var (instances, total, truncated) = await ReposRunsEndpoints.ReadableRunsAsync(
+                workflowRepo, access, tenantId, definitionId, Math.Max(page ?? 1, 1), Math.Clamp(pageSize ?? 20, 1, 100), ct);
+            return Results.Ok(new
+            {
+                instances = instances.Select(i =>
+                    new InstanceResponse(i.Id, i.DefinitionId, i.Status, i.CurrentActivity, i.CreatedAt, i.UpdatedAt)),
+                total,
+                truncated
+            });
         });
     }
 
@@ -128,7 +139,11 @@ public static class WorkflowEndpoints
             return Results.NotFound(new { error = "Instance not found" });
         }
 
-        var events = await eventRepo.QueryAsync(instance.TenantId, null, null, limit ?? 50);
+        // This run's own events, newest first.
+        if ((instance.TenantId ?? tc.TenantId) is not Guid tenantId)
+            return Results.NotFound(new { error = "Instance not found" });
+        var (events, _) = await eventRepo.QueryEventsAsync(
+            tenantId, null, false, id.ToString(), null, null, null, null, Math.Clamp(limit ?? 50, 1, 200));
         return Results.Ok(events.Select(e => new { e.Id, e.Type, e.Data, e.CreatedAt }));
     }
 }

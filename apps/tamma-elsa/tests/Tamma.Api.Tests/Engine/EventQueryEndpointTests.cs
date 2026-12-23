@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using Tamma.Api.Tests.Access;
 using Tamma.Api.Endpoints;
 using Tamma.Data;
 using Tamma.Data.Abstractions;
@@ -330,7 +331,7 @@ public class EventQueryEndpointTests
         if (tenantId is Guid tid) tc.SetTenantId(tid);
 
         var result = await EngineEndpoints.QueryEvents(
-            _events, tc, type, prefix, correlationId, actor, from, to, cursor, limit, includeTotal);
+            _events, tc, type, prefix, correlationId, actor, from, to, cursor, limit, includeTotal, TestCallerAccess.Engine);
 
         var ctx = new DefaultHttpContext { RequestServices = ApiTestFixture.Factory.Services };
         ctx.Response.Body = new MemoryStream();
