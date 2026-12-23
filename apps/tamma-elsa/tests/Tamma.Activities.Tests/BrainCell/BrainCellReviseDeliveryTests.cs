@@ -252,7 +252,7 @@ public class BrainCellReviseDeliveryTests
     [Test]
     public void The_Orchestrator_does_not_pick_what_changes_something_again()
     {
-        const string choices = """ "retry": "retry", "back": {"goto": "fix", "loop": "open"}, "on": "next" """;
+        const string choices = """ "retry": "retry", "back": {"goto": "fix", "loop": "fixes", "else": "ask"}, "on": "next" """;
         var commit = Git("commit", "commit");
         Marked(Fail(Send(Begin(null, Loops, S("fix"), S("check", Asks(choices)), S("last"))))).Should().Equal("retry", "back", "on");
         Marked(Fail(Send(Begin(null, Loops, S("fix"), S("check", Asks(choices)), commit)))).Should().Equal(new[] { "retry", "back", "on" }, "the commit has not run yet");
@@ -263,7 +263,7 @@ public class BrainCellReviseDeliveryTests
     [Test]
     public void A_flow_counts_as_changing_something_unless_the_run_knows_it_does_not()
     {
-        var stages = new[] { S("fix"), Sub("run", "sample-child", Plain), S("check", Asks(""" "back": {"goto": "run", "loop": "open"} """)), S("last") };
+        var stages = new[] { S("fix"), Sub("run", "sample-child", Plain), S("check", Asks(""" "back": {"goto": "run", "loop": "fixes", "else": "ask"} """)), S("last") };
         CatalogFlowState At(List<string>? repeatable) => Begin(null, Loops, stages) with { StageIndex = 2, RepeatableFlows = repeatable };
         Marked(Fail(At(null))).Should().BeEmpty();
         Marked(Fail(At(new() { "sample-child" }))).Should().Equal("back");

@@ -48,13 +48,14 @@ public static partial class CatalogFlowPolicy
 
     /// <summary>What sends the run on: the route key that fired, and why.</summary>
     /// <param name="CanUndo">False when the stage's action never happened.</param>
-    /// <param name="ByPerson">True when a person picked this route.</param>
+    /// <param name="ByPerson">True when a person picked this route, and not the Orchestrator.</param>
     /// <param name="Stops">True when a person stopped the run: what they picked is itself <c>halt</c>, not a loop that then ran out, or they stopped the flow this one started.</param>
     /// <param name="NeverStarted">Why the step did not even start, if so: then only the undo of earlier work may run.</param>
     /// <param name="Declined">A person said no to an approval. It stays set through a loop that ran out.</param>
     /// <param name="ChildStopped">Nothing but a person stopped the flow this stage started. It stays set likewise.</param>
+    /// <param name="Question">The question that was answered (<see cref="QuestionOf"/>), if one was.</param>
     private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false, bool Stops = false, string? NeverStarted = null,
-        bool Declined = false, bool ChildStopped = false);
+        bool Declined = false, bool ChildStopped = false, string? Question = null);
 
     private static CatalogFlowState ResultNotDeclared(CatalogFlowState state, CatalogStageSpec stage, bool mayRetry)
         => FailOrRetry(state, stage, ReasonResultNotDeclared, $"Stage '{stage.StageId}' did not report one of its declared results.", mayRetry);
@@ -72,14 +73,23 @@ public static partial class CatalogFlowPolicy
     }
 
     private static CatalogFlowState Take(CatalogFlowState state, CatalogStageSpec stage, string key)
-        => Take(state, stage, key switch
+    {
+        var next = Take(state, stage, CauseOf(stage, key));
+        // The step succeeded and the run went on. A result that only leads to a question here again is no progress.
+        return (key == CatalogRouteKeys.Pass || !CatalogRouteKeys.IsReserved(key)) && next.StageIndex != state.StageIndex && next.PendingAsk is null
+            ? next with { AutomaticRetries = null }
+            : next;
+    }
+
+    private static Cause CauseOf(CatalogStageSpec stage, string key)
+        => key switch
         {
             CatalogRouteKeys.Blocked => new Cause(key, "blocked", $"Stage '{stage.StageId}' reported blocked."),
             CatalogRouteKeys.Denied => new Cause(key, "blocked", $"The action of stage '{stage.StageId}' was refused.", CanUndo: false),
             CatalogRouteKeys.NeedsApproval => new Cause(key, "approval_missing",
                 $"Stage '{stage.StageId}' returned while its action still needs approval.", CanUndo: false),
             _ => new Cause(key, null, $"Stage '{stage.StageId}' sent the run here."),
-        });
+        };
 
     private static CatalogFlowState Take(CatalogFlowState state, CatalogStageSpec stage, string key, string reason, string message)
         => Take(state, stage, new Cause(key, reason, message));
@@ -186,8 +196,13 @@ public static partial class CatalogFlowPolicy
 
             case CatalogRouteKind.Retry:
                 var attempts = new Dictionary<string, int>(state.Attempts, StringComparer.Ordinal);
-                attempts.Remove(stage.StageId);
-                if (route.Attempts is not null) attempts[stage.StageId] = stage.MaxRetries;
+                // Only a person starts the attempts over. For the Orchestrator this is one of them.
+                if (cause.ByPerson) attempts.Remove(stage.StageId);
+                else attempts[stage.StageId] = attempts.GetValueOrDefault(stage.StageId) + 1;
+                if (cause.ByPerson && route.Attempts is not null) attempts[stage.StageId] = stage.MaxRetries;
+                // Noted here and not where the answer is read: an else may lead here too.
+                if (!cause.ByPerson && stage.MaxRetries == 0 && cause.Question is { } question)
+                    state = state with { AutomaticRetries = (state.AutomaticRetries ?? new()).Append(question).ToList() };
                 return NewAttempt(state, stage.StageId) with { Attempts = attempts };
 
             default:
@@ -199,13 +214,13 @@ public static partial class CatalogFlowPolicy
     private static CatalogFlowState FollowGoto(CatalogFlowState state, CatalogStageSpec stage, Cause cause, CatalogRoute route)
     {
         var counts = new Dictionary<string, int>(state.LoopCounts ?? new(), StringComparer.Ordinal);
-        foreach (var reset in route.Reset ?? new()) counts.Remove(reset);
+        if (cause.ByPerson)
+            foreach (var reset in route.Reset ?? new()) counts.Remove(reset);
         if (route.Loop is { } loop)
         {
-            var used = counts.GetValueOrDefault(loop);
             // Without a cap only a person's own choice goes round again.
             var open = cause.ByPerson && state.Spec.Loops?.GetValueOrDefault(loop) is { Max: null };
-            if (!open && used >= (state.Spec.Loops?.GetValueOrDefault(loop)?.Max ?? 0))
+            if (!open && !HasRoundLeft(state.Spec, counts, loop))
             {
                 if (route.Else is not null) return Follow(state, stage, cause, route.Else);
                 var capped = cause with
@@ -220,7 +235,7 @@ public static partial class CatalogFlowPolicy
                     ? End(state, DesktopDirectiveKinds.Escalate, capped.Reason, capped.Message)
                     : Take(state, stage, capped);
             }
-            counts[loop] = used + 1;
+            counts[loop] = counts.GetValueOrDefault(loop) + 1;
         }
 
         var target = IndexOf(state.Spec.Stages, route.Target);
@@ -230,6 +245,10 @@ public static partial class CatalogFlowPolicy
         if (cause.NeverStarted is not null) target = UndoOfEarlierWork(state, stage, target);
         return target == TheEnd ? End(moved, DesktopDirectiveKinds.Escalate, reason, cause.Message) : EnterUndo(moved, stage, target, reason);
     }
+
+    /// <summary>The loop has a max and is not at it yet.</summary>
+    private static bool HasRoundLeft(CatalogFlowSpec spec, IReadOnlyDictionary<string, int>? counts, string loop)
+        => (counts?.GetValueOrDefault(loop) ?? 0) < (spec.Loops?.GetValueOrDefault(loop)?.Max ?? 0);
 
     /// <summary>
     /// For a step that never started: the first undo stage from <paramref name="from"/> on that belongs to
@@ -372,7 +391,7 @@ public static partial class CatalogFlowPolicy
 
     // ── Waiting for a person ────────────────────────────────────────────
 
-    private static CatalogFlowState RouteHumanResponse(CatalogFlowState state, CatalogStageSpec stage, bool timedOut, string? choice)
+    private static CatalogFlowState RouteHumanResponse(CatalogFlowState state, CatalogStageSpec stage, bool timedOut, string? choice, bool byPerson, bool byOrchestrator)
     {
         var expired = new Cause(CatalogRouteKeys.TimedOut, "wait_expired", $"The wait at stage '{stage.StageId}' was not answered in time.",
             // Before a step, the step never started.
@@ -392,16 +411,21 @@ public static partial class CatalogFlowPolicy
                     ? EnterUndo(answered, stage, undo, expired.Reason!)
                     : End(answered, DesktopDirectiveKinds.Halt, expired.Reason, expired.Message);
             }
+            // Also when the wait was marked by an earlier cell. The person is asked, with the options marked as they are now.
+            if (!byPerson && !(byOrchestrator && MayPickItself(state, stage, ask, id))) return state;
+            if (byPerson) answered = answered with { AutomaticRetries = null };
             if (ask.Approval && id == ChoiceDeny)
                 return Decline(answered, stage);
             // An answer that was not offered changes nothing: the person is asked again.
             return AskRoutes(ask).TryGetValue(id, out var picked)
                 ? Take(answered with { DeliveryRefused = refusing && picked.Kind != CatalogRouteKind.Retry }, stage,
-                    Picked(ask.CanUndo, picked) with { NeverStarted = ask.NeverStarted ? ask.ReasonCode : null }, picked)
+                    Picked(ask.CanUndo, picked) with { NeverStarted = ask.NeverStarted ? ask.ReasonCode : null, Question = QuestionOf(stage, ask) }, picked)
                 : state;
         }
 
         if (timedOut) return Take(state, stage, expired);
+        // A gate and an approval are the person's: anybody else's answer changes nothing.
+        if (!byPerson) return state;
         if (stage.Binds is { } name)
         {
             // The checker sees to it that the hash is there. If not, a "yes" would be a yes to nothing.
@@ -419,7 +443,8 @@ public static partial class CatalogFlowPolicy
         return stage.IsGate ? Take(WithAnswers(state, stage), stage, CatalogRouteKeys.Pass) : state with { CurrentStageApproved = true };
 
         Cause Picked(bool canUndo, CatalogRoute to)
-            => new(ChoiceKey, null, $"A person answered at stage '{stage.StageId}'.", canUndo, ByPerson: true, Stops: to.Kind == CatalogRouteKind.Halt);
+            => new(ChoiceKey, null, $"{(byPerson ? "A person" : "The Orchestrator")} answered at stage '{stage.StageId}'.", canUndo, ByPerson: byPerson,
+                Stops: byPerson && to.Kind == CatalogRouteKind.Halt);
     }
 
     private static CatalogFlowState Decline(CatalogFlowState state, CatalogStageSpec stage)
@@ -448,7 +473,7 @@ public static partial class CatalogFlowPolicy
             approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.Call?.Key ?? stage.StageId : string.Empty,
             approval ? $"'{stage.Title}' needs your approval. Allow it?" : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
             OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf),
-                id => ask.Orchestrator && !approval && !AutomaticAnswers.IsAbort(id) && KeepsGoing(state, stage, AskRoutes(ask)[id])),
+                id => MayPickItself(state, stage, ask, id)),
             ask.NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
             approval ? "action_approval" : "escalation",
             ask.ReasonCode,
@@ -456,21 +481,37 @@ public static partial class CatalogFlowPolicy
             Text: WaitTextOf(state, stage));
     }
 
+    /// <summary>The Orchestrator may pick this choice itself: it keeps the run going and starts no limit over.</summary>
+    private static bool MayPickItself(CatalogFlowState state, CatalogStageSpec stage, CatalogPendingAsk ask, string choice)
+        => ask.Orchestrator && ask.Key != CatalogRouteKeys.NeedsApproval && !AutomaticAnswers.IsAbort(choice)
+           && AskRoutes(ask).TryGetValue(choice, out var route) && KeepsGoing(state, stage, route, ask);
+
+    private static string QuestionOf(CatalogStageSpec stage, CatalogPendingAsk ask) => $"{stage.StageId}:{ask.Key}";
+
+    /// <summary>Another try within the limit. A stage without retries has one per question, so that a harmless one needs no person.</summary>
+    private static bool HasTryLeft(CatalogFlowState state, CatalogStageSpec stage, CatalogPendingAsk ask)
+        => stage.MaxRetries == 0
+            ? state.AutomaticRetries?.Contains(QuestionOf(stage, ask), StringComparer.Ordinal) != true
+            : state.Attempts.GetValueOrDefault(stage.StageId) < stage.MaxRetries;
+
     /// <summary>
-    /// False when picking this route could end the run, also once a loop has run out, would start a step whose
-    /// locked hash has no approval, or could do something again that changes something. All are for a person.
+    /// False when picking this route now could end the run, would start a step whose locked hash has no approval, could do something
+    /// again that changes something, or would go past a limit or start one over. All are for a person. What counts is the way
+    /// <see cref="FollowGoto"/> takes: round the loop while it has a round left, and its <c>else</c> once it has none.
     /// </summary>
-    private static bool KeepsGoing(CatalogFlowState state, CatalogStageSpec stage, CatalogRoute? route)
+    private static bool KeepsGoing(CatalogFlowState state, CatalogStageSpec stage, CatalogRoute? route, CatalogPendingAsk ask)
         => route?.Kind switch
         {
             CatalogRouteKind.Ask => true,
-            CatalogRouteKind.Retry => MatchProblem(state, stage) is null && !ChangesAgain(state, stage),
+            CatalogRouteKind.Retry => route.Attempts is null && HasTryLeft(state, stage, ask) && MatchProblem(state, stage) is null && !ChangesAgain(state, stage),
             CatalogRouteKind.Next => !MayRunNothing(state.Spec.Stages, NextNormal(state.Spec.Stages, state.StageIndex)),
+            // Only a person starts a loop over, or goes round one without a cap.
+            CatalogRouteKind.Goto when route.Reset is { Count: > 0 } || (route.Loop is not null && state.Spec.Loops?.GetValueOrDefault(route.Loop)?.Max is null) => false,
+            CatalogRouteKind.Goto when route.Loop is { } loop && !HasRoundLeft(state.Spec, state.LoopCounts, loop) => KeepsGoing(state, stage, route.Else, ask),
             // An only_on_fail stage undoes the work and then ends the run.
             CatalogRouteKind.Goto => IndexOf(state.Spec.Stages, route.Target) is var to and >= 0
                 && !state.Spec.Stages[to].OnlyOnFail && !MayRunNothing(state.Spec.Stages, to)
-                && !new StageGraph(state.Spec).RepeatsAChange(state.StageIndex, to, s => ChangesAgain(state, s))
-                && (route.Loop is null || state.Spec.Loops?.GetValueOrDefault(route.Loop)?.Max is null || KeepsGoing(state, stage, route.Else)),
+                && !new StageGraph(state.Spec).RepeatsAChange(state.StageIndex, to, s => ChangesAgain(state, s)),
             _ => false,
         };
 

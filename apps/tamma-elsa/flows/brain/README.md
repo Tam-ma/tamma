@@ -545,7 +545,8 @@ pause before the person is asked.
 
 - It may only pick a choice that keeps the run going. These stay the person's: a choice named `abort`, `escalate`, `halt` and `end`; a `next`
   or `goto` with no stage from there on that always runs (none is left, or each has a `when`); a `goto` to an
-  `only_on_fail` stage; and a `goto` whose `loop` has a `max` and no `else`, or an `else` that is one of these.
+  `only_on_fail` stage; and a `goto` whose `loop` is at its `max` and that has no `else`, or an `else` that is one of these.
+  While the loop has a round left, the `goto` itself decides; its `else` counts only once the loop is at its `max`.
 - From engine 20 on a cell also keeps for the person what would change something again: a `retry` of a stage whose `for_each`,
   `call` or `after` changes something, and a `goto` back to or over such a stage. A `sub_flow` stage counts when the flow it
   starts, or one below it, has such a stage, and in a run started on an older engine always.
@@ -559,8 +560,18 @@ pause before the person is asked.
 - After a person declined an approval, the ask on the `denied` (or a gate's `failed`) route is the person's alone.
 - When a person stopped or cancelled the child flow, such an ask on `halted` is not asked: the run ends as `cancelled`.
 - A `retry` of a step whose locked hash has no approval is the person's too.
-- Otherwise its answer counts as a person's choice does: it may use a loop without `max` and `reset`.
-  `max_steps` caps how often it can send the run round.
+- Its answer never starts a limit over. These are the person's too, also when an `else` leads to them: `retry` with `attempts`, a `goto` with
+  `reset`, and a `goto` with a `loop` that has no `max`.
+- Its `retry` keeps the stage's attempts and is one of them, also when an `else` leads to it. It is marked only while the stage has one left,
+  whichever route led to the question.
+- A stage's `max_retries` is for the whole run, not for each question or each time the run comes to the stage. The retries the run does by itself
+  after a failure and those of the Orchestrator count together, and a step that succeeds gives none back.
+- A stage with `max_retries: 0` has one automatic `retry` per question. It has it again after a step succeeded and the run went on to
+  another stage, or after a person answered one of the stage's questions. An ask inside a choice or an `else` is a question of its own, so
+  nested asks can each give one automatic `retry`.
+- So the Orchestrator can send the run round only as often as the attempts and the `max` of the loops allow. `max_steps` caps the whole run,
+  whoever answers.
+- Only a person's `retry` starts the stage's attempts over.
 
 ## Calls, filled text and local questions (engine 9)
 

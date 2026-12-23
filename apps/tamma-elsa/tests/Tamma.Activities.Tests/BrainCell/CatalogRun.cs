@@ -43,7 +43,7 @@ internal static class CatalogRun
     }
 
     internal static CatalogFlowState Fail(CatalogFlowState s) => Send(s, ReceiptStatus.Failed);
-    internal static CatalogFlowState Answer(CatalogFlowState s, string choice) => Stored(CatalogFlowPolicy.ApplyHumanResponse(s, false, choice));
+    internal static CatalogFlowState Answer(CatalogFlowState s, string choice) => Stored(CatalogFlowPolicy.ApplyHumanResponse(s, false, choice, DesktopLoopSettle.ByPerson));
 
     internal static void Ended(CatalogFlowState s, string kind, string? reason)
     {

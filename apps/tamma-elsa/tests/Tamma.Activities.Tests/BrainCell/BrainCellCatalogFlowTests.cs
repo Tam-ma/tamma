@@ -563,6 +563,8 @@ public class BrainCellCatalogFlowTests
         again.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("sort");
 
         var second = await saas.NextAsync(again, "sort", Devops(status: ReceiptStatus.Failed));
+        WaitOf(second).Options!.Should().NotContain(o => o.Orchestrator == true, "its one try is used");
+        (await WireRespondAsync(saas, second, "again", "\"auto\"")).Error.Should().Be("approval_requires_user");
         (await WireRespondAsync(saas, second, "stop", "\"user\"")).Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
     }
 
@@ -669,7 +671,7 @@ public class BrainCellCatalogFlowTests
 
         // Wait expiry -> Halt("wait_expired").
         var gateState = CatalogFlowPolicy.Initial("plan", JsonSerializer.Serialize(spec)) with { StageIndex = 2 };
-        var expired = CatalogFlowPolicy.ApplyHumanResponse(gateState, timedOut: true, choice: null);
+        var expired = CatalogFlowPolicy.ApplyHumanResponse(gateState, timedOut: true, choice: null, DesktopLoopSettle.ByUnknown);
         expired.IsTerminal.Should().BeTrue();
         CatalogFlowPolicy.TerminalDirective(expired).Kind.Should().Be(DesktopDirectiveKinds.Halt);
         CatalogFlowPolicy.TerminalDirective(expired).ReasonCode.Should().Be("wait_expired");
