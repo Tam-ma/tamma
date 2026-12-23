@@ -7,6 +7,7 @@ using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Exceptions;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.State;
@@ -432,6 +433,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 _logger.LogWarning("Brain cell cannot start {Flow}: {Reason}", definitionId, reason);
                 return BrainCellResult<InternalCellDirectiveResponse>.FlowUnavailable(reason);
             }
+            if (await SwitchedOffBelowAsync(flows, flow, ct).ConfigureAwait(false) is { } off)
+            {
+                _logger.LogWarning("Brain cell cannot start {Flow}: {Sub}, which it runs, is switched off", definitionId, off);
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "WORKFLOW.NOT_AVAILABLE");
+            }
             if (DesktopThreadProblem(request, flow.File) is { } problem) return problem;
             var isCatalog = BrainCellFlowRegistry.IsCatalogFlow(request.WorkflowId) || DeclaresCatalogSpec(flowRow);
             var inputsError = CatalogFlowPolicy.InputsProblem(isCatalog && flow.File is { } flowFile ? CatalogFlowPolicy.EffectiveSpecOf(flowFile) : null, request.Inputs);
@@ -581,6 +587,28 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private static bool IsSwitchedOff(BrainFlowSet? flows, string definitionId) => flows?.Index.Disabled.Contains(definitionId) == true;
 
+    /// <summary>
+    /// The first flow a new run of <paramref name="flow"/> would start, at any depth, that is switched off; null when
+    /// there is none. A run already going keeps the versions it pinned, and is not asked.
+    /// </summary>
+    private async Task<string?> SwitchedOffBelowAsync(
+        BrainFlowSet? flows, ResolvedFlow flow, CancellationToken ct, ILookup<string, WorkflowDefinition>? loaded = null, HashSet<string>? seen = null)
+    {
+        if (flows is null || flows.Index.Disabled.Count == 0 || flow.File is not { } file) return null;
+        seen ??= new HashSet<string>(StringComparer.Ordinal);
+        if (!seen.Add(file.Key)) return null;
+        var spec = FactsOf(flow)?.Spec;
+        foreach (var (subId, declared) in file.Subflows)
+        {
+            if (BrainFlowSubflows.IsOnlyOffered(file, spec, subId)) continue;
+            if (IsSwitchedOff(flows, subId)) return subId;
+            var range = BrainFlowSubflows.PinOf(file, spec, subId) is { } exact ? FlowVersionRange.Parse(exact.ToString()!) : declared;
+            if (await ResolveFlowAsync(flows, subId, range, ct, loaded).ConfigureAwait(false) is { } sub
+                && await SwitchedOffBelowAsync(flows, sub, ct, loaded, seen).ConfigureAwait(false) is { } below) return below;
+        }
+        return null;
+    }
+
     /// <param name="Properties">The run property of each capability it needs; the client has them all.</param>
     /// <param name="LocalFlows">The capabilities of the shared flows of the client it runs; the client has them all. Null without one.</param>
     private sealed record StartNeeds(Dictionary<string, PinnedSubflow> Subflows, IReadOnlyList<string> Properties, bool DeliversChanges, Dictionary<string, string>? Prompts,
@@ -640,7 +668,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 WorkflowVersion = VersionText(row.DefinitionId, row.Version),
                 DeliversChanges = needs.DeliversChanges,
                 Roles = _flowStore.FactsOf(file).RolesFor(protocolVersion),
-                Available = !IsSwitchedOff(flows, id),
+                Available = !IsSwitchedOff(flows, id) && await SwitchedOffBelowAsync(flows, flow, ct, loaded).ConfigureAwait(false) is null,
             });
         }
         return BrainCellResult<WorkflowCatalogResponse>.Success(new WorkflowCatalogResponse { PackVersion = _options.PackVersion, Workflows = workflows });
@@ -849,7 +877,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         _logger.LogDebug(
                             "Brain cell expiring {ResumeState} instance {InstanceId} at stage {Stage}",
                             resumeState, state.Id, directive.StageId);
-                        await CloseExpiredChildrenAsync(state, OpenChildIds(state, directive), held, ct).ConfigureAwait(false);
+                        // Nothing of this run is closed yet, so the client may ask again.
+                        if (await CloseExpiredChildrenAsync(state, OpenChildIds(state, directive), held, ct).ConfigureAwait(false) is { } notClosed) return notClosed;
                         var expiredInput = await ExpiredInputAsync(state, directive, ct).ConfigureAwait(false);
                         return await ResumeAsync(client!, state, directive.BookmarkId, expiredInput, ct, claimedIsFine: IsSpawningSubFlow(directive))
                             .ConfigureAwait(false);
@@ -974,9 +1003,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
             .ConfigureAwait(false);
         if (error is not null) return BrainCellResult<RunEventsResponse>.Fail(error.Value.Status, error.Value.Code);
+        if (DesktopEventLedger.TryReadEvents(state!, request.AfterSeq) is not { } stored)
+        {
+            _logger.LogError("Brain cell cannot read the stored events of instance {InstanceId}", state!.Id);
+            return BrainCellResult<RunEventsResponse>.Fail(500, "events_unreadable");
+        }
         await ResendEndEventsAsync(state!, ct).ConfigureAwait(false);
 
-        var events = DesktopEventLedger.ReadEvents(state!, request.AfterSeq)
+        var events = stored
             .Select(e => new RunEventDto
             {
                 Seq = e.Seq,
@@ -1834,7 +1868,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             || JsonSerializer.Deserialize<Dictionary<string, string>>(json)?.GetValueOrDefault(id) is not { } version) return null;
         var flows = _flowStore.Active;
         if (flows is null || !BrainCellFlowRegistry.MayStart(flows, id, _options.Pool) || IsSwitchedOff(flows, id)) return null;
-        return await ResolveFlowAsync(flows, id, FlowVersionRange.Parse(version), ct).ConfigureAwait(false) is { Row: not null }
+        return await ResolveFlowAsync(flows, id, FlowVersionRange.Parse(version), ct).ConfigureAwait(false) is { Row: not null } flow
+               && await SwitchedOffBelowAsync(flows, flow, ct).ConfigureAwait(false) is null
             ? new NextFlow { WorkflowId = id, Version = version }
             : null;
     }
@@ -2155,6 +2190,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     .ConfigureAwait(false);
                 return (s, e);
             }).ConfigureAwait(false);
+            if (error is { Status: 503 }) return (new(), error);
             if (error is not null
                 || !string.Equals(PropString(childState!, PropParentInstance), parent.Id, StringComparison.Ordinal))
                 return (new(), (409, "fan_in_mismatch"));
@@ -2275,9 +2311,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>
     /// Closes or cancels every spawned fan-out child still parked when its parent's suspension
     /// window expires, so no child workflow or bookmark is left orphaned in Postgres. The caller
-    /// holds the locks in <paramref name="held"/>.
+    /// holds the locks in <paramref name="held"/>. An error when a child could not be loaded right now.
     /// </summary>
-    private async Task CloseExpiredChildrenAsync(
+    private async Task<(int Status, string Code)?> CloseExpiredChildrenAsync(
         WorkflowState parent, IReadOnlyList<string> childInstanceIds, IReadOnlySet<string> held, CancellationToken ct)
     {
         var tenantId = PropString(parent, PropTenant) ?? string.Empty;
@@ -2287,16 +2323,17 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             if (string.IsNullOrWhiteSpace(childId)) continue;
             // One that is not held had finished, or never started.
-            await (held.Contains(childId) ? CloseAsync() : WithInstanceLockAsync(childId, ct, CloseAsync)).ConfigureAwait(false);
+            if (await (held.Contains(childId) ? CloseAsync() : WithInstanceLockAsync(childId, ct, CloseAsync)).ConfigureAwait(false) is { } error) return error;
 
-            async Task CloseAsync()
+            async Task<(int Status, string Code)?> CloseAsync()
             {
                 var (childClient, childState, childError) = await LoadOwnedAsync(childId, tenantId, seatId, ct)
                     .ConfigureAwait(false);
+                if (childError is { Status: 503 }) return childError;
                 if (childError is not null || childClient is null || childState is null)
-                    return;
+                    return null;
                 if (!string.Equals(PropString(childState, PropParentInstance), parent.Id, StringComparison.Ordinal))
-                    return;
+                    return null;
                 if (childState.Status == WorkflowStatus.Finished)
                 {
                     // An earlier try may have stopped after Elsa cancelled the child, or before its end was sent.
@@ -2304,11 +2341,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         await EndAndMarkAsync(childClient, StageOf(childState), alreadyCancelled: true, Ending.ParentExpired, ct).ConfigureAwait(false);
                     else
                         await SendEndEventsAsync(childState).ConfigureAwait(false);
-                    return;
+                    return null;
                 }
 
                 var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
-                await CloseExpiredChildrenAsync(childState, OpenChildIds(childState, childDirective), held, ct).ConfigureAwait(false);
+                if (await CloseExpiredChildrenAsync(childState, OpenChildIds(childState, childDirective), held, ct).ConfigureAwait(false) is { } notClosed) return notClosed;
                 var closedViaResume = false;
                 if (childDirective?.BookmarkId is not null && IsAtClientStep(childDirective))
                 {
@@ -2336,8 +2373,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 _logger.LogDebug(
                     "Closed expired fan-out child instance {ChildInstanceId} for parent {ParentInstanceId}",
                     childId, parent.Id);
+                return null;
             }
         }
+        return null;
     }
 
     // ── Elsa plumbing ───────────────────────────────────────────────────
@@ -2415,7 +2454,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // The flow, or one below it, takes a preview environment down.
         [property: JsonPropertyName("preview_teardown"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PreviewTeardown = false,
         // The capabilities of the shared flows of the client that the flow, or one below it, runs.
-        [property: JsonPropertyName("local_flows"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? LocalFlows = null);
+        [property: JsonPropertyName("local_flows"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? LocalFlows = null,
+        // Neither the flow nor one below it changes something each time it runs. Not known for a run started before engine 20.
+        [property: JsonPropertyName("repeatable"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Repeatable = false);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -2464,7 +2505,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 HasReadOnlySteps(sub) || below.Values.Any(s => s.ReadOnlySteps),
                 NeedsPrDelivery(sub) || below.Values.Any(s => s.PrDelivery),
                 TearsDownPreview(sub) || below.Values.Any(s => s.PreviewTeardown),
-                LocalFlowsOf(sub, below.Values));
+                LocalFlowsOf(sub, below.Values),
+                FactsOf(sub)?.Spec is { } subSpec && !CatalogFlowPolicy.HasRepeatedChanges(subSpec) && below.Values.All(s => s.Repeatable));
         }
         return (pins, null);
     }
@@ -2573,9 +2615,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return needNewer.Count == 0 ? null : new ResolvedFlow(null, null, needNewer.Min(e => e.RequiresEngine!.Value));
     }
 
-    private static IReadOnlyDictionary<string, PinnedSubflow> PinnedSubflowsOf(WorkflowState state)
+    /// <summary>The flows a run starts that may run again without harm; null when there are none.</summary>
+    internal static List<string>? RepeatableFlowsOf(IDictionary<string, object> properties)
+        => PinnedSubflowsIn(properties.TryGetValue(PropSubflows, out var raw) ? DesktopStepMailbox.ExtractString(raw) : null)
+            .Where(s => s.Value.Repeatable).Select(s => s.Key).ToList() is { Count: > 0 } repeatable ? repeatable : null;
+
+    private static IReadOnlyDictionary<string, PinnedSubflow> PinnedSubflowsOf(WorkflowState state) => PinnedSubflowsIn(PropString(state, PropSubflows));
+
+    private static IReadOnlyDictionary<string, PinnedSubflow> PinnedSubflowsIn(string? json)
     {
-        var json = PropString(state, PropSubflows);
         if (string.IsNullOrWhiteSpace(json)) return new Dictionary<string, PinnedSubflow>();
         return JsonSerializer.Deserialize<Dictionary<string, PinnedSubflow>>(json, BrainCellWire.Options)
                ?? new Dictionary<string, PinnedSubflow>();
@@ -2594,6 +2642,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             ? BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(required)
             : null;
 
+    /// <summary>
+    /// The run, when it is there and the caller's. 404 <c>unknown_instance</c> tells the client that the run is gone, so
+    /// it is only for that. A run that cannot be loaded right now is a 503, which the gateway passes on as "try again".
+    /// </summary>
     private async Task<(IWorkflowClient? Client, WorkflowState? State, (int Status, string Code)? Error)> LoadOwnedAsync(
         string instanceId, string tenantId, string seatId, CancellationToken ct)
     {
@@ -2607,9 +2659,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             client = await _runtime.CreateClientAsync(instanceId, ct).ConfigureAwait(false);
             state = await client.ExportStateAsync(ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (WorkflowInstanceNotFoundException)
         {
             return (null, null, (404, "unknown_instance"));
+        }
+        // A database timeout can also show as a cancellation nobody asked for.
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Brain cell could not load instance {InstanceId}", instanceId);
+            return (null, null, (503, "instance_unavailable"));
         }
 
         // Same 404 for "missing" and "someone else's": an instance id discloses nothing.

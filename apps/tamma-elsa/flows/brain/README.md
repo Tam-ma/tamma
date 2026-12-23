@@ -82,7 +82,8 @@ The seven coded flows (`RootWorkflows`) and `desktop-subtask`, which only a fan-
 under one of these ids can't change who may start it.
 
 A flow whose index entry says `"enabled": false` can't be started (`409 WORKFLOW.NOT_AVAILABLE`); runs already going
-carry on. Without the flag it is on.
+carry on. Without the flag it is on. The same goes for a flow that would start one that is off, at any depth: the cell's
+log names the one that is off. A flow that is only offered at the end (`next_flow`) does not count.
 A new run takes the newest version, up to the flow's active one, that this cell's engine supports and
 that passes the validator. Runs in flight stay on the row they started on. A store version with the
 same id, version and content as a seeded one is that same row. A run starts only on what the store
@@ -137,7 +138,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 18) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 20) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -334,7 +335,9 @@ anything else fails it for good.
 The result comes from the cell's own record. The client's claim only has to agree on whether the child
 completed (else `409 child_outcome_mismatch`). One ending is not routed at all: a refused delivery, see
 engine 9 below. A child is never started again by itself, since it may
-already have changed something; a `loop` or a person's `retry` starts a new one.
+already have changed something; a `loop` or a person's `retry` starts a new one. **When the child, or a flow below it, has
+a stage whose `for_each`, `call` or `after` changes something, no `loop` may lead back to the stage without a person's
+choice.** A flow the checker does not have counts as one that changes something.
 `escalated`, `halted`, `failed` and `depth_limit` may go to an `only_on_fail` stage, and none of them may
 complete the run by itself.
 
@@ -464,6 +467,7 @@ Everything here is a closed id, a count, a bool or a SHA-256. Text stays on the 
 | `result_from` | The enum that is the stage's `result`. It has the same values. |
 | `rules` | Up to 8, checked in order. The first that holds sets the result, or fails the attempt with `failed`. `if` is one of `eq`, `ne`, `gt`, `lte` (a count and a count or number), `is` (a bool) or `in` (an enum). |
 | `local` | Caps the client checks on its own files: `{"max_items": n, "max_chars": n}` per field, or `sections` and `documents` lists. The cell passes it on. |
+| `repair_turns` | How often the client may ask the model to correct a result that does not match this `output`, 0 to 3. Left out means 1. The cell passes it on; an older client does one turn. Needs engine 20, and a `report` or `local` next to it. |
 
 A value that is missing, not declared or of the wrong type is a failed attempt with `output_invalid`. A rule
 never stands in for a result the step did not report. Not on a gate, and with `sub_flow` only `local` next to `for_each` (engine 11).
@@ -517,6 +521,12 @@ pause before the person is asked.
 - It may only pick a choice that keeps the run going. These stay the person's: a choice named `abort`, `escalate`, `halt` and `end`; a `next`
   or `goto` with no stage from there on that always runs (none is left, or each has a `when`); a `goto` to an
   `only_on_fail` stage; and a `goto` whose `loop` has a `max` and no `else`, or an `else` that is one of these.
+- From engine 20 on a cell also keeps for the person what would change something again: a `retry` of a stage whose `for_each`,
+  `call` or `after` changes something, and a `goto` back to or over such a stage. A `sub_flow` stage counts when the flow it
+  starts, or one below it, has such a stage, and in a run started on an older engine always.
+- **A version that says it needs engine 20 is refused** when an ask with `answers` has a choice that leads back to such a
+  stage, `retry` included: the Orchestrator's answer is not a person's choice. Let a person answer that ask, or make the
+  choice an `ask` of its own without `answers`. An older version still loads.
 - On the wait, each option it may pick has `"orchestrator": true`; the others do not have the field. The cell takes
   `answered_by: "auto"` for a marked option only, and refuses any other with `400 approval_requires_user`.
 - A person may still pick every option. Without `answers`, only a person answers, as before.
@@ -524,8 +534,7 @@ pause before the person is asked.
 - After a person declined an approval, the ask on the `denied` (or a gate's `failed`) route is the person's alone.
 - When a person stopped or cancelled the child flow, such an ask on `halted` is not asked: the run ends as `cancelled`.
 - A `retry` of a step whose locked hash has no approval is the person's too.
-- Otherwise its answer counts as a person's choice does: it may use a loop without `max` and `reset`, and a
-  `retry` may repeat a call that may already have happened. Leave the field out where a repeat does harm.
+- Otherwise its answer counts as a person's choice does: it may use a loop without `max` and `reset`.
   `max_steps` caps how often it can send the run round.
 
 ## Calls, filled text and local questions (engine 9)
@@ -577,7 +586,16 @@ The client stops at the first call that is not done. For `after` its receipt lis
 - **Nothing is called twice by itself.** A step with a call that changes something has `max_retries` 0. Once such a
   call is done or unknown, or the receipt leaves out `calls`, there is no retry: the stage goes to `failed` with
   `calls_incomplete` or `calls_missing`. The checker refuses every automatic way back over such a stage, as for
-  `for_each`. Only a person's own choice may go back.
+  `for_each`. Only a person's own choice may go back, with one exception (next).
+- **A refused delivery may go back to verification (engine 20).** `revise` on a push, a pull request or a merge means that
+  the change is no longer the one that was verified, and that nothing was done outside. So the `revise` route of such a `call` stage may
+  go back by itself, in a `loop` with a `max`, when the run cannot come to a push, a pull request or a merge again before
+  it passed a verification (a `verify_gate`, or a `proof_kind` that needs tests or lint) and a review (`review_vote`, or the
+  proof `review_approved`). They are stages of the flow itself, without a `when`. On that way the stages whose `call` is
+  `commit`, `push`, `open_pull_request`, `merge` or `merge_pull_request` run again: a commit is made in the run's own checkout, and
+  the others first look up what is already there. So does a `sub_flow` stage whose flow, with the ones below it, changes something
+  only in such stages. Nothing else that changes something may be on it. Example:
+  `"revise": {"goto": "verify", "loop": "unverified", "else": "ask"}`.
 - A `verify_gate` that fails before anything was changed is a `revise`, like any other failed check.
 - **A refused push, pull request or merge ends the run as `not_delivered`** (`approval_declined`), also when an
   earlier call was done. `routes.denied` may only go to an `only_on_fail` stage, without a `loop`. The run still
@@ -675,7 +693,7 @@ The client does not start the step or show the question, and gives a `reason_cod
   "next_flow": {"workflow_id": "sample-next", "version": "1.0.0"}}}`. **The cell never starts it.** The client asks the
   person, and a start is a new run like any other, on the newest version the cell has.
 - It is left out when the client was gone before the run's `finally` stages were done.
-- It is left out, and the run ends as always, when that version is not here, is switched off (`"enabled": false`), or
+- It is left out, and the run ends as always, when that version is not here, is switched off (`"enabled": false`), runs a flow that is, or
   cannot be started in this pool. So a missing next flow never stops this one from running.
 - It is not a child: no level, no fan-in, and no approval goes along. A run that is itself a child offers nothing.
 
@@ -1056,7 +1074,7 @@ The request says what a start would say:
 - The list is sorted by `id`. The cell decides with the code a start uses, so a flow this client could not start is left
   out: one that only other flows start, one for the other pool, one without a version this engine can run, and one that
   needs a protocol version or a capability the client did not send, also when only a child flow needs it.
-- A flow with `"enabled": false` in the index is listed with `"available": false`. Its start answers `409 WORKFLOW.NOT_AVAILABLE`.
+- A flow with `"enabled": false` in the index , or that starts such a flow at any depth, is listed with `"available": false`. Its start answers `409 WORKFLOW.NOT_AVAILABLE`.
 - `workflow_version` and `pack_version` are what the answer to a start says. `roles` has each role once, in stage order.
 - `delivers_changes` is `true` when a stage of the flow, or of a flow it starts, can change something outside the run's own
   worktree: a call with `changes_something` in the activity catalog, an `action_key`, a `human_approval_action` (not on a gate),

@@ -457,21 +457,26 @@ public static partial class CatalogFlowPolicy
     }
 
     /// <summary>
-    /// False when picking this route could end the run, also once a loop has run out, or would start a step
-    /// whose locked hash has no approval. Both are for a person.
+    /// False when picking this route could end the run, also once a loop has run out, would start a step whose
+    /// locked hash has no approval, or could do something again that changes something. All are for a person.
     /// </summary>
     private static bool KeepsGoing(CatalogFlowState state, CatalogStageSpec stage, CatalogRoute? route)
         => route?.Kind switch
         {
             CatalogRouteKind.Ask => true,
-            CatalogRouteKind.Retry => MatchProblem(state, stage) is null,
+            CatalogRouteKind.Retry => MatchProblem(state, stage) is null && !ChangesAgain(state, stage),
             CatalogRouteKind.Next => !MayRunNothing(state.Spec.Stages, NextNormal(state.Spec.Stages, state.StageIndex)),
             // An only_on_fail stage undoes the work and then ends the run.
             CatalogRouteKind.Goto => IndexOf(state.Spec.Stages, route.Target) is var to and >= 0
                 && !state.Spec.Stages[to].OnlyOnFail && !MayRunNothing(state.Spec.Stages, to)
+                && !new StageGraph(state.Spec).RepeatsAChange(state.StageIndex, to, s => ChangesAgain(state, s))
                 && (route.Loop is null || state.Spec.Loops?.GetValueOrDefault(route.Loop)?.Max is null || KeepsGoing(state, stage, route.Else)),
             _ => false,
         };
+
+    /// <summary>The stage, or a flow it starts, changes something each time it runs. So does a flow the run knows nothing about.</summary>
+    private static bool ChangesAgain(CatalogFlowState state, CatalogStageSpec stage)
+        => RepeatsChanges(stage) || (stage.SubFlow is { } sub && state.RepeatableFlows?.Contains(sub.WorkflowId, StringComparer.Ordinal) != true);
 
     private static string LabelOf(string choice) => choice switch
     {
@@ -777,11 +782,11 @@ public static partial class CatalogFlowPolicy
                 : $"stage '{stages[i].StageId}': no route leads to it");
         }
 
-        for (var i = 0; i < stages.Count; i++)
-            if (RepeatsChanges(stages[i]) && graph.RunsAgainByItself(i))
-                errors.Add(stages[i].ForEach is not null
-                    ? $"stage '{stages[i].StageId}': only a person's choice may run a for_each stage that changes something again"
-                    : $"stage '{stages[i].StageId}': only a person's choice may run a stage again whose call or after changes something");
+        // A flow that a stage starts is not known here: BrainFlowSubflows checks those with the same rule.
+        foreach (var stage in RepeatedChanges(spec))
+            errors.Add(stage.ForEach is not null
+                ? $"stage '{stage.StageId}': only a person's choice may run a for_each stage that changes something again"
+                : $"stage '{stage.StageId}': only a person's choice may run a stage again whose call or after changes something");
 
         var ends = new HashSet<int> { TheEnd };
         while (true)
@@ -831,22 +836,82 @@ public static partial class CatalogFlowPolicy
                 .Concat(NextFlowsIn(route.Else))
                 .Concat(route.Ask?.Choices?.Values.SelectMany(NextFlowsIn) ?? Enumerable.Empty<string>());
 
+    /// <summary>What running a stage again does again; for a stage that starts a flow, what that flow and the ones below it do.</summary>
+    internal enum StageChange
+    {
+        /// <summary>Nothing that must not happen twice.</summary>
+        None,
+
+        /// <summary>It commits, in the run's own checkout.</summary>
+        Commit,
+
+        /// <summary>It pushes, opens a pull request or merges, and first looks up what is already there.</summary>
+        Delivery,
+
+        /// <summary>Anything else.</summary>
+        Other,
+    }
+
+    /// <param name="childChange">What the flow of a <c>sub_flow</c> stage does; null when that is checked elsewhere.</param>
+    private static StageChange ChangeOf(CatalogStageSpec stage, Func<CatalogStageSpec, StageChange>? childChange)
+        => !RepeatsChanges(stage) ? stage.SubFlow is null ? StageChange.None : childChange?.Invoke(stage) ?? StageChange.None
+            : stage is { ForEach: null, Call: { Type: CatalogCalls.GitAction } call } ? call.Key switch
+            {
+                "commit" => StageChange.Commit,
+                "push" or "open_pull_request" or "merge" or CatalogCalls.PrMerge => StageChange.Delivery,
+                _ => StageChange.Other,
+            }
+            : StageChange.Other;
+
+    /// <summary>The most a flow does again when it runs again.</summary>
+    internal static StageChange ChangeOf(CatalogFlowSpec spec, Func<CatalogStageSpec, StageChange> childChange)
+        => spec.Stages.Select(s => ChangeOf(s, childChange)).Append(StageChange.None).Max();
+
+    /// <summary>
+    /// The one rule for both checkers: the stages that change something and that the run can come back to without a
+    /// person who chose to.
+    /// </summary>
+    /// <param name="orchestrator">Count what the Orchestrator may answer as the run's own doing.</param>
+    internal static IReadOnlyList<CatalogStageSpec> RepeatedChanges(CatalogFlowSpec spec, Func<CatalogStageSpec, StageChange>? childChange = null, bool orchestrator = false)
+    {
+        var graph = new StageGraph(spec, childChange, orchestrator);
+        return spec.Stages.Where((s, i) => ChangeOf(s, childChange) != StageChange.None && graph.RunsAgainByItself(i)).ToList();
+    }
+
+    /// <summary>The first engine whose versions may not let the Orchestrator send the run back to a stage that changes something.</summary>
+    internal const int OrchestratorRepeatsRefusedSince = 20;
+
+    /// <summary>The refusals for such a version. An older one still loads, and there the run leaves those options for a person (<see cref="KeepsGoing"/>).</summary>
+    public static IReadOnlyList<string> OrchestratorRepeatProblems(string? specJson, int declaredEngine)
+        => declaredEngine < OrchestratorRepeatsRefusedSince || ValidateSpec(specJson).Count > 0
+           || JsonSerializer.Deserialize<CatalogFlowSpec>(specJson!) is not { UsesRoutes: true } spec
+            ? Array.Empty<string>()
+            : RepeatedChanges(spec, orchestrator: true)
+                .Select(s => $"stage '{s.StageId}': it changes something, and an ask the Orchestrator may answer leads back to it; only a person's choice may").ToList();
+
     /// <summary>Every way a run can take through the stages.</summary>
     private sealed class StageGraph
     {
         private readonly List<CatalogStageSpec> _stages;
         private readonly List<StageEdges> _split;
 
+        /// <summary><see cref="StageEdges.Unasked"/> without the <c>revise</c> routes of <see cref="MayReviseDelivery"/>.</summary>
+        private readonly List<HashSet<int>> _again;
+
         /// <summary>Where a run goes on when a stage's <c>when</c> does not hold.</summary>
         private readonly List<int[]> _skips;
 
-        public StageGraph(CatalogFlowSpec spec)
+        private readonly List<StageChange> _changes;
+
+        public StageGraph(CatalogFlowSpec spec, Func<CatalogStageSpec, StageChange>? childChange = null, bool orchestrator = false)
         {
             _stages = spec.Stages;
-            _split = _stages.Select((_, i) => EdgesOf(spec, i)).ToList();
+            _changes = _stages.Select(s => ChangeOf(s, childChange)).ToList();
+            _split = _stages.Select((_, i) => EdgesOf(spec, i, orchestrator)).ToList();
             Edges = _split.Select(e => e.Ran.Union(e.NotRan).ToHashSet()).ToList();
             _skips = _stages.Select((s, i) => s.When is null ? Array.Empty<int>() : new[] { NextNormal(_stages, i) }).ToList();
             Entry = NextNormal(_stages, -1);
+            _again = _split.Select((e, i) => MayReviseDelivery(i) ? e.Unasked.Except(e.OnlyRevise).ToHashSet() : e.Unasked).ToList();
         }
 
         /// <summary>From a stage that had its turn. A skipped stage is not in here.</summary>
@@ -866,8 +931,35 @@ public static partial class CatalogFlowPolicy
         public bool CanMissApproval(string hash, int stage)
             => Walk(Entry, at => _stages[at].Binds == hash ? _split[at].NotApproved : Edges[at], skips: at => _stages[at].Binds != hash).Contains(stage);
 
-        /// <summary>True when the stage can come up a second time without a person who chose to go back.</summary>
-        public bool RunsAgainByItself(int index) => _split[index].Unasked.Any(to => Walk(to, at => _split[at].Unasked).Contains(index));
+        /// <summary>
+        /// True when the stage can come up a second time without a person who chose to go back. A commit, push, pull
+        /// request or merge may, on the way of <see cref="MayReviseDelivery"/>.
+        /// </summary>
+        public bool RunsAgainByItself(int index) => ComesTo(index, index, IsRedoable(index) ? _again : _split.Select(e => e.Unasked).ToList());
+
+        /// <summary>True when a run that goes on at <paramref name="to"/> does a stage again that changes something and that it may have done before it was at <paramref name="from"/>.</summary>
+        public bool RepeatsAChange(int from, int to, Func<CatalogStageSpec, bool> changes)
+            => Walk(to, at => _again[at]).Any(i => i != TheEnd && changes(_stages[i]) && (i == from || ComesTo(i, from, _again)));
+
+        /// <summary>True when only the <c>revise</c> route of a delivery brings some stage up again.</summary>
+        public bool RevisesADelivery => Enumerable.Range(0, _stages.Count).Any(i => IsRedoable(i) && !RunsAgainByItself(i) && ComesTo(i, i, _split.Select(e => e.Unasked).ToList()));
+
+        private bool ComesTo(int from, int to, List<HashSet<int>> edges) => edges[from].Any(next => Walk(next, at => edges[at]).Contains(to));
+
+        /// <summary>
+        /// <c>revise</c> on a push, a pull request or a merge means: the change is no longer the verified one, so
+        /// nothing was done outside. The run may go back on its own (the loop has a max) when it cannot come to a
+        /// push, a pull request or a merge again before a verification and a review have passed.
+        /// </summary>
+        private bool MayReviseDelivery(int index)
+            => _split[index].OnlyRevise is { Count: > 0 } back && _changes[index] == StageChange.Delivery
+               && back.All(to => PassesFirst(to, Verifies) && PassesFirst(to, Reviews));
+
+        private bool PassesFirst(int start, Func<CatalogStageSpec, bool> check)
+            => !Walk(start, at => check(_stages[at]) ? _split[at].Unasked.Intersect(_split[at].NotPassed) : _split[at].Unasked).Any(at => at != TheEnd && _changes[at] == StageChange.Delivery);
+
+        /// <summary>Doing it again on that way does no harm.</summary>
+        private bool IsRedoable(int index) => _changes[index] is StageChange.Commit or StageChange.Delivery;
 
         /// <summary>True when some way to the reader has no output of the stage it reads.</summary>
         public bool CanSkip(int read, int reader)
@@ -897,6 +989,16 @@ public static partial class CatalogFlowPolicy
         }
     }
 
+    /// <summary>The stage passes only with checks that passed.</summary>
+    private static bool Verifies(CatalogStageSpec stage)
+        => CallsOf(stage).Any(c => c.Type == CatalogCalls.VerifyGate) || RequiredChecksFor(stage.ProofKind) is not null;
+
+    private static bool Reviews(CatalogStageSpec stage) => stage.Kind == CatalogStageKinds.ReviewVote || stage.ProofKind == CatalogProofKinds.ReviewApproved;
+
+    /// <summary>The version counts on the engine that lets a delivery go back by <c>revise</c>. False for a spec that is not valid.</summary>
+    private static bool RevisesADelivery(string? specJson)
+        => ValidateSpec(specJson).Count == 0 && JsonSerializer.Deserialize<CatalogFlowSpec>(specJson!) is { UsesRoutes: true } spec && new StageGraph(spec).RevisesADelivery;
+
     /// <summary>True unless the stage has only tools that read, or is <c>read_only</c>. An unknown tool counts as one that changes something.</summary>
     private static bool ChangesSomething(CatalogStageSpec stage)
         => stage.SubFlow is not null
@@ -907,17 +1009,24 @@ public static partial class CatalogFlowPolicy
     /// <param name="NotPassed">The ones it can take without a pass or a result.</param>
     /// <param name="NotApproved">Of a gate: the ones it can take with an answer that is not an approval, or without one.</param>
     /// <param name="Unasked">All of them but the ways back that a person picks.</param>
-    private sealed record StageEdges(HashSet<int> Ran, HashSet<int> NotRan, HashSet<int> NotPassed, HashSet<int> NotApproved, HashSet<int> Unasked);
+    /// <param name="Revise">The ways back in <paramref name="Unasked"/> of the stage's own <c>revise</c> route.</param>
+    /// <param name="NotRevise">The ways in <paramref name="Unasked"/> of anything else.</param>
+    private sealed record StageEdges(HashSet<int> Ran, HashSet<int> NotRan, HashSet<int> NotPassed, HashSet<int> NotApproved, HashSet<int> Unasked,
+        HashSet<int> Revise, HashSet<int> NotRevise)
+    {
+        public HashSet<int> OnlyRevise => Revise.Except(NotRevise).ToHashSet();
+    }
 
     /// <summary>
     /// Every stage the run can go to from this one, the defaults included, and <see cref="TheEnd"/>. It
     /// follows the same fallbacks as <see cref="Take(CatalogFlowState, CatalogStageSpec, Cause, CatalogRoute?)"/>.
     /// </summary>
-    private static StageEdges EdgesOf(CatalogFlowSpec spec, int index)
+    /// <param name="orchestrator">An ask the Orchestrator may answer does not count as a person's choice.</param>
+    private static StageEdges EdgesOf(CatalogFlowSpec spec, int index, bool orchestrator)
     {
         var stages = spec.Stages;
         var stage = stages[index];
-        var edges = new StageEdges(new(), new(), new(), new(), new());
+        var edges = new StageEdges(new(), new(), new(), new(), new(), new(), new());
         if (stage.Finally)
         {
             edges.Ran.Add(TheEnd);
@@ -954,14 +1063,16 @@ public static partial class CatalogFlowPolicy
         if (!stage.IsGate && IndexOf(stages, stage.OnReviseStage) is var revise and >= 0) To(revise, ran: true);
         return edges;
 
-        void To(int target, bool ran, bool byPerson = false)
+        void To(int target, bool ran, bool byPerson = false, bool revise = false)
         {
             // Without a start, an undo is entered only for earlier work, and one that repeats over these targets is skipped.
             if (RunsFlowPerTarget(stage) && target != TheEnd && stages[target].OnlyOnFail) ran = true;
             (ran ? edges.Ran : edges.NotRan).Add(target);
             if (!passed) edges.NotPassed.Add(target);
             if (!approved) edges.NotApproved.Add(target);
-            if (!byPerson || target > index) edges.Unasked.Add(target);
+            if (byPerson && target <= index) return;
+            edges.Unasked.Add(target);
+            (revise && target != TheEnd && target <= index ? edges.Revise : edges.NotRevise).Add(target);
         }
 
         void Fire(string key, bool ran)
@@ -987,21 +1098,26 @@ public static partial class CatalogFlowPolicy
                     To(stage.OnlyOnFail ? NextInUndo(stages, index) : NextNormal(stages, index), ran);
                     break;
                 case CatalogRouteKind.Goto:
-                    To(IndexOf(stages, route.Target), ran, byPerson);
+                    To(IndexOf(stages, route.Target), ran, byPerson, revise: key == CatalogRouteKeys.Revise);
                     if (route.Else is not null) Add(route.Else, key, ran, byPerson);
                     else if (route.Loop is null) break;
                     else if (key == CatalogRouteKeys.Failed) To(TheEnd, ran);
                     else Fire(CatalogRouteKeys.Failed, ran);
                     break;
                 case CatalogRouteKind.Ask:
+                    var person = !(orchestrator && route.Ask?.Orchestrator == true);
                     if (route.Ask?.Choices is { } choices)
-                        foreach (var choice in choices.Values) Add(choice, ChoiceKey, ran, byPerson: true);
+                        foreach (var choice in choices.Values) Add(choice, ChoiceKey, ran, byPerson: person);
                     else To(TheEnd, ran);
+                    // Without choices, trying again is one.
+                    if (!person && route.Ask?.Choices is null) To(index, ran);
                     // Unanswered, it leads to the undo of the failed route.
                     if (ran && (route.Ask?.NoTimeout != true || route.Ask.QuestionsFrom is not null) && UndoOf(stages, stage) is var undo and not TheEnd) To(undo, ran);
                     else if (route.Ask?.QuestionsFrom is not null) To(TheEnd, ran);
                     break;
                 case CatalogRouteKind.Retry:
+                    // Only a choice of an ask can be this.
+                    if (!byPerson) To(index, ran);
                     break;
                 default:
                     To(TheEnd, ran);

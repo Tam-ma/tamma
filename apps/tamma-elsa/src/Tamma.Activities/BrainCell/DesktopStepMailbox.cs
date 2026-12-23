@@ -581,6 +581,18 @@ public static class DesktopEventLedger
         return afterSeq == 0 ? all : all.Where(e => e.Seq > afterSeq).ToList();
     }
 
+    /// <summary>The same, or null when what is stored cannot be read.</summary>
+    public static List<DesktopRunEvent>? TryReadEvents(WorkflowState state, uint afterSeq = 0)
+    {
+        if (!state.Properties.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) || raw is null) return new();
+        try
+        {
+            return DesktopStepMailbox.ExtractString(raw) is { } json && JsonSerializer.Deserialize<List<DesktopRunEvent>>(json, WireJson) is { } all
+                ? all.Where(e => e.Seq > afterSeq).ToList() : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
     internal static List<DesktopRunEvent> ReadEvents(IDictionary<string, object> props)
         => ReadFromProperty(props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null);
 

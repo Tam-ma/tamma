@@ -120,6 +120,12 @@ public static class BrainEngine
     /// <summary>The call that runs a shared flow of the client. The catalog says for each of those flows since when it is there.</summary>
     public const string SpecLocalFlowRun = "tracker_action local_flow.run";
 
+    /// <summary>How often a step may correct a result that does not match its <c>output</c>.</summary>
+    public const string SpecRepairTurns = "stages.output.repair_turns";
+
+    /// <summary>A <c>revise</c> route of a delivery that goes back to verification and review, and comes to the delivery again.</summary>
+    public const string SpecReviseDelivery = "stages.routes.revise back from a delivery";
+
     /// <summary>
     /// The engine version that introduced a field of the declarative catalog spec. An older cell
     /// drops a field it does not know without saying so, so a definition must declare the engine.
@@ -166,6 +172,8 @@ public static class BrainEngine
         [SpecPrChecksWait] = 18,
         [SpecPreviewTeardown] = 18,
         [SpecLocalFlowRun] = 19,
+        [SpecRepairTurns] = 20,
+        [SpecReviseDelivery] = 20,
     };
 
     /// <summary>A push, pull request or merge of <c>desktop-issue-cycle</c> with <c>needs_revision</c> goes back to verify.</summary>

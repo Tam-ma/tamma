@@ -213,4 +213,36 @@ public class BrainCellOutputTests
         Refused("more than once", """ "loops": {"l": {"max": 1, "max": 9}} """, S("a"));
         Refused("more than once", """ "inputs": {"mode": {"values": ["x", "y"], "from_labels": {"*": "x", "*": "y"}}} """, S("a"));
     }
+
+    // ── repair_turns (engine 20) ────────────────────────────────────────
+
+    private static string Repair(string turns, string rest = """ "local": {"notes": {"max_items": 3}}, """)
+        => S("a", $$""" "output": { {{rest}} "repair_turns": {{turns}} } """);
+
+    [TestCase(null)]
+    [TestCase(0)]
+    [TestCase(3)]
+    public void The_step_says_how_often_a_result_may_be_corrected(int? turns)
+    {
+        var stage = turns is { } n ? Repair($"{n}") : S("a", """ "output": {"local": {"notes": {"max_items": 3}}} """);
+        Accepted("", stage);
+        CatalogFlowPolicy.RequiredEngine(Flow("", stage)).Should().Be(turns is null ? 8 : 20);
+        var output = JsonDocument.Parse(BrainCellWire.Serialize(CatalogFlowPolicy.StepFor(Begin(null, "", stage)))).RootElement.GetProperty("output");
+        output.TryGetProperty("repair_turns", out var sent).Should().Be(turns is not null);
+        if (turns is not null) sent.GetInt32().Should().Be(turns);
+    }
+
+    [TestCase("4")]
+    [TestCase("-1")]
+    [TestCase("1.5")]
+    [TestCase("\"two\"")]
+    [TestCase("true")]
+    public void Any_other_value_is_refused(string turns) => Problems("", Repair(turns)).Should().NotBeEmpty();
+
+    [Test]
+    public void Repair_turns_need_an_output()
+    {
+        Refused("output has a report, a local part or both", "", Repair("2", rest: ""));
+        CatalogFlowPolicy.UnknownFieldProblems(Flow("", S("a", """ "repair_turns": 2 """)), 20).Should().ContainSingle(p => p.Contains("there is no field 'repair_turns'"));
+    }
 }

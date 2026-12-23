@@ -156,6 +156,60 @@ public class BrainCellWorkflowCatalogTests
         (await CatalogAsync(capabilities: Array.Empty<string>())).Keys.Should().Equal(new[] { "plan" }, "this client could not start research when it is on either");
     }
 
+    private void SwitchOff(params string[] flows)
+    {
+        var state = _cell.Services.GetRequiredService<BrainFlowStoreState>();
+        state.Activate(state.Active! with { Index = state.Active!.Index with { Disabled = flows.ToHashSet() } });
+    }
+
+    [Test]
+    public async Task A_flow_that_runs_one_that_is_switched_off_is_not_available()
+    {
+        await CellAsync(
+            SampleSubFlows.File("adr", Flow("", S("a"))),
+            SampleSubFlows.File("plan", Flow("", S("a"), Sub("run", "sample-child", Plain))),
+            SampleSubFlows.File("research", Flow("", S("a"), Sub("run", "sample-mid", Plain))),
+            SampleSubFlows.File("sample-mid", Flow("", S("a"), Sub("run", "sample-child", Plain))),
+            Leaf());
+        // CatalogAsync also starts each flow, and wants 409 WORKFLOW.NOT_AVAILABLE for one that is not available.
+        (await CatalogAsync()).Values.Should().OnlyContain(w => w.Available);
+
+        SwitchOff("sample-child");
+        (await CatalogAsync()).Values.Where(w => w.Available).Select(w => w.Id).Should().Equal(new[] { "adr" }, "plan runs it, and research runs a flow that does");
+        SwitchOff("sample-mid");
+        (await CatalogAsync()).Values.Where(w => w.Available).Select(w => w.Id).Should().Equal("adr", "plan");
+        SwitchOff();
+        (await CatalogAsync()).Values.Should().OnlyContain(w => w.Available);
+    }
+
+    [Test]
+    public async Task A_flow_that_only_offers_one_that_is_switched_off_starts()
+    {
+        await CellAsync(
+            BrainCellNextFlowTests.Offering("plan", Flow("", S("a", $"\"routes\": {{\"pass\": {BrainCellNextFlowTests.Offer.Replace("sample-next", "release")}}}")), next: "release"),
+            SampleSubFlows.File("release", Flow("", S("a"), Sub("run", "sample-child", Plain))), Leaf());
+        async Task<string> EndAsync() => BrainCellWire.Serialize((await _cell.NextAsync((await StartAsync("plan", "v3", AllCapabilities)).Value!, "a",
+            new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer })).Decision);
+        (await EndAsync()).Should().Contain("release");
+
+        SwitchOff("release");
+        (await CatalogAsync())["plan"].Available.Should().BeTrue();
+        SwitchOff("sample-child");
+        (await CatalogAsync())["plan"].Available.Should().BeTrue();
+        (await EndAsync()).Should().NotContain("release", "it could not start now");
+    }
+
+    [Test]
+    public async Task A_run_already_going_still_starts_a_flow_that_is_switched_off_later()
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("a"), Sub("run", "sample-child", Plain))), Leaf());
+        var going = (await StartAsync("plan", "v3", AllCapabilities)).Value!;
+        SwitchOff("sample-child");
+        (await StartAsync("plan", "v3", AllCapabilities)).Error.Should().Be("WORKFLOW.NOT_AVAILABLE");
+        (await _cell.NextAsync(going, "a", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer }))
+            .Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>();
+    }
+
     [Test]
     public async Task A_missing_capability_leaves_a_flow_out_also_for_its_child()
     {

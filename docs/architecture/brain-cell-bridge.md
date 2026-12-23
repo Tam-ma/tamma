@@ -198,6 +198,18 @@ The three filters are optional and only narrow the list. Response (newest first,
   else gets `{"runs": []}`, never an error. Nothing is resumed: the client answers with the
   normal `respond` / `next-step` calls, using the `bookmark_token` from this list.
 
+### When a run cannot be loaded
+
+Next-step, respond, resume, events and cancel load the run first.
+
+| Answer | Meaning |
+|---|---|
+| `404 unknown_instance` | The run does not exist, or it is another tenant's, seat's or pool's. The client may let it go. |
+| `503 instance_unavailable` | The run could not be loaded right now, for example because the database did not answer. Nothing was changed; ask again. The cell logs why. |
+| `500 events_unreadable` | `/workflows/events` only: the stored events cannot be read. The run itself goes on. |
+
+A child that cannot be loaded gives the same `503` when its parent takes in its result or expires.
+
 ### `POST /workflows/cancel`
 
 ```json

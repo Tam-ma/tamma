@@ -209,14 +209,14 @@ public static partial class CatalogFlowPolicy
 
     /// <summary>The refusal for a plain brace in a version that says it needs engine 9, whatever fields it uses.</summary>
     public static string? BraceProblem(string? specJson, int declaredEngine)
-        => declaredEngine >= BracesRefusedSince && !string.IsNullOrWhiteSpace(specJson) && RequiredEngine(specJson) < BracesRefusedSince && HasPlainBraces(specJson)
+        => declaredEngine >= BracesRefusedSince && !string.IsNullOrWhiteSpace(specJson) && EngineOfFields(specJson) < BracesRefusedSince && HasPlainBraces(specJson)
             ? PlainBraces
             : null;
 
     /// <summary>What only the raw JSON shows.</summary>
     private static void ValidateRawTexts(string specJson, List<string> errors)
     {
-        if (RequiredEngine(specJson) >= BracesRefusedSince && HasPlainBraces(specJson)) errors.Add(PlainBraces);
+        if (EngineOfFields(specJson) >= BracesRefusedSince && HasPlainBraces(specJson)) errors.Add(PlainBraces);
         using var doc = JsonDocument.Parse(specJson);
         foreach (var stage in doc.RootElement.GetProperty("stages").EnumerateArray())
             if (stage.TryGetProperty("question", out var question) && question.ValueKind == JsonValueKind.Object)
