@@ -417,6 +417,18 @@ public class CatalogFlowRunnerTests
     }
 
     [Test]
+    public async Task Dry_run_runs_a_flow_with_a_step_that_may_only_read()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "stages": [
+                { "stage_id": "look", "title": "Look", "role": "devops", "kind": "work", "allowed_tools": ["read", "bash"], "read_only": true } ] }
+            """)!;
+        var (code, output, err) = await RunAsync("dry-run", "--definition", WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec));
+        code.Should().Be(0, err + output);
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("complete");
+    }
+
+    [Test]
     public async Task Dry_run_votes_for_every_seat_and_shows_the_offered_flow()
     {
         var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""

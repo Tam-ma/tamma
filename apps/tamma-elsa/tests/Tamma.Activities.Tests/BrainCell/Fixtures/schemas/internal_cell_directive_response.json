@@ -1285,6 +1285,13 @@
             "type": "string"
           }
         },
+        "read_only": {
+          "description": "Tamma engine 17: the client refuses every action above a read in the model's turn. Only ever `true`; left out otherwise.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "recommended_tier": {
           "$ref": "#/definitions/ModelTier"
         },
