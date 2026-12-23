@@ -158,6 +158,10 @@ public sealed record DesktopStepDirective
     /// <summary><see cref="DesktopDirectiveKinds.Execute"/>: the wire <c>InternalStep</c> JSON.</summary>
     public string? StepJson { get; init; }
 
+    /// <summary><see cref="DesktopDirectiveKinds.Execute"/>: when the cell handed the step out (Unix milliseconds). Sending it again does not change it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? SentAtMs { get; init; }
+
     /// <summary><see cref="DesktopDirectiveKinds.SpawnRequest"/>: the children to start.</summary>
     public IReadOnlyList<DesktopChildRequest>? ChildRequests { get; init; }
 

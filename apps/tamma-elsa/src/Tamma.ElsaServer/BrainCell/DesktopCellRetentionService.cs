@@ -13,20 +13,26 @@ namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>One Desktop workflow instance as the retention rules see it.</summary>
 /// <param name="RootId">The run's root instance: itself, or the one at the top of its parents.</param>
-/// <param name="OpenEndedWait">Waits for as long as it takes: for a person without a deadline, or for a pull request's checks.</param>
-/// <param name="AnsweredAt">When such a wait last ended.</param>
+/// <param name="OpenEndedWait">Waits for as long as it takes: for a person or for a pull request's checks, without a deadline.</param>
+/// <param name="AnsweredAt">When such a wait last ended, or when the deadline of the wait for checks it is at is or was over.</param>
 public sealed record RetentionInstance(
     string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated, int RequiresEngine = 1,
     bool OpenEndedWait = false, DateTimeOffset? AnsweredAt = null)
 {
-    public static RetentionInstance From(WorkflowInstance i, string rootId) => new(
-        i.Id,
-        rootId,
-        i.CreatedAt,
-        i.UpdatedAt,
-        ElsaBrainCellBridgeService.RequiresEngineOf(i.WorkflowState),
-        ElsaBrainCellBridgeService.IsOpenEndedWait(i.WorkflowState),
-        ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState));
+    public static RetentionInstance From(WorkflowInstance i, string rootId)
+    {
+        var waitEnds = ElsaBrainCellBridgeService.OpenWaitEndsAt(i.WorkflowState);
+        var forever = waitEnds == DateTimeOffset.MaxValue;
+        return new(
+            i.Id,
+            rootId,
+            i.CreatedAt,
+            i.UpdatedAt,
+            ElsaBrainCellBridgeService.RequiresEngineOf(i.WorkflowState),
+            forever,
+            // A run at a wait with a deadline is no older than that deadline.
+            forever ? null : waitEnds ?? ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState));
+    }
 }
 
 /// <summary>The two instants a sweep compares against.</summary>
@@ -51,8 +57,8 @@ public sealed record ExpiredRun(string RootId, IReadOnlyList<string> InstanceIds
 ///   so freshness alone is not enough.</item>
 /// </list>
 /// <para>Running and suspended instances are included. The exception is a run in which a catalog flow
-/// waits for a person without a deadline or for a pull request's checks: it is kept until that wait ends or
-/// the run is cancelled, and both rules count again from then.</para>
+/// waits for a person or for a pull request's checks without a deadline: it is kept until that wait ends or
+/// the run is cancelled, and both rules count again from then. With a deadline on the wait for checks, both count from the deadline.</para>
 /// </summary>
 public static class DesktopRunRetention
 {

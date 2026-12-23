@@ -189,21 +189,42 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropAnsweredAt = "Tamma:BrainCell:AnsweredAt";
 
     /// <summary>
-    /// A catalog run that may wait for as long as it takes: for a person without a deadline, or for a pull request's
-    /// checks. Only the answer, the receipt or a cancel ends it.
+    /// Until when a catalog run may wait without a sign of life; null when it is at no such wait. This is the one place
+    /// that decides how long the sweeps spare a run: a wait for a person without a deadline, or for a pull request's
+    /// checks without one, for as long as it takes (<see cref="DateTimeOffset.MaxValue"/>), so only the answer, the
+    /// receipt or a cancel ends it; a wait for checks with <c>deadline_minutes</c> until that long after its step was sent.
     /// </summary>
-    internal static bool IsOpenEndedWait(WorkflowState state)
-        => state.Status == WorkflowStatus.Running && PropString(state, PropCatalogFlow) == "true"
-           && DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is { } directive
-           && (directive is { Kind: DesktopDirectiveKinds.AwaitHuman, ExpiresAtMs: null } || IsWaitingForChecks(directive));
-
-    /// <summary>Reads only the calls' names: a sweep also meets steps of a newer cell, which this one may not understand.</summary>
-    private static bool IsWaitingForChecks(DesktopStepDirective directive)
+    internal static DateTimeOffset? OpenWaitEndsAt(WorkflowState state)
     {
-        if (directive is not { Kind: DesktopDirectiveKinds.Execute, StepJson: { } step } || !step.Contains(CatalogCalls.PrChecksWait, StringComparison.Ordinal)) return false;
+        if (state.Status != WorkflowStatus.Running || PropString(state, PropCatalogFlow) != "true"
+            || DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is not { } directive) return null;
+        if (directive is { Kind: DesktopDirectiveKinds.AwaitHuman, ExpiresAtMs: null }) return DateTimeOffset.MaxValue;
+        if (ChecksWaitOf(directive) is not { } wait) return null;
+        return wait.DeadlineMinutes is { } minutes && directive.SentAtMs is { } sent
+            ? DateTimeOffset.FromUnixTimeMilliseconds(sent).AddMinutes(minutes) : DateTimeOffset.MaxValue;
+    }
+
+    /// <summary>The run is at a wait of <see cref="OpenWaitEndsAt"/>.</summary>
+    /// <param name="idleBefore">Of a sweep: a wait that ended before this no longer counts, so the sweep's window starts at the end of the wait.</param>
+    internal static bool IsOpenEndedWait(WorkflowState state, DateTimeOffset? idleBefore = null)
+        => OpenWaitEndsAt(state) is { } end && !(end < idleBefore);
+
+    private sealed record ChecksWait(int? DeadlineMinutes);
+
+    private static bool IsWaitingForChecks(DesktopStepDirective directive) => ChecksWaitOf(directive) is not null;
+
+    /// <summary>The step's wait for checks; null when it has none. Reads only what it needs: a sweep also meets steps of a newer cell, which this one may not understand.</summary>
+    private static ChecksWait? ChecksWaitOf(DesktopStepDirective directive)
+    {
+        if (directive is not { Kind: DesktopDirectiveKinds.Execute, StepJson: { } step } || !step.Contains(CatalogCalls.PrChecksWait, StringComparison.Ordinal)) return null;
         using var doc = JsonDocument.Parse(step);
-        return doc.RootElement.TryGetProperty("exact_calls", out var calls)
-               && calls.EnumerateArray().Any(c => c.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.String && action.GetString() == CatalogCalls.PrChecksWait);
+        if (!doc.RootElement.TryGetProperty("exact_calls", out var calls)) return null;
+        foreach (var call in calls.EnumerateArray())
+        {
+            if (!call.TryGetProperty("action", out var action) || action.ValueKind != JsonValueKind.String || action.GetString() != CatalogCalls.PrChecksWait) continue;
+            return new ChecksWait(call.TryGetProperty("params", out var given) && given.TryGetProperty(CatalogCalls.DeadlineMinutes, out var minutes) && minutes.TryGetInt32(out var n) ? n : null);
+        }
+        return null;
     }
 
     internal static DateTimeOffset? AnsweredAtOf(WorkflowState state)
@@ -1531,7 +1552,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     ///
     /// <para>A run waiting on a person (an <c>await_human</c> at the root or in a child) is never
     /// closed here: a question waits until it is answered, or until its own timeout. Neither is one that
-    /// waits for a pull request's checks. Returns true
+    /// waits for a pull request's checks, until its deadline when it has one. Returns true
     /// when the run was closed; false when it no longer qualifies (re-checked under the root's lock).</para>
     /// </summary>
     public async Task<bool> ExpireParkedRunAsync(string rootId, DateTimeOffset idleBefore, CancellationToken ct)
@@ -1548,7 +1569,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || RequiresEngineOf(root.WorkflowState) > BrainEngine.ApiVersion)
                 return false;
             var directive = DesktopStepMailbox.Read(Prop(root.WorkflowState, DesktopStepMailbox.DirectiveProperty));
-            if (!IsAtClientStep(directive) || IsOpenEndedWait(root.WorkflowState)) return false;
+            if (!IsAtClientStep(directive) || IsOpenEndedWait(root.WorkflowState, idleBefore)) return false;
 
             // Every level below the root, parents before their children.
             var children = new List<WorkflowInstance>();
@@ -1600,7 +1621,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>A child that has not moved since <paramref name="idleBefore"/> and is not waiting on a person or for checks.</summary>
     private static bool IsIdleChild(WorkflowInstance child, DateTimeOffset idleBefore)
         => child.UpdatedAt < idleBefore
-           && !IsOpenEndedWait(child.WorkflowState)
+           && !IsOpenEndedWait(child.WorkflowState, idleBefore)
            && !(child.Status == WorkflowStatus.Running
                 && DesktopStepMailbox.Read(Prop(child.WorkflowState, DesktopStepMailbox.DirectiveProperty))
                     is { Kind: DesktopDirectiveKinds.AwaitHuman });

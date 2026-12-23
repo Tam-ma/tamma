@@ -105,7 +105,7 @@ public static partial class CatalogCalls
     public const string PreviewTeardown = "preview.teardown";
 
     public const int MaxId = 100;
-    private const string DeadlineMinutes = "deadline_minutes";
+    internal const string DeadlineMinutes = "deadline_minutes";
 
     /// <summary>A full commit id.</summary>
     public const string CommitPattern = "^[0-9a-f]{40}$";

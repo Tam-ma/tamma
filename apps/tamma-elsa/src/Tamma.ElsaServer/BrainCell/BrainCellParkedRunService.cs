@@ -23,7 +23,8 @@ namespace Tamma.ElsaServer.BrainCell;
 /// (<see cref="ElsaBrainCellBridgeService.ExpireParkedRunAsync"/>): its children end
 /// (<c>parent_expired</c>), then the root ends <c>run_expired</c>. A run waiting on a person is
 /// never closed here: a question waits until it is answered, or until its own timeout. Neither is a
-/// run waiting for a pull request's checks (<c>forge.pr.checks.wait</c>).</para>
+/// run waiting for a pull request's checks (<c>forge.pr.checks.wait</c>); with <c>deadline_minutes</c> that
+/// holds until the deadline, and <see cref="BrainCellOptions.ParkedRunHours"/> then counts from there.</para>
 ///
 /// <para>Work is bounded: at most <see cref="MaxCandidatesPerSweep"/> runs are tried per sweep,
 /// oldest first. The store cannot filter on what a run waits for, so the sweep pages through the
@@ -103,10 +104,10 @@ public sealed class BrainCellParkedRunService(
     /// person or for a pull request's checks, or with no directive, is never closed here, so it is
     /// skipped before it takes a slot.
     /// </summary>
-    private static bool IsParkedAtClientStep(WorkflowInstance instance)
+    private static bool IsParkedAtClientStep(WorkflowInstance instance, DateTimeOffset idleBefore)
         => instance.WorkflowState.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw)
            && ElsaBrainCellBridgeService.IsAtClientStep(DesktopStepMailbox.Read(raw))
-           && !ElsaBrainCellBridgeService.IsOpenEndedWait(instance.WorkflowState);
+           && !ElsaBrainCellBridgeService.IsOpenEndedWait(instance.WorkflowState, idleBefore);
 
     /// <summary>Runs one bounded sweep and returns how many runs were closed (0 when off).</summary>
     public async Task<int> SweepOnceAsync(CancellationToken ct)
@@ -136,7 +137,7 @@ public sealed class BrainCellParkedRunService(
                 var found = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = page }, ct).ConfigureAwait(false);
                 foreach (var instance in found.OrderBy(i => i.UpdatedAt))
                 {
-                    if (!ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool) || !IsParkedAtClientStep(instance)) continue;
+                    if (!ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool) || !IsParkedAtClientStep(instance, idleBefore)) continue;
                     // A run pinned to a flow version this cell cannot run waits for a newer cell, untouched.
                     if (ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion) continue;
                     var rootId = string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
