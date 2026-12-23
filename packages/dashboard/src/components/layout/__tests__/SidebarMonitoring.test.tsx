@@ -63,3 +63,18 @@ describe('Sidebar — Monitoring section (Story 23-12)', () => {
     expect(overview.className).not.toContain('font-semibold');
   });
 });
+
+describe('Sidebar: work pages', () => {
+  it.each([
+    ['/work', 'Work Items'],
+    ['/work/SHOP-42', 'Work Items'],
+    ['/work/board', 'Work Board'],
+    ['/work/projects', 'Work Projects'],
+  ])('on %s only "%s" is the current page', (path, label) => {
+    mockUseCurrentUser.mockReturnValue({ isAdmin: true });
+    renderSidebar(path);
+
+    const current = screen.getAllByRole('link').filter((l) => l.getAttribute('aria-current') === 'page');
+    expect(current.map((l) => l.textContent)).toEqual([label]);
+  });
+});

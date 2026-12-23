@@ -54,6 +54,7 @@ export function WorkListPage(): JSX.Element {
   const loadWorkItems = useTrackerStore((s) => s.loadWorkItems);
   const loadMoreWorkItems = useTrackerStore((s) => s.loadMoreWorkItems);
 
+  const [columnsSlot, setColumnsSlot] = useState<HTMLElement | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newKind, setNewKind] = useState<WorkItemKind>('task');
@@ -184,6 +185,7 @@ export function WorkListPage(): JSX.Element {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <div ref={setColumnsSlot} className="empty:hidden" />
           <Link
             to="/work/board"
             className="rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"
@@ -380,6 +382,7 @@ export function WorkListPage(): JSX.Element {
             getRowId={(w) => w.id}
             pageSize={Math.max(items.length, 100)}
             filterable={false}
+            columnsSlot={columnsSlot}
             onRowClick={(w) => navigate(`/work/${encodeURIComponent(w.key)}`)}
             emptyTitle="No work items"
             emptyMessage="No items match the current filters."

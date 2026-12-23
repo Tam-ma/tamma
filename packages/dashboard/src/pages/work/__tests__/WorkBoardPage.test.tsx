@@ -172,6 +172,7 @@ describe('WorkBoardPage (Story 44-6 Tests 5, 6, 7, 8)', () => {
     vi.spyOn(trackerApi, 'getBoard').mockResolvedValue({
       ...makeSevenColumnBoard(),
       groupBy: 'assignee',
+      columnCap: 20,
       columns: [
         { ...column, key: 'u-1', label: 'u-1' },
         { ...column, key: 'u-gone', label: 'u-gone' },
@@ -186,6 +187,8 @@ describe('WorkBoardPage (Story 44-6 Tests 5, 6, 7, 8)', () => {
     expect(screen.getByText('No longer a member')).toBeInTheDocument();
     expect(screen.getByText('Unassigned')).toBeInTheDocument();
     expect(container).not.toHaveTextContent(/u-1|u-gone/);
+    // Nobody was left out, so there is nothing to say about the limit.
+    expect(screen.queryByTestId('assignee-board-cap-note')).not.toBeInTheDocument();
   });
 
   it('409_reverts_the_card (Test 6 / AC4 / D5)', async () => {
@@ -328,7 +331,6 @@ describe('WorkBoardPage (Story 44-6 Tests 5, 6, 7, 8)', () => {
     });
 
     const note = screen.getByTestId('assignee-board-cap-note');
-    expect(note).toHaveTextContent(/top 30 assignees/i);
-    expect(note).toHaveTextContent(/4 additional assignee/i);
+    expect(note).toHaveTextContent('Showing the 30 people with the most items.');
   });
 });

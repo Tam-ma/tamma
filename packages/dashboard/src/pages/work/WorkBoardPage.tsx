@@ -143,7 +143,7 @@ export function WorkBoardPage(): JSX.Element {
 
   const showAssigneeCapNote =
     board?.groupBy === 'assignee' &&
-    (board.columnCap !== null || board.foldedColumnCount > 0);
+    board.foldedColumnCount > 0;
 
   return (
     <div className="mx-auto max-w-full">
@@ -224,10 +224,7 @@ export function WorkBoardPage(): JSX.Element {
           data-testid="assignee-board-cap-note"
           className="mb-4 rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-xs text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200"
         >
-          Assignee board is capped at the top {board.columnCap ?? 30} assignees
-          {board.foldedColumnCount > 0
-            ? ` — ${board.foldedColumnCount} additional assignee(s) folded into "Other".`
-            : '.'}
+          Showing the {board.columnCap ?? 20} people with the most items.
         </div>
       )}
 
