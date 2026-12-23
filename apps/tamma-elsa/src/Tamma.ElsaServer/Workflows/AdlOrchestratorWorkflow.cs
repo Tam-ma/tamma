@@ -22,7 +22,8 @@ namespace Tamma.ElsaServer.Workflows;
 /// and dispatches fire-and-forget single-issue-cycle workflows.
 ///
 /// Flow:
-///   Load Config → Select Issue → [Issue Found?]
+///   Load Config → [Switched off?] Yes → Finish (nothing is selected or started)
+///   Select Issue → [Issue Found?]
 ///     No  → Finish (no issues)
 ///     Yes → Check Limits → [Within Limits?]
 ///       No  → Finish (limits reached)
@@ -100,6 +101,17 @@ public class AdlOrchestratorWorkflow : WorkflowBase
             ResolvedMaxSpendUsd = new Output<decimal>(maxSpendUsd),
         };
         initConfig.SetDisplayText("Load Config");
+
+        // ================================================================
+        // 1b. Stop switch: covers everything the loop starts, triage included
+        // ================================================================
+        var checkStop = new CheckStopSwitchActivity
+        {
+            Id = "CheckStopSwitch",
+            Name = "Check Stop Switch",
+            EmergencyStop = new Input<bool>(ctx => emergencyStop.Get(ctx)),
+        };
+        checkStop.SetDisplayText("Check Stop Switch");
 
         // ================================================================
         // 2. Select Work Item (priority-based, multiple sources)
@@ -234,14 +246,18 @@ public class AdlOrchestratorWorkflow : WorkflowBase
             Start = initConfig,
             Activities =
             {
-                initConfig, selectWorkItem, dispatchTriage,
+                initConfig, checkStop, selectWorkItem, dispatchTriage,
                 checkLimits, dispatchCycle, cooldown, cooldownWait,
                 exitNoIssues, exitLimits, dispatchAdl, finish
             },
             Connections =
             {
-                // Load Config → Select Work Item
-                Connect(initConfig, selectWorkItem),
+                // Load Config → Check Stop Switch → Select Work Item
+                Connect(initConfig, checkStop),
+                ConnectOutcome(checkStop, "Continue", selectWorkItem),
+
+                // Switched off → report → cooldown
+                ConnectOutcome(checkStop, "Stop", exitLimits),
 
                 // Nothing found → report → cooldown
                 ConnectOutcome(selectWorkItem, "NothingFound", exitNoIssues),

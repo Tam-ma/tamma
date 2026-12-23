@@ -129,9 +129,11 @@ public class TenantContextMiddleware(RequestDelegate next)
             return;
         }
         // The engine writes control-plane events with its unscoped service credential.
-        var platformEvents = context.GetAuthPrincipal() is ServiceAuthPrincipal { TenantId: null }
-            && string.Equals(normalizedPath, "/api/engine/platform-events", StringComparison.OrdinalIgnoreCase);
-        if (onboarding || listMemberships || platformEvents || IsTenantFreePath(path) && (!isAdminPath || platformCaller))
+        // The deploy's service check needs no organization either.
+        var engineWithoutTenant = context.GetAuthPrincipal() is ServiceAuthPrincipal { TenantId: null }
+            && (string.Equals(normalizedPath, "/api/engine/platform-events", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(normalizedPath, "/api/engine/service-check", StringComparison.OrdinalIgnoreCase));
+        if (onboarding || listMemberships || engineWithoutTenant || IsTenantFreePath(path) && (!isAdminPath || platformCaller))
         {
             await next(context);
             return;

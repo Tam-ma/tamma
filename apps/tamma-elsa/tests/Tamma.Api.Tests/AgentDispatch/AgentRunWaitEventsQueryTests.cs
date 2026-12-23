@@ -91,6 +91,23 @@ public class AgentRunWaitEventsQueryTests
         tags.GetProperty("branchName").GetString().Should().Be(Branch);
     }
 
+    [TestCase("made-up/ci", "RUN.STARTED", true)]
+    [TestCase("Made-Up/CI", "RUN.STARTED", true, TestName = "Exists_for_repo_ignores_letter_case")]
+    [TestCase("made-up/other", "RUN.STARTED", false)]
+    [TestCase("made-up/ci", "RUN", false, TestName = "Exists_for_repo_needs_the_exact_type")]
+    public async Task Exists_for_repo_reads_the_repo_tag(string repository, string type, bool expected)
+    {
+        var tenant = Guid.NewGuid();
+        await _repo.AppendAsync(new Tamma.Data.Entities.DomainEvent
+        {
+            Id = Guid.NewGuid(), TenantId = tenant, Type = "RUN.STARTED", CreatedAt = DateTime.UtcNow,
+            Tags = "{\"repo\":\"made-up/ci\"}", Metadata = "{}", Data = "{}",
+        });
+
+        (await _repo.ExistsForRepoAsync(tenant, type, repository)).Should().Be(expected);
+        (await _repo.ExistsForRepoAsync(Guid.NewGuid(), type, repository)).Should().BeFalse("another organization's events do not count");
+    }
+
     /// <summary>
     /// Story 40-6 AC6 / 40-4 — the feed is usable, not just audit: a suspend→received sequence
     /// for task 0 and a suspend for task 1, saved through the real handler into real Postgres,

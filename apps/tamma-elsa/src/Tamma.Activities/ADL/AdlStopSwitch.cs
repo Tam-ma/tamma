@@ -1,3 +1,5 @@
+using Elsa.Extensions;
+using Elsa.Workflows;
 using Microsoft.Extensions.Configuration;
 
 namespace Tamma.Activities.ADL;
@@ -5,8 +7,10 @@ namespace Tamma.Activities.ADL;
 /// <summary>
 /// The operator STOP button for the autonomous loop.
 ///
-/// <para>Engaging it halts NEW dispatch — <see cref="CheckLimitsActivity"/> takes the
-/// <c>Stop</c> edge and the watchdog does not re-arm — while leaving the orchestrator
+/// <para>Engaging it halts NEW dispatch: <see cref="CheckStopSwitchActivity"/> ends the
+/// tick before anything is selected, so neither a triage nor a cycle starts,
+/// <see cref="CheckLimitsActivity"/> checks again right before a cycle, and the watchdog
+/// does not re-arm, while leaving the orchestrator
 /// itself alive, so clearing the switch resumes the loop on the next cooldown tick with
 /// no redeploy and no manual dispatch. In-flight cycles are deliberately NOT killed:
 /// stopping mid-cycle would strand branches and PRs; the ceiling is on starting new work.</para>
@@ -22,7 +26,7 @@ namespace Tamma.Activities.ADL;
 /// </list>
 ///
 /// <para>Every trip is audited: the stop reason is surfaced as the activity's
-/// <c>stopReason</c> output, which lands on the <c>ADL.LIMITS.CHECK.COMPLETED</c> DCB
+/// <c>stopReason</c> output, which lands on the <c>ADL.STOP.CHECK.COMPLETED</c> DCB
 /// event, so "why did the loop stop dispatching at 14:05" is answerable from the event
 /// stream rather than from a log file.</para>
 /// </summary>
@@ -89,4 +93,18 @@ public sealed class ConfigAdlStopSwitch : IAdlStopSwitch
 
         return null;
     }
+}
+
+/// <summary>
+/// Finds the stop switch for an activity: the registered one, else one built from
+/// configuration. The last hop matters because an activity rehydrated from the store has
+/// null constructor members, and a host without the registration must still honour the brake.
+/// </summary>
+internal static class AdlStopSwitchResolver
+{
+    public static IAdlStopSwitch? Resolve(ActivityExecutionContext context)
+        => context.GetService<IAdlStopSwitch>()
+            ?? (context.GetService<IConfiguration>() is { } configuration
+                ? new ConfigAdlStopSwitch(configuration)
+                : null);
 }

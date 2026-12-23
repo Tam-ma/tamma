@@ -88,7 +88,7 @@ Copy `docker/.env.example` to `docker/.env` and fill it in. Config uses ASP.NET 
 | `GITHUB_OAUTH_CLIENT_ID` / `GITHUB_OAUTH_CLIENT_SECRET` | GitHub OAuth App for user sign-in (create at `github.com/settings/developers`). |
 | `JWT_SECRET` | JWT signing secret — generate with `openssl rand -base64 32`. |
 | `OAUTH2_PROXY_COOKIE_SECRET` | Required only when `oauth2-proxy` is enabled; leave empty to skip it. Generate a 32-byte urlsafe base64 value. |
-| `TAMMA_SERVICE_API_KEY` | Service-to-service key; use a service key provisioned for this stack. |
+| `TAMMA_ENGINE_API_KEY` | The key the workflow engine signs in to the API with; both services get it. `tamma_sk_` followed by at least 32 characters: `echo "tamma_sk_$(openssl rand -hex 32)"`. The API does not start without it in production. |
 
 **URLs:**
 

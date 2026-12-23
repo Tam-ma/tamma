@@ -36,6 +36,7 @@ if (Tamma.Api.Services.LocalExport.LocalExportCommand.ShouldRun(args))
 }
 
 var startup = SaasStartupConfiguration.Validate(builder.Configuration);
+EngineApiKey.Validate(builder.Configuration, builder.Environment.IsProduction());
 
 // Story 42-10 (AC3, D4) — compose the shell execution PROFILE before any catalog
 // access. The catalog freezes the shell/process.spawn shipped level (80
@@ -1853,6 +1854,13 @@ var jwtSecret = startup.JwtSecret;
             p.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme, "ApiKey");
             p.AddRequirements(new PermissionRequirement("settings:manage"));
         });
+        // What the engine reports after each provider call: a tenant owner, or the engine's own
+        // key, which does not get settings:manage for it.
+        options.AddPolicy("ProviderReport", p =>
+        {
+            p.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme, "ApiKey");
+            p.AddRequirements(new PermissionRequirement("settings:manage", EngineApiKey.ProviderReportPermission));
+        });
         // Story 27-3 — Prompt Store tenant-admin policy. CLAUDE.md
         // "Prompt Store Architecture / RBAC" allows PUT/DELETE override to
         // tenant_owner OR tenant_admin (admin+owner in this codebase's role
@@ -3514,9 +3522,9 @@ providers.MapGet("/health/providers/{key}", ProviderEndpoints.GetProviderHealth)
 // The engine reports every provider call here (tamma-desktop #630 port), so these ride a
 // per-tenant limiter, not the shared ConfigWrite one.
 providers.MapPost("/health/providers/{key}/failure", ProviderEndpoints.RecordFailure)
-    .RequireAuthorization("SettingsManage").RequireRateLimiting("ProviderHealthReport");
+    .RequireAuthorization("ProviderReport").RequireRateLimiting("ProviderHealthReport");
 providers.MapPost("/health/providers/{key}/success", ProviderEndpoints.RecordSuccess)
-    .RequireAuthorization("SettingsManage").RequireRateLimiting("ProviderHealthReport");
+    .RequireAuthorization("ProviderReport").RequireRateLimiting("ProviderHealthReport");
 providers.MapPost("/health/providers/{key}/reset", ProviderEndpoints.ResetProvider)
     .RequireAuthorization("SettingsManage").RequireRateLimiting("ConfigWrite");
 providers.MapPost("/chain/resolve", ProviderEndpoints.ResolveChain);
@@ -3531,7 +3539,7 @@ providers.MapGet("/diagnostics/budget/{accountId}", ProviderEndpoints.GetBudget)
 providers.MapPut("/diagnostics/budget/{accountId}", ProviderEndpoints.UpdateBudget)
     .RequireAuthorization("SettingsManage").RequireRateLimiting("ConfigWrite");
 providers.MapPost("/diagnostics", ProviderEndpoints.IngestDiagnostic)
-    .RequireAuthorization("SettingsManage").RequireRateLimiting("ProviderIngest");
+    .RequireAuthorization("ProviderReport").RequireRateLimiting("ProviderIngest");
 // Batch ingest restored from TS (finding 010) — accepts up to 100 records.
 providers.MapPost("/diagnostics/batch", ProviderEndpoints.IngestDiagnosticBatch)
     .RequireAuthorization("SettingsManage").RequireRateLimiting("ProviderIngest");
@@ -3655,6 +3663,8 @@ engine.MapPost("/platform-events", EngineEndpoints.AppendPlatformEvents)
 // not a POST registration call. The previous wiring as POST silently drifted
 // from the TS contract.
 engine.MapGet("/agent-available", EngineEndpoints.AgentAvailable);
+// The deploy's check that the engine reaches the API with its own key. Needs no tenant.
+engine.MapGet("/service-check", () => Results.NoContent()).RequireAuthorization("EngineServiceOnly");
 // Port of Desktop #503 — the providers the acting tenant can call (names only), read by a
 // document reviewer's llm-call. Engine-only, like /events; tenant from X-Tenant-Id.
 engine.MapGet("/llm/usable-providers", EngineEndpoints.UsableProviders).RequireAuthorization("EngineServiceOnly");
