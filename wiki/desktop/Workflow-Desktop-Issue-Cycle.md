@@ -54,6 +54,7 @@ An issue labelled `fanout`, `epic` or `tamma:fanout` splits the first `implement
 |-----------------|------|
 | `Succeeded` | `plan → implement`, `implement → verify`, `repair → verify`, `verify → sync`, `sync → verify` if the branch changed and `sync → review` otherwise, `review → accept`, then the delivery stages in v2 or completion in v1 |
 | `NeedsRevision` or `Failed` | Go to the stage that can fix it, with what failed in the brief (`verify` failure goes to `repair`, `review` revision goes to `implement`, anything else runs again). See [Work does not end unfinished](#work-does-not-end-unfinished) for what happens when the attempts run out. A `review` revision with finding ids (`review_issues`) spends no review attempt while each round makes progress (its findings gone); a finding that comes back gets one round with a different approach, and coming back again (or more than `MaxReviewRounds`, default 10) goes to the Orchestrator: see [A stuck review](#a-stuck-review). |
+| `NeedsRevision` at `push`, `open_pull_request` or `merge` | v2 root: back to `verify`. See [The change is no longer verified](#the-change-is-no-longer-verified) |
 | `Blocked` | v2 root: ask the person, then carry on from the answer. A child or a v1 root escalates. |
 | Fan-in with a child that gave up | v2: implement again (see above). v1: escalate (`child_not_completed`) |
 | Fan-in with a halted (cancelled) child | Escalate (`child_not_completed`) |
@@ -110,6 +111,16 @@ The only ends are:
 ## Delivery and decisions
 
 A v2 root can pause for a plan decision, action approval, or guidance on an escalation. It returns `await_human` with a wait ID and the available choices. The client submits its decision to `POST /internal/brain/v1/workflows/respond`. A question waits until it is answered: there is no timeout unless the issue has a `wait-timeout:N` label or the flow definition sets one; only then does an unanswered wait halt with `wait_expired`. One limit remains: [run retention](Brain-Cell-Model#run-retention) deletes a run that sat idle past its retention window, and a question answered after that finds no run. A child escalates if a step requests approval.
+
+### The change is no longer verified
+
+A run can stop after its change was verified and reviewed, and its checkout can then be deleted or get a new commit. The client does not deliver that change. It answers `push`, `open_pull_request` or `merge` with `status: needs_revision`, and the cycle (engine 20 and later):
+
+1. goes back to `verify`, then through `sync`, `review` and `accept` as usual, and starts delivery again at `push`;
+2. counts it on the attempts that `verify`, `repair` and `sync` share;
+3. forgets what was decided about the earlier content: an approval of the action, an acceptance by a person, and a pull request that was opened with it.
+
+When those attempts run out, it asks the person with the reason `unverified_change`. `retry` verifies first; `abort` stops the work. A delivery that `failed` keeps its own attempts and is tried again.
 
 A denied or skipped push or pull request falls back to local merge. If the merge is denied and a pull request is already open, the cycle completes with that delivery. If no pull request was opened, it returns `not_delivered`.
 

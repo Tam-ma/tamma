@@ -340,6 +340,27 @@ public class BrainCellBridgeExecutionTests
     }
 
     [Test]
+    public async Task A_delivery_whose_change_is_not_verified_goes_back_to_verify_and_is_delivered()
+    {
+        var r = await DriveToAsync("Resume with a new commit", "merge");
+        r = await NextAsync(r, "merge", Receipt(ReceiptStatus.NeedsRevision, notes: "git_action.unverified_change"));
+        ExpectExecute(r, "verify");
+        foreach (var (stage, receipt) in new[]
+                 {
+                     ("verify", Verified()), ("sync", Receipt(ReceiptStatus.Succeeded, changed: false)), ("review", Approved()), ("accept", Accepted()),
+                     ("push", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done)),
+                     ("open_pull_request", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done)),
+                     ("merge", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done)),
+                 })
+        {
+            ExpectExecute(r, stage);
+            r = await NextAsync(r, stage, receipt);
+        }
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        (await EventsAsync(r.ElsaInstanceId)).Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.StageChanged && e.FromStage == "merge" && e.ToStage == "verify");
+    }
+
+    [Test]
     public async Task ClientSuspended_ResumeState_ReEmitsActiveStep()
     {
         var start = await StartAsync("Resume after laptop sleep");

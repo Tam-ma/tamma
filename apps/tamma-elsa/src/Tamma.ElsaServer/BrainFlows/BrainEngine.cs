@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 19;
+    public const int ApiVersion = 20;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -166,6 +166,18 @@ public static class BrainEngine
         [SpecPrChecksWait] = 18,
         [SpecPreviewTeardown] = 18,
         [SpecLocalFlowRun] = 19,
+    };
+
+    /// <summary>A push, pull request or merge of <c>desktop-issue-cycle</c> with <c>needs_revision</c> goes back to verify.</summary>
+    public const string RuleUnverifiedDelivery = "desktop-issue-cycle unverified_change";
+
+    /// <summary>
+    /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
+    /// a version of the flow that counts on the rule declares the engine.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, int> CodedRulesIntroduced = new Dictionary<string, int>(StringComparer.Ordinal)
+    {
+        [RuleUnverifiedDelivery] = 20,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>
