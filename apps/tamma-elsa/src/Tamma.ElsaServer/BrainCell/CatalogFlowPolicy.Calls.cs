@@ -19,9 +19,13 @@ public static partial class CatalogFlowPolicy
     /// <summary>The first engine whose versions may not have an <c>action_key</c>.</summary>
     private const int ActionKeyRefusedSince = 14;
 
-    /// <summary>True for a version whose client must know the calls of <see cref="BrainFlows.BrainEngine.SpecDataCalls"/>.</summary>
+    /// <summary>True for a version whose client must know the calls of <see cref="BrainFlows.BrainEngine.SpecDataCalls"/>, or a later one on such a list.</summary>
     public static bool NeedsDataCalls(CatalogFlowSpec spec)
-        => spec.Stages.SelectMany(CallsOf).Any(c => c.Known?.SinceEngine == BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecDataCalls]);
+        => spec.Stages.SelectMany(CallsOf).Any(c => c.Known?.SinceEngine >= BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecDataCalls]);
+
+    /// <summary>True for a version that publishes a release.</summary>
+    public static bool PublishesRelease(CatalogFlowSpec spec)
+        => spec.Stages.SelectMany(CallsOf).Any(c => c.Key == CatalogCalls.ReleasePublish);
 
     /// <summary>The stage has a call that must not happen twice by itself.</summary>
     private static bool CallsChange(CatalogStageSpec stage) => CallsOf(stage).Any(c => c.Changes);

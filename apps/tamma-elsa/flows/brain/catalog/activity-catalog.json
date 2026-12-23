@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 15,
+  "engine_version": 16,
   "engines": [
     {
       "engine": 1,
@@ -251,6 +251,19 @@
       "inputs_added": [],
       "spec_fields_added": [
         "stages.routes.ask.answers"
+      ]
+    },
+    {
+      "engine": 16,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "tracker_action git.release.publish"
       ]
     }
   ],
@@ -2262,6 +2275,43 @@
                 "branch": {
                   "type": "text",
                   "required": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "key": "git.release.publish",
+          "since_engine": 16,
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "items": {
+              "type": "data",
+              "required": true,
+              "fill": false,
+              "min_items": 1,
+              "max_items": 50,
+              "item": {
+                "commit": {
+                  "type": "text",
+                  "required": true,
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                "notes": {
+                  "type": "text",
+                  "required": false,
+                  "max_chars": 20000
+                },
+                "tag": {
+                  "type": "text",
+                  "required": true,
+                  "max_chars": 200
+                },
+                "title": {
+                  "type": "text",
+                  "required": false,
+                  "max_chars": 200
                 }
               }
             }

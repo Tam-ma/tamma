@@ -167,6 +167,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropPrompts = "Tamma:BrainCell:Prompts";
     /// <summary>"true" when the flow, or a pinned child flow, has a call that only a client with <c>data_calls</c> can make.</summary>
     public const string PropDataCalls = "Tamma:BrainCell:DataCalls";
+    /// <summary>"true" when the flow, or a pinned child flow, publishes a release.</summary>
+    public const string PropReleasePublish = "Tamma:BrainCell:ReleasePublish";
     /// <summary>The flows a run a client started may offer at its end, each with the version pinned at start: <c>{ id: version }</c>.</summary>
     public const string PropNextFlows = "Tamma:BrainCell:NextFlows";
     /// <summary><c>true</c> or <c>false</c>, fixed at start: the flow, or one it starts, can change something outside the run's worktree.</summary>
@@ -349,6 +351,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (PropString(existingState, PropPrompts) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.StagePrompts))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (PropString(existingState, PropDataCalls) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.DataCalls))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                if (PropString(existingState, PropReleasePublish) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ReleasePublish))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 await ResendEndEventsAsync(existingState, ct).ConfigureAwait(false);
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
@@ -540,6 +544,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             (RunsFlowPerTarget(flow) || below.Any(s => s.ForEachFlows), PropForEachFlows, BrainCellCapabilities.ForEachFlows),
             (prompts is not null, PropPrompts, BrainCellCapabilities.StagePrompts),
             (NeedsDataCalls(flow) || below.Any(s => s.DataCalls), PropDataCalls, BrainCellCapabilities.DataCalls),
+            (PublishesRelease(flow) || below.Any(s => s.ReleasePublish), PropReleasePublish, BrainCellCapabilities.ReleasePublish),
         }.Where(n => n.Needed).ToList();
         if (needed.Any(n => !BrainCellCapabilities.Has(capabilities, n.Capability)))
             return (null, BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required"));
@@ -2318,7 +2323,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // The prompts of the flow and the ones below it, each with its hash.
         [property: JsonPropertyName("prompts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? Prompts = null,
         // The flow, or one below it, has a call that needs data_calls.
-        [property: JsonPropertyName("data_calls"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DataCalls = false);
+        [property: JsonPropertyName("data_calls"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DataCalls = false,
+        // The flow, or one below it, publishes a release.
+        [property: JsonPropertyName("release_publish"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ReleasePublish = false);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -2362,7 +2369,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 RunsFlowPerTarget(flow, subId) ? FactsOf(sub)?.TargetInputs : null,
                 Delivers(sub) || below.Values.Any(s => s.DeliversChanges),
                 PromptsOf(flows, sub, below.Values),
-                NeedsDataCalls(sub) || below.Values.Any(s => s.DataCalls));
+                NeedsDataCalls(sub) || below.Values.Any(s => s.DataCalls),
+                PublishesRelease(sub) || below.Values.Any(s => s.ReleasePublish));
         }
         return (pins, null);
     }
@@ -2382,6 +2390,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private bool NeedsDataCalls(ResolvedFlow flow)
         => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.NeedsDataCalls(spec);
+
+    private bool PublishesRelease(ResolvedFlow flow)
+        => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.PublishesRelease(spec);
 
     private bool HasSeats(ResolvedFlow flow)
         => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.NeedsSeats(spec);

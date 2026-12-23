@@ -850,6 +850,7 @@ On the wire: `{"type":"tracker_action","action":"tracker.issue.create","params":
 | `forge.pr.comment` | `pr?`, `body`, `reply_to?` |
 | `forge.pr.review.comment` | `pr?`, `verdict` (`approve`, `request_changes` or `comment`), `body`, `comments?`: a list of `path`, `line`, `body` |
 | `git.branch.delete.local` | `branch` |
+| `git.release.publish` (engine 16) | `tag` (1 to 200 characters), `commit` (the full 40-character id), `title?`, `notes?` (1 to 20,000 characters): the client makes the tag at exactly this commit and publishes the release |
 | `worktree.create`, `worktree.remove.clean` | no params |
 
 - All have the type `tracker_action`. The same list, with each field's type and limits, is in the activity catalog. The client
@@ -862,7 +863,8 @@ On the wire: `{"type":"tracker_action","action":"tracker.issue.create","params":
 - **A version that says it needs engine 14 may not have an `action_key`.** Older versions keep working as they do.
 
 The client must declare the capability `data_calls`, next to `calls_and_fill`, also when only a child flow has such a call.
-Without it: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
+For `git.release.publish` it must also declare `release_publish`.
+Without them: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
 
 ## The workflow catalog
 
