@@ -54,8 +54,21 @@ public class BrainCellReadOnlyTests
     [TestCase("write")]
     [TestCase("edit")]
     [TestCase("Edit")]
-    public void A_tool_that_edits_files_contradicts_it(string tool)
-        => Refused("read_only cannot be used with write or edit", "", S("a", $"{ReadOnly}, \"allowed_tools\": [\"read\", \"{tool}\"]"));
+    [TestCase("something-new")]
+    [TestCase("Read")]
+    [TestCase(" bash")]
+    public void Only_tools_known_to_read_and_the_shell_go_with_it(string tool)
+        => Refused("with read_only, allowed_tools has only read, grep, glob, bash", "", S("a", $"{ReadOnly}, \"allowed_tools\": [\"read\", \"{tool}\"]"));
+
+    [Test]
+    public void A_step_that_only_reads_has_no_action_to_prove_or_approve()
+    {
+        Accepted("", S("a", """ "read_only": true, "allowed_tools": ["read", "grep", "glob", "bash"] """));
+        Refused("read_only cannot be used with proof_kind action_done", "", S("a", $"{Looks}, \"proof_kind\": \"action_done\""));
+        Refused("read_only cannot be used with human_approval_action", "", S("a", $"{Looks}, \"human_approval_action\": \"prod.deploy\""));
+        Refused("read_only cannot be used with action_key", "", S("a", $"{Looks}, \"action_key\": \"close\""));
+        foreach (var proof in new[] { "tests_passed", "lint_passed", "tests_and_lint" }) Accepted("", S("a", $"{Looks}, \"proof_kind\": \"{proof}\""));
+    }
 
     [Test]
     public void A_shell_that_may_only_read_can_be_repeated()
@@ -103,6 +116,20 @@ public class BrainCellReadOnlyTests
     }
 
     [Test]
+    public void A_revise_round_an_undo_a_finally_stage_and_a_step_per_target_say_so()
+    {
+        static void Marked(CatalogFlowState s, string stage)
+            => ((string?)Step(s)["stage_id"], Step(s)["read_only"]?.ToJsonString()).Should().Be((stage, "true"));
+
+        Marked(Send(Send(Begin(null, "", S("a", Looks), S("check", """ "on_revise_stage": "a" """))), ReceiptStatus.NeedsRevision), "a");
+        Marked(Send(Begin(null, "", S("list"), Each("each", "list", Looks))), "each");
+
+        var s = Fail(Begin(null, "", S("a", """ "on_fail": {"goto": "undo"} """), S("undo", Looks + """, "only_on_fail": true """), S("last", Looks + """, "finally": true """)));
+        Marked(s, "undo");
+        Marked(Send(s), "last");
+    }
+
+    [Test]
     public void A_step_and_a_spec_without_it_are_what_they_were()
     {
         var s = Begin(null, "", S("a", Shell));
@@ -113,28 +140,83 @@ public class BrainCellReadOnlyTests
 
     // ── the start ───────────────────────────────────────────────────────
 
-    [Test]
-    public async Task A_client_that_does_not_know_it_starts_no_run([Values] bool inChild)
-    {
-        var looks = Flow("", S("look", Looks));
-        await using var cell = await BuildCellAsync(CellPool.Saas, inChild
-            ? new[] { SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-child"))), SampleSubFlows.File("sample-child", looks) }
-            : new[] { SampleSubFlows.File("plan", looks) });
+    private const string RunId = "run-catalog";
+    private const string PerTarget = """
+        "for_each": {"from_stage": "first", "max": 2, "mode": "parallel"}, "routes": {"completed": "next", "escalated": "escalate", "halted": "halt"}
+        """;
 
-        var request = StartRequest("plan", CellPool.Saas);
-        Task<BrainCellResult<InternalCellDirectiveResponse>> StartAsync(params string[] capabilities)
+    /// <summary>The same run each time, so a second start is a replay.</summary>
+    private static Task<BrainCellResult<InternalCellDirectiveResponse>> StartAsync(TestCell cell, params string[] capabilities)
+    {
+        var r = StartRequest("plan", CellPool.Saas);
+        return cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
         {
-            // One run id: the last start is the same run, sent again.
-            request.Capabilities!.Clear();
-            request.Capabilities.AddRange(capabilities.Prepend(BrainCellCapabilities.FullV3));
-            return cell.Bridge(b => b.StartAsync(request, default));
-        }
+            RunId = RunId, Caller = r.Caller, WorkflowId = r.WorkflowId, Issue = r.Issue, ProtocolVersion = r.ProtocolVersion,
+            Capabilities = capabilities.Prepend(BrainCellCapabilities.FullV3).ToList(), RunContext = r.RunContext,
+        }, default));
+    }
+
+    private static BrainFlowFile Looking(string id) => SampleSubFlows.File(id, Flow("", S("look", Looks)));
+
+    /// <summary>A <c>plan</c> whose only read_only stage is in the place <paramref name="where"/> says.</summary>
+    private static BrainFlowFile[] Flows(string where) => where switch
+    {
+        "itself" => new[] { Looking("plan") },
+        "child" => new[] { SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-child", Plain))), Looking("sample-child") },
+        "grandchild" => new[]
+        {
+            SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-middle", Plain))),
+            SampleSubFlows.File("sample-middle", Flow("", S("first"), Sub("run", "sample-child", Plain))), Looking("sample-child"),
+        },
+        "child per target" => new[] { SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-child", PerTarget))), Looking("sample-child") },
+        _ => throw new ArgumentOutOfRangeException(nameof(where)),
+    };
+
+    [Test]
+    public async Task A_client_that_does_not_know_it_starts_no_run([Values("itself", "child", "grandchild", "child per target")] string where)
+    {
+        await using var cell = await BuildCellAsync(CellPool.Saas, Flows(where));
         static void NeedsUpdate(BrainCellResult<InternalCellDirectiveResponse> res) => (res.StatusCode, res.Error).Should().Be((422, "client_update_required"));
 
-        NeedsUpdate(await StartAsync());
-        var started = await StartAsync("read_only_steps");
+        NeedsUpdate(await StartAsync(cell, "for_each_flows"));
+        var started = await StartAsync(cell, "for_each_flows", "read_only_steps");
         started.Ok.Should().BeTrue(started.Error);
-        if (!inChild) ((InternalCellDecision.Execute)started.Value!.Decision).Step.ReadOnly.Should().BeTrue();
-        NeedsUpdate(await StartAsync());
+        NeedsUpdate(await StartAsync(cell, "for_each_flows"));
+        (await StartAsync(cell, "for_each_flows", "read_only_steps")).Ok.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task A_childs_step_says_so([Values("child", "child per target")] string where)
+    {
+        await using var cell = await BuildCellAsync(CellPool.Saas, Flows(where));
+        var started = (await StartAsync(cell, "for_each_flows", "read_only_steps")).Value!;
+        ((InternalCellDecision.Execute)started.Decision).Step.ReadOnly.Should().BeNull();
+
+        var spawned = await cell.NextAsync(started, "first", new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Targets = where == "child" ? null : 2,
+        });
+        var children = spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+        children.Should().HaveCount(where == "child" ? 1 : 2).And.OnlyContain(c => c.Step.StageId == "look" && c.Step.ReadOnly == true);
+    }
+
+    [Test]
+    public async Task A_run_saved_before_the_property_existed_can_be_started_again()
+    {
+        await using var cell = await BuildCellAsync(CellPool.Saas, new[]
+        {
+            SampleSubFlows.File("plan", Flow("", S("first", Shell), Sub("run", "sample-child", Plain))), Leaf(),
+        });
+        var started = (await StartAsync(cell)).Value!;
+
+        // A run without the field is saved as an engine 16 cell saved it.
+        var saved = (await cell.ExportStateAsync(started.ElsaInstanceId)).Properties;
+        saved.Should().NotContainKey(ElsaBrainCellBridgeService.PropReadOnlySteps);
+        saved[ElsaBrainCellBridgeService.PropSubflows].ToString().Should().Contain("sample-child").And.NotContain("read_only");
+
+        var again = await StartAsync(cell);
+        again.Ok.Should().BeTrue(again.Error);
+        (again.Value!.ElsaInstanceId, again.Value.BookmarkToken).Should().Be((started.ElsaInstanceId, started.BookmarkToken));
+        ((InternalCellDecision.Execute)again.Value.Decision).Step.ReadOnly.Should().BeNull();
     }
 }

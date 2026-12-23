@@ -80,6 +80,7 @@ public static class BrainFlowValidator
                 problems.AddRange(BrainCell.CatalogFlowPolicy.UnknownFieldProblems(spec, file.RequiresEngine).Select(e => new BrainFlowProblem(InvalidCatalogSpec, e)));
             }
         }
+        problems.AddRange(HiddenSpecProblems(file).Select(e => new BrainFlowProblem(InvalidCatalogSpec, e)));
         if (needed > file.RequiresEngine)
             problems.Add(new BrainFlowProblem(EngineTooLow, $"uses activities, inputs or spec fields from engine {needed}"));
         if (file.RequiresEngine > BrainEngine.ApiVersion)
@@ -108,6 +109,42 @@ public static class BrainFlowValidator
         }
         return problems;
     }
+
+    /// <summary>The first engine whose catalog flows may not have a spec the checks cannot see.</summary>
+    private const int HiddenSpecRefusedSince = 17;
+
+    /// <summary>
+    /// From engine 17 on, a catalog flow runs exactly the spec that was checked: one init activity, with its spec
+    /// written out there, or else on the workflow.
+    /// </summary>
+    private static IEnumerable<string> HiddenSpecProblems(BrainFlowFile file)
+    {
+        if (file.RequiresEngine < HiddenSpecRefusedSince) yield break;
+        var activities = ActivitiesIn(JsonNode.Parse(file.Json)?["root"]).ToList();
+        if (file.CatalogSpecJson is null && !activities.Any(a => s_catalogActivities.Contains(a["type"]!.GetValue<string>()))) yield break;
+
+        var inits = activities.Where(a => a["type"]!.GetValue<string>() == BrainCell.CatalogFlowActivities.InitTypeName).ToList();
+        if (inits.Count != 1) yield return $"a catalog flow has exactly one {BrainCell.CatalogFlowActivities.InitTypeName} activity, not {inits.Count}";
+        foreach (var init in inits)
+        {
+            // Whatever the case of its name: Elsa may still read it.
+            var given = init.Where(p => p.Value is not null && string.Equals(p.Key, "specJson", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (given.Any(p => p.Key != "specJson" || !IsWrittenOut(p.Value)))
+                yield return $"activity '{init["id"]}': specJson is a literal text, not a variable or an expression; or leave it out and write the spec on the workflow";
+            else if (given.Count == 0 && string.IsNullOrWhiteSpace(file.CatalogSpecJson))
+                yield return $"activity '{init["id"]}': the flow has no spec";
+        }
+
+        static bool IsWrittenOut(JsonNode? input)
+            => (input as JsonObject)?["expression"] is JsonObject expression && expression["type"]?.ToString() == "Literal"
+               && expression["value"] is JsonValue value && value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text);
+    }
+
+    private static readonly IReadOnlySet<string> s_catalogActivities = new HashSet<string>(StringComparer.Ordinal)
+    {
+        BrainCell.CatalogFlowActivities.InitTypeName, BrainCell.CatalogFlowActivities.PrepareTypeName,
+        BrainCell.CatalogFlowActivities.AdvanceTypeName, BrainCell.CatalogFlowActivities.FinishTypeName,
+    };
 
     /// <summary>A catalog spec written on the init activity itself, which overrides the one on the workflow.</summary>
     private static string? LiteralSpec(JsonObject activity)

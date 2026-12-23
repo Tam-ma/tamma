@@ -50,6 +50,74 @@ public class BrainCellUnknownFieldTests
         ProblemsAt(16, spec).Should().BeEmpty();
     }
 
+    [Test]
+    public void A_stage_id_is_encoded_in_the_message_like_the_field()
+    {
+        var spec = Flow("", S("a\nb", """ "x\ty": 1 """));
+        ProblemsAt(17, spec).Should().Contain(@"stage 'a\nb': there is no field 'x\ty'");
+        ProblemsAt(17, Flow("", S("a\nb", """ "hash": {"extra": 1} """))).Should().Contain(p => p.Contains(@"stage 'a\nb': ")).And.NotContain(p => p.Contains('\n'));
+    }
+
+    // ── a spec the checks cannot see ────────────────────────────────────
+
+    private static string[] ProblemsWithInit(int engine, Action<JsonObject, JsonObject> change)
+    {
+        var file = SampleSubFlows.File("sample", Flow("", S("a")), change: d =>
+        {
+            d["requires"]!["engine"] = $">={engine}";
+            change(d, d["root"]!["activities"]!.AsArray().Single(a => (string?)a!["type"] == CatalogFlowActivities.InitTypeName)!.AsObject());
+        });
+        return BrainFlowValidator.Read(file.Json, file.Path, BrainFlowLoader.PrivateServices()).Problems.Select(p => p.Detail).ToArray();
+    }
+
+    private static JsonObject Input(string type, string value)
+        => new() { ["typeName"] = "String", ["expression"] = new JsonObject { ["type"] = type, ["value"] = value } };
+
+    [TestCase("specJson", "Variable", "stepJson")]
+    [TestCase("SpecJson", "Literal", "{}")]
+    [TestCase("specJson", "Literal", " ")]
+    public void From_engine_17_on_the_spec_is_written_out(string name, string type, string value)
+    {
+        void Change(JsonObject d, JsonObject init) => init[name] = Input(type, value);
+        ProblemsWithInit(17, Change).Should().ContainSingle().Which.Should().StartWith("activity 'Init': specJson is a literal text, not a variable");
+        ProblemsWithInit(16, Change).Should().BeEmpty();
+    }
+
+    [Test]
+    public void From_engine_17_on_there_is_exactly_one_init()
+    {
+        static void Second(JsonObject d, JsonObject init)
+        {
+            var other = init.DeepClone();
+            other["id"] = "Init2";
+            d["root"]!["activities"]!.AsArray().Add(other);
+        }
+        ProblemsWithInit(17, Second).Should().Equal("a catalog flow has exactly one Tamma.BrainCell.InitCatalogFlow activity, not 2");
+        ProblemsWithInit(16, Second).Should().BeEmpty();
+
+        static void None(JsonObject d, JsonObject init)
+        {
+            d["root"]!["activities"]!.AsArray().Remove(init);
+            var connections = d["root"]!["connections"]!.AsArray();
+            connections.Remove(connections.Single(c => (string?)c!["source"]!["activity"] == "Init"));
+        }
+        ProblemsWithInit(17, None).Should().Equal("a catalog flow has exactly one Tamma.BrainCell.InitCatalogFlow activity, not 0");
+        ProblemsWithInit(16, None).Should().BeEmpty();
+    }
+
+    [Test]
+    public void The_spec_is_on_the_init_or_on_the_workflow()
+    {
+        void Moved(JsonObject d, JsonObject init)
+        {
+            init["specJson"] = Input("Literal", Flow("", S("a")));
+            d["customProperties"]!.AsObject().Remove("tamma:catalogSpec");
+        }
+        ProblemsWithInit(17, (_, _) => { }).Should().BeEmpty();
+        ProblemsWithInit(17, Moved).Should().BeEmpty();
+        ProblemsWithInit(17, (d, _) => d["customProperties"]!.AsObject().Remove("tamma:catalogSpec")).Should().Equal("activity 'Init': the flow has no spec");
+    }
+
     /// <summary>These were always refused. None of them may start to let a field through.</summary>
     [TestCase(""" "for_each": {"from_stage": "a", "extra": 1} """)]
     [TestCase(""" "output": {"report": {"n": {"count": true, "extra": 1}}} """)]

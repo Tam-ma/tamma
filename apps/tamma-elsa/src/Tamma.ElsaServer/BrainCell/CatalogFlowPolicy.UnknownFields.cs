@@ -30,7 +30,7 @@ public static partial class CatalogFlowPolicy
             if (spec.ValueKind != JsonValueKind.Object || !spec.TryGetProperty("stages", out var stages) || stages.ValueKind != JsonValueKind.Array) return problems;
             foreach (var stage in stages.EnumerateArray().Where(s => s.ValueKind == JsonValueKind.Object))
             {
-                var place = $"stage '{(stage.TryGetProperty("stage_id", out var id) ? id.ToString() : null)}': ";
+                var place = $"stage '{(stage.TryGetProperty("stage_id", out var id) ? JsonEncodedText.Encode(id.ToString()) : null)}': ";
                 Check(stage, s_stageFields, place);
                 if (stage.TryGetProperty("on_fail", out var onFail)) Check(onFail, s_onFailFields, place + "on_fail: ");
             }
@@ -61,7 +61,7 @@ public static partial class CatalogFlowPolicy
                 try { stage.Deserialize<CatalogStageSpec>(); }
                 catch (JsonException)
                 {
-                    return stage.ValueKind == JsonValueKind.Object && stage.TryGetProperty("stage_id", out var id) ? $"stage '{id}': " : string.Empty;
+                    return stage.ValueKind == JsonValueKind.Object && stage.TryGetProperty("stage_id", out var id) ? $"stage '{JsonEncodedText.Encode(id.ToString())}': " : string.Empty;
                 }
             }
         }

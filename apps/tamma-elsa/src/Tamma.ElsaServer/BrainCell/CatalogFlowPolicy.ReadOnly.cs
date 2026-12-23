@@ -5,6 +5,9 @@ namespace Tamma.ElsaServer.BrainCell;
 /// <summary>A stage whose model turn may only read (<c>read_only</c>, engine 17). The client refuses every action above a read in it.</summary>
 public static partial class CatalogFlowPolicy
 {
+    /// <summary>What a step that may only read can work with: the reading tools, and a shell, of which the client allows the reads.</summary>
+    private static readonly IReadOnlyList<string> s_readOnlyTools = s_defaultAiTools.Append("bash").ToArray();
+
     /// <summary>True for a version whose client must know <c>read_only</c>.</summary>
     public static bool NeedsReadOnly(CatalogFlowSpec spec) => spec.Stages.Any(s => s.ReadOnly == true);
 
@@ -22,8 +25,12 @@ public static partial class CatalogFlowPolicy
             if (value.ValueKind != JsonValueKind.True) Error("read_only is true or left out");
             // ValidateSubFlows refuses it on a stage without a step of its own.
             if (!stage.IsAiStage) Error("read_only is only allowed on work and review_vote stages");
-            if (stage.AllowedTools?.Any(t => t?.Trim().ToLowerInvariant() is "write" or "edit") == true)
-                Error("read_only cannot be used with write or edit in allowed_tools");
+            if (stage.AllowedTools?.Any(t => !s_readOnlyTools.Contains(t, StringComparer.Ordinal)) == true)
+                Error($"with read_only, allowed_tools has only {string.Join(", ", s_readOnlyTools)}");
+            // A step that only reads has no action to prove or to approve.
+            if (stage.ProofKind == CatalogProofKinds.ActionDone) Error("read_only cannot be used with proof_kind action_done");
+            if (stage.HumanApprovalAction is not null) Error("read_only cannot be used with human_approval_action");
+            if (stage.ActionKey is not null) Error("read_only cannot be used with action_key");
         }
     }
 }

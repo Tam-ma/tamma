@@ -6,5 +6,8 @@ at commit `27a923d` (tamma-brain #111), plus the engine 17 examples (`read_only`
 tamma-brain still has to take over. It lists what a cell may send the gateway and the gateway passes to the
 client unchanged, and the receipts and answers that come back. The gateway, Elsa and Desktop each check it in their own CI.
 
+For `read_only`, update the gateway first: it holds back such a step from a client that did not declare `read_only_steps`, since
+on `/workflows/next-step`, `/workflows/respond` and `/workflows/active` the cell does not know the client's capabilities.
+
 To add a step field, call type or enum value: change the file in tamma-brain first, copy it here, then
 update the commit above and the checksum in `BrainProtocolContractTests`.

@@ -147,6 +147,9 @@ when a file's `requires.engine` is lower than what it uses.
 object inside a stage. The refusal names the stage and the field, such as `stage 'inspect': there is no field 'readonly'`, so a
 misspelled field is never left out in silence. In an older version an unknown field of the spec, a stage or `on_fail` is still ignored.
 
+**Such a version also runs only the spec that was checked.** A catalog flow has exactly one `InitCatalogFlow` activity. Its
+`specJson` is a literal, or left out when the spec is in `customProperties["tamma:catalogSpec"]`; a variable is refused.
+
 A cell does not seed a version that needs a newer engine. When a cell is rolled back to an older
 image, runs pinned to versions it cannot run are left suspended: the bridge answers
 `409 needs_newer_cell` with `required_engine`. The parked-run sweep and retention skip them. A
@@ -840,7 +843,9 @@ tell them apart from a stage that deploys. `read_only` does:
 - It covers the model's turn only. The calls in `after` are the flow's own and keep their rules.
 - Only `true`; leave it out otherwise. Only on `work` and `review_vote` stages, also with `prompt`, `seats`, `for_each` and
   `after`, and not with `sub_flow`: mark the stages of the child instead.
-- Not with `write` or `edit` in `allowed_tools`.
+- `allowed_tools` has only `read`, `grep`, `glob` and `bash`. Any other name is refused, also one the engine does not know.
+- Not with `proof_kind: action_done`, `human_approval_action` or `action_key`: a step that only reads has no action to prove or
+  approve. The other proofs are allowed, such as `tests_passed` and `lint_passed`, which run the project's own confirmed checks.
 - A shell in such a stage does not count as a change: not for the rules on repeated stages, nor for `delivers_changes`.
 
 The client must declare the capability `read_only_steps`, also when only a child flow has such a stage. An older client would
