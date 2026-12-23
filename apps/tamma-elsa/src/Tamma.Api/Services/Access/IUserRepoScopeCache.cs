@@ -10,7 +10,7 @@ public sealed record UserRepoScope(
     Guid UserId,
     string? TenantRole,
     IReadOnlyDictionary<Guid, string> VisibilityByRepoId,
-    IReadOnlyDictionary<string, Guid> RepoIdByFullName,
+    IReadOnlyDictionary<string, IReadOnlyList<Guid>> RepoIdsByName,
     IReadOnlyDictionary<Guid, string> MaxGrantLevelByRepoId)
 {
     public bool IsTenantMember => TenantRole is not null;
@@ -19,19 +19,25 @@ public sealed record UserRepoScope(
     /// Computes the user's effective access level on the specified repository
     /// inside this tenant. A repository with no catalogue row falls back to
     /// tenant-visible (<c>D2</c> grandfather clause) for members of this tenant.
+    /// A name that belongs or belonged to several repositories gives the lowest
+    /// of their levels, so nothing when the person may not read one of them.
     /// </summary>
     public string? GetEffectiveLevel(Guid? repositoryId, string? repoFullName)
     {
         if (!IsTenantMember) return null;
 
-        Guid? resolvedId = repositoryId;
-        if (resolvedId is null && !string.IsNullOrWhiteSpace(repoFullName))
-        {
-            if (RepoIdByFullName.TryGetValue(repoFullName.Trim(), out var mapped))
-                resolvedId = mapped;
-        }
+        // An id that is not in the catalogue says nothing; the name still may.
+        if ((repositoryId is not Guid known || !VisibilityByRepoId.ContainsKey(known)) && !string.IsNullOrWhiteSpace(repoFullName)
+            && RepoIdsByName.TryGetValue(repoFullName.Trim(), out var ids) && ids.Count > 0)
+            return ids.Select(LevelOf).MinBy(RepoAccessLevels.Rank);
+        return LevelOf(repositoryId);
+    }
 
-        if (resolvedId is not Guid id || !VisibilityByRepoId.TryGetValue(id, out var visibility))
+    private string? LevelOf(Guid id) => LevelOf((Guid?)id);
+
+    private string? LevelOf(Guid? repositoryId)
+    {
+        if (repositoryId is not Guid id || !VisibilityByRepoId.TryGetValue(id, out var visibility))
         {
             // D2: uncatalogued repo inside an already-authorized tenant resolves as tenant-visible.
             return EffectiveAccess.Compute(TenantRole, RepoVisibilities.Tenant, null);

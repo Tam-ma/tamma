@@ -202,6 +202,8 @@ public static class GitHubEndpoints
             return Results.BadRequest(new { error = "Invalid JSON" });
         }
 
+        await router.FollowRepositoriesAsync(eventType, payload);
+
         // ── 3a. Idempotency (audit findings 003 + 019) ──
         // GitHub sets X-GitHub-Delivery to a UUID stable across retry attempts
         // for the same logical delivery. Reject duplicates before dispatch so

@@ -80,8 +80,8 @@ public sealed partial class DocumentAccessTests
             user == Admin ? "admin" : user == Outsider || user == Granted ? "member" : null);
         members.Setup(m => m.ListAllByTenantAsync(Tenant)).ReturnsAsync(
             [Member(Outsider, "member"), Member(Granted, "member"), Member(Admin, "admin")]);
-        _repos.Setup(r => r.GetByFullNameAsync(Tenant, It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid _, string name, CancellationToken _) => new[] { vault, open }.FirstOrDefault(r => r.RepoFullName.Equals(name, StringComparison.OrdinalIgnoreCase)));
+        _repos.Setup(r => r.ListByNameAsync(Tenant, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, string name, CancellationToken _) => new[] { vault, open }.Where(r => r.RepoFullName.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList());
         _repos.Setup(r => r.GetRepoAudienceAsync(Tenant, vault.Id, It.IsAny<CancellationToken>())).ReturnsAsync([new UserGrantEntry(Granted, RepoAccessLevels.Read)]);
         _grantIsRevoked = false;
         _scopes = new UserRepoScopeCache(TimeProvider.System);

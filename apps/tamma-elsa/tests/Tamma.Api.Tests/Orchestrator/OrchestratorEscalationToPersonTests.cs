@@ -32,7 +32,10 @@ public class OrchestratorEscalationToPersonTests
         members.Setup(m => m.ListAllByTenantAsync(_rig.TenantId))
             .ReturnsAsync([.. people.Select(p => new TenantMembership { TenantId = _rig.TenantId, UserId = p.Id, Role = p.Role })]);
         var server = new TaskAssignmentService(
-            new TaskAudienceResolver(Mock.Of<IRepoAccessRepository>(), members.Object, Mock.Of<IUserRepoScopeCache>()), _rig.Events.Object);
+            new TaskAudienceResolver(
+                Mock.Of<IRepoAccessRepository>(r => r.ListByNameAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>())
+                    == Task.FromResult<IReadOnlyList<RegisteredRepo>>(new List<RegisteredRepo>())),
+                members.Object, Mock.Of<IUserRepoScopeCache>()), _rig.Events.Object);
         _rig.TaskAssignment.Setup(t => t.AssignAsync(It.IsAny<Guid>(), It.IsAny<TaskRef>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .Returns((Guid tenant, TaskRef task, string role, string basis, string? context, CancellationToken ct) =>

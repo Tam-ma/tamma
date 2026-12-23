@@ -24,7 +24,8 @@ public sealed class DefaultWebhookEventCategoryMapper : IWebhookEventCategoryMap
 
     private static WebhookEventCategory MapGitHub(string et) => et switch
     {
-        "installation" or "installation_repositories" => WebhookEventCategory.Installation,
+        "installation" or "installation_repositories"
+            or "installation_target" or "repository" => WebhookEventCategory.Installation,
         "pull_request" or "pull_request_review"
             or "pull_request_review_comment" => WebhookEventCategory.PullRequest,
         "issues" or "issue_comment" => WebhookEventCategory.Issue,

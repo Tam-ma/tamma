@@ -82,6 +82,38 @@ public class TaskAudienceResolverTests
     }
 
     [Test]
+    public async Task A_name_of_two_repositories_needs_access_to_both()
+    {
+        var tenantId = Guid.NewGuid();
+        var member = Guid.NewGuid();
+        var granted = Guid.NewGuid();
+        // "acme/core" was the restricted repository's name before a rename. Now another repository has it.
+        var renamed = new RegisteredRepo { Id = Guid.NewGuid(), TenantId = tenantId, RepoFullName = "acme/core-old", OtherNames = ["acme/core"], Visibility = "restricted" };
+        var reused = new RegisteredRepo { Id = Guid.NewGuid(), TenantId = tenantId, RepoFullName = "Acme/Core", Visibility = "tenant" };
+        var repos = new Mock<IRepoAccessRepository>();
+        repos.Setup(r => r.GetUserRepoScopeAsync(tenantId, It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, Guid user, CancellationToken _) => new UserRepoScopeSnapshotData(
+                [renamed, reused], user == granted ? [new RepoGrantEntry(renamed.Id, RepoAccessLevels.Read)] : []));
+        repos.Setup(r => r.ListByNameAsync(tenantId, "acme/core", It.IsAny<CancellationToken>())).ReturnsAsync([reused, renamed]);
+        repos.Setup(r => r.GetRepoAudienceAsync(tenantId, renamed.Id, It.IsAny<CancellationToken>())).ReturnsAsync([new UserGrantEntry(granted, RepoAccessLevels.Read)]);
+        repos.Setup(r => r.GetRepoAudienceAsync(tenantId, reused.Id, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        var members = new Mock<ITenantMembershipRepository>();
+        members.Setup(m => m.GetRoleAsync(tenantId, It.IsAny<Guid>())).ReturnsAsync("member");
+        members.Setup(m => m.ListAllByTenantAsync(tenantId)).ReturnsAsync([
+            new TenantMembership { TenantId = tenantId, UserId = member, Role = "member" },
+            new TenantMembership { TenantId = tenantId, UserId = granted, Role = "member" }]);
+        var resolver = new TaskAudienceResolver(repos.Object, members.Object, new UserRepoScopeCache(TimeProvider.System));
+        var byName = new TaskRef(tenantId, null, "acme/core", null);
+
+        (await resolver.CanSeeAsync(member, byName)).Should().BeFalse();
+        (await resolver.CanSeeAsync(granted, byName)).Should().BeTrue();
+        (await resolver.GetEffectiveAccessLevelAsync(granted, tenantId, null, "acme/core")).Should().Be(RepoAccessLevels.Read);
+        (await resolver.GetEffectiveAccessLevelAsync(member, tenantId, reused.Id, null)).Should().NotBeNull("the id names one repository");
+        (await resolver.EligibleAudienceAsync(byName, "member")).Select(m => m.UserId).Should().Equal(granted);
+        (await resolver.GetReadScopeAsync(member, tenantId)).HiddenRepositories.Should().BeEquivalentTo("acme/core", "acme/core-old");
+    }
+
+    [Test]
     public async Task EligibleAudience_orders_initiator_first_and_filters_by_RequiredPermission()
     {
         var tenantId = Guid.NewGuid();
@@ -97,8 +129,8 @@ public class TaskAudienceResolverTests
         };
 
         var repoMock = new Mock<IRepoAccessRepository>();
-        repoMock.Setup(r => r.GetByFullNameAsync(tenantId, "acme/core", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(repo);
+        repoMock.Setup(r => r.ListByNameAsync(tenantId, "acme/core", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([repo]);
         repoMock.Setup(r => r.GetRepoAudienceAsync(tenantId, repoId, It.IsAny<CancellationToken>()))
             .ReturnsAsync([
                 new UserGrantEntry(grantedMember, RepoAccessLevels.Contribute),

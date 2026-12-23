@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
 using Tamma.Activities.AgentDispatch;
 using Tamma.Api.Auth;
+using Tamma.Api.Services.Access;
 using Tamma.Core.Logging;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -41,6 +42,7 @@ public sealed class InstallationRouterService : IInstallationRouterService
     private readonly IWebhookSignalRegistry? _webhookSignals;
     private readonly Tamma.Api.Services.AgentDispatch.IAgentRunResumer? _agentRunResumer;
     private readonly Tamma.Api.Services.Platforms.IGitHubInstallationBridge? _installationBridge;
+    private readonly RepoAccessService? _repoAccess;
     private readonly ILogger<InstallationRouterService> _logger;
 
     /// <summary>
@@ -64,8 +66,10 @@ public sealed class InstallationRouterService : IInstallationRouterService
         ILogger<InstallationRouterService> logger,
         IWebhookSignalRegistry? webhookSignals = null,
         Tamma.Api.Services.Platforms.IGitHubInstallationBridge? installationBridge = null,
-        Tamma.Api.Services.AgentDispatch.IAgentRunResumer? agentRunResumer = null)
+        Tamma.Api.Services.AgentDispatch.IAgentRunResumer? agentRunResumer = null,
+        RepoAccessService? repoAccess = null)
     {
+        _repoAccess = repoAccess;
         _agentRunResumer = agentRunResumer;
         _installationBridge = installationBridge;
         _installations = installations;
@@ -180,18 +184,20 @@ public sealed class InstallationRouterService : IInstallationRouterService
         // wired. The webhook also seeds repos from `payload.repositories` so
         // there's redundancy on both legs; in TS the callback was the
         // authoritative source.
+        List<(long Id, string FullName)> listed = [];
         if (!installFetch.ServiceUnavailable)
         {
             var repoFetch = await _gitHubApp.ListInstallationReposAsync(installationId);
             if (!repoFetch.ServiceUnavailable && repoFetch.Result is not null)
-            {
-                foreach (var repo in repoFetch.Result)
-                {
-                    await _installations.AddRepoAsync(
-                        stored.Id, repo.RepoId, repo.FullName);
-                }
-            }
+                listed = repoFetch.Result.Select(r => (r.RepoId, r.FullName)).ToList();
         }
+        // A webhook may have listed repositories before the installation had an organization: register those too.
+        var known = await _installations.ListReposAsync(stored.Id);
+        var registered = await RegisterAsync(stored, known, listed, source: RepoNameSource.Current);
+        await RegisterAsync(stored, known, known
+            .Where(k => k.IsActive && listed.All(l => l.Id != k.RepoId)).Select(k => (k.RepoId, k.RepoFullName)).ToList());
+        foreach (var (repoId, fullName) in registered)
+            await _installations.AddRepoAsync(stored.Id, repoId, fullName);
 
         // Audit findings 008 + 013 — generate the installation API key and
         // push it to every accessible repo as `TAMMA_API_KEY`. Skipped on the
@@ -348,6 +354,12 @@ public sealed class InstallationRouterService : IInstallationRouterService
 
             case "installation_repositories":
                 return await HandleInstallationRepositoriesEventAsync(payload, action);
+
+            case "repository" when action is "renamed" or "transferred":
+                return await HandleRepositoryRenamedAsync(payload, action);
+
+            case "installation_target" when action is "renamed":
+                return await HandleAccountRenamedAsync(payload, action);
 
             // Story 40-3 — durable resume of a suspended WaitForAgentRunActivity
             // from the agent_run_waits row (any pod, no ambient tenant), plus the
@@ -603,20 +615,7 @@ public sealed class InstallationRouterService : IInstallationRouterService
                 InvalidateInstallationCache(installationId.Value);
 
                 // Seed initial repositories (if the payload carries them).
-                if (payload.TryGetProperty("repositories", out var reposEl) &&
-                    reposEl.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var repo in reposEl.EnumerateArray())
-                    {
-                        var repoId = TryGetLong(repo, "id");
-                        var fullName = TryGetString(repo, "full_name");
-                        if (repoId is not null && !string.IsNullOrWhiteSpace(fullName))
-                        {
-                            await _installations.AddRepoAsync(
-                                stored.Id, repoId.Value, fullName);
-                        }
-                    }
-                }
+                await AddReposAsync(stored, ReadRepos(payload, "repositories"));
 
                 await EmitEventAsync(
                     "INSTALLATION.CREATED.SUCCESS",
@@ -699,19 +698,7 @@ public sealed class InstallationRouterService : IInstallationRouterService
             return new WebhookResult("installation_repositories", action, Skipped: true);
         }
 
-        if (payload.TryGetProperty("repositories_added", out var added) &&
-            added.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var repo in added.EnumerateArray())
-            {
-                var repoId = TryGetLong(repo, "id");
-                var fullName = TryGetString(repo, "full_name");
-                if (repoId is not null && !string.IsNullOrWhiteSpace(fullName))
-                {
-                    await _installations.AddRepoAsync(install.Id, repoId.Value, fullName);
-                }
-            }
-        }
+        await AddReposAsync(install, ReadRepos(payload, "repositories_added"));
 
         if (payload.TryGetProperty("repositories_removed", out var removed) &&
             removed.ValueKind == JsonValueKind.Array)
@@ -738,6 +725,145 @@ public sealed class InstallationRouterService : IInstallationRouterService
             });
 
         return new WebhookResult("installation_repositories", action, Skipped: false);
+    }
+
+    // ─── Repository names ───────────────────────────────────────────────────
+
+    /// <summary>
+    /// A repository has a new name or a new owner. GitHub's id of it stays, so its row, visibility and
+    /// grants stay too.
+    /// </summary>
+    private async Task<WebhookResult> HandleRepositoryRenamedAsync(JsonElement payload, string? action)
+    {
+        var install = await FindInstallationAsync(payload);
+        if (install is null
+            || !payload.TryGetProperty("repository", out var repo)
+            || TryGetLong(repo, "id") is not long repoId
+            || TryGetString(repo, "full_name") is not { } fullName || string.IsNullOrWhiteSpace(fullName))
+        {
+            return new WebhookResult("repository", action, Skipped: true);
+        }
+
+        await FollowNamesAsync(install, [(repoId, fullName)], RepoNameSource.Rename, FormerName(payload, fullName));
+        return new WebhookResult("repository", action, Skipped: false);
+    }
+
+    /// <summary>The account the app is installed on has a new login: the owner in all its repositories' names.</summary>
+    private async Task<WebhookResult> HandleAccountRenamedAsync(JsonElement payload, string? action)
+    {
+        var install = await FindInstallationAsync(payload);
+        var login = payload.TryGetProperty("account", out var account) ? TryGetString(account, "login") : null;
+        if (install is null || string.IsNullOrWhiteSpace(login))
+            return new WebhookResult("installation_target", action, Skipped: true);
+
+        var renamed = install.Repos
+            .Select(r => (r.RepoId, FullName: $"{login}/{r.RepoFullName[(r.RepoFullName.IndexOf('/') + 1)..]}")).ToList();
+        await FollowNamesAsync(install, renamed, RepoNameSource.Rename);
+        return new WebhookResult("installation_target", action, Skipped: false);
+    }
+
+    /// <inheritdoc />
+    public async Task FollowRepositoriesAsync(string eventType, JsonElement payload, Guid? verifiedTenantId = null)
+    {
+        try
+        {
+            var action = TryGetString(payload, "action");
+            var named = (eventType, action) switch
+            {
+                ("installation", "created") => ReadRepos(payload, "repositories"),
+                ("installation_repositories", "added") => ReadRepos(payload, "repositories_added"),
+                ("installation" or "installation_repositories" or "installation_target", _) or ("repository", "deleted") => [],
+                _ => payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("repository", out var repo)
+                    && TryGetLong(repo, "id") is long id && TryGetString(repo, "full_name") is { } name && !string.IsNullOrWhiteSpace(name)
+                    ? [(id, name)] : [],
+            };
+            if (named.Count == 0 || _repoAccess is null) return;
+            var install = await FindInstallationAsync(payload);
+            // The secret that verified the webhook belongs to one organization: only that one's repositories.
+            if (install?.TenantId is not Guid tenantId || (verifiedTenantId is Guid verified && verified != tenantId)) return;
+            await FollowNamesAsync(install, named, RepoNameSource.Webhook);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The webhook itself still has to be handled, and the next one tries this again.
+            _logger.LogError(ex, "Could not follow the repository names in a {Event} webhook", LogSanitizer.Clean(eventType));
+        }
+    }
+
+    /// <summary>Registers the repositories under these names, then gives the names to the installation's own list.</summary>
+    private async Task FollowNamesAsync(
+        GitHubInstallation install, List<(long Id, string FullName)> repos, RepoNameSource source, string? formerName = null)
+    {
+        var listed = install.Repos.GroupBy(r => r.RepoId).ToDictionary(g => g.Key, g => g.First().RepoFullName);
+        var changed = false;
+        foreach (var (repoId, fullName) in await RegisterAsync(install, install.Repos, repos, formerName, source))
+        {
+            if (!listed.TryGetValue(repoId, out var before) || before == fullName) continue;
+            await _installations.RenameRepoAsync(install.Id, repoId, fullName);
+            changed = true;
+        }
+        if (changed) InvalidateInstallationCache(install.InstallationId);
+    }
+
+    private async Task<GitHubInstallation?> FindInstallationAsync(JsonElement payload) =>
+        payload.TryGetProperty("installation", out var el) && GetInstallationId(el) is long id
+            ? await _installations.GetByInstallationIdAsync(id)
+            : null;
+
+    /// <summary>The name before a rename or a transfer, from what the payload says changed.</summary>
+    private static string? FormerName(JsonElement payload, string fullName)
+    {
+        if (!payload.TryGetProperty("changes", out var changes) || changes.ValueKind != JsonValueKind.Object) return null;
+        var slash = fullName.IndexOf('/');
+        if (slash <= 0) return null;
+        if (changes.TryGetProperty("repository", out var repo) && repo.ValueKind == JsonValueKind.Object
+            && repo.TryGetProperty("name", out var name) && TryGetString(name, "from") is { Length: > 0 } oldName)
+            return $"{fullName[..slash]}/{oldName}";
+        if (changes.TryGetProperty("owner", out var owner) && owner.ValueKind == JsonValueKind.Object
+            && owner.TryGetProperty("from", out var from) && from.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var kind in new[] { "organization", "user" })
+                if (from.TryGetProperty(kind, out var account) && TryGetString(account, "login") is { Length: > 0 } login)
+                    return $"{login}/{fullName[(slash + 1)..]}";
+        }
+        return null;
+    }
+
+    private static List<(long Id, string FullName)> ReadRepos(JsonElement payload, string property)
+    {
+        List<(long, string)> repos = [];
+        if (payload.TryGetProperty(property, out var list) && list.ValueKind == JsonValueKind.Array)
+            foreach (var repo in list.EnumerateArray())
+                if (TryGetLong(repo, "id") is long id && TryGetString(repo, "full_name") is { } name && !string.IsNullOrWhiteSpace(name))
+                    repos.Add((id, name));
+        return repos;
+    }
+
+    private async Task AddReposAsync(GitHubInstallation install, List<(long Id, string FullName)> repos)
+    {
+        if (repos.Count == 0) return;
+        foreach (var (repoId, fullName) in await RegisterAsync(install, await _installations.ListReposAsync(install.Id), repos))
+            await _installations.AddRepoAsync(install.Id, repoId, fullName);
+    }
+
+    /// <summary>
+    /// Registers the repositories for the installation's organization, before the installation's own list
+    /// changes: that list still has the name a row without GitHub's id is found by. An installation without
+    /// an organization registers when the callback links one.
+    /// </summary>
+    /// <returns>The repositories with the name the installation's list should have. That is the one it had
+    /// when the given one was not taken, so a registration that failed is tried again from the same name.</returns>
+    private async Task<List<(long Id, string FullName)>> RegisterAsync(
+        GitHubInstallation install, IEnumerable<GitHubInstallationRepo> known,
+        List<(long Id, string FullName)> repos, string? formerName = null, RepoNameSource source = RepoNameSource.Webhook)
+    {
+        if (repos.Count == 0 || _repoAccess is null || install.TenantId is not Guid tenantId) return repos;
+        var names = known.GroupBy(r => r.RepoId).ToDictionary(g => g.Key, g => g.First().RepoFullName);
+        var notTaken = await _repoAccess.ConnectReposAsync(tenantId, "github", repos.Select(r => new ConnectedRepo(
+            IdOf(r.Id), r.FullName, formerName ?? names.GetValueOrDefault(r.Id), source)).ToList());
+        return repos.Select(r => notTaken.Contains(IdOf(r.Id)) && names.TryGetValue(r.Id, out var had) ? (r.Id, had) : r).ToList();
+
+        static string IdOf(long id) => id.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     // ─── Helpers ────────────────────────────────────────────────────────────

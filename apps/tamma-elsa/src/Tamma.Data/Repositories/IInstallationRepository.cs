@@ -34,6 +34,9 @@ public interface IInstallationRepository
     /// <summary>Insert (or reactivate) a repo row for the given installation entity.</summary>
     Task AddRepoAsync(Guid installationEntityId, long repoId, string repoFullName);
 
+    /// <summary>A repository's new name. Does nothing when the installation does not have it, and never activates it.</summary>
+    Task RenameRepoAsync(Guid installationEntityId, long repoId, string repoFullName);
+
     /// <summary>Soft-delete a repo row by flipping IsActive=false.</summary>
     Task RemoveRepoAsync(Guid installationEntityId, long repoId);
 

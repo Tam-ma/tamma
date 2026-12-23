@@ -16,7 +16,8 @@ public class InstallationRepository(ControlPlaneDbContext db) : IInstallationRep
             existing.AppId = installation.AppId;
             existing.AppSlug = installation.AppSlug;
             existing.Permissions = installation.Permissions;
-            existing.TenantId = installation.TenantId;
+            // A webhook does not know the organization; only the install callback links one.
+            existing.TenantId = installation.TenantId ?? existing.TenantId;
             existing.UpdatedAt = DateTime.UtcNow;
             existing.SuspendedAt = null;
             await db.SaveChangesAsync();
@@ -173,9 +174,8 @@ public class InstallationRepository(ControlPlaneDbContext db) : IInstallationRep
         {
             // Reactivate + refresh name if it changed.
             existing.IsActive = true;
-            existing.RepoFullName = repoFullName;
+            Rename(existing, repoFullName);
             existing.UpdatedAt = now;
-            EnsureOwnerNameFromFullName(existing);
         }
         else
         {
@@ -193,6 +193,24 @@ public class InstallationRepository(ControlPlaneDbContext db) : IInstallationRep
         }
 
         await db.SaveChangesAsync();
+    }
+
+    public async Task RenameRepoAsync(Guid installationEntityId, long repoId, string repoFullName)
+    {
+        var repo = await db.GitHubInstallationRepos
+            .FirstOrDefaultAsync(r => r.InstallationEntityId == installationEntityId && r.RepoId == repoId);
+        if (repo is null) return;
+        Rename(repo, repoFullName);
+        repo.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>Owner and Name follow the full name.</summary>
+    private static void Rename(GitHubInstallationRepo repo, string repoFullName)
+    {
+        if (repo.RepoFullName != repoFullName)
+            (repo.RepoFullName, repo.Owner, repo.Name) = (repoFullName, "", "");
+        EnsureOwnerNameFromFullName(repo);
     }
 
     public async Task RemoveRepoAsync(Guid installationEntityId, long repoId)
