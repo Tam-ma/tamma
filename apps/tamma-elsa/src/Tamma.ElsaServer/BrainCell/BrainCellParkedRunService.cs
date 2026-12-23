@@ -22,12 +22,13 @@ namespace Tamma.ElsaServer.BrainCell;
 /// <see cref="BrainCellOptions.ParkedRunHours"/>. The bridge closes each one under the run's locks
 /// (<see cref="ElsaBrainCellBridgeService.ExpireParkedRunAsync"/>): its children end
 /// (<c>parent_expired</c>), then the root ends <c>run_expired</c>. A run waiting on a person is
-/// never closed here: a question waits until it is answered, or until its own timeout.</para>
+/// never closed here: a question waits until it is answered, or until its own timeout. Neither is a
+/// run waiting for a pull request's checks (<c>forge.pr.checks.wait</c>).</para>
 ///
 /// <para>Work is bounded: at most <see cref="MaxCandidatesPerSweep"/> runs are tried per sweep,
 /// oldest first. The store cannot filter on what a run waits for, so the sweep pages through the
 /// idle instances (<see cref="PageSize"/> at a time, at most <see cref="MaxScannedPerSweep"/>) and
-/// skips those that can never be closed here (a run waiting on a person); they never fill the
+/// skips those that can never be closed here (a run waiting on a person or for checks); they never fill the
 /// window and hide a parked run behind them. A run that fails or is busy is left for the next
 /// sweep. Logs carry counts only.</para>
 ///
@@ -99,11 +100,13 @@ public sealed class BrainCellParkedRunService(
 
     /// <summary>
     /// The instance waits on its client (an <c>execute</c> step or a fan-in). A run waiting on a
-    /// person, or with no directive, is never closed here, so it is skipped before it takes a slot.
+    /// person or for a pull request's checks, or with no directive, is never closed here, so it is
+    /// skipped before it takes a slot.
     /// </summary>
     private static bool IsParkedAtClientStep(WorkflowInstance instance)
         => instance.WorkflowState.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw)
-           && ElsaBrainCellBridgeService.IsAtClientStep(DesktopStepMailbox.Read(raw));
+           && ElsaBrainCellBridgeService.IsAtClientStep(DesktopStepMailbox.Read(raw))
+           && !ElsaBrainCellBridgeService.IsOpenEndedWait(instance.WorkflowState);
 
     /// <summary>Runs one bounded sweep and returns how many runs were closed (0 when off).</summary>
     public async Task<int> SweepOnceAsync(CancellationToken ct)

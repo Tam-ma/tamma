@@ -48,13 +48,14 @@ public sealed class StepReceiptCall
     [JsonPropertyName("status")] public required string Status { get; init; }
 }
 
-/// <param name="Type"><c>text</c>, <c>bool</c>, <c>text_list</c> or <c>data</c>: a list in the reply of an earlier stage, which only the client has.</param>
+/// <param name="Type"><c>text</c>, <c>bool</c>, <c>text_list</c>, <c>id</c> (a text or a whole number), <c>whole_number</c> or <c>data</c>: a list in the reply of an earlier stage, which only the client has.</param>
 /// <param name="Fill">Whether <c>{"fill": "…"}</c> may stand for the value, or for an entry of the list.</param>
 /// <param name="Values">The only values there are, also after filling.</param>
 /// <param name="MaxChars">Free text of 1 to this many characters, before and after filling. Without it a <c>text</c> is a branch name (<see cref="CatalogCalls.IsRef"/>).</param>
 /// <param name="Item">Of a <c>data</c> param: the fields of one entry of the list. The client checks them.</param>
+/// <param name="Min">Of a <c>whole_number</c>: the smallest one.</param>
 internal sealed record CallParam(string Type, bool Fill = false, IReadOnlyList<string>? Values = null, bool Required = false, int? MaxChars = null,
-    IReadOnlyDictionary<string, ItemField>? Item = null);
+    IReadOnlyDictionary<string, ItemField>? Item = null, int Min = 1);
 
 /// <param name="Type"><c>text</c>, <c>text_list</c>, <c>number</c>, <c>id</c> (a text or a whole number), <c>id_list</c>, or <c>list</c> with <paramref name="Item"/>.</param>
 /// <param name="Pattern">The regular expression the whole text matches.</param>
@@ -63,7 +64,12 @@ internal sealed record ItemField(string Type, bool Required = false, int? MaxCha
 
 /// <param name="Changes">Running it twice could do something twice.</param>
 /// <param name="SinceEngine">The engine that introduced the key, when it came after its type.</param>
-internal sealed record CallKey(string Key, bool Changes = true, bool Delivers = false, IReadOnlyDictionary<string, CallParam>? Params = null, int? SinceEngine = null);
+/// <param name="Results">What the call can find: the stage declares exactly these as its <c>result</c>. One with a param only counts when the call has it.</param>
+internal sealed record CallKey(string Key, bool Changes = true, bool Delivers = false, IReadOnlyDictionary<string, CallParam>? Params = null, int? SinceEngine = null,
+    IReadOnlyList<CallResult>? Results = null);
+
+/// <param name="NeedsParam">The param without which it cannot happen.</param>
+internal sealed record CallResult(string Result, string? NeedsParam = null);
 
 /// <summary>
 /// The calls a flow file may name: what the coded flows send today, and nothing else. Exported in the
@@ -87,6 +93,15 @@ public static partial class CatalogCalls
     public const string ReleasePublish = "git.release.publish";
 
     public const int MaxTag = 200;
+
+    /// <summary>Merges the run's own pull request on the code host, at the head that was checked.</summary>
+    public const string PrMerge = "merge_pull_request";
+
+    /// <summary>Waits for the checks of a pull request, however long they take.</summary>
+    public const string PrChecksWait = "forge.pr.checks.wait";
+
+    public const int MaxId = 100;
+    private const string DeadlineMinutes = "deadline_minutes";
 
     /// <summary>A full commit id.</summary>
     public const string CommitPattern = "^[0-9a-f]{40}$";
@@ -124,6 +139,7 @@ public static partial class CatalogCalls
                 ["base_ref"] = new("text"), ["allow_detached"] = new("bool"),
             }),
             new("merge", Delivers: true),
+            new(PrMerge, Delivers: true, SinceEngine: BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecPrMerge]),
             new(RepoGitPolicy.Stage),
             new(RepoGitPolicy.HygieneCheck, Changes: false),
             new(RepoGitPolicy.Propose, Changes: false),
@@ -161,6 +177,13 @@ public static partial class CatalogCalls
             // The exact commit is named, so a release never follows a branch that moved after the approval.
             OnItems(ReleasePublish, ("tag", new("text", true, MaxTag)), ("commit", new("text", true, Pattern: CommitPattern)), ("title", new("text", MaxChars: MaxIssueTitle)),
                 ("notes", new("text", MaxChars: MaxItemBody))) with { SinceEngine = ReleasePublishEngine },
+            // Not "failed": that route is for a wait that could not be done.
+            new(PrChecksWait, Changes: false, SinceEngine: BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecPrChecksWait],
+                Params: new Dictionary<string, CallParam>(StringComparer.Ordinal)
+                {
+                    ["pr"] = new("id", Fill: true, MaxChars: MaxId), [DeadlineMinutes] = new("whole_number"),
+                },
+                Results: new CallResult[] { new("passed"), new("checks_failed"), new("still_running", DeadlineMinutes) }),
             new("worktree.create", SinceEngine: DataCallsEngine),
             new("worktree.remove.clean", SinceEngine: DataCallsEngine),
         },
@@ -247,12 +270,18 @@ public static partial class CatalogCalls
             key["delivers"] = k.Delivers;
             key["params"] = new JsonObject((k.Params ?? new Dictionary<string, CallParam>()).OrderBy(p => p.Key, StringComparer.Ordinal)
                 .Select(p => KeyValuePair.Create(p.Key, (JsonNode?)DescribeParam(p.Value))));
+            if (k.Results is { } results)
+            {
+                key["results"] = new JsonArray(results.Select(r => (JsonNode)(r.NeedsParam is { } needs
+                    ? new JsonObject { ["result"] = r.Result, ["needs_param"] = needs } : new JsonObject { ["result"] = r.Result })).ToArray());
+            }
             return key;
         }
 
         static JsonObject DescribeParam(CallParam p)
         {
             var param = new JsonObject { ["type"] = p.Type, ["required"] = p.Required, ["fill"] = p.Fill };
+            if (p.Type == "whole_number") param["min"] = p.Min;
             if (p.MaxChars is { } max) param["max_chars"] = max;
             if (p.Values is { } values) param["values"] = new JsonArray(values.Select(v => (JsonNode)v).ToArray());
             if (p.Item is { } item)

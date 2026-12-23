@@ -94,7 +94,7 @@ cell cannot run is left suspended until a newer cell returns. See
 
 ## Run retention
 
-The Desktop pool sweeps run data every 30 minutes by default. A run becomes eligible for deletion after 46 hours without an update or 166 hours since it started, whichever comes first. A run that waits for a person without a deadline is kept until the person answers or cancels it; both limits then count from the answer. The retention service applies the cutoff to the root and its child instances together.
+The Desktop pool sweeps run data every 30 minutes by default. A run becomes eligible for deletion after 46 hours without an update or 166 hours since it started, whichever comes first. A run that waits for a person without a deadline is kept until the person answers or cancels it; both limits then count from the answer. A run that waits for a pull request's checks is kept the same way until that wait ends. The retention service applies the cutoff to the root and its child instances together.
 
 ## Related
 

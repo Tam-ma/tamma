@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 17,
+  "engine_version": 18,
   "engines": [
     {
       "engine": 1,
@@ -277,6 +277,20 @@
       "inputs_added": [],
       "spec_fields_added": [
         "stages.read_only"
+      ]
+    },
+    {
+      "engine": 18,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "git_action merge_pull_request",
+        "tracker_action forge.pr.checks.wait"
       ]
     }
   ],
@@ -2049,6 +2063,13 @@
           "params": {}
         },
         {
+          "key": "merge_pull_request",
+          "since_engine": 18,
+          "changes_something": true,
+          "delivers": true,
+          "params": {}
+        },
+        {
           "key": "open_pull_request",
           "changes_something": true,
           "delivers": true,
@@ -2187,6 +2208,38 @@
               "max_chars": 200
             }
           }
+        },
+        {
+          "key": "forge.pr.checks.wait",
+          "since_engine": 18,
+          "changes_something": false,
+          "delivers": false,
+          "params": {
+            "deadline_minutes": {
+              "type": "whole_number",
+              "required": false,
+              "fill": false,
+              "min": 1
+            },
+            "pr": {
+              "type": "id",
+              "required": false,
+              "fill": true,
+              "max_chars": 100
+            }
+          },
+          "results": [
+            {
+              "result": "passed"
+            },
+            {
+              "result": "checks_failed"
+            },
+            {
+              "result": "still_running",
+              "needs_param": "deadline_minutes"
+            }
+          ]
         },
         {
           "key": "forge.pr.comment",

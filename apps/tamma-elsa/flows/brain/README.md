@@ -137,7 +137,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 17) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 18) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -897,6 +897,53 @@ On the wire: `{"type":"tracker_action","action":"tracker.issue.create","params":
 The client must declare the capability `data_calls`, next to `calls_and_fill`, also when only a child flow has such a call.
 For `git.release.publish` it must also declare `release_publish`.
 Without them: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
+
+## Merging a pull request and waiting for its checks (engine 18)
+
+```json
+{
+  "stages": [
+    { "stage_id": "wait", "title": "Wait for the checks", "role": "devops", "kind": "bookkeeping",
+      "call": { "type": "tracker_action", "key": "forge.pr.checks.wait", "params": { "deadline_minutes": 90 } },
+      "result": ["passed", "checks_failed", "still_running"],
+      "routes": { "passed": "next", "checks_failed": "escalate", "still_running": "ask" } },
+    { "stage_id": "merge", "title": "Merge", "role": "devops", "kind": "bookkeeping",
+      "call": { "type": "git_action", "key": "merge_pull_request" } }
+  ]
+}
+```
+
+### `git_action merge_pull_request`
+
+- The client merges the run's own pull request on the code host, at the head that was checked, and refuses any other head. A run
+  that delivers to several repositories merges the pull request of each.
+- It has no params. How it is merged is the project's own setting on the code host.
+- It delivers, so the rules for a refused push, pull request or merge above hold for it too. `git_action merge` stays the merge on
+  the computer.
+
+### `tracker_action forge.pr.checks.wait`
+
+- The client waits for the checks of a pull request, with no model turn. It is one step, however long it takes, so it counts once
+  for `max_steps`. It changes nothing, so it may be retried and repeated.
+- `pr?`: the pull request, as a whole number, a text of 1 to 100 characters, or a `fill` from an earlier stage. Left out, it is
+  the run's own.
+- `deadline_minutes?`: a whole number of at least 1. Left out, the client waits until the checks end.
+- The stage declares exactly what can happen as its `result`, each with a route: `passed` and `checks_failed`, and `still_running`
+  when there is a deadline, and only then. The receipt says which one it was:
+
+  ```json
+  { "status": "succeeded", "documents": [], "action_outcome": "done", "result": "checks_failed" }
+  ```
+
+- **Failing checks are a result, not a failed call.** They have a name of their own because `failed` is the route for a wait that
+  could not be done, for example because the code host did not answer.
+- A pull request without any checks is `passed`, and the receipt says so with `"notes": "no_checks"`. The cell does not keep notes.
+- It is only the `call` of a `bookkeeping` stage: not in `after`, whose receipt has no result per call, and not with `for_each`.
+- **The run stays for as long as the wait takes**, also with a deadline: neither the parked-run deadline nor retention touches it or
+  the flows above it, and a client that comes back late gets the same step again. Their time counts again from the receipt.
+
+The client must declare the capability `pr_delivery`, next to `calls_and_fill`, also when only a child flow has one of these calls.
+They need no `data_calls`. Without it: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
 
 ## The workflow catalog
 

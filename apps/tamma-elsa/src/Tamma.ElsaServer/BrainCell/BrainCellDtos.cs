@@ -2384,6 +2384,12 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string ReadOnlySteps = "read_only_steps";
 
+    /// <summary>
+    /// The client makes the calls <c>merge_pull_request</c> and <c>forge.pr.checks.wait</c>. One without it cannot, so
+    /// the cell does not start a flow with either for it.
+    /// </summary>
+    public const string PrDelivery = "pr_delivery";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }
