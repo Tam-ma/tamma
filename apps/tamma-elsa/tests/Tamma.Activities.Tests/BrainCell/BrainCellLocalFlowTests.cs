@@ -74,7 +74,14 @@ public class BrainCellLocalFlowTests
         Refused("does not hand back 'path'", "", Prepare(fields: """ "output": {"local": {"path": {"max_chars": 100}}} """));
         Refused("does not hand back 'sections'", "", Prepare(fields: """ "output": {"local": {"sections": ["branch"]}} """));
         Refused("output has only local", "", Prepare(fields: """ "output": {"report": {"ok": {"bool": true}}} """));
+        foreach (var caps in new[] { """{"max_items": 1}""", """{"max_items": 1, "max_chars": 200}""" })
+            Refused("'branch' has only max_chars", "", Prepare(fields: $$""" "output": {"local": {"branch": {{caps}} } } """));
     }
+
+    [Test]
+    public void The_stage_that_picks_the_repository_cannot_be_skipped()
+        => Refused("reads_stages 'pick' can be skipped on the way here", "", S("ask", """ "result": ["one", "none"], "routes": {"one": "next", "none": {"goto": "prepare"}} """),
+            Pick, Prepare(Named, Reads));
 
     [Test]
     public void It_changes_nothing_so_it_may_be_tried_again()
@@ -113,6 +120,8 @@ public class BrainCellLocalFlowTests
         Check(child, S("list"), Sub("run", "sample-child", Plain)).Should().ContainSingle()
             .Which.Problems.Should().ContainSingle(p => p.Detail.Contains("stage 'prepare' leaves out 'repository'"));
         Check(SampleSubFlows.File("sample-child", Flow("", Pick, Prepare(Named, Reads))), S("list"), Sub("run", "sample-child", Plain)).Should().BeEmpty();
+        Check(child, S("list"), Sub("parts", "sample-child", Each), Sub("run", "sample-child", Plain)).Should().ContainSingle("a second stage has no targets")
+            .Which.Problems.Should().ContainSingle(p => p.Detail.Contains("stage 'prepare' leaves out 'repository'"));
     }
 
     // ── versions and the activity catalog ───────────────────────────────
@@ -134,8 +143,9 @@ public class BrainCellLocalFlowTests
         var key = BrainActivityCatalog.Build(BrainFlowLoader.PrivateServices())["calls"]!.AsArray()
             .Single(c => c!["type"]!.GetValue<string>() == "tracker_action")!["keys"]!.AsArray().Single(k => k!["key"]!.GetValue<string>() == "local_flow.run")!;
         key.ToJsonString().Should().Be(
-            """{"key":"local_flow.run","since_engine":19,"changes_something":false,"delivers":false,"params":{"flow":{"type":"text","required":true,"fill":false,"values":["run.worktrees.prepare"]}},"flows":[{"flow":"run.worktrees.prepare","since_engine":19,"params":{"repository":{"type":"text","required":false,"fill":true,"fill_only":true,"from_target":true,"max_chars":100}},"result":{"branch":{"type":"text","required":true},"checkout_id":{"type":"text","required":true},"repository":{"type":"text","required":true}}}]}""");
+            """{"key":"local_flow.run","since_engine":19,"changes_something":false,"delivers":false,"params":{"flow":{"type":"text","required":true,"fill":false,"values":["run.worktrees.prepare"]}},"flows":[{"flow":"run.worktrees.prepare","since_engine":19,"capability":"local_flows","params":{"repository":{"type":"text","required":false,"fill":true,"fill_only":true,"from_target":true,"max_chars":100}},"result":{"branch":{"type":"text","required":true},"checkout_id":{"type":"text","required":true},"repository":{"type":"text","required":true}}}]}""");
         foreach (var flow in key["flows"]!.AsArray()) flow!["params"]!.AsObject().ContainsKey("flow").Should().BeFalse("that name is the flow itself");
+        key["flows"]!.AsArray().Select(f => f!["capability"]!.GetValue<string>()).Should().OnlyHaveUniqueItems("an older client must not get a flow it does not have");
     }
 
     [Test]
@@ -185,6 +195,21 @@ public class BrainCellLocalFlowTests
         var started = await TryStartAsync("calls_and_fill", "for_each_flows", "local_flows");
         started.Ok.Should().BeTrue($"{started.StatusCode} {started.Error}: data_calls is not needed");
         NeedsUpdate(await TryStartAsync("calls_and_fill", "for_each_flows", "data_calls"));
+    }
+
+    [Test]
+    public async Task A_grandchild_needs_the_capability_too()
+    {
+        _cell = await BuildCellAsync(Pool, new[]
+        {
+            SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-child", Plain))),
+            SampleSubFlows.File("sample-child", Flow("", S("list"), Sub("parts", "sample-grandchild", Each))),
+            SampleSubFlows.File("sample-grandchild", Flow("", Prepare())),
+        });
+        var refused = await TryStartAsync("calls_and_fill", "for_each_flows", "data_calls");
+        (refused.StatusCode, refused.Error).Should().Be((422, "client_update_required"));
+        var started = await TryStartAsync("calls_and_fill", "for_each_flows", "local_flows");
+        started.Ok.Should().BeTrue($"{started.StatusCode} {started.Error}");
     }
 
     [Test]

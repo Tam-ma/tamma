@@ -243,6 +243,24 @@ public class BrainCellWorkflowCatalogTests
     }
 
     [Test]
+    public async Task A_client_without_local_flows_sees_no_flow_that_needs_it_also_in_a_child()
+    {
+        const string prepare = """ "call": {"type": "tracker_action", "key": "local_flow.run", "params": {"flow": "run.worktrees.prepare"}} """;
+        const string named = """
+            "reads_stages": ["a"], "call": {"type": "tracker_action", "key": "local_flow.run", "params": {"flow": "run.worktrees.prepare", "repository": {"fill": "{a.repo}"}}}
+            """;
+        await CellAsync(
+            SampleSubFlows.File("adr", Flow("", S("a"))),
+            SampleSubFlows.File("plan", Flow("", S("a", """ "output": {"local": {"repo": {"max_chars": 100}}} """), S("b", named, "bookkeeping"))),
+            SampleSubFlows.File("research", Flow("", S("list"), Sub("run", "sample-child", Plain + """, "for_each": {"from_stage": "list", "max": 8} """))),
+            SampleSubFlows.File("sample-child", Flow("", S("prepare", prepare, "bookkeeping"))));
+        var all = await CatalogAsync();
+        all.Keys.Should().Equal("adr", "plan", "research");
+        all["plan"].DeliversChanges.Should().BeFalse("a checkout delivers nothing");
+        (await CatalogAsync(capabilities: AllCapabilities.Where(c => c != "local_flows").ToArray())).Keys.Should().Equal("adr");
+    }
+
+    [Test]
     public async Task Each_pool_lists_its_own_flows()
     {
         var flows = new[] { SampleSubFlows.File("plan", Flow("", S("a"))), SampleSubFlows.File("release", Flow("", S("a")), change: SampleSubFlows.SaasOnly) }

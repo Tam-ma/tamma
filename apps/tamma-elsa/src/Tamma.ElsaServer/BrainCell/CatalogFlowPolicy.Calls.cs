@@ -34,8 +34,9 @@ public static partial class CatalogFlowPolicy
     /// <summary>True for a version that takes a preview environment down.</summary>
     public static bool TearsDownPreview(CatalogFlowSpec spec) => spec.Stages.SelectMany(CallsOf).Any(c => c.Key == CatalogCalls.PreviewTeardown);
 
-    /// <summary>True for a version that runs a shared flow of the client.</summary>
-    public static bool RunsLocalFlows(CatalogFlowSpec spec) => spec.Stages.SelectMany(CallsOf).Any(c => c.Key == CatalogCalls.LocalFlowRun);
+    /// <summary>The capability of each shared flow of the client that a version runs.</summary>
+    public static IReadOnlyList<string> LocalFlowCapabilities(CatalogFlowSpec spec)
+        => spec.Stages.SelectMany(CallsOf).Select(c => c.RunsLocalFlow?.Capability).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
 
     /// <summary>What is wrong when this flow runs without a target: a call leaves out a param that then has no value.</summary>
     internal static IEnumerable<string> ProblemsWithoutTarget(CatalogFlowSpec spec)
@@ -258,6 +259,10 @@ public static partial class CatalogFlowPolicy
                 if (output is not { Local: not null, Report: null, Rules: null, ResultFrom: null }) error($"with {known.Key}, output has only local");
                 foreach (var field in output.Local?.Keys.Where(f => !local.Result.ContainsKey(f)) ?? Enumerable.Empty<string>())
                     error($"output.local: {local.Id} does not hand back '{field}', only {string.Join(", ", local.Result.Keys)}");
+                // Every field is one text, so there is nothing to count.
+                foreach (var (field, caps) in output.Local ?? new())
+                    if (local.Result.ContainsKey(field) && caps.ValueKind == JsonValueKind.Object && caps.EnumerateObject().Any(c => c.Name != "max_chars"))
+                        error($"output.local: with {known.Key}, '{field}' has only max_chars");
             }
         }
         if (given.Keys.Any(p => !schema.ContainsKey(p))) error($"{name} has no param of a name that is given");

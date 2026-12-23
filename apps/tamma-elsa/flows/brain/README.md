@@ -980,7 +980,8 @@ holds back the step from a client that did not declare it, as above.
 ## Running a shared flow of the client (`local_flow.run`, engine 19)
 
 The client has a few small flows of its own, such as making a checkout. A stage runs one as its call, without a model. The
-activity catalog lists them under `flows` of this call, each with its params, the fields it hands back and its `since_engine`.
+activity catalog lists them under `flows` of this call, each with its params, the fields it hands back, its `since_engine`
+and the `capability` a client needs for it.
 
 To work on several repositories, list them and run a flow for each:
 
@@ -1014,7 +1015,8 @@ The flow it starts, `sample-repository`, first prepares its checkout:
 - The call changes nothing that counts and may be tried again. It passes only with `action_outcome: done`; a "no" takes `denied`.
 - It is only the `call` of a `bookkeeping` stage: not in `after`, and not with `for_each` on the stage itself.
 - What it hands back stays on the computer. The stage's `output` has only `local`, with fields the flow hands back; a later stage
-  then reads them as `{stage.field}`. The receipt has no place for them.
+  then reads them as `{stage.field}`. Each field is one text, so it has `max_chars` and never
+  `max_items`. The receipt has no place for them.
 
 ### `run.worktrees.prepare`
 
@@ -1025,14 +1027,14 @@ Makes the checkout of one repository. The later steps of the same run work in it
   the client has.
 - **Given**, it is exactly one `{stage.field}` that an earlier stage handed back, as for `environment_id` above.
 - Left out without a target, there is no value. The checker refuses that in a flow without `tamma:subflow`, which no other can
-  start, and where a `sub_flow` stage without `for_each` starts such a flow. When a person starts a flow by itself that is made to
-  be called, only the client can tell, and it fails the call.
+  start, and where a `sub_flow` stage without `for_each` starts such a flow. No client can start a flow with `tamma:subflow` by itself.
+- A loop may prepare several repositories, one each round. The later steps of a round work in the last one prepared.
 - Asked again for the same repository, the client gives the checkout that is there. It removes the checkouts when the run
   that the person started ends, not when the flow that made them does.
 
 The client must declare the capability `local_flows`, next to `calls_and_fill`, also when only a child flow has this call. It means
-`run.worktrees.prepare`; a flow added later gets a capability of its own. Without it: `422 client_update_required`, no run is made, and
-the catalog leaves the flow out. The gateway holds back the step from a client that did not declare it, as for `pr_delivery`.
+`run.worktrees.prepare`; a flow added later gets a capability of its own, and a run needs the ones of the flows it names.
+Without it: `422 client_update_required`, no run is made, and the catalog leaves the flow out. The gateway holds back the step from a client that did not declare it, as for `pr_delivery`.
 
 ## The workflow catalog
 

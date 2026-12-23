@@ -77,9 +77,10 @@ internal sealed record CallKey(string Key, bool Changes = true, bool Delivers = 
     IReadOnlyList<CallResult>? Results = null, IReadOnlyList<LocalFlow>? Flows = null);
 
 /// <summary>A small flow that lives in the client. The cell knows what it takes and hands back, never how it works.</summary>
+/// <param name="Capability">What a client declares when it has this flow. Each flow has its own, so a new one never reaches a client without it.</param>
 /// <param name="Params">None is called <see cref="CatalogCalls.LocalFlow"/>.</param>
 /// <param name="Result">The fields it hands back. They stay on the computer; <c>output.local</c> of the stage names the ones a later stage may read.</param>
-internal sealed record LocalFlow(string Id, int SinceEngine, IReadOnlyDictionary<string, CallParam> Params, IReadOnlyDictionary<string, ItemField> Result);
+internal sealed record LocalFlow(string Id, int SinceEngine, string Capability, IReadOnlyDictionary<string, CallParam> Params, IReadOnlyDictionary<string, ItemField> Result);
 
 /// <param name="NeedsParam">The param without which it cannot happen.</param>
 internal sealed record CallResult(string Result, string? NeedsParam = null);
@@ -158,7 +159,7 @@ public static partial class CatalogCalls
     /// <summary>A flow added later needs an engine and a client capability of its own: <c>local_flows</c> is for the first one.</summary>
     private static readonly IReadOnlyList<LocalFlow> s_localFlows = new LocalFlow[]
     {
-        new(PrepareWorktrees, BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecLocalFlowRun],
+        new(PrepareWorktrees, BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecLocalFlowRun], BrainCellCapabilities.LocalFlows,
             new Dictionary<string, CallParam>(StringComparer.Ordinal)
             {
                 ["repository"] = new("text", Fill: true, MaxChars: MaxId, FillOnly: true, FromTarget: true),
@@ -329,7 +330,7 @@ public static partial class CatalogCalls
             {
                 key["flows"] = new JsonArray(flows.Select(f => (JsonNode)new JsonObject
                 {
-                    ["flow"] = f.Id, ["since_engine"] = f.SinceEngine,
+                    ["flow"] = f.Id, ["since_engine"] = f.SinceEngine, ["capability"] = f.Capability,
                     ["params"] = new JsonObject(f.Params.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => KeyValuePair.Create(p.Key, (JsonNode?)DescribeParam(p.Value)))),
                     ["result"] = DescribeFields(f.Result),
                 }).ToArray());

@@ -2450,6 +2450,7 @@
             {
               "flow": "run.worktrees.prepare",
               "since_engine": 19,
+              "capability": "local_flows",
               "params": {
                 "repository": {
                   "type": "text",
