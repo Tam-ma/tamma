@@ -919,6 +919,7 @@ public class RunnerContractTests
             RunnerPath("scripts", "check-secret-paths.sh"),
             RunnerPath("scripts", "tamma-channel.sh"),
             RunnerPath("scripts", "agent-user.sh"),
+            RunnerPath("scripts", "agent-network.sh"),
             RunnerPath("install-runner.sh"),
         };
 
@@ -952,6 +953,7 @@ public class RunnerContractTests
             (RunnerPath("scripts", "secret-paths.v1.json"), Path.Combine(repo, ".github", "tamma", "scripts", "secret-paths.v1.json")),
             (RunnerPath("scripts", "tamma-channel.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "tamma-channel.sh")),
             (RunnerPath("scripts", "agent-user.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "agent-user.sh")),
+            (RunnerPath("scripts", "agent-network.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "agent-network.sh")),
         };
 
         foreach (var (canonical, installed) in pairs)
@@ -1074,7 +1076,7 @@ public class RunnerContractTests
             "Close Tamma channel", "Check exact strings");
         // The runner's own user only uploads, or calls agent-user.sh: nothing of the branch.
         foreach (var name in after.Where(n => steps[n].Contains("        run: |\n") && !steps[n].Contains("shell: as-tamma-agent")))
-            steps[name].Should().MatchRegex(@"agent-user\.sh"" (stop-proxy|take|finish)", name);
+            steps[name].Should().MatchRegex(@"agent-user\.sh"" (stop-proxy|take|finish)|agent-network\.sh"" report", name);
         names.IndexOf("Stop the key proxy").Should().Be(names.IndexOf("Run coding agent") + 1);
         names[^1].Should().Be("Remove the agent's user");
     }

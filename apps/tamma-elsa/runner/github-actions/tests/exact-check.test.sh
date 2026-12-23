@@ -204,6 +204,7 @@ upload="$(grep -n -- '- name: Hand over to the delivery job' "$YML" | cut -d: -f
 after="$(awk -v at="$at" 'NR > at && /^  tamma-deliver:/ {exit} NR > at && /^      - name:/ {print}' "$YML")"
 [ "$after" = "      - name: Take the exact-string check
       - name: Upload exact-string check
+      - name: Show refused connections
       - name: Remove the agent's user" ] \
   || fail "only the exact-string upload and the clean-up may follow the check, got: ${after}"
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.27.0
+# tamma-runner-version: 1.28.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -2068,6 +2068,7 @@ run_turn() {
   # and can exceed the OS argument limit.
   # The CLI wants some key; the proxy drops this one and adds the real one.
   ANTHROPIC_BASE_URL="$TAMMA_PROVIDER_ADDRESS" ANTHROPIC_API_KEY=held-by-the-key-proxy \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     NO_PROXY="127.0.0.1${NO_PROXY:+,${NO_PROXY}}" no_proxy="127.0.0.1${no_proxy:+,${no_proxy}}" \
     claude --print --output-format json "${CLAUDE_ARGS[@]}" ${resume[@]+"${resume[@]}"} \
     < "$1" > "$OUTPUT_JSON" 2> "$AGENT_STDERR"

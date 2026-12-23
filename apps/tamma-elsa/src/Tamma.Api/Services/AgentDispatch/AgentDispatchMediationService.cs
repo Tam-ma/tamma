@@ -431,13 +431,13 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     }
 
     /// <summary>
-    /// The oldest runner any task is dispatched to. 1.27.0 is the first where the
-    /// agent runs as its own user and a proxy holds the model provider's key.
+    /// The oldest runner any task is dispatched to. 1.28.0 is the first that
+    /// limits what the agent can reach; since 1.27.0 a proxy holds the model provider's key.
     /// </summary>
-    internal const string MinimumRunnerVersion = "1.27.0";
+    internal const string MinimumRunnerVersion = "1.28.0";
 
     /// <summary>The runner version in this repository, the one an install or upgrade commits.</summary>
-    internal const string ShippedRunnerVersion = "1.27.0";
+    internal const string ShippedRunnerVersion = "1.28.0";
 
     /// <summary>The db flow's runner tasks.</summary>
     internal static bool IsDbFlowTask(IReadOnlyDictionary<string, string>? inputs) =>

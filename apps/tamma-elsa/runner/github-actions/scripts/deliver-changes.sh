@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.27.0
+# tamma-runner-version: 1.28.0
 #
 # Tamma runner — delivery (the tamma-deliver job).
 #

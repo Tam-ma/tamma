@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.27.0
+# tamma-runner-version: 1.28.0
 #
 # Tamma runner — the agent's own user, and the key proxy (runner 1.27.0+).
 #
@@ -11,6 +11,7 @@
 #   the proxy's user   runs one small proxy that holds the key in its memory. It
 #                      listens on 127.0.0.1, adds the key to requests for the model
 #                      and sends them to the provider, and to nowhere else.
+# What the agent's user can reach is limited by agent-network.sh (runner 1.28.0+).
 # The runner's own user keeps its rights and runs no code of the branch after that.
 #
 #   agent-user.sh start    before the agent. Makes the users, hands the checkout to the
@@ -338,6 +339,7 @@ start() {
   else
     echo "No provider key for this run, so no key proxy."
   fi
+  "${TAMMA_RUN_SCRIPTS_DIR}/agent-network.sh" start "$AGENT_USER"
   echo "$bin" >> "$GITHUB_PATH"
   echo "The agent runs as its own user, without sudo and without Docker."
 }
@@ -356,6 +358,7 @@ case "${1:-}" in
     if ! getent passwd "$AGENT_USER" >/dev/null 2>&1; then echo "Nothing to end."; exit 0; fi
     remove_user "$PROXY_USER"
     remove_user "$AGENT_USER"
+    "${TAMMA_RUN_SCRIPTS_DIR}/agent-network.sh" stop
     # The runner's own last steps read no Git settings the agent may have left.
     as_root rm -rf "${GITHUB_WORKSPACE}/.git"
     as_root chown -hR "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
