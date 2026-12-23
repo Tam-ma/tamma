@@ -98,7 +98,11 @@ A run on GitHub Actions has two main jobs.
 | `tamma-agent` | `contents: read`, nothing else. The checkout keeps no credentials | Runs the agent, the review or the scan. Hands over `changes.patch` and `agent-report.json` as the artifact `tamma-agent-output` (kept 1 day) |
 | `tamma-deliver` | `contents`, `issues` and `pull-requests: write` | Runs on a clean checkout of the delivery scripts from the **default branch**. Applies the patch, checks it for secret files, commits, pushes, writes `result.json`, comments on the issue |
 
-The delivery job never checks out the working branch. It applies the patch to the index of a repository without a working tree, with hooks and other people's Git configuration off, so no code, script or hook of the patch runs. It never force-pushes. It always runs, so a failed, cancelled or timed-out run still reports a result.
+The delivery job never checks out the working branch. It applies the patch to the index of a repository without a working tree, with hooks and other people's Git configuration off, so no code, script or hook of the patch runs. It never force-pushes. It always runs, so a failed, cancelled or timed-out run still reports a result. Run again on its own after it pushed, it finds its commit and reports the same result.
+
+Before it pushes, it checks that every field of the agent's report can be read and that the run changes at most 2000 files. Otherwise the run fails with the reason and nothing is pushed.
+
+A run counts as a success only when its conclusion and its result both say so. On GitHub, and on Gitea and Forgejo from 1.22, a missing, duplicate or unreadable `tamma-result` is not a success. GitLab has no named artifacts, so there the pipeline's conclusion decides.
 
 **Where each part of `result.json` comes from**
 

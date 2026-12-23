@@ -294,7 +294,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                         ? $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; " +
                           $"agent runs need {MinimumRunnerVersion} or later, so it was not dispatched. " +
                           $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade. " +
-                          "Merge it into the default branch, then merge the default branch into this one."
+                          "Merge it into the default branch. Then a person merges the default branch into this one, so it gets the new workflow file."
                         : $"Could not read '{workflowFile}' on '{body.Ref}' in {owner}/{name} to confirm that the Tamma runner is " +
                           $"{MinimumRunnerVersion} or later, so it was not dispatched.",
                     null, ct)

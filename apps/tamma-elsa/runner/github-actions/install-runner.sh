@@ -191,7 +191,11 @@ ruleset) so that github-actions[bot] cannot push to it. Reviews, security
 scans and the delivery job run the runner scripts from there, and only when
 they match the hashes pinned in tamma-agent.yml.
 
-Self-hosted runners: the job that runs the agent (TAMMA_RUNNER_LABEL) and the
-job that pushes (TAMMA_PUSH_RUNNER_LABEL) need separate machines, or machines
-made new for each job. See the runner README.
+After an upgrade: once these files are on the default branch, a person merges
+the default branch into each work branch that is still open, so that it gets
+the new workflow file.
+
+Self-hosted runners: TAMMA_RUNNER_LABEL is for the job that runs the agent. The
+job that pushes runs on ubuntu-latest unless TAMMA_PUSH_RUNNER_LABEL names other
+machines; they must not be the agent's. See the runner README.
 EOF

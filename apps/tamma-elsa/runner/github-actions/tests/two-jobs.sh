@@ -23,7 +23,8 @@ extract_step() {
     shell && NF { exit }
   ' "$runner/tamma-agent.yml"
 }
-for step in "Prepare workspace" "Save changes" "Collect the agent's report" "Deliver changes and write the result"; do
+for step in "Prepare workspace" "Save changes" "Collect the agent's report" "Deliver changes and write the result" \
+    "Post issue comment" "Report failure"; do
   extract_step "$step" > "$work/step"
   [ -s "$work/step" ] || { echo "No step named '$step' in tamma-agent.yml" >&2; exit 1; }
   case "$step" in
@@ -31,6 +32,8 @@ for step in "Prepare workspace" "Save changes" "Collect the agent's report" "Del
     Save*) mv "$work/step" "$work/save" ;;
     Collect*) mv "$work/step" "$work/collect" ;;
     Deliver*) mv "$work/step" "$work/deliver" ;;
+    Post*) mv "$work/step" "$work/comment-step" ;;
+    Report*) mv "$work/step" "$work/report-step" ;;
   esac
 done
 

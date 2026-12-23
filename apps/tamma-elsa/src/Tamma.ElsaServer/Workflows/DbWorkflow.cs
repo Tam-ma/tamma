@@ -855,7 +855,7 @@ public class DbWorkflow : WorkflowBase
         if (issueNumber <= 0) return "a database task needs the issue it belongs to (issueNumber)";
         if (kind != DbKinds.Apply && string.IsNullOrWhiteSpace(request)) return "the request is empty";
         if (DbKinds.UsesDatabase(kind ?? "") && !DbAccess.CredentialMatchesEnvironment(credentialName, environment ?? DbEnvironments.Prod))
-            return $"credentialName must name the {environment} repository secret TAMMA_DB_{(environment ?? DbEnvironments.Prod).ToUpperInvariant()} (or TAMMA_DB_{(environment ?? DbEnvironments.Prod).ToUpperInvariant()}_*), by name only, never the value";
+            return $"credentialName must name the {environment} repository secret {string.Join(" or ", DbAccess.CredentialNames(environment ?? DbEnvironments.Prod))}, by name only, never the value";
         return null;
     }
 

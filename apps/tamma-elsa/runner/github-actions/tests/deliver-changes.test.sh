@@ -139,8 +139,11 @@ patch_of() { # <path>: a patch that adds a file at that path
     "$1" "$1" "$1" "$work/ran" > "$RUNNER_TEMP/tamma-handover/changes.patch"
 }
 patch_of .env
+printf '{"success":true,"agent_log_summary":"what the agent printed","tests":[{"phase":"red"}],"test_check":{}}' \
+  > "$RUNNER_TEMP/tamma-handover/agent-report.json"
 deliver_run success success
 refused "blocked-secret: 1 staged file(s)"
+test "$(result '[.tests, .test_check] | tojson')" = '[null,null]'
 test "$(result '[.hygiene.outcome, .agent_log_summary] | tojson')" = '["secret-staged",null]'
 for path in .git/hooks/post-commit ../outside; do
   patch_of "$path"
@@ -198,6 +201,146 @@ deliver_run success success
 refused "Could not confirm"
 unset DELIVERY_REMOTE
 TASK=implement
+
+# ── What is handed over: read only as plain files of the right size and shape. ──
+git fetch -q origin
+next_run
+before="$(remote_head)"
+start_run
+note() { # <report>: a harmless change with that report
+  patch_of note.txt
+  printf '%s' "$1" > "$RUNNER_TEMP/tamma-handover/agent-report.json"
+}
+note '{"success":true}'
+mv "$RUNNER_TEMP/tamma-handover/changes.patch" "$work/elsewhere"
+ln -s "$work/elsewhere" "$RUNNER_TEMP/tamma-handover/changes.patch"
+deliver_run success success
+refused "did not hand over its changes"
+note '{"success":true}'
+mv "$RUNNER_TEMP/tamma-handover/agent-report.json" "$work/elsewhere"
+ln -s "$work/elsewhere" "$RUNNER_TEMP/tamma-handover/agent-report.json"
+deliver_run success success
+refused "no readable report"
+note "{\"success\":true,\"agent_log_summary\":\"$(head -c 3200000 /dev/zero | tr '\0' a)\"}"
+deliver_run success success
+refused "no readable report"
+note '{"success":false}'
+deliver_run success success
+refused "The agent job reported a failure."
+for bad in 'success "true"' 'phases ["x"]' 'phases [{"phase":"agent","ms":"1"}]' 'tokens_used "9"' 'tokens_used -1' 'error_message {}' \
+    'agent_log_summary 1' 'agent_version []' 'agent_model 7' 'review []' 'security_scan "x"' 'report [1]' 'hygiene "clean"' \
+    'hygiene {"counts":{"secret":"1"}}' 'failure_kind 1' 'tests [1]' 'test_check []' 'conflicts [{"path":1,"status":"resolved"}]'; do
+  note "$(jq -cn --arg k "${bad%% *}" --argjson v "${bad#* }" '{success: true} + {($k): $v}')"
+  deliver_run success success
+  refused "fields Tamma cannot read: ${bad%% *}."
+done
+# What the agent's job found stops the delivery, and nothing it wrote is passed on.
+note '{"success":true,"error_message":"its own words","agent_log_summary":"its log","hygiene":{"outcome":"secret-staged","counts":{"secret":2}}}'
+deliver_run success success
+refused "blocked-secret: 2 staged file(s)"
+test "$(result .agent_log_summary)" = null
+note '{"success":true,"error_message":"its own words","hygiene":{"outcome":"failed"}}'
+deliver_run failure success
+refused "hygiene-check failed"
+
+# ── More files than Tamma reads: nothing pushed, and the count is said. ──
+note '{"success":true}'
+awk 'BEGIN { for (i = 1; i <= 2001; i++) printf "diff --git a/n/%d b/n/%d\nnew file mode 100644\n--- /dev/null\n+++ b/n/%d\n@@ -0,0 +1 @@\n+x\n", i, i, i }' \
+  > "$RUNNER_TEMP/tamma-handover/changes.patch"
+deliver_run success success
+refused "changes 2001 files. Tamma delivers at most 2000"
+
+# ── A failed agent's words are text, not commands or Markdown. ──
+note "$(jq -cn '{success: false, error_message: "first\r\n::warning::second\n\u001b[31m\u202e @someone #1 [a](http://example.invalid) `x` 100%0A"}')"
+deliver_run failure success
+refused "first"
+test "$(result '.error_message | test("[\u0000-\u001f\u202e]")')" = false
+# shellcheck disable=SC2016  # the stand-in expands them
+printf '#!/bin/sh\n[ "$1" = issue ] || exit 1\nwhile [ $# -gt 0 ]; do [ "$1" != --body-file ] || cp "$2" "%s"; shift; done\n' "$work/comment" > "$work/bin/gh"
+RUN_URL=http://example.invalid/run PATH="$work/bin:$PATH" bash "$work/comment-step"
+test "$(grep -c '@someone' "$work/comment")" = 1
+quoted="$(grep '@someone' "$work/comment")"
+case "$quoted" in '> `'*'`') ;; *) echo "not shown as code: $quoted" >&2; false ;; esac
+test "$(printf '%s' "$quoted" | tr -cd '`' | wc -c | tr -d ' ')" = 2
+if bash "$work/report-step" > "$work/said"; then echo "A failed result must fail the job." >&2; false; fi
+test "$(grep -vc '^::error::Agent run failed: ' "$work/said" || true)" = 0
+test "$(wc -l < "$work/said" | tr -d ' ')" = 1
+grep -qF '100%250A' "$work/said"
+# The length is capped.
+note "$(jq -cn '{success: false, error_message: ("y" * 9000)}')"
+deliver_run failure success
+test "$(result '.error_message | length')" = 2000
+
+# ── Someone pushes at the last moment: their commit stays. ──
+real_git="$(command -v git)"
+moved="$(GIT_AUTHOR_NAME=P GIT_AUTHOR_EMAIL=p@example.invalid GIT_COMMITTER_NAME=P GIT_COMMITTER_EMAIL=p@example.invalid \
+  in_remote commit-tree "$before^{tree}" -p "$before" -m "a person's late commit")"
+cat > "$work/bin/git" <<E
+#!/bin/sh
+case " \$* " in *" push "*) "$real_git" --git-dir="$work/remote" update-ref "refs/heads/$BRANCH_NAME" "$moved" ;; esac
+exec "$real_git" "\$@"
+E
+chmod +x "$work/bin/git"
+note '{"success":true}'
+deliver_run success success
+rm "$work/bin/git"
+before="$moved"
+refused "pushing to $BRANCH_NAME failed"
+in_remote update-ref "refs/heads/$BRANCH_NAME" "$moved^"
+before="$(remote_head)"
+
+# ── No hook runs, and nobody's Git configuration is used. ──
+mkdir -p "$work/template/hooks" "$work/home"
+for hook in pre-push reference-transaction post-index-change; do
+  printf '#!/bin/sh\ntouch "%s"\n' "$work/ran" > "$work/template/hooks/$hook"
+  chmod +x "$work/template/hooks/$hook"
+done
+GIT_TEMPLATE_DIR="$work/template" deliver_run success success
+test "$(result .success)" = true
+test ! -e "$work/ran"
+new="$(remote_head)"
+test "$(in_remote rev-parse "$new^")" = "$before"
+
+# ── The delivery job runs again after it pushed: the same result. ──
+facts='[.success, .commit_sha, .files_changed, .error_message, .hygiene] | tojson'
+first="$(result "$facts")"
+test "$first" = "[true,\"$new\",[\"note.txt\"],null,$(result '.hygiene | tojson')]"
+printf '[url "%s/nowhere"]\n\tinsteadOf = %s\n' "$work" "$work/remote" > "$work/home/.gitconfig"
+HOME="$work/home" deliver_run success success
+test "$(result "$facts")" = "$first"
+GIT_CONFIG_SYSTEM="$work/home/.gitconfig" deliver_run success success
+test "$(result "$facts")" = "$first"
+test "$(remote_head)" = "$new"
+# Not for other changes on the same parent.
+before="$new"
+patch_of other.txt
+deliver_run success success
+refused "moved on the remote"
+note '{"success":true}'
+
+# ── The full result cannot be built after the push: its facts still are. ──
+real_jq="$(command -v jq)"
+in_remote update-ref "refs/heads/$BRANCH_NAME" "$new^"
+printf '#!/bin/sh\ncase "$*" in *"--slurpfile said "*/%s*) exit 5 ;; esac\nexec "%s" "$@"\n' report.json "$real_jq" > "$work/bin/jq"
+chmod +x "$work/bin/jq"
+deliver_run success success
+new="$(remote_head)"
+test "$(result '[.success, .commit_sha, .files_changed] | tojson')" = "[false,\"$new\",[\"note.txt\"]]"
+case "$(result .error_message)" in "The full result could not be written"*) ;; *) false ;; esac
+printf '#!/bin/sh\ncase "$*" in *"--slurpfile said "*) exit 5 ;; esac\nexec "%s" "$@"\n' "$real_jq" > "$work/bin/jq"
+deliver_run success success
+rm "$work/bin/jq"
+test "$(result '[.success, .commit_sha] | tojson')" = "[false,\"$new\"]"
+test "$(result 'keys | length')" = "$(jq length "$runner/result.example.json")"
+before="$new"
+
+# ── A branch name is one branch, never a pattern. ──
+handover '{"success":true,"review":{"verdict":"approve"}}'
+next_run
+start_run
+(TASK=review BRANCH_NAME='tamma/1-*' deliver_run success success)
+test "$(result .success)" = false
+case "$(result .error_message)" in "Could not confirm"*) ;; *) false ;; esac
 
 # ── The default branch has another runner version: a result says so. ──
 echo '# edited' >> "$work/delivery/.github/tamma/scripts/deliver-changes.sh"

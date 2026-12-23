@@ -1028,7 +1028,45 @@ public class RunnerContractTests
             "actions/checkout@v4", "actions/download-artifact@v4", "actions/upload-artifact@v4");
 
         var script = ReadRunnerFile("scripts", "deliver-changes.sh");
-        script.Should().Contain("git init -q --bare").And.Contain("core.hooksPath=/dev/null").And.NotContain("--force");
+        script.Should().Contain("git init -q --bare").And.NotContain("--force")
+            .And.Contain("GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null");
+    }
+
+    [Test]
+    public void TheDeliveryJob_RunsOnGitHubsMachines_UnlessItsOwnLabelIsSet()
+        => Regex.Match(DeliveryJob(), @"(?m)^    runs-on: (.+)$").Groups[1].Value.Trim()
+            .Should().Be("${{ vars.TAMMA_PUSH_RUNNER_LABEL || 'ubuntu-latest' }}", "the agent's label never applies to it");
+
+    [Test]
+    public void TheResultUpload_ReplacesAnEarlierOne()
+        => Regex.IsMatch(DeliveryJob(), @"name: tamma-result\n\s+path: \S.*result\.json\n\s+overwrite: true\n").Should().BeTrue(
+            "Tamma refuses a run with two results");
+
+    [Test]
+    public void BothJobs_LeaveTheSameConflictsToAPerson()
+    {
+        static string Paths(string text) => Regex.Replace(
+            Regex.Match(text, @"\*/migrations/\*\|[^)]*\)").Value, @"[\s\\]", "");
+        var workflow = Paths(ReadRunnerFile("tamma-agent.yml"));
+        workflow.Should().Contain("*/.github/workflows/*").And.Contain("*/infra/*");
+        Paths(ReadRunnerFile("scripts", "deliver-changes.sh")).Should().Be(workflow);
+    }
+
+    /// <summary>A job gets only the secrets its workflow names, so no name is worked out at run time.</summary>
+    [Test]
+    public void TheWorkflow_NamesEverySecretItUses()
+    {
+        var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
+        Regex.IsMatch(yaml, @"secrets\s*\[|toJSON\(\s*secrets", RegexOptions.IgnoreCase).Should().BeFalse();
+        var steps = Regex.Matches(yaml, @"(?m)^          TAMMA_DB_CREDENTIAL: >-\n((?:            .*\n)+)");
+        steps.Should().HaveCount(2, "the agent's step, and the step that removes its value from the report");
+        foreach (Match step in steps)
+        {
+            var named = Regex.Matches(step.Value, @"credentialName == '(\w+)' && secrets\.(\w+)");
+            named.Should().OnlyContain(m => m.Groups[1].Value == m.Groups[2].Value);
+            named.Select(m => m.Groups[1].Value).Should().Equal(
+                Tamma.Core.Db.DbEnvironments.All.SelectMany(Tamma.Core.Db.DbAccess.CredentialNames));
+        }
     }
 
     [Test]

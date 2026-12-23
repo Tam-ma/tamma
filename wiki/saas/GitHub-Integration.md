@@ -55,7 +55,11 @@ How to upgrade:
 
 If the default branch has other delivery scripts than the dispatched branch, the run stops before the agent starts and says so.
 
-**Self-hosted runners.** The two jobs need separate machines, or machines made new for each job. On a shared machine, something the agent leaves behind could still be there when the second job starts. Set the repository or organization variable `TAMMA_PUSH_RUNNER_LABEL` to the label of the machines for the second job. They need Git 2.38 or newer, `jq` and `gh`. GitHub-hosted runners are new for each job, so there is nothing to set.
+**Open work branches.** A person has to merge the default branch into each work branch that is still open, so that it gets the new workflow file. Tamma starts no run on a branch with the old runner.
+
+**Self-hosted runners.** The two jobs need separate machines, or machines made new for each job. On a shared machine, something the agent leaves behind could still be there when the second job starts. So the second job runs on GitHub's `ubuntu-latest`, also when `TAMMA_RUNNER_LABEL` is set for the agent's job. To use your own machines for it, set the repository or organization variable `TAMMA_PUSH_RUNNER_LABEL` to their label. They need Git 2.38 or newer, `jq` and `gh`.
+
+**Database secrets.** The runner knows one secret per environment and an optional read-only one, for example `TAMMA_DB_PROD` and `TAMMA_DB_PROD_RO`. Rename a secret with any other ending. See [Database](Workflow-Database).
 
 ### Runner 1.4.0: conflict resolution
 

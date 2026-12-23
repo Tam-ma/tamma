@@ -728,7 +728,7 @@ public class RunnerSecurityScanTests
         return string.Join("\n", body.Select(l => l.Length >= 10 ? l[10..] : l)) + "\n";
     }
 
-    private static (int Exit, string Output, string GithubEnv) RunVerifyStep(string task, Action<string>? tamperBase = null, bool onDefaultBranch = false)
+    private static (int Exit, string Output, string GithubEnv) RunVerifyStep(string task, Action<string>? tamperBase = null, bool onDefaultBranch = false, string defaultBranch = "main")
     {
         RequireTools();
         var root = Directory.CreateTempSubdirectory("tamma-verify-test-");
@@ -743,9 +743,16 @@ public class RunnerSecurityScanTests
             Directory.CreateDirectory(scripts);
             foreach (var (script, _) in PinnedScripts)
                 File.Copy(RunnerPath("scripts", script), Path.Combine(scripts, script));
+            if (!onDefaultBranch)
+            {
+                // The default branch holds the shipped scripts; the dispatched commit has the changed ones.
+                Git("add -A");
+                Git("commit -q -m default");
+                Git("update-ref refs/remotes/origin/main HEAD");
+            }
             tamperBase?.Invoke(scripts);
             Git("add -A");
-            Git("commit -q -m base");
+            Git("commit -q --allow-empty -m base");
             var sha = Run("git", new[] { "rev-parse", "HEAD" }, dir, null).Output.Trim();
             if (onDefaultBranch)
             {
@@ -769,7 +776,7 @@ public class RunnerSecurityScanTests
                 ["TASK"] = task,
                 ["BRANCH_NAME"] = "tamma/issue-42",
                 ["GITHUB_REF_NAME"] = "main",
-                ["DEFAULT_BRANCH"] = onDefaultBranch ? "main" : "",
+                ["DEFAULT_BRANCH"] = defaultBranch,
                 ["GITHUB_SHA"] = sha,
                 ["GITHUB_ENV"] = githubEnv,
                 ["GITHUB_STEP_SUMMARY"] = Path.Combine(temp, "summary"),
@@ -820,6 +827,15 @@ public class RunnerSecurityScanTests
     [Test]
     public void VerifyStep_AcceptsADefaultBranchWithTheSameRunner()
         => RunVerifyStep("implement", onDefaultBranch: true).Exit.Should().Be(0);
+
+    [Test]
+    public void VerifyStep_Stops_WhenTheDefaultBranchIsNotKnown()
+    {
+        var (exit, output, githubEnv) = RunVerifyStep("implement", defaultBranch: "");
+        exit.Should().NotBe(0);
+        output.Should().Contain("did not say which branch is the default branch").And.Contain("Nothing was started");
+        githubEnv.Should().NotContain("TAMMA_RUN_SCRIPTS_DIR");
+    }
 
     [TestCase("implement", "deliver-changes.sh")]
     [TestCase("review", "deliver-changes.sh")]

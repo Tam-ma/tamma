@@ -37,8 +37,10 @@ trap 'rm -rf "$WORK"' EXIT
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
 TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check"
 
+# Tamma reads at most this many changed files, and a result of at most 4 MB.
 MAX_FILES=2000
-MAX_REPORT_BYTES=4194304
+MAX_REPORT_BYTES=3145728
+MAX_RESULT_BYTES=4194304
 
 TASK="${TAMMA_TASK:-}"
 BRANCH="${TAMMA_BRANCH_NAME:-}"
@@ -48,7 +50,8 @@ JOB_RESULT="${TAMMA_JOB_RESULT:-}"          # needs.tamma-agent.result
 AGENT_OUTCOME="${TAMMA_AGENT_OUTCOME:-}"    # the agent (or scan) step's outcome
 BASE_SHA="$(printf '%s' "${TAMMA_BASE_SHA:-}" | tr -dc '0-9a-f')"
 ISSUE_NUMBER="${TAMMA_ISSUE_NUMBER:-0}"
-case "$ISSUE_NUMBER" in (''|*[!0-9]*) ISSUE_NUMBER=0 ;; esac
+case "$ISSUE_NUMBER" in (''|*[!0-9]*|??????????*) ISSUE_NUMBER=0 ;; esac
+ISSUE_NUMBER=$((10#$ISSUE_NUMBER))
 
 now_ms() {
   local d
@@ -75,7 +78,31 @@ SEND_DETAILS=true
 FILES="${WORK}/files"
 : > "$FILES"
 
-fail() { ERROR="$1"; echo "::error::$1"; }
+# one_line <max characters>: stdin as one line of plain text. Control characters,
+# line breaks and invisible direction marks become spaces.
+one_line() {
+  jq -Rrs --argjson max "$1" '[explode[]
+    | if . < 32 or (. >= 127 and . < 160) or (. >= 8203 and . <= 8207) or (. >= 8232 and . <= 8238)
+        or (. >= 8288 and . <= 8303) or . == 65279 then 32 else . end] | implode | .[0:$max]'
+}
+# A single ::error:: line: whatever the text says, the runner reads it as a message.
+fail() { ERROR="$1"; printf '::error::%s\n' "$(printf '%s' "$1" | one_line 2000 | sed 's/%/%25/g')"; }
+
+# A result without jq, or when jq could not build one. No text from outside is
+# written here, so there is nothing to escape.
+plain_result() { # <error: fixed text>
+  safe() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._/-'; }
+  cat > "$RESULT_PATH" <<EOF
+{
+  "success": false, "task": "$(safe "$TASK")", "issue_number": ${ISSUE_NUMBER}, "branch_name": "$(safe "$BRANCH")",
+  "tamma_session_id": "$(safe "$SESSION")", "files_changed": [], "pr_number": null, "commit_sha": "$(safe "$COMMIT_SHA")",
+  "error_message": "$1",
+  "agent_log_summary": null, "tokens_used": 0, "duration_seconds": ${DURATION}, "agent_provider": "$(safe "$PROVIDER")",
+  "agent_version": null, "review": null, "security_scan": null, "report": null, "hygiene": null,
+  "failure_kind": null, "phases": null, "agent_model": null, "tests": null, "test_check": null
+}
+EOF
+}
 
 # ── The tasks that commit. Decided by the dispatched task, never by the agent. ──
 case "$TASK" in
@@ -87,26 +114,47 @@ esac
 REPORT="${WORK}/report.json"
 printf '{}' > "$REPORT"
 HAVE_REPORT=false
+REPORT_PROBLEM="The agent's job handed over no readable report."
 if ! command -v jq >/dev/null 2>&1; then
-  fail "jq is not installed on this runner, so Tamma could not assemble a full result. Install jq on the runner image."
-  # No text from outside is written here, so there is nothing to escape.
-  safe() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._/-'; }
-  cat > "$RESULT_PATH" <<EOF
-{
-  "success": false, "task": "$(safe "$TASK")", "issue_number": ${ISSUE_NUMBER}, "branch_name": "$(safe "$BRANCH")",
-  "tamma_session_id": "$(safe "$SESSION")", "files_changed": [], "pr_number": null, "commit_sha": "${BASE_SHA}",
-  "error_message": "${ERROR}",
-  "agent_log_summary": null, "tokens_used": 0, "duration_seconds": ${DURATION}, "agent_provider": "$(safe "$PROVIDER")",
-  "agent_version": null, "review": null, "security_scan": null, "report": null, "hygiene": null,
-  "failure_kind": null, "phases": null, "agent_model": null, "tests": null, "test_check": null
-}
-EOF
+  error="jq is not installed on this runner, so Tamma could not assemble a full result. Install jq on the runner image."
+  echo "::error::${error}"
+  plain_result "$error"
   exit 0
 fi
 file="${HANDOVER}/agent-report.json"
 if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(wc -c < "$file")" -le "$MAX_REPORT_BYTES" ] \
     && jq -e -s 'length == 1 and (.[0] | type) == "object"' "$file" >/dev/null 2>&1; then
-  jq -c . "$file" > "$REPORT" && HAVE_REPORT=true
+  # Every field the result uses must have the shape Tamma reads. This is checked
+  # here, before anything is pushed: a report that cannot be passed on is no report.
+  unreadable="$(jq -r '
+    def maybe(f): . == null or f;
+    def text: type == "string";
+    def object: type == "object";
+    def whole($max): type == "number" and . >= 0 and . <= $max;
+    def list(f): type == "array" and all(.[]; f);
+    {
+      success: (.success | maybe(type == "boolean")),
+      error_message: (.error_message | maybe(text)),
+      agent_log_summary: (.agent_log_summary | maybe(text)),
+      tokens_used: (.tokens_used | maybe(whole(1000000000000))),
+      agent_version: (.agent_version | maybe(text)),
+      agent_model: (.agent_model | maybe(text)),
+      review: (.review | maybe(object)),
+      security_scan: (.security_scan | maybe(object)),
+      report: (.report | maybe(object)),
+      hygiene: (.hygiene | maybe(object and (.outcome | maybe(text))
+        and (.counts | maybe(object and (.secret | maybe(whole(1000000000))))))),
+      failure_kind: (.failure_kind | maybe(text)),
+      phases: (.phases | maybe(list(object and (.phase | text) and (.ms | whole(1000000000000))))),
+      tests: (.tests | maybe(list(object))),
+      test_check: (.test_check | maybe(object)),
+      conflicts: (.conflicts | maybe(list(object and (.path | text) and (.status | text))))
+    } | [to_entries[] | select(.value | not) | .key] | join(", ")' "$file" 2>/dev/null)" || unreadable="all"
+  if [ -n "$unreadable" ]; then
+    REPORT_PROBLEM="The agent's report has fields Tamma cannot read: ${unreadable}."
+  else
+    jq -c . "$file" > "$REPORT" && HAVE_REPORT=true
+  fi
 fi
 said() { jq -r "$1 | strings" "$REPORT" 2>/dev/null; }
 
@@ -132,7 +180,7 @@ elif [ "$AGENT_OUTCOME" != "success" ]; then
 elif [ "$JOB_RESULT" != "success" ]; then
   ERROR="${REPORT_ERROR:-The agent job did not finish its last steps. See the run log.}"
 elif [ "$HAVE_REPORT" != true ]; then
-  ERROR="The agent's job handed over no readable report."
+  ERROR="$REPORT_PROBLEM"
 elif [ "$(jq -r '.success' "$REPORT")" != "true" ]; then
   ERROR="${REPORT_ERROR:-The agent job reported a failure.}"
 elif [ -z "$BASE_SHA" ]; then
@@ -152,9 +200,11 @@ fi
 # ── Git, without a working tree, hooks or anybody's configuration. ──
 REPO="${WORK}/repo.git"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1
+# For every Git command below, "git init" and the hygiene check included.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
 export GIT_AUTHOR_NAME="tamma-agent[bot]" GIT_AUTHOR_EMAIL="tamma-agent[bot]@users.noreply.github.com"
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-in_repo() { git --git-dir="$REPO" -c core.hooksPath=/dev/null "$@"; }
+in_repo() { git --git-dir="$REPO" "$@"; }
 remote() {
   # The credential helper runs only for this call and reads the step's token.
   # shellcheck disable=SC2016
@@ -167,12 +217,12 @@ open_repo() {
 }
 fetch_branch() {
   # $1 = the base commit to merge, or empty. A merge needs the history of both
-  # sides; a plain commit needs the files of one commit only.
+  # sides; a plain commit needs the branch's commit and the one before it.
   open_repo || return 1
   if [ -n "${1:-}" ]; then
     remote fetch -q --no-tags origin "+refs/heads/${BRANCH}:refs/tamma/branch" "$1" >/dev/null 2>&1
   else
-    remote fetch -q --no-tags --depth=1 origin "+refs/heads/${BRANCH}:refs/tamma/branch" >/dev/null 2>&1
+    remote fetch -q --no-tags --depth=2 origin "+refs/heads/${BRANCH}:refs/tamma/branch" >/dev/null 2>&1
   fi
 }
 
@@ -201,22 +251,56 @@ removed_regression_test() {
   return 1
 }
 
-# Conflict resolution: the runner itself works out which files conflict, each must
-# be reported resolved, and no changed file may hold a conflict marker.
+# Files whose conflicts only a person resolves: migrations, CI, infrastructure and
+# deployment. The same list as in the workflow's "Prepare workspace" step
+# (RunnerContractTests compares them).
+person_decides() {
+  case "/$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    */migrations/*|*/migration/*|*/db/migrate/*|*/database/changes/*|*/liquibase/*|*/flyway/*|\
+    */.github/workflows/*|*/.github/actions/*|*/.gitlab/*|*/.gitlab-ci.yml|*/.circleci/*|*/.buildkite/*|*/.drone.yml|\
+    */jenkinsfile|*/azure-pipelines*.yml|*/bitbucket-pipelines.yml|*/ci/*|*/infra/*|*/infrastructure/*|*/deploy/*|*/.gitea/workflows/*)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# conflicts_resolved <tree>: the runner itself merges the two commits. Each file
+# that conflicts must be reported resolved and be one an agent may resolve; every
+# other file must be exactly what that merge gives; and no changed file may hold a
+# conflict marker.
 conflicts_resolved() {
-  local listed="${WORK}/conflicts" f quoted first=true status
+  local listed="${WORK}/conflicts" merged="" f other found quoted status
   # Exit 1 = there are conflicts; the first record is the tree, then the paths.
   in_repo merge-tree --write-tree --name-only --no-messages -z "$BASE_SHA" "$GITHUB_SHA" > "$listed" 2>/dev/null
   status=$?
   [ "$status" -le 1 ] || { fail "unsure: the conflicting files could not be listed"; return 1; }
   while IFS= read -r -d '' f; do
-    [ "$first" = false ] || { first=false; continue; } # the merged tree's id
-    if ! jq -e --arg p "$f" '[(.conflicts // [])[]? | select(.path == $p)] | length == 1 and .[0].status == "resolved"' "$REPORT" >/dev/null 2>&1; then
-      printf -v quoted '%q' "$f"
+    [ -n "$merged" ] || { merged="$f"; continue; }
+    printf -v quoted '%q' "$f"
+    if person_decides "$f"; then
+      fail "A person must resolve the conflict in ${quoted}."
+      return 1
+    fi
+    if ! jq -e --arg p "$f" '[(.conflicts // [])[] | select(.path == $p)] | length == 1 and .[0].status == "resolved"' "$REPORT" >/dev/null 2>&1; then
       fail "unsure: ${quoted}"
       return 1
     fi
   done < "$listed"
+  if ! in_repo diff-tree -r -z --name-only --no-renames --ignore-submodules=none "$merged" "$1" > "${WORK}/beyond" 2>/dev/null; then
+    fail "unsure: the resolution could not be compared with the merge"
+    return 1
+  fi
+  while IFS= read -r -d '' f; do
+    found=false
+    while IFS= read -r -d '' other; do
+      if [ "$other" = "$f" ]; then found=true; break; fi
+    done < "$listed"
+    if [ "$found" = false ]; then
+      printf -v quoted '%q' "$f"
+      fail "unsure: the resolution changes ${quoted}, which has no conflict"
+      return 1
+    fi
+  done < "${WORK}/beyond"
   if ! in_repo -c core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab diff --cached --check "$BASE_SHA" >/dev/null 2>&1; then
     fail "unsure: the resolution contains conflict markers"
     return 1
@@ -248,16 +332,17 @@ hygiene() {
 }
 
 # Apply, check, commit, push. Returns 1 with ERROR set when nothing was pushed
-# although something should have been.
+# although something should have been. When this job runs again after it pushed, it
+# finds its own commit and gives the same result.
 deliver() {
-  local patch="${HANDOVER}/changes.patch" merge="" removed="" subject body tree parents commit
+  local patch="${HANDOVER}/changes.patch" merge="" removed="" head delivered="" changed subject body tree parents commit
   if [ ! -f "$patch" ] || [ -L "$patch" ]; then
     fail "The agent's job did not hand over its changes, so nothing was pushed."
     return 1
   fi
   if [ "$TASK" = "resolve-conflicts" ]; then
     fetch_branch "${GITHUB_SHA:?}" || { fail "Could not fetch ${BRANCH}, so nothing was pushed."; return 1; }
-    in_repo merge-base --is-ancestor "$GITHUB_SHA" refs/tamma/branch || merge="$GITHUB_SHA"
+    in_repo merge-base --is-ancestor "$GITHUB_SHA" "$BASE_SHA" 2>/dev/null || merge="$GITHUB_SHA"
     if [ -z "$merge" ] && [ -s "$patch" ]; then
       fail "unsure: ${BRANCH} already holds the base branch, but there are changes. Nothing was pushed."
       return 1
@@ -268,7 +353,14 @@ deliver() {
     return 0
   fi
   [ -d "$REPO" ] || fetch_branch "" || { fail "Could not fetch ${BRANCH}, so nothing was pushed."; return 1; }
-  still_there "$(in_repo rev-parse --verify -q 'refs/tamma/branch^{commit}')" run work || return 1
+  head="$(in_repo rev-parse --verify -q 'refs/tamma/branch^{commit}')"
+  # A commit on exactly the expected parents may be this run's own, from an earlier
+  # attempt of this job. It is, when it holds the same files; that is checked below.
+  if [ -n "$head" ] && [ "$(in_repo cat-file commit "$head" | sed -n -e '/^$/q' -e 's/^parent //p' | tr '\n' ' ')" = "${BASE_SHA} ${merge:+${merge} }" ]; then
+    delivered="$head"
+  else
+    still_there "$head" run work || return 1
+  fi
 
   export GIT_INDEX_FILE="${WORK}/index"
   if ! in_repo update-ref --no-deref HEAD "$BASE_SHA" || ! in_repo read-tree "$BASE_SHA"; then
@@ -277,6 +369,16 @@ deliver() {
   fi
   if [ -s "$patch" ] && ! in_repo apply --cached --whitespace=nowarn "$patch" >/dev/null 2>&1; then
     fail "The changes do not apply to ${BRANCH}, so nothing was pushed."
+    return 1
+  fi
+
+  if ! in_repo diff --cached --name-only --no-renames --ignore-submodules=none -z "$BASE_SHA" > "${WORK}/changed"; then
+    fail "The changed files could not be listed, so nothing was pushed."
+    return 1
+  fi
+  changed="$(tr -cd '\0' < "${WORK}/changed" | wc -c | tr -d ' ')"
+  if [ "$changed" -gt "$MAX_FILES" ]; then
+    fail "This run changes ${changed} files. Tamma delivers at most ${MAX_FILES} in one run, so nothing was pushed."
     return 1
   fi
 
@@ -294,35 +396,43 @@ deliver() {
     fail "regression-test-removed: ${removed}"
     return 1
   fi
-  if [ "$TASK" = "resolve-conflicts" ]; then
-    conflicts_resolved || return 1
-  fi
-
   tree="$(in_repo write-tree)" || { fail "Could not write the commit, so nothing was pushed."; return 1; }
-  if [ -z "$merge" ] && [ "$tree" = "$(in_repo rev-parse "${BASE_SHA}^{tree}")" ]; then
-    echo "The agent's changes leave every file as it was: nothing to commit."
-    return 0
+  if [ "$TASK" = "resolve-conflicts" ]; then
+    conflicts_resolved "$tree" || return 1
   fi
-  subject="tamma(${TASK}): issue #${ISSUE_NUMBER}"
-  body="Tamma-Session: ${SESSION}"
-  if [ -n "$PARTIAL" ]; then
-    subject="${subject} (partial: stopped at ${PARTIAL})"
-    body="${body}
+  if [ -n "$delivered" ]; then
+    if [ "$changed" = 0 ] || [ "$tree" != "$(in_repo rev-parse "${delivered}^{tree}")" ]; then
+      still_there "$delivered" run work
+      return 1
+    fi
+    echo "An earlier attempt of this job already delivered these changes."
+    commit="$delivered"
+  else
+    if [ -z "$merge" ] && [ "$changed" = 0 ]; then
+      echo "The agent's changes leave every file as it was: nothing to commit."
+      return 0
+    fi
+    subject="tamma(${TASK}): issue #${ISSUE_NUMBER}"
+    body="Tamma-Session: ${SESSION}"
+    if [ -n "$PARTIAL" ]; then
+      subject="${subject} (partial: stopped at ${PARTIAL})"
+      body="${body}
 Tamma-Partial: ${PARTIAL}"
-  fi
-  parents=(-p "$BASE_SHA")
-  [ -z "$merge" ] || parents+=(-p "$merge")
-  commit="$(in_repo commit-tree "$tree" "${parents[@]}" -m "$subject" -m "$body")" \
-    || { fail "Could not write the commit, so nothing was pushed."; return 1; }
-  # Never forced: when the branch moved in the meantime, GitHub refuses it.
-  if ! remote push -q origin "${commit}:refs/heads/${BRANCH}"; then
-    fail "Agent succeeded but pushing to ${BRANCH} failed."
-    return 1
+    fi
+    parents=(-p "$BASE_SHA")
+    [ -z "$merge" ] || parents+=(-p "$merge")
+    commit="$(in_repo commit-tree "$tree" "${parents[@]}" -m "$subject" -m "$body")" \
+      || { fail "Could not write the commit, so nothing was pushed."; return 1; }
+    # Never forced: when the branch moved in the meantime, GitHub refuses it.
+    if ! remote push -q origin "${commit}:refs/heads/${BRANCH}"; then
+      fail "Agent succeeded but pushing to ${BRANCH} failed."
+      return 1
+    fi
   fi
   # shellcheck disable=SC2034  # read through ${!name} below
   COMMIT_SHA="$commit"
   PUSHED=true
-  in_repo diff --name-only --no-renames -z "$BASE_SHA" "$commit" > "$FILES"
+  FILES="${WORK}/changed"
 }
 
 # The agent's job looked for secret files before it uploaded anything. What it
@@ -335,6 +445,11 @@ case "$(jq -r '.hygiene.outcome? | strings' "$REPORT" 2>/dev/null)" in
     HYGIENE="$(jq -r '.hygiene.outcome' "$REPORT")"
     HYGIENE_SECRETS="$(jq -r '.hygiene.counts.secret? | numbers | floor' "$REPORT" 2>/dev/null)"
     case "$HYGIENE_SECRETS" in (''|*[!0-9]*) HYGIENE_SECRETS=0 ;; esac
+    if [ "$HYGIENE" = secret-staged ]; then
+      ERROR="blocked-secret: ${HYGIENE_SECRETS} staged file(s) match the secret-file list, so nothing was committed or pushed."
+    else
+      ERROR="hygiene-check failed, so nothing was committed or pushed."
+    fi
     ;;
 esac
 
@@ -364,6 +479,8 @@ elif [ -n "$PARTIAL" ]; then
   if ! deliver; then
     if [ "$HYGIENE" = secret-staged ]; then
       ERROR="blocked-secret: ${HYGIENE_SECRETS} staged file(s) match the secret-file list, so the partial work was not committed or pushed."
+    elif [ "$SEND_DETAILS" = false ]; then
+      ERROR="hygiene-check failed, so the partial work was not committed or pushed."
     else
       ERROR="${stopped} The partial work was not pushed."
     fi
@@ -383,9 +500,12 @@ fi
 # ── result.json. Text reaches jq through files, never argv. ──
 PUSH_MS=$(( $(now_ms) - PUSH_STARTED ))
 [ "$PUSH_MS" -ge 0 ] || PUSH_MS=0
-for name in TASK BRANCH SESSION PROVIDER COMMIT_SHA ERROR HYGIENE FAILURE_KIND; do
-  printf '%s' "${!name}" > "${WORK}/in.${name}"
-done
+ERROR="$(printf '%s' "$ERROR" | one_line 2000)"
+write_result() { # <report file>: a full result, or status 1
+  local name
+  for name in TASK BRANCH SESSION PROVIDER COMMIT_SHA ERROR HYGIENE FAILURE_KIND; do
+    printf '%s' "${!name}" > "${WORK}/in.${name}"
+  done
 jq -n \
   --argjson success "$SUCCESS" --argjson details "$SEND_DETAILS" --argjson pushed "$PUSHED" \
   --argjson issue_number "$ISSUE_NUMBER" --argjson pr_number "$PR_NUMBER" \
@@ -394,7 +514,7 @@ jq -n \
   --rawfile task "${WORK}/in.TASK" --rawfile branch "${WORK}/in.BRANCH" --rawfile session "${WORK}/in.SESSION" \
   --rawfile provider "${WORK}/in.PROVIDER" --rawfile commit "${WORK}/in.COMMIT_SHA" --rawfile error "${WORK}/in.ERROR" \
   --rawfile hygiene "${WORK}/in.HYGIENE" --rawfile failure_kind "${WORK}/in.FAILURE_KIND" \
-  --rawfile files "$FILES" --slurpfile said "$REPORT" '
+  --rawfile files "$FILES" --slurpfile said "$1" '
   def text($max): if type == "string" and length > 0 then .[0:$max] else null end;
   def object: if type == "object" then . else null end;
   $said[0] as $r
@@ -433,12 +553,20 @@ jq -n \
     agent_model: ($r.agent_model | text(120)),
     tests: (if $details then ($r.tests | if type == "array" then . else null end) else null end),
     test_check: (if $details then ($r.test_check | object) else null end)
-  }' > "$RESULT_PATH" || echo "::error::result.json could not be written."
-
-# Self-check: the emitted key set must be exactly the contract.
-emitted="$(jq -r 'keys_unsorted | join(" ")' "$RESULT_PATH" | tr ' ' '\n' | sort | tr '\n' ' ')"
-expected="$(printf '%s' "$TAMMA_RESULT_KEYS" | tr ' ' '\n' | sort | tr '\n' ' ')"
-if [ "$emitted" != "$expected" ]; then
-  echo "::error::result.json key set drifted from the Tamma contract."
+  }' > "${WORK}/result.json" || return 1
+  # The key set must be exactly the contract, and Tamma must be able to read it.
+  jq -e --arg keys "$TAMMA_RESULT_KEYS" '(keys_unsorted | sort) == ($keys | split(" ") | sort)' "${WORK}/result.json" >/dev/null \
+    && [ "$(wc -c < "${WORK}/result.json")" -le "$MAX_RESULT_BYTES" ] \
+    && cp "${WORK}/result.json" "$RESULT_PATH"
+}
+if ! write_result "$REPORT"; then
+  # What happened is still reported: the commit, its files and why this is a failure.
+  SUCCESS=false
+  SEND_DETAILS=false
+  FAILURE_KIND=""
+  ERROR="$(printf '%s' "The full result could not be written, so only its facts are reported. ${ERROR}" | one_line 2000)"
+  echo "::error::The full result could not be written, so only its facts are reported."
+  printf '{}' > "${WORK}/empty.json"
+  write_result "${WORK}/empty.json" || plain_result "The result could not be written. See the run log."
 fi
 echo "Wrote ${RESULT_PATH}."

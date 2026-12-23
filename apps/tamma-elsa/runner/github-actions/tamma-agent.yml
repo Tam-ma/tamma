@@ -94,7 +94,7 @@ env:
   TAMMA_SHA256_RUN_CLAUDE_CODE: '24bcd79f5894b0856049b363283363d6524b2a18e699aaf7037669741aeb5682'
   TAMMA_SHA256_RUN_SECURITY_SCAN: '955f57950c5bccb0eeed9a0341641cca9b9411ec5b55cec6c990329f363e4d81'
   TAMMA_SHA256_COLLECT_RESULTS: 'c30a5d8d685f7c219d98b0470f0fc569ef47e42ab0bde4bb093bfa5c3d9ecfa1'
-  TAMMA_SHA256_DELIVER_CHANGES: '6047dcdffcf57ac65ff2ccc43daf5ff75be7adfd5e77b82c24a1f464f5fa903a'
+  TAMMA_SHA256_DELIVER_CHANGES: 'b089735b5b75107e611061c82b026c3e1a2a115fe2e5f592601b6a8b2f63df2c'
   TAMMA_SHA256_CHECK_SECRET_PATHS: '73787d8290e5eb0d4e24252c2e9acb7ab708c830abd27c997b3da283664442ad'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
   TAMMA_SHA256_TAMMA_CHANNEL: '1d57946c6e2d040407ce19d2de7f4814d51da74d420c77d184ab6ad8d0b783b1'
@@ -230,17 +230,19 @@ jobs:
           scripts_dir="$(mktemp -d "${RUNNER_TEMP}/tamma-runner-scripts.XXXXXX")"
           # The second job takes its scripts from the default branch. Check them now,
           # so a run whose work could not be delivered stops before the agent starts.
-          if [ -n "${DEFAULT_BRANCH:-}" ]; then
-            for entry in "deliver-changes.sh=${TAMMA_SHA256_DELIVER_CHANGES}" "check-secret-paths.sh=${TAMMA_SHA256_CHECK_SECRET_PATHS}" "secret-paths.v1.json=${TAMMA_SHA256_SECRET_PATHS_SPEC}"; do
-              file="${entry%%=*}"
-              if ! git show "refs/remotes/origin/${DEFAULT_BRANCH}:${TAMMA_SCRIPTS_DIR}/${file}" > "${scripts_dir}/default-branch-file" 2>/dev/null \
-                  || [ "$(sha256 "${scripts_dir}/default-branch-file")" != "${entry#*=}" ]; then
-                echo "::error::${TAMMA_SCRIPTS_DIR}/${file} on ${DEFAULT_BRANCH} is not the one this workflow (runner ${TAMMA_RUNNER_VERSION}) needs. Install the same runner version on ${DEFAULT_BRANCH}, then merge ${DEFAULT_BRANCH} into this branch."
-                exit 1
-              fi
-            done
-            rm -f "${scripts_dir}/default-branch-file"
+          if [ -z "${DEFAULT_BRANCH:-}" ]; then
+            echo "::error::GitHub did not say which branch is the default branch, so the scripts that deliver the work cannot be checked. Nothing was started."
+            exit 1
           fi
+          for entry in "deliver-changes.sh=${TAMMA_SHA256_DELIVER_CHANGES}" "check-secret-paths.sh=${TAMMA_SHA256_CHECK_SECRET_PATHS}" "secret-paths.v1.json=${TAMMA_SHA256_SECRET_PATHS_SPEC}"; do
+            file="${entry%%=*}"
+            if ! git show "refs/remotes/origin/${DEFAULT_BRANCH}:${TAMMA_SCRIPTS_DIR}/${file}" > "${scripts_dir}/default-branch-file" 2>/dev/null \
+                || [ "$(sha256 "${scripts_dir}/default-branch-file")" != "${entry#*=}" ]; then
+              echo "::error::${TAMMA_SCRIPTS_DIR}/${file} on ${DEFAULT_BRANCH} is not the one this workflow (runner ${TAMMA_RUNNER_VERSION}) needs. Install the same runner version on ${DEFAULT_BRANCH}, then merge ${DEFAULT_BRANCH} into this branch."
+              exit 1
+            fi
+          done
+          rm -f "${scripts_dir}/default-branch-file"
           for file in "${files[@]}"; do
             path="${scripts_dir}/${file}"
             if ! git show "${GITHUB_SHA}:${TAMMA_SCRIPTS_DIR}/${file}" > "$path" 2>/dev/null; then
@@ -628,8 +630,21 @@ jobs:
           AGENT_PROVIDER: ${{ inputs.agent_provider }}
           TAMMA_TASK: ${{ inputs.task }}
           # db flow (db-* tasks only): the database connection string from the repository
-          # secret the plan names. Tamma sends only the name, and only TAMMA_DB_* names.
-          TAMMA_DB_CREDENTIAL: ${{ startsWith(inputs.task, 'db-') && startsWith(fromJSON(inputs.plan_json).credentialName, 'TAMMA_DB_') && secrets[fromJSON(inputs.plan_json).credentialName] || '' }}
+          # secret the plan names. Every supported name is written out: a computed name
+          # (an index into "secrets") would make GitHub send this job all the repository's secrets.
+          TAMMA_DB_CREDENTIAL: >-
+            ${{ startsWith(inputs.task, 'db-') && (
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_LOCAL' && secrets.TAMMA_DB_LOCAL ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_LOCAL_RO' && secrets.TAMMA_DB_LOCAL_RO ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_DEV' && secrets.TAMMA_DB_DEV ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_DEV_RO' && secrets.TAMMA_DB_DEV_RO ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_QA' && secrets.TAMMA_DB_QA ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_QA_RO' && secrets.TAMMA_DB_QA_RO ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_STAGING' && secrets.TAMMA_DB_STAGING ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_STAGING_RO' && secrets.TAMMA_DB_STAGING_RO ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_PROD' && secrets.TAMMA_DB_PROD ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_PROD_RO' && secrets.TAMMA_DB_PROD_RO
+            ) || '' }}
           # Pin the agent CLI by setting the repo variable TAMMA_CLAUDE_CODE_VERSION
           # (strongly recommended — 'latest' can change under you mid-epic).
           TAMMA_CLAUDE_CODE_VERSION: ${{ vars.TAMMA_CLAUDE_CODE_VERSION || 'latest' }}
@@ -792,7 +807,19 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GH_TOKEN: ${{ inputs.task == 'security-scan' && github.token || '' }}
-          TAMMA_DB_CREDENTIAL: ${{ startsWith(inputs.task, 'db-') && startsWith(fromJSON(inputs.plan_json).credentialName, 'TAMMA_DB_') && secrets[fromJSON(inputs.plan_json).credentialName] || '' }}
+          TAMMA_DB_CREDENTIAL: >-
+            ${{ startsWith(inputs.task, 'db-') && (
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_LOCAL' && secrets.TAMMA_DB_LOCAL ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_LOCAL_RO' && secrets.TAMMA_DB_LOCAL_RO ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_DEV' && secrets.TAMMA_DB_DEV ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_DEV_RO' && secrets.TAMMA_DB_DEV_RO ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_QA' && secrets.TAMMA_DB_QA ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_QA_RO' && secrets.TAMMA_DB_QA_RO ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_STAGING' && secrets.TAMMA_DB_STAGING ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_STAGING_RO' && secrets.TAMMA_DB_STAGING_RO ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_PROD' && secrets.TAMMA_DB_PROD ||
+            fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_PROD_RO' && secrets.TAMMA_DB_PROD_RO
+            ) || '' }}
         run: |
           set -euo pipefail
           if [ -z "${TAMMA_RUN_SCRIPTS_DIR:-}" ]; then
@@ -858,14 +885,15 @@ jobs:
   # ── The delivery job, for every task. ──
   # It holds the write permissions and runs only deliver-changes.sh, taken from the
   # default branch: no code, script or Git hook of the working branch or the patch.
-  # On self-hosted runners give it its own machines, or machines made new for each
-  # job (repo/org variable TAMMA_PUSH_RUNNER_LABEL): see the runner README.
+  # It runs on GitHub's own machines, also when TAMMA_RUNNER_LABEL names yours. Only
+  # the repo/org variable TAMMA_PUSH_RUNNER_LABEL changes that; those machines must be
+  # its own, or made new for each job: see the runner README.
   # It always runs, so a run that failed, was cancelled or ran out of time still
   # reports a result.
   tamma-deliver:
     needs: tamma-agent
     if: ${{ always() }}
-    runs-on: ${{ vars.TAMMA_PUSH_RUNNER_LABEL || vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.TAMMA_PUSH_RUNNER_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: write
@@ -970,11 +998,12 @@ jobs:
           [ -f "$result" ] || { echo "no result.json; skipping issue comment."; exit 0; }
           success="$(jq -r '.success' "$result" 2>/dev/null || echo false)"
           files="$(jq -r '.files_changed | length' "$result" 2>/dev/null || echo 0)"
-          err="$(jq -r '.error_message // ""' "$result" 2>/dev/null || echo '')"
+          # Shown as code on one line: no Markdown, mention, link or issue number in it is live.
+          err="$(jq -r '.error_message // "" | .[0:1000]' "$result" 2>/dev/null | tr '\r\n`' "  '" || echo '')"
           if [ "$success" = "true" ]; then icon='OK'; else icon='FAILED'; fi
           {
             echo "**Tamma agent ${icon}** (session \`${SESSION_ID}\`) — success: \`${success}\`, files changed: \`${files}\`."
-            if [ -n "$err" ]; then echo; echo "> ${err}"; fi
+            if [ -n "$err" ]; then echo; echo "> \`${err}\`"; fi
             echo
             echo "[Run log](${RUN_URL}) · runner v${TAMMA_RUNNER_VERSION}"
           } > "${RUNNER_TEMP}/tamma-out/comment.md"
@@ -994,6 +1023,8 @@ jobs:
             exit 1
           fi
           if [ "$(jq -r '.success' "$result" 2>/dev/null || echo false)" != "true" ]; then
-            echo "::error::Agent run failed: $(jq -r '.error_message // "no error_message"' "$result" 2>/dev/null || echo 'unreadable result.json')"
+            # One line that starts with ::error::, so its text is never read as a command.
+            err="$(jq -r '.error_message // "no error_message"' "$result" 2>/dev/null || echo 'unreadable result.json')"
+            printf '::error::Agent run failed: %s\n' "$(printf '%s' "$err" | tr '\r\n' '  ' | sed 's/%/%25/g')"
             exit 1
           fi

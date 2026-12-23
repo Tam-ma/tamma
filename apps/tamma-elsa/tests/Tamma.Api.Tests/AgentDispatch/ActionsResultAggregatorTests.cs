@@ -505,9 +505,117 @@ public class ActionsResultAggregatorTests
 
         var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request("success"));
 
-        result.AgentSuccess.Should().BeTrue("monitor said success; artifact was rejected but that doesn't flip it");
+        result.AgentSuccess.Should().BeFalse("a run whose result cannot be read is not a success");
+        result.ErrorMessage.Should().Contain("'result.json' is too large");
         result.TokensUsed.Should().Be(0, "artifact was rejected so no tokens carried over");
         result.AgentLogSummary.Should().BeNull("no artifact means no log summary");
+    }
+
+    private const string GoodResult = @"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"", ""commit_sha"": ""abc"" }";
+
+    private static byte[] ZipOf(params string[] entryNames)
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var name in entryNames)
+            {
+                using var writer = new StreamWriter(zip.CreateEntry(name).Open(), Encoding.UTF8);
+                writer.Write(GoodResult);
+            }
+        }
+        return ms.ToArray();
+    }
+
+    /// <summary>A green run counts only with exactly one readable result; every other case says why.</summary>
+    [TestCase("missing", "no artifact named 'tamma-result'")]
+    [TestCase("listing-failed", "could not be listed")]
+    [TestCase("expired", "has expired")]
+    [TestCase("download-failed", "could not be downloaded")]
+    [TestCase("empty", "is empty")]
+    [TestCase("not-a-zip", "could not be downloaded or opened")]
+    [TestCase("not-json", "not a result Tamma can read")]
+    [TestCase("other-case-artifact", "no artifact named 'tamma-result'")]
+    [TestCase("two-artifacts", "2 artifacts named 'tamma-result'")]
+    [TestCase("no-file", "holds 0 files named 'result.json'")]
+    [TestCase("nested-file", "holds 0 files named 'result.json'")]
+    [TestCase("other-name-ending", "holds 0 files named 'result.json'")]
+    [TestCase("other-case-file", "holds 0 files named 'result.json'")]
+    [TestCase("two-files", "holds 2 files named 'result.json'")]
+    public async Task Aggregate_AGreenRunWithoutOneReadableResult_IsNotASuccess(string kind, string reason)
+    {
+        static Artifact A(string id, string name = "tamma-result") => new(id, name, 100, $"https://ci/artifact/{id}");
+        IReadOnlyList<Artifact> listed = kind switch
+        {
+            "missing" => new[] { A("500", "tamma-agent-output") },
+            "expired" => new[] { new Artifact("500", "tamma-result", 0, "") },
+            "other-case-artifact" => new[] { A("500", "Tamma-Result") },
+            "two-artifacts" => new[] { A("500"), A("501") },
+            _ => new[] { A("500") },
+        };
+        _actions.OnListArtifacts = _ => kind == "listing-failed"
+            ? PlatformResult<IReadOnlyList<Artifact>>.FromError(new PlatformError.Unknown("boom"))
+            : PlatformResult<IReadOnlyList<Artifact>>.FromOk(listed);
+        if (kind != "download-failed")
+        {
+            _actions.ArtifactBytes["501"] = ZipOf("result.json");
+            _actions.ArtifactBytes["500"] = kind switch
+            {
+                "empty" => Array.Empty<byte>(),
+                "not-a-zip" => Encoding.UTF8.GetBytes(GoodResult),
+                "not-json" => BuildArtifactZip("not json"),
+                "no-file" => ZipOf("other.json"),
+                "nested-file" => ZipOf("a/result.json"),
+                "other-name-ending" => ZipOf("my-result.json"),
+                "other-case-file" => ZipOf("Result.json"),
+                "two-files" => ZipOf("result.json", "result.json"),
+                _ => ZipOf("result.json"),
+            };
+        }
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.Success.Should().BeTrue("the read itself worked");
+        result.AgentSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain(reason);
+        _events.Appended.Should().BeEmpty("the platform can have a result; this run has none");
+    }
+
+    [Test]
+    public async Task Aggregate_ReadsTheOneExactName_AmongSimilarOnes()
+    {
+        _actions.OnListArtifacts = _ => PlatformResult<IReadOnlyList<Artifact>>.FromOk(new[]
+        {
+            new Artifact("499", "TAMMA-RESULT", 100, "https://ci/artifact/499"),
+            new Artifact("500", "tamma-result", 100, "https://ci/artifact/500"),
+        });
+        _actions.ArtifactBytes["500"] = ZipOf("a/result.json", "result.json");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.AgentSuccess.Should().BeTrue();
+        result.CommitSha.Should().Be("abc");
+    }
+
+    /// <summary>
+    /// GitLab lists a pipeline's jobs, never an artifact by the name the workflow gave it, so no
+    /// result can be read there and the pipeline's conclusion decides.
+    /// </summary>
+    [TestCase("success", true)]
+    [TestCase("failure", false)]
+    public async Task Aggregate_WhereThePlatformHasNoNamedArtifacts_TheConclusionDecides(string conclusion, bool expected)
+    {
+        _actions.OnListArtifacts = _ => throw new InvalidOperationException("must not be asked");
+        var driver = new FakePlatformDriver(_client.Object, _actions)
+        {
+            Kind = PlatformKind.GitLab,
+            Capabilities = PlatformKindCapabilityMatrix.DefaultsFor(PlatformKind.GitLab),
+        };
+
+        var result = await Sut().AggregateAsync(driver, _tenant, Owner, Name, RunId, Request(conclusion));
+
+        result.AgentSuccess.Should().Be(expected);
+        _events.Appended.Should().ContainSingle().Which.Tags.Should().Contain("result_artifact");
     }
 
     // ===================================================================
@@ -523,6 +631,7 @@ public class ActionsResultAggregatorTests
         var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
 
         result.Success.Should().BeTrue("a capability-skipped source degrades the merge, never fails it");
+        result.AgentSuccess.Should().BeTrue("this platform cannot have a result, so the conclusion decides");
         result.TokensUsed.Should().Be(0);
 
         var evt = _events.Appended.Should().ContainSingle().Subject;

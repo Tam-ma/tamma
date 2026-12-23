@@ -38,7 +38,17 @@ The delivery job runs no code, script, filter or Git hook of the branch or of
 the patch. It applies the patch to the index of a repository without a working
 tree, checks it for secret files, commits it on the commit the run started
 from, and pushes it. It never forces a push: if the branch moved, nothing is
-delivered.
+delivered. When this job alone is run again after it pushed, it finds its own
+commit and reports the same result.
+
+Before it pushes it also checks that:
+
+- every field of the agent's report has the shape Tamma reads;
+- the run changes at most 2000 files, the most Tamma reads from one run. A
+  larger one fails and says how many files it changes.
+
+The agent's error text is passed on as one line of plain text, at most 2000
+characters, and shown as code in the issue comment.
 
 **The result comes from facts.** The delivery job takes the changed files, the
 commit and the branch from Git, the pull request from GitHub, and the outcome
@@ -47,7 +57,10 @@ succeeded and the changes were delivered. The agent's report can make a run
 fail; it can never make one pass. Its log, token count and version are passed
 on as what the agent said about itself. Tamma counts the run as successful only
 when `success` and the workflow run's conclusion both say so, and CI decides
-about the code after that.
+about the code after that. On a platform that lists a run's artifacts by name
+(GitHub, Gitea and Forgejo 1.22+), a run with no `tamma-result` artifact, with two,
+or with one that cannot be read is not a success. GitLab has no named
+artifacts, so there the pipeline's conclusion decides.
 
 The delivery job runs even when the agent's job failed, was cancelled or ran
 out of time, so such a run still reports a result.
@@ -58,7 +71,9 @@ any task to an older runner (`RUNNER_OUTDATED`). Install it with
 `install-runner.sh --upgrade`, merge it into the default branch, and merge the
 default branch into work branches that are still open. Until the default branch
 has the same version as the work branch, the delivery job delivers nothing and
-says so. On self-hosted runners read "Self-hosted runners" below first.
+says so. **A person has to merge the default branch into each open work branch**
+to get the new workflow file there: Tamma starts no run on a branch with the old
+runner, and its token may not push workflow files. On self-hosted runners read "Self-hosted runners" below first.
 
 ## Secret files are never committed
 
@@ -129,8 +144,8 @@ dead end this template removes.
 |---|---|---|---|
 | `ANTHROPIC_API_KEY` | secret | yes, for `claude-code` | The agent's key. Lives only on your runner — Tamma never sends, receives, or logs it |
 | `OPENAI_API_KEY` | secret | no | Passed through for providers that need it |
-| `TAMMA_RUNNER_LABEL` | variable | no | `runs-on` label for self-hosted runners (default `ubuntu-latest`) |
-| `TAMMA_PUSH_RUNNER_LABEL` | variable | no | `runs-on` label of the delivery job (default: `TAMMA_RUNNER_LABEL`, then `ubuntu-latest`). Set it on self-hosted runners, see below |
+| `TAMMA_RUNNER_LABEL` | variable | no | `runs-on` label of the agent's job, for self-hosted runners (default `ubuntu-latest`) |
+| `TAMMA_PUSH_RUNNER_LABEL` | variable | no | `runs-on` label of the delivery job (default `ubuntu-latest`, whatever `TAMMA_RUNNER_LABEL` says). See below |
 | `TAMMA_RUNNER_TIMEOUT_MINUTES` | variable | no | Budget of the agent's job (default `30`). The delivery job has its own 15 minutes |
 | `TAMMA_AGENT_TIMEOUT_MINUTES` | variable | no | Agent-step budget (default `25`; keep it below the job budget so collect still runs) |
 | `TAMMA_CLAUDE_CODE_VERSION` | variable | no | Pin the agent CLI (default `latest`; pinning is recommended for reproducible runs) |
@@ -148,14 +163,13 @@ timing out on a silent run.
 
 **The two jobs need separate machines, or machines made new for each job.** The
 delivery job holds a token that can push. On a machine the agent used before,
-something the agent left running or changed could read that token. Either:
+something the agent left running or changed could read that token.
 
-- use ephemeral runners, which take one job and are then thrown away; or
-- set `TAMMA_PUSH_RUNNER_LABEL` to a label that only the delivery job's machines
-  have. `ubuntu-latest` works: the delivery job needs no access to your network
-  beyond GitHub.
-
-GitHub's own runners are new for every job, so nothing is needed there.
+So the delivery job runs on GitHub's own `ubuntu-latest`, which is new for every
+job, also when `TAMMA_RUNNER_LABEL` is set. It needs no access to your network
+beyond GitHub. If your organization cannot use GitHub's runners, set
+`TAMMA_PUSH_RUNNER_LABEL` to a label that only the delivery job's machines have,
+or to ephemeral runners, which take one job and are then thrown away.
 
 Set `TAMMA_RUNNER_LABEL`, and make sure the runner images have `git` (2.38 or
 newer for the delivery job), `jq`, `node` (22+, agent's job only), and ideally `gh`. Without `jq` the run still produces a schema-complete
@@ -343,10 +357,21 @@ successful run, only when the file is exactly one JSON object of at most 64 KB
 
 The `db` flow does every database step in this runner, because only the runner
 can reach the project's database. `plan_json` carries `credentialName`: the
-NAME of a repository secret that starts with `TAMMA_DB_` (for example
-`TAMMA_DB_PROD`). The workflow passes that secret to the agent as
-`TAMMA_DB_CREDENTIAL`; any other name gives an empty value. Add one secret per
-environment under the repository's Actions secrets.
+NAME of a repository secret. The workflow passes that secret to the agent as
+`TAMMA_DB_CREDENTIAL`. Add one secret per environment under the repository's
+Actions secrets:
+
+| Environment | Secret | Read-only secret (optional) |
+|---|---|---|
+| local | `TAMMA_DB_LOCAL` | `TAMMA_DB_LOCAL_RO` |
+| dev | `TAMMA_DB_DEV` | `TAMMA_DB_DEV_RO` |
+| qa | `TAMMA_DB_QA` | `TAMMA_DB_QA_RO` |
+| staging | `TAMMA_DB_STAGING` | `TAMMA_DB_STAGING_RO` |
+| prod | `TAMMA_DB_PROD` | `TAMMA_DB_PROD_RO` |
+
+These are the only names. The workflow lists them one by one, so that GitHub
+gives the job only the secrets it names. Before 1.26.0 any name after
+`TAMMA_DB_<ENVIRONMENT>_` worked; rename such a secret to one of these.
 
 For these tasks, and `review-migration`, nothing is committed or pushed, and the
 runner posts no issue comment. The agent writes counts to `.tamma/report.json`, never
@@ -373,7 +398,9 @@ base. `plan_json` carries `resolvePrompt` and `baseBranch`. The run:
    is marked `unsure`, or still has conflict markers. The reason is in the run's
    `agent-error.txt`; Tamma hands the branch to a person.
 4. Otherwise hands the changes over. The delivery job works out the conflicting files
-   itself, checks the same things again, and pushes the merge commit.
+   itself, checks the same things again, and pushes the merge commit. It also stops
+   when a file without a conflict differs from what the merge gives, and when a
+   conflict is one only a person resolves (migrations, CI, infrastructure, deployment).
 
 ## The merge is for the commit that was judged
 

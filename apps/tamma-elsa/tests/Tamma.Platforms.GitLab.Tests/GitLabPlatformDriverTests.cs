@@ -76,6 +76,7 @@ public sealed class GitLabPlatformDriverTests
 
         driver.Capabilities.Should().Contain(PlatformCapability.Actions);
         driver.Capabilities.Should().Contain(PlatformCapability.Artifacts);
+        driver.Capabilities.Should().NotContain(PlatformCapability.NamedRunArtifacts, "it lists jobs, not named artifacts");
         driver.Capabilities.Should().Contain(PlatformCapability.Secrets);
         driver.Capabilities.Should().Contain(PlatformCapability.MaskedVariables);
         driver.Capabilities.Should().Contain(PlatformCapability.ProtectedVariables);

@@ -12,7 +12,7 @@ title: "Workflow: Database"
 The database flow does every database task on a customer project: read, update, delete, schema change and applying migrations.
 
 - **The database is reached only from the project's own runner.** Every database step is an agent run there. Tamma's servers never connect to a customer database.
-- **Credentials are referenced by name only.** The flow carries the name of a repository secret (`TAMMA_DB_<NAME>`). The runner reads the value and hands it to the agent as `TAMMA_DB_CREDENTIAL`. No secret value goes into a plan, an event, an issue comment or a page.
+- **Credentials are referenced by name only.** The flow carries the name of a repository secret (`TAMMA_DB_<ENV>` or `TAMMA_DB_<ENV>_RO`). The runner reads the value and hands it to the agent as `TAMMA_DB_CREDENTIAL`. No secret value goes into a plan, an event, an issue comment or a page.
 - **Tamma keeps no row backups.** The project's database must have its own backups. Before a write or a migration in staging or prod, the flow checks that a backup from the last 24 hours exists. If not, it stops and files a finding.
 - **The agent picks the tools.** The flow names no migration tool or database client. The agent uses what the project already uses.
 - **Results are counts, not rows.** Reports carry row counts and short answers, never row values.
@@ -33,7 +33,7 @@ Any dispatch of definition `db` with the inputs below (for example the engine's 
 | `environment` | `local`, `dev`, `qa`, `staging` or `prod`. Anything else, or nothing, counts as **prod** |
 | `kind` | `read`, `update`, `delete`, `migration` (`schema-change` is the same), or `apply` (apply merged migrations only) |
 | `request` | What to do, in words (not needed for `apply`) |
-| `credentialName` | Name of the repository secret that holds the connection string. It must belong to the environment: `TAMMA_DB_<ENV>` or `TAMMA_DB_<ENV>_*` (for example `TAMMA_DB_PROD`, `TAMMA_DB_PROD_RO`, `TAMMA_DB_LOCAL`), so a task labelled local can never carry the prod secret |
+| `credentialName` | Name of the repository secret that holds the connection string. It must belong to the environment: `TAMMA_DB_<ENV>` or the read-only `TAMMA_DB_<ENV>_RO`, with `LOCAL`, `DEV`, `QA`, `STAGING` or `PROD` (for example `TAMMA_DB_PROD_RO`), so a task labelled local can never carry the prod secret |
 
 Outputs: `outcome` (`done`, `denied`, `rejected`, `no_backup`, `needs_human`, `failed`), `detail`, `prNumber`.
 
@@ -136,7 +136,7 @@ A missing `dataLoss` counts as data loss. An approval that lists concerns is not
 Runner **1.26.0** or later is needed on GitHub; other platforms are refused (`capability_unsupported`). An older runner is refused with `RUNNER_OUTDATED`.
 
 - `db-read`, `db-dry-run`, `db-write`, `db-apply` and `review-migration` run in the agent's job, whose token can only read and whose checkout keeps no credentials. They hand over no changes, nothing is pushed and no issue comment is posted by the runner.
-- `TAMMA_DB_CREDENTIAL` is set only for `db-*` tasks, and only from a secret whose name starts with `TAMMA_DB_`.
+- `TAMMA_DB_CREDENTIAL` is set only for `db-*` tasks, and only from one of those ten secrets. The workflow lists their names one by one, so the job gets no other repository secret this way.
 - `write-migration` runs in the same job; the delivery job pushes its files to the `tamma/` branch.
 - Database steps and `review-migration` never load the branch's `.claude/settings.json` (no repository hooks).
 - Result redaction also removes the password part of a connection-string secret on its own. A report that contains it is dropped.

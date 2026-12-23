@@ -18,7 +18,10 @@ make_conflict() {
   git commit -qm original
   git branch "$BRANCH_NAME"
   printf 'base\n' > "$2"
-  git commit -qam base
+  mkdir -p db/migrations
+  printf 'from the base\n' | tee base-only.txt > db/migrations/2.sql
+  git add .
+  git commit -qm base
   GITHUB_SHA="$(git rev-parse HEAD)"
   export GITHUB_SHA
   git switch -q "$BRANCH_NAME"
@@ -56,11 +59,25 @@ refused() { # <words of the error>
   case "$(result .error_message)" in *"$1"*) ;; *) echo "error: $(result .error_message)" >&2; false ;; esac
 }
 
-# A conflict marker in another file, then in the file itself.
+# Only the conflicted file may differ from the merge the delivery job makes itself.
 resolve "base and branch" resolved
-printf '%s\n' '<<<<<<< HEAD' 'branch' '=======' 'base' '>>>>>>> main' > src/other.txt
+printf 'new\n' > src/other.txt
 finish_run success
-refused "conflict markers"
+refused "the resolution changes src/other.txt, which has no conflict"
+resolve "base and branch" resolved
+printf 'edited\n' > base-only.txt
+finish_run success
+refused "the resolution changes base-only.txt"
+resolve "base and branch" resolved
+rm base-only.txt
+finish_run success
+refused "the resolution changes base-only.txt"
+resolve "base and branch" resolved
+printf 'edited\n' > db/migrations/2.sql
+finish_run success
+refused "the resolution changes db/migrations/2.sql"
+
+# A conflict marker in the file itself.
 resolve "$(printf '<<<<<<< HEAD\nbranch')" resolved
 finish_run success
 refused "conflict markers"
@@ -78,6 +95,17 @@ printf 'quota_exhausted\n' > "$TAMMA_DIR/failure-kind"
 finish_run failure
 refused "failure"
 
+# Nor when the delivery job is handed the changes all the same.
+resolve "base and branch" resolved
+finish_run success > /dev/null
+delivered="$(remote_head)"
+git --git-dir="$work/remote" update-ref "refs/heads/$BRANCH_NAME" "$old_head"
+printf '{"success":false,"failure_kind":"quota_exhausted","error_message":"stopped","conflicts":[{"path":"%s","status":"resolved"}]}' "$file" \
+  > "$RUNNER_TEMP/tamma-handover/agent-report.json"
+deliver_run failure success
+refused "stopped"
+test "$delivered" != "$old_head"
+
 resolve "base and branch" resolved
 finish_run success
 test "$(result .success)" = true
@@ -85,6 +113,13 @@ new="$(remote_head)"
 test "$(result .commit_sha)" = "$new"
 test "$(git --git-dir="$work/remote" rev-parse "$new^1" "$new^2" | tr '\n' ' ')" = "$old_head $GITHUB_SHA "
 test "$(git --git-dir="$work/remote" show "$new:$file")" = "base and branch"
+
+# The delivery job alone runs again: the same result.
+facts='[.success, .commit_sha, .files_changed, .error_message] | tojson'
+first="$(result "$facts")"
+deliver_run success success
+test "$(result "$facts")" = "$first"
+test "$(remote_head)" = "$new"
 
 # A queued run finds the base already merged: nothing to do, and that is a success.
 git merge --abort
@@ -95,4 +130,24 @@ test -e "$TAMMA_DIR/sync-up-to-date"
 finish_run success
 test "$(remote_head)" = "$new"
 test "$(result .success)" = true
+
+# The delivery job refuses a conflict that is a person's, whatever it is handed.
+for path in db/migrations/change.sql .github/workflows/ci.yml infra/main.tf; do
+  other="$(mktemp -d "$work/person.XXXXXX")"
+  make_conflict "$other/repo" "$path"
+  git init --bare -q "$other/remote"
+  git push -q "$other/remote" main "$BRANCH_NAME"
+  printf 'base_sha=%s\n' "$(git rev-parse HEAD)" > "$GITHUB_OUTPUT"
+  git merge -q --no-commit "$GITHUB_SHA" > /dev/null 2>&1 || true
+  printf 'both\n' > "$path"
+  git add -A
+  rm -rf "$RUNNER_TEMP/tamma-handover"
+  mkdir -p "$RUNNER_TEMP/tamma-handover"
+  git diff --cached --binary --full-index --no-renames HEAD > "$RUNNER_TEMP/tamma-handover/changes.patch"
+  jq -n --arg p "$path" '{success: true, conflicts: [{path: $p, status: "resolved"}]}' > "$RUNNER_TEMP/tamma-handover/agent-report.json"
+  DELIVERY_REMOTE="$other/remote" deliver_run success success
+  test "$(result .success)" = false
+  case "$(result .error_message)" in "A person must resolve the conflict in "*) ;; *) echo "error: $(result .error_message)" >&2; false ;; esac
+  test "$(git --git-dir="$other/remote" rev-parse "$BRANCH_NAME")" = "$(output base_sha)"
+done
 echo "Conflict resolution runner tests passed"
