@@ -115,6 +115,8 @@ for f in "${COMPOSE_FILES[@]}"; do
   # shellcheck disable=SC2016
   expect_env "$f" tamma-api 'Tamma__EngineApiKey: ${TAMMA_ENGINE_API_KEY:?'
 done
+# Production runs with the autonomous loop stopped until SaaS opens.
+expect_env docker/docker-compose.prod.yml elsa-server 'Adl__Stopped: "true"'
 
 # The render step derives INTELLIGENCE_SERVICE_TOKEN (the sidecar's service
 # auth) and TAMMA_ENGINE_API_KEY (the engine's key for the API) from JWT_SECRET;

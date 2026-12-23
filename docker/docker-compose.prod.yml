@@ -83,6 +83,8 @@ services:
     environment:
       IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:?INTELLIGENCE_SERVICE_TOKEN is required (render-prod-env.sh derives it)}
       Tamma__ApiToken: ${TAMMA_ENGINE_API_KEY:?TAMMA_ENGINE_API_KEY is required (render-prod-env.sh derives it)}
+      # The autonomous loop starts nothing: SaaS has no users yet. Remove when SaaS opens.
+      Adl__Stopped: "true"
     restart: unless-stopped
     deploy:
       resources:

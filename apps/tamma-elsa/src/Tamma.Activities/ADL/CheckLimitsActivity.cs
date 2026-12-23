@@ -113,7 +113,7 @@ public class CheckLimitsActivity : TammaOutcomeActivity
 
         // 1. Operator stop switch. Checked FIRST and before any I/O so pulling the brake
         //    takes effect on the very next tick even while the budget API is down.
-        var switchReason = ResolveStopSwitch(context)?.GetStopReason();
+        var switchReason = (_stopSwitch ?? AdlStopSwitchResolver.Resolve(context))?.GetStopReason();
         if (switchReason is not null)
         {
             await Stop(context, switchReason, 0);
@@ -161,21 +161,6 @@ public class CheckLimitsActivity : TammaOutcomeActivity
             "Limits OK: {Active}/{Max} active instances, spend ${Spent:F2}",
             activeCount, maxConcurrent, spend.Spent);
         await context.CompleteActivityWithOutcomesAsync("Continue");
-    }
-
-    /// <summary>
-    /// Resolve the stop switch: injected → registered → constructed from configuration.
-    /// The last hop matters because a store-rehydrated activity has null ctor members and
-    /// the ElsaServer registration is the only DI wiring; a CLI/host without it must still
-    /// honour the brake.
-    /// </summary>
-    private IAdlStopSwitch? ResolveStopSwitch(ActivityExecutionContext context)
-    {
-        if (_stopSwitch is not null) return _stopSwitch;
-        var registered = context.GetService<IAdlStopSwitch>();
-        if (registered is not null) return registered;
-        var configuration = context.GetService<IConfiguration>();
-        return configuration is null ? null : new ConfigAdlStopSwitch(configuration);
     }
 
     /// <summary>
