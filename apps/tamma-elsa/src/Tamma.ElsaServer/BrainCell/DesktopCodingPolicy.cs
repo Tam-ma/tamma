@@ -60,6 +60,12 @@ public sealed record DesktopCodingState
     /// <summary>A green receipt changed the red tests and stated why; the reviewer decides at <c>red_review</c>.</summary>
     public string? ProposedRedTestsSha256 { get; init; }
     public string? ProposedRedChangeReason { get; init; }
+
+    /// <summary>
+    /// Why the green result behind an open question about an unexplained change does not count, whatever is decided about
+    /// the change; null when it does. Approving the change accepts the change, not the result.
+    /// </summary>
+    public string? RedEditMissing { get; init; }
     public bool IsRevisionRun { get; init; }
     public bool RedTestsChanged { get; init; }
 
@@ -825,7 +831,7 @@ public static partial class DesktopCodingPolicy
 
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
             return CanAsk(s) && redEdit is not null
-                ? AskAboutRedEdit(next, redEdit, "blocked")
+                ? AskAboutRedEdit(next, redEdit, "blocked", NotCounted("The step reported that it is blocked.", receipt))
                 : CanAsk(s)
                 ? AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked.{LastResult(next)} What should Tamma do to get past it?")
                 : Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
@@ -839,7 +845,8 @@ public static partial class DesktopCodingPolicy
         if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded)
             return s.Stage switch
             {
-                Green when redEdit is not null => ReviseRedEdit(next, redEdit),
+                Green when redEdit is not null => ReviseRedEdit(next, redEdit, NotCounted(
+                    outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision ? "The step reported that it needs a revision." : "The step reported that it failed.", receipt)),
                 Green or Verify => Revise(next, s.Stage, Green, s.Stage == Verify ? VerifyFailedNote : null, failure: failed ? receipt : null),
                 RedReview => RejectRedChange(next, receipt),
                 SelfReview => JudgeSelfReview(s, next, receipt, outcome),
@@ -848,7 +855,7 @@ public static partial class DesktopCodingPolicy
 
         var gaps = EvidenceGaps(s.Stage, receipt?.Coding);
         if (gaps.Count > 0 && redEdit is not null)
-            return ReviseRedEdit(next, redEdit);
+            return ReviseRedEdit(next, redEdit, $"The evidence is missing for: {string.Join(", ", gaps)}.");
         if (gaps.Count > 0)
             return Revise(next, s.Stage, s.Stage,
                 $"The receipt is missing evidence for: {string.Join(", ", gaps)}. Report each checklist item with the commands run and a summary of their output.",
@@ -914,7 +921,7 @@ public static partial class DesktopCodingPolicy
                 if (string.Equals(sha, s.RedTestsSha256, StringComparison.Ordinal))
                     return AfterGreen(next);
                 if (redEdit is not null)
-                    return ReviseRedEdit(next, redEdit);
+                    return ReviseRedEdit(next, redEdit, missing: null);
                 return Go(next with
                 {
                     ProposedRedTestsSha256 = sha,
@@ -986,8 +993,8 @@ public static partial class DesktopCodingPolicy
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         // A client that cannot answer red_tests_edited was asked the general question. Going on puts the red tests back.
-        if (c == "retry" && s is { Stage: Green, ProposedRedTestsSha256: not null, ProposedRedChangeReason: null })
-            return ApplyHumanResponse(s with { ProposedRedTestsSha256 = null }, timedOut, choice, answer, by, keepCounters)
+        if (c == "retry" && s.PendingWait.ReasonCode != RedTestsEdited && s is { Stage: Green, ProposedRedTestsSha256: not null, ProposedRedChangeReason: null })
+            return ApplyHumanResponse(s with { ProposedRedTestsSha256 = null, RedEditMissing = null }, timedOut, choice, answer, by, keepCounters)
                 with { LastNotes = RedTestsEditedNote, LastNotesBy = null };
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { Trigger: not null } loopSettle
             && DesktopLoopSettle.IsLoopWait(loopSettle, s.PendingWait))
@@ -1153,7 +1160,7 @@ public static partial class DesktopCodingPolicy
     {
         if (receipt is { Status: not ReceiptStatus.Failed, ReviewApproved: false, Coding.RedChangeRepeat: RedChangeCriterionBacked }
             && CanAsk(s) && s.ProposedRedTestsSha256 is not null)
-            return RedChangeWait(s);
+            return RedChangeWait(s with { RedEditMissing = null });
         var reviewerAsked = receipt is { Status: ReceiptStatus.Succeeded, ReviewApproved: false };
         var used = (s.Attempts.TryGetValue(Green, out var a) ? a : 0) + 1;
         if (!reviewerAsked || !s.IsAtLeastV2 || used < MaxRetriesFor(s, RedReview))
@@ -1176,8 +1183,13 @@ public static partial class DesktopCodingPolicy
            && !string.Equals(sha, red, StringComparison.Ordinal) && string.IsNullOrWhiteSpace(receipt.Coding.RedChangeReason)
             ? sha : null;
 
+    /// <summary>What is still open in a green result that did not succeed: its status and its own notes.</summary>
+    private static string NotCounted(string status, StepReceipt? receipt)
+        => receipt?.Notes is { Length: > 0 } notes ? $"{status} Its notes: \"{Truncate(notes.Trim(), 1_000)}\"" : status;
+
     /// <summary>Spends a green attempt on an unexplained change. Out of attempts, it is asked about and not debugged.</summary>
-    private static DesktopCodingState ReviseRedEdit(DesktopCodingState s, string sha)
+    /// <param name="missing">See <see cref="DesktopCodingState.RedEditMissing"/>.</param>
+    private static DesktopCodingState ReviseRedEdit(DesktopCodingState s, string sha, string? missing)
     {
         var used = (s.Attempts.TryGetValue(Green, out var a) ? a : 0) + 1;
         var result = $"{Green}|{Green}|{RedTestsEditedNote}";
@@ -1191,16 +1203,16 @@ public static partial class DesktopCodingPolicy
             AnsweredResultCode = null,
         };
         return CanAsk(s)
-            ? AskAboutRedEdit(next, sha, "retries_exhausted")
+            ? AskAboutRedEdit(next, sha, "retries_exhausted", missing)
             : Terminal(next, Escalate, RedTestsEdited, RedEditFact);
     }
 
     private const string RedEditFact = "The tests pass, but the tests written first were changed and no reason was given.";
 
     /// <summary>Asks about the change in <paramref name="sha"/>. A client that cannot answer that question gets the one for <paramref name="olderReason"/>.</summary>
-    private static DesktopCodingState AskAboutRedEdit(DesktopCodingState s, string sha, string olderReason)
+    private static DesktopCodingState AskAboutRedEdit(DesktopCodingState s, string sha, string olderReason, string? missing)
     {
-        var open = s with { ProposedRedTestsSha256 = sha, ProposedRedChangeReason = null };
+        var open = s with { ProposedRedTestsSha256 = sha, ProposedRedChangeReason = null, RedEditMissing = missing };
         return s.RedTestsEditedSupported
             ? RedChangeWait(open)
             : AskPerson(open, Green, olderReason,
@@ -1243,7 +1255,8 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>
     /// The person's answer to <see cref="RedChangeWait"/>. Anyone else's asks again. An approved change becomes the red
-    /// tests with no second review, and every later step is held to its hash. Restored tests start the attempts over.
+    /// tests with no second review, and every later step is held to its hash. The refusals before it no longer count. When the
+    /// result it came with did not count, green runs again for the rest. Restored tests start the attempts over.
     /// </summary>
     private static DesktopCodingState AfterRedChangeAnswer(DesktopCodingState s, string choice, string by)
     {
@@ -1251,7 +1264,7 @@ public static partial class DesktopCodingPolicy
         return choice switch
         {
             // The last notes are the refusal: not for the steps that go on with the approved change.
-            ChoiceApproveRedEdit => AcceptRedChange(s with { LastNotes = null, LastNotesBy = null }),
+            ChoiceApproveRedEdit => AfterApprovedRedChange(s),
             ChoiceRestoreRedTests => s with
             {
                 IsRevision = true,
@@ -1260,10 +1273,29 @@ public static partial class DesktopCodingPolicy
                 Attempts = new Dictionary<string, int>(),
                 ProposedRedTestsSha256 = null,
                 ProposedRedChangeReason = null,
+                RedEditMissing = null,
                 LastNotes = RedTestsKeptNote,
                 LastNotesBy = null,
             },
             _ => Terminal(s, Escalate, RedTestsEdited, "The person stopped this work."),
+        };
+    }
+
+    private static DesktopCodingState AfterApprovedRedChange(DesktopCodingState s)
+    {
+        var accepted = AcceptRedChange(s with
+        {
+            RedEditMissing = null,
+            LastNotes = null,
+            LastNotesBy = null,
+            // Measured failures keep their count: the approval says nothing about them.
+            Attempts = s.Attempts.Where(a => a.Key != Green).ToDictionary(a => a.Key, a => a.Value, StringComparer.Ordinal),
+        });
+        return s.RedEditMissing is null ? accepted : accepted with
+        {
+            Stage = Green,
+            IsRevision = true,
+            LastNotes = "The person approved the change to the red tests. Keep them as they are now. Still open: " + s.RedEditMissing,
         };
     }
 
@@ -1670,7 +1702,8 @@ public static partial class DesktopCodingPolicy
     /// <summary>Too many results were refused for something other than a measured failure. There is nothing to debug: the person decides.</summary>
     private static DesktopCodingState OutOfRefusals(DesktopCodingState s, string resumeAt, int used)
     {
-        var message = $"The implementation was not accepted {used.ToString(CultureInfo.InvariantCulture)} times for a reason other than failing tests."
+        // A run from before engine 21 may have failing tests in this count, so the text does not say why.
+        var message = $"The implementation was not accepted {used.ToString(CultureInfo.InvariantCulture)} times, so it is out of attempts."
                       + (s.LastTestsPassed == true ? " Its last test run passed." : string.Empty);
         return CanAsk(s)
             ? AskPerson(s, resumeAt, "retries_exhausted", message + LastResult(s) + " What should Tamma do differently?")

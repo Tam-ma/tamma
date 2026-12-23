@@ -456,7 +456,8 @@ missing hash, a rejected change to the red tests, or `failed` with no measured f
 A client gets `red_tests_edited` here only when it lists `red_tests_edited` in `capabilities` on `start`: the person can answer
 that question in it. Another client is asked `retries_exhausted` or `blocked` (`retry`, `abort`). The question names the
 changed tests, and `retry` sends `green` back to restore them; it approves nothing. A run that started before engine 21 counts as one
-without the capability. The question after `red_change_repeat` needs no capability, since only a client that knows it sends that value.
+without the capability. Approving accepts the change and clears the refusals, not the reply: unless that `green` succeeded with all its evidence, it runs again,
+held to the approved hash. The question after `red_change_repeat` needs no capability, since only a client that knows it sends that value.
 
 `red` also needs a non-empty `test_report` document (the run output). Desktop should take the
 counts and the hash from the test process and the files on disk, not from the model's text. At

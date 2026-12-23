@@ -64,7 +64,7 @@ The run pauses with `await_human`, kind `escalation`, reason `red_tests_edited`,
 | Option | What happens |
 |---|---|
 | `restore_red_tests` | The tests go back to how red wrote them, and green runs again with its attempts started over. |
-| `approve_red_edit` | The change is accepted without a second review: its hash becomes the red tests and `red_tests_changed` is set. The run goes on to refactor, or to verify when the refactor is done. Any other hash is treated as a new change and is reviewed again. |
+| `approve_red_edit` | The change is accepted without a second review: its hash becomes the red tests and `red_tests_changed` is set. The run goes on to refactor, or to verify when the refactor is done. Any other hash is treated as a new change and is reviewed again. The refusals before it no longer count; measured failures still do. |
 | `abort` | The run stops (`red_tests_edited`). |
 
 A child run, a v1 run and a client that does not send the value keep the usual path: back to green, and a settle on the last attempt.
@@ -78,7 +78,7 @@ From engine 21 a bug leads to debugging and a refusal does not. The two have a c
 
 When the refusals are used up:
 
-- **The tests pass, but the red tests were changed and no reason was given.** A v2 root run asks `red_tests_edited` with the three options above, about exactly the change in the last result, and only the person may answer. When green reports `blocked` like that, it asks at once.
+- **The tests pass, but the red tests were changed and no reason was given.** A v2 root run asks `red_tests_edited` with the three options above, about exactly the change in the last result, and only the person may answer. When green reports `blocked` like that, it asks at once. Approving accepts the change, not the reply: when green had not succeeded or its evidence was incomplete, it runs again with the approved tests and is told what is still open.
 - **Anything else.** A v2 root run asks `retries_exhausted`. The question says that the last test run passed when it did.
 - **A client that does not declare `red_tests_edited`** cannot answer the first question. It is asked `retries_exhausted` or `blocked` instead, with the same facts. `retry` sends green back to restore the tests, with the answer in the brief; it approves nothing.
 - **A child or a v1 run** cannot ask. It ends with `red_tests_edited`, `retries_exhausted` or `blocked`, and none of them says that the tests failed.

@@ -270,7 +270,8 @@ public class DesktopCodingBridgeTests
             ? "A test change was refused: waiting for you" : "Out of attempts: waiting for you");
         if (declared)
         {
-            (await AnswerAsync(r, P.ChoiceApproveRedEdit, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+            foreach (var by in new AnsweredBy?[] { AnsweredBy.Auto, null })
+                (await AnswerAsync(r, P.ChoiceApproveRedEdit, by)).Error.Should().Be("approval_requires_user");
             Execute((await AnswerAsync(r, P.ChoiceApproveRedEdit, AnsweredBy.User)).Value!, P.Refactor);
         }
         else Execute((await AnswerAsync(r, "retry", AnsweredBy.User)).Value!, P.Green).Brief.Should().Contain("Restore them");

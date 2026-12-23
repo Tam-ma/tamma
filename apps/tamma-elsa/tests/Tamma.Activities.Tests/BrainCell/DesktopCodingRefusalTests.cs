@@ -74,7 +74,8 @@ public class DesktopCodingRefusalTests
         again.RedTestsSha256.Should().Be(RedSha);
 
         var approved = P.ApplyHumanResponse(again, false, "approve_red_edit", null);
-        (approved.Stage, approved.RedTestsSha256, approved.RedTestsChanged).Should().Be((P.Refactor, LaterSha, true));
+        (approved.Stage, approved.RedTestsSha256, approved.RedTestsChanged)
+            .Should().Be((last == ReceiptStatus.Succeeded ? P.Refactor : P.Green, LaterSha, true));
         // Held to that change: an earlier one is not approved.
         Green(approved with { Stage = P.Green }, ReceiptStatus.Succeeded, true, ChangedSha).Stage.Should().Be(P.Green);
 
@@ -82,6 +83,67 @@ public class DesktopCodingRefusalTests
         (restored.Stage, restored.RedTestsSha256, restored.Attempts.Count).Should().Be((P.Green, RedSha, 0));
         P.StepFor(restored).Brief.Should().Contain("Restore them");
         P.ApplyHumanResponse(asked, false, "abort", null).ReasonCode.Should().Be("red_tests_edited");
+    }
+
+    [TestCase(ReceiptStatus.Blocked, "it is blocked")]
+    [TestCase(ReceiptStatus.Failed, "it failed")]
+    [TestCase(ReceiptStatus.NeedsRevision, "needs a revision")]
+    [TestCase(null, "evidence is missing for: red_tests_pass, design_followed")]
+    public void Approving_the_change_does_not_accept_a_result_that_did_not_count(ReceiptStatus? last, string missing)
+    {
+        var s = Green(Green(AtGreen(canAnswer: true), ReceiptStatus.Succeeded, true, ChangedSha), ReceiptStatus.Succeeded, true, ChangedSha);
+        s = P.Advance(s, last switch
+        {
+            null => W.OutcomeSucceeded, ReceiptStatus.Blocked => W.OutcomeBlocked, ReceiptStatus.Failed => W.OutcomeFailed, _ => W.OutcomeNeedsRevision,
+        }, P.ReceiptJsonFor(P.Green, new StepReceipt
+        {
+            Status = last ?? ReceiptStatus.Succeeded, TestsPassed = true, Notes = "No access to the fixture.", Coding = new CodingReceipt { RedTestsSha256 = LaterSha },
+        }));
+        s.PendingWait!.ReasonCode.Should().Be("red_tests_edited");
+
+        s = P.ApplyHumanResponse(s, false, "approve_red_edit", null);
+        (s.Stage, s.RedTestsSha256, s.PendingWait).Should().Be((P.Green, LaterSha, null));
+        var brief = P.StepFor(s).Brief;
+        brief.Should().Contain("approved the change to the red tests").And.Contain(missing);
+        if (last is not null) brief.Should().Contain("No access to the fixture.");
+
+        // Held to the approved change: it passes as it is, another one is refused.
+        Green(s, ReceiptStatus.Succeeded, true, LaterSha).Stage.Should().Be(P.Refactor);
+        Green(s, ReceiptStatus.Succeeded, true, RedSha).Stage.Should().Be(P.Green);
+    }
+
+    [Test]
+    public void An_approved_result_that_counted_keeps_its_checks_and_documents()
+    {
+        var s = Green(Green(AtGreen(canAnswer: true), ReceiptStatus.Succeeded, true, ChangedSha), ReceiptStatus.Succeeded, true, ChangedSha);
+        var receipt = BrainCellWire.Deserialize<StepReceipt>(Receipt(P.Green, ReceiptStatus.Succeeded, true, LaterSha))!;
+        receipt.Documents.Add(new DocumentSummary { Kind = DocumentKind.Patch, Sha256 = new string('d', 64), ByteLen = 10 });
+        s = P.ApplyHumanResponse(P.Advance(s, W.OutcomeSucceeded, P.ReceiptJsonFor(P.Green, receipt)), false, "approve_red_edit", null);
+        s.Stage.Should().Be(P.Refactor);
+        s.Checks.Select(c => c.Id).Should().Equal(P.RequiredChecks(P.Green));
+        s.Documents.Should().ContainSingle().Which.Kind.Should().Be("patch");
+    }
+
+    [Test]
+    public void An_approval_clears_the_refusals_and_not_the_measured_failures()
+    {
+        var s = Edited(Fail(Fail(AtGreen(debug: true, canAnswer: true))) with { RefactorDone = true }, ReceiptStatus.Succeeded);
+        s = P.ApplyHumanResponse(s, false, "approve_red_edit", null);
+        s.Stage.Should().Be(P.Verify);
+        s.Attempts.Should().Equal(new Dictionary<string, int> { [P.GreenFailures] = 2 });
+
+        var lint = P.Advance(s, W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: "lint"));
+        (lint.Stage, lint.PendingWait).Should().Be((P.Green, null), "one refusal since the approval");
+        P.Advance(s, W.OutcomeNeedsRevision, Verify(tests: false, failedCheck: null)).Stage.Should().Be(P.Debug, "the third measured failure");
+    }
+
+    [Test]
+    public void The_retry_of_the_older_question_is_no_choice_at_the_new_one()
+    {
+        var asked = Edited(AtGreen(canAnswer: true), ReceiptStatus.Succeeded);
+        var s = P.ApplyHumanResponse(asked, false, "retry", "Go on.", DesktopLoopSettle.ByOrchestrator);
+        s.PendingWait!.ReasonCode.Should().Be("red_tests_edited");
+        s.ProposedRedTestsSha256.Should().Be(ChangedSha, "the question is still about the change");
     }
 
     [Test]
@@ -141,7 +203,7 @@ public class DesktopCodingRefusalTests
             s = reply(s);
             s.Stage.Should().Be(P.Green);
             s.PendingWait!.ReasonCode.Should().Be("retries_exhausted");
-            s.PendingWait.Question.Should().Contain("other than failing tests").And.NotContain("were changed");
+            s.PendingWait.Question.Should().Contain("was not accepted 3 times").And.NotContain("were changed");
             P.ApplyHumanResponse(s, false, "retry", "Commit it.").Attempts.Should().BeEmpty();
         }
     }
@@ -183,6 +245,32 @@ public class DesktopCodingRefusalTests
         if (!failFirst) s = Fail(s);
         (s.Stage, s.PendingWait).Should().Be((P.Green, null));
         P.StepFor(s).Brief.Should().Contain("## Revision 3");
+    }
+
+    /// <summary>Every order of refusals and failing runs comes to a question or to debugging within both limits together.</summary>
+    [Test]
+    public void Refusals_and_failures_in_any_order_come_to_an_end()
+    {
+        const int bound = 2 * P.DefaultMaxGreenAttempts - 1;
+        foreach (var debug in new[] { false, true })
+        for (var order = 0; order < 1 << bound; order++)
+        {
+            var s = AtGreen(debug: debug, canAnswer: true);
+            int refusals = 0, failures = 0;
+            for (var i = 0; i < bound && s.PendingWait is null && s.Stage == P.Green; i++)
+            {
+                if ((order >> i & 1) == 0) { refusals++; s = Green(s, ReceiptStatus.Succeeded, true, ChangedSha); }
+                else { failures++; s = Fail(s); }
+            }
+            var why = $"order {order}: {refusals} refusals, {failures} failures";
+            if (failures == P.DefaultMaxGreenAttempts)
+                (debug ? s.Stage : s.PendingWait?.ReasonCode).Should().Be(debug ? P.Debug : "needs_debug", why);
+            else
+            {
+                refusals.Should().Be(P.DefaultMaxGreenAttempts, why);
+                s.PendingWait!.ReasonCode.Should().Be("red_tests_edited", why);
+            }
+        }
     }
 
     [TestCase(false)]
