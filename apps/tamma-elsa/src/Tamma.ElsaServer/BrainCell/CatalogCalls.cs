@@ -54,8 +54,9 @@ public sealed class StepReceiptCall
 /// <param name="MaxChars">Free text of 1 to this many characters, before and after filling. Without it a <c>text</c> is a branch name (<see cref="CatalogCalls.IsRef"/>).</param>
 /// <param name="Item">Of a <c>data</c> param: the fields of one entry of the list. The client checks them.</param>
 /// <param name="Min">Of a <c>whole_number</c>: the smallest one.</param>
+/// <param name="FillOnly">Only <c>{"fill": "{stage.field}"}</c>, with nothing around it: the value is what an earlier stage handed back, never one from the spec.</param>
 internal sealed record CallParam(string Type, bool Fill = false, IReadOnlyList<string>? Values = null, bool Required = false, int? MaxChars = null,
-    IReadOnlyDictionary<string, ItemField>? Item = null, int Min = 1);
+    IReadOnlyDictionary<string, ItemField>? Item = null, int Min = 1, bool FillOnly = false);
 
 /// <param name="Type"><c>text</c>, <c>text_list</c>, <c>number</c>, <c>id</c> (a text or a whole number), <c>id_list</c>, or <c>list</c> with <paramref name="Item"/>.</param>
 /// <param name="Pattern">The regular expression the whole text matches.</param>
@@ -99,6 +100,9 @@ public static partial class CatalogCalls
 
     /// <summary>Waits for the checks of a pull request, however long they take.</summary>
     public const string PrChecksWait = "forge.pr.checks.wait";
+
+    /// <summary>Takes down a preview environment. The client refuses one that Tamma did not create.</summary>
+    public const string PreviewTeardown = "preview.teardown";
 
     public const int MaxId = 100;
     private const string DeadlineMinutes = "deadline_minutes";
@@ -184,6 +188,11 @@ public static partial class CatalogCalls
                     ["pr"] = new("id", Fill: true, MaxChars: MaxId), [DeadlineMinutes] = new("whole_number"),
                 },
                 Results: new CallResult[] { new("passed"), new("checks_failed"), new("still_running", DeadlineMinutes) }),
+            new(PreviewTeardown, SinceEngine: BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecPreviewTeardown],
+                Params: new Dictionary<string, CallParam>(StringComparer.Ordinal)
+                {
+                    ["environment_id"] = new("text", Fill: true, Required: true, MaxChars: MaxId, FillOnly: true),
+                }),
             new("worktree.create", SinceEngine: DataCallsEngine),
             new("worktree.remove.clean", SinceEngine: DataCallsEngine),
         },
@@ -281,6 +290,7 @@ public static partial class CatalogCalls
         static JsonObject DescribeParam(CallParam p)
         {
             var param = new JsonObject { ["type"] = p.Type, ["required"] = p.Required, ["fill"] = p.Fill };
+            if (p.FillOnly) param["fill_only"] = true;
             if (p.Type == "whole_number") param["min"] = p.Min;
             if (p.MaxChars is { } max) param["max_chars"] = max;
             if (p.Values is { } values) param["values"] = new JsonArray(values.Select(v => (JsonNode)v).ToArray());

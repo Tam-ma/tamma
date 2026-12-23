@@ -27,7 +27,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   `--capability full_v3`; without it the bridge runs it as v2, as a live cell does. A dry run
   declares `for_each` by itself when the flow, or one it may start, uses it; a sandbox script needs it in its own `start.capabilities` for a flow that uses it.
   The same goes for `calls_and_fill` with `call`, `after`, `fill` and `questions_from`, and for `seats`,
-  for `for_each_flows` when a stage has both `for_each` and `sub_flow`, for `stage_prompts` with `prompt`, for `data_calls` with the calls that need it, for `release_publish` with `git.release.publish`, for `read_only_steps` with `read_only`, and for `pr_delivery` with `merge_pull_request` or `forge.pr.checks.wait`.
+  for `for_each_flows` when a stage has both `for_each` and `sub_flow`, for `stage_prompts` with `prompt`, for `data_calls` with the calls that need it, for `release_publish` with `git.release.publish`, for `read_only_steps` with `read_only`, for `pr_delivery` with `merge_pull_request` or `forge.pr.checks.wait`, and for `preview_teardown` with `preview.teardown`.
   The runner has no prompt store: a step's `prompt` has stand-in texts.
   `--input` (repeatable) sets one of the flow's `inputs`. An input that is left out gets its value from the
   `--label`s when it has `from_labels`, else the first value the flow lists. In a script or a recording they

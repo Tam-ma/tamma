@@ -429,14 +429,17 @@ public class CatalogFlowRunnerTests
     }
 
     [Test]
-    public async Task Dry_run_waits_for_checks_and_merges()
+    public async Task Dry_run_waits_for_checks_merges_and_takes_a_preview_down()
     {
         var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
             { "stages": [
                 { "stage_id": "wait", "title": "Wait", "role": "developer", "kind": "bookkeeping",
                   "call": {"type": "tracker_action", "key": "forge.pr.checks.wait"},
                   "result": ["passed", "checks_failed"], "routes": {"passed": "next", "checks_failed": "escalate"} },
-                { "stage_id": "merge", "title": "Merge", "role": "developer", "kind": "bookkeeping", "call": {"type": "git_action", "key": "merge_pull_request"} } ] }
+                { "stage_id": "merge", "title": "Merge", "role": "developer", "kind": "bookkeeping", "call": {"type": "git_action", "key": "merge_pull_request"} },
+                { "stage_id": "deploy", "title": "Deploy", "role": "developer", "kind": "work", "output": {"local": {"env": {"max_chars": 100}}} },
+                { "stage_id": "down", "title": "Down", "role": "developer", "kind": "bookkeeping", "reads_stages": ["deploy"],
+                  "call": {"type": "tracker_action", "key": "preview.teardown", "params": {"environment_id": {"fill": "{deploy.env}"}}} } ] }
             """)!;
         var (code, output, err) = await RunAsync("dry-run", "--definition", WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec));
         code.Should().Be(0, err + output);

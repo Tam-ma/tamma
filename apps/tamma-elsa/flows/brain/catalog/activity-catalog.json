@@ -290,7 +290,8 @@
       "inputs_added": [],
       "spec_fields_added": [
         "git_action merge_pull_request",
-        "tracker_action forge.pr.checks.wait"
+        "tracker_action forge.pr.checks.wait",
+        "tracker_action preview.teardown"
       ]
     }
   ],
@@ -2414,6 +2415,21 @@
                 "tamma:test",
                 "tamma:ui-bug"
               ]
+            }
+          }
+        },
+        {
+          "key": "preview.teardown",
+          "since_engine": 18,
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "environment_id": {
+              "type": "text",
+              "required": true,
+              "fill": true,
+              "fill_only": true,
+              "max_chars": 100
             }
           }
         },

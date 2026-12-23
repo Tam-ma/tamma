@@ -2390,6 +2390,12 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string PrDelivery = "pr_delivery";
 
+    /// <summary>
+    /// The client makes the call <c>preview.teardown</c>. One without it cannot, so the cell does not start a flow
+    /// that takes a preview down for it.
+    /// </summary>
+    public const string PreviewTeardown = "preview_teardown";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }

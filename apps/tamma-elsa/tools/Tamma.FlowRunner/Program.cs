@@ -135,7 +135,9 @@ public static class Program
                 // It does nothing at all, so it also changes nothing.
                 var readOnly = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsReadOnly(spec));
                 var prDelivery = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsPrDelivery(spec));
+                var teardown = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.TearsDownPreview(spec));
                 var capabilities = options.Capabilities
+                    .Union(teardown ? new[] { BrainCellCapabilities.PreviewTeardown } : Array.Empty<string>())
                     .Union(prDelivery ? new[] { BrainCellCapabilities.PrDelivery } : Array.Empty<string>())
                     .Union(readOnly ? new[] { BrainCellCapabilities.ReadOnlySteps } : Array.Empty<string>())
                     .Union(releases ? new[] { BrainCellCapabilities.ReleasePublish } : Array.Empty<string>())

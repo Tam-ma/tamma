@@ -17,7 +17,7 @@ using static Tamma.Activities.Tests.BrainCell.SampleSubFlows;
 
 namespace Tamma.Activities.Tests.BrainCell;
 
-/// <summary>Merging the run's pull request on the code host and waiting for its checks, engine 18.</summary>
+/// <summary>Merging the run's pull request on the code host, waiting for its checks, and taking a preview down, engine 18.</summary>
 [TestFixture]
 [Category(ElsaRuntimeHarness.Category)]
 public class BrainCellPrDeliveryTests
@@ -42,6 +42,54 @@ public class BrainCellPrDeliveryTests
         step.MaxRetries.Should().Be(0);
         foreach (var name in new[] { "pr", "commit", "method", "base_ref" })
             Refused("has no param", "", Call("merge", $"\"type\": \"git_action\", \"key\": \"merge_pull_request\", \"params\": {{\"{name}\": \"x\"}}"));
+    }
+
+    // ── taking a preview down ───────────────────────────────────────────
+
+    private const string Env = """{"environment_id": {"fill": "{deploy.env}"}}""";
+    private static readonly string Deploy = S("deploy", """ "output": {"local": {"env": {"max_chars": 100}}} """);
+    private static string Teardown(string? parameters = Env, string fields = """ "reads_stages": ["deploy"] """)
+        => Call("down", $"\"type\": \"tracker_action\", \"key\": \"preview.teardown\"{(parameters is null ? "" : $", \"params\": {parameters}")}", fields);
+
+    [Test]
+    public void A_teardown_sends_where_the_id_is_and_is_never_made_twice()
+    {
+        const string retries = """ "reads_stages": ["deploy"], "max_retries": 3 """;
+        Accepted("", Deploy, Teardown(fields: retries));
+        var step = CatalogFlowPolicy.StepFor(Send(Begin(null, "", Deploy, Teardown(fields: retries))));
+        BrainCellWire.Serialize(step.ExactCalls.Single()).Should().Be(
+            """{"type":"tracker_action","action":"preview.teardown","params":{"environment_id":{"fill":"{deploy.env}"}}}""");
+        step.MaxRetries.Should().Be(0);
+        Accepted("", Deploy, Teardown(fields: """ "reads_stages": ["deploy"], "finally": true """));
+    }
+
+    [TestCase("\"env-1\"")]
+    [TestCase("12")]
+    [TestCase("null")]
+    [TestCase("""{"fill": "env-1"}""")]
+    [TestCase("""{"fill": "{input.env}"}""")]
+    [TestCase("""{"fill": "env-{deploy.env}"}""")]
+    [TestCase("""{"fill": "{deploy.env}{deploy.env}"}""")]
+    [TestCase("""{"fill": " {deploy.env}"}""")]
+    [TestCase("""{"from": "deploy.env"}""")]
+    public void Its_id_is_only_ever_what_an_earlier_stage_handed_back(string id)
+        => Refused("param 'environment_id' of preview.teardown is", """ "inputs": {"env": ["env-1", "env-2"]} """, Deploy, Teardown($"{{\"environment_id\": {id}}}"));
+
+    [Test]
+    public void Its_id_is_needed_and_must_be_one_the_stage_reads()
+    {
+        Refused("needs param 'environment_id'", "", Deploy, Teardown(null));
+        Refused("not in reads_stages", "", Deploy, Teardown(fields: ""));
+        Refused("does not declare in its output", "", S("deploy"), Teardown());
+    }
+
+    [Test]
+    public void A_refused_teardown_is_no_refused_delivery()
+    {
+        var at = Send(Begin(null, "", Deploy, Teardown()));
+        Send(at, action: ActionOutcome.Done, role: null).TerminalKind.Should().Be(DesktopDirectiveKinds.Complete);
+        Ended(Send(at, ReceiptStatus.Failed, action: ActionOutcome.Denied, role: null), DesktopDirectiveKinds.Escalate, "blocked");
+        Ended(Send(at, ReceiptStatus.Failed, role: null), DesktopDirectiveKinds.Escalate, "stage_failed");
     }
 
     // ── what the wait sends ─────────────────────────────────────────────
@@ -141,7 +189,7 @@ public class BrainCellPrDeliveryTests
     [Test]
     public void Only_a_flow_with_these_calls_needs_engine_18()
     {
-        foreach (var stages in new[] { new[] { Merge }, new[] { Wait(), Fix } })
+        foreach (var stages in new[] { new[] { Merge }, new[] { Wait(), Fix }, new[] { Deploy, Teardown() } })
         {
             CatalogFlowPolicy.RequiredEngine(Flow("", stages)).Should().Be(18);
             IReadOnlyList<BrainFlowProblem> ProblemsAt(int engine)
@@ -164,14 +212,17 @@ public class BrainCellPrDeliveryTests
             """{"key":"merge_pull_request","since_engine":18,"changes_something":true,"delivers":true,"params":{}}""");
         Key("tracker_action", "forge.pr.checks.wait").ToJsonString().Should().Be(
             """{"key":"forge.pr.checks.wait","since_engine":18,"changes_something":false,"delivers":false,"params":{"deadline_minutes":{"type":"whole_number","required":false,"fill":false,"min":1},"pr":{"type":"id","required":false,"fill":true,"max_chars":100}},"results":[{"result":"passed"},{"result":"checks_failed"},{"result":"still_running","needs_param":"deadline_minutes"}]}""");
+        Key("tracker_action", "preview.teardown").ToJsonString().Should().Be(
+            """{"key":"preview.teardown","since_engine":18,"changes_something":true,"delivers":false,"params":{"environment_id":{"type":"text","required":true,"fill":true,"fill_only":true,"max_chars":100}}}""");
     }
 
-    [Test]
-    public void The_readme_example_is_a_valid_flow()
+    [TestCase("## Merging a pull request")]
+    [TestCase("## Taking a preview down")]
+    public void The_readme_example_is_a_valid_flow(string heading)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (!System.IO.File.Exists(Path.Combine(dir!.FullName, "flows", "brain", "README.md"))) dir = dir.Parent;
-        var spec = System.IO.File.ReadAllText(Path.Combine(dir.FullName, "flows", "brain", "README.md")).Split("## Merging a pull request")[1].Split("```json")[1].Split("```")[0];
+        var spec = System.IO.File.ReadAllText(Path.Combine(dir.FullName, "flows", "brain", "README.md")).Split(heading)[1].Split("```json")[1].Split("```")[0];
         CatalogFlowPolicy.ValidateSpec(spec).Should().BeEmpty();
         CatalogFlowPolicy.RequiredEngine(spec).Should().Be(18);
     }
@@ -221,6 +272,20 @@ public class BrainCellPrDeliveryTests
         NeedsUpdate(await TryStartAsync("plan", "calls_and_fill", "data_calls"));
         (await TryStartAsync("plan", "calls_and_fill", "pr_delivery")).Ok.Should().BeTrue("neither works on a list, so data_calls is not needed");
         NeedsUpdate(await TryStartAsync("plan", "calls_and_fill", "data_calls"));
+    }
+
+    [Test]
+    public async Task A_client_without_preview_teardown_starts_no_run_that_needs_it([Values] bool inChild)
+    {
+        var flow = Flow("", Deploy, Teardown());
+        _cell = await BuildCellAsync(_pool = CellPool.Saas, inChild
+            ? new[] { SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-child"))), SampleSubFlows.File("sample-child", flow) }
+            : new[] { SampleSubFlows.File("plan", flow) });
+
+        static void NeedsUpdate(BrainCellResult<InternalCellDirectiveResponse> res) => (res.StatusCode, res.Error).Should().Be((422, "client_update_required"));
+        NeedsUpdate(await TryStartAsync("plan", "calls_and_fill", "data_calls", "pr_delivery"));
+        (await TryStartAsync("plan", "calls_and_fill", "preview_teardown")).Ok.Should().BeTrue("the two capabilities are apart");
+        NeedsUpdate(await TryStartAsync("plan", "calls_and_fill", "data_calls", "pr_delivery"));
     }
 
     private async Task<(long Deleted, int Closed)> SweepAsync() => (await RetainAsync(), await CloseParkedAsync());

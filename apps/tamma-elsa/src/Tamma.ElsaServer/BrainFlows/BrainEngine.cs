@@ -114,6 +114,9 @@ public static class BrainEngine
     public const string SpecPrMerge = "git_action merge_pull_request";
     public const string SpecPrChecksWait = "tracker_action forge.pr.checks.wait";
 
+    /// <summary>The call that takes a preview environment down.</summary>
+    public const string SpecPreviewTeardown = "tracker_action preview.teardown";
+
     /// <summary>
     /// The engine version that introduced a field of the declarative catalog spec. An older cell
     /// drops a field it does not know without saying so, so a definition must declare the engine.
@@ -158,6 +161,7 @@ public static class BrainEngine
         [SpecReadOnly] = 17,
         [SpecPrMerge] = 18,
         [SpecPrChecksWait] = 18,
+        [SpecPreviewTeardown] = 18,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>

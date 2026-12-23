@@ -22,7 +22,7 @@ public static partial class CatalogFlowPolicy
     /// <summary>True for a version whose client must know the calls of <see cref="BrainFlows.BrainEngine.SpecDataCalls"/>, or a later one on such a list.</summary>
     public static bool NeedsDataCalls(CatalogFlowSpec spec)
         => spec.Stages.SelectMany(CallsOf).Any(c => c.Known?.SinceEngine >= BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecDataCalls]
-            && !IsPrDelivery(c));
+            && !IsPrDelivery(c) && c.Key != CatalogCalls.PreviewTeardown);
 
     /// <summary>True for a version that publishes a release.</summary>
     public static bool PublishesRelease(CatalogFlowSpec spec)
@@ -30,6 +30,9 @@ public static partial class CatalogFlowPolicy
 
     /// <summary>True for a version that merges a pull request on the code host or waits for the checks of one.</summary>
     public static bool NeedsPrDelivery(CatalogFlowSpec spec) => spec.Stages.SelectMany(CallsOf).Any(IsPrDelivery);
+
+    /// <summary>True for a version that takes a preview environment down.</summary>
+    public static bool TearsDownPreview(CatalogFlowSpec spec) => spec.Stages.SelectMany(CallsOf).Any(c => c.Key == CatalogCalls.PreviewTeardown);
 
     private static bool IsPrDelivery(CatalogCall call) => call.Key is CatalogCalls.PrMerge or CatalogCalls.PrChecksWait;
 
@@ -258,6 +261,11 @@ public static partial class CatalogFlowPolicy
                 error($"{at} names a gate, which has no list");
             return;
         }
+        if (param.FillOnly && !IsOneStageField(value))
+        {
+            error($"{at} is {{\"fill\": \"{{stage.field}}\"}}, and nothing else: the value comes from an earlier stage");
+            return;
+        }
         if (value.ValueKind == JsonValueKind.Object)
         {
             if (!param.Fill)
@@ -304,6 +312,12 @@ public static partial class CatalogFlowPolicy
                 break;
         }
     }
+
+    /// <summary>One placeholder of a stage and no other text. An input is a value of the spec, so it does not count.</summary>
+    private static bool IsOneStageField(JsonElement value)
+        => value.ValueKind == JsonValueKind.Object && value.EnumerateObject().Count() == 1 && value.TryGetProperty("fill", out var fill)
+           && fill.ValueKind == JsonValueKind.String && fill.GetString() is { } text
+           && CatalogPlaceholders.Read(text) is [{ Stage: { } stage } only] && text == $"{{{stage}.{only.Name}}}";
 
     // ── Dry runs ────────────────────────────────────────────────────────
 

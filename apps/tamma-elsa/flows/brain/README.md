@@ -945,6 +945,28 @@ Without them: `422 client_update_required`, no run is made, and the catalog leav
 The client must declare the capability `pr_delivery`, next to `calls_and_fill`, also when only a child flow has one of these calls.
 They need no `data_calls`. Without it: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
 
+## Taking a preview down (`preview.teardown`, engine 18)
+
+```json
+{
+  "stages": [
+    { "stage_id": "preview", "title": "Start a preview", "role": "devops", "kind": "work",
+      "output": { "local": { "environment": { "max_chars": 100 } } } },
+    { "stage_id": "remove", "title": "Remove the preview", "role": "devops", "kind": "bookkeeping", "reads_stages": ["preview"],
+      "call": { "type": "tracker_action", "key": "preview.teardown", "params": { "environment_id": { "fill": "{preview.environment}" } } } }
+  ]
+}
+```
+
+- `environment_id` is required, and is exactly one `{stage.field}` that an earlier stage handed back: 1 to 100 characters after
+  filling. A literal id, an input and any text around the placeholder are refused.
+- The cell never sees the id. The client checks that Tamma created this preview, and refuses any other.
+- It changes something and delivers nothing, so nothing repeats it by itself, a "no" takes `denied`, and it may be on a `finally`
+  or `only_on_fail` stage.
+
+The client must declare the capability `preview_teardown`, next to `calls_and_fill`, also when only a child flow has this call. It is
+apart from `pr_delivery`. Without it: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
+
 ## The workflow catalog
 
 `POST /internal/brain/v1/workflows/catalog`, signed like the other routes, lists the flows this client may start.
