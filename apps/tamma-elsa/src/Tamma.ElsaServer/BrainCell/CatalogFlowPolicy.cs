@@ -522,7 +522,7 @@ public static partial class CatalogFlowPolicy
         }
         catch (JsonException ex)
         {
-            errors.Add($"catalog spec JSON is invalid: {ex.Message}");
+            errors.Add($"catalog spec JSON is invalid: {UnreadableStage(specJson)}{ex.Message}");
             return errors;
         }
 

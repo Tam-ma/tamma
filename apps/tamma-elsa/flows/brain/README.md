@@ -143,6 +143,10 @@ which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
 when a file's `requires.engine` is lower than what it uses.
 
+**A version that says it needs engine 17 or later may not have a field the engine does not know**, in the spec, a stage or an
+object inside a stage. The refusal names the stage and the field, such as `stage 'inspect': there is no field 'readonly'`, so a
+misspelled field is never left out in silence. In an older version an unknown field of the spec, a stage or `on_fail` is still ignored.
+
 A cell does not seed a version that needs a newer engine. When a cell is rolled back to an older
 image, runs pinned to versions it cannot run are left suspended: the bridge answers
 `409 needs_newer_cell` with `required_engine`. The parked-run sweep and retention skip them. A
