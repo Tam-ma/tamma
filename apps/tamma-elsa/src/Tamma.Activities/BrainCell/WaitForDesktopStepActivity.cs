@@ -60,6 +60,9 @@ public class WaitForDesktopStepActivity : Activity
     private const string StepWaitStartedAtMsProperty = "Tamma:BrainCell:StepWaitStartedAtMs";
     private const string RequiredFlagsProperty = "Tamma:BrainCell:RequiredFlags";
 
+    /// <summary>The actions the step asks for, fixed when it is handed out.</summary>
+    private const string ActionKeysProperty = "ActionKeys";
+
     public const string FlagTestsPassed = "tests_passed";
     public const string FlagLintPassed = "lint_passed";
     public const string FlagReviewApproved = "review_approved";
@@ -146,6 +149,7 @@ public class WaitForDesktopStepActivity : Activity
         context.SetProperty(
             RequiredFlagsProperty,
             string.Join(",", RequiredFlagsFor(stepJson, context.WorkflowExecutionContext.Workflow.Identity.DefinitionId)));
+        context.SetProperty(ActionKeysProperty, string.Join(",", ActionKeysOf(stepJson)));
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
         {
             BookmarkName = StepBookmarkName,
@@ -157,6 +161,7 @@ public class WaitForDesktopStepActivity : Activity
             StageId = stage,
             BookmarkId = bookmark.Id,
             StepJson = stepJson,
+            SentAtMs = (context.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds(),
         });
         StartWait(context, stage, "step", null);
         _logger?.LogInformation("Brain step {Stage}: suspended awaiting the client receipt", stage);
@@ -180,6 +185,12 @@ public class WaitForDesktopStepActivity : Activity
 
         EndWait(context, stage, outcome);
         var (actionKey, actionOutcome) = ExtractActionFields(receipt, outcome);
+        if (actionKey is not null || actionOutcome is not null)
+        {
+            // What the step asked for goes on record, not what the client calls it. With several actions the client says which one.
+            var own = (context.GetProperty<string>(ActionKeysProperty) ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries);
+            actionKey = own.Length == 1 ? own[0] : own.FirstOrDefault(k => k == actionKey);
+        }
         if (actionKey is not null || actionOutcome is not null)
         {
             DesktopEventLedger.Append(
@@ -511,6 +522,17 @@ public class WaitForDesktopStepActivity : Activity
                 return true;
         }
         return false;
+    }
+
+    /// <summary>The actions a step asks for: the <c>action_key</c> or <c>action</c> of each of its calls that has one.</summary>
+    private static IEnumerable<string> ActionKeysOf(string stepJson)
+    {
+        using var doc = JsonDocument.Parse(stepJson);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("exact_calls", out var calls) || calls.ValueKind != JsonValueKind.Array)
+            return Array.Empty<string>();
+        return calls.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.Object)
+            .Select(c => (c.TryGetProperty("action_key", out var key) || c.TryGetProperty("action", out key)) && key.ValueKind == JsonValueKind.String ? key.GetString() : null)
+            .OfType<string>().Distinct(StringComparer.Ordinal).ToList();
     }
 
     private static (string? ActionKey, string? ActionOutcome) ExtractActionFields(string? receiptJson, string routedOutcome)

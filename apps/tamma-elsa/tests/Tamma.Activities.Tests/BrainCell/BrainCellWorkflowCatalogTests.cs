@@ -22,7 +22,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class BrainCellWorkflowCatalogTests
 {
     private const string Push = """ "call": {"type": "git_action", "key": "push"} """;
-    private static readonly string[] AllCapabilities = { "full_v3", "for_each", "calls_and_fill", "seats", "for_each_flows", "stage_prompts", "data_calls", "release_publish", "read_only_steps" };
+    private static readonly string[] AllCapabilities = { "full_v3", "for_each", "calls_and_fill", "seats", "for_each_flows", "stage_prompts", "data_calls", "release_publish", "read_only_steps", "pr_delivery", "preview_teardown" };
 
     private CellPool _pool;
     private TestCell _cell = null!;
@@ -195,6 +195,23 @@ public class BrainCellWorkflowCatalogTests
             SampleSubFlows.File("sample-child", Flow("", S("look", prompt))));
         (await CatalogAsync()).Keys.Should().Equal("adr", "plan", "research");
         (await CatalogAsync(capabilities: AllCapabilities.Where(c => c != "stage_prompts").ToArray())).Keys.Should().Equal("adr");
+    }
+
+    [Test]
+    public async Task A_client_without_pr_delivery_sees_no_flow_that_needs_it_also_in_a_child()
+    {
+        const string wait = """
+            "call": {"type": "tracker_action", "key": "forge.pr.checks.wait"}, "result": ["passed", "checks_failed"], "routes": {"passed": "next", "checks_failed": "escalate"}
+            """;
+        await CellAsync(
+            SampleSubFlows.File("adr", Flow("", S("a"))),
+            SampleSubFlows.File("plan", Flow("", S("a", wait, "bookkeeping"), S("b"))),
+            SampleSubFlows.File("research", Flow("", S("first"), Sub("run", "sample-child", Plain))),
+            SampleSubFlows.File("sample-child", Flow("", S("m", """ "call": {"type": "git_action", "key": "merge_pull_request"} """, "bookkeeping"))));
+        var all = await CatalogAsync();
+        all.Keys.Should().Equal("adr", "plan", "research");
+        (all["plan"].DeliversChanges, all["research"].DeliversChanges).Should().Be((false, true), "waiting changes nothing and merging does");
+        (await CatalogAsync(capabilities: AllCapabilities.Where(c => c != "pr_delivery").ToArray())).Keys.Should().Equal("adr");
     }
 
     [Test]

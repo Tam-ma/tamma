@@ -21,11 +21,23 @@ public static partial class CatalogFlowPolicy
 
     /// <summary>True for a version whose client must know the calls of <see cref="BrainFlows.BrainEngine.SpecDataCalls"/>, or a later one on such a list.</summary>
     public static bool NeedsDataCalls(CatalogFlowSpec spec)
-        => spec.Stages.SelectMany(CallsOf).Any(c => c.Known?.SinceEngine >= BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecDataCalls]);
+        => spec.Stages.SelectMany(CallsOf).Any(c => c.Known?.SinceEngine >= BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecDataCalls]
+            && !IsPrDelivery(c) && c.Key != CatalogCalls.PreviewTeardown);
 
     /// <summary>True for a version that publishes a release.</summary>
     public static bool PublishesRelease(CatalogFlowSpec spec)
         => spec.Stages.SelectMany(CallsOf).Any(c => c.Key == CatalogCalls.ReleasePublish);
+
+    /// <summary>True for a version that merges a pull request on the code host or waits for the checks of one.</summary>
+    public static bool NeedsPrDelivery(CatalogFlowSpec spec) => spec.Stages.SelectMany(CallsOf).Any(IsPrDelivery);
+
+    /// <summary>True for a version that takes a preview environment down.</summary>
+    public static bool TearsDownPreview(CatalogFlowSpec spec) => spec.Stages.SelectMany(CallsOf).Any(c => c.Key == CatalogCalls.PreviewTeardown);
+
+    private static bool IsPrDelivery(CatalogCall call) => call.Key is CatalogCalls.PrMerge or CatalogCalls.PrChecksWait;
+
+    /// <summary>The step of this stage waits for a pull request's checks: it may take days, and nothing is wrong with the client.</summary>
+    internal static bool WaitsForChecks(CatalogStageSpec? stage) => stage?.Call?.Key == CatalogCalls.PrChecksWait;
 
     /// <summary>The stage has a call that must not happen twice by itself.</summary>
     private static bool CallsChange(CatalogStageSpec stage) => CallsOf(stage).Any(c => c.Changes);
@@ -225,6 +237,15 @@ public static partial class CatalogFlowPolicy
             if (given.TryGetValue(name, out var value)) ValidateParam(spec, stage, value, param, $"param '{name}' of {known.Key}", error);
             else if (param.Required) error($"{known.Key} needs param '{name}'");
         }
+
+        if (known.Results is not { } results) return;
+        // The receipt has one result, and after reports only whether a call is done.
+        if (stage.Call is null) error($"{known.Key} reports a result, so it cannot be in after");
+        if (stage.ForEach is not null) error($"{known.Key} cannot be used with for_each");
+        var possible = results.Where(r => r.NeedsParam is null || given.ContainsKey(r.NeedsParam)).Select(r => r.Result).ToList();
+        if (stage.Call is not null && (stage.Result is null || !possible.ToHashSet(StringComparer.Ordinal).SetEquals(stage.Result)))
+            error($"a stage with {known.Key} declares the result {string.Join(", ", possible)}"
+                + string.Concat(results.Where(r => !possible.Contains(r.Result)).Select(r => $"; {r.Result} needs {r.NeedsParam}")));
     }
 
     private static void ValidateParam(CatalogFlowSpec spec, CatalogStageSpec stage, JsonElement value, CallParam param, string at, Action<string> error)
@@ -238,6 +259,18 @@ public static partial class CatalogFlowPolicy
                 error($"{at} names a stage that is not in reads_stages");
             else if (IndexOf(spec.Stages, path.Stage) is var read and >= 0 && spec.Stages[read].IsGate)
                 error($"{at} names a gate, which has no list");
+            return;
+        }
+        if (param.FillOnly && !IsOneStageField(value))
+        {
+            error($"{at} is {{\"fill\": \"{{stage.field}}\"}}, and nothing else: the value comes from an earlier stage");
+            return;
+        }
+        // A report has only fixed values, numbers and hashes: none of them is an id that the stage handed back.
+        if (param.FillOnly && CatalogPlaceholders.Read(value.GetProperty("fill").GetString()!) is [{ Stage: { } source } field]
+            && IndexOf(spec.Stages, source) is var made and >= 0 && spec.Stages[made].Output?.Report?.ContainsKey(field.Name) == true)
+        {
+            error($"{at} takes a field of output.local, not one of output.report");
             return;
         }
         if (value.ValueKind == JsonValueKind.Object)
@@ -266,6 +299,13 @@ public static partial class CatalogFlowPolicy
             case "text" when value.ValueKind != JsonValueKind.String || !CatalogCalls.IsRef(value.GetString()):
                 error($"{at} is a branch name");
                 break;
+            case "id" when !(value.ValueKind == JsonValueKind.Number ? value.TryGetInt64(out var id) && id >= 1
+                : value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()) && value.GetString()!.Length <= param.MaxChars):
+                error($"{at} is a whole number of at least 1, or a text of 1 to {param.MaxChars} characters");
+                break;
+            case "whole_number" when value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var n) || n < param.Min:
+                error($"{at} is a whole number of at least {param.Min}");
+                break;
             case "text_list" when value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is 0 or > CatalogCalls.MaxListValues:
                 error($"{at} is a list of 1 to {CatalogCalls.MaxListValues} values");
                 break;
@@ -279,6 +319,12 @@ public static partial class CatalogFlowPolicy
                 break;
         }
     }
+
+    /// <summary>One placeholder of a stage and no other text. An input is a value of the spec, so it does not count.</summary>
+    private static bool IsOneStageField(JsonElement value)
+        => value.ValueKind == JsonValueKind.Object && value.EnumerateObject().Count() == 1 && value.TryGetProperty("fill", out var fill)
+           && fill.ValueKind == JsonValueKind.String && fill.GetString() is { } text
+           && CatalogPlaceholders.Read(text) is [{ Stage: { } stage } only] && text == $"{{{stage}.{only.Name}}}";
 
     // ── Dry runs ────────────────────────────────────────────────────────
 

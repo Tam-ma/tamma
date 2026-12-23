@@ -171,6 +171,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropReleasePublish = "Tamma:BrainCell:ReleasePublish";
     /// <summary>"true" when the flow, or a pinned child flow, has a <c>read_only</c> stage: only a client that keeps to it gets the run's steps.</summary>
     public const string PropReadOnlySteps = "Tamma:BrainCell:ReadOnlySteps";
+    /// <summary>"true" when the flow, or a pinned child flow, merges a pull request on the code host or waits for the checks of one.</summary>
+    public const string PropPrDelivery = "Tamma:BrainCell:PrDelivery";
+    /// <summary>"true" when the flow, or a pinned child flow, takes a preview environment down.</summary>
+    public const string PropPreviewTeardown = "Tamma:BrainCell:PreviewTeardown";
     /// <summary>The flows a run a client started may offer at its end, each with the version pinned at start: <c>{ id: version }</c>.</summary>
     public const string PropNextFlows = "Tamma:BrainCell:NextFlows";
     /// <summary><c>true</c> or <c>false</c>, fixed at start: the flow, or one it starts, can change something outside the run's worktree.</summary>
@@ -181,13 +185,47 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>Set on a child a <c>sub_flow</c> stage started: its level (the run a client started is 1).</summary>
     public const string PropDepth = "Tamma:BrainCell:Depth";
 
-    /// <summary>When a person last answered a wait without a deadline (Unix milliseconds).</summary>
+    /// <summary>When a person last answered a wait without a deadline, or a wait for checks last ended (Unix milliseconds).</summary>
     public const string PropAnsweredAt = "Tamma:BrainCell:AnsweredAt";
 
-    /// <summary>A catalog run at a wait without a deadline: only a person's answer or a cancel ends it.</summary>
-    internal static bool IsOpenEndedWait(WorkflowState state)
-        => state.Status == WorkflowStatus.Running && PropString(state, PropCatalogFlow) == "true"
-           && DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is { Kind: DesktopDirectiveKinds.AwaitHuman, ExpiresAtMs: null };
+    /// <summary>
+    /// Until when a catalog run may wait without a sign of life; null when it is at no such wait. This is the one place
+    /// that decides how long the sweeps spare a run: a wait for a person without a deadline, or for a pull request's
+    /// checks without one, for as long as it takes (<see cref="DateTimeOffset.MaxValue"/>), so only the answer, the
+    /// receipt or a cancel ends it; a wait for checks with <c>deadline_minutes</c> until that long after its step was sent.
+    /// </summary>
+    internal static DateTimeOffset? OpenWaitEndsAt(WorkflowState state)
+    {
+        if (state.Status != WorkflowStatus.Running || PropString(state, PropCatalogFlow) != "true"
+            || DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is not { } directive) return null;
+        if (directive is { Kind: DesktopDirectiveKinds.AwaitHuman, ExpiresAtMs: null }) return DateTimeOffset.MaxValue;
+        if (ChecksWaitOf(directive) is not { } wait) return null;
+        return wait.DeadlineMinutes is { } minutes && directive.SentAtMs is { } sent
+            ? DateTimeOffset.FromUnixTimeMilliseconds(sent).AddMinutes(minutes) : DateTimeOffset.MaxValue;
+    }
+
+    /// <summary>The run is at a wait of <see cref="OpenWaitEndsAt"/>.</summary>
+    /// <param name="idleBefore">Of a sweep: a wait that ended before this no longer counts, so the sweep's window starts at the end of the wait.</param>
+    internal static bool IsOpenEndedWait(WorkflowState state, DateTimeOffset? idleBefore = null)
+        => OpenWaitEndsAt(state) is { } end && !(end < idleBefore);
+
+    private sealed record ChecksWait(int? DeadlineMinutes);
+
+    private static bool IsWaitingForChecks(DesktopStepDirective directive) => ChecksWaitOf(directive) is not null;
+
+    /// <summary>The step's wait for checks; null when it has none. Reads only what it needs: a sweep also meets steps of a newer cell, which this one may not understand.</summary>
+    private static ChecksWait? ChecksWaitOf(DesktopStepDirective directive)
+    {
+        if (directive is not { Kind: DesktopDirectiveKinds.Execute, StepJson: { } step } || !step.Contains(CatalogCalls.PrChecksWait, StringComparison.Ordinal)) return null;
+        using var doc = JsonDocument.Parse(step);
+        if (!doc.RootElement.TryGetProperty("exact_calls", out var calls)) return null;
+        foreach (var call in calls.EnumerateArray())
+        {
+            if (!call.TryGetProperty("action", out var action) || action.ValueKind != JsonValueKind.String || action.GetString() != CatalogCalls.PrChecksWait) continue;
+            return new ChecksWait(call.TryGetProperty("params", out var given) && given.TryGetProperty(CatalogCalls.DeadlineMinutes, out var minutes) && minutes.TryGetInt32(out var n) ? n : null);
+        }
+        return null;
+    }
 
     internal static DateTimeOffset? AnsweredAtOf(WorkflowState state)
         => long.TryParse(PropString(state, PropAnsweredAt), NumberStyles.None, CultureInfo.InvariantCulture, out var ms) ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;
@@ -357,6 +395,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (PropString(existingState, PropReleasePublish) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ReleasePublish))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (PropString(existingState, PropReadOnlySteps) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ReadOnlySteps))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                if (PropString(existingState, PropPrDelivery) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.PrDelivery))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                if (PropString(existingState, PropPreviewTeardown) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.PreviewTeardown))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 await ResendEndEventsAsync(existingState, ct).ConfigureAwait(false);
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
@@ -550,6 +592,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             (NeedsDataCalls(flow) || below.Any(s => s.DataCalls), PropDataCalls, BrainCellCapabilities.DataCalls),
             (PublishesRelease(flow) || below.Any(s => s.ReleasePublish), PropReleasePublish, BrainCellCapabilities.ReleasePublish),
             (HasReadOnlySteps(flow) || below.Any(s => s.ReadOnlySteps), PropReadOnlySteps, BrainCellCapabilities.ReadOnlySteps),
+            (NeedsPrDelivery(flow) || below.Any(s => s.PrDelivery), PropPrDelivery, BrainCellCapabilities.PrDelivery),
+            (TearsDownPreview(flow) || below.Any(s => s.PreviewTeardown), PropPreviewTeardown, BrainCellCapabilities.PreviewTeardown),
         }.Where(n => n.Needed).ToList();
         if (needed.Any(n => !BrainCellCapabilities.Has(capabilities, n.Capability)))
             return (null, BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required"));
@@ -774,7 +818,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
                 }
 
-                if (request.Expired)
+                // A wait for checks may outlast any window: the client gets its step again below.
+                if (request.Expired && !(directive is not null && IsWaitingForChecks(directive)))
                 {
                     if (directive?.BookmarkId is null || !IsAtClientStep(directive))
                         return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_resumable");
@@ -1506,7 +1551,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// delivery in a flow the run started, it ends <c>not_delivered</c> instead.
     ///
     /// <para>A run waiting on a person (an <c>await_human</c> at the root or in a child) is never
-    /// closed here: a question waits until it is answered, or until its own timeout. Returns true
+    /// closed here: a question waits until it is answered, or until its own timeout. Neither is one that
+    /// waits for a pull request's checks, until its deadline when it has one. Returns true
     /// when the run was closed; false when it no longer qualifies (re-checked under the root's lock).</para>
     /// </summary>
     public async Task<bool> ExpireParkedRunAsync(string rootId, DateTimeOffset idleBefore, CancellationToken ct)
@@ -1523,7 +1569,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || RequiresEngineOf(root.WorkflowState) > BrainEngine.ApiVersion)
                 return false;
             var directive = DesktopStepMailbox.Read(Prop(root.WorkflowState, DesktopStepMailbox.DirectiveProperty));
-            if (!IsAtClientStep(directive)) return false;
+            if (!IsAtClientStep(directive) || IsOpenEndedWait(root.WorkflowState, idleBefore)) return false;
 
             // Every level below the root, parents before their children.
             var children = new List<WorkflowInstance>();
@@ -1572,9 +1618,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }).ConfigureAwait(false);
     }
 
-    /// <summary>A child that has not moved since <paramref name="idleBefore"/> and is not waiting on a person.</summary>
+    /// <summary>A child that has not moved since <paramref name="idleBefore"/> and is not waiting on a person or for checks.</summary>
     private static bool IsIdleChild(WorkflowInstance child, DateTimeOffset idleBefore)
         => child.UpdatedAt < idleBefore
+           && !IsOpenEndedWait(child.WorkflowState, idleBefore)
            && !(child.Status == WorkflowStatus.Running
                 && DesktopStepMailbox.Read(Prop(child.WorkflowState, DesktopStepMailbox.DirectiveProperty))
                     is { Kind: DesktopDirectiveKinds.AwaitHuman });
@@ -2332,7 +2379,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // The flow, or one below it, publishes a release.
         [property: JsonPropertyName("release_publish"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ReleasePublish = false,
         // The flow, or one below it, has a read_only stage.
-        [property: JsonPropertyName("read_only_steps"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ReadOnlySteps = false);
+        [property: JsonPropertyName("read_only_steps"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ReadOnlySteps = false,
+        // The flow, or one below it, merges a pull request on the code host or waits for the checks of one.
+        [property: JsonPropertyName("pr_delivery"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PrDelivery = false,
+        // The flow, or one below it, takes a preview environment down.
+        [property: JsonPropertyName("preview_teardown"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PreviewTeardown = false);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -2378,7 +2429,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 PromptsOf(flows, sub, below.Values),
                 NeedsDataCalls(sub) || below.Values.Any(s => s.DataCalls),
                 PublishesRelease(sub) || below.Values.Any(s => s.ReleasePublish),
-                HasReadOnlySteps(sub) || below.Values.Any(s => s.ReadOnlySteps));
+                HasReadOnlySteps(sub) || below.Values.Any(s => s.ReadOnlySteps),
+                NeedsPrDelivery(sub) || below.Values.Any(s => s.PrDelivery),
+                TearsDownPreview(sub) || below.Values.Any(s => s.PreviewTeardown));
         }
         return (pins, null);
     }
@@ -2404,6 +2457,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private bool HasReadOnlySteps(ResolvedFlow flow)
         => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.NeedsReadOnly(spec);
+
+    private bool NeedsPrDelivery(ResolvedFlow flow)
+        => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.NeedsPrDelivery(spec);
+
+    private bool TearsDownPreview(ResolvedFlow flow)
+        => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.TearsDownPreview(spec);
 
     private bool HasSeats(ResolvedFlow flow)
         => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.NeedsSeats(spec);
