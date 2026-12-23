@@ -35,21 +35,14 @@ public sealed record WebhookResult(
 public interface IInstallationRouterService
 {
     /// <summary>
-    /// Handle the OAuth redirect after a user installs the Tamma GitHub App.
-    /// Binds the installation to the calling user's active tenant when one is
-    /// signed in. Audit finding 020 — when <paramref name="callingUserId"/>
-    /// is null (Marketplace install with no Tamma session), the row is
-    /// persisted as an orphan (TenantId = null) so the user can claim it
-    /// later via the dashboard.
+    /// Links an installation to the organization the caller proved they may manage (the endpoint checks the
+    /// signed state and the role). It is linked only when GitHub confirms that this person installed it or
+    /// owns its account, and never when it is linked to another organization. The installation's key and the
+    /// repository secrets are issued after that.
     /// </summary>
-    /// <param name="installationId">GitHub App installation ID from the query string.</param>
-    /// <param name="setupActionId">Optional GitHub <c>setup_action</c> identifier.</param>
-    /// <param name="callingUserId">Authenticated user ID (from JWT claim) or null
-    /// if no Tamma session was present.</param>
-    Task<CallbackResult> HandleCallbackAsync(
-        long installationId,
-        int? setupActionId,
-        Guid? callingUserId);
+    /// <returns>When refused, <c>ErrorReason</c> is <c>not_confirmed</c>, <c>linked_elsewhere</c>,
+    /// <c>unknown_user</c> or <c>tenant_not_found</c>.</returns>
+    Task<CallbackResult> HandleCallbackAsync(long installationId, int? setupActionId, Guid callingUserId, Guid tenantId);
 
     /// <summary>
     /// Dispatch a verified webhook payload to the appropriate handler.

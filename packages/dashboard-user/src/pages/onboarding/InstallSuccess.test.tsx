@@ -39,8 +39,11 @@ describe('InstallSuccess', () => {
   it('explains the orphan (Marketplace-first) install variant', () => {
     renderPage('/onboarding/success?orphan=1&installation_id=12345');
 
-    expect(screen.getByText(/not\s+yet linked/i)).toBeInTheDocument();
-    expect(screen.getByText(/#12345/)).toBeInTheDocument();
+    expect(screen.getByText(/not connected to an organization yet/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /connect to your organization/i })).toHaveAttribute(
+      'href',
+      '/api/v1/onboarding/install-github?installation_id=12345'
+    );
     expect(screen.queryByTestId('first-run-step')).not.toBeInTheDocument();
   });
 });

@@ -46,7 +46,8 @@ public sealed record GitHubAppInstallationDetails(
     string AccountType,
     long AppId,
     string PermissionsJson,
-    DateTime? SuspendedAt);
+    DateTime? SuspendedAt,
+    long? AccountId = null);
 
 public sealed record GitHubAppInstallationRepo(
     long RepoId,
@@ -173,7 +174,10 @@ public sealed class RestGitHubAppInstallationReader : IGitHubAppInstallationRead
                         ? appv : _appId,
                     PermissionsJson: body.TryGetProperty("permissions", out var perms)
                         ? perms.GetRawText() : "{}",
-                    SuspendedAt: suspendedAt));
+                    SuspendedAt: suspendedAt,
+                    AccountId: account.ValueKind == JsonValueKind.Object
+                        && account.TryGetProperty("id", out var accountId) && accountId.TryGetInt64(out var accountIdValue)
+                        ? accountIdValue : null));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

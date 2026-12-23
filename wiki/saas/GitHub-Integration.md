@@ -2,6 +2,21 @@
 
 Tamma SaaS is coming soon. The backend uses a GitHub App to connect repositories. Coding agents run in GitHub Actions using the team’s own AI keys. See the [pull request workflow](Workflow-Pull-Request).
 
+## Connecting the GitHub App
+
+An owner or admin starts the install from Tamma. The installation is linked to their organization when all of this is true:
+
+- The person comes back from GitHub with the install link Tamma made for them and this organization. It works once, for ten minutes.
+- They are still an owner or admin of the organization.
+- GitHub confirms them by their GitHub id: the signed `installation` webhook names them as the person who installed the app, or the app is installed on their own GitHub account. They sign in to Tamma with that GitHub account.
+- The installation is not linked to another organization. To move one, uninstall the app on GitHub and install it again.
+
+The installation's key and the repository secrets are issued after that. Otherwise a page says what is missing and what to do.
+
+An install made without being signed in to Tamma stays unlinked. The person who made it connects it from the page they land on, with the same checks. A suspended installation stays suspended until GitHub says it is active again.
+
+A GitHub connection made with a personal access token takes the owner's name. A number there has to be a GitHub App installation of the same organization.
+
 ## Connected repositories
 
 A repository is registered for access rules when it is connected through the GitHub App. New ones are open to the whole organization until an admin restricts them.

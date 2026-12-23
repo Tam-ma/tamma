@@ -411,6 +411,8 @@ public class OnboardingWriteEndpointsTests
         }
 
         public Task RenameRepoAsync(Guid installationEntityId, long repoId, string repoFullName) => throw new NotSupportedException();
+        public Task<long?> GetInstalledByAsync(long installationId) => throw new NotSupportedException();
+        public Task<bool> UseInstallStateAsync(string nonce, DateTime expiresAt) => throw new NotSupportedException();
 
         public Task AddRepoAsync(Guid installationEntityId, long repoId, string repoFullName)
         {

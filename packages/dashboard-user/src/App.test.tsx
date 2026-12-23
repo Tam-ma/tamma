@@ -136,7 +136,7 @@ describe('the six API-emailed entry points resolve', () => {
     expect(screen.getByText(/github app installed/i)).toBeInTheDocument();
     cleanup();
     renderAt('/onboarding/error?reason=tenant_mismatch');
-    expect(screen.getByText(/install failed/i)).toBeInTheDocument();
+    expect(screen.getByText(/github is not connected/i)).toBeInTheDocument();
     expect(screen.getByText('tenant_mismatch')).toBeInTheDocument();
   });
 });

@@ -31,8 +31,8 @@ import {
   type PlatformKind,
 } from '../../api/platforms';
 import { ApiError } from '../../api/client';
+import { GITHUB_APP_INSTALL_PATH } from './github-app';
 
-const GITHUB_APP_INSTALL_PATH = '/api/v1/onboarding/install-github';
 
 export function PlatformInstallForm(): JSX.Element {
   const params = useParams<{ kind?: string }>();

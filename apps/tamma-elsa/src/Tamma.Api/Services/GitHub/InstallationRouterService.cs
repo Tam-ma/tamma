@@ -44,6 +44,8 @@ public sealed class InstallationRouterService : IInstallationRouterService
     private readonly Tamma.Api.Services.Platforms.IGitHubInstallationBridge? _installationBridge;
     private readonly RepoAccessService? _repoAccess;
     private readonly ILogger<InstallationRouterService> _logger;
+    private readonly TimeSpan _webhookWait;
+    private static readonly TimeSpan WebhookPoll = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
     /// Epic 31 P4 M2 — the Story 28-1 deferred-task write (push / issues /
@@ -67,8 +69,10 @@ public sealed class InstallationRouterService : IInstallationRouterService
         IWebhookSignalRegistry? webhookSignals = null,
         Tamma.Api.Services.Platforms.IGitHubInstallationBridge? installationBridge = null,
         Tamma.Api.Services.AgentDispatch.IAgentRunResumer? agentRunResumer = null,
-        RepoAccessService? repoAccess = null)
+        RepoAccessService? repoAccess = null,
+        TimeSpan? webhookWait = null)
     {
+        _webhookWait = webhookWait ?? TimeSpan.FromSeconds(5);
         _repoAccess = repoAccess;
         _agentRunResumer = agentRunResumer;
         _installationBridge = installationBridge;
@@ -94,80 +98,65 @@ public sealed class InstallationRouterService : IInstallationRouterService
 
     // ─── OAuth callback ─────────────────────────────────────────────────────
 
+    /// <inheritdoc />
     public async Task<CallbackResult> HandleCallbackAsync(
-        long installationId,
-        int? setupActionId,
-        Guid? callingUserId)
+        long installationId, int? setupActionId, Guid callingUserId, Guid tenantId)
     {
-        // Audit finding 020 — orphan-persist when no user session is present
-        // (typical for Marketplace installs). Return Success=true with
-        // TenantId=null; the endpoint redirects to a "claim installation"
-        // landing page.
-        User? user = null;
-        Tenant? tenant = null;
-        if (callingUserId is not null)
+        var user = await _users.GetByIdAsync(callingUserId);
+        if (user is null)
         {
-            user = await _users.GetByIdAsync(callingUserId.Value);
-            if (user is null)
-            {
-                _logger.LogWarning(
-                    "Install callback rejected: unknown user {UserId} for installation {InstallationId}",
-                    callingUserId, installationId);
-                return new CallbackResult(false, null, installationId, null, "unknown_user");
-            }
-
-            if (user.TenantId is null)
-            {
-                _logger.LogWarning(
-                    "Install callback rejected: user {UserId} has no active tenant", callingUserId);
-                return new CallbackResult(false, null, installationId, null, "no_active_tenant");
-            }
-
-            tenant = await _tenants.GetByIdAsync(user.TenantId.Value);
-            if (tenant is null)
-            {
-                _logger.LogWarning(
-                    "Install callback rejected: tenant {TenantId} not found for user {UserId}",
-                    user.TenantId, callingUserId);
-                return new CallbackResult(false, null, installationId, null, "tenant_not_found");
-            }
+            _logger.LogWarning(
+                "Install callback rejected: unknown user {UserId} for installation {InstallationId}",
+                callingUserId, installationId);
+            return new CallbackResult(false, null, installationId, null, "unknown_user");
         }
 
-        // Audit finding 007 — fetch authoritative installation metadata from
-        // GitHub when the App client is wired. Falls back to local placeholder
-        // values when the Null impl returns ServiceUnavailable; the install
-        // still links to the tenant so the Marketplace + onboarding-redirect
-        // flows keep working with degraded fidelity.
+        var tenant = await _tenants.GetByIdAsync(tenantId);
+        if (tenant is null)
+        {
+            _logger.LogWarning(
+                "Install callback rejected: tenant {TenantId} not found for user {UserId}",
+                tenantId, callingUserId);
+            return new CallbackResult(false, null, installationId, null, "tenant_not_found");
+        }
+
+        // Without App credentials GitHub can't be asked: the signed webhook then has to be enough.
         var installFetch = await _gitHubApp.GetInstallationAsync(installationId);
-        GitHubAppInstallationDetails? details = installFetch.ServiceUnavailable
-            ? null
-            : installFetch.Result;
+        var details = installFetch.ServiceUnavailable ? null : installFetch.Result;
+
+        if (installFetch.ErrorReason == "installation_not_found") return await RefuseAsync("not_confirmed");
+
+        var linkedHere = (await _installations.GetByInstallationIdAsync(installationId))?.TenantId == tenantId;
+        if (!await IsInstallerAsync(installationId, user.GitHubId, details, linkedHere ? TimeSpan.Zero : _webhookWait))
+            // Another admin of the organization, or a link from before the installer was stored: it stays as it is.
+            return linkedHere
+                ? new CallbackResult(true, null, installationId, tenantId, null)
+                : await RefuseAsync("not_confirmed");
 
         var existing = await _installations.GetByInstallationIdAsync(installationId);
-        GitHubInstallation stored;
+        // Moving an installation means uninstalling it and installing it again.
+        if (existing?.TenantId is Guid linkedTo && linkedTo != tenantId)
+            return await RefuseAsync("linked_elsewhere");
 
+        GitHubInstallation stored;
         if (existing is null)
         {
+            // A personal account, confirmed by GitHub's answer before the webhook arrived.
             stored = await _installations.CreateAsync(new GitHubInstallation
             {
                 InstallationId = installationId,
-                AccountLogin = details?.AccountLogin
-                    ?? user?.GitHubLogin ?? tenant?.Slug ?? $"orphan-{installationId}",
-                AccountType = details?.AccountType ?? "User",
-                AppId = details?.AppId ?? 0,
-                Permissions = details?.PermissionsJson ?? "{}",
-                SuspendedAt = details?.SuspendedAt,
-                TenantId = tenant?.Id  // null = orphan (audit finding 020)
+                AccountLogin = details!.AccountLogin,
+                AccountType = details.AccountType,
+                AppId = details.AppId,
+                Permissions = details.PermissionsJson,
+                SuspendedAt = details.SuspendedAt,
+                InstalledByGitHubId = user.GitHubId,
+                TenantId = tenantId,
             });
         }
         else
         {
-            // Only overwrite the tenant link when we have a real one — orphan
-            // callbacks must NOT clear an existing tenant binding.
-            if (tenant is not null)
-            {
-                existing.TenantId = tenant.Id;
-            }
+            existing.TenantId = tenantId;
             if (details is not null)
             {
                 existing.AccountLogin = details.AccountLogin;
@@ -199,66 +188,72 @@ public sealed class InstallationRouterService : IInstallationRouterService
         foreach (var (repoId, fullName) in registered)
             await _installations.AddRepoAsync(stored.Id, repoId, fullName);
 
-        // Audit findings 008 + 013 — generate the installation API key and
-        // push it to every accessible repo as `TAMMA_API_KEY`. Skipped on the
-        // orphan path because there is no tenant to scope the key to; the
-        // claim-installation flow re-runs this once the user signs in.
-        KeyIssueOutcome? keyResult = null;
-        if (stored.TenantId is not null)
-        {
-            // Epic 31 P2 (seam 14) — registry unification: an App-linked tenant
-            // ALSO gets a tenant_platform_installations row so the driver plane
-            // (IPlatformResolver) and the BYOK tier can see it. Idempotent;
-            // failure degrades to a logged no-op (never blocks linking).
-            //
-            // Epic 31 review (F-high) — the bridge must run BEFORE the key
-            // issuance: IssueInstallationKeyAsync pushes TAMMA_API_KEY via
-            // DriverInstallationSecretsPusher, which resolves the GitHub
-            // driver from exactly the row this bridge creates. The old
-            // push-then-bridge order meant a FIRST-TIME App install resolved
-            // no driver and provisioned zero repo secrets
-            // (github_client_not_configured for every repo, nothing retried).
-            if (_installationBridge is not null)
-            {
-                await _installationBridge.EnsureBridgedAsync(
-                    stored.TenantId.Value, installationId);
-            }
+        // Epic 31 P2 (seam 14) — registry unification: an App-linked tenant
+        // ALSO gets a tenant_platform_installations row so the driver plane
+        // (IPlatformResolver) and the BYOK tier can see it. Idempotent;
+        // failure degrades to a logged no-op (never blocks linking).
+        //
+        // Epic 31 review (F-high) — the bridge must run BEFORE the key
+        // issuance: IssueInstallationKeyAsync pushes TAMMA_API_KEY via
+        // DriverInstallationSecretsPusher, which resolves the GitHub
+        // driver from exactly the row this bridge creates.
+        if (_installationBridge is not null)
+            await _installationBridge.EnsureBridgedAsync(tenantId, installationId);
 
-            keyResult = await IssueInstallationKeyAsync(stored, stored.TenantId.Value);
-        }
+        var keyResult = await IssueInstallationKeyAsync(stored, tenantId);
 
         await EmitEventAsync(
-            stored.TenantId is null
-                ? "INSTALLATION.ORPHAN_PERSISTED.SUCCESS"
-                : "INSTALLATION.LINKED.SUCCESS",
-            stored.TenantId,
+            "INSTALLATION.LINKED.SUCCESS",
+            tenantId,
             new Dictionary<string, object?>
             {
                 ["installationId"] = installationId,
-                ["tenantId"] = stored.TenantId,
+                ["tenantId"] = tenantId,
                 ["userId"] = callingUserId,
                 ["setupAction"] = setupActionId,
-                ["apiKeyIssued"] = keyResult?.Issued ?? false,
-                ["apiKeyId"] = keyResult?.KeyId,
-                ["reposProvisioned"] = keyResult?.ReposProvisioned ?? 0,
-                ["reposFailed"] = keyResult?.ReposFailed ?? 0
+                ["apiKeyIssued"] = keyResult.Issued,
+                ["apiKeyId"] = keyResult.KeyId,
+                ["reposProvisioned"] = keyResult.ReposProvisioned,
+                ["reposFailed"] = keyResult.ReposFailed
             });
 
-        if (stored.TenantId is null)
-        {
-            _logger.LogInformation(
-                "Persisted orphan GitHub installation {InstallationId} (no caller session)",
-                installationId);
-        }
-        else
-        {
-            _logger.LogInformation(
-                "Linked GitHub installation {InstallationId} to tenant {TenantId} (user {UserId}); apiKeyIssued={Issued} reposProvisioned={Ok} reposFailed={Failed}",
-                installationId, stored.TenantId, callingUserId,
-                keyResult?.Issued ?? false, keyResult?.ReposProvisioned ?? 0, keyResult?.ReposFailed ?? 0);
-        }
+        _logger.LogInformation(
+            "Linked GitHub installation {InstallationId} to tenant {TenantId} (user {UserId}); apiKeyIssued={Issued} reposProvisioned={Ok} reposFailed={Failed}",
+            installationId, tenantId, callingUserId, keyResult.Issued, keyResult.ReposProvisioned, keyResult.ReposFailed);
 
-        return new CallbackResult(true, stored.Id, installationId, stored.TenantId, null);
+        return new CallbackResult(true, stored.Id, installationId, tenantId, null);
+
+        async Task<CallbackResult> RefuseAsync(string reason)
+        {
+            _logger.LogWarning(
+                "GitHub installation {InstallationId} was not linked to tenant {TenantId} (user {UserId}): {Reason}",
+                installationId, tenantId, callingUserId, reason);
+            await EmitEventAsync("INSTALLATION.LINKED.FAILED", tenantId, new Dictionary<string, object?>
+            {
+                ["installationId"] = installationId,
+                ["userId"] = callingUserId,
+                ["reason"] = reason,
+            });
+            return new CallbackResult(false, null, installationId, null, reason);
+        }
+    }
+
+    /// <summary>
+    /// Whether GitHub says this person may manage the installation, always by GitHub's id: it is on their own
+    /// account, or they are the one who installed it. The webhook that names the installer usually arrives
+    /// together with the person, so it gets a few seconds.
+    /// </summary>
+    private async Task<bool> IsInstallerAsync(
+        long installationId, long? gitHubId, GitHubAppInstallationDetails? details, TimeSpan webhookWait)
+    {
+        if (gitHubId is null) return false;
+        if (details is { AccountType: "User" } && details.AccountId == gitHubId) return true;
+        for (var waited = TimeSpan.Zero; ; waited += WebhookPoll)
+        {
+            if (await _installations.GetInstalledByAsync(installationId) is long installer) return installer == gitHubId;
+            if (waited >= webhookWait) return false;
+            await Task.Delay(WebhookPoll);
+        }
     }
 
     /// <summary>
@@ -607,7 +602,8 @@ public sealed class InstallationRouterService : IInstallationRouterService
                     AccountLogin = accountLogin,
                     AccountType = accountType,
                     AppId = appId,
-                    Permissions = permissions
+                    Permissions = permissions,
+                    InstalledByGitHubId = payload.TryGetProperty("sender", out var sender) ? TryGetLong(sender, "id") : null,
                 });
 
                 // Audit finding 029 — invalidate cache so the next webhook

@@ -58,6 +58,7 @@ public class ControlPlaneDbContextModelTests
             "github_installations",
             "github_installation_repos",
             "github_webhook_deliveries",
+            "used_install_states",
             "plans",
             // Story 34-1 — typed price-book children of plans.
             "plan_features",

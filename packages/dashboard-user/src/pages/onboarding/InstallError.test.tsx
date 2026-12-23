@@ -23,7 +23,7 @@ describe('InstallError', () => {
   it('shows the failure with its reason code and links back to platform setup', () => {
     renderPage('/onboarding/error?reason=server_error');
 
-    expect(screen.getByText(/install failed/i)).toBeInTheDocument();
+    expect(screen.getByText(/github is not connected/i)).toBeInTheDocument();
     expect(screen.getByText('server_error')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /back to platform setup/i })).toHaveAttribute(
       'href',
@@ -31,8 +31,34 @@ describe('InstallError', () => {
     );
   });
 
+  it.each([
+    ['link_expired', /expired or was already used/i, /connect it now/i],
+    ['not_confirmed', /has not confirmed that you installed/i, /try again/i],
+  ])('%s explains itself and offers to connect the installation', (reason, text, button) => {
+    renderPage(`/onboarding/error?reason=${reason}&installation_id=77`);
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: button })).toHaveAttribute(
+      'href',
+      '/api/v1/onboarding/install-github?installation_id=77',
+    );
+  });
+
+  it.each([
+    ['linked_elsewhere', /uninstall the app on GitHub/i],
+    ['not_allowed', /only an owner or admin/i],
+  ])('%s says what to do and offers no retry', (reason, text) => {
+    renderPage(`/onboarding/error?reason=${reason}`);
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+  });
+
+  it('ignores an installation number that is not a number', () => {
+    renderPage('/onboarding/error?reason=link_expired&installation_id=7%26x');
+    expect(screen.queryByRole('link', { name: /connect it now/i })).not.toBeInTheDocument();
+  });
+
   it('renders without a reason too', () => {
     renderPage('/onboarding/error');
-    expect(screen.getByText(/install failed/i)).toBeInTheDocument();
+    expect(screen.getByText(/github is not connected/i)).toBeInTheDocument();
   });
 });

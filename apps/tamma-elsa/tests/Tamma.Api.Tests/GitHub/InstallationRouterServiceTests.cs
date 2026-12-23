@@ -71,6 +71,9 @@ public class InstallationRouterServiceTests
             .Setup(r => r.ListReposAsync(It.IsAny<Guid>()))
             .ReturnsAsync(new List<GitHubInstallationRepo>());
 
+        // The webhook said who installed it; the callback tests' people have that id.
+        _installRepo.Setup(r => r.GetInstalledByAsync(It.IsAny<long>())).ReturnsAsync(501);
+
         _service = new InstallationRouterService(
             _installRepo.Object,
             _eventRepo.Object,
@@ -161,11 +164,11 @@ public class InstallationRouterServiceTests
     {
         var (tenantId, userId) = (Guid.NewGuid(), Guid.NewGuid());
         var install = Linked(tenantId, (1, "acme/web"), (2, "acme/api"));
-        _userRepo.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync(new User { Id = userId, Email = "a@example.com", TenantId = tenantId });
+        _userRepo.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync(new User { Id = userId, Email = "a@example.com", TenantId = tenantId, GitHubId = 501 });
         _tenantRepo.Setup(r => r.GetByIdAsync(tenantId)).ReturnsAsync(new Tenant { Id = tenantId, Name = "Acme", Slug = "acme" });
         var (service, connected, _) = WithRegistry(install, ["1"]);
 
-        (await service.HandleCallbackAsync(77, null, userId)).Success.Should().BeTrue();
+        (await service.HandleCallbackAsync(77, null, userId, tenantId)).Success.Should().BeTrue();
 
         connected.Select(c => c.Id).Should().Equal("2");
         _apiKeyRepo.Verify(r => r.CreateAsync(It.IsAny<ApiKey>()), Times.Once);
@@ -185,11 +188,11 @@ public class InstallationRouterServiceTests
         var tenantId = Guid.NewGuid();
         var userId = Guid.NewGuid();
         install.TenantId = tenantId;
-        _userRepo.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync(new User { Id = userId, Email = "a@example.com", TenantId = tenantId });
+        _userRepo.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync(new User { Id = userId, Email = "a@example.com", TenantId = tenantId, GitHubId = 501 });
         _tenantRepo.Setup(r => r.GetByIdAsync(tenantId)).ReturnsAsync(new Tenant { Id = tenantId, Name = "Acme", Slug = "acme" });
         (service, connected, _) = WithRegistry(install);
 
-        (await service.HandleCallbackAsync(77, null, userId)).Success.Should().BeTrue();
+        (await service.HandleCallbackAsync(77, null, userId, tenantId)).Success.Should().BeTrue();
 
         connected.Should().Equal(("1", "acme/api", "acme/api"));
     }
@@ -339,25 +342,26 @@ public class InstallationRouterServiceTests
             {
                 Id = userId,
                 Email = "test@example.com",
-                TenantId = tenantId
+                TenantId = tenantId,
+                GitHubId = 501,
             });
 
         _tenantRepo.Setup(r => r.GetByIdAsync(tenantId))
             .ReturnsAsync(new Tenant { Id = tenantId, Name = "Acme", Slug = "acme" });
 
         _installRepo.Setup(r => r.GetByInstallationIdAsync(12345L))
-            .ReturnsAsync((GitHubInstallation?)null);
+            .ReturnsAsync(new GitHubInstallation { Id = Guid.NewGuid(), InstallationId = 12345L, AccountLogin = "acme" });
 
-        _installRepo.Setup(r => r.CreateAsync(It.IsAny<GitHubInstallation>()))
+        _installRepo.Setup(r => r.UpsertAsync(It.IsAny<GitHubInstallation>()))
             .ReturnsAsync((GitHubInstallation i) => i);
 
-        var result = await _service.HandleCallbackAsync(12345L, null, userId);
+        var result = await _service.HandleCallbackAsync(12345L, null, userId, tenantId);
 
         result.Success.Should().BeTrue();
         result.TenantId.Should().Be(tenantId);
         result.InstallationId.Should().Be(12345L);
 
-        _installRepo.Verify(r => r.CreateAsync(It.Is<GitHubInstallation>(
+        _installRepo.Verify(r => r.UpsertAsync(It.Is<GitHubInstallation>(
             i => i.InstallationId == 12345L && i.TenantId == tenantId)),
             Times.Once);
         _eventRepo.Verify(r => r.AppendAsync(It.Is<DomainEvent>(
@@ -378,12 +382,12 @@ public class InstallationRouterServiceTests
         var tenantId = Guid.NewGuid();
 
         _userRepo.Setup(r => r.GetByIdAsync(userId))
-            .ReturnsAsync(new User { Id = userId, Email = "t@example.com", TenantId = tenantId });
+            .ReturnsAsync(new User { Id = userId, Email = "t@example.com", TenantId = tenantId, GitHubId = 501 });
         _tenantRepo.Setup(r => r.GetByIdAsync(tenantId))
             .ReturnsAsync(new Tenant { Id = tenantId, Name = "Acme", Slug = "acme" });
         _installRepo.Setup(r => r.GetByInstallationIdAsync(12345L))
-            .ReturnsAsync((GitHubInstallation?)null);
-        _installRepo.Setup(r => r.CreateAsync(It.IsAny<GitHubInstallation>()))
+            .ReturnsAsync(new GitHubInstallation { Id = Guid.NewGuid(), InstallationId = 12345L, AccountLogin = "acme" });
+        _installRepo.Setup(r => r.UpsertAsync(It.IsAny<GitHubInstallation>()))
             .ReturnsAsync((GitHubInstallation i) => i);
 
         ApiKey? stored = null;
@@ -405,7 +409,7 @@ public class InstallationRouterServiceTests
                 return (IReadOnlyList<SecretProvisionResult>)Array.Empty<SecretProvisionResult>();
             });
 
-        await _service.HandleCallbackAsync(12345L, null, userId);
+        await _service.HandleCallbackAsync(12345L, null, userId, tenantId);
 
         stored.Should().NotBeNull();
         plaintext.Should().NotBeNull();
@@ -425,12 +429,12 @@ public class InstallationRouterServiceTests
         var tenantId = Guid.NewGuid();
 
         _userRepo.Setup(r => r.GetByIdAsync(userId))
-            .ReturnsAsync(new User { Id = userId, Email = "test@example.com", TenantId = tenantId });
+            .ReturnsAsync(new User { Id = userId, Email = "test@example.com", TenantId = tenantId, GitHubId = 501 });
         _tenantRepo.Setup(r => r.GetByIdAsync(tenantId))
             .ReturnsAsync(new Tenant { Id = tenantId, Name = "Acme", Slug = "acme" });
         _installRepo.Setup(r => r.GetByInstallationIdAsync(12345L))
-            .ReturnsAsync((GitHubInstallation?)null);
-        _installRepo.Setup(r => r.CreateAsync(It.IsAny<GitHubInstallation>()))
+            .ReturnsAsync(new GitHubInstallation { Id = Guid.NewGuid(), InstallationId = 12345L, AccountLogin = "acme" });
+        _installRepo.Setup(r => r.UpsertAsync(It.IsAny<GitHubInstallation>()))
             .ReturnsAsync((GitHubInstallation i) => i);
 
         var order = new List<string>();
@@ -462,7 +466,7 @@ public class InstallationRouterServiceTests
             webhookSignals: null,
             installationBridge: bridge.Object);
 
-        var result = await service.HandleCallbackAsync(12345L, null, userId);
+        var result = await service.HandleCallbackAsync(12345L, null, userId, tenantId);
 
         result.Success.Should().BeTrue();
         // The secrets pusher can only resolve a driver AFTER the bridge has
@@ -476,25 +480,12 @@ public class InstallationRouterServiceTests
         var userId = Guid.NewGuid();
         _userRepo.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync((User?)null);
 
-        var result = await _service.HandleCallbackAsync(12345L, null, userId);
+        var result = await _service.HandleCallbackAsync(12345L, null, userId, Guid.NewGuid());
 
         result.Success.Should().BeFalse();
         result.ErrorReason.Should().Be("unknown_user");
         _installRepo.Verify(r => r.CreateAsync(It.IsAny<GitHubInstallation>()), Times.Never);
         _eventRepo.Verify(r => r.AppendAsync(It.IsAny<DomainEvent>()), Times.Never);
-    }
-
-    [Test]
-    public async Task HandleCallbackAsync_UserWithoutActiveTenant_ReturnsError()
-    {
-        var userId = Guid.NewGuid();
-        _userRepo.Setup(r => r.GetByIdAsync(userId))
-            .ReturnsAsync(new User { Id = userId, Email = "t@e.com", TenantId = null });
-
-        var result = await _service.HandleCallbackAsync(12345L, null, userId);
-
-        result.Success.Should().BeFalse();
-        result.ErrorReason.Should().Be("no_active_tenant");
     }
 
     [Test]
@@ -505,7 +496,7 @@ public class InstallationRouterServiceTests
         var entityId = Guid.NewGuid();
 
         _userRepo.Setup(r => r.GetByIdAsync(userId))
-            .ReturnsAsync(new User { Id = userId, Email = "t@e.com", TenantId = tenantId });
+            .ReturnsAsync(new User { Id = userId, Email = "t@e.com", TenantId = tenantId, GitHubId = 501 });
         _tenantRepo.Setup(r => r.GetByIdAsync(tenantId))
             .ReturnsAsync(new Tenant { Id = tenantId, Name = "Acme", Slug = "acme" });
 
@@ -522,7 +513,7 @@ public class InstallationRouterServiceTests
         _installRepo.Setup(r => r.UpsertAsync(It.IsAny<GitHubInstallation>()))
             .ReturnsAsync((GitHubInstallation i) => i);
 
-        var result = await _service.HandleCallbackAsync(12345L, null, userId);
+        var result = await _service.HandleCallbackAsync(12345L, null, userId, tenantId);
 
         result.Success.Should().BeTrue();
         _installRepo.Verify(r => r.UpsertAsync(It.IsAny<GitHubInstallation>()), Times.Once);

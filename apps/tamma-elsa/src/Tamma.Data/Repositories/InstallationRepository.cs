@@ -16,10 +16,10 @@ public class InstallationRepository(ControlPlaneDbContext db) : IInstallationRep
             existing.AppId = installation.AppId;
             existing.AppSlug = installation.AppSlug;
             existing.Permissions = installation.Permissions;
+            existing.InstalledByGitHubId = installation.InstalledByGitHubId ?? existing.InstalledByGitHubId;
             // A webhook does not know the organization; only the install callback links one.
             existing.TenantId = installation.TenantId ?? existing.TenantId;
             existing.UpdatedAt = DateTime.UtcNow;
-            existing.SuspendedAt = null;
             await db.SaveChangesAsync();
             return existing;
         }
@@ -128,6 +128,29 @@ public class InstallationRepository(ControlPlaneDbContext db) : IInstallationRep
     }
 
     // ── Router-service additions ────────────────────────────────────────────
+
+    public async Task<long?> GetInstalledByAsync(long installationId)
+        => await db.GitHubInstallations.AsNoTracking()
+            .Where(i => i.InstallationId == installationId).Select(i => i.InstalledByGitHubId).FirstOrDefaultAsync();
+
+    public async Task<bool> UseInstallStateAsync(string nonce, DateTime expiresAt)
+    {
+        var now = DateTime.UtcNow;
+        db.UsedInstallStates.RemoveRange(await db.UsedInstallStates.Where(s => s.ExpiresAt < now).ToListAsync());
+        if (await db.UsedInstallStates.AsNoTracking().AnyAsync(s => s.Nonce == nonce)) return false;
+        var used = db.UsedInstallStates.Add(new UsedInstallState { Nonce = nonce, ExpiresAt = expiresAt });
+        try
+        {
+            await db.SaveChangesAsync();
+            return true;
+        }
+        catch (DbUpdateException)
+        {
+            // Used by another request at the same moment.
+            used.State = EntityState.Detached;
+            return false;
+        }
+    }
 
     public async Task<GitHubInstallation> CreateAsync(GitHubInstallation install)
     {
