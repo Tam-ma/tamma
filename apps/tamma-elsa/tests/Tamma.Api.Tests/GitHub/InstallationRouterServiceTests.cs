@@ -83,7 +83,8 @@ public class InstallationRouterServiceTests
 
     // ─── Registered repositories ──────────────────────────────────────────────
 
-    private (InstallationRouterService Service, List<(string Id, string Name, string? Former)> Connected, List<string> Order) WithRegistry(GitHubInstallation install)
+    private (InstallationRouterService Service, List<(string Id, string Name, string? Former)> Connected, List<string> Order) WithRegistry(
+        GitHubInstallation install, HashSet<string>? failing = null)
     {
         List<(string, string, string?)> connected = [];
         List<string> order = [];
@@ -91,6 +92,7 @@ public class InstallationRouterServiceTests
         repos.Setup(r => r.ConnectRepoAsync(install.TenantId ?? Guid.Empty, "github", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid _, string _, string id, string name, string? former, CancellationToken _) =>
             {
+                if (failing?.Contains(id) == true) throw new InvalidOperationException("the database is away");
                 connected.Add((id, name, former));
                 order.Add("register");
                 return new RepoConnection(new RegisteredRepo { RepoFullName = name }, true, null);
@@ -127,6 +129,45 @@ public class InstallationRouterServiceTests
         connected.Should().Equal(("1", "acme/new", "acme/old"), ("2", "acme/api", null));
         order.Should().Equal("register", "register", "list", "list");
         _eventRepo.Verify(e => e.AppendAsync(It.Is<DomainEvent>(d => d.Type == "REPO.REGISTERED.SUCCESS" && !d.Tags.Contains("userId"))), Times.Exactly(2));
+    }
+
+    [Test]
+    public async Task A_failed_registration_leaves_the_rest_connected_and_a_redelivery_registers_it()
+    {
+        var install = Linked(Guid.NewGuid());
+        HashSet<string> failing = ["1"];
+        var (service, connected, _) = WithRegistry(install, failing);
+        var payload = JsonDocument.Parse("""
+            {"action":"added","installation":{"id":77},"repositories_added":[{"id":1,"full_name":"acme/web"},{"id":2,"full_name":"acme/api"}]}
+            """).RootElement;
+
+        await service.HandleWebhookAsync("installation_repositories", payload);
+
+        connected.Should().Equal(("2", "acme/api", null));
+        _installRepo.Verify(r => r.AddRepoAsync(install.Id, 1, "acme/web"), Times.Once);
+        _installRepo.Verify(r => r.AddRepoAsync(install.Id, 2, "acme/api"), Times.Once);
+        _eventRepo.Verify(e => e.AppendAsync(It.Is<DomainEvent>(d => d.Type == "INSTALLATION_REPOSITORIES.ADDED.SUCCESS")), Times.Once);
+
+        failing.Clear();
+        await service.HandleWebhookAsync("installation_repositories", payload);
+
+        connected.Should().Contain(("1", "acme/web", null));
+    }
+
+    [Test]
+    public async Task A_failed_registration_does_not_stop_the_callback()
+    {
+        var (tenantId, userId) = (Guid.NewGuid(), Guid.NewGuid());
+        var install = Linked(tenantId, (1, "acme/web"), (2, "acme/api"));
+        _userRepo.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync(new User { Id = userId, Email = "a@example.com", TenantId = tenantId });
+        _tenantRepo.Setup(r => r.GetByIdAsync(tenantId)).ReturnsAsync(new Tenant { Id = tenantId, Name = "Acme", Slug = "acme" });
+        var (service, connected, _) = WithRegistry(install, ["1"]);
+
+        (await service.HandleCallbackAsync(77, null, userId)).Success.Should().BeTrue();
+
+        connected.Select(c => c.Id).Should().Equal("2");
+        _apiKeyRepo.Verify(r => r.CreateAsync(It.IsAny<ApiKey>()), Times.Once);
+        _eventRepo.Verify(e => e.AppendAsync(It.Is<DomainEvent>(d => d.Type == "INSTALLATION.LINKED.SUCCESS")), Times.Once);
     }
 
     [Test]
