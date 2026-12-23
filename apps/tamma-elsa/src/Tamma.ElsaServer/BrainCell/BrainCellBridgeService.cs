@@ -186,6 +186,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropCallCapabilities = "Tamma:BrainCell:LocalFlows";
     /// <summary>Set when the client declared <see cref="BrainCellCapabilities.MarkedAnswers"/>.</summary>
     public const string PropMarkedAnswers = "Tamma:BrainCell:MarkedAnswers";
+    /// <summary><c>"true"</c> while the client can dispute refusals; <c>"false"</c> once it stopped declaring it.</summary>
+    public const string PropRefusalDispute = "Tamma:BrainCell:RefusalDispute";
     /// <summary>The flows a run a client started may offer at its end, each with the version pinned at start: <c>{ id: version }</c>.</summary>
     public const string PropNextFlows = "Tamma:BrainCell:NextFlows";
     /// <summary><c>true</c> or <c>false</c>, fixed at start: the flow, or one it starts, can change something outside the run's worktree.</summary>
@@ -376,6 +378,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_trigger");
         if (!CatalogFlowPolicy.AreWellFormedInputs(request.Inputs))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_inputs");
+        if (request.MeasuredFailure is { } failure)
+        {
+            if (request.WorkflowId != DesktopDebugPolicy.WorkflowId)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "unexpected_measured_failure");
+            if (!DesktopRefusals.IsMeasuredFailure(failure))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "no_measured_failure");
+        }
 
         // Start is idempotent per (pool, tenant, run_id): a replayed or retried start answers
         // the run's current step instead of creating a second instance.
@@ -414,6 +423,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (PropString(existingState, PropCallCapabilities)?.Split(' ').Any(c => !BrainCellCapabilities.Has(request.Capabilities, c)) == true)
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 await ResendEndEventsAsync(existingState, ct).ConfigureAwait(false);
+                if (LosesDisputes(existingState, request.Capabilities ?? new()))
+                    existingState = await WithInstanceLockAsync(existingState.Id, ct, async () => (await EndDisputesAsync(existingState.Id, ct).ConfigureAwait(false)).State).ConfigureAwait(false);
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
                 return await RespondToStartAsync(existingClient, existingState, ct).ConfigureAwait(false);
@@ -489,6 +500,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 input[DesktopStepMailbox.InputAcceptanceSupported] = true;
             if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.RedTestsEdited))
                 input[DesktopStepMailbox.InputRedTestsEditedSupported] = true;
+            if (BrainCellProtocolVersion.IsAtLeastV2(protocolVersion) && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.RefusalDispute))
+            {
+                input[DesktopStepMailbox.InputRefusalDisputeSupported] = true;
+                properties[PropRefusalDispute] = "true";
+            }
+            if (request.MeasuredFailure is not null)
+                input[DesktopStepMailbox.InputMeasuredFailure] = BrainCellWire.Serialize(request.MeasuredFailure);
             // file_issue is a v2+ directive: a v1 run never gets it, whatever the client declared.
             if (BrainCellProtocolVersion.IsAtLeastV2(protocolVersion) && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.FileIssue))
             {
@@ -682,6 +700,50 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return BrainCellResult<WorkflowCatalogResponse>.Success(new WorkflowCatalogResponse { PackVersion = _options.PackVersion, Workflows = workflows });
     }
 
+    // ── disputed refusals of a client that stops supporting them ────────
+
+    /// <param name="capabilities">Null when the client did not say.</param>
+    private static bool LosesDisputes(WorkflowState state, IReadOnlyList<string>? capabilities)
+        => capabilities is not null && PropString(state, PropRefusalDispute) == "true" && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.RefusalDispute);
+
+    /// <summary>The run waits on the check of a disputed refusal, or on the decision about it.</summary>
+    private static bool IsAboutADispute(DesktopStepDirective? directive)
+        => directive is { Kind: DesktopDirectiveKinds.AwaitHuman, WaitReasonCode: DesktopCodingPolicy.RefusalDisputed }
+            or { Kind: DesktopDirectiveKinds.Execute, StageId: DesktopCodingPolicy.VerifyRefusal };
+
+    /// <summary>
+    /// Switches disputes off for the rest of the run and the runs below it. An open one ends: the refusal stands and the run
+    /// asks what it asked before disputes existed. The caller holds the run's lock.
+    /// </summary>
+    /// <returns>The run as it is now, and whether it moved on from the step or question it was at.</returns>
+    private async Task<(WorkflowState State, bool Moved)> EndDisputesAsync(string instanceId, CancellationToken ct)
+    {
+        var client = await _runtime.CreateClientAsync(instanceId, ct).ConfigureAwait(false);
+        var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
+        if (state.Status == WorkflowStatus.Finished) return (state, false);
+        // The ones below first, so a request that is cut off here comes back for them.
+        foreach (var child in await ChildrenOfAsync(new[] { instanceId }, ct).ConfigureAwait(false))
+            await WithInstanceLockAsync(child.Id, ct, () => EndDisputesAsync(child.Id, ct)).ConfigureAwait(false);
+        var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
+        var moves = PropString(state, PropWorkflowId) == DesktopCodingPolicy.WorkflowId && !IsCatalogRun(state)
+                    && directive?.BookmarkId is not null && IsAboutADispute(directive);
+        state.Properties[PropRefusalDispute] = "false";
+        await client.ImportStateAsync(state, ct).ConfigureAwait(false);
+        if (!moves) return (state, false);
+        _logger.LogInformation("Brain cell ends the disputed refusal of instance {InstanceId}: its client no longer supports it", instanceId);
+        var input = directive!.Kind == DesktopDirectiveKinds.AwaitHuman
+            ? new Dictionary<string, object>
+            {
+                [DesktopStepMailbox.InputHumanWaitId] = directive.WaitId!,
+                [DesktopStepMailbox.InputHumanChoice] = DesktopCodingPolicy.ChoiceUnsupported,
+                [DesktopStepMailbox.InputHumanAnsweredBy] = "auto",
+            }
+            : new Dictionary<string, object> { [DesktopStepMailbox.InputReceipt] = BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Failed }) };
+        if (await ResumeAsync(client, state, directive.BookmarkId!, input, ct, claimedIsFine: true).ConfigureAwait(false) is { } failed)
+            throw new InvalidOperationException($"the disputed refusal could not be ended: {failed.Code}");
+        return (await client.ExportStateAsync(ct).ConfigureAwait(false), true);
+    }
+
     // ── next-step ───────────────────────────────────────────────────────
 
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> NextStepAsync(
@@ -715,6 +777,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
             }
 
+            if (LosesDisputes(state, request.Capabilities))
+            {
+                var (updated, moved) = await EndDisputesAsync(state.Id, ct).ConfigureAwait(false);
+                // Its step was about the dispute, which is over: the client gets what the run asks now.
+                if (moved) return await RespondAsync(client!, updated, ct).ConfigureAwait(false);
+                state = updated;
+            }
             var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
             if (directive?.BookmarkId is null)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "no_pending_step");
@@ -731,6 +800,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, unasked);
 
             var workflowId = PropString(state, PropWorkflowId);
+            if (request.Receipt is not { Refusal: null, Dispute: null, Verification: null } && (workflowId != DesktopCodingPolicy.WorkflowId || IsCatalogRun(state)))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "unexpected_dispute");
             var receiptJson = workflowId switch
             {
                 // First: the version decides, not the id. A catalog flow may also name any stage "accept".
@@ -849,6 +920,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (error is null && NeedsNewerCell(state!) is { } tooOld) return tooOld;
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
 
+            if (LosesDisputes(state!, request.Capabilities))
+            {
+                var (updated, moved) = await EndDisputesAsync(state!.Id, ct).ConfigureAwait(false);
+                if (moved) return await RespondAsync(client!, updated, ct).ConfigureAwait(false);
+                state = updated;
+            }
             var directive = DesktopStepMailbox.Read(Prop(state!, DesktopStepMailbox.DirectiveProperty));
 
             // Client-suspended / interrupted resume (no wait id):
@@ -947,11 +1024,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var choice = (request.ReasonCode ?? request.Choice!).Trim().ToLowerInvariant();
             if (request.ReasonCode is null && directive.Options is { Count: > 0 }
                 && !directive.Options.Any(o => string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)))
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_choice");
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, IsAboutADispute(directive) ? "outcome_not_allowed" : "invalid_choice");
 
             var isCatalog = IsCatalogRun(state);
             var options = OptionsOf(state, directive);
-            if (!isCatalog && PropString(state, PropMarkedAnswers) == "true" && !AutomaticAnswers.Allows(options, request.AnsweredBy, choice))
+            if (!isCatalog && (PropString(state, PropMarkedAnswers) == "true" || IsAboutADispute(directive)) && !AutomaticAnswers.Allows(options, request.AnsweredBy, choice))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             if (!isCatalog && directive.StageId == DesktopCyclePolicy.Accept && choice == "accept" && request.AnsweredBy != AnsweredBy.User)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "accept_requires_user");
@@ -1169,7 +1246,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             DesktopDirectiveKinds.AwaitHuman when directive.WaitId is not null => ("human", (InternalCellDecision?)AwaitHumanOf(state, directive)),
             DesktopDirectiveKinds.Execute when directive.StepJson is not null
                 => ("step", new InternalCellDecision.Execute(withPrompts
-                    ? await StepOfAsync(state, directive.StepJson, ct).ConfigureAwait(false) : StepWithoutPromptOf(directive.StepJson))),
+                    ? await StepOfAsync(state, directive.StepJson, ct).ConfigureAwait(false) : StepWithoutPromptOf(state, directive.StepJson))),
             DesktopDirectiveKinds.AwaitChildren => ("children", null),
             _ when IsSpawningSubFlow(directive) => ("children", null),
             _ => (null, null),
@@ -1833,6 +1910,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             AssumptionReason = directive.Assumed == true ? directive.AssumptionReason : null,
             Assumptions = DesktopAssumptions.Read(PropString(state, DesktopAssumptions.WaitProperty)),
             ExpiresAtMs = directive.ExpiresAtMs ?? 0,
+            MeasuredFailure = PropString(state, PropRefusalDispute) == "true" && PropString(state, DesktopRefusalEvents.MeasuredFailureProperty) is { } failure
+                ? BrainCellWire.Deserialize<MeasuredFailure>(failure) : null,
             Binds = CatalogAnswerRules.BindingFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId),
             Questions = directive.Questions is { Count: > 0 } qs
                 ? qs.Select(q => new WaitQuestion { Id = q.Id, Text = q.Text, Options = q.Options.ToList() }).ToList()
@@ -1990,6 +2069,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             throw new InvalidOperationException($"the flow starts {definitionId} but does not list it in requires.flows");
         var childFlow = new Dictionary<string, object> { [DesktopStepMailbox.FlowIdProperty] = definitionId };
         if (PropString(parentState, PropMarkedAnswers) is { } marked) childFlow[PropMarkedAnswers] = marked;
+        if (PropString(parentState, PropRefusalDispute) == "true")
+        {
+            childInput[DesktopStepMailbox.InputRefusalDisputeSupported] = true;
+            childFlow[PropRefusalDispute] = "true";
+        }
         if (pin is not null)
         {
             if (pin.Version is { } pv) childFlow[DesktopStepMailbox.FlowVersionProperty] = pv;
@@ -2578,10 +2662,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     /// <summary>For the list of active runs, which would get too large with the texts of every run.</summary>
-    private static InternalStep StepWithoutPromptOf(string stepJson)
+    private static InternalStep StepWithoutPromptOf(WorkflowState state, string stepJson)
     {
         var step = System.Text.Json.Nodes.JsonNode.Parse(stepJson)!.AsObject();
         step.Remove("prompt");
+        if (PropString(state, PropRefusalDispute) != "true") step.Remove("refusal");
         return BrainCellWire.Deserialize<InternalStep>(step.ToJsonString());
     }
 
@@ -2589,6 +2674,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private async Task<InternalStep> StepOfAsync(WorkflowState state, string stepJson, CancellationToken ct)
     {
         var step = BrainCellWire.Deserialize<InternalStep>(stepJson);
+        if (step.Refusal is not null && PropString(state, PropRefusalDispute) != "true") step.Refusal = null;
         if (step.Prompt is null) return step;
         var pinned = JsonSerializer.Deserialize<Dictionary<string, string>>(PropString(state, PropPrompts)!)!;
         for (var i = 0; i < step.Prompt.Parts.Count; i++)

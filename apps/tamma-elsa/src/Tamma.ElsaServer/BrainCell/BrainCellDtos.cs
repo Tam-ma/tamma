@@ -491,6 +491,21 @@ public sealed class StepReceipt
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+    /// <summary><c>desktop-coding</c>, with refusal disputes: a refusal the client made itself.</summary>
+    [JsonPropertyName("refusal")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RefusalReport? Refusal { get; init; }
+
+    /// <summary>The same: the agent disputes the refusal the step answers. The receipt's notes and assumptions are then dropped.</summary>
+    [JsonPropertyName("dispute")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RefusalDispute? Dispute { get; init; }
+
+    /// <summary>The same: what the client measured about the disputed refusal.</summary>
+    [JsonPropertyName("verification")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RefusalVerification? Verification { get; init; }
+
     [JsonPropertyName("documents")] public List<DocumentSummary> Documents { get; init; } = new();
 
     /// <summary>
@@ -864,6 +879,11 @@ public sealed class CodingReceipt
     [JsonPropertyName("change_sha256")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ChangeSha256 { get; init; }
+
+    /// <summary>Optional: the number of the client's own measurement behind <c>tests_passed</c>. A later one is higher.</summary>
+    [JsonPropertyName("measured_seq")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public uint? MeasuredSeq { get; init; }
 }
 
 /// <summary>One checklist item of a <c>desktop-coding</c> stage, with its evidence.</summary>
@@ -1072,6 +1092,11 @@ public sealed class InternalCellStartRequest
     [JsonPropertyName("inputs")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, string>? Inputs { get; init; }
+
+    /// <summary><c>desktop-debug</c> only: the measured failure of the coding run that handed over. A start without it is fine.</summary>
+    [JsonPropertyName("measured_failure")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MeasuredFailure? MeasuredFailure { get; init; }
 }
 
 public sealed class InternalChildResult
@@ -1094,6 +1119,11 @@ public sealed class InternalCellNextStepRequest
     [JsonPropertyName("children")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<InternalChildResult>? Children { get; init; }
+
+    /// <summary>What the client can do now, when it says. Without <c>refusal_dispute</c> the run goes on without disputes. Null: as at its start.</summary>
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; init; }
 }
 
 public sealed class InternalCellRespondRequest
@@ -1131,6 +1161,11 @@ public sealed class InternalCellRespondRequest
     [JsonPropertyName("expired")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Expired { get; init; }
+
+    /// <summary>What the client can do now, when it says. Without <c>refusal_dispute</c> the run goes on without disputes. Null: as at its start.</summary>
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; init; }
 }
 
 public sealed class InternalCellEventsRequest
@@ -1466,6 +1501,9 @@ public abstract record ExactCall
         string Kind, string Title, string Body, IReadOnlyList<string> Labels, string DocLocationHint,
         FileIssueCodeComment CodeComment, string When, IReadOnlyList<string> FindingIds) : ExactCall;
 
+    /// <summary>The client checks the evidence of a disputed refusal again, with no model turn, and reports <c>verification</c>.</summary>
+    public sealed record VerifyRefusal(string RefusalId, string DisputeId, string EvidenceSha256) : ExactCall;
+
     // Protocol v3 ExactCall variants (D14-1)
     public sealed record ProjectProbe(IReadOnlyList<ProjectProbeKind> Probes) : ExactCall;
     public sealed record HygieneAction(HygieneOp Action) : ExactCall;
@@ -1594,6 +1632,10 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                 allowed = new[] { "type", "action", "params" };
                 call = new ExactCall.ForgeAction(Str(o, "action"), Params(o));
                 break;
+            case "verify_refusal":
+                allowed = new[] { "type", "refusal_id", "dispute_id", "evidence_sha256" };
+                call = new ExactCall.VerifyRefusal(Str(o, "refusal_id"), Str(o, "dispute_id"), Str(o, "evidence_sha256"));
+                break;
             default:
                 throw new JsonException("unknown exact_call type");
         }
@@ -1685,6 +1727,12 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                 writer.WriteString("type", "forge_action");
                 writer.WriteString("action", fa.Action);
                 WriteParams(writer, fa.Params);
+                break;
+            case ExactCall.VerifyRefusal vr:
+                writer.WriteString("type", "verify_refusal");
+                writer.WriteString("refusal_id", vr.RefusalId);
+                writer.WriteString("dispute_id", vr.DisputeId);
+                writer.WriteString("evidence_sha256", vr.EvidenceSha256);
                 break;
             default:
                 throw new JsonException("unknown exact_call variant");
@@ -1806,6 +1854,11 @@ public sealed class InternalStep
     [JsonPropertyName("acceptance_checks")] public List<string> AcceptanceChecks { get; init; } = new();
     [JsonPropertyName("exact_calls")] public List<ExactCall> ExactCalls { get; init; } = new();
     [JsonPropertyName("max_retries")] public byte MaxRetries { get; init; }
+
+    /// <summary>The refusal this step answers. Left out without refusal disputes.</summary>
+    [JsonPropertyName("refusal")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StepRefusal? Refusal { get; set; }
 
     // Protocol v3 & D15-2 optional fields (omitted when null so v1/v2 wire snapshots stay identical).
 
@@ -2045,6 +2098,11 @@ public sealed class InternalAwaitHuman
     [JsonConverter(typeof(AssumptionListConverter))]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<Assumption>? Assumptions { get; init; }
+
+    /// <summary>On <c>needs_debug</c>, with refusal disputes: the failure to start <c>desktop-debug</c> with.</summary>
+    [JsonPropertyName("measured_failure")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MeasuredFailure? MeasuredFailure { get; init; }
 
     /// <summary>0 when the wait has no deadline.</summary>
     [JsonPropertyName("expires_at_ms")] public required long ExpiresAtMs { get; init; }
@@ -2498,6 +2556,13 @@ public static class BrainCellCapabilities
     /// the change to the tests. One without it is asked <c>retries_exhausted</c> or <c>blocked</c> there.
     /// </summary>
     public const string RedTestsEdited = "red_tests_edited";
+
+    /// <summary>
+    /// The client checks a disputed refusal itself (<c>dispute</c>, <c>verification</c>, <c>verify_refusal</c>) and can answer the
+    /// <c>desktop-coding</c> question <c>refusal_disputed</c>, also of a child run. Without it, or on a flow without
+    /// <c>refusalRoutes</c>, no refusal can be disputed.
+    /// </summary>
+    public const string RefusalDispute = "refusal_dispute";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;

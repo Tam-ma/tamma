@@ -74,6 +74,12 @@ public static class DesktopStepMailbox
     /// <summary>Workflow input: true when the client declared <c>red_tests_edited</c> (absent otherwise).</summary>
     public const string InputRedTestsEditedSupported = "redTestsEditedSupported";
 
+    /// <summary>Workflow input: true when the client declared <c>refusal_dispute</c> (absent otherwise).</summary>
+    public const string InputRefusalDisputeSupported = "refusalDisputeSupported";
+
+    /// <summary>Workflow input of <c>desktop-debug</c>: the wire <c>measured_failure</c> it was handed (absent otherwise).</summary>
+    public const string InputMeasuredFailure = "measuredFailureJson";
+
     /// <summary>Resume input for human wait: selected option id.</summary>
     public const string InputHumanChoice = "brainCellHumanChoice";
 

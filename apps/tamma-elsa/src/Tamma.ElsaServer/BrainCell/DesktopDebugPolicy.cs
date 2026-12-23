@@ -20,6 +20,9 @@ public sealed record DebugHypothesis(string Id, int Rank, string? Result = null)
 /// </summary>
 public sealed record DesktopDebugState
 {
+    /// <summary>The measured failure of the coding run that handed over: counts, ids and hashes. Null when a person started from a symptom.</summary>
+    public MeasuredFailure? MeasuredFailure { get; init; }
+
     public required string Stage { get; init; }
     public string ProtocolVersion { get; init; } = BrainCellProtocolVersion.V2;
 
@@ -431,9 +434,10 @@ public static partial class DesktopDebugPolicy
         string? protocolVersion = null,
         int intakeRoundLimit = MaxIntakeRounds,
         int retryLimit = MaxRetries,
-        IReadOnlyList<Assumption>? assumptions = null, string? originalRequest = null)
+        IReadOnlyList<Assumption>? assumptions = null, string? originalRequest = null, string? measuredFailureJson = null)
         => new()
         {
+            MeasuredFailure = measuredFailureJson is null ? null : BrainCellWire.Deserialize<MeasuredFailure>(measuredFailureJson),
             Stage = Intake,
             OriginalRequest = originalRequest,
             Assumptions = assumptions,
@@ -1582,6 +1586,11 @@ public static partial class DesktopDebugPolicy
         sb.Append("# Debug: ").Append(s.Stage).Append("\n\n");
         sb.Append("Use the ").Append(role).Append(" `").Append(action).Append("` prompt on the bug report this run was started for. ");
         sb.Append(goal).Append('\n');
+        if (s.MeasuredFailure is { } f)
+            sb.Append("\nHanded over from a coding run: its last measured run, at ").Append(f.Stage).Append(", had ")
+              .Append(f.TestsFailed.ToString(CultureInfo.InvariantCulture)).Append(" failing tests")
+              .Append(f.FailedChecks.Count > 0 ? " and failed: " + string.Join(", ", f.FailedChecks) : string.Empty)
+              .Append(". The names and the output are on this computer. Do not change the red tests.");
         if (s.Environment is { } env) sb.Append("\nWhere the bug shows: ").Append(env).Append('.');
         if (s.NoRepro) sb.Append("\nThere is no reproduction: the user chose to go on without one.");
         if (s.Rounds > 0)

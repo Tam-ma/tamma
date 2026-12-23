@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 21;
+    public const int ApiVersion = 22;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -31,6 +31,8 @@ public static class BrainEngine
     public static IReadOnlyList<string> ProtocolsFor(int engine)
         => ProtocolVersions.Where(p => (ProtocolSince.TryGetValue(p, out var since) ? since : 1) <= engine).ToList();
 
+    public const string CodingInitTypeName = "Tamma.BrainCell.DesktopCodingInitActivity";
+
     /// <summary>
     /// The engine version that introduced an activity type, or one of its inputs
     /// (<c>Type</c> or <c>Type.InputName</c>). Anything not listed came with engine 1. Add an entry
@@ -42,6 +44,7 @@ public static class BrainEngine
         [BrainCell.CatalogFlowActivities.PrepareTypeName] = 2,
         [BrainCell.CatalogFlowActivities.AdvanceTypeName] = 2,
         [BrainCell.CatalogFlowActivities.FinishTypeName] = 2,
+        [CodingInitTypeName + ".refusalRoutes"] = 22,
     };
 
     /// <summary>The <c>reads_stages</c> field of a catalog spec stage.</summary>
@@ -197,6 +200,9 @@ public static class BrainEngine
     /// <summary>Only a measured failure leads to debugging; a refusal has its own count and question.</summary>
     public const string RuleRefusals = "desktop-coding refusals are not debugged";
 
+    /// <summary>A refusal can be disputed once, on what was measured (<c>refusalRoutes</c>), and <c>needs_debug</c> hands on the measured failure.</summary>
+    public const string RuleRefusalDispute = "desktop-coding refusal_disputed";
+
     /// <summary>
     /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
     /// a version of the flow that counts on the rule declares the engine.
@@ -208,6 +214,7 @@ public static class BrainEngine
         [RuleMarkedAnswers] = 20,
         [RuleRedChangeRepeat] = 21,
         [RuleRefusals] = 21,
+        [RuleRefusalDispute] = 22,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>

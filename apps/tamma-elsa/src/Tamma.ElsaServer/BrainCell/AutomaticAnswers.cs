@@ -30,7 +30,9 @@ public static class AutomaticAnswers
     /// <param name="roundLeft">One more round here needs no person (<see cref="RoundProperty"/>).</param>
     public static IReadOnlyList<DesktopWaitOption> Mark(string? workflowId, DesktopStepDirective wait, IReadOnlyList<Assumption>? assumptions, bool roundLeft)
         => (wait.Options ?? Array.Empty<DesktopWaitOption>())
-            .Select(o => o with { Orchestrator = !IsAbort(o.Id) && MayPick(workflowId, wait, o.Id, assumptions, roundLeft) })
+            // Of a disputed refusal the flow's routes say it, so the run marked them itself.
+            .Select(o => workflowId == DesktopCodingPolicy.WorkflowId && wait.WaitReasonCode == DesktopCodingPolicy.RefusalDisputed ? o
+                : o with { Orchestrator = !IsAbort(o.Id) && MayPick(workflowId, wait, o.Id, assumptions, roundLeft) })
             .ToList();
 
     private static bool MayPick(string? workflowId, DesktopStepDirective wait, string option, IReadOnlyList<Assumption>? assumptions, bool roundLeft)
