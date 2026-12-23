@@ -844,7 +844,8 @@ tell them apart from a stage that deploys. `read_only` does:
 - It covers the model's turn only. The calls in `after` are the flow's own and keep their rules.
 - Only `true`; leave it out otherwise. Only on `work` and `review_vote` stages, also with `prompt`, `seats`, `for_each` and
   `after`, and not with `sub_flow`: mark the stages of the child instead.
-- `allowed_tools` has only `read`, `grep`, `glob` and `bash`. Any other name is refused, also one the engine does not know.
+- `allowed_tools` has only `read`, `grep`, `glob`, `bash`, `git_read`, `forge_read` and `tracker_read`. The last three read git, the code
+  host (such as pull request comments) and the tracker without a shell. Any other name is refused, also one the engine does not know.
 - Not with `proof_kind: action_done`, `human_approval_action` or `action_key`: a step that only reads has no action to prove or
   approve. The other proofs are allowed, such as `tests_passed` and `lint_passed`, which run the project's own confirmed checks.
 - A shell in such a stage does not count as a change: not for the rules on repeated stages, nor for `delivers_changes`.

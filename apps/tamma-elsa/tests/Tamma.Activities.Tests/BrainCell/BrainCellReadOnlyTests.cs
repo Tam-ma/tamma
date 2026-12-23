@@ -57,13 +57,15 @@ public class BrainCellReadOnlyTests
     [TestCase("something-new")]
     [TestCase("Read")]
     [TestCase(" bash")]
+    [TestCase("git_write")]
+    [TestCase("forge_write")]
     public void Only_tools_known_to_read_and_the_shell_go_with_it(string tool)
-        => Refused("with read_only, allowed_tools has only read, grep, glob, bash", "", S("a", $"{ReadOnly}, \"allowed_tools\": [\"read\", \"{tool}\"]"));
+        => Refused("with read_only, allowed_tools has only read, grep, glob, bash, git_read, forge_read, tracker_read", "", S("a", $"{ReadOnly}, \"allowed_tools\": [\"read\", \"{tool}\"]"));
 
     [Test]
     public void A_step_that_only_reads_has_no_action_to_prove_or_approve()
     {
-        Accepted("", S("a", """ "read_only": true, "allowed_tools": ["read", "grep", "glob", "bash"] """));
+        Accepted("", S("a", """ "read_only": true, "allowed_tools": ["read", "grep", "glob", "bash", "git_read", "forge_read", "tracker_read"] """));
         Refused("read_only cannot be used with proof_kind action_done", "", S("a", $"{Looks}, \"proof_kind\": \"action_done\""));
         Refused("read_only cannot be used with human_approval_action", "", S("a", $"{Looks}, \"human_approval_action\": \"prod.deploy\""));
         Refused("read_only cannot be used with action_key", "", S("a", $"{Looks}, \"action_key\": \"close\""));
@@ -84,6 +86,7 @@ public class BrainCellReadOnlyTests
         static bool Outside(string stage) => CatalogFlowPolicy.ReachesOutside(CatalogFlowPolicy.ParseSpec(Flow("", stage)).Stages[0]);
         Outside(S("a", Shell)).Should().BeTrue();
         Outside(S("a", Looks)).Should().BeFalse();
+        Outside(S("a", ReadOnly + """, "allowed_tools": ["git_read", "forge_read", "tracker_read"] """)).Should().BeFalse();
         Outside(BrainCellCallTests.After("a", Push, Looks)).Should().BeTrue();
     }
 
