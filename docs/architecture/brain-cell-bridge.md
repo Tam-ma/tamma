@@ -325,12 +325,16 @@ Then an `auto` answer for any other option, or an answer without `answered_by`, 
 
 | Flow | Options the Orchestrator may pick |
 |---|---|
-| `desktop-requirements` | `answer`, `change`, and `approve` only when no assumption may change existing behaviour |
-| `desktop-coding` | `retry`, except when a commit needs approval |
-| `desktop-debug` | `answer`, `proceed`, `more_info`, `no_repro`, `retry` |
+| `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow has question rounds (3 by default); `approve` only when no assumption may change existing behaviour |
+| `desktop-coding` | `retry` at `needs_debug`, at `blocked`, and in a stuck self-review whose one extra round is not used up |
+| `desktop-debug` | `answer`, `proceed`, `no_repro`, and `retry` at `blocked` and in a stuck fix review whose one extra round is not used up |
 | `desktop-issue-cycle`, `desktop-subtask`, `desktop-triage` | none |
 
-So no automatic answer stops a run, approves or declines an action, or finishes work as done with open findings.
+Everywhere else `retry` and `more_info` start the attempts or rounds over, so they are the person's: `retries_exhausted`,
+`same_result_after_answer`, `step_failed`, `evidence_missing`, `fix_rejected`, `fix_masks_symptom`, `round_cap_reached`,
+`not_reproduced` and `no_root_cause`. At `blocked`, an automatic `retry` keeps every counter as it is.
+
+So no automatic answer gets a run past its limits, stops it, approves or declines an action, or finishes work as done with open findings.
 A deadline changes none of this: when it passes, the wait takes its own expiry path.
 
 A client without `marked_answers` gets no marks, and these waits take the answers they always took. One rule

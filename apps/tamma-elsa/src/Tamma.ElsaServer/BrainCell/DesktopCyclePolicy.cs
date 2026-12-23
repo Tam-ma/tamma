@@ -37,6 +37,9 @@ public sealed record PendingHumanWait
 
     /// <summary>Reason code to use if the user chooses <c>abort</c>.</summary>
     public string? OriginalReasonCode { get; init; }
+
+    /// <summary>True when an answer that is not the person's may start one more round here (<see cref="AutomaticAnswers"/>).</summary>
+    public bool? AutomaticRound { get; init; }
 }
 
 /// <summary>

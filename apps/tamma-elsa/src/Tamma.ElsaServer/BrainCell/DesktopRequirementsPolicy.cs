@@ -565,6 +565,8 @@ public static partial class DesktopRequirementsPolicy
                     new DesktopWaitOption(ChoiceChange, "Ask for a change"),
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
+                // Changes have no limit for the person; the Orchestrator's end where the question rounds do.
+                AutomaticRound = s.Changes < s.MaxRounds,
             },
         };
     }

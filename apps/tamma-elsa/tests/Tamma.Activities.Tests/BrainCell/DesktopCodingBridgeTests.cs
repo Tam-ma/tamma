@@ -180,6 +180,25 @@ public class DesktopCodingBridgeTests
         (await Abort(marked ? AnsweredBy.User : AnsweredBy.Auto)).Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
     }
 
+    /// <summary>The Orchestrator carries on past a blocked step, but only an older client's answer starts the attempts over.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task An_automatic_retry_at_a_blocked_step_keeps_the_attempts_for_a_client_with_marked_answers(bool marked)
+    {
+        var start = Start(P.WorkflowId, Context(), marked: marked);
+        var r = await NextAsync((await Bridge(b => b.StartAsync(start, default))).Value!, P.Design, Ok(P.Design));
+        r = await NextAsync(r, P.Red, Red());
+        for (var i = 1; i < P.DefaultMaxGreenAttempts; i++)
+            r = await NextAsync(r, P.Green, new StepReceipt { Status = ReceiptStatus.Failed });
+        r = await NextAsync(r, P.Green, new StepReceipt { Status = ReceiptStatus.Blocked });
+
+        r = (await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!;
+        Execute(r, P.Green);
+        r = await NextAsync(r, P.Green, new StepReceipt { Status = ReceiptStatus.Failed });
+        if (marked) r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.ReasonCode.Should().Be("needs_debug");
+        else Execute(r, P.Green);
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task A_coding_child_has_the_rule_of_its_parent(bool marked)
@@ -691,6 +710,14 @@ public class DesktopCodingBridgeTests
         result.Ok.Should().BeTrue($"start failed: {result.StatusCode} {result.Error}");
         return result.Value!;
     }
+
+    /// <summary>Answers the question <paramref name="asked"/> is waiting on.</summary>
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> AnswerAsync(InternalCellDirectiveResponse asked, string choice, AnsweredBy by)
+        => Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = asked.ElsaInstanceId, BookmarkToken = asked.BookmarkToken,
+            WaitId = asked.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId, Choice = choice, AnsweredBy = by,
+        }, default));
 
     private static InternalCellDirectiveResponse Child(InternalChildSpawn child) => new()
     {
