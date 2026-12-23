@@ -34,7 +34,10 @@ job tamma-agent > "$work/agent-job"
 job tamma-deliver > "$work/deliver-job"
 test "$(awk '/^    permissions:/ { on = 1; next } on && /^      / { print; next } on { exit }' "$work/agent-job")" = "      contents: read"
 # The security scan runs in place of the agent and reads with its read-only token.
-awk '/^      - name: / { scan = ($0 == "      - name: Run security scan") } !scan' "$work/agent-job" > "$work/agent-steps"
+# The report step gets that token for a scan only, to remove its value from the report.
+# shellcheck disable=SC2016
+awk '/^      - name: / { scan = ($0 == "      - name: Run security scan") } !scan' "$work/agent-job" \
+  | grep -vxF "          GH_TOKEN: \${{ inputs.task == 'security-scan' && github.token || '' }}" > "$work/agent-steps"
 grep -qF "if: inputs.task != 'security-scan'" "$work/agent-steps"
 if grep -nE 'github\.token|GITHUB_TOKEN|GH_TOKEN|id-token|: write' "$work/agent-steps"; then
   echo "The agent's job must not hold a GitHub token or a write permission." >&2
