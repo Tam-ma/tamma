@@ -10,7 +10,6 @@ using Elsa.Workflows.Memory;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime.Activities;
 using Tamma.Activities.AgentDispatch;
-using Tamma.Activities.CodeIndex;
 using Tamma.Activities.Testing;
 using Tamma.Activities.Testing.Models;
 using Tamma.Api.Services.Agents;
@@ -424,15 +423,6 @@ public class TestingWorkflow : WorkflowBase
                 a.ErrorDetail = new Input<string?>(ctx => escalationDetailVar.Get(ctx));
             });
 
-        var updateCodeIndex = new UpdateCodeIndexActivity
-        {
-            Id = "UpdateCodeIndex",
-            Name = "Update Code Index",
-            ChangedFilesJson = new Input<string?>(ctx => fixRunFilesVar.Get(ctx)),
-            RepositoryPath = new Input<string?>(ctx => repositoryVar.Get(ctx))
-        };
-        updateCodeIndex.SetDisplayText("Update Code Index");
-
         var incrementAttempt = new SetVariable<int>(attemptNumberVar, ctx =>
             attemptNumberVar.Get(ctx) + 1)
         {
@@ -777,7 +767,7 @@ public class TestingWorkflow : WorkflowBase
             // MajorIssues auto-fix loop
             maxAttemptGuard, hasRepoBranch, setReasonNoBranch, hasTenant, setReasonNoTenant, applyFix, readFix, fixAccepted,
             emitAutofixCommitted, emitAutofixRejected,
-            updateCodeIndex, incrementAttempt, reTriggerCI, reTriggerSucceeded, emitReCiTriggered,
+            incrementAttempt, reTriggerCI, reTriggerSucceeded, emitReCiTriggered,
             waitForCIRetry, storeRetryResults, setOutputRetryHeadSha, setOutputRetryCiConclusion, emitRetryResultsReceived,
             retryRanOnFix, setReasonShaMismatch,
             evaluateRetryResults, emitRetryGateEvaluated, emitRetryGateEvaluatedMajor,
@@ -883,10 +873,9 @@ public class TestingWorkflow : WorkflowBase
         Connect(flowchart, applyFix, readFix, WaitForAgentRunActivity.OutcomeTimeout);
         Connect(flowchart, applyFix, readFix, WaitForAgentRunActivity.OutcomeFailed);
         Connect(flowchart, readFix, fixAccepted);
-        // Committed and accepted -> emit committed -> index -> increment -> re-trigger
+        // Committed and accepted -> emit committed -> increment -> re-trigger
         Connect(flowchart, fixAccepted, emitAutofixCommitted, "True");
-        Connect(flowchart, emitAutofixCommitted, updateCodeIndex);
-        Connect(flowchart, updateCodeIndex, incrementAttempt);
+        Connect(flowchart, emitAutofixCommitted, incrementAttempt);
         Connect(flowchart, incrementAttempt, reTriggerCI);
         Connect(flowchart, reTriggerCI, reTriggerSucceeded);
         // Re-trigger failed -> escalate (ci-trigger-failed); ok -> emit -> wait

@@ -10,7 +10,6 @@ using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime.Activities;
 using System.Text.Json;
 using Tamma.Activities.AgentDispatch;
-using Tamma.Activities.CodeIndex;
 using Tamma.Activities.Debug;
 using Tamma.Activities.Documents;
 using Tamma.Activities.Security;
@@ -952,15 +951,6 @@ public class DebuggingWorkflow : WorkflowBase
         };
         recordResolution.SetDisplayText("Record Resolution");
 
-        var updateCodeIndex = new UpdateCodeIndexActivity
-        {
-            Id = "UpdateCodeIndex",
-            Name = "Update Code Index",
-            ChangedFilesJson = new Input<string?>(ctx => allFilesModified.Get(ctx)),
-            RepositoryPath = new Input<string?>(ctx => repositoryUrl.Get(ctx))
-        };
-        updateCodeIndex.SetDisplayText("Update Code Index");
-
         // #1 / #16: serialize a real DebugResult (status=Resolved) into debugResultJson.
         var serializeResolvedResult = new SetVariable<string>(debugResultJson,
             ctx => BuildResolvedResultJson(
@@ -1173,7 +1163,7 @@ public class DebuggingWorkflow : WorkflowBase
                 setRegressionInvalidReason, emitRegressionInvalid,
                 applyFix, readFix, emitFixAttempted, fixApplied,
                 runTests, verifyFix, testsPass, emitTestsPassed, emitTestsFailed,
-                recordResolution, updateCodeIndex, serializeResolvedResult, setResolvedStatus, emitResolved, setResolvedOutputs,
+                recordResolution, serializeResolvedResult, setResolvedStatus, emitResolved, setResolvedOutputs,
                 recordFailedAttempt, persistOutcomeHypotheses,
                 updateIterationContext,
                 incrementIteration, iterationsExhausted,
@@ -1310,8 +1300,7 @@ public class DebuggingWorkflow : WorkflowBase
                 // Verified -> emit passed -> record resolution
                 new(new Endpoint(testsPass, DebugFixRun.Verification.Verified), new Endpoint(emitTestsPassed)),
                 new(emitTestsPassed, recordResolution),
-                new(recordResolution, updateCodeIndex),
-                new(updateCodeIndex, serializeResolvedResult),
+                new(recordResolution, serializeResolvedResult),
                 new(serializeResolvedResult, setResolvedStatus),
                 new(setResolvedStatus, emitResolved),
                 new(emitResolved, setResolvedOutputs),

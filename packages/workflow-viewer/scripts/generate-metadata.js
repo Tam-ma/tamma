@@ -245,7 +245,7 @@ function detectInteractions(src) {
   if (/IEventStore|EmitEventAsync|EventType\b/.test(src)) {
     add('Emits audit-trail event(s)');
   }
-  if (/ICodeIndex|UpdateCodeIndex|VectorStore|Embedding/.test(src)) {
+  if (/ICodeIndex|VectorStore|Embedding/.test(src)) {
     add('Updates code index / vector DB');
   }
   return { interactions, apiHints };

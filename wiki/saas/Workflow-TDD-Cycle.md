@@ -23,7 +23,7 @@ Does one task as one agent run on the task's branch, then tests the commit the r
    - The head did not move → `nothing-pushed`, also when the agent said it was done.
    - The run reported another commit than the head → `head-mismatch`.
 5. **Test The Pushed Commit.** [Testing Pipeline](Workflow-Testing-Pipeline) with `maxRetries` 1, so it changes nothing itself. A pass counts only when CI ran on the pushed commit.
-6. **Update Code Index**, then the success outputs.
+6. The success outputs.
 
 ## Inputs
 
