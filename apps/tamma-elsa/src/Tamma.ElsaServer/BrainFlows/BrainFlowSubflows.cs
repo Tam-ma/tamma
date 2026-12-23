@@ -80,6 +80,9 @@ public static class BrainFlowSubflows
         IEnumerable<string> Problems(BrainFlowFile file, string[] path)
         {
             foreach (var problem in OfferProblems(file)) yield return problem;
+            // What the flows below do can also decide it for a stage with a call of its own.
+            foreach (var stage in RunAgain(file).Where(s => s.SubFlow is null))
+                yield return $"{file.Key}, stage '{stage.StageId}': only a person's choice may run this stage again: it changes something";
             foreach (var stage in specs[file.Key]?.Stages ?? new())
             {
                 if (stage.SubFlow is not { } sub) continue;
@@ -116,10 +119,18 @@ public static class BrainFlowSubflows
                 ? CatalogFlowPolicy.ChangeOf(spec, s => ChangeOf(child, s, level + 1))
                 : CatalogFlowPolicy.StageChange.Other;
 
+        bool Edits(BrainFlowFile file, CatalogStageSpec stage, int level = 1)
+            => level < MaxDepth && PinOf(file, stage.SubFlow!) is { } pin && byKey.TryGetValue($"{stage.SubFlow!.WorkflowId}@{pin}", out var child) && specs[child.Key] is { } spec
+                && spec.Stages.Any(s => CatalogFlowPolicy.Edits(s, below => Edits(child, below, level + 1)));
+
         // The same rule as for a stage's own calls.
-        bool RunsAgain(BrainFlowFile file, CatalogStageSpec stage)
-            => specs[file.Key] is { UsesRoutes: true } spec && CatalogFlowPolicy.RepeatedChanges(spec, s => ChangeOf(file, s),
-                orchestrator: file.RequiresEngine >= CatalogFlowPolicy.OrchestratorRepeatsRefusedSince).Contains(stage);
+        IReadOnlyList<CatalogStageSpec> RunAgain(BrainFlowFile file)
+            => specs[file.Key] is { UsesRoutes: true } spec
+                ? CatalogFlowPolicy.RepeatedChanges(spec, s => ChangeOf(file, s),
+                    orchestrator: file.RequiresEngine >= CatalogFlowPolicy.OrchestratorRepeatsRefusedSince, childEdits: s => Edits(file, s))
+                : Array.Empty<CatalogStageSpec>();
+
+        bool RunsAgain(BrainFlowFile file, CatalogStageSpec stage) => RunAgain(file).Contains(stage);
 
         IEnumerable<string> CallProblems(BrainFlowFile file, CatalogStageSpec stage, CatalogSubFlow sub, BrainFlowFile child, CatalogFlowSpec caller)
         {

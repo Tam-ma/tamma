@@ -592,9 +592,11 @@ The client stops at the first call that is not done. For `after` its receipt lis
   the change is no longer the one that was verified, and that nothing was done outside. So the `revise` route of such a `call` stage may
   go back by itself, in a `loop` with a `max`, when the run cannot come to a push, a pull request or a merge again before
   it passed a verification (a `verify_gate`, or a `proof_kind` that needs tests or lint) and a review (`review_vote`, or the
-  proof `review_approved`). They are stages of the flow itself, without a `when`. Every approval of the flow (a `gate`, or a stage with
-  `human_approval_action`) that the first push, pull request or merge could not do without must be on the way back too, so it is asked
-  for again; a gate with `questions_from` is not an approval. On that way the stages whose `call` is
+  proof `review_approved`). They are stages of the flow itself, without a `when`. Every approval of the change (a `gate`, or a stage
+  with `human_approval_action`) that the first push, pull request or merge could not do without must be on the way back too, so it is
+  asked for again. An approval is one of the change when the run can go from it to a push, a pull request or a merge without a
+  stage that edits: a model with the tool `edit` or `write`, or a `sub_flow` with such a stage. So the approval of a plan, before the
+  work is done, is not asked for again. A gate with `questions_from` is not an approval. On that way the stages whose `call` is
   `commit`, `push`, `open_pull_request`, `merge` or `merge_pull_request` run again: a commit is made in the run's own checkout, and
   the others first look up what is already there. So does a `sub_flow` stage whose flow, with the ones below it, changes something
   only in such stages. Nothing else that changes something may be on it. Example:

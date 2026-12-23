@@ -24,6 +24,8 @@ public class BrainCellReviseDeliveryTests
     private static readonly string Verify = Call("verify", """ "type": "verify_gate", "checks": ["tests"] """, """ "routes": {"revise": {"goto": "fix", "loop": "fixes"}} """);
     private static readonly string Review = S("review", """ "routes": {"revise": {"goto": "fix", "loop": "fixes"}} """, "review_vote");
 
+    private static string Edit(string id) => S(id, """ "allowed_tools": ["read", "edit"] """);
+
     private static string[] Delivery(string? verify = null, string? review = null, string back = Back, string open = "", params string[] before) =>
         new[] { S("fix"), verify ?? Verify, review ?? Review }.Concat(before)
             .Concat(new[] { Git("commit", "commit"), Git("push", "push", back), Git("open", "open_pull_request", open), Git("merge", "merge_pull_request", back) }).ToArray();
@@ -74,6 +76,13 @@ public class BrainCellReviseDeliveryTests
         Accepted(Loops, Delivery(before: gate));
         Accepted(Loops, Between(gate, Delivery(back: Back.Replace("\"verify\"", "\"ok\""))));
         Accepted(Loops, Delivery(back: Back + """, "human_approval_action": "ship" """));
+        // A plan was approved, not the change. Without an edit after it, it is an approval of the change.
+        string[] Planned(string fix) => new[] { S("plan"), gate, fix }.Concat(Delivery().Skip(1)).ToArray();
+        Accepted(Loops, Planned(Edit("fix")));
+        Accepted(Loops, Planned(S("fix", """ "allowed_tools": ["read", "edit"], "human_approval_action": "ship" """)));
+        Refused(OnlyAPerson, Loops, Planned(S("fix")));
+        Refused(OnlyAPerson, Loops, new[] { S("plan"), gate, Edit("fix"), Gate("sure") }.Concat(Delivery().Skip(1)).ToArray());
+        Refused(OnlyAPerson, inputs, Planned(S("fix", """ "allowed_tools": ["read", "edit"], "when": [{"input": "size", "in": ["large"]}] """)));
         // Questions are no approval.
         var asking = Between(Gate("ask", """ "questions_from": {"stage": "fix", "field": "questions"}, "reads_stages": ["fix"] """), Delivery());
         asking[0] = S("fix", """ "output": {"local": {"questions": {"max_items": 5}}} """);
@@ -168,6 +177,17 @@ public class BrainCellReviseDeliveryTests
         BrainFlowFile Flows(string child) => SampleSubFlows.File("plan", Flow(Loops, Delivery(before: Sub("run", child, Plain))));
         Why(Flows("sample-child"), Leaf()).Should().BeEmpty();
         Why(Flows("sample-child"), Tells()).Should().ContainSingle(p => p.Contains(Again + "child"));
+    }
+
+    [Test]
+    public void An_approval_before_a_flow_that_edits_is_not_one_of_the_change()
+    {
+        BrainFlowFile Planned(string child) => SampleSubFlows.File("plan", Flow(Loops, S("first"), Gate("ok"), Sub("run", child, Plain), S("fix"), Verify, Review, Git("push", "push", Back)));
+        var edits = SampleSubFlows.File("sample-child", Flow("", S("look"), Edit("work")));
+        Why(Planned("sample-child"), edits).Should().BeEmpty();
+        Why(Planned("sample-mid"), Mid(), edits).Should().BeEmpty();
+        Why(Planned("sample-child"), Leaf()).Should().ContainSingle(p => p.Contains("'push'") && p.Contains("run this stage again"));
+        Why(Planned("sample-mid"), Mid(), Leaf()).Should().ContainSingle(p => p.Contains("'push'") && p.Contains("run this stage again"));
     }
 
     [Test]

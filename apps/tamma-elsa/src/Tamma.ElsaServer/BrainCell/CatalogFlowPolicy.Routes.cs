@@ -872,9 +872,11 @@ public static partial class CatalogFlowPolicy
     /// person who chose to.
     /// </summary>
     /// <param name="orchestrator">Count what the Orchestrator may answer as the run's own doing.</param>
-    internal static IReadOnlyList<CatalogStageSpec> RepeatedChanges(CatalogFlowSpec spec, Func<CatalogStageSpec, StageChange>? childChange = null, bool orchestrator = false)
+    /// <param name="childEdits">Whether the flow of a <c>sub_flow</c> stage edits files; null when that is checked elsewhere.</param>
+    internal static IReadOnlyList<CatalogStageSpec> RepeatedChanges(CatalogFlowSpec spec, Func<CatalogStageSpec, StageChange>? childChange = null, bool orchestrator = false,
+        Func<CatalogStageSpec, bool>? childEdits = null)
     {
-        var graph = new StageGraph(spec, childChange, orchestrator);
+        var graph = new StageGraph(spec, childChange, orchestrator, childEdits);
         return spec.Stages.Where((s, i) => ChangeOf(s, childChange) != StageChange.None && graph.RunsAgainByItself(i)).ToList();
     }
 
@@ -889,6 +891,13 @@ public static partial class CatalogFlowPolicy
             : RepeatedChanges(spec, orchestrator: true)
                 .Select(s => $"stage '{s.StageId}': it changes something, and an ask the Orchestrator may answer leads back to it; only a person's choice may").ToList();
 
+    /// <summary>
+    /// The stage edits the work: a model with a tool to edit files, or a flow with such a stage. A shell is not one here:
+    /// a review may have it, and an approval before that review still stands for the change.
+    /// </summary>
+    internal static bool Edits(CatalogStageSpec stage, Func<CatalogStageSpec, bool>? childEdits)
+        => stage.SubFlow is not null ? childEdits?.Invoke(stage) ?? true : stage.IsAiStage && stage.AllowedTools?.Any(t => t is "edit" or "write") == true;
+
     /// <summary>Every way a run can take through the stages.</summary>
     private sealed class StageGraph
     {
@@ -902,11 +911,13 @@ public static partial class CatalogFlowPolicy
         private readonly List<int[]> _skips;
 
         private readonly List<StageChange> _changes;
+        private readonly List<bool> _edits;
 
-        public StageGraph(CatalogFlowSpec spec, Func<CatalogStageSpec, StageChange>? childChange = null, bool orchestrator = false)
+        public StageGraph(CatalogFlowSpec spec, Func<CatalogStageSpec, StageChange>? childChange = null, bool orchestrator = false, Func<CatalogStageSpec, bool>? childEdits = null)
         {
             _stages = spec.Stages;
             _changes = _stages.Select(s => ChangeOf(s, childChange)).ToList();
+            _edits = _stages.Select(s => Edits(s, childEdits)).ToList();
             _split = _stages.Select((_, i) => EdgesOf(spec, i, orchestrator)).ToList();
             Edges = _split.Select(e => e.Ran.Union(e.NotRan).ToHashSet()).ToList();
             _skips = _stages.Select((s, i) => s.When is null ? Array.Empty<int>() : new[] { NextNormal(_stages, i) }).ToList();
@@ -950,7 +961,7 @@ public static partial class CatalogFlowPolicy
         /// <c>revise</c> on a push, a pull request or a merge means: the change is no longer the verified one, so
         /// nothing was done outside. The run may go back on its own (the loop has a max) when it cannot come to a
         /// push, a pull request or a merge again before a verification and a review have passed, and every approval
-        /// the first one needed is asked for again.
+        /// of the change that the first one needed is asked for again.
         /// </summary>
         private bool MayReviseDelivery(int index)
             => _split[index].OnlyRevise is { Count: > 0 } back && _changes[index] == StageChange.Delivery
@@ -960,17 +971,22 @@ public static partial class CatalogFlowPolicy
             => !Walk(start, at => check(_stages[at]) ? _split[at].Unasked.Intersect(_split[at].NotPassed) : _split[at].Unasked).Any(at => at != TheEnd && _changes[at] == StageChange.Delivery);
 
         /// <summary>
-        /// A push, pull request or merge that no run comes to without an approval cannot be reached without it from
-        /// <paramref name="start"/> either. A <c>when</c> that leaves the approval out does so both times.
+        /// A push, pull request or merge that no run comes to without an approval of the change cannot be reached
+        /// without it from <paramref name="start"/> either. A <c>when</c> that leaves the approval out does so both times.
         /// </summary>
         private bool AsksAgain(int start)
-            => Enumerable.Range(0, _stages.Count).Where(i => _stages[i] is { RequiresApproval: true, QuestionsFrom: null }).All(approval =>
+            => Enumerable.Range(0, _stages.Count).Where(ApprovesTheChange).All(approval =>
             {
                 var unapproved = _stages[approval].IsGate ? _split[approval].NotApproved : _split[approval].NotRan;
                 var first = Walk(Entry, at => at == approval ? unapproved : Edges[at], skips: at => at != approval);
                 var again = Walk(start, at => at == approval ? _split[at].Unasked.Intersect(unapproved) : _split[at].Unasked, skips: at => at != approval);
                 return !again.Any(at => at != TheEnd && at != approval && _changes[at] == StageChange.Delivery && !first.Contains(at));
             });
+
+        /// <summary>From the approval a run can come to a delivery without another edit. An approval before the edits, as of a plan, is not one of the change.</summary>
+        private bool ApprovesTheChange(int index)
+            => _stages[index] is { RequiresApproval: true, QuestionsFrom: null }
+               && Walk(index, at => _edits[at] ? Enumerable.Empty<int>() : Edges[at]).Any(at => at != TheEnd && !_edits[at] && _changes[at] == StageChange.Delivery);
 
         /// <summary>Doing it again on that way does no harm.</summary>
         private bool IsRedoable(int index) => _changes[index] is StageChange.Commit or StageChange.Delivery;
