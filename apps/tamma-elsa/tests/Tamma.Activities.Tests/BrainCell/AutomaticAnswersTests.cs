@@ -82,7 +82,8 @@ public class AutomaticAnswersTests
     /// <summary>
     /// Gives every wait its real options, picks each marked one as the Orchestrator would, and fails when that ends the
     /// run, finishes it as done, or gives it attempts or rounds back. One end is agreed: requirements nobody has a doubt
-    /// about. One counter too: a debug round, itself counted and capped, gives the implementation its attempts again.
+    /// about. Two counters too, each for a round that is itself counted and capped: a debug round gives the implementation
+    /// its attempts again, and a stuck fix review's extra round gives them to the fix.
     /// </summary>
     [Test]
     public void No_marked_option_ends_a_run_finishes_it_as_done_or_gives_it_more_attempts()
@@ -141,9 +142,10 @@ public class AutomaticAnswersTests
         (string, PendingHumanWait, Func<string, string?>) OfDebug(DesktopDebugState s) => (Debug, s.PendingWait!, c =>
         {
             var next = DesktopDebugPolicy.ApplyHumanResponse(s, false, c, direction, by, keepCounters: true);
+            var spent = next.SettleExtraRounds.Values.Sum() > s.SettleExtraRounds.Values.Sum() ? DesktopDebugPolicy.Fix : null;
             return next.IsTerminal ? "ends the run"
                 : next.DeferredAs is not null ? "defers the findings"
-                : Lowered(s.Attempts, next.Attempts) ? "lowers Attempts"
+                : Lowered(s.Attempts, next.Attempts, spent) ? "lowers Attempts"
                 : next.FixRounds < s.FixRounds ? "lowers FixRounds"
                 : next.ReproAttempts < s.ReproAttempts ? "lowers ReproAttempts"
                 : next.MaxRounds > s.MaxRounds ? "raises MaxRounds"
@@ -171,7 +173,7 @@ public class AutomaticAnswersTests
         };
         var debug = DesktopDebugPolicy.Initial() with
         {
-            Attempts = new Dictionary<string, int> { [DesktopDebugPolicy.Fix] = 2 }, FixRounds = 2, ReproAttempts = 2, Rounds = 2, Rehypothesized = true,
+            Attempts = new Dictionary<string, int> { [DesktopDebugPolicy.Fix] = 2, [DesktopDebugPolicy.Verify] = 1 }, FixRounds = 2, ReproAttempts = 2, Rounds = 2, Rehypothesized = true,
         };
         var requirements = DesktopRequirementsPolicy.Initial() with
         {
