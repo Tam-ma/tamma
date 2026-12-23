@@ -492,6 +492,26 @@ public class DesktopCodingBridgeTests
     }
 
     [Test]
+    public async Task Active_says_what_each_child_of_a_fan_out_is_doing()
+    {
+        var (parent, child) = await SpawnCodingChildAsync();
+
+        var run = (await ActiveAsync()).Runs.Should().ContainSingle("a child is listed under its parent, not on its own").Subject;
+        run.ElsaInstanceId.Should().Be(parent.ElsaInstanceId);
+        run.WaitingFor.Should().Be("children");
+        run.ChildInstanceIds.Should().Equal(child.ElsaInstanceId);
+        run.ChildStates.Should().ContainSingle().Which.Should()
+            .BeEquivalentTo(new { ChildRunId = child.ElsaInstanceId, State = ChildRunState.Running, Target = (string?)null });
+        var listed = run.Children.Should().ContainSingle().Subject;
+        (listed.ElsaInstanceId, listed.BookmarkToken, listed.StageId).Should().Be((child.ElsaInstanceId, child.BookmarkToken, P.Design));
+
+        await RunCodingChildToCompleteAsync(child);
+        run = (await ActiveAsync()).Runs.Single();
+        run.ChildInstanceIds.Should().Equal(child.ElsaInstanceId);
+        run.ChildStates.Should().BeEmpty("the child has finished");
+    }
+
+    [Test]
     public async Task Cancelling_a_root_that_already_finished_answers_its_final_state()
     {
         var (parent, child) = await SpawnCodingChildAsync();
