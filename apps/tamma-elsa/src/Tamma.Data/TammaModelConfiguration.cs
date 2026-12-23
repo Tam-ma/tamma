@@ -527,6 +527,14 @@ internal static class TammaModelConfiguration
             entity.HasIndex(e => e.TenantId);
         });
 
+        // ── UsedInstallState ──
+        modelBuilder.Entity<UsedInstallState>(entity =>
+        {
+            entity.ToTable("used_install_states");
+            entity.HasKey(e => e.Nonce);
+            entity.Property(e => e.Nonce).HasMaxLength(64);
+        });
+
         // ── GitHubInstallationRepo ──
         modelBuilder.Entity<GitHubInstallationRepo>(entity =>
         {

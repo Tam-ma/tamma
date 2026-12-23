@@ -28,7 +28,13 @@ public class GitHubInstallation
     /// </summary>
     public string Settings { get; set; } = "{}";
     public DateTime? SuspendedAt { get; set; }
+
+    /// <summary>The organization it is linked to. Set only by the install callback, once GitHub confirmed who installed it.</summary>
     public Guid? TenantId { get; set; }
+
+    /// <summary>GitHub's id of the person who installed it, from the signed <c>installation</c> webhook.</summary>
+    public long? InstalledByGitHubId { get; set; }
+
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
 

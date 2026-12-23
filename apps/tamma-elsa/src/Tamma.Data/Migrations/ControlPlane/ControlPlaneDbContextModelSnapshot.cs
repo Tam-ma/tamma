@@ -1946,6 +1946,9 @@ namespace Tamma.Data.Migrations.ControlPlane
                     b.Property<long>("InstallationId")
                         .HasColumnType("bigint");
 
+                    b.Property<long?>("InstalledByGitHubId")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("Permissions")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -4176,6 +4179,20 @@ namespace Tamma.Data.Migrations.ControlPlane
 
                             t.HasCheckConstraint("ck_tpb_status", "\"Status\" IN ('active','disabled')");
                         });
+                });
+
+            modelBuilder.Entity("Tamma.Data.Entities.UsedInstallState", b =>
+                {
+                    b.Property<string>("Nonce")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Nonce");
+
+                    b.ToTable("used_install_states", (string)null);
                 });
 
             modelBuilder.Entity("Tamma.Data.Entities.User", b =>

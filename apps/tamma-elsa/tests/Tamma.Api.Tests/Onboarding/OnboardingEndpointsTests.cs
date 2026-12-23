@@ -294,7 +294,7 @@ public class OnboardingEndpointsTests
     public async Task InstallGitHub_Returns401_WithoutPrincipal()
     {
         var principal = new ClaimsPrincipal(new ClaimsIdentity());
-        var result = OnboardingEndpoints.InstallGitHub(principal, _config);
+        var result = await OnboardingEndpoints.InstallGitHub(principal, _config, _memberships);
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status401Unauthorized);
     }
 
@@ -304,7 +304,7 @@ public class OnboardingEndpointsTests
         var (user, tenantId) = await SeedVerifiedUserWithTenantAsync();
         var principal = PrincipalWithTenant(user.Id, tenantId);
 
-        var result = OnboardingEndpoints.InstallGitHub(principal, _config);
+        var result = await OnboardingEndpoints.InstallGitHub(principal, _config, _memberships);
 
         // Strongly-typed redirect surface.
         result.Should().BeOfType<RedirectHttpResult>();
@@ -329,7 +329,7 @@ public class OnboardingEndpointsTests
             })
             .Build();
 
-        var result = OnboardingEndpoints.InstallGitHub(principal, emptyConfig);
+        var result = await OnboardingEndpoints.InstallGitHub(principal, emptyConfig, _memberships);
 
         var redirect = (RedirectHttpResult)result;
         redirect.Url.Should().StartWith(

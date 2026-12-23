@@ -25,13 +25,16 @@ public static class GitHubEndpoints
 
     /// <summary>
     /// GitHub App install callback. GitHub redirects the user here after they
-    /// complete the install flow. Requires an authenticated user so we can
-    /// bind the installation to their active tenant.
+    /// complete the install flow. The installation is linked only with an unused <c>state</c> that
+    /// <see cref="OnboardingEndpoints.InstallGitHub"/> issued to this person and organization, by an owner or
+    /// admin of it, and when GitHub confirms the person (<see cref="IInstallationRouterService.HandleCallbackAsync"/>).
     /// </summary>
     public static async Task<IResult> Callback(
         HttpContext context,
         [FromServices] IConfiguration config,
         [FromServices] IInstallationRouterService router,
+        [FromServices] IInstallationRepository installations,
+        [FromServices] ITenantMembershipRepository memberships,
         [FromServices] ILoggerFactory loggerFactory)
     {
         var logger = loggerFactory.CreateLogger("GitHubEndpoints.Callback");
@@ -63,51 +66,58 @@ public static class GitHubEndpoints
             return Results.BadRequest(new { error = "invalid installation_id" });
         }
 
-        // Audit finding 020 — accept Marketplace installs that lack a Tamma
-        // session. TS persisted these as orphan rows (TenantId = null) so the
-        // user could claim them later via the dashboard. Bouncing
-        // unauthenticated callers to /onboarding/error breaks the
-        // GitHub-Marketplace-first install flow that Story 18-4 explicitly
-        // documents. We persist regardless; only the linking semantics
-        // depend on whether a user is signed in.
-        var userId = context.User?.GetUserId();
-
         int? setupActionId = int.TryParse(setupAction, out var s) ? s : null;
 
         try
         {
-            var result = await router.HandleCallbackAsync(installationId, setupActionId, userId);
-
-            if (!result.Success)
-            {
-                var reason = result.ErrorReason ?? "unknown_error";
-                logger.LogWarning(
-                    "Install callback failed: {Reason} (installation={InstallationId}, user={UserId})",
-                    reason, installationId, userId);
-                return Results.Redirect($"{dashboardBase}{ErrorRedirectPath}?reason={reason}");
-            }
-
-            if (result.TenantId is null)
-            {
-                logger.LogInformation(
-                    "Install callback persisted orphan installation {InstallationId} (no authenticated user)",
-                    installationId);
-                // Send the user to the dashboard's claim-installation flow so
-                // they can sign in and adopt this row.
+            // Installed without being signed in to Tamma, for example from the Marketplace: nothing is linked,
+            // and the page offers to claim it, which comes back here with a state.
+            if (context.User.GetUserId() is not Guid userId)
                 return Results.Redirect(
                     $"{dashboardBase}{SuccessRedirectPath}?orphan=1&installation_id={installationId}");
+
+            var tenantId = OnboardingEndpoints.ResolveTenantId(context.User);
+            var state = OnboardingEndpoints.ReadStateToken(config, query["state"].FirstOrDefault());
+            var issuedToCaller = state is not null && tenantId is not null && state.UserId == userId && state.TenantId == tenantId;
+            if (issuedToCaller && !Permissions.HasPermission(
+                    await memberships.GetRoleAsync(tenantId!.Value, userId), "platforms:manage"))
+                return Refused("not_allowed");
+
+            if (!issuedToCaller || !await installations.UseInstallStateAsync(state!.Nonce, state.ExpiresAt))
+            {
+                // GitHub also sends people here after they change an installation. Nothing to link then.
+                return tenantId is not null && (await installations.GetByInstallationIdAsync(installationId))?.TenantId == tenantId
+                    ? Results.Redirect($"{dashboardBase}{SuccessRedirectPath}")
+                    : Refused("link_expired", canRetry: true);
             }
+
+            var result = await router.HandleCallbackAsync(installationId, setupActionId, userId, tenantId!.Value, context.RequestAborted);
+            if (!result.Success)
+                return Refused(result.ErrorReason ?? "unknown_error", canRetry: result.ErrorReason == "not_confirmed");
 
             logger.LogInformation(
                 "Install callback linked installation {InstallationId} to tenant {TenantId}",
                 installationId, result.TenantId);
             return Results.Redirect($"{dashboardBase}{SuccessRedirectPath}");
         }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             logger.LogError(ex,
                 "Install callback threw for installation {InstallationId}", installationId);
             return Results.Redirect($"{dashboardBase}{ErrorRedirectPath}?reason=server_error");
+        }
+
+        // The page offers to try again only when it has the installation's id.
+        IResult Refused(string reason, bool canRetry = false)
+        {
+            logger.LogWarning(
+                "Installation {InstallationId} was not linked: {Reason}", installationId, reason);
+            return Results.Redirect($"{dashboardBase}{ErrorRedirectPath}?reason={reason}"
+                + (canRetry ? $"&installation_id={installationId}" : ""));
         }
     }
 

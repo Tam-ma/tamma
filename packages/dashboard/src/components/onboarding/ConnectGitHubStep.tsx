@@ -8,11 +8,12 @@ import type { JSX } from "react";
  *
  * After the user completes the install on GitHub:
  *   1. GitHub sends `installation.created` to our webhook (router
- *      persists the row + provisions API key + repos).
+ *      persists the row, its repos and who installed it).
  *   2. GitHub redirects the user to `setup_url` configured on the App
  *      manifest (we point that at `/api/github/callback`, which
- *      re-binds the install to the active tenant if needed and
- *      redirects to `/onboarding/success`).
+ *      links the install to the organization once the state and
+ *      GitHub's confirmation check out, and redirects to
+ *      `/onboarding/success` or `/onboarding/error`).
  *   3. While the user is at GitHub the wizard's polling hook sees
  *      `hasInstallation=true` on the next poll and auto-advances.
  *
@@ -45,10 +46,10 @@ export function ConnectGitHubStep({
     <div className="space-y-5">
       {orphanInstallationId !== null && (
         <div className="rounded-md bg-amber-900/30 border border-amber-700/50 p-3 text-sm text-amber-200">
-          We received an installation (id{' '}
-          <code className="font-mono">{orphanInstallationId}</code>) but
-          couldn't link it to your account automatically. Re-run the
-          install below — we'll bind it to your active organization.
+          The app is installed on GitHub (installation{' '}
+          <code className="font-mono">{orphanInstallationId}</code>) but not
+          connected to an organization yet. If you installed it, connect it
+          below. You need to be an owner or admin of the organization.
         </div>
       )}
 
@@ -73,7 +74,7 @@ export function ConnectGitHubStep({
             clipRule="evenodd"
           />
         </svg>
-        Install Tamma on GitHub
+        {orphanInstallationId !== null ? 'Connect to your organization' : 'Install Tamma on GitHub'}
       </button>
 
       <button

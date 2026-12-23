@@ -126,7 +126,7 @@ export function OnboardingPage(): JSX.Element {
       {step === 'create-org' && <CreateOrgStep />}
       {step === 'connect-github' && (
         <ConnectGitHubStep
-          installUrl={onboardingApi.getInstallUrl()}
+          installUrl={onboardingApi.getInstallUrl(orphanInstallationId)}
           orphanInstallationId={orphanInstallationId}
           onRefresh={() => void refresh()}
         />

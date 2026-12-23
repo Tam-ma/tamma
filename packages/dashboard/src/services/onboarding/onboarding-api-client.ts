@@ -70,7 +70,9 @@ export const onboardingApi = {
    * triggering navigation so callers can decide between
    * `window.location.assign` (current tab) and `window.open` (new tab).
    */
-  getInstallUrl: (): string => `${API_BASE}/v1/onboarding/install-github`,
+  /** With an installation that is not linked yet, the API connects that one instead of opening GitHub. */
+  getInstallUrl: (installationId: string | null = null): string =>
+    `${API_BASE}/v1/onboarding/install-github${installationId !== null && /^\d+$/.test(installationId) ? `?installation_id=${installationId}` : ''}`,
 };
 
 /**

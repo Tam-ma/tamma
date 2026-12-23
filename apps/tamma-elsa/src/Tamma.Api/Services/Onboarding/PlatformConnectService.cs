@@ -57,6 +57,7 @@ public sealed class PlatformConnectService : IPlatformConnectService
     private readonly IPlatformInstallationEventEmitter _events;
     private readonly TimeProvider _time;
     private readonly ILogger<PlatformConnectService> _logger;
+    private readonly IInstallationRepository? _appInstallations;
 
     public PlatformConnectService(
         ITenantPlatformInstallationRepository installations,
@@ -64,8 +65,10 @@ public sealed class PlatformConnectService : IPlatformConnectService
         IServiceProvider services,
         IPlatformInstallationEventEmitter events,
         TimeProvider time,
-        ILogger<PlatformConnectService> logger)
+        ILogger<PlatformConnectService> logger,
+        IInstallationRepository? appInstallations = null)
     {
+        _appInstallations = appInstallations;
         ArgumentNullException.ThrowIfNull(installations);
         ArgumentNullException.ThrowIfNull(secretReveal);
         ArgumentNullException.ThrowIfNull(services);
@@ -110,6 +113,18 @@ public sealed class PlatformConnectService : IPlatformConnectService
             return PlatformConnectResult.Failure(
                 "invalid_credential",
                 "Credential plaintext is required.");
+        }
+
+        // A number is a GitHub App installation: webhooks find the organization by it. The install callback
+        // links those, so here it has to be one of the organization's own.
+        if (request.Kind == PlatformKind.GitHub && long.TryParse(request.ExternalId, out var installationId)
+            && (_appInstallations is null
+                || (await _appInstallations.GetByInstallationIdAsync(installationId).ConfigureAwait(false))?.TenantId != request.TenantId))
+        {
+            return PlatformConnectResult.Failure(
+                "installation_not_linked",
+                "That number is not a GitHub App installation of your organization. "
+                + "Enter the owner's name, or install the GitHub App instead.");
         }
 
         // No driver for deferred kinds yet — render-side flag this as

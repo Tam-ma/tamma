@@ -401,15 +401,16 @@ public class CatalogFlowRunnerTests
         Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:calls_incomplete");
     }
 
-    [Test]
-    public async Task Dry_run_answers_a_call_on_a_stages_list()
+    [TestCase("tracker.issue.create")]
+    [TestCase("git.release.publish")]
+    public async Task Dry_run_answers_a_call_on_a_stages_list(string key)
     {
         var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
             { "stages": [
                 { "stage_id": "draft", "title": "Draft", "role": "developer", "kind": "work" },
                 { "stage_id": "create", "title": "Create", "role": "developer", "kind": "bookkeeping", "reads_stages": ["draft"],
-                  "call": {"type": "tracker_action", "key": "tracker.issue.create", "params": {"items": {"from": "draft.issues"}}} } ] }
-            """)!;
+                  "call": {"type": "tracker_action", "key": "KEY", "params": {"items": {"from": "draft.issues"}}} } ] }
+            """.Replace("KEY", key, StringComparison.Ordinal))!;
         var (code, output, err) = await RunAsync("dry-run", "--definition", WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec));
         code.Should().Be(0, err + output);
         Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("complete");
