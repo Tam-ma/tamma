@@ -209,6 +209,16 @@ public class BrainCellCallTests
         Ended(Checked(true, null), DesktopDirectiveKinds.Escalate, "missing_action_done");
     }
 
+    [Test]
+    public void A_call_that_asks_for_revision_did_nothing_and_takes_its_revise_route()
+    {
+        CatalogFlowState At() => Begin(null, "", Git("a", "push", """ "routes": {"revise": {"goto": "c"}, "failed": {"goto": "d"}} """), S("b"), S("c"), S("d"));
+        Done(At(), null, ReceiptStatus.NeedsRevision).CurrentStageId.Should().Be("c");
+        Done(At(), null).CurrentStageId.Should().Be("d", "it did not say that it was done");
+        Done(At(), null, ReceiptStatus.Failed).CurrentStageId.Should().Be("d");
+        Ended(Done(At(), ActionOutcome.Denied, ReceiptStatus.NeedsRevision), DesktopDirectiveKinds.NotDelivered, "approval_declined");
+    }
+
     // ── a refused push, pull request or merge ───────────────────────────
 
     [TestCase("push")]

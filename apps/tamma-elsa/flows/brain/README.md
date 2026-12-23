@@ -582,7 +582,8 @@ The client stops at the first call that is not done. For `after` its receipt lis
 `400 unexpected_calls`; one that is not complete or has another id or status is `400 invalid_calls`.
 
 - **Only `done` is done.** A `call` is done when the receipt's `action_outcome` is `done`. A stage with `after`
-  passes only when every call is.
+  passes only when every call is. A `call` whose receipt has the status `needs_revision` and no `action_outcome` did
+  nothing: it takes the stage's `revise` route. Without that route it goes to `failed`, as before.
 - **Nothing is called twice by itself.** A step with a call that changes something has `max_retries` 0. Once such a
   call is done or unknown, or the receipt leaves out `calls`, there is no retry: the stage goes to `failed` with
   `calls_incomplete` or `calls_missing`. The checker refuses every automatic way back over such a stage, as for

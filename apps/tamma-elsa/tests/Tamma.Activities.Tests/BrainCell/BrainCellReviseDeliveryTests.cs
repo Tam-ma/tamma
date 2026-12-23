@@ -93,10 +93,11 @@ public class BrainCellReviseDeliveryTests
             foreach (var stage in stages)
             {
                 s.CurrentStageId.Should().Be(stage);
+                var turn = stage is "fix" or "review";
                 var receipt = CatalogFlowPolicy.ReceiptJsonFor(new StepReceipt
                 {
-                    Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, TestsPassed = true, ReviewApproved = true,
-                    ActionOutcome = stage is "commit" or "push" or "open" or "merge" ? ActionOutcome.Done : null,
+                    Status = ReceiptStatus.Succeeded, ExecutedRole = turn ? BrainRole.Developer : null, TestsPassed = true, ReviewApproved = true,
+                    ActionOutcome = turn ? null : ActionOutcome.Done,
                 });
                 s = Stored(CatalogFlowPolicy.Advance(s, WaitForDesktopStepActivity.OutcomeForReceipt(receipt), receipt));
             }
@@ -105,10 +106,10 @@ public class BrainCellReviseDeliveryTests
 
         var s = Pass(Begin(null, Loops, Delivery()), "fix", "verify", "review", "commit", "push", "open");
         for (var round = 0; round < 2; round++)
-            s = Pass(Send(s, ReceiptStatus.NeedsRevision), "verify", "review", "commit", "push", "open");
-        s = Send(s, ReceiptStatus.NeedsRevision);
+            s = Pass(Send(s, ReceiptStatus.NeedsRevision, role: null), "verify", "review", "commit", "push", "open");
+        s = Send(s, ReceiptStatus.NeedsRevision, role: null);
         CatalogFlowPolicy.PendingApprovalOf(s)!.StageId.Should().Be("merge", "the loop has run out");
-        Pass(Pass(Answer(s, "retry"), "merge") with { }, Array.Empty<string>()).TerminalKind.Should().Be(DesktopDirectiveKinds.Complete);
+        Pass(Answer(s, "retry"), "merge").TerminalKind.Should().Be(DesktopDirectiveKinds.Complete);
     }
 
     // ── a flow that a stage starts ──────────────────────────────────────
@@ -211,10 +212,10 @@ public class BrainCellReviseDeliveryTests
     {
         const string choices = """ "retry": "retry", "back": {"goto": "fix", "loop": "open"}, "on": "next" """;
         var commit = Git("commit", "commit");
-        Marked(Fail(Begin(null, Loops, S("fix"), S("check", Asks(choices)), S("last")))).Should().Equal("retry", "back", "on");
+        Marked(Fail(Send(Begin(null, Loops, S("fix"), S("check", Asks(choices)), S("last"))))).Should().Equal("retry", "back", "on");
         Marked(Fail(Send(Begin(null, Loops, S("fix"), S("check", Asks(choices)), commit)))).Should().Equal(new[] { "retry", "back", "on" }, "the commit has not run yet");
-        Marked(Fail(Send(Send(Begin(null, Loops, S("fix"), commit, S("check", Asks(choices)), S("last"))), action: ActionOutcome.Done))).Should().Equal("retry", "on");
-        Marked(Fail(Send(Begin(null, Loops, S("fix"), Git("commit", "commit", Asks(choices)), S("last"))))).Should().Equal("on");
+        Marked(Fail(Send(Send(Begin(null, Loops, S("fix"), commit, S("check", Asks(choices)), S("last"))), action: ActionOutcome.Done, role: null))).Should().Equal("retry", "on");
+        Marked(Send(Send(Begin(null, Loops, S("fix"), Git("commit", "commit", Asks(choices)), S("last"))), ReceiptStatus.Failed, role: null)).Should().Equal("on");
     }
 
     [Test]
