@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Billing;
 using Tamma.Data;
 using Tamma.Data.Entities;
@@ -213,6 +214,7 @@ public static class OnboardingEndpoints
         ITenantContext tenantContext,
         ClaimsPrincipal principal,
         IQuotaService? quota = null,
+        RepoAccessService? repoAccess = null,
         CancellationToken ct = default)
     {
         // Fail closed (Story 23-6 / #283): a null-or-empty ambient tenant on
@@ -260,6 +262,13 @@ public static class OnboardingEndpoints
                             QuotaResponse.From(quotaDecision),
                             statusCode: quotaDecision.HttpStatus);
                     }
+                }
+
+                // Registered before it is active, so its access rules exist first.
+                if (repoAccess is not null)
+                {
+                    await repoAccess.ConnectReposAsync(tenantId, "github",
+                        [new ConnectedRepo(repoId.ToString(System.Globalization.CultureInfo.InvariantCulture), repo.RepoFullName)], ct);
                 }
 
                 // AddRepoAsync reactivates the existing row (IsActive = true);

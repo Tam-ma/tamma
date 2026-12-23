@@ -34,9 +34,9 @@ public class UserRepoScopeCacheTests
         var user2 = Guid.NewGuid();
 
         var scopeA1 = new UserRepoScope(tenantA, user1, "member",
-            new Dictionary<Guid, string>(), new Dictionary<string, Guid>(), new Dictionary<Guid, string>());
+            new Dictionary<Guid, string>(), new Dictionary<string, IReadOnlyList<Guid>>(), new Dictionary<Guid, string>());
         var scopeB2 = new UserRepoScope(tenantB, user2, "admin",
-            new Dictionary<Guid, string>(), new Dictionary<string, Guid>(), new Dictionary<Guid, string>());
+            new Dictionary<Guid, string>(), new Dictionary<string, IReadOnlyList<Guid>>(), new Dictionary<Guid, string>());
 
         cache.TryGet(tenantA, user1).Should().BeNull();
         cache.Set(scopeA1);

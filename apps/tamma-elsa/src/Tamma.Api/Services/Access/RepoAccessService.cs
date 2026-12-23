@@ -45,6 +45,36 @@ public sealed class RepoAccessService(
         return saved;
     }
 
+    /// <summary>
+    /// Registers the repositories a tenant connected through its platform and follows their renames
+    /// (<see cref="IRepoAccessRepository.ConnectRepoAsync"/>). Nobody is asked, so the events name no person.
+    /// </summary>
+    public async Task ConnectReposAsync(
+        Guid tenantId, string platformKind, IEnumerable<ConnectedRepo> connected, CancellationToken ct = default)
+    {
+        try
+        {
+            foreach (var repo in connected)
+            {
+                var (saved, added, renamedFrom) = await repos.ConnectRepoAsync(
+                    tenantId, platformKind, repo.ExternalId, repo.FullName, repo.FormerName, ct);
+                if (!added && renamedFrom is null) continue;
+                await EmitBestEffortAsync(added ? AccessEvents.RepoRegistered : AccessEvents.RepoRenamed, tenantId, null, new Dictionary<string, object?>
+                {
+                    ["repositoryId"] = saved.Id.ToString(),
+                    ["platformKind"] = saved.PlatformKind,
+                    ["repoFullName"] = saved.RepoFullName,
+                    ["formerName"] = renamedFrom,
+                    ["visibility"] = saved.Visibility,
+                });
+            }
+        }
+        finally
+        {
+            scopeCache.InvalidateTenant(tenantId);
+        }
+    }
+
     public async Task<RegisteredRepo?> UpdateVisibilityAsync(
         Guid tenantId,
         Guid repoId,
@@ -130,7 +160,7 @@ public sealed class RepoAccessService(
     private async Task EmitBestEffortAsync(
         string eventType,
         Guid tenantId,
-        Guid actorUserId,
+        Guid? actorUserId,
         Dictionary<string, object?> data)
     {
         try
@@ -140,11 +170,9 @@ public sealed class RepoAccessService(
                 Id = Guid.NewGuid(),
                 Type = eventType,
                 TenantId = tenantId,
-                Tags = JsonSerializer.Serialize(new Dictionary<string, object?>
-                {
-                    ["tenantId"] = tenantId.ToString(),
-                    ["userId"] = actorUserId.ToString(),
-                }),
+                Tags = JsonSerializer.Serialize(actorUserId is Guid actor
+                    ? new Dictionary<string, object?> { ["tenantId"] = tenantId.ToString(), ["userId"] = actor.ToString() }
+                    : new Dictionary<string, object?> { ["tenantId"] = tenantId.ToString() }),
                 Metadata = """{"source":"RepoAccessService"}""",
                 Data = JsonSerializer.Serialize(data),
                 CreatedAt = DateTime.UtcNow,
@@ -156,3 +184,6 @@ public sealed class RepoAccessService(
         }
     }
 }
+
+/// <summary>A repository as its platform names it. <paramref name="FormerName"/>: the name it had when we last heard of it.</summary>
+public sealed record ConnectedRepo(string ExternalId, string FullName, string? FormerName = null);

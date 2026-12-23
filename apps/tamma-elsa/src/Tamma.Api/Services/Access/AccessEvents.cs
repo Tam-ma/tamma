@@ -15,6 +15,7 @@ public static class AccessEvents
     public const string TeamMemberRoleChanged = "TEAM.MEMBER_ROLE_CHANGED.SUCCESS";
 
     public const string RepoRegistered = "REPO.REGISTERED.SUCCESS";
+    public const string RepoRenamed = "REPO.RENAMED.SUCCESS";
     public const string RepoVisibilityChanged = "REPO.VISIBILITY_CHANGED.SUCCESS";
     public const string RepoGrantUpserted = "REPO.GRANT_UPSERTED.SUCCESS";
     public const string RepoGrantRevoked = "REPO.GRANT_REVOKED.SUCCESS";

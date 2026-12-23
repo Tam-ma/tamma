@@ -58,18 +58,25 @@ public sealed class TaskAudienceResolver(
         if (tenantMembers.Count == 0)
             return Array.Empty<AudienceMember>();
 
-        // Resolve target repository (by id, else full name). Null = tenant-wide / grandfathered (D2).
-        RegisteredRepo? repo = null;
+        // Resolve target repository (by id, else full name). None = tenant-wide / grandfathered (D2).
+        IReadOnlyList<RegisteredRepo> repos = [];
         if (task.RepositoryId is Guid repoId && repoId != Guid.Empty)
         {
-            repo = await repoAccess.GetRepoByIdAsync(task.TenantId, repoId);
+            if (await repoAccess.GetRepoByIdAsync(task.TenantId, repoId) is { } byId) repos = [byId];
         }
         else if (RepositoryOf(task) is { } repoName)
         {
-            repo = await repoAccess.GetByFullNameAsync(task.TenantId, repoName);
+            repos = await repoAccess.ListByNameAsync(task.TenantId, repoName);
         }
 
-        return await AudienceAsync(task, roleWire, tenantMembers, repo);
+        var audience = await AudienceAsync(task, roleWire, tenantMembers, repos.FirstOrDefault());
+        // A name of several repositories: only the people who may read each of them.
+        foreach (var other in repos.Skip(1))
+        {
+            var readers = (await AudienceAsync(task, roleWire, tenantMembers, other)).Select(m => m.UserId).ToHashSet();
+            audience = audience.Where(m => readers.Contains(m.UserId)).ToList();
+        }
+        return audience;
     }
 
     public async Task<IReadOnlyList<AudienceMember>?> RepositoryReadersAsync(Guid tenantId, Guid repositoryId)
@@ -172,8 +179,8 @@ public sealed class TaskAudienceResolver(
 
         var scope = await GetOrLoadScopeAsync(tenantId, userId, ct);
         return new RepositoryReadScope(scope.TenantRole, ReadsUnnamed(scope.TenantRole),
-            scope.RepoIdByFullName.Where(r => scope.GetEffectiveLevel(r.Value, null) is null)
-                .Select(r => r.Key.ToLowerInvariant()).Order(StringComparer.Ordinal).ToList());
+            scope.RepoIdsByName.Keys.Where(name => scope.GetEffectiveLevel(null, name) is null)
+                .Select(name => name.ToLowerInvariant()).Order(StringComparer.Ordinal).ToList());
     }
 
     public async Task<string?> GetEffectiveAccessLevelAsync(
@@ -207,7 +214,7 @@ public sealed class TaskAudienceResolver(
                 userId,
                 TenantRole: null,
                 new Dictionary<Guid, string>(),
-                new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase),
+                new Dictionary<string, IReadOnlyList<Guid>>(StringComparer.OrdinalIgnoreCase),
                 new Dictionary<Guid, string>());
             scopeCache.Set(empty);
             return empty;
@@ -216,13 +223,13 @@ public sealed class TaskAudienceResolver(
         var snapshot = await repoAccess.GetUserRepoScopeAsync(tenantId, userId, ct);
 
         var visById = new Dictionary<Guid, string>(snapshot.TenantRepos.Count);
-        var idByName = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        var idsByName = new Dictionary<string, IReadOnlyList<Guid>>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in snapshot.TenantRepos)
         {
             visById[r.Id] = r.Visibility;
-            // Two rows whose names differ only in case are one repository: the restricted one decides.
-            if (!idByName.TryAdd(r.RepoFullName, r.Id) && r.Visibility == RepoVisibilities.Restricted)
-                idByName[r.RepoFullName] = r.Id;
+            // Its names now and before a rename. A name of several rows needs access to each of them.
+            foreach (var name in r.OtherNames.Append(r.RepoFullName).Distinct(StringComparer.OrdinalIgnoreCase))
+                idsByName[name] = idsByName.TryGetValue(name, out var ids) ? [.. ids, r.Id] : [r.Id];
         }
 
         var maxByRepo = new Dictionary<Guid, string>();
@@ -233,7 +240,7 @@ public sealed class TaskAudienceResolver(
                 : g.AccessLevel;
         }
 
-        var built = new UserRepoScope(tenantId, userId, tenantRole, visById, idByName, maxByRepo);
+        var built = new UserRepoScope(tenantId, userId, tenantRole, visById, idsByName, maxByRepo);
         scopeCache.Set(built);
         return built;
     }

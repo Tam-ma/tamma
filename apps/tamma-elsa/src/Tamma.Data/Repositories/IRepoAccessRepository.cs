@@ -18,7 +18,21 @@ public interface IRepoAccessRepository
         CancellationToken ct = default);
 
     Task<RegisteredRepo?> GetRepoByIdAsync(Guid tenantId, Guid repositoryId, CancellationToken ct = default);
-    Task<RegisteredRepo?> GetByFullNameAsync(Guid tenantId, string repoFullName, CancellationToken ct = default);
+
+    /// <summary>
+    /// Every repository with this name, now or before a rename, compared without case. Usually one. A record
+    /// that names two is only for the people who may read both.
+    /// </summary>
+    Task<IReadOnlyList<RegisteredRepo>> ListByNameAsync(Guid tenantId, string repoFullName, CancellationToken ct = default);
+
+    /// <summary>
+    /// Registers a repository connected through its platform, or brings its row up to date. The platform's
+    /// id finds the row, so a rename or a transfer keeps its visibility and its grants; a row without an id
+    /// is found by <paramref name="formerName"/> or the name. Never changes the visibility.
+    /// </summary>
+    Task<RepoConnection> ConnectRepoAsync(
+        Guid tenantId, string platformKind, string externalId, string repoFullName, string? formerName = null, CancellationToken ct = default);
+
     Task<List<RegisteredRepo>> ListReposByTenantAsync(Guid tenantId, CancellationToken ct = default);
     Task<RegisteredRepo?> UpdateVisibilityAsync(Guid tenantId, Guid repositoryId, string visibility, CancellationToken ct = default);
 
@@ -54,6 +68,9 @@ public interface IRepoAccessRepository
         Guid repositoryId,
         CancellationToken ct = default);
 }
+
+/// <summary>What connecting a repository did: a new row, or a new name for the row it had.</summary>
+public sealed record RepoConnection(RegisteredRepo Repo, bool Added, string? RenamedFrom);
 
 /// <summary>Raw DB projection for one user's tenant repo scope.</summary>
 public sealed record UserRepoScopeSnapshotData(

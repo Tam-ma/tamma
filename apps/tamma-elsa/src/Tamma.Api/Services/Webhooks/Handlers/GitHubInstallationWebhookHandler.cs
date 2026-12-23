@@ -30,9 +30,10 @@ namespace Tamma.Api.Services.Webhooks.Handlers;
 /// dispatch; the router's own operations (upsert / idempotent delete /
 /// AddRepo) are additionally safe under replay.</para>
 ///
-/// <para>Registered TWICE (one instance per pattern —
-/// <c>installation.*</c> and <c>installation_repositories.*</c>) because the
-/// dispatcher keys handlers by (kind, pattern).</para>
+/// <para>Registered once per pattern, because the dispatcher keys handlers by
+/// (kind, pattern): <c>installation.*</c>, <c>installation_repositories.*</c>,
+/// <c>repository.renamed</c>, <c>repository.transferred</c> and
+/// <c>installation_target.renamed</c>.</para>
 /// </summary>
 public sealed class GitHubInstallationWebhookHandler : IWebhookHandler
 {

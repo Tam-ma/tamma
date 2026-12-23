@@ -196,8 +196,8 @@ ON CONFLICT (""TenantId"", ""PlatformKind"", ""RepoFullName"") DO NOTHING;");
 
         await using var query = NewDb();
         var repos = new RepoAccessRepository(query);
-        (await repos.GetByFullNameAsync(tenantId, "ACME/VAULT"))!.Visibility.Should().Be("restricted");
-        (await repos.GetByFullNameAsync(tenantId, "acme/web"))!.RepoFullName.Should().Be("Acme/Web");
+        (await repos.ListByNameAsync(tenantId, "ACME/VAULT")).Should().HaveCount(2);
+        (await repos.ListByNameAsync(tenantId, "acme/web")).Should().ContainSingle().Which.RepoFullName.Should().Be("Acme/Web");
 
         var resolver = new TaskAudienceResolver(repos, new TenantMembershipRepository(query), new UserRepoScopeCache(TimeProvider.System));
         foreach (var name in new[] { "acme/vault", "Acme/Vault", "ACME/VAULT" })
@@ -206,6 +206,117 @@ ON CONFLICT (""TenantId"", ""PlatformKind"", ""RepoFullName"") DO NOTHING;");
             (await resolver.CanSeeAsync(member, new TaskRef(tenantId, null, null, $"{name}#7"))).Should().BeFalse(name);
         }
         (await resolver.CanSeeAsync(member, new TaskRef(tenantId, null, "ACME/web", null))).Should().BeTrue();
+    }
+
+    private async Task<Guid> SeedTenantAsync(params RegisteredRepo[] repos)
+    {
+        var tenantId = Guid.NewGuid();
+        await using var db = NewDb();
+        db.Tenants.Add(new Tenant { Id = tenantId, Name = "Acme", Slug = $"acme-{tenantId:N}"[..24], Type = "org" });
+        foreach (var repo in repos)
+        {
+            repo.Id = Guid.NewGuid();
+            repo.TenantId = tenantId;
+            repo.PlatformKind = "github";
+            db.RegisteredRepos.Add(repo);
+        }
+        await db.SaveChangesAsync();
+        return tenantId;
+    }
+
+    private async Task<RepoConnection> ConnectAsync(Guid tenantId, string id, string name, string? former = null)
+    {
+        await using var db = NewDb();
+        return await new RepoAccessRepository(db).ConnectRepoAsync(tenantId, "github", id, name, former);
+    }
+
+    private async Task<List<RegisteredRepo>> ReposAsync(Guid tenantId)
+    {
+        await using var db = NewDb();
+        return await db.RegisteredRepos.AsNoTracking().Where(r => r.TenantId == tenantId).OrderBy(r => r.RepoFullName).ToListAsync();
+    }
+
+    [Test]
+    public async Task A_renamed_or_transferred_repository_keeps_its_row_and_its_restriction()
+    {
+        var vault = new RegisteredRepo { RepoFullName = "Acme/Vault", ExternalId = "901", Visibility = "restricted" };
+        var tenantId = await SeedTenantAsync(vault);
+
+        (await ConnectAsync(tenantId, "901", "acme/safe")).Should().Match<RepoConnection>(c => !c.Added && c.RenamedFrom == "Acme/Vault");
+        (await ConnectAsync(tenantId, "901", "other/safe")).RenamedFrom.Should().Be("acme/safe");
+        (await ConnectAsync(tenantId, "901", "other/safe")).RenamedFrom.Should().BeNull("nothing changed");
+
+        var row = (await ReposAsync(tenantId)).Should().ContainSingle().Subject;
+        row.Id.Should().Be(vault.Id);
+        row.RepoFullName.Should().Be("other/safe");
+        row.Visibility.Should().Be("restricted");
+        row.OtherNames.Should().Equal("acme/vault", "acme/safe");
+        await using var db = NewDb();
+        (await new RepoAccessRepository(db).ListByNameAsync(tenantId, "ACME/vault")).Should().ContainSingle().Which.Id.Should().Be(vault.Id);
+    }
+
+    [Test]
+    public async Task A_row_without_an_id_is_found_by_the_former_name_or_the_name()
+    {
+        var tenantId = await SeedTenantAsync(
+            new RegisteredRepo { RepoFullName = "acme/old", Visibility = "restricted" },
+            new RegisteredRepo { RepoFullName = "Acme/Same", Visibility = "restricted" });
+
+        await ConnectAsync(tenantId, "911", "acme/new", "acme/old");
+        await ConnectAsync(tenantId, "912", "acme/same");
+        (await ConnectAsync(tenantId, "913", "acme/first")).Added.Should().BeTrue();
+
+        (await ReposAsync(tenantId)).Select(r => (r.RepoFullName, r.ExternalId, r.Visibility)).Should().BeEquivalentTo(
+            [("acme/new", "911", "restricted"), ("acme/same", "912", "restricted"), ("acme/first", "913", "tenant")]);
+    }
+
+    [Test]
+    public async Task A_reused_name_belongs_to_the_new_repository_and_stays_restricted_for_the_old_one()
+    {
+        var vault = new RegisteredRepo { RepoFullName = "acme/vault", ExternalId = "921", Visibility = "restricted" };
+        var tenantId = await SeedTenantAsync(vault);
+
+        (await ConnectAsync(tenantId, "922", "acme/vault")).Added.Should().BeTrue();
+        await using (var db = NewDb())
+            (await new RepoAccessRepository(db).ListByNameAsync(tenantId, "acme/vault")).Should().HaveCount(2);
+
+        // The rename of the first one arrives late.
+        await ConnectAsync(tenantId, "921", "acme/safe", "acme/vault");
+        var rows = await ReposAsync(tenantId);
+        rows.Select(r => (r.RepoFullName, r.ExternalId, r.Visibility)).Should().BeEquivalentTo(
+            [("acme/safe", "921", "restricted"), ("acme/vault", "922", "tenant")]);
+        rows.Single(r => r.ExternalId == "921").OtherNames.Should().Equal("acme/vault");
+    }
+
+    [Test]
+    public async Task Connected_repositories_without_a_row_are_registered_once()
+    {
+        var tenantId = await SeedTenantAsync(
+            new RegisteredRepo { RepoFullName = "Acme/By-Name", Visibility = "restricted" },
+            new RegisteredRepo { RepoFullName = "acme/before", ExternalId = "933", Visibility = "restricted" });
+        await using (var db = NewDb())
+        {
+            var install = new GitHubInstallation
+            {
+                Id = Guid.NewGuid(), InstallationId = Random.Shared.NextInt64(100_000, 999_999_999),
+                AccountLogin = "acme", AccountType = "Organization", TenantId = tenantId,
+            };
+            db.GitHubInstallations.Add(install);
+            foreach (var (id, name, active) in new[] { (931L, "missing", true), (932L, "by-name", true), (933L, "after", true), (934L, "inactive", false) })
+                db.GitHubInstallationRepos.Add(new GitHubInstallationRepo
+                {
+                    Id = Guid.NewGuid(), InstallationEntityId = install.Id, RepoId = id,
+                    Owner = "acme", Name = name, RepoFullName = $"acme/{name}", IsActive = active,
+                });
+            await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlRawAsync(Tamma.Data.Migrations.ControlPlane.AddRepositoryOtherNames.RegisterConnectedSql);
+            await db.Database.ExecuteSqlRawAsync(Tamma.Data.Migrations.ControlPlane.AddRepositoryOtherNames.RegisterConnectedSql);
+        }
+
+        var rows = await ReposAsync(tenantId);
+        rows.Select(r => (r.RepoFullName, r.ExternalId, r.Visibility)).Should().BeEquivalentTo(
+            [("acme/missing", "931", "tenant"), ("Acme/By-Name", "932", "restricted"), ("acme/before", "933", "restricted")]);
+        rows.Single(r => r.ExternalId == "933").OtherNames.Should().Equal("acme/after");
     }
 
     [Test]

@@ -4,6 +4,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
 using NUnit.Framework;
 using Tamma.Api.Endpoints;
 using Tamma.Data;
@@ -202,6 +203,26 @@ public class OnboardingWriteEndpointsTests
     }
 
     [Test]
+    public async Task SetRepoActive_Activate_RegistersTheRepository()
+    {
+        var tenant = Guid.NewGuid();
+        var installs = new RecordingInstallationRepo();
+        installs.Installs.Add(Install(tenant, InstallationId, (RepoIdWeb, "acme/web", false)));
+        var repos = new Mock<IRepoAccessRepository>();
+        repos.Setup(r => r.ConnectRepoAsync(tenant, "github", RepoIdWeb.ToString(), "acme/web", null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RepoConnection(new RegisteredRepo { RepoFullName = "acme/web" }, false, null));
+        var access = new Tamma.Api.Services.Access.RepoAccessService(
+            repos.Object, new Tamma.Api.Services.Access.UserRepoScopeCache(TimeProvider.System), new RecordingEventRepo(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Tamma.Api.Services.Access.RepoAccessService>.Instance);
+
+        StatusOf(await OnboardingEndpoints.SetRepoActive(
+            InstallationId, RepoIdWeb, new SetRepoActiveRequest(true),
+            installs, new RecordingEventRepo(), new FakeTenantContext(tenant), Principal(Guid.NewGuid()), repoAccess: access)).Should().Be(200);
+
+        repos.VerifyAll();
+    }
+
+    [Test]
     public async Task SetRepoActive_AlreadyInRequestedState_IsNoOp_NoEvent()
     {
         var tenant = Guid.NewGuid();
@@ -388,6 +409,8 @@ public class OnboardingWriteEndpointsTests
             GetByInstallationIdCalled = true;
             return Task.FromResult(Installs.FirstOrDefault(i => i.InstallationId == installationId));
         }
+
+        public Task RenameRepoAsync(Guid installationEntityId, long repoId, string repoFullName) => throw new NotSupportedException();
 
         public Task AddRepoAsync(Guid installationEntityId, long repoId, string repoFullName)
         {

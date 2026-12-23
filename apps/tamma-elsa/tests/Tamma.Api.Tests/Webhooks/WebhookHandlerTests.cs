@@ -51,7 +51,7 @@ public class WebhookHandlerTests
         // handlers + 4 issue-reply handlers (GitHub, Gitea, Forgejo, GitLab).
         // + 1 GitHub push handler (branch-sync on a base-branch push).
         // + 1 PR-review handler (GitHub, pr-review-feedback).
-        dispatcher.HandlerCount.Should().Be(16,
+        dispatcher.HandlerCount.Should().Be(19,
             "P4 M1/M2 register the production handlers; before this milestone "
             + "the dispatcher had ZERO and verified deliveries were dropped");
     }
@@ -73,6 +73,9 @@ public class WebhookHandlerTests
         {
             (PlatformKind.GitHub, "installation.*"),
             (PlatformKind.GitHub, "installation_repositories.*"),
+            (PlatformKind.GitHub, "repository.renamed"),
+            (PlatformKind.GitHub, "repository.transferred"),
+            (PlatformKind.GitHub, "installation_target.renamed"),
             (PlatformKind.GitHub, "workflow_run.completed"),
             (PlatformKind.Gitea, "workflow_run"),
             (PlatformKind.Forgejo, "workflow_run"),

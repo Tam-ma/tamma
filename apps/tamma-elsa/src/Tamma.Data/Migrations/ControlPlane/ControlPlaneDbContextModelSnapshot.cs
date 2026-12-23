@@ -3237,6 +3237,12 @@ namespace Tamma.Data.Migrations.ControlPlane
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
+                    b.Property<string[]>("OtherNames")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text[]")
+                        .HasDefaultValueSql("'{}'::text[]");
+
                     b.Property<string>("PlatformKind")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -3267,6 +3273,8 @@ namespace Tamma.Data.Migrations.ControlPlane
                     b.HasKey("Id");
 
                     b.HasIndex("TenantId", "RepoFullName");
+
+                    b.HasIndex("TenantId", "PlatformKind", "ExternalId");
 
                     b.HasIndex("TenantId", "PlatformKind", "RepoFullName")
                         .IsUnique();

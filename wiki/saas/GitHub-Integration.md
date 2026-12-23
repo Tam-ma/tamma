@@ -2,6 +2,14 @@
 
 Tamma SaaS is coming soon. The backend uses a GitHub App to connect repositories. Coding agents run in GitHub Actions using the team’s own AI keys. See the [pull request workflow](Workflow-Pull-Request).
 
+## Connected repositories
+
+A repository is registered for access rules when it is connected through the GitHub App. New ones are open to the whole organization until an admin restricts them.
+
+Tamma knows a repository by GitHub's id. After a rename or a transfer within the same organization's installations it keeps its visibility and its grants. Documents, tasks and runs saved under an earlier name follow the same rules. If another repository takes that earlier name, records that hold only the name are shown to people who may read both.
+
+**One-time setting:** in the GitHub App's settings, under "Subscribe to events", tick **Repository**. Without it, a new name arrives only when the repository is connected again.
+
 ## Issue comments
 
 When a request is unclear, the [Single Issue Cycle](Workflow-Single-Issue-Cycle) asks clarifying questions on the issue and waits. A reply on the issue resumes the wait right away only if GitHub delivers issue comment events to Tamma.
