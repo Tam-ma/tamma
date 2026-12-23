@@ -285,6 +285,7 @@ if grep -q "Not run in the agent's job" "$work/comment"; then echo "Nothing was 
 # What the agent's job could not run is in the result and in the comment, as text.
 # shellcheck disable=SC2016  # Markdown, not a command
 note "$(jq -cn '{success: true, unavailable: ([{name: "db `x` @someone\n# a", needs: "docker"}] + [range(6) | {name: "t\(.)", needs: "sudo"}])}')"
+: > "$RUNNER_TEMP/tamma-handover/changes.patch"
 deliver_run success success
 test "$(result '.unavailable | length')" = 7
 RUN_URL=http://example.invalid/run PATH="$work/bin:$PATH" bash "$work/comment-step"

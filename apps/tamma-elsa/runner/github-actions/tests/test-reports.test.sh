@@ -150,6 +150,7 @@ printf '<testsuite><testcase classname="t" name="db"><error message="docker.erro
 mkdir -p "$F/needtrx"
 printf '<TestRun xmlns="urn:x"><Results><UnitTestResult testName="T.db" outcome="Failed"><Output><ErrorInfo><Message>OneTimeSetUp: DotNet.Testcontainers.Builders.DockerUnavailableException : no</Message></ErrorInfo></Output></UnitTestResult><UnitTestResult testName="T.x" outcome="Failed"><Output><StdOut>docker: not found</StdOut></Output></UnitTestResult></Results></TestRun>' > "$F/needtrx/r.trx"
 printf '{"Action":"output","Package":"p","Test":"TestDb","Output":"    db_test.go:9: %s\\n"}\n{"Action":"fail","Package":"p","Test":"TestDb"}\n{"Action":"fail","Package":"p"}\n' "$D" > "$F/need.go"
+# shellcheck disable=SC2016  # the backticks are cargo's own words
 printf 'test db ... FAILED\ntest x ... FAILED\n\nfailures:\n\n---- db stdout ----\n\nthread '"'db'"' panicked at src/db.rs:4:5:\n%s\nnote: run with `RUST_BACKTRACE=1`\n\n---- x stdout ----\nassertion failed\n\nfailures:\n    db\n    x\n' "$D" > "$F/need.cargo"
 check "Docker, jest" "$(parse jest-json "$F/need.jest" /dev/null)" '.unavailable == [{"name":"a.js > db","needs":"docker"}] and .failed == ["a.js > x"] and .counts == {"passed":0,"failed":1,"skipped":1}'
 check "Docker and sudo, JUnit" "$(parse junit-xml "$F/need.xml" /dev/null)" '(.unavailable | map(.needs)) == ["docker","sudo"] and .failed == []'
