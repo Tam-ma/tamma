@@ -145,6 +145,33 @@
           "known-issue"
         ]
       }
+    },
+    {
+      "type": "git_action",
+      "action_key": "git.branch.delete.local",
+      "params": {
+        "items": {
+          "from": "pick_branches.branches"
+        }
+      }
+    },
+    {
+      "type": "forge_action",
+      "action": "forge.pr.comment",
+      "params": {
+        "items": {
+          "from": "draft_reply.comments"
+        }
+      }
+    },
+    {
+      "type": "forge_action",
+      "action": "forge.pr.review.comment",
+      "params": {
+        "items": {
+          "from": "review.reviews"
+        }
+      }
     }
   ],
   "steps": [

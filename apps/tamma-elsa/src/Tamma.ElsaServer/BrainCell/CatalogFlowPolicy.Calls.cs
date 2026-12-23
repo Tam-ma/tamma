@@ -34,9 +34,9 @@ public static partial class CatalogFlowPolicy
     /// <summary>True for a version that takes a preview environment down.</summary>
     public static bool TearsDownPreview(CatalogFlowSpec spec) => spec.Stages.SelectMany(CallsOf).Any(c => c.Key == CatalogCalls.PreviewTeardown);
 
-    /// <summary>The capability of each shared flow of the client that a version runs.</summary>
-    public static IReadOnlyList<string> LocalFlowCapabilities(CatalogFlowSpec spec)
-        => spec.Stages.SelectMany(CallsOf).Select(c => c.RunsLocalFlow?.Capability).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+    /// <summary>The capability of each shared flow of the client that a version runs, and of each call that has one of its own.</summary>
+    public static IReadOnlyList<string> CallCapabilities(CatalogFlowSpec spec)
+        => spec.Stages.SelectMany(CallsOf).Select(c => c.RunsLocalFlow?.Capability ?? c.Known?.Capability).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
 
     /// <summary>What is wrong when this flow runs without a target: a call leaves out a param that then has no value.</summary>
     internal static IEnumerable<string> ProblemsWithoutTarget(CatalogFlowSpec spec)
@@ -171,14 +171,26 @@ public static partial class CatalogFlowPolicy
 
     // ── The checker ─────────────────────────────────────────────────────
 
-    /// <summary>The refusals for <c>action_key</c> in a version that says it needs engine 14. Only <c>call</c> says what is done and proves it.</summary>
-    public static IEnumerable<string> ActionKeyProblems(string? specJson, int declaredEngine)
+    /// <summary>
+    /// The refusals for <c>action_key</c> in a version that says it needs engine 14 (only <c>call</c> says what is done and
+    /// proves it), and for a call under its old type in one that says it needs the engine with the new one.
+    /// </summary>
+    public static IEnumerable<string> OldCallProblems(string? specJson, int declaredEngine)
     {
         if (declaredEngine < ActionKeyRefusedSince || string.IsNullOrWhiteSpace(specJson)) return Array.Empty<string>();
         try
         {
-            return (JsonSerializer.Deserialize<CatalogFlowSpec>(specJson)?.Stages ?? new()).Where(s => s?.ActionKey is not null)
+            var stages = (JsonSerializer.Deserialize<CatalogFlowSpec>(specJson)?.Stages ?? new()).Where(s => s is not null).ToList();
+            var problems = stages.Where(s => s.ActionKey is not null)
                 .Select(s => $"stage '{s.StageId}': action_key is not allowed from engine {ActionKeyRefusedSince} on; use call").ToList();
+            if (declaredEngine >= CatalogCalls.MovedInEngine)
+            {
+                problems.AddRange(from stage in stages
+                                  from call in CallsOf(stage)
+                                  where call.Known?.MovedTo is not null
+                                  select $"stage '{stage.StageId}': {call.Key} is a {call.Known!.MovedTo} from engine {CatalogCalls.MovedInEngine} on, not a {call.Type}");
+            }
+            return problems;
         }
         catch (JsonException)
         {

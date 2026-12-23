@@ -126,6 +126,10 @@ public static class BrainEngine
     /// <summary>A <c>revise</c> route of a delivery that goes back to verification and review, and comes to the delivery again.</summary>
     public const string SpecReviseDelivery = "stages.routes.revise back from a delivery";
 
+    /// <summary>The call that deletes local branches, as the Git action it is, and the calls on a pull request of the code host. Before, all were a <c>tracker_action</c>.</summary>
+    public const string SpecBranchDeleteLocal = "git_action git.branch.delete.local";
+    public const string SpecForgeAction = "forge_action";
+
     /// <summary>
     /// The engine version that introduced a field of the declarative catalog spec. An older cell
     /// drops a field it does not know without saying so, so a definition must declare the engine.
@@ -174,6 +178,8 @@ public static class BrainEngine
         [SpecLocalFlowRun] = 19,
         [SpecRepairTurns] = 20,
         [SpecReviseDelivery] = 20,
+        [SpecBranchDeleteLocal] = 21,
+        [SpecForgeAction] = 21,
     };
 
     /// <summary>A push, pull request or merge of <c>desktop-issue-cycle</c> with <c>needs_revision</c> goes back to verify.</summary>

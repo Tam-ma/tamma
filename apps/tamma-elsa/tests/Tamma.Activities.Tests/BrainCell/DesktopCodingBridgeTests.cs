@@ -241,7 +241,8 @@ public class DesktopCodingBridgeTests
         wait.Options.Should().HaveCount(3).And.NotContain(o => o.Orchestrator);
         (await ActiveAsync()).Runs.Single().StageLabel.Should().Be("A test change was refused: waiting for you");
         foreach (var choice in wait.Options.Select(o => o.Id))
-            (await AnswerAsync(r, choice, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        foreach (var by in new AnsweredBy?[] { AnsweredBy.Auto, null })
+            (await AnswerAsync(r, choice, by)).Error.Should().Be("approval_requires_user", $"{choice} answered by {by?.ToString() ?? "nobody named"}");
 
         r = (await AnswerAsync(r, P.ChoiceApproveRedEdit, AnsweredBy.User)).Value!;
         Execute(r, P.Refactor);
@@ -761,7 +762,7 @@ public class DesktopCodingBridgeTests
     }
 
     /// <summary>Answers the question <paramref name="asked"/> is waiting on.</summary>
-    private Task<BrainCellResult<InternalCellDirectiveResponse>> AnswerAsync(InternalCellDirectiveResponse asked, string choice, AnsweredBy by)
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> AnswerAsync(InternalCellDirectiveResponse asked, string choice, AnsweredBy? by)
         => Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = asked.ElsaInstanceId, BookmarkToken = asked.BookmarkToken,
