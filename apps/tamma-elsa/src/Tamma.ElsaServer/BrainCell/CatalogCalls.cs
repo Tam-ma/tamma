@@ -31,6 +31,11 @@ public sealed record CatalogCall
 
     [JsonIgnore] internal CallKey? Known => Type == CatalogCalls.VerifyGate ? CatalogCalls.Verify : CatalogCalls.Find(Type, Key);
 
+    /// <summary>The shared flow of the client it runs; null for any other call, and for a flow nobody knows.</summary>
+    [JsonIgnore]
+    internal LocalFlow? RunsLocalFlow => Known?.Flows is { } flows && Params?.TryGetValue(CatalogCalls.LocalFlow, out var id) == true && id.ValueKind == JsonValueKind.String
+        ? flows.FirstOrDefault(f => f.Id == id.GetString()) : null;
+
     /// <summary>A key nobody knows counts as one that changes something.</summary>
     [JsonIgnore] public bool Changes => Known?.Changes ?? true;
 
@@ -55,8 +60,9 @@ public sealed class StepReceiptCall
 /// <param name="Item">Of a <c>data</c> param: the fields of one entry of the list. The client checks them.</param>
 /// <param name="Min">Of a <c>whole_number</c>: the smallest one.</param>
 /// <param name="FillOnly">Only <c>{"fill": "{stage.field}"}</c>, with nothing around it: the value is what an earlier stage handed back, never one from the spec.</param>
+/// <param name="FromTarget">Left out, the value is the field of that name of the target the run was started for, which only the client has.</param>
 internal sealed record CallParam(string Type, bool Fill = false, IReadOnlyList<string>? Values = null, bool Required = false, int? MaxChars = null,
-    IReadOnlyDictionary<string, ItemField>? Item = null, int Min = 1, bool FillOnly = false);
+    IReadOnlyDictionary<string, ItemField>? Item = null, int Min = 1, bool FillOnly = false, bool FromTarget = false);
 
 /// <param name="Type"><c>text</c>, <c>text_list</c>, <c>number</c>, <c>id</c> (a text or a whole number), <c>id_list</c>, or <c>list</c> with <paramref name="Item"/>.</param>
 /// <param name="Pattern">The regular expression the whole text matches.</param>
@@ -66,8 +72,15 @@ internal sealed record ItemField(string Type, bool Required = false, int? MaxCha
 /// <param name="Changes">Running it twice could do something twice.</param>
 /// <param name="SinceEngine">The engine that introduced the key, when it came after its type.</param>
 /// <param name="Results">What the call can find: the stage declares exactly these as its <c>result</c>. One with a param only counts when the call has it.</param>
+/// <param name="Flows">The shared flows of the client that the call can run. Each has params of its own, next to <see cref="CatalogCalls.LocalFlow"/>.</param>
 internal sealed record CallKey(string Key, bool Changes = true, bool Delivers = false, IReadOnlyDictionary<string, CallParam>? Params = null, int? SinceEngine = null,
-    IReadOnlyList<CallResult>? Results = null);
+    IReadOnlyList<CallResult>? Results = null, IReadOnlyList<LocalFlow>? Flows = null);
+
+/// <summary>A small flow that lives in the client. The cell knows what it takes and hands back, never how it works.</summary>
+/// <param name="Capability">What a client declares when it has this flow. Each flow has its own, so a new one never reaches a client without it.</param>
+/// <param name="Params">None is called <see cref="CatalogCalls.LocalFlow"/>.</param>
+/// <param name="Result">The fields it hands back. They stay on the computer; <c>output.local</c> of the stage names the ones a later stage may read.</param>
+internal sealed record LocalFlow(string Id, int SinceEngine, string Capability, IReadOnlyDictionary<string, CallParam> Params, IReadOnlyDictionary<string, ItemField> Result);
 
 /// <param name="NeedsParam">The param without which it cannot happen.</param>
 internal sealed record CallResult(string Result, string? NeedsParam = null);
@@ -104,6 +117,18 @@ public static partial class CatalogCalls
     /// <summary>Takes down a preview environment. The client refuses one that Tamma did not create.</summary>
     public const string PreviewTeardown = "preview.teardown";
 
+    /// <summary>Runs a shared flow of the client, without a model.</summary>
+    public const string LocalFlowRun = "local_flow.run";
+
+    /// <summary>The param that says which one.</summary>
+    public const string LocalFlow = "flow";
+
+    /// <summary>
+    /// Makes the checkout of one repository, which the later steps of the run then work in. Asked again for the
+    /// same repository, the client gives the one that is there.
+    /// </summary>
+    public const string PrepareWorktrees = "run.worktrees.prepare";
+
     public const int MaxId = 100;
     internal const string DeadlineMinutes = "deadline_minutes";
 
@@ -130,6 +155,17 @@ public static partial class CatalogCalls
     public static readonly IReadOnlyList<string> Checks = new[] { Tests, Lint, Build };
 
     internal static readonly CallKey Verify = new(VerifyGate, Changes: false);
+
+    /// <summary>A flow added later needs an engine and a client capability of its own: <c>local_flows</c> is for the first one.</summary>
+    private static readonly IReadOnlyList<LocalFlow> s_localFlows = new LocalFlow[]
+    {
+        new(PrepareWorktrees, BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecLocalFlowRun], BrainCellCapabilities.LocalFlows,
+            new Dictionary<string, CallParam>(StringComparer.Ordinal)
+            {
+                ["repository"] = new("text", Fill: true, MaxChars: MaxId, FillOnly: true, FromTarget: true),
+            },
+            Fields(("repository", new("text", true)), ("checkout_id", new("text", true)), ("branch", new("text", true)))),
+    };
 
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<CallKey>> s_keys = new Dictionary<string, IReadOnlyList<CallKey>>(StringComparer.Ordinal)
     {
@@ -193,6 +229,12 @@ public static partial class CatalogCalls
                 {
                     ["environment_id"] = new("text", Fill: true, Required: true, MaxChars: MaxId, FillOnly: true),
                 }),
+            new(LocalFlowRun, Changes: false, SinceEngine: BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecLocalFlowRun],
+                Params: new Dictionary<string, CallParam>(StringComparer.Ordinal)
+                {
+                    [LocalFlow] = new("text", Required: true, Values: s_localFlows.Select(f => f.Id).ToList()),
+                },
+                Flows: s_localFlows),
             new("worktree.create", SinceEngine: DataCallsEngine),
             new("worktree.remove.clean", SinceEngine: DataCallsEngine),
         },
@@ -284,6 +326,15 @@ public static partial class CatalogCalls
                 key["results"] = new JsonArray(results.Select(r => (JsonNode)(r.NeedsParam is { } needs
                     ? new JsonObject { ["result"] = r.Result, ["needs_param"] = needs } : new JsonObject { ["result"] = r.Result })).ToArray());
             }
+            if (k.Flows is { } flows)
+            {
+                key["flows"] = new JsonArray(flows.Select(f => (JsonNode)new JsonObject
+                {
+                    ["flow"] = f.Id, ["since_engine"] = f.SinceEngine, ["capability"] = f.Capability,
+                    ["params"] = new JsonObject(f.Params.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => KeyValuePair.Create(p.Key, (JsonNode?)DescribeParam(p.Value)))),
+                    ["result"] = DescribeFields(f.Result),
+                }).ToArray());
+            }
             return key;
         }
 
@@ -291,6 +342,7 @@ public static partial class CatalogCalls
         {
             var param = new JsonObject { ["type"] = p.Type, ["required"] = p.Required, ["fill"] = p.Fill };
             if (p.FillOnly) param["fill_only"] = true;
+            if (p.FromTarget) param["from_target"] = true;
             if (p.Type == "whole_number") param["min"] = p.Min;
             if (p.MaxChars is { } max) param["max_chars"] = max;
             if (p.Values is { } values) param["values"] = new JsonArray(values.Select(v => (JsonNode)v).ToArray());

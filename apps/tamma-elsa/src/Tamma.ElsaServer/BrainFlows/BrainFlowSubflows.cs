@@ -139,6 +139,9 @@ public static class BrainFlowSubflows
             if (!MayComeFirst(spec).All(s => s is { RequiresApproval: false, SubFlow: null }))
                 yield return $"{child.Key} must start with a step of its own, not with an approval or another flow";
 
+            if (!perTarget)
+                foreach (var problem in CatalogFlowPolicy.ProblemsWithoutTarget(spec)) yield return $"{child.Key}, {problem}";
+
             if (perTarget && spec.Stages.Any(CatalogFlowPolicy.RunsFlowPerTarget))
                 yield return $"{child.Key} runs a flow per target itself, so it cannot be run once per target";
 
@@ -178,8 +181,12 @@ public static class BrainFlowSubflows
     /// <summary>What one file can get wrong by itself: how it starts, its own contract, and children it does not list.</summary>
     public static IEnumerable<BrainFlowProblem> ProblemsIn(BrainFlowFile file)
     {
-        if (ReadContract(file).Problem is { } wrong)
+        var (contract, wrong) = ReadContract(file);
+        if (wrong is not null)
             yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, $"{BrainFlowKeys.Subflow}: {wrong}");
+        // No other flow can start it, so it never has a target.
+        if (contract is null && wrong is null && CatalogFlowPolicy.EffectiveSpecOf(file) is { } spec)
+            foreach (var problem in CatalogFlowPolicy.ProblemsWithoutTarget(spec)) yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, problem);
         foreach (var problem in StartProblems(file.Key, CatalogFlowPolicy.EffectiveSpecOf(file)))
             yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, problem);
         foreach (var sub in SubFlowsOf(CatalogFlowPolicy.EffectiveSpecOf(file)))

@@ -625,7 +625,7 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Routes?.Values.Any(HasOrchestratorAsk) == true) Need(BrainEngine.SpecAskAnswers);
                 if (stage?.Call is not null) Need(BrainEngine.SpecCall);
                 if (stage?.After is not null) Need(BrainEngine.SpecAfter);
-                if (stage is not null) needed = CallsOf(stage).Select(c => c.Known?.SinceEngine ?? 1).Append(needed).Max();
+                if (stage is not null) needed = CallsOf(stage).Select(c => Math.Max(c.Known?.SinceEngine ?? 1, c.RunsLocalFlow?.SinceEngine ?? 1)).Append(needed).Max();
                 if (stage?.Brief?.Template is not null) Need(BrainEngine.SpecBriefFill);
                 if (stage?.HumanApprovalQuestion?.Template is not null) Need(BrainEngine.SpecQuestionFill);
                 if (stage?.QuestionsFrom is not null) Need(BrainEngine.SpecQuestionsFrom);
