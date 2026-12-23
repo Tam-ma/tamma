@@ -206,6 +206,11 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
             {words(linkedTask.documentType ?? linkedTask.taskType)}
             {linkedTask.issueId !== null && ` · ${linkedTask.issueId}`} · {words(linkedTask.status)} · for the {words(linkedTask.assignedRole).toLowerCase()}
           </p>
+          {linkedTask.orchestratorReason && (
+            <p className="mt-1 whitespace-pre-line break-words text-gray-700">
+              Why it needed a person: <span dir="auto">{linkedTask.orchestratorReason}</span>
+            </p>
+          )}
         </section>
       )}
 
@@ -267,7 +272,16 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
                     <When at={task.assignedAt} />
                   </td>
                   <td className="px-3 py-2 text-gray-700">
-                    {task.autonomyContext ?? '—'}
+                    {task.orchestratorReason && (
+                      <p className="max-w-prose whitespace-pre-line break-words" dir="auto">{task.orchestratorReason}</p>
+                    )}
+                    {task.autonomyContext ? (
+                      <div className={task.orchestratorReason ? 'mt-1 text-xs text-gray-500' : undefined}>
+                        {task.autonomyContext}
+                      </div>
+                    ) : (
+                      !task.orchestratorReason && '—'
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right whitespace-nowrap">
                     <button
@@ -310,6 +324,11 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
             <p className="text-xs text-gray-600">
               {activeTask.issueId ?? activeTask.sessionId} — {words(activeTask.documentType ?? activeTask.taskType)}
             </p>
+            {activeTask.orchestratorReason && (
+              <p className="max-h-40 overflow-y-auto whitespace-pre-line break-words text-sm text-gray-700">
+                Why it needs you: <span dir="auto">{activeTask.orchestratorReason}</span>
+              </p>
+            )}
 
             <label className="block text-xs text-gray-700">
               Decision

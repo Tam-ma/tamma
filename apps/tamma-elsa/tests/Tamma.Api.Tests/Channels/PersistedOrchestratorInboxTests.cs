@@ -132,6 +132,44 @@ public class PersistedOrchestratorInboxTests
     }
 
     [Test]
+    public async Task ADecisionsReason_IsSavedOnItsRequest_ReadByItsId_AndExported()
+    {
+        var tenantId = await CreateAndProvisionTenantAsync("pbox-reason");
+        var otherTenant = await CreateAndProvisionTenantAsync("pbox-reason-b");
+        var scopeFactory = ApiTestFixture.Factory.Services.GetRequiredService<IServiceScopeFactory>();
+        var inbox = new PersistedOrchestratorInbox(scopeFactory, NullLogger<PersistedOrchestratorInbox>.Instance);
+        async Task<Guid> Raise(string escalation)
+        {
+            var id = UuidV7.NewGuid();
+            await inbox.EnqueueAsync(new OrchestratorInboxItem(
+                id, tenantId, new EscalationRaised(escalation, "escalated", "[]", "acme/shop#7", null), DateTimeOffset.UtcNow));
+            return id;
+        }
+
+        var (first, second, silent) = (await Raise("e1"), await Raise("e2"), await Raise("e3"));
+        await inbox.AckDecidedAsync(tenantId, first, "escalation:e1", "It can wait.");
+        await inbox.AckDecidedAsync(tenantId, first, "escalation:e1", "Said again."); // The first one is kept.
+        await inbox.AckAsync(tenantId, second); // Another reader of the channel acknowledged it first.
+        await inbox.AckDecidedAsync(tenantId, second, "escalation:e2", "A person must look.");
+        await inbox.AckDecidedAsync(tenantId, silent, "escalation:e3", null);
+
+        using var scope = scopeFactory.CreateScope();
+        scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenantId(tenantId);
+        var repo = scope.ServiceProvider.GetRequiredService<IChannelOutboxRepository>();
+        string[] ids = ["escalation:e1", "escalation:e2", "escalation:e3"];
+        (await repo.ListUnackedAsync(tenantId, ChannelAudience.Orchestrator.ToWire(), null, 50)).Should().BeEmpty();
+        (await repo.GetDecisionReasonsAsync(tenantId, ids)).Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            ["escalation:e1"] = "It can wait.", ["escalation:e2"] = "A person must look.",
+        });
+        (await repo.GetDecisionReasonsAsync(otherTenant, ids)).Should().BeEmpty();
+
+        var export = await ActivatorUtilities.CreateInstance<Tamma.Api.Services.Accounts.AccountExportService>(scope.ServiceProvider)
+            .ExportTenantAsync(tenantId);
+        export!["orchestratorDecisions"]!.AsArray().Select(d => (string)d!["reason"]!).Should().Equal("It can wait.", "A person must look.");
+    }
+
+    [Test]
     public async Task ChannelOutboxService_wakes_PersistedOrchestratorInbox_live_and_filters_non_inbound_replies()
     {
         var tenantId = await CreateAndProvisionTenantAsync("pbox-live");

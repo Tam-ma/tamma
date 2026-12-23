@@ -55,6 +55,31 @@ afterEach(() => {
 });
 
 describe('TaskView', () => {
+  const serve = (task: object) => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) =>
+      new Response(
+        JSON.stringify(String(input).includes('/api/tasks/') ? task : { items: [task], count: 1 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as unknown as typeof fetch;
+  };
+
+  it('shows why the Orchestrator sent the task, in the list and next to the decision', async () => {
+    serve({ ...SAMPLE_TASK, orchestratorReason: 'The design changes what customers pay.' });
+    render(<TaskView channelFactory={() => createMockTaskChannel().channel} />);
+
+    expect(await screen.findByText('The design changes what customers pay.')).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Act' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Why it needs you: The design changes what customers pay.');
+  });
+
+  it('shows no reason line for a task the Orchestrator did not send', async () => {
+    serve({ ...SAMPLE_TASK, orchestratorReason: null });
+    render(<TaskView channelFactory={() => createMockTaskChannel().channel} />);
+
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Act' }));
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Why it needs you');
+  });
+
   it('renders task metadata, autonomy context, lineage link, and submits decision to 39-8 resume endpoint', async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

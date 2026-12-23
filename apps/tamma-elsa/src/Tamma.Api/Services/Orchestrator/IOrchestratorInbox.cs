@@ -43,6 +43,12 @@ public interface IOrchestratorInbox
     Task AckAsync(Guid tenantId, Guid itemId, CancellationToken ct = default);
 
     /// <summary>
+    /// As <see cref="AckAsync"/>, for an item the Orchestrator decided: the short reason is saved with the item in the same
+    /// write. The reason is masked and bounded already.
+    /// </summary>
+    Task AckDecidedAsync(Guid tenantId, Guid itemId, string decisionReference, string? reasoning, CancellationToken ct = default);
+
+    /// <summary>
     /// The handling of <paramref name="itemId"/> failed: the running subscriber gets it again after a delay. Until this is
     /// called, an item a subscriber has is not delivered to it a second time.
     /// </summary>

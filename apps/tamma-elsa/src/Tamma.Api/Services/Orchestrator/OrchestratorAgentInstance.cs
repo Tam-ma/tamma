@@ -213,7 +213,14 @@ public sealed class OrchestratorAgentInstance
                 switch (item.Message)
                 {
                     case EscalationRaised esc:
-                        await HandleEscalationAsync(esc, ct).ConfigureAwait(false);
+                        var decided = await HandleEscalationAsync(esc, ct).ConfigureAwait(false);
+                        // An escalation a person closed first was not decided here.
+                        if (decided.DispositionOutcome is null or EscalationDispositionOutcome.Resolved)
+                        {
+                            await _inbox.AckDecidedAsync(_tenantId, item.ItemId, EscalationDispositionService.TranscriptOf(esc.EscalationId),
+                                DecisionReason.ToSave(decided.ReasoningSummary), ct).ConfigureAwait(false);
+                            continue;
+                        }
                         break;
                     case AgentQuestionAsked question:
                         await HandleAgentQuestionAsync(question, ct).ConfigureAwait(false);
@@ -256,8 +263,12 @@ public sealed class OrchestratorAgentInstance
                 Interlocked.Increment(ref _busyTurns);
                 try
                 {
-                    await HandleAcceptanceRequestAsync(request, ct).ConfigureAwait(false);
-                    await _inbox.AckAsync(_tenantId, itemId, ct).ConfigureAwait(false);
+                    var decided = await HandleAcceptanceRequestAsync(request, ct).ConfigureAwait(false);
+                    if (decided.AlreadyAnswered)
+                        await _inbox.AckAsync(_tenantId, itemId, ct).ConfigureAwait(false);
+                    else
+                        await _inbox.AckDecidedAsync(_tenantId, itemId, request.DecisionSessionId.ToString("D"),
+                            DecisionReason.ToSave(decided.ReasoningSummary), ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -447,7 +458,8 @@ public sealed class OrchestratorAgentInstance
                     InitiatorUserId: _ownerUserId,
                     RepoKey: ExtractRepoKey(request.IssueId),
                     IssueId: request.IssueId,
-                    DocumentId: request.Document.Id);
+                    DocumentId: request.Document.Id,
+                    DecisionReference: correlationId);
 
                 var assignResult = await _taskAssignment.AssignAsync(
                     _tenantId,
@@ -663,7 +675,8 @@ public sealed class OrchestratorAgentInstance
             if (roleAssign.RefusedReply is { } refused)
                 _logger.LogWarning("The orchestrator's reply to escalation {EscalationId} of tenant {TenantId} was refused: {Reason}",
                     escalation.EscalationId, _tenantId, refused);
-            var taskRef = new TaskRef(_tenantId, _ownerUserId, ExtractRepoKey(escalation.IssueId), escalation.IssueId);
+            var taskRef = new TaskRef(_tenantId, _ownerUserId, ExtractRepoKey(escalation.IssueId), escalation.IssueId,
+                DecisionReference: correlationId);
             var assignRes = await _taskAssignment.AssignAsync(
                 _tenantId, taskRef, roleAssign.RoleWire, roleAssign.Basis.ToWire(), escalation.RulesReference, ct)
                 .ConfigureAwait(false);
@@ -1393,7 +1406,8 @@ public sealed class OrchestratorAgentInstance
                 InitiatorUserId: _ownerUserId,
                 RepoKey: ExtractRepoKey(request.IssueId),
                 IssueId: request.IssueId,
-                DocumentId: request.Document.Id),
+                DocumentId: request.Document.Id,
+                DecisionReference: correlationId),
             role,
             AssignmentBasis.RepoAccess.ToWire(),
             autonomyContextRef: $"autonomy={request.Rules.Rules.AutonomyLevel};rulesV={request.Rules.Version};human-required",

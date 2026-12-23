@@ -26,6 +26,22 @@ const EVENTS: WorkItemTimelineEventResponse[] = [
 ];
 
 describe('WorkItemTimeline (Story 44-6 Test 14 / AC5 / D9)', () => {
+  it('shows_the_orchestrators_reason_instead_of_its_code', () => {
+    render(
+      <MemoryRouter>
+        <WorkItemTimeline
+          events={[{ ...EVENTS[1]!, id: 'evt-3', type: 'APPROVAL.PROVIDED', data: { reason: 'model-decision', transcript: 'd-1' },
+            orchestratorReason: 'The plan covers every requirement.' }]}
+          issueId="TAM-42"
+        />
+      </MemoryRouter>,
+    );
+
+    const row = screen.getByTestId('timeline-event-evt-3');
+    expect(row).toHaveTextContent('Decided by the Orchestrator: The plan covers every requirement.');
+    expect(row).not.toHaveTextContent('model-decision');
+  });
+
   it('foreign_families_are_labelled_and_read_only', () => {
     render(
       <MemoryRouter>

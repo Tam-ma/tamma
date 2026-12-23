@@ -113,6 +113,15 @@ public sealed class InMemoryOrchestratorInbox(TimeSpan? retryDelay = null) : IOr
         }
     }
 
+    /// <summary>The saved reason of each decided item, for tests.</summary>
+    public System.Collections.Concurrent.ConcurrentDictionary<Guid, (string Reference, string? Reasoning)> Decided { get; } = new();
+
+    public Task AckDecidedAsync(Guid tenantId, Guid itemId, string decisionReference, string? reasoning, CancellationToken ct = default)
+    {
+        Decided.TryAdd(itemId, (decisionReference, reasoning));
+        return AckAsync(tenantId, itemId, ct);
+    }
+
     public Task AckAsync(Guid tenantId, Guid itemId, CancellationToken ct = default)
     {
         if (!_queues.TryGetValue(tenantId, out var queue))

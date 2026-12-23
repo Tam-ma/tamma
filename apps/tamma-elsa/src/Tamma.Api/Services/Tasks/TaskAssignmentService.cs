@@ -60,6 +60,8 @@ public sealed class TaskAssignmentService(
                 ["basis"] = basis,
                 ["autonomyContextRef"] = autonomyContextRef,
                 ["requiredPermission"] = task.RequiredPermission,
+                // The id of the Orchestrator's decision that sent it here; its reason is found by it.
+                ["decisionReference"] = task.DecisionReference,
             }),
             CreatedAt = DateTime.UtcNow,
         });

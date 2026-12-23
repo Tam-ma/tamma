@@ -113,6 +113,54 @@ public class ChannelOutboxRepository(
         return true;
     }
 
+    /// <inheritdoc />
+    public async Task AckDecidedAsync(
+        Guid tenantId, Guid messageId, string decisionReference, string? reasoning, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty)
+            throw new ArgumentException("Tenant id is required.", nameof(tenantId));
+
+        await using var db = await tenantDbFactory.CreateAsync(tenantId, ct);
+        var row = await db.ChannelOutbox
+            .Where(m => m.Id == messageId && m.TenantId == tenantId && m.RecipientUserId == null)
+            .FirstOrDefaultAsync(ct);
+        if (row is null) return;
+
+        if (row.DecisionReasoning is null)
+        {
+            row.DecisionReference = decisionReference;
+            row.DecisionReasoning = string.IsNullOrWhiteSpace(reasoning) ? null : reasoning;
+        }
+        if (row.Status != "acked")
+        {
+            row.Status = "acked";
+            row.AckedAt = DateTime.UtcNow;
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<string, string>> GetDecisionReasonsAsync(
+        Guid tenantId, IReadOnlyCollection<string> decisionReferences, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty)
+            throw new ArgumentException("Tenant id is required.", nameof(tenantId));
+        if (decisionReferences.Count == 0) return new Dictionary<string, string>();
+
+        await using var db = await tenantDbFactory.CreateAsync(tenantId, ct);
+        var rows = await db.ChannelOutbox.AsNoTracking()
+            .Where(m => m.TenantId == tenantId
+                && m.DecisionReasoning != null
+                && m.DecisionReference != null && decisionReferences.Contains(m.DecisionReference))
+            .OrderBy(m => m.Id)
+            .Select(m => new { m.DecisionReference, m.DecisionReasoning })
+            .ToListAsync(ct);
+
+        var reasons = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var row in rows) reasons[row.DecisionReference!] = row.DecisionReasoning!; // The newest one stays.
+        return reasons;
+    }
+
     public async Task<List<ChannelOutboxMessage>> ListStaleAsync(
         Guid tenantId, DateTime staleBefore, int limit, CancellationToken ct = default)
     {

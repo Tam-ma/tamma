@@ -59,6 +59,19 @@ public interface IChannelOutboxRepository
     Task<bool> AckAsync(Guid tenantId, Guid messageId, Guid? recipientUserId, CancellationToken ct = default);
 
     /// <summary>
+    /// Acknowledge the Orchestrator's row and save its decision's reason on it, in one write. A row something else
+    /// acknowledged first still gets the reason. A reason that is already there is kept.
+    /// </summary>
+    Task AckDecidedAsync(Guid tenantId, Guid messageId, string decisionReference, string? reasoning, CancellationToken ct = default);
+
+    /// <summary>
+    /// The saved reasons of the decisions with these ids. A decision without a saved reason is not in the result. The caller
+    /// checks that the person may see the document or issue the decision is about.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, string>> GetDecisionReasonsAsync(
+        Guid tenantId, IReadOnlyCollection<string> decisionReferences, CancellationToken ct = default);
+
+    /// <summary>
     /// List stale unacked rows for the sweeper: <c>pending</c> rows (never delivered —
     /// crash between persist and publish) and <c>delivered</c> rows whose
     /// <see cref="ChannelOutboxMessage.DeliveredAt"/> is older than

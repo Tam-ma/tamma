@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Net.Http.Headers;
 using Tamma.Api.Auth;
 using Tamma.Api.Dtos.Tracker;
+using Tamma.Api.Services.Orchestrator;
 using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.Tracker;
 using Tamma.Core;
@@ -547,13 +548,21 @@ public static class TrackerEndpoints
         long? cursor,
         int? limit,
         ITrackerService tracker,
-        ClaimsPrincipal principal)
+        ClaimsPrincipal principal,
+        IChannelOutboxRepository? outbox = null,
+        ITenantContext? tenant = null)
     {
         try
         {
             var page = await tracker.GetWorkItemTimelineAsync(id, Viewer(principal), cursor, limit ?? 50);
             if (page is null)
                 return NotFound("work item", id);
+
+            // Whoever may see the work item may see why the Orchestrator decided about it.
+            var decisions = page.Events.Select(DecisionOf).OfType<string>().Distinct().ToArray();
+            var reasons = outbox is null || tenant?.TenantId is not { } tenantId || decisions.Length == 0
+                ? new Dictionary<string, string>()
+                : await outbox.GetDecisionReasonsAsync(tenantId, decisions);
 
             return Results.Ok(new WorkItemTimelineResponse(
                 page.WorkItemId,
@@ -565,7 +574,8 @@ public static class TrackerEndpoints
                     e.CreatedAt,
                     ParseJsonObject(e.Tags),
                     ParseJsonObject(e.Metadata),
-                    ParseJsonObject(e.Data))).ToList(),
+                    ParseJsonObject(e.Data),
+                    DecisionOf(e) is { } decision ? reasons.GetValueOrDefault(decision) ?? DecisionReason.NotSaved : null)).ToList(),
                 page.NextCursor,
                 page.HasMore));
         }
@@ -574,6 +584,11 @@ public static class TrackerEndpoints
             return MapError(te);
         }
     }
+
+    /// <summary>The id of the Orchestrator's decision an event is about, or null.</summary>
+    private static string? DecisionOf(DomainEvent evt) =>
+        ParseJsonObject(evt.Data) is { ValueKind: JsonValueKind.Object } data
+        && data.TryGetProperty("transcript", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
 
     private static JsonElement ParseJsonObject(string? json)
     {

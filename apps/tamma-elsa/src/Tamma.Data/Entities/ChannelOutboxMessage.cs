@@ -76,4 +76,16 @@ public class ChannelOutboxMessage
 
     /// <summary>Set when <see cref="Status"/> transitions to <c>acked</c>.</summary>
     public DateTime? AckedAt { get; set; }
+
+    /// <summary>
+    /// The id of the Orchestrator's decision on this request, the same one its events have in <c>transcript</c>: the decision
+    /// session's id, or <c>escalation:{id}</c>. Null until it decided.
+    /// </summary>
+    public string? DecisionReference { get; set; }
+
+    /// <summary>
+    /// Why the Orchestrator decided so, in short: masked and bounded. It is kept here and in the account export, never in an
+    /// event or a log. Null when it did not decide, or when nothing was saved.
+    /// </summary>
+    public string? DecisionReasoning { get; set; }
 }

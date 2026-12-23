@@ -59,7 +59,8 @@ public static class OrchestratorEvents
 
 /// <summary>
 /// The <c>reason</c> of an <see cref="OrchestratorEvents.DecisionMade"/> event: a closed set of codes. What the model
-/// wrote is never in the event; it is in the turn's kept transcript, which the event names in <c>transcript</c>. A decision
+/// wrote is never in the event: its short reason is saved with the request it decided (<see cref="DecisionReason"/>), under the
+/// id the event has in <c>transcript</c>. The turn's transcript, when the tenant keeps those, has the same id. A decision
 /// the server took by a rule has that rule's own code (<see cref="Tamma.Core.Documents.Policy.AcceptanceEscalationReason"/>).
 /// </summary>
 public static class OrchestratorDecisionReasons

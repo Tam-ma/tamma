@@ -2844,6 +2844,9 @@ internal static class TammaModelConfiguration
                 .HasDatabaseName("IX_channel_outbox_tenant_recipient_status");
             entity.HasIndex(e => new { e.TenantId, e.Audience, e.Status })
                 .HasDatabaseName("IX_channel_outbox_tenant_audience_status");
+            // The reason of a decision, found by the id its events name.
+            entity.HasIndex(e => e.DecisionReference)
+                .HasDatabaseName("IX_channel_outbox_decision_reference");
 
             if (omitTenantIdColumn)
             {

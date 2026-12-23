@@ -246,6 +246,18 @@ public sealed class PersistedOrchestratorInbox : IOrchestratorInbox, IOrchestrat
         await repo.AckAsync(tenantId, itemId, recipientUserId: null, ct).ConfigureAwait(false);
     }
 
+    public async Task AckDecidedAsync(
+        Guid tenantId, Guid itemId, string decisionReference, string? reasoning, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty || itemId == Guid.Empty)
+            return;
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        scope.ServiceProvider.GetService<ITenantContext>()?.SetTenantId(tenantId);
+        var repo = scope.ServiceProvider.GetRequiredService<IChannelOutboxRepository>();
+        await repo.AckDecidedAsync(tenantId, itemId, decisionReference, reasoning, ct).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<Guid>> GetTenantsWithPendingItemsAsync(CancellationToken ct = default)
     {
         await using var scope = _scopeFactory.CreateAsyncScope();

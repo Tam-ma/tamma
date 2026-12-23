@@ -72,6 +72,25 @@ public sealed class StatusSourceLinksTests
         _audience.Setup(a => a.EligibleAudienceAsync(It.IsAny<TaskRef>(), It.IsAny<string>())).ReturnsAsync(Array.Empty<AudienceMember>());
     }
 
+    private readonly Mock<IChannelOutboxRepository> _outbox = new();
+
+    [Test]
+    public async Task The_orchestrators_decision_shows_its_saved_reason_or_says_there_is_none()
+    {
+        _outbox.Setup(o => o.GetDecisionReasonsAsync(TenantId, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, string> { ["d-1"] = "The plan covers it.", ["d-3"] = "Hidden." });
+        DomainEvent Decision(string id, string repo) => Add("APPROVAL.PROVIDED",
+            $"{{\"repository\":\"{repo}\",\"issueId\":\"{repo}#7\"}}", $"{{\"reason\":\"model-decision\",\"transcript\":\"{id}\"}}");
+        var saved = Decision("d-1", "acme/shop");
+        var unsaved = Decision("d-2", "acme/shop");
+        var hidden = Decision("d-3", "acme/other");
+
+        (await Read("event", saved.Id.ToString()))!.Record.Summary.Should().Be("Decided by the Orchestrator: The plan covers it.");
+        (await Read("event", unsaved.Id.ToString()))!.Record.Summary.Should()
+            .Be("Decided by the Orchestrator. No reason was saved for this decision.").And.NotContain("transcript");
+        (await Read("event", hidden.Id.ToString())).Should().BeNull("the person may not see that repository");
+    }
+
     private LiveStatusAnswerSourceGatherer Gatherer()
     {
         var access = new Mock<IRepoAccessEvaluator>();
@@ -83,7 +102,7 @@ public sealed class StatusSourceLinksTests
         return new LiveStatusAnswerSourceGatherer(
             _events.Object, _elsa.Object, _documents.Object, platforms.Object,
             NullLogger<LiveStatusAnswerSourceGatherer>.Instance, repoAccess: access.Object, audience: _audience.Object,
-            tracker: _tracker.Object,
+            tracker: _tracker.Object, outbox: _outbox.Object,
             configuration: new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?> { ["Dashboard:CustomerUrl"] = Dashboard }).Build());
     }
