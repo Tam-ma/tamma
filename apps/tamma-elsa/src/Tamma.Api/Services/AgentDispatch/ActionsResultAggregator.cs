@@ -478,9 +478,10 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
         }
     }
 
-    private static bool DetermineSuccess(string conclusion, AgentResultArtifact? artifact)
-    {
-        if (artifact is not null) return artifact.Success;
-        return string.Equals(conclusion, "success", StringComparison.OrdinalIgnoreCase);
-    }
+    /// <summary>
+    /// A run succeeded only when the platform says so. A result can make it a failure, never a
+    /// success: the runner's delivery job sets both, and a file alone proves nothing.
+    /// </summary>
+    internal static bool DetermineSuccess(string conclusion, AgentResultArtifact? artifact) =>
+        string.Equals(conclusion, "success", StringComparison.OrdinalIgnoreCase) && artifact?.Success != false;
 }

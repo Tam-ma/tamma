@@ -133,11 +133,11 @@ A missing `dataLoss` counts as data loss. An approval that lists concerns is not
 
 ## Runner
 
-Runner **1.9.0** or later is needed on GitHub; other platforms are refused (`capability_unsupported`). An older runner is refused with `RUNNER_OUTDATED`.
+Runner **1.26.0** or later is needed on GitHub; other platforms are refused (`capability_unsupported`). An older runner is refused with `RUNNER_OUTDATED`.
 
-- `db-read`, `db-dry-run`, `db-write`, `db-apply` and `review-migration` run in the read-only `tamma-review` job. Their checkout keeps no git token, nothing is pushed and no issue comment is posted by the runner.
+- `db-read`, `db-dry-run`, `db-write`, `db-apply` and `review-migration` run in the agent's job, whose token can only read and whose checkout keeps no credentials. They hand over no changes, nothing is pushed and no issue comment is posted by the runner.
 - `TAMMA_DB_CREDENTIAL` is set only for `db-*` tasks, and only from a secret whose name starts with `TAMMA_DB_`.
-- `write-migration` runs in the normal agent job and pushes its files to the `tamma/` branch.
+- `write-migration` runs in the same job; the delivery job pushes its files to the `tamma/` branch.
 - Database steps and `review-migration` never load the branch's `.claude/settings.json` (no repository hooks).
 - Result redaction also removes the password part of a connection-string secret on its own. A report that contains it is dropped.
 

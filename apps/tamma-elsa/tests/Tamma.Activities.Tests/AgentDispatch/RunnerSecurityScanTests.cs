@@ -54,12 +54,12 @@ public class RunnerSecurityScanTests
         agentStep = agentStep[..agentStep.IndexOf("        env:", StringComparison.Ordinal)];
         agentStep.Should().Contain("if: inputs.task != 'security-scan'", "no agent runs for a scan");
 
-        yaml.Should().Contain("TAMMA_AGENT_OUTCOME: ${{ inputs.task == 'security-scan' && steps.scan.outcome || steps.agent.outcome }}",
-            "the collector reads the scan step's outcome for a scan run");
+        yaml.Should().Contain("agent_outcome: ${{ inputs.task == 'security-scan' && steps.scan.outcome || steps.agent.outcome }}",
+            "the delivery job reads the scan step's outcome for a scan run");
         yaml.Should().Contain("files=(run-claude-code.sh run-security-scan.sh collect-results.sh tamma-channel.sh)",
             "the install check covers the scan script");
         ReadRunnerFile("install-runner.sh").Should().Contain(
-            "RUNNER_SCRIPTS=\"run-claude-code.sh run-security-scan.sh collect-results.sh check-secret-paths.sh secret-paths.v1.json tamma-channel.sh\"");
+            "RUNNER_SCRIPTS=\"run-claude-code.sh run-security-scan.sh collect-results.sh deliver-changes.sh check-secret-paths.sh secret-paths.v1.json tamma-channel.sh\"");
     }
 
     [Test]
@@ -82,10 +82,10 @@ public class RunnerSecurityScanTests
         steps.Should().NotContain("\"${TAMMA_SCRIPTS_DIR}/run-", "an agent or scan script is never run from the checkout directly");
         steps.Should().Contain("\"${TAMMA_RUN_SCRIPTS_DIR}/run-claude-code.sh\"")
             .And.Contain("\"${TAMMA_RUN_SCRIPTS_DIR}/run-security-scan.sh\"");
-        // Verification failure emits a fixed result for every task.
-        var collect = steps[steps.IndexOf("      - name: Collect results", StringComparison.Ordinal)..];
+        // An unverified runner hands nothing over; the delivery job then writes a failed result.
+        var collect = steps[steps.IndexOf("      - name: Collect the agent's report", StringComparison.Ordinal)..];
         collect = collect[..collect.IndexOf("      # ── 8.", StringComparison.Ordinal)];
-        collect.Should().Contain("The Tamma runner on the dispatched ref could not be verified");
+        collect.Should().Contain("The runner could not be verified, so nothing ran.");
         collect.Should().NotContain("scripts_dir=\"$TAMMA_SCRIPTS_DIR\"");
 
         // The run title names the session, so Tamma can match runs that share the base branch.
@@ -406,7 +406,7 @@ public class RunnerSecurityScanTests
         repo.Scan().Exit.Should().Be(0);
 
         var artifact = AgentResultArtifactParser.ParseResultJson(
-            repo.Collect(agentOutcome: "success", remoteHead: "1111111111111111111111111111111111111111"))!;
+            repo.Collect(agentOutcome: "success", branchMoved: true))!;
 
         artifact.Success.Should().BeFalse();
         artifact.SecurityScan.Should().BeNull("a report for a commit the branch is no longer at is not used");
@@ -498,7 +498,7 @@ public class RunnerSecurityScanTests
         File.ReadAllText(Path.Combine(repo.Dir, ".tamma", "agent-error.txt")).Should().Contain("cannot find the base branch");
     }
 
-    // ── collect-results.sh ───────────────────────────────────────────────
+    // ── collect-results.sh, then deliver-changes.sh ───────────────────────────────────────────────
 
     [Test]
     public void Collect_CarriesTheScanReportIntoTheResult_AndTheParserReadsIt()
@@ -695,6 +695,7 @@ public class RunnerSecurityScanTests
         ("run-claude-code.sh", "TAMMA_SHA256_RUN_CLAUDE_CODE"),
         ("run-security-scan.sh", "TAMMA_SHA256_RUN_SECURITY_SCAN"),
         ("collect-results.sh", "TAMMA_SHA256_COLLECT_RESULTS"),
+        ("deliver-changes.sh", "TAMMA_SHA256_DELIVER_CHANGES"),
         ("check-secret-paths.sh", "TAMMA_SHA256_CHECK_SECRET_PATHS"),
         ("secret-paths.v1.json", "TAMMA_SHA256_SECRET_PATHS_SPEC"),
         ("tamma-channel.sh", "TAMMA_SHA256_TAMMA_CHANNEL"),
@@ -727,7 +728,7 @@ public class RunnerSecurityScanTests
         return string.Join("\n", body.Select(l => l.Length >= 10 ? l[10..] : l)) + "\n";
     }
 
-    private static (int Exit, string Output, string GithubEnv) RunVerifyStep(string task, Action<string>? tamperBase = null)
+    private static (int Exit, string Output, string GithubEnv) RunVerifyStep(string task, Action<string>? tamperBase = null, bool onDefaultBranch = false)
     {
         RequireTools();
         var root = Directory.CreateTempSubdirectory("tamma-verify-test-");
@@ -746,6 +747,16 @@ public class RunnerSecurityScanTests
             Git("add -A");
             Git("commit -q -m base");
             var sha = Run("git", new[] { "rev-parse", "HEAD" }, dir, null).Output.Trim();
+            if (onDefaultBranch)
+            {
+                // The default branch holds the (changed) scripts; the dispatched commit has the shipped ones.
+                Git("update-ref refs/remotes/origin/main HEAD");
+                foreach (var (script, _) in PinnedScripts)
+                    File.Copy(RunnerPath("scripts", script), Path.Combine(scripts, script), overwrite: true);
+                Git("add -A");
+                Git("commit -q --allow-empty -m work");
+                sha = Run("git", new[] { "rev-parse", "HEAD" }, dir, null).Output.Trim();
+            }
 
             var yaml = ReadRunnerFile("tamma-agent.yml");
             var temp = Directory.CreateDirectory(Path.Combine(dir, ".runner-temp")).FullName;
@@ -758,6 +769,7 @@ public class RunnerSecurityScanTests
                 ["TASK"] = task,
                 ["BRANCH_NAME"] = "tamma/issue-42",
                 ["GITHUB_REF_NAME"] = "main",
+                ["DEFAULT_BRANCH"] = onDefaultBranch ? "main" : "",
                 ["GITHUB_SHA"] = sha,
                 ["GITHUB_ENV"] = githubEnv,
                 ["GITHUB_STEP_SUMMARY"] = Path.Combine(temp, "summary"),
@@ -802,7 +814,25 @@ public class RunnerSecurityScanTests
         exit.Should().NotBe(0, "a script that is not the pinned one must not run");
         output.Should().Contain("SHA-256 mismatch");
         githubEnv.Should().NotContain("TAMMA_RUN_SCRIPTS_DIR",
-            "with no script directory chosen, the collect step writes the fixed failure result: unreadable or unavailable");
+            "with no script directory chosen, nothing is handed over and the delivery job reports a failed run");
+    }
+
+    [Test]
+    public void VerifyStep_AcceptsADefaultBranchWithTheSameRunner()
+        => RunVerifyStep("implement", onDefaultBranch: true).Exit.Should().Be(0);
+
+    [TestCase("implement", "deliver-changes.sh")]
+    [TestCase("review", "deliver-changes.sh")]
+    [TestCase("implement", "check-secret-paths.sh")]
+    [TestCase("implement", "secret-paths.v1.json")]
+    public void VerifyStep_StopsBeforeTheAgent_WhenTheDefaultBranchHasAnotherDeliveryScript(string task, string script)
+    {
+        var (exit, output, githubEnv) = RunVerifyStep(task,
+            scripts => File.AppendAllText(Path.Combine(scripts, script), "\n"), onDefaultBranch: true);
+
+        exit.Should().NotBe(0, "the second job could not deliver the work, so the agent must not start");
+        output.Should().Contain($"{script} on main is not the one this workflow");
+        githubEnv.Should().NotContain("TAMMA_RUN_SCRIPTS_DIR");
     }
 
     // ══ Harness ═══════════════════════════════════════════════════════════
@@ -923,33 +953,47 @@ public class RunnerSecurityScanTests
                 File.Exists(logPath) ? File.ReadAllText(logPath) : "", output);
         }
 
-        /// <summary>Runs collect-results.sh. <paramref name="remoteHead"/> is what the platform says the branch is at (default: unchanged).</summary>
-        public string Collect(string agentOutcome, string task = "security-scan", string? remoteHead = null,
+        /// <summary>
+        /// The end of the agent's job, then the delivery job: collect-results.sh writes the
+        /// report, deliver-changes.sh writes result.json. The remote holds the branch at the
+        /// commit this run checked out, or at another one with <paramref name="branchMoved"/>.
+        /// </summary>
+        public string Collect(string agentOutcome, string task = "security-scan", bool branchMoved = false,
             Dictionary<string, string>? secrets = null)
         {
-            Fake("gh", """
-                case "$*" in
-                  *git/ref/heads*) printf '%s' "$FAKE_REMOTE_SHA" ;;
-                  *) exit 1 ;;
-                esac
-                """);
-            var collectEnv = new Dictionary<string, string>(secrets ?? new());
-            foreach (var (k, v) in new Dictionary<string, string>
+            var collectEnv = new Dictionary<string, string>(secrets ?? new())
             {
-                ["GH_TOKEN"] = secrets?.GetValueOrDefault("GH_TOKEN") ?? "x",
+                ["TAMMA_TASK"] = task,
+                ["TAMMA_AGENT_OUTCOME"] = agentOutcome,
+                ["TAMMA_SAVE_OUTCOME"] = "skipped",
+            };
+            var (exit, output) = Run("bash", new[] { RunnerPath("scripts", "collect-results.sh") }, Dir, Env(collectEnv));
+            exit.Should().Be(0, output);
+
+            var remote = Path.Combine(_root.FullName, "remote.git");
+            Git($"init -q --bare {remote}");
+            Git($"push -q {remote} {(branchMoved ? "origin/main" : Head)}:refs/heads/tamma/issue-42");
+            var handover = Path.Combine(Dir, ".tamma", "handover");
+            File.WriteAllText(Path.Combine(handover, "changes.patch"), "");
+            var outDir = Path.Combine(_root.FullName, "out");
+            var (delivered, log) = Run("bash", new[] { RunnerPath("scripts", "deliver-changes.sh") }, _root.FullName, Env(new()
+            {
+                ["GH_TOKEN"] = "x",
                 ["GH_REPO"] = "acme/widgets",
-                ["FAKE_REMOTE_SHA"] = remoteHead ?? Head,
+                ["TAMMA_REMOTE_URL"] = remote,
+                ["TAMMA_HANDOVER_DIR"] = handover,
+                ["TAMMA_OUT_DIR"] = outDir,
+                ["TAMMA_JOB_RESULT"] = "success",
+                ["TAMMA_AGENT_OUTCOME"] = agentOutcome,
+                ["TAMMA_BASE_SHA"] = Head,
                 ["TAMMA_TASK"] = task,
                 ["TAMMA_ISSUE_NUMBER"] = "42",
                 ["TAMMA_BRANCH_NAME"] = "tamma/issue-42",
                 ["TAMMA_SESSION_ID"] = "adl-42-scan-0",
                 ["TAMMA_AGENT_PROVIDER"] = "tamma-scan",
-                ["TAMMA_AGENT_OUTCOME"] = agentOutcome,
-                ["TAMMA_PUSH_OUTCOME"] = "skipped",
-            }) collectEnv[k] = v;
-            var (exit, output) = Run("bash", new[] { RunnerPath("scripts", "collect-results.sh") }, Dir, Env(collectEnv));
-            exit.Should().Be(0, output);
-            return File.ReadAllText(Path.Combine(Dir, ".tamma", "result.json"));
+            }));
+            delivered.Should().Be(0, log);
+            return File.ReadAllText(Path.Combine(outDir, "result.json"));
         }
 
         public void Dispose()

@@ -64,10 +64,10 @@ A `run.finished` run event with the outcome is also recorded.
 
 ## Partial work after a provider limit (runner 1.10.0+)
 
-The GitHub Actions runner commits only when its agent succeeded, with one exception (port of Tamma Desktop #539). When the agent stopped because the provider's usage limit or credits ran out (`quota_exhausted`), a rate limit was hit (`rate_limited`) or the model is not available to the key (`model_unavailable`), the runner commits the work so far as partial and pushes it, so the next run continues from it:
+The GitHub Actions runner commits in its second job, `tamma-deliver` ([two jobs](Agent-Dispatch#two-jobs-one-works-one-delivers-runner-1260)). It commits only when its agent succeeded, with one exception (port of Tamma Desktop #539). When the agent stopped because the provider's usage limit or credits ran out (`quota_exhausted`), a rate limit was hit (`rate_limited`) or the model is not available to the key (`model_unavailable`), the runner commits the work so far as partial and pushes it, so the next run continues from it:
 
 - the commit message ends `(partial: stopped at <kind>)` and carries the trailer `Tamma-Partial: <kind>`;
-- the secret-file check runs first, as for any commit;
+- the secret-file check runs first, as for any commit: in the agent's job before the changes are handed over, and again in the second job before the commit;
 - a debug fix whose partial work deleted the plan's regression test is not pushed;
 - a conflict resolution that did not finish is never pushed;
 - any other agent failure (`agent_failed`) commits nothing.

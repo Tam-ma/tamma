@@ -24,9 +24,8 @@ public class RunnerContractTests
 {
     // The read-only task lists in tamma-agent.yml (debug flows: investigate; db flow:
     // review-migration and the db-* steps).
-    private const string PersistCredentials =
-        "persist-credentials: ${{ !contains(fromJSON('[\"review\",\"security-scan\",\"resolve-conflicts\",\"deps-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]'), inputs.task) }}";
-    private const string PushSkip =
+    /// <summary>When the agent's job hands changes over: never for a task that only reads.</summary>
+    private const string SaveSkip =
         "if: always() && (steps.agent.outcome == 'success' || steps.agent.outcome == 'failure') && !contains(fromJSON('[\"review\",\"security-scan\",\"deps-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]'), inputs.task)";
 
     /// <summary>The runner's home, relative to the apps/tamma-elsa root.</summary>
@@ -467,9 +466,10 @@ public class RunnerContractTests
     public void ExactCheck_IsNotPartOfTheResult_ItIsItsOwnArtifact()
     {
         // The check runs the branch's code, so it cannot write into the result a review's
-        // verdict travels in: collect-results.sh does not emit it, and the workflow uploads it
-        // after the result.
+        // verdict travels in: neither script reads it, and it starts only after the report
+        // is handed over.
         ReadRunnerFile("scripts", "collect-results.sh").Should().NotContain("exact_check");
+        ReadRunnerFile("scripts", "deliver-changes.sh").Should().NotContain("exact_check");
         var yaml = ReadRunnerFile("tamma-agent.yml");
         yaml.Should().Contain($"name: {AgentResultArtifactParser.ExactCheckArtifactName}");
         yaml.Should().Contain(AgentResultArtifactParser.ExactCheckFileName);
@@ -672,7 +672,7 @@ public class RunnerContractTests
     }
 
     [Test]
-    public void FailureKinds_AreTheSame_InTheSchema_TheCollector_AndTheEngine()
+    public void FailureKinds_AreTheSame_InTheSchema_TheRunner_AndTheEngine()
     {
         var kinds = typeof(AgentFailureKinds).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
             .Where(f => f.IsLiteral).Select(f => (string)f.GetRawConstantValue()!).ToList();
@@ -680,9 +680,9 @@ public class RunnerContractTests
         schema.RootElement.GetProperty("properties").GetProperty("failure_kind").GetProperty("enum").EnumerateArray()
             .Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString())
             .Should().BeEquivalentTo(kinds, "a kind the schema lacks is not a valid result");
-        var allowed = Regex.Match(ReadRunnerFile("scripts", "collect-results.sh"),
-            @"\((quota_exhausted[a-z_|]*)\) : ;;").Groups[1].Value.Split('|');
-        allowed.Should().BeEquivalentTo(kinds, "the collector turns any other word into null");
+        foreach (var script in new[] { "collect-results.sh", "deliver-changes.sh" })
+            Regex.Match(ReadRunnerFile("scripts", script), @"\((quota_exhausted[a-z_|]*)\) : ;;").Groups[1].Value.Split('|')
+                .Should().BeEquivalentTo(kinds, $"{script} drops any other word");
     }
 
     [Test]
@@ -692,6 +692,23 @@ public class RunnerContractTests
     // ================================================================
     // Port of tamma-desktop #539 — a run stopped by a provider limit keeps its work
     // ================================================================
+
+    /// <summary>One job's text, without the comment block that introduces the next one.</summary>
+    private static string Job(string name, string? next)
+    {
+        var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
+        var start = yaml.IndexOf($"\n  {name}:\n", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0, $"the workflow has a {name} job");
+        return next is null ? yaml[start..] : yaml[start..yaml.IndexOf($"\n  {next}:\n", start, StringComparison.Ordinal)];
+    }
+
+    private static string AgentJob() => Job("tamma-agent", "tamma-deliver");
+
+    private static string DeliveryJob() => Job("tamma-deliver", null);
+
+    private static string[] Permissions(string job) =>
+        Regex.Match(job, @"\n    permissions:\n((?:      [a-z-]+: [a-z]+\n)+)").Groups[1].Value
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     private static string FailureKindOf(string? errorResult, string stderr)
     {
@@ -748,55 +765,63 @@ public class RunnerContractTests
     }
 
     [Test]
-    public void InstallCheckFallbackResult_HasTheContractKeys()
+    public void FallbackResult_WhenTheDeliveryScriptsDoNotMatch_HasTheContractKeys()
     {
-        // The commit step's install-check fallback writes result.json by hand; it must
-        // carry the same keys as collect-results.sh.
-        var yaml = ReadRunnerFile("tamma-agent.yml");
-        var start = yaml.IndexOf("# The install check failed.", StringComparison.Ordinal);
-        start.Should().BeGreaterThan(0);
-        var open = yaml.IndexOf("'{", start, StringComparison.Ordinal);
-        var close = yaml.IndexOf("}'", open, StringComparison.Ordinal);
-        var keys = Regex.Matches(yaml[(open + 2)..close], @"(?<![\w""$])([a-z_]+):")
+        // The delivery step's fallback writes result.json by hand; it must carry the
+        // same keys as deliver-changes.sh.
+        var step = DeliveryJob()[DeliveryJob().IndexOf("- name: Deliver changes and write the result", StringComparison.Ordinal)..];
+        var open = step.IndexOf("'{", StringComparison.Ordinal);
+        var close = step.IndexOf("}'", open, StringComparison.Ordinal);
+        var keys = Regex.Matches(step[(open + 2)..close], @"(?<![\w""$])([a-z_]+):")
             .Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
 
-        var script = ReadRunnerFile("scripts", "collect-results.sh");
-        var expected = Regex.Match(script, "TAMMA_RESULT_KEYS=\"([^\"]+)\"").Groups[1].Value
+        var expected = Regex.Match(ReadRunnerFile("scripts", "deliver-changes.sh"), "TAMMA_RESULT_KEYS=\"([^\"]+)\"").Groups[1].Value
             .Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
         keys.Should().BeEquivalentTo(expected);
     }
 
     [Test]
-    public void Workflow_PushesPartialWork_OnlyForAProviderLimitOrAQuestion_AndNeverForAConflictResolution()
+    public void PartialWork_IsPushedOnlyForAProviderLimitOrAQuestion_AndNeverForAConflictResolution()
     {
+        // Both jobs decide it. What each does is tested by running it: partial-push.test.sh and deliver-changes.test.sh.
         var yaml = ReadRunnerFile("tamma-agent.yml");
-        yaml.Should().Contain("steps.agent.outcome == 'success' || steps.agent.outcome == 'failure'",
-            "the commit step runs after a failed agent so a provider-limit stop can keep its work");
+        yaml.Should().Contain(SaveSkip, "changes are saved after a failed agent too, so a provider-limit stop can keep its work");
+        var save = yaml[yaml.IndexOf("- name: Save changes", StringComparison.Ordinal)..];
+        var add = save.IndexOf("git add -A", StringComparison.Ordinal);
         // A question for the person (tamma-desktop #578) keeps its work too: the step runs again with the answer.
-        yaml.Should().Contain("quota_exhausted|rate_limited|model_unavailable|waiting_on_person) PARTIAL=\"$kind\" ;;");
-        yaml.Should().Contain("Tamma-Partial: ${PARTIAL}");
+        save.IndexOf("quota_exhausted|rate_limited|model_unavailable|waiting_on_person) ;;", StringComparison.Ordinal)
+            .Should().BeGreaterThan(0).And.BeLessThan(add);
+        save.IndexOf("so nothing is handed over.\"; exit 0", StringComparison.Ordinal)
+            .Should().BeGreaterThan(0).And.BeLessThan(add, "any other failure stops before anything is staged");
+        save.IndexOf("A conflict resolution that did not finish is never pushed.", StringComparison.Ordinal)
+            .Should().BeGreaterThan(0).And.BeLessThan(add);
 
-        var partial = yaml.IndexOf("PARTIAL=\"\"", StringComparison.Ordinal);
-        var otherFailure = yaml.IndexOf("nothing is committed or pushed.\"; exit 0", StringComparison.Ordinal);
-        var conflicts = yaml.IndexOf("A conflict resolution that did not finish is never pushed.", StringComparison.Ordinal);
-        partial.Should().BeGreaterThan(0);
-        var add = yaml.IndexOf("git add -A", partial, StringComparison.Ordinal);
-        otherFailure.Should().BeGreaterThan(partial);
-        conflicts.Should().BeGreaterThan(partial);
-        add.Should().BeGreaterThan(otherFailure, "any other failure stops before anything is staged");
-        add.Should().BeGreaterThan(conflicts, "an unfinished conflict resolution stops before anything is staged");
+        var deliver = ReadRunnerFile("scripts", "deliver-changes.sh");
+        deliver.Should().Contain("[ \"$TASK\" != \"resolve-conflicts\" ]; then\n  case \"$FAILURE_KIND\" in (quota_exhausted|rate_limited|model_unavailable|waiting_on_person) PARTIAL=\"$FAILURE_KIND\" ;; esac");
+        deliver.Should().Contain("Tamma-Partial: ${PARTIAL}");
     }
 
     [Test]
-    public void Workflow_RunsTheSecretCheck_BetweenStagingAndCommitting()
+    public void TheSecretCheck_RunsBeforeAnythingIsHandedOver_AndAgainBeforeTheCommit()
     {
         var yaml = ReadRunnerFile("tamma-agent.yml");
         var add = yaml.IndexOf("git add -A", StringComparison.Ordinal);
         var check = yaml.IndexOf("check-secret-paths.sh\"; then", StringComparison.Ordinal);
-        var commit = yaml.IndexOf("git commit", StringComparison.Ordinal);
+        var patch = yaml.IndexOf("git diff --cached --binary", StringComparison.Ordinal);
         add.Should().BeGreaterThan(0);
         check.Should().BeGreaterThan(add, "the check reads the staged paths");
-        commit.Should().BeGreaterThan(check, "nothing is committed before the check passes");
+        patch.Should().BeGreaterThan(check, "no patch is made before the check passes");
+
+        var deliver = ReadRunnerFile("scripts", "deliver-changes.sh");
+        var body = deliver[deliver.IndexOf("\ndeliver() {", StringComparison.Ordinal)..];
+        var apply = body.IndexOf("apply --cached", StringComparison.Ordinal);
+        var again = body.IndexOf("\n  hygiene\n", StringComparison.Ordinal);
+        var commit = body.IndexOf("commit-tree", StringComparison.Ordinal);
+        var push = body.IndexOf("remote push", StringComparison.Ordinal);
+        apply.Should().BeGreaterThan(0);
+        again.Should().BeGreaterThan(apply);
+        commit.Should().BeGreaterThan(again, "nothing is committed before the check passes");
+        push.Should().BeGreaterThan(commit);
     }
 
     [Test]
@@ -815,11 +840,11 @@ public class RunnerContractTests
     }
 
     [Test]
-    public void CollectScript_KeySet_EqualsTheSchemaKeySet()
+    public void DeliveryScript_KeySet_EqualsTheSchemaKeySet()
     {
-        var script = ReadRunnerFile("scripts", "collect-results.sh");
+        var script = ReadRunnerFile("scripts", "deliver-changes.sh");
         var match = Regex.Match(script, "(?m)^TAMMA_RESULT_KEYS=\"([^\"]+)\"");
-        match.Success.Should().BeTrue("collect-results.sh declares its emitted key set as TAMMA_RESULT_KEYS");
+        match.Success.Should().BeTrue("deliver-changes.sh declares its emitted key set as TAMMA_RESULT_KEYS");
 
         var scriptKeys = match.Groups[1].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
             .ToHashSet(StringComparer.Ordinal);
@@ -830,7 +855,31 @@ public class RunnerContractTests
         // The literal jq object the script builds must name them too — the list
         // alone would pass while the emitted JSON drifted.
         foreach (var key in scriptKeys)
-            script.Should().Contain($"{key}:", $"the jq result object must set '{key}'");
+            script.Should().Contain($"    {key}: ", $"the jq result object must set '{key}'");
+    }
+
+    [Test]
+    public void DeliveryScript_ReadsOnlyWhatTheAgentsReportHolds()
+    {
+        var report = Regex.Match(ReadRunnerFile("scripts", "collect-results.sh"), "(?m)^TAMMA_REPORT_KEYS=\"([^\"]+)\"")
+            .Groups[1].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        report.Should().NotBeEmpty();
+        var deliver = ReadRunnerFile("scripts", "deliver-changes.sh");
+        Regex.Matches(deliver, @"\$r\.([a-z_]+)|said '\.([a-z_]+)")
+            .Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Distinct()
+            .Should().BeSubsetOf(report, "a key the report does not carry would always be empty");
+    }
+
+    [Test]
+    public void DeliveryScript_TakesNoFactFromTheAgentsReport()
+    {
+        // These say what happened, so they come from Git, GitHub and the job itself.
+        var deliver = ReadRunnerFile("scripts", "deliver-changes.sh");
+        foreach (var fact in new[] { "success", "task", "issue_number", "branch_name", "tamma_session_id", "files_changed", "pr_number", "commit_sha", "duration_seconds", "agent_provider" })
+        {
+            var line = Regex.Match(deliver, $"(?m)^    {fact}: (.+)$").Groups[1].Value;
+            line.Should().NotBeEmpty().And.NotContain("$r.", $"'{fact}' is not the agent's to say");
+        }
     }
 
     [Test]
@@ -848,9 +897,9 @@ public class RunnerContractTests
         var yaml = ReadRunnerFile("tamma-agent.yml");
         yaml.Should().Contain($"name: {artifactName}",
             "the collector downloads the artifact BY NAME; a rename makes every run look empty");
-        yaml.Should().Contain($"path: .tamma/{fileName}",
+        yaml.Should().Contain($"path: ${{{{ runner.temp }}}}/tamma-out/{fileName}",
             "the collector opens the zip entry ending in this filename");
-        ReadRunnerFile("scripts", "collect-results.sh").Should().Contain($"RESULT_PATH=\"${{TAMMA_DIR}}/{fileName}\"");
+        ReadRunnerFile("scripts", "deliver-changes.sh").Should().Contain($"RESULT_PATH=\"${{OUT_DIR}}/{fileName}\"");
     }
 
     // ================================================================
@@ -866,6 +915,7 @@ public class RunnerContractTests
             RunnerPath("scripts", "run-claude-code.sh"),
             RunnerPath("scripts", "run-security-scan.sh"),
             RunnerPath("scripts", "collect-results.sh"),
+            RunnerPath("scripts", "deliver-changes.sh"),
             RunnerPath("scripts", "check-secret-paths.sh"),
             RunnerPath("scripts", "tamma-channel.sh"),
             RunnerPath("install-runner.sh"),
@@ -896,6 +946,7 @@ public class RunnerContractTests
             (RunnerPath("scripts", "run-claude-code.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "run-claude-code.sh")),
             (RunnerPath("scripts", "run-security-scan.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "run-security-scan.sh")),
             (RunnerPath("scripts", "collect-results.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "collect-results.sh")),
+            (RunnerPath("scripts", "deliver-changes.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "deliver-changes.sh")),
             (RunnerPath("scripts", "check-secret-paths.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "check-secret-paths.sh")),
             (RunnerPath("scripts", "secret-paths.v1.json"), Path.Combine(repo, ".github", "tamma", "scripts", "secret-paths.v1.json")),
             (RunnerPath("scripts", "tamma-channel.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "tamma-channel.sh")),
@@ -920,8 +971,10 @@ public class RunnerContractTests
     {
         var yaml = ReadRunnerFile("tamma-agent.yml");
         // db flow: the read-only task list grows by review-migration and the db-* steps.
-        yaml.Should().Contain(PushSkip,
-            "the commit-and-push step must never run for a review, a scan or a database step");
+        yaml.Should().Contain(SaveSkip, "a review, a scan or a database step hands over no changes");
+        ReadRunnerFile("scripts", "deliver-changes.sh").Should().Contain(
+            "review|security-scan|deps-scan|investigate|review-migration|db-read|db-dry-run|db-write|db-apply) COMMITS=false ;;",
+            "the delivery job decides it again from the dispatched task");
         yaml.Should().Contain("This is a READ-ONLY review",
             "a review gets review instructions, not \"implement the plan slice\"");
         yaml.Should().Contain("jq -r '.reviewPrompt // \"\"'", "the rendered code-review prompt drives the review");
@@ -940,24 +993,42 @@ public class RunnerContractTests
         var collect = ReadRunnerFile("scripts", "collect-results.sh");
         collect.Should().Contain("The review run produced no verdict.",
             "a review without a verdict is reported as a failed run, never success");
-        collect.Should().Contain("moved on the remote during the $1").And.Contain("remote_head_unchanged \"review\" \"verdict\"",
-            "a push during the review fails it");
+        ReadRunnerFile("scripts", "deliver-changes.sh").Should().Contain("moved on the remote during the $2")
+            .And.Contain("still_there \"$head\" \"$what\" \"$result\" && SUCCESS=true", "a push during the review fails it");
     }
 
     [Test]
-    public void ReviewJob_HasReadOnlyContents_AndNoStoredCredentials()
+    public void TheAgentJob_CanOnlyRead_AndKeepsNoCredentials()
+    {
+        var agent = AgentJob();
+        Permissions(agent).Should().Equal("contents: read");
+        agent.Should().Contain("persist-credentials: false").And.NotContain("persist-credentials: ${{")
+            .And.NotContain("persist-credentials: true");
+        agent.Should().NotContain("git push").And.NotContain("git commit");
+        agent.Should().NotContain("name: tamma-result", "only the delivery job writes the result Tamma reads");
+        ReadRunnerFile("tamma-agent.yml").Should().NotContain("tamma-review:", "a review runs in the same read-only job");
+    }
+
+    [Test]
+    public void TheDeliveryJob_AloneCanWrite_AndRunsOnlyTheDefaultBranchsScripts()
     {
         var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
-        var review = yaml[yaml.IndexOf("\n  tamma-review:\n", StringComparison.Ordinal)..];
-        const string readOnly = "fromJSON('[\"review\",\"security-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]')";
-        review.Should().Contain($"if: ${{{{ !cancelled() && contains({readOnly}, inputs.task) }}}}");
-        review.Should().Contain("      contents: read\n");
-        review.Should().NotContain("contents: write");
-        review.Should().NotContain(": write", "a review or a scan holds no write permission at all; Tamma posts their results");
-        review.Should().Contain("steps: *tamma-steps", "the review job runs the same steps, not a drifting copy");
-        yaml.Should().Contain($"if: ${{{{ !cancelled() && !contains({readOnly}, inputs.task) }}}}",
-            "the write job never runs a review, a scan, an investigation or a database step");
-        yaml.Should().Contain(PersistCredentials, "a review, scan, investigation or database checkout keeps no git token");
+        var deliver = DeliveryJob();
+        Permissions(deliver).Should().Equal("contents: write", "issues: write", "pull-requests: write");
+        yaml.Replace(deliver, "").Should().NotContain("contents: write").And.NotContain("issues: write").And.NotContain("pull-requests: write");
+
+        deliver.Should().Contain("needs: tamma-agent\n    if: ${{ always() }}", "a cancelled or timed-out run still reports a result");
+        deliver.Should().Contain("ref: ${{ github.event.repository.default_branch }}").And.Contain("persist-credentials: false");
+        deliver.Should().NotContain("ref: ${{ inputs.branch_name }}", "the working branch is never checked out here");
+        deliver.Should().NotContain("secrets.", "the delivery job needs no model or database key");
+        var pinned = deliver.IndexOf("\"$(sha256 \"$path\")\" != \"${entry#*=}\"", StringComparison.Ordinal);
+        pinned.Should().BeGreaterThan(0).And.BeLessThan(deliver.IndexOf("bash \"${TAMMA_SCRIPTS_DIR}/deliver-changes.sh\"", StringComparison.Ordinal),
+            "the script runs only when it is the pinned one");
+        Regex.Matches(deliver, @"(?m)^\s+uses: (.+)$").Select(m => m.Groups[1].Value).Should().Equal(
+            "actions/checkout@v4", "actions/download-artifact@v4", "actions/upload-artifact@v4");
+
+        var script = ReadRunnerFile("scripts", "deliver-changes.sh");
+        script.Should().Contain("git init -q --bare").And.Contain("core.hooksPath=/dev/null").And.NotContain("--force");
     }
 
     [Test]
@@ -965,8 +1036,7 @@ public class RunnerContractTests
     {
         // The debug flows' read-only runs (runner 1.8.0): the answer is .tamma/report.json.
         var yaml = ReadRunnerFile("tamma-agent.yml");
-        yaml.Should().Contain(PersistCredentials, "an investigation keeps no git token");
-        yaml.Should().Contain(PushSkip, "an investigation never commits or pushes");
+        yaml.Should().Contain(SaveSkip, "an investigation hands over no changes");
         yaml.Should().Contain("Read only: change no file in the repository.");
         yaml.Should().Contain("if: always() && !contains(fromJSON('[\"review\",\"security-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]'), inputs.task)",
             "an investigation or a database step posts no issue comment");
@@ -1297,10 +1367,17 @@ public class RunnerContractTests
     {
         // A fix that removed the regression test would turn CI green without fixing anything.
         var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
-        var agentStep = yaml[yaml.IndexOf("- name: Run coding agent", StringComparison.Ordinal)..yaml.IndexOf("- name: Commit and push", StringComparison.Ordinal)];
+        var agentStep = yaml[yaml.IndexOf("- name: Run coding agent", StringComparison.Ordinal)..yaml.IndexOf("- name: Save changes", StringComparison.Ordinal)];
         agentStep.Should().Contain("= \"debug-fix\" ]; then")
             .And.Contain(".regressionTestFiles // [] | .[] | strings")
             .And.Contain("regression-test-removed:")
             .And.Contain("exit 1");
+
+        // The delivery job checks it again, against the dispatched plan and before the commit.
+        var deliver = ReadRunnerFile("scripts", "deliver-changes.sh");
+        var body = deliver[deliver.IndexOf("\ndeliver() {", StringComparison.Ordinal)..];
+        body.IndexOf("fail \"regression-test-removed:", StringComparison.Ordinal)
+            .Should().BeGreaterThan(0).And.BeLessThan(body.IndexOf("commit-tree", StringComparison.Ordinal));
+        deliver.Should().Contain(".inputs.plan_json").And.Contain("GITHUB_EVENT_PATH");
     }
 }

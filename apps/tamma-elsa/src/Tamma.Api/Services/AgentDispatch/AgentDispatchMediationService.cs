@@ -185,7 +185,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 .ConfigureAwait(false);
 
         var hasRole = AgentRunRolePrompt.IsRequested(body.Role, body.Action);
-        if (hasRole && (RequiredRunnerVersion(body.Inputs) is not null || IsResolveConflictsTask(body.Inputs)))
+        if (hasRole && (JudgesABranch(body.Inputs) || IsResolveConflictsTask(body.Inputs)))
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                 AgentDispatchFailureCodes.DispatchRejected,
                 "Review, security scan and conflict resolution runs use their own runner instructions.", null, ct).ConfigureAwait(false);
@@ -238,11 +238,9 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         // One exception: a review of the repository's default branch itself (final acceptance
         // on a split parent, whose children are already merged). There the judged code IS the
         // trusted ref. Only allowed when the platform confirms the ref is the default branch.
-        var inspectsDefaultBranch = false;
-        if (RequiredRunnerVersion(body.Inputs) is not null && IsDispatchedOnTheBranchItJudges(body))
-            inspectsDefaultBranch = IsReviewTask(body.Inputs)
-                && await IsDefaultBranchAsync(driver.Client, owner, name, body.Ref, ct).ConfigureAwait(false);
-        if (RequiredRunnerVersion(body.Inputs) is not null && IsDispatchedOnTheBranchItJudges(body) && !inspectsDefaultBranch)
+        if (JudgesABranch(body.Inputs) && IsDispatchedOnTheBranchItJudges(body)
+            && !(IsReviewTask(body.Inputs)
+                && await IsDefaultBranchAsync(driver.Client, owner, name, body.Ref, ct).ConfigureAwait(false)))
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                 AgentDispatchFailureCodes.DispatchRejected,
                 $"A {ReadOnlyTaskName(body.Inputs)} must run the base branch's copy of the Tamma runner, not the copy on " +
@@ -265,9 +263,8 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
 
         // AC-8 — workflow-file pre-check, expressed through the abstraction:
         // for platforms that dispatch BY FILE (everything but GitLab's
-        // pipeline-per-ref model) probe the file on the dispatched ref. Only a
-        // POSITIVE not-found blocks with the operator-actionable message; any
-        // other probe failure defers to the dispatch itself.
+        // pipeline-per-ref model) probe the file on the dispatched ref: missing,
+        // too old and unreadable each refuse with their own message.
         if (driver.Kind != PlatformKind.GitLab)
         {
             var probe = await driver.Client.GetFileContentAsync(
@@ -284,93 +281,26 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                     404, ct)
                     .ConfigureAwait(false);
 
-            if (hasRole && (probe is not PlatformResult<byte[]>.Ok verified
-                || !RunnerSupports(Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(verified.Value), RolePromptRunnerVersion)))
+            // The runner's version is read from the ref the run is dispatched on. An older
+            // runner gives the agent a token that can push, and its result can be written by
+            // the agent, so no task goes to it. An unmarked or unreadable one counts as old.
+            var installed = probe is PlatformResult<byte[]>.Ok read
+                ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
+                : null;
+            if (!RunnerSupports(installed, MinimumRunnerVersion))
                 return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                     AgentDispatchFailureCodes.RunnerOutdated,
-                    $"The dispatch ref '{body.Ref}' needs Tamma runner {RolePromptRunnerVersion} or later to use a role prompt. " +
-                    $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
-                    null, ct).ConfigureAwait(false);
-
-            // A runner older than the version that added a read-only task treats that task
-            // as "implement the plan slice" with write access and pushes. A review or a
-            // security scan dispatched to it must never run, so an old, unmarked or
-            // unreadable runner refuses here (fail closed — an unverifiable runner is not
-            // a review runner).
-            if (RequiredRunnerVersion(body.Inputs) is { } readOnlyFloor)
-            {
-                // Only 1.7.0+ reviews a branch with no diff against its base (default-branch inspection).
-                var required = inspectsDefaultBranch ? DefaultBranchReviewRunnerVersion : readOnlyFloor;
-                var what = ReadOnlyTaskName(body.Inputs);
-                var installed = probe is PlatformResult<byte[]>.Ok read
-                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
-                    : null;
-                if (!RunnerSupports(installed, required))
-                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
-                        AgentDispatchFailureCodes.RunnerOutdated,
-                        probe is PlatformResult<byte[]>.Ok
-                            ? $"The Tamma runner in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; a {what} needs " +
-                              $"{required} or later. Older runners implement instead, so the {what} was not dispatched. " +
-                              $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade."
-                            : $"Could not read '{workflowFile}' on '{body.Ref}' to confirm the runner supports a {what} " +
-                              $"({required} or later), so the {what} was not dispatched.",
-                        null, ct)
-                        .ConfigureAwait(false);
-            }
-
-            // db flow: a runner older than 1.9.0 treats a db-* or review-migration task as
-            // "implement the plan" with write access and no database credential. Fail closed.
-            if (IsDbFlowTask(body.Inputs))
-            {
-                var installed = probe is PlatformResult<byte[]>.Ok read
-                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
-                    : null;
-                if (!RunnerSupports(installed, DbFlowRunnerVersion))
-                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
-                        AgentDispatchFailureCodes.RunnerOutdated,
-                        $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked or unreadable"}'; " +
-                        $"database tasks need {DbFlowRunnerVersion} or later, so it was not dispatched. " +
-                        $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
-                        null, ct)
-                        .ConfigureAwait(false);
-            }
-
-            // branch-sync: a runner older than 1.4.0 does not start the merge or check the
-            // agent's unsure files, so it would push a half-done resolution. Fail closed.
-            if (IsResolveConflictsTask(body.Inputs))
-            {
-                var installed = probe is PlatformResult<byte[]>.Ok read
-                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
-                    : null;
-                if (!RunnerSupports(installed, ResolveConflictsRunnerVersion))
-                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
-                        AgentDispatchFailureCodes.RunnerOutdated,
-                        $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked or unreadable"}'; " +
-                        $"resolving conflicts needs {ResolveConflictsRunnerVersion} or later, so it was not dispatched. " +
-                        $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
-                        null, ct)
-                        .ConfigureAwait(false);
-            }
-
-            // debug flows: a runner older than 1.8.0 treats task=investigate as "implement the
-            // plan slice" with a stored git token and pushes. The task is read-only, so an old,
-            // unmarked or unreadable runner refuses here. Fail closed.
-            if (IsInvestigateTask(body.Inputs))
-            {
-                var installed = probe is PlatformResult<byte[]>.Ok read
-                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
-                    : null;
-                if (!RunnerSupports(installed, InvestigateRunnerVersion))
-                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
-                        AgentDispatchFailureCodes.RunnerOutdated,
-                        $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked or unreadable"}'; " +
-                        $"a read-only investigation needs {InvestigateRunnerVersion} or later, so it was not dispatched. " +
-                        $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
-                        null, ct)
-                        .ConfigureAwait(false);
-            }
+                    probe is PlatformResult<byte[]>.Ok
+                        ? $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; " +
+                          $"agent runs need {MinimumRunnerVersion} or later, so it was not dispatched. " +
+                          $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade. " +
+                          "Merge it into the default branch, then merge the default branch into this one."
+                        : $"Could not read '{workflowFile}' on '{body.Ref}' in {owner}/{name} to confirm that the Tamma runner is " +
+                          $"{MinimumRunnerVersion} or later, so it was not dispatched.",
+                    null, ct)
+                    .ConfigureAwait(false);
         }
-        else if (RequiredRunnerVersion(body.Inputs) is not null || IsInvestigateTask(body.Inputs))
+        else if (JudgesABranch(body.Inputs) || IsInvestigateTask(body.Inputs))
         {
             // Not RUNNER_OUTDATED: there is no runner to upgrade on this platform, and the
             // engine tells people to upgrade when it sees that code.
@@ -501,19 +431,13 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     }
 
     /// <summary>
-    /// The runner version a review needs. 1.1.0 added the read-only review mode, but it runs
-    /// the scripts of the branch under review. 1.2.0 is the first that takes them from the
-    /// ref the run was dispatched on, so that is the floor.
+    /// The oldest runner any task is dispatched to. 1.26.0 is the first with two jobs: the
+    /// agent's job can only read, and another job pushes and writes the result.
     /// </summary>
-    internal const string ReviewRunnerVersion = "1.2.0";
+    internal const string MinimumRunnerVersion = "1.26.0";
 
-    /// <summary>The first runner version with the security scan (task=security-scan).</summary>
-    internal const string SecurityScanRunnerVersion = "1.2.0";
-
-    internal const string ShippedRunnerVersion = "1.25.0";
-
-    /// <summary>The first runner version with the db flow tasks (db-*, write-migration, review-migration).</summary>
-    internal const string DbFlowRunnerVersion = "1.9.0";
+    /// <summary>The runner version in this repository, the one an install or upgrade commits.</summary>
+    internal const string ShippedRunnerVersion = "1.26.0";
 
     /// <summary>The db flow's runner tasks.</summary>
     internal static bool IsDbFlowTask(IReadOnlyDictionary<string, string>? inputs) =>
@@ -521,10 +445,6 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         && (task.StartsWith("db-", StringComparison.OrdinalIgnoreCase)
             || string.Equals(task, "write-migration", StringComparison.OrdinalIgnoreCase)
             || string.Equals(task, "review-migration", StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>The first runner version that reviews the default branch itself (no diff against its base).</summary>
-    internal const string DefaultBranchReviewRunnerVersion = "1.7.0";
-    internal const string RolePromptRunnerVersion = "1.5.0";
 
     /// <summary>Most recent exact-string verdicts read for reuse.</summary>
     internal const int MaxExactVerdictsRead = 200;
@@ -647,13 +567,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         return (body with { Inputs = inputs }, null);
     }
 
-    /// <summary>The first runner version with task=resolve-conflicts (branch-sync).</summary>
-    internal const string ResolveConflictsRunnerVersion = "1.4.0";
-
     internal const string ResolveConflictsTask = "resolve-conflicts";
-
-    /// <summary>The first runner version with the read-only task=investigate (debug flows).</summary>
-    internal const string InvestigateRunnerVersion = "1.8.0";
 
     internal const string InvestigateTask = "investigate";
 
@@ -675,11 +589,9 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     internal static bool IsSecurityScanTask(IReadOnlyDictionary<string, string>? inputs) =>
         string.Equals(TaskOf(inputs), SecurityScanTask, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The runner version a read-only task needs, or null for a task every runner runs.</summary>
-    internal static string? RequiredRunnerVersion(IReadOnlyDictionary<string, string>? inputs) =>
-        IsReviewTask(inputs) ? ReviewRunnerVersion
-        : IsSecurityScanTask(inputs) ? SecurityScanRunnerVersion
-        : null;
+    /// <summary>True for the tasks whose result is a judgement of a branch.</summary>
+    internal static bool JudgesABranch(IReadOnlyDictionary<string, string>? inputs) =>
+        IsReviewTask(inputs) || IsSecurityScanTask(inputs);
 
     /// <summary>True only when the platform confirms <paramref name="branch"/> is the repository's default branch.</summary>
     private static async Task<bool> IsDefaultBranchAsync(
@@ -715,11 +627,6 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     internal static bool RunnerSupports(string? installedVersion, string requiredVersion) =>
         Version.TryParse(installedVersion?.Trim(), out var installed)
         && installed >= Version.Parse(requiredVersion);
-
-    /// <summary>True only for a parseable marker at or above <see cref="ReviewRunnerVersion"/>.
-    /// A missing or malformed marker is not a review runner.</summary>
-    internal static bool SupportsReview(string? installedVersion) =>
-        RunnerSupports(installedVersion, ReviewRunnerVersion);
 
     private async Task<AgentDispatchRunResult> DispatchFailAsync(
         Guid? tenantId, string repo, string correlationId, DateTime dispatchedAt,

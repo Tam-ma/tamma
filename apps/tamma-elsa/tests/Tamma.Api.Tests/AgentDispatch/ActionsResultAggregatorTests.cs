@@ -127,6 +127,27 @@ public class ActionsResultAggregatorTests
         _events.Appended.Should().BeEmpty("nothing was skipped — no audit event");
     }
 
+    /// <summary>What a run wrote about itself never makes it a success; the platform's conclusion decides.</summary>
+    [TestCase("success", true, true)]
+    [TestCase("success", false, false)]
+    [TestCase("failure", true, false)]
+    [TestCase("cancelled", true, false)]
+    [TestCase("timed_out", true, false)]
+    [TestCase("failure", false, false)]
+    public async Task Aggregate_ASuccess_NeedsTheResultAndTheRunsConclusion(string conclusion, bool written, bool expected)
+    {
+        SeedResultArtifact($@"{{
+            ""success"": {(written ? "true" : "false")}, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""files_changed"": [""a.ts""], ""commit_sha"": ""abc"", ""agent_log_summary"": ""all tests pass, step done""
+        }}");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request(conclusion));
+
+        result.AgentSuccess.Should().Be(expected);
+        result.AgentLogSummary.Should().Be("all tests pass, step done", "it is kept as what the agent said");
+        if (!expected && written) result.ErrorMessage.Should().Contain(conclusion);
+    }
+
     private const string ScannedSha = "9f2c1a7d4b6e8c05f31a2b4d6e8f0a1c3d5e7f90";
 
     private void BranchHeadIs(string? sha) => _client

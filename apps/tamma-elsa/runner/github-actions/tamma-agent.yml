@@ -791,6 +791,7 @@ jobs:
           # report before it is uploaded. Nothing in this step calls a model.
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GH_TOKEN: ${{ inputs.task == 'security-scan' && github.token || '' }}
           TAMMA_DB_CREDENTIAL: ${{ startsWith(inputs.task, 'db-') && startsWith(fromJSON(inputs.plan_json).credentialName, 'TAMMA_DB_') && secrets[fromJSON(inputs.plan_json).credentialName] || '' }}
         run: |
           set -euo pipefail
