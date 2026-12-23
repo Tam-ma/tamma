@@ -114,7 +114,8 @@ turns ready once it has a set. While the definitions are being seeded the `reaso
 `seeding_failed` when that gave up.
 
 A ready cell with no valid version of one flow refuses that flow only, with `503 flow_unavailable` and
-a `reason` of `no_valid_version`, or `not_in_store` for a coded flow the index does not have. If every version needs a newer engine, the answer is
+a `reason` of `no_valid_version`, or `not_in_store` for a coded flow the index does not have. When it is a flow the
+started one runs, the code is `503 subflow_unavailable`, from engine 21 with the same `reason`. If every version needs a newer engine, the answer is
 `409 needs_newer_cell`.
 
 ## Versions

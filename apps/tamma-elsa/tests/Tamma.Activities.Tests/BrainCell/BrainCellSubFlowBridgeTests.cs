@@ -402,13 +402,50 @@ public class BrainCellSubFlowBridgeTests
     [Test]
     public async Task Cancelling_the_root_cancels_every_level()
     {
-        var (root, _, leaf) = await ThreeLevelsAsync();
+        var (root, mid, leaf) = await ThreeLevelsAsync();
         (await CancelAsync(root.ElsaInstanceId)).Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>();
         (await LiveAsync()).Should().Be(0);
         (await BridgeAsync(b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run", Caller = Caller(Pool), ElsaInstanceId = leaf.ElsaInstanceId, BookmarkToken = leaf.BookmarkToken, StepSeq = 1, StageId = "look", Receipt = Step(),
         }, default))).Error.Should().Be("instance_finished");
+
+        // Each says so when its client asks, as often as it asks.
+        foreach (var at in new[] { leaf, leaf, mid, root })
+        {
+            var ended = (await ResumeAsync(at)).Value!;
+            ended.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+            ended.EndedByCell.Should().BeTrue();
+        }
+    }
+
+    [Test]
+    public async Task An_answer_that_comes_after_a_cancel_hears_about_the_cancel()
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), Gate("ok"))));
+        var at = await StartAsync();
+        var wait = at.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        (await CancelAsync(at.ElsaInstanceId)).Value!.EndedByCell.Should().BeTrue();
+        var late = (await AnswerAsync(at, wait.WaitId, "approve", AnsweredBy.User)).Value!;
+        late.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        late.EndedByCell.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task A_run_that_a_receipt_ended_says_how_on_a_resume_and_not_that_the_cell_ended_it()
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), S("mid"), S("last"))));
+        var at = await StartAsync();
+        // An earlier wait ran out of time, and the run went on.
+        await SetPropertyAsync(at.ElsaInstanceId, DesktopStepMailbox.RanOutProperty, "true");
+        var last = await _cell.NextAsync(at, "mid", Step());
+        last.EndedByCell.Should().BeNull();
+        var done = await _cell.NextAsync(last, "last", Step());
+        BrainCellWire.Serialize(done).Should().NotContain("ended_by_cell");
+
+        var resumed = (await ResumeAsync(last)).Value!;
+        resumed.Should().BeEquivalentTo(done);
+        resumed.Decision.Should().BeOfType<InternalCellDecision.Complete>();
     }
 
     [Test]
@@ -429,6 +466,9 @@ public class BrainCellSubFlowBridgeTests
             (await bridge.ExpireParkedRunAsync(root.ElsaInstanceId, DateTimeOffset.UtcNow.AddDays(1), default)).Should().BeTrue();
         }
         (await LiveAsync()).Should().Be(0);
+        var ended = (await ResumeAsync(root)).Value!;
+        ended.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.RunExpired);
+        ended.EndedByCell.Should().BeTrue();
     }
 
     [Test]
