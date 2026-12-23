@@ -11,7 +11,7 @@ public interface IWorkflowRepository
     Task<WorkflowInstance?> UpdateInstanceAsync(Guid id, Action<WorkflowInstance> update);
     Task<WorkflowInstance?> GetInstanceAsync(Guid id);
     Task<bool> DeleteInstanceAsync(Guid id);
-    Task<(List<WorkflowInstance> Instances, int Total)> ListInstancesAsync(Guid? definitionId, Guid? tenantId, int page, int pageSize);
+    Task<(List<WorkflowInstance> Instances, int Total)> ListInstancesAsync(Guid? definitionId, Guid? tenantId, int page, int pageSize, CancellationToken ct = default);
 
     /// <summary>
     /// Aggregate the tenant's workflow instances into per-status and

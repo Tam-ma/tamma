@@ -145,21 +145,21 @@ public class WorkflowRepository(
     }
 
     public async Task<(List<WorkflowInstance> Instances, int Total)> ListInstancesAsync(
-        Guid? definitionId, Guid? tenantId, int page, int pageSize)
+        Guid? definitionId, Guid? tenantId, int page, int pageSize, CancellationToken ct = default)
     {
         var tid = tenantId ?? tenantContext.TenantId
             ?? throw MissingTenantException(nameof(ListInstancesAsync));
-        await using var db = await tenantDbFactory.CreateAsync(tid);
+        await using var db = await tenantDbFactory.CreateAsync(tid, ct);
         var query = db.WorkflowInstances.Where(i => i.TenantId == tid);
         if (definitionId.HasValue)
             query = query.Where(i => i.DefinitionId == definitionId.Value);
-        var total = await query.CountAsync();
+        var total = await query.CountAsync(ct);
         var instances = await query
             .Include(i => i.Definition)
-            .OrderByDescending(i => i.CreatedAt)
+            .OrderByDescending(i => i.CreatedAt).ThenByDescending(i => i.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .ToListAsync();
+            .ToListAsync(ct);
         return (instances, total);
     }
 

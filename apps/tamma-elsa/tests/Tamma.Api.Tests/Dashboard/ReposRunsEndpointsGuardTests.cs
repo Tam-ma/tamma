@@ -463,7 +463,7 @@ public class ReposRunsEndpointsGuardTests
         public WorkflowInstanceSummary? Summary { get; set; }
 
         public Task<(List<WorkflowInstance> Instances, int Total)> ListInstancesAsync(
-            Guid? definitionId, Guid? tenantId, int page, int pageSize)
+            Guid? definitionId, Guid? tenantId, int page, int pageSize, CancellationToken ct = default)
         {
             ListCalled = true;
             RequestedTenant = tenantId;

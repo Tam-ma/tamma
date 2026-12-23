@@ -299,16 +299,13 @@ public static class ReposRunsEndpoints
     internal static async Task<(IReadOnlyList<WorkflowInstance> Runs, int? Total, bool Truncated)> ReadableRunsAsync(
         IWorkflowRepository workflows, CallerAccess access, Guid tenantId, Guid? definitionId, int page, int pageSize, CancellationToken ct)
     {
-        if (await access.LimitedToAsync(tenantId, ct).ConfigureAwait(false) is null)
-        {
-            var (all, total) = await workflows.ListInstancesAsync(definitionId, tenantId, page, pageSize).ConfigureAwait(false);
-            return (all, total, false);
-        }
-        var (runs, truncated) = await CallerAccess.KeepAsync<WorkflowInstance>(
-            async (number, size) => (await workflows.ListInstancesAsync(definitionId, tenantId, number, size).ConfigureAwait(false)).Instances,
-            run => access.CanReadRunAsync(tenantId, run.Id.ToString(), ct),
-            skip: (int)Math.Min((page - 1L) * pageSize, int.MaxValue), take: pageSize).ConfigureAwait(false);
-        return (runs, null, truncated);
+        if (await access.KeepAsync<WorkflowInstance>(tenantId,
+                async (number, size, token) => (await workflows.ListInstancesAsync(definitionId, tenantId, number, size, token).ConfigureAwait(false)).Instances,
+                run => run.Id.ToString(), withoutRun: false,
+                skip: (int)Math.Min((page - 1L) * pageSize, int.MaxValue), take: pageSize, ct).ConfigureAwait(false) is { } kept)
+            return (kept.Rows, null, kept.Truncated);
+        var (all, total) = await workflows.ListInstancesAsync(definitionId, tenantId, page, pageSize, ct).ConfigureAwait(false);
+        return (all, total, false);
     }
 
     // ─── Projections / helpers ────────────────────────────────────────────

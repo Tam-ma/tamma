@@ -118,20 +118,14 @@ public static class ActionAuthorizationEndpoints
 
         return await DocumentAccess.AnswerAsync(async () =>
         {
-            // An action of a run is for the people who may read the run.
-            var newest = query.OrderByDescending(a => a.RequestedAtUtc);
+            // An action of a run is for the people who may read the run. One without a run is for admins and
+            // owners: its target, reason and shape can say something about a repository it does not name.
+            var newest = query.OrderByDescending(a => a.RequestedAtUtc).ThenByDescending(a => a.Id);
             var tenantId = gp.TenantId ?? Guid.Empty;
-            var truncated = false;
-            IReadOnlyList<ActionAuthorization> rows;
-            if (await access.LimitedToAsync(tenantId, ct).ConfigureAwait(false) is null)
-                rows = await newest.Take(take).ToListAsync(ct).ConfigureAwait(false);
-            else
-            {
-                var canReadRun = access.RunCheck(tenantId, ct);
-                (rows, truncated) = await CallerAccess.KeepAsync<ActionAuthorization>(
-                    async (page, size) => await newest.Skip((page - 1) * size).Take(size).ToListAsync(ct).ConfigureAwait(false),
-                    row => canReadRun(row.CorrelationId), skip: 0, take).ConfigureAwait(false);
-            }
+            var (rows, truncated) = await access.KeepAsync<ActionAuthorization>(tenantId,
+                    async (page, size, token) => await newest.Skip((page - 1) * size).Take(size).ToListAsync(token).ConfigureAwait(false),
+                    row => row.CorrelationId, withoutRun: false, skip: 0, take, ct).ConfigureAwait(false)
+                ?? (await newest.Take(take).ToListAsync(ct).ConfigureAwait(false), false);
 
             var now = DateTime.UtcNow;
             return Results.Ok(new

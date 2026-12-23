@@ -27,12 +27,13 @@ In Production the Swagger middleware is not mounted, so this markdown page is th
 
 Admins, owners and the engine's service key read everything in the organization. A member reads what their repository access allows. This holds for every endpoint that shows events, runs, logs, stored context, or a repository the request names:
 
-- **Events**: those of repositories the member may read, and those that belong to the member. An event that names no repository is for admins and owners.
-- **Runs**: those the member may read; [Orchestrator Agent](Orchestrator-Agent) says how a run's repository is found. The same check covers replay, the run page, a run's events, the live run stream, alerts about a run and actions waiting for approval in a run.
+- **Events**: those of repositories the member may read, and those that belong to the member, such as their chats. An event of their own that names a repository registered in the organization follows that repository. An event that names no repository and belongs to nobody is for admins and owners.
+- **Runs**: those the member may read; [Orchestrator Agent](Orchestrator-Agent) says how a run's repository is found. The same check covers replay, the run page, a run's events, the live run stream, alerts about a run and actions waiting for approval in a run. An alert without a run is for every member; an action waiting for approval without a run is for admins and owners.
 - **Repositories**: a member's lists and usage by repository hold the ones they may read. A repository the request names must be registered in the organization and readable by the member.
+- **Commands Tamma could not read** (`/api/actions/unread-shell`): a member's report is built from the events they may read.
 - **Live streams** (`/api/engine/events/state`, `/events/logs`): each frame is checked when it is sent. Frames of queued tasks are for admins and owners.
 
-What the member may not read is answered as what does not exist: left out of a list, or the same 404. In a member's lists `total` is `null`, a page of events can be short and still have a `nextCursor`, and `truncated: true` says the search stopped before the end of the list. Summaries that hold only numbers count the whole organization. If access cannot be checked, the answer is `503 access_check_failed` and nothing is read.
+What the member may not read is answered as what does not exist: left out of a list, or the same 404. In a member's lists `total` is `null`, a page of events can be short and still have a `nextCursor`, and `truncated: true` says the search stopped before the end of the list: a request looks through at most 5,000 events, or 1,000 runs, alerts or approvals. Summaries that hold only numbers count the whole organization. If access cannot be checked, the answer is `503 access_check_failed` and nothing is read.
 
 ## Route groups → default policy
 

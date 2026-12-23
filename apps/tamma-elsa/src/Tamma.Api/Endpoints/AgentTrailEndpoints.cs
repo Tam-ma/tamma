@@ -125,7 +125,7 @@ public static class AgentTrailEndpoints
             return (readable.Rows, null, readable.NextCursor);
 
         var (rows, total) = await events.QueryAgentTrailAsync(
-            tenantId, agentId, typePrefix, from, to, role, provider, outcome, cursor, take, includeTotal).ConfigureAwait(false);
+            tenantId, agentId, typePrefix, from, to, role, provider, outcome, cursor, take, includeTotal, ct).ConfigureAwait(false);
         return (rows, total, rows.Count == take && rows.Count > 0 ? rows[^1].SequenceNumber : null);
     }
 

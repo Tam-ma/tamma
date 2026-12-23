@@ -231,7 +231,7 @@ public class AgentTrailEndpointsTests
             Guid tenantId, Guid agentId, string? typePrefix,
             DateTimeOffset? from, DateTimeOffset? to,
             string? role, string? provider, string? outcome,
-            long? cursor, int limit, bool includeTotal = false)
+            long? cursor, int limit, bool includeTotal = false, CancellationToken ct = default)
         {
             LastTenantId = tenantId;
             LastAgentId = agentId;

@@ -30,20 +30,9 @@ public sealed class CallerAccess(EventAccess events, IRepoAccessEvaluator access
 
     public async Task<bool> CanReadRunAsync(Guid tenantId, string runId, CancellationToken ct = default) =>
         await LimitedToAsync(tenantId, ct).ConfigureAwait(false) is not Guid person
-        || await events.CanReadRunAsync(person, tenantId, Guid.TryParse(runId, out var id) ? id.ToString() : runId, ct).ConfigureAwait(false);
+        || await events.CanReadRunAsync(person, tenantId, RunId(runId), ct).ConfigureAwait(false);
 
-    /// <summary>The run check for a list, asking once for each run. No run id: nothing to check.</summary>
-    public Func<string?, Task<bool>> RunCheck(Guid tenantId, CancellationToken ct = default)
-    {
-        var known = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        return async runId =>
-        {
-            if (string.IsNullOrWhiteSpace(runId)) return true;
-            if (!known.TryGetValue(runId, out var readable))
-                known[runId] = readable = await CanReadRunAsync(tenantId, runId, ct).ConfigureAwait(false);
-            return readable;
-        };
-    }
+    private static string RunId(string runId) => Guid.TryParse(runId, out var id) ? id.ToString() : runId;
 
     /// <summary>
     /// Whether the caller may read a repository the request names. A member needs it to be registered in the
@@ -76,30 +65,38 @@ public sealed class CallerAccess(EventAccess events, IRepoAccessEvaluator access
         string? role, string? provider, string? outcome, long? cursor, int limit, CancellationToken ct = default) =>
         await LimitedToAsync(tenantId, ct).ConfigureAwait(false) is Guid person
             ? await events.ReadableAsync(person, tenantId, async (before, size) => (await store.QueryAgentTrailAsync(
-                    tenantId, agentId, typePrefix, from, to, role, provider, outcome, before, size).ConfigureAwait(false)).Events,
+                    tenantId, agentId, typePrefix, from, to, role, provider, outcome, before, size, ct: ct).ConfigureAwait(false)).Events,
                 cursor, limit, MaxEvents, ct).ConfigureAwait(false)
             : null;
 
     /// <summary>
-    /// The rows that pass <paramref name="readable"/>, newest first, after skipping <paramref name="skip"/> of
-    /// them. <c>Truncated</c> when it stopped looking before the list ended.
+    /// The rows of the runs the caller may read, in the list's order, after skipping <paramref name="skip"/>
+    /// of them, or null when nothing limits the caller. <paramref name="withoutRun"/> says whether a member
+    /// sees a row that names no run. <c>Truncated</c> when it stopped looking before the list ended.
     /// </summary>
-    public static async Task<(IReadOnlyList<T> Rows, bool Truncated)> KeepAsync<T>(
-        Func<int, int, Task<IReadOnlyList<T>>> page, Func<T, Task<bool>> readable, int skip, int take)
+    public async Task<(IReadOnlyList<T> Rows, bool Truncated)?> KeepAsync<T>(
+        Guid tenantId, Func<int, int, CancellationToken, Task<IReadOnlyList<T>>> page, Func<T, string?> runIdOf, bool withoutRun,
+        int skip, int take, CancellationToken ct = default)
     {
+        if (await LimitedToAsync(tenantId, ct).ConfigureAwait(false) is not Guid person) return null;
         var kept = new List<T>();
         for (var number = 1; number <= MaxRows / RowPageSize; number++)
         {
-            var rows = await page(number, RowPageSize).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            var rows = await page(number, RowPageSize, ct).ConfigureAwait(false);
+            // One look-up for the runs of the whole page.
+            var readable = await events.ReadableRunsAsync(
+                person, tenantId, [.. rows.Select(runIdOf).Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => RunId(id!))], ct).ConfigureAwait(false);
             foreach (var row in rows)
             {
-                if (!await readable(row).ConfigureAwait(false) || skip-- > 0) continue;
+                var runId = runIdOf(row);
+                if (!(string.IsNullOrWhiteSpace(runId) ? withoutRun : readable.Contains(RunId(runId))) || skip-- > 0) continue;
                 kept.Add(row);
                 if (kept.Count == take) return (kept, false);
             }
             if (rows.Count < RowPageSize) return (kept, false);
         }
-        return (kept, true);
+        return (kept, (await page(MaxRows + 1, 1, ct).ConfigureAwait(false)).Count > 0);
     }
 }
 

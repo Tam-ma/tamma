@@ -44,6 +44,7 @@ public sealed class StatusAnswerGuardTests
                     : Array.Empty<DomainEvent>();
                 return (rows, (int?)null);
             });
+        events.Setup(e => e.ListByRunsAsync(It.IsAny<Guid>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<string[]>(), It.IsAny<CancellationToken>())).CallBase();
         events.Setup(e => e.ListByTagAsync(It.IsAny<Guid>(), "CHAT.WORKFLOW.INITIATED", "workflowInstanceId", It.IsAny<string>()))
             .ReturnsAsync((Guid _, string type, string _, string run) => ownedWorkflowEvents > 0 && run == ownedWorkflowId
                 ? [Evt(type, ownedTags ?? $"{{\"userId\":\"{UserId:D}\"}}")] : []);
@@ -97,6 +98,22 @@ public sealed class StatusAnswerGuardTests
         sources.Should().HaveCount(2).And.OnlyContain(s => s.SubjectKey == "workflow:acme/shop:r1", "the other run does not name D15");
         StatusAnswerReconciler.Reconcile(sources, new[] { StatusSourceKind.EventStore }).Facts.Single().Section.Should().Be("done");
         access.Verify(a => a.GetEffectiveAccessLevelAsync(UserId, TenantId, null, "acme/shop", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestCase("acme/shop", true)]
+    [TestCase("acme/unregistered", true)]
+    [TestCase("acme/vault", false)]
+    public async Task A_persons_own_event_is_a_source_unless_it_names_a_registered_repository_they_may_not_read(string repository, bool shown)
+    {
+        var events = Events();
+        Recent(events, Evt("AGENT.RUN.SUCCESS", $"{{\"userId\":\"{UserId:D}\",\"repository\":\"{repository}\",\"correlationId\":\"r1\"}}", sequence: 1));
+        var access = CanRead("acme/shop");
+        access.Setup(a => a.GetReadScopeAsync(UserId, TenantId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RepositoryReadScope("member", false, ["acme/vault"]));
+
+        var (sources, _) = await Gather(Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>(), access.Object), "What happened lately?");
+
+        sources.Should().HaveCount(shown ? 1 : 0);
     }
 
     private static ITaskAudienceResolver Audience(params Guid[] admins)

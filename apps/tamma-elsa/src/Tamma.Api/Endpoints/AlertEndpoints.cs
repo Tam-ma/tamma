@@ -601,21 +601,15 @@ public static class AlertEndpoints
         if (since is { } cutoff)
             query = query.Where(a => a.CreatedAt >= cutoff.UtcDateTime);
 
-        var newest = query.OrderByDescending(a => a.CreatedAt);
+        var newest = query.OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id);
         return await DocumentAccess.AnswerAsync(async () =>
         {
-            // An alert about a run is for the people who may read the run.
-            var truncated = false;
-            IReadOnlyList<Alert> rows;
-            if (await access.LimitedToAsync(tenantId, http.RequestAborted).ConfigureAwait(false) is null)
-                rows = await newest.Take(take).ToListAsync(http.RequestAborted).ConfigureAwait(false);
-            else
-            {
-                var canReadRun = access.RunCheck(tenantId, http.RequestAborted);
-                (rows, truncated) = await CallerAccess.KeepAsync<Alert>(
-                    async (page, size) => await newest.Skip((page - 1) * size).Take(size).ToListAsync(http.RequestAborted).ConfigureAwait(false),
-                    alert => canReadRun(alert.CorrelationId), skip: 0, take).ConfigureAwait(false);
-            }
+            // An alert about a run is for the people who may read the run. One without a run holds only the
+            // rule's own text and the event type, so every member sees it.
+            var (rows, truncated) = await access.KeepAsync<Alert>(tenantId,
+                    async (page, size, ct) => await newest.Skip((page - 1) * size).Take(size).ToListAsync(ct).ConfigureAwait(false),
+                    alert => alert.CorrelationId, withoutRun: true, skip: 0, take, http.RequestAborted).ConfigureAwait(false)
+                ?? (await newest.Take(take).ToListAsync(http.RequestAborted).ConfigureAwait(false), false);
 
             var items = rows.Select(ToDto).ToList();
             return Results.Ok(new { items, count = items.Count, limit = take, truncated });
@@ -642,7 +636,8 @@ public static class AlertEndpoints
                     http.RequestAborted)
                 .ConfigureAwait(false);
             if (alert is null
-                || !await access.RunCheck(tenantId, http.RequestAborted)(alert.CorrelationId).ConfigureAwait(false))
+                || !string.IsNullOrWhiteSpace(alert.CorrelationId)
+                && !await access.CanReadRunAsync(tenantId, alert.CorrelationId, http.RequestAborted).ConfigureAwait(false))
                 return Results.NotFound(new { error = "alert not found" });
 
             var attempts = await db.AlertDeliveryAttempts.AsNoTracking()

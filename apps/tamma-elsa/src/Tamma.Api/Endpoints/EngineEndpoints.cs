@@ -72,7 +72,8 @@ public static class EngineEndpoints
     /// nextOffset? }</c>. <c>hasMore</c> is the canonical signal a UI uses
     /// to render a "next page" control; <c>nextOffset</c> is included only
     /// when <c>hasMore</c> is true so callers don't accidentally page off
-    /// the end.</para>
+    /// the end. <c>truncated</c> says a member's search stopped before the
+    /// end of the history.</para>
     /// </summary>
     public static async Task<IResult> GetHistory(
         IEventRepository eventRepo,
@@ -100,7 +101,8 @@ public static class EngineEndpoints
                 limit = clampedLimit,
                 offset = clampedOffset,
                 hasMore = false,
-                nextOffset = (int?)null,
+                nextOffset = (long?)null,
+                truncated = false,
             });
         }
 
@@ -110,18 +112,21 @@ public static class EngineEndpoints
             IReadOnlyList<DomainEvent> rows;
             int? total = null;
             bool hasMore;
+            var truncated = false;
+            var end = (long)clampedOffset + clampedLimit;
             // A member's page holds the events they may read. How many there are is not counted.
             if (await access.EventsAsync(tenantId, new EventSearch(type, IssueNumber: issueNumber),
-                    null, (int)Math.Min((long)clampedOffset + clampedLimit + 1, CallerAccess.MaxEvents), ct) is { } readable)
+                    null, (int)Math.Min(end + 1, int.MaxValue), ct) is { } readable)
             {
-                hasMore = readable.Rows.Count > clampedOffset + clampedLimit;
+                hasMore = readable.Rows.Count > end;
+                truncated = !hasMore && readable.NextCursor is not null;
                 rows = readable.Rows.Skip(clampedOffset).Take(clampedLimit).ToList();
             }
             else
             {
                 (rows, var count) = await eventRepo.QueryWithPaginationAsync(tenantId, type, issueNumber, clampedLimit, clampedOffset);
                 total = count;
-                hasMore = clampedOffset + rows.Count < count;
+                hasMore = (long)clampedOffset + rows.Count < count;
             }
 
             return Results.Ok(new
@@ -139,7 +144,8 @@ public static class EngineEndpoints
                 limit = clampedLimit,
                 offset = clampedOffset,
                 hasMore,
-                nextOffset = hasMore ? (int?)(clampedOffset + rows.Count) : null,
+                nextOffset = hasMore ? (long?)((long)clampedOffset + rows.Count) : null,
+                truncated,
             });
         });
     }

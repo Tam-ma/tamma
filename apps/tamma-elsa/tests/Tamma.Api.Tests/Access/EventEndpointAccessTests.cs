@@ -59,6 +59,7 @@ public sealed class EventEndpointAccessTests
     private InMemoryDbFixture _db = null!;
     private InMemoryEngineLifecycleBus _bus = null!;
     private WebApplication _app = null!;
+    private Mock<IEventRepository> _store = null!;
     private long _sequence;
 
     [SetUp]
@@ -135,7 +136,7 @@ public sealed class EventEndpointAccessTests
 
         var services = builder.Services;
         services.AddRouting().AddHttpContextAccessor();
-        services.AddSingleton(tenant.Object).AddSingleton(_repos.Object).AddSingleton(members).AddSingleton(Events().Object).AddSingleton(Runs().Object)
+        services.AddSingleton(tenant.Object).AddSingleton(_repos.Object).AddSingleton(members).AddSingleton((_store = Events()).Object).AddSingleton(Runs().Object)
             .AddSingleton(_git.Object).AddSingleton(principals.Object).AddSingleton(usage.Object).AddSingleton(resume.Object).AddSingleton(runner.Object)
             .AddSingleton(Mock.Of<IInstallationRepository>()).AddSingleton<ILlmRunStreamBus, LlmRunStreamBus>().AddSingleton(TimeProvider.System)
             .AddSingleton<IEngineLifecycleBus>(_bus).AddSingleton<IContextStore, InMemoryContextStore>()
@@ -183,6 +184,7 @@ public sealed class EventEndpointAccessTests
         app.MapGet("/org/{tenantId:guid}/repos/{repoId:guid}/grants", RepoAccessEndpoints.ListGrants);
         app.MapGet("/usage", TenantAnalyticsEndpoints.GetBreakdown);
         app.MapGet("/authorizations", ActionAuthorizationEndpoints.ListAuthorizations);
+        app.MapGet("/unread-shell", UnreadShellEndpoints.List);
         app.MapGet("/issues", EngineEndpoints.GetIssues).RequireRepositoryRead("repo");
         app.MapGet("/resume/{issueNumber:int}", TaskResumeEndpoints.GetTaskResume).RequireRepositoryRead("repository");
         app.MapGet("/repos/{owner}/{repo}/runner", RunnerScaffoldEndpoints.GetStatus).RequireRouteRepositoryRead();
@@ -222,15 +224,18 @@ public sealed class EventEndpointAccessTests
             .ReturnsAsync((Guid _, string? type, bool _, string? run, string? _, DateTimeOffset? _, DateTimeOffset? _, long? before, int limit, bool total) =>
                 (Newest(type, before).Where(e => Of(e, run)).Take(limit).ToList(), total ? _events.Count : null));
         // The query may give rows the person can't read: the check decides on each.
-        events.Setup(e => e.ListForReaderAsync(Tenant, It.IsAny<EventSearch>(), It.IsAny<EventReader>(), It.IsAny<long?>(), It.IsAny<int>()))
-            .ReturnsAsync((Guid _, EventSearch search, EventReader _, long? before, int limit) => Newest(search.Type, before).Where(e => Of(e, search.CorrelationId)).Take(limit).ToList());
+        events.Setup(e => e.ListForReaderAsync(Tenant, It.IsAny<EventSearch>(), It.IsAny<EventReader>(), It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, EventSearch search, EventReader _, long? before, int limit, CancellationToken _) => Newest(search.Type, before).Where(e => Of(e, search.CorrelationId)).Take(limit).ToList());
         events.Setup(e => e.QueryAgentTrailAsync(Tenant, Agent, It.IsAny<string?>(), It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<bool>()))
-            .ReturnsAsync((Guid _, Guid _, string? _, DateTimeOffset? _, DateTimeOffset? _, string? _, string? _, string? _, long? before, int limit, bool total) =>
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, Guid _, string? _, DateTimeOffset? _, DateTimeOffset? _, string? _, string? _, string? _, long? before, int limit, bool total, CancellationToken _) =>
                 (Newest(null, before).Take(limit).ToList(), total ? _events.Count : null));
-        events.Setup(e => e.ListByTagAsync(Tenant, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync([]);
-        events.Setup(e => e.ListRunFieldsAsync(Tenant, It.IsAny<string>(), It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid _, string run, string[] _, CancellationToken _) => _events.Where(e => Of(e, run)).Select(e => new EventFields(e.Tags, e.Data)).ToList());
+        events.Setup(e => e.ListByRunsAsync(Tenant, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, IReadOnlyCollection<string> ids, string[] types, CancellationToken _) => ById(ids, run =>
+                _events.Where(e => types.Contains(e.Type) && Of(e, run)).ToList()));
+        events.Setup(e => e.ListRunFieldsAsync(Tenant, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, IReadOnlyCollection<string> ids, string[] _, CancellationToken _) => ById(ids, run =>
+                _events.Where(e => Of(e, run)).Select(e => new EventFields(e.Tags, e.Data)).ToList()));
         events.Setup(e => e.ExistsByCorrelationIdAsync(Tenant, It.IsAny<string>())).ReturnsAsync((Guid _, string run) => _events.Any(e => Of(e, run)));
         events.Setup(e => e.ListByCorrelationIdAsync(Tenant, It.IsAny<string>()))
             .ReturnsAsync((Guid _, string run) => [.. _events.Where(e => Of(e, run)), Event("AGENT.RUN.SUCCESS", new { }, new { })]);
@@ -239,13 +244,16 @@ public sealed class EventEndpointAccessTests
         return events;
     }
 
+    private static IReadOnlyDictionary<string, IReadOnlyList<T>> ById<T>(IEnumerable<string> ids, Func<string, List<T>> rowsOf) =>
+        ids.Select(id => (id, Rows: rowsOf(id))).Where(r => r.Rows.Count > 0).ToDictionary(r => r.id, r => (IReadOnlyList<T>)r.Rows);
+
     private Mock<IWorkflowRepository> Runs()
     {
         var runs = new Mock<IWorkflowRepository>();
         runs.Setup(r => r.ListDefinitionsAsync()).ReturnsAsync([]);
         runs.Setup(r => r.GetInstanceAsync(It.IsAny<Guid>())).ReturnsAsync((Guid id) => _runs.FirstOrDefault(r => r.Id == id));
-        runs.Setup(r => r.ListInstancesAsync(It.IsAny<Guid?>(), Tenant, It.IsAny<int>(), It.IsAny<int>()))
-            .ReturnsAsync((Guid? _, Guid? _, int page, int size) => (_runs.Skip((page - 1) * size).Take(size).ToList(), _runs.Count));
+        runs.Setup(r => r.ListInstancesAsync(It.IsAny<Guid?>(), Tenant, It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid? _, Guid? _, int page, int size, CancellationToken _) => (_runs.Skip((page - 1) * size).Take(size).ToList(), _runs.Count));
         return runs;
     }
 
@@ -346,7 +354,7 @@ public sealed class EventEndpointAccessTests
     {
         BreakTheCheck();
         var paths = Lists.Concat(RunPages.Select(p => string.Format(p, OpenRun))).Concat(RepositoryPages.Select(p => string.Format(p, "acme/open")))
-            .Concat(["/summary", "/org/{t}/summary", "/state", "/logs", "/context/7", "/usage?dimension=repo", "/org/{t}/repos", $"/org/{{t}}/repos/{VaultRepo}/grants"]);
+            .Concat(["/summary", "/org/{t}/summary", "/state", "/logs", "/unread-shell", "/context/7", "/usage?dimension=repo", "/org/{t}/repos", $"/org/{{t}}/repos/{VaultRepo}/grants"]);
         foreach (var path in paths)
         {
             var (status, body) = await GetAsync("granted", At(path));
@@ -383,6 +391,213 @@ public sealed class EventEndpointAccessTests
         first.Should().Contain("first-run").And.Contain("\"total\":null").And.NotContain(Vault);
         (await GetAsync("outsider", "/runs?limit=1&page=2")).Body.Should().Contain("second-run").And.NotContain("first-run");
         (await GetAsync("admin", "/runs?limit=1")).Body.Should().Contain("\"total\":122");
+    }
+
+    private static JsonElement Json(string body) => JsonDocument.Parse(body).RootElement;
+
+    /// <summary>One readable event older than <paramref name="newer"/> events the outsider may not read.</summary>
+    private void OneOpenEventBehind(int newer) => _events =
+    [
+        Event("CYCLE.RESULT", new { repository = "acme/open" }, new { note = Open }),
+        .. Enumerable.Range(0, newer).Select(_ => Event("CYCLE.RESULT", new { repository = "acme/vault" }, new { note = Vault })),
+    ];
+
+    [TestCase(CallerAccess.MaxEvents - 2, true, false)]
+    [TestCase(CallerAccess.MaxEvents - 1, true, false)]
+    [TestCase(CallerAccess.MaxEvents, false, true)]
+    [TestCase(CallerAccess.MaxEvents + 1, false, true)]
+    public async Task A_members_history_says_when_the_event_limit_stopped_the_search(int newer, bool found, bool truncated)
+    {
+        OneOpenEventBehind(newer);
+
+        var (_, body) = await GetAsync("outsider", "/history");
+
+        body.Contains(Open).Should().Be(found);
+        body.Should().NotContain(Vault);
+        var page = Json(body);
+        page.GetProperty("truncated").GetBoolean().Should().Be(truncated);
+        page.GetProperty("hasMore").GetBoolean().Should().BeFalse();
+        var query = Json((await GetAsync("outsider", "/query")).Body);
+        query.GetProperty("hasMore").GetBoolean().Should().Be(truncated, "the event query has a cursor to go on from");
+    }
+
+    [Test]
+    public async Task A_member_reads_every_event_up_to_the_limit_and_is_told_about_the_rest()
+    {
+        _events = [.. Enumerable.Range(0, CallerAccess.MaxEvents).Select(_ => Event("CYCLE.RESULT", new { repository = "acme/open" }, new { note = Open }))];
+        var last = $"/history?limit=100&offset={CallerAccess.MaxEvents - 100}";
+
+        var page = Json((await GetAsync("outsider", last)).Body);
+        page.GetProperty("events").GetArrayLength().Should().Be(100);
+        (page.GetProperty("hasMore").GetBoolean(), page.GetProperty("truncated").GetBoolean()).Should().Be((false, false));
+
+        _events.Insert(0, Event("CYCLE.RESULT", new { repository = "acme/open" }, new { note = Open }));
+        _events[0].SequenceNumber = 0;
+        page = Json((await GetAsync("outsider", last)).Body);
+        page.GetProperty("events").GetArrayLength().Should().Be(100);
+        (page.GetProperty("hasMore").GetBoolean(), page.GetProperty("truncated").GetBoolean()).Should().Be((false, true));
+    }
+
+    [Test]
+    public async Task A_very_large_history_offset_ends_the_list([Values("outsider", "admin")] string who, [Values(int.MaxValue, int.MaxValue - 10)] int offset)
+    {
+        var (status, body) = await GetAsync(who, $"/history?limit=200&offset={offset}");
+
+        status.Should().Be(200, body);
+        var page = Json(body);
+        page.GetProperty("events").GetArrayLength().Should().Be(0);
+        page.GetProperty("hasMore").GetBoolean().Should().BeFalse();
+        page.GetProperty("nextOffset").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [TestCase(CallerAccess.MaxRows - 2, true, false)]
+    [TestCase(CallerAccess.MaxRows - 1, true, false)]
+    [TestCase(CallerAccess.MaxRows, false, true)]
+    [TestCase(CallerAccess.MaxRows + 1, false, true)]
+    public async Task A_members_run_list_says_when_the_row_limit_stopped_the_search(int newer, bool found, bool truncated)
+    {
+        // Every run has its own id. Those without events are nobody's to read.
+        _runs = [.. Enumerable.Range(0, newer).Select(_ => Run(Guid.NewGuid(), Vault)), Run(OpenRun, Open)];
+
+        var (_, body) = await GetAsync("outsider", "/runs");
+
+        body.Contains(Open).Should().Be(found);
+        body.Should().NotContain(Vault);
+        Json(body).GetProperty("truncated").GetBoolean().Should().Be(truncated);
+    }
+
+    [Test]
+    public async Task The_runs_of_a_page_are_looked_up_together()
+    {
+        var ids = Enumerable.Range(0, 250).Select(_ => Guid.NewGuid()).ToList();
+        _runs = [.. ids.Select((id, i) => Run(id, $"run-{i}."))];
+        // Every second run has a start record; the others have only events of their own.
+        _events = [.. ids.Select((id, i) => Event(i % 2 == 0 ? "ORCHESTRATOR.WORKFLOW.DISPATCHED" : "CYCLE.RESULT",
+            new { workflowInstanceId = id, repository = i % 10 < 5 ? "acme/open" : "acme/vault" }, new { }))];
+
+        var (_, body) = await GetAsync("outsider", "/runs?limit=100&page=2");
+
+        // 50 of each 100 are readable: the second page of 100 starts at run 200 and ends with the list.
+        Json(body).GetProperty("runs").GetArrayLength().Should().Be(25);
+        body.Should().Contain("run-200.").And.Contain("run-244.").And.NotContain("run-205.").And.NotContain("run-194.");
+        _store.Verify(e => e.ListByRunsAsync(Tenant, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<string[]>(), It.Is<CancellationToken>(t => t.CanBeCanceled)), Times.Exactly(3), "one look-up for each page, stopped with the request");
+        _store.Verify(e => e.ListRunFieldsAsync(Tenant, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<string[]>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
+        _store.Verify(e => e.ListByTagAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Test]
+    public async Task Runs_of_the_same_moment_are_each_listed_once_across_pages()
+    {
+        var at = DateTime.UtcNow;
+        var tenant = new Mock<ITenantContext>();
+        tenant.SetupGet(t => t.TenantId).Returns(Tenant);
+        await using (var db = await _db.Factory.CreateAsync(Tenant))
+        {
+            var definition = new WorkflowDefinition { Id = Guid.NewGuid(), TenantId = Tenant, Name = "made-up" };
+            db.WorkflowDefinitions.Add(definition);
+            db.WorkflowInstances.AddRange(Enumerable.Range(0, 25).Select(_ =>
+                new WorkflowInstance { Id = Guid.NewGuid(), DefinitionId = definition.Id, TenantId = Tenant, Status = "running", CreatedAt = at }));
+            await db.SaveChangesAsync();
+        }
+        var runs = new WorkflowRepository(_db.Factory, tenant.Object);
+
+        var ids = new List<Guid>();
+        for (var page = 1; page <= 3; page++) ids.AddRange((await runs.ListInstancesAsync(null, Tenant, page, 10)).Instances.Select(r => r.Id));
+
+        ids.Should().HaveCount(25).And.OnlyHaveUniqueItems().And.BeInDescendingOrder();
+    }
+
+    [TestCase("/org/{t}/alerts?limit=200", "items")]
+    [TestCase("/authorizations?limit=200", "authorizations")]
+    public async Task Rows_of_the_same_moment_are_each_listed_once_across_pages(string path, string list)
+    {
+        // 150 rows of one moment: more than one page of the search, each with its own run.
+        var at = DateTime.UtcNow.AddDays(1);
+        for (var i = 0; i < 150; i++)
+        {
+            var run = Guid.NewGuid();
+            _events.Add(Event("CYCLE.RESULT", new { workflowInstanceId = run, repository = "acme/open" }, new { }));
+            _db.Cp.Alerts.Add(new Alert { Id = Guid.NewGuid(), TenantId = Tenant, Title = "t", Description = "d", Severity = "warning", Status = "open", CorrelationId = run.ToString(), CreatedAt = at });
+            _db.Cp.ActionAuthorizations.Add(new ActionAuthorization
+            {
+                Id = Guid.NewGuid(), TenantId = Tenant, CorrelationId = run.ToString(), TargetKind = "action", TargetKey = "made:up", State = "pending", RequestedAtUtc = at,
+            });
+        }
+        await _db.Cp.SaveChangesAsync();
+
+        var ids = Json((await GetAsync("outsider", At(path))).Body).GetProperty(list).EnumerateArray().Select(r => r.GetProperty("id").GetGuid()).ToList();
+
+        ids.Should().HaveCount(151).And.OnlyHaveUniqueItems();
+        ids.Take(150).Should().BeInDescendingOrder("the id decides between rows of one moment");
+    }
+
+    [Test]
+    public async Task Without_a_run_an_alert_is_for_every_member_and_an_authorization_for_admins_and_owners()
+    {
+        _db.Cp.Alerts.Add(new Alert { Id = Guid.NewGuid(), TenantId = Tenant, Title = "no-run", Description = "d", Severity = "warning", Status = "open", CreatedAt = DateTime.UtcNow });
+        foreach (var run in new[] { "", " " })
+            _db.Cp.ActionAuthorizations.Add(new ActionAuthorization
+            {
+                Id = Guid.NewGuid(), TenantId = Tenant, CorrelationId = run, TargetKind = "action", TargetKey = "made:up", State = "pending", Reason = "no-run", RequestedAtUtc = DateTime.UtcNow,
+            });
+        await _db.Cp.SaveChangesAsync();
+
+        (await GetAsync("outsider", At("/org/{t}/alerts"))).Body.Should().Contain("no-run");
+        foreach (var member in new[] { "outsider", "granted" })
+            (await GetAsync(member, "/authorizations")).Body.Should().NotContain("no-run").And.Contain(Open);
+        (await GetAsync("admin", "/authorizations")).Body.Should().Contain("no-run");
+    }
+
+    [Test]
+    public async Task A_persons_own_event_is_theirs_unless_it_names_a_registered_repository_they_may_not_read()
+    {
+        foreach (var who in new[] { "outsider", "granted" })
+        {
+            _events.Add(Event("CHAT.MESSAGE.SENT", new { userId = People[who], repository = "Acme/Vault" }, new { note = $"{who}-in-tags" }));
+            _events.Add(Event("CHAT.MESSAGE.SENT", new { userId = People[who] }, new { repository = "acme/vault", note = $"{who}-in-data" }));
+            _events.Add(Event("CHAT.MESSAGE.SENT", new { userId = People[who], issueId = "acme/vault#7" }, new { note = $"{who}-in-issue" }));
+            _events.Add(Event("CHAT.MESSAGE.SENT", new { userId = People[who], repository = "acme/unregistered" }, new { note = $"{who}-unregistered" }));
+            _events.Add(Event("CHAT.MESSAGE.SENT", new { userId = People[who] }, new { note = $"{who}-plain" }));
+        }
+
+        foreach (var path in new[] { "/history", "/query" })
+        {
+            var outsider = (await GetAsync("outsider", path)).Body;
+            outsider.Should().Contain("outsider-plain").And.Contain("outsider-unregistered").And.NotContain("granted-");
+            outsider.Should().NotContain("outsider-in-");
+            (await GetAsync("granted", path)).Body.Should().Contain("granted-plain").And.Contain("granted-unregistered")
+                .And.Contain("granted-in-tags").And.Contain("granted-in-data").And.Contain("granted-in-issue").And.NotContain("outsider-");
+        }
+    }
+
+    [Test]
+    public async Task A_members_unread_shell_report_is_built_from_the_events_they_may_read()
+    {
+        DomainEvent Approval(string? repository, string program) => Event("RUNNER.MESSAGE.RECEIVED", new { repository }, new
+        {
+            type = "tool.approval", record = new { reading = new { actionId = "shell.run", parts = new[] { new { command = program, actionId = "shell.run" } } } },
+        });
+        _events = [Approval("acme/open", "open-tool"), Approval("acme/vault", "vault-tool"), Approval(null, "unnamed-tool")];
+
+        async Task<(string Body, int Decisions, bool Truncated)> Report(string who)
+        {
+            var (status, body) = await GetAsync(who, "/unread-shell");
+            status.Should().Be(200, body);
+            return (body, Json(body).GetProperty("shellDecisions").GetInt32(), Json(body).GetProperty("truncated").GetBoolean());
+        }
+
+        var outsider = await Report("outsider");
+        (outsider.Decisions, outsider.Truncated).Should().Be((1, false));
+        outsider.Body.Should().Contain("open-tool").And.NotContain("vault-tool").And.NotContain("unnamed-tool");
+        (await Report("granted")).Body.Should().Contain("vault-tool").And.NotContain("unnamed-tool");
+        (await Report("admin")).Decisions.Should().Be(3);
+
+        _events.AddRange(Enumerable.Range(0, CallerAccess.MaxEvents - 3).Select(_ => Approval("acme/vault", "vault-tool")));
+        (outsider = await Report("outsider")).Truncated.Should().BeFalse("the whole window was looked through");
+        outsider.Decisions.Should().Be(1);
+        _events.Add(Approval("acme/vault", "vault-tool"));
+        (outsider = await Report("outsider")).Truncated.Should().BeTrue();
+        outsider.Decisions.Should().Be(0);
     }
 
     [Test]
