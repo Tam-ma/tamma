@@ -99,6 +99,8 @@ public class DesktopCodingDisputeBridgeTests
         r = await NextAsync(r, P.Green, Dispute(refusal.RefusalId));
         Execute(r, P.VerifyRefusal).ExactCalls.Should().ContainSingle()
             .Which.Should().Be(new ExactCall.VerifyRefusal(refusal.RefusalId, DisputeId, Evidence));
+        // Here the dispute is the last receipt the run keeps.
+        JsonSerializer.Serialize(await StoredAsync(r.ElsaInstanceId)).Should().Contain(DisputeId).And.NotContain(ClaimText);
         // The app restarts here and finds the same step.
         var run = (await ActiveAsync()).Runs.Should().ContainSingle().Subject;
         (run.StageId, run.BookmarkToken).Should().Be((P.VerifyRefusal, r.BookmarkToken));
