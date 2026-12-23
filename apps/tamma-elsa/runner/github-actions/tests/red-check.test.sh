@@ -42,6 +42,8 @@ edit() {
     restore-old) echo 'export const one = 1;' > src/app.js ;;
     docker) echo 'starts a database|DOCKER' > tests/db.test.js ;;
     docker-and-failing) echo 'starts a database|DOCKER' > tests/db.test.js; echo 'adds two|two' > tests/two.test.js ;;
+    old-needs-docker) echo 'keeps one|DOCKER' > tests/old.test.js; echo 'adds two|two' > tests/two.test.js ;;
+    code-guard-needs-docker) echo 'export const two = 2; // GUARD-WANTS-DOCKER' >> src/app.js ;;
     code) echo 'export const two = 2;' >> src/app.js ;;
     broken-build) echo 'SYNTAX' >> src/app.js ;;
     inline) echo 'adds two|two' > src/inline.cases ;;
@@ -111,6 +113,7 @@ for f in tests/*.test.js src/*.cases; do
   while IFS='|' read -r name word; do
     [ -n "$name" ] || continue
     if [ "$word" = "-" ]; then st=pending; elif grep -q -- "$word" src/app.js; then st=passed; else st=failed; fi
+    case "$name" in *guard*) if grep -q GUARD-WANTS-DOCKER src/app.js; then st=failed word=DOCKER; fi ;; esac
     said=""; [ "$word" != DOCKER ] || said="	Error: $docker"
     rows="${rows}${f}	${name}	${st}${said}"$'\n'
   done < "$f"
@@ -321,9 +324,27 @@ jq -se 'all(.[]; (.failed | index("tests/db.test.js > starts a database") | not)
 new_project 'keeps one|one'
 run_agent docker-and-failing || fail "a Docker test beside a real one should not fail the run, got: $(error_text)"
 check "a Docker test beside a real one" '.red.outcome == "passed" and .red.new_failing == ["tests/two.test.js > adds two"] and .green.outcome == "passed"'
+[ "$(cat "${WORK}/tmp/tamma-unavailable.json")" = '[{"name":"tests/db.test.js > starts a database","needs":"docker"}]' ] || fail "what could not run should be handed on, got: $(cat "${WORK}/tmp/tamma-unavailable.json")"
 new_project 'keeps one|one'
 run_agent docker-and-failing none none && fail "the test that can run here must still pass after green"
 case "$(error_text)" in "green-tests-failing: tests/two.test.js > adds two."*) ;; *) fail "only the test that can run is named, got: $(error_text)" ;; esac
+
+# 20b. A Docker test that was there before is not new: a red that wrote nothing is refused.
+UNAVAILABLE="${WORK}/tmp/tamma-unavailable.json"
+new_project $'keeps one|one\nstarts a database|DOCKER'
+run_agent none none && fail "a red that wrote no test should be refused beside an old Docker test"
+check "an old Docker test is not new" '.red.outcome == "refused" and .red.reasons == ["no_failing_test"]'
+# 20c. A test that passed before can run here: failing for want of Docker, it is broken.
+new_project 'keeps one|one'
+run_agent old-needs-docker none && fail "an old test that now needs Docker should be refused"
+check "an old test that now needs Docker is broken" '.red.outcome == "refused" and .red.broken == ["tests/old.test.js > keeps one"]'
+jq -se '[.[] | select(.phase == "red")] | length == 2 and all(.[]; .counts.skipped == 0 and (.failed | index("tests/old.test.js > keeps one")))' "${WORK}/tmp/tamma-tests.jsonl" >/dev/null \
+  || fail "the measurement should count it as failed, got: $(cat "${WORK}/tmp/tamma-tests.jsonl")"
+[ "$(cat "$UNAVAILABLE")" = "[]" ] || fail "a test that ran before is not unavailable, got: $(cat "$UNAVAILABLE")"
+# 20d. A guard passed at red, so green may not lose it to Docker.
+new_project 'keeps one|one'
+run_agent guard-and-failing none code-guard-needs-docker && fail "a guard that now needs Docker should fail green"
+check "a guard that now needs Docker" '.green.outcome == "failed" and .green.failing == ["tests/two.test.js > [guard] keeps one"]'
 
 # 21. The whole test command needs Docker: nothing is measured, nothing repeats.
 new_project 'keeps one|one'
@@ -332,6 +353,7 @@ run_agent failing || fail "a test command that needs Docker should not fail the 
 [ "$(turns)" = "red green " ] || fail "a test command that needs Docker should not repeat red, got: $(turns)"
 check "the command needs Docker" '.red.outcome == "unverified" and .green.outcome == "unverified"'
 grep -qF "The test command (bash run-tests.sh): ${NEEDS_DOCKER}" "${WORK}/p/.tamma/agent.log" || fail "the log should say the command needs Docker"
+[ "$(cat "$UNAVAILABLE")" = '[{"name":"the test command","needs":"docker"}]' ] || fail "the command should be handed on, got: $(cat "$UNAVAILABLE")"
 
 if [ "$failures" -ne 0 ]; then
   echo "${failures} red/green check(s) failed"

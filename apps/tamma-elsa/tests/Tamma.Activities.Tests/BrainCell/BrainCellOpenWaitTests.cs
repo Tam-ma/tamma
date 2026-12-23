@@ -127,7 +127,7 @@ public class BrainCellOpenWaitTests
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
     private static readonly RetentionCutoffs Cutoffs = DesktopRunRetention.Cutoffs(Now, 47, 168);
     private static RetentionInstance Old(bool waits = false, double? answeredHoursAgo = null)
-        => new("a", "a", Now.AddHours(-1000), Now.AddHours(-900), WaitsForPerson: waits, AnsweredAt: answeredHoursAgo is { } h ? Now.AddHours(-h) : null);
+        => new("a", "a", Now.AddHours(-1000), Now.AddHours(-900), OpenEndedWait: waits, AnsweredAt: answeredHoursAgo is { } h ? Now.AddHours(-h) : null);
 
     [Test]
     public void Retention_waits_for_the_person_and_counts_again_from_the_answer()

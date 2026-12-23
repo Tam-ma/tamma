@@ -141,11 +141,11 @@ patch_of() { # <path>: a patch that adds a file at that path
     "$1" "$1" "$1" "$work/ran" > "$RUNNER_TEMP/tamma-handover/changes.patch"
 }
 patch_of .env
-printf '{"success":true,"agent_log_summary":"what the agent printed","tests":[{"phase":"red"}],"test_check":{}}' \
+printf '{"success":true,"agent_log_summary":"what the agent printed","tests":[{"phase":"red"}],"test_check":{},"unavailable":[{"name":"db","needs":"docker"}]}' \
   > "$RUNNER_TEMP/tamma-handover/agent-report.json"
 deliver_run success success
 refused "blocked-secret: 1 staged file(s)"
-test "$(result '[.tests, .test_check] | tojson')" = '[null,null]'
+test "$(result '[.tests, .test_check, .unavailable] | tojson')" = '[null,null,null]'
 test "$(result '[.hygiene.outcome, .agent_log_summary] | tojson')" = '["secret-staged",null]'
 for path in .git/hooks/post-commit ../outside; do
   patch_of "$path"
@@ -231,7 +231,7 @@ deliver_run success success
 refused "The agent job reported a failure."
 for bad in 'success "true"' 'phases ["x"]' 'phases [{"phase":"agent","ms":"1"}]' 'tokens_used "9"' 'tokens_used -1' 'error_message {}' \
     'agent_log_summary 1' 'agent_version []' 'agent_model 7' 'review []' 'security_scan "x"' 'report [1]' 'hygiene "clean"' \
-    'hygiene {"counts":{"secret":"1"}}' 'failure_kind 1' 'tests [1]' 'test_check []' 'conflicts [{"path":1,"status":"resolved"}]'; do
+    'hygiene {"counts":{"secret":"1"}}' 'failure_kind 1' 'tests [1]' 'test_check []' 'unavailable [{"name":1,"needs":"docker"}]' 'conflicts [{"path":1,"status":"resolved"}]'; do
   note "$(jq -cn --arg k "${bad%% *}" --argjson v "${bad#* }" '{success: true} + {($k): $v}')"
   deliver_run success success
   refused "fields Tamma cannot read: ${bad%% *}."
@@ -280,6 +280,18 @@ deliver_run success success
 test "$(result .success)" = true
 RUN_URL=http://example.invalid/run PATH="$work/bin:$PATH" bash "$work/comment-step"
 test "$(grep -c '^>' "$work/comment" || true)" = 0
+if grep -q "Not run in the agent's job" "$work/comment"; then echo "Nothing was left out." >&2; false; fi
+
+# What the agent's job could not run is in the result and in the comment, as text.
+# shellcheck disable=SC2016  # Markdown, not a command
+note "$(jq -cn '{success: true, unavailable: ([{name: "db `x` @someone\n# a", needs: "docker"}] + [range(6) | {name: "t\(.)", needs: "sudo"}])}')"
+deliver_run success success
+test "$(result '.unavailable | length')" = 7
+RUN_URL=http://example.invalid/run PATH="$work/bin:$PATH" bash "$work/comment-step"
+# shellcheck disable=SC2016
+grep -qxF -- '- `db  x  @someone # a` needs Docker' "$work/comment"
+test "$(grep -c '^- ' "$work/comment")" = 6
+grep -qx -- '- and 2 more' "$work/comment"
 
 # ── GitHub refuses a workflow file: the error says so. ──
 # shellcheck disable=SC2016  # GitHub's own words

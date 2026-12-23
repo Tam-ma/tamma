@@ -107,6 +107,8 @@ public sealed record AgentExecutionResult(
     IReadOnlyList<AgentTestMeasurement>? Tests = null,
     // The runner's red and green checks; null when not reported.
     AgentTestCheck? TestCheck = null,
+    // What the agent's job could not run, for want of Docker or sudo; null when nothing.
+    IReadOnlyList<AgentUnavailable>? Unavailable = null,
     // Final acceptance's verify run: whether each exact string was shown at runtime; null when not reported.
     IReadOnlyList<AgentExactCheck>? ExactCheck = null,
     // True when CommitSha is the one the run's own result names; false when it is the live
@@ -230,7 +232,21 @@ public sealed record AgentResultArtifact(
     // The tests the runner measured after red and after green (result.json tests, runner 1.14.0+).
     IReadOnlyList<AgentTestMeasurement>? Tests = null,
     // The runner's red and green checks (result.json test_check, runner 1.15.0+).
-    AgentTestCheck? TestCheck = null);
+    AgentTestCheck? TestCheck = null,
+    // What the agent's job could not run (result.json unavailable, runner 1.27.0+).
+    IReadOnlyList<AgentUnavailable>? Unavailable = null);
+
+/// <summary>
+/// Something the agent's job could not run because it has no Docker and no sudo (result.json
+/// <c>unavailable</c>, runner 1.27.0+): a test, the test command, or the agent's own words.
+/// It counts as neither passed nor failed; the project's CI runs it.
+/// </summary>
+public sealed record AgentUnavailable(
+    [property: System.Text.Json.Serialization.JsonPropertyName("name")] string Name,
+    [property: System.Text.Json.Serialization.JsonPropertyName("needs")] string Needs)
+{
+    public static readonly IReadOnlyList<string> Reasons = new[] { "docker", "sudo" };
+}
 
 /// <summary>
 /// A review run's exact-string check (runner 1.16.0+): its own artifact

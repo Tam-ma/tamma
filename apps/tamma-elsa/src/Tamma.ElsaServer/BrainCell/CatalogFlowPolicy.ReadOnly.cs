@@ -5,8 +5,8 @@ namespace Tamma.ElsaServer.BrainCell;
 /// <summary>A stage whose model turn may only read (<c>read_only</c>, engine 17). The client refuses every action above a read in it.</summary>
 public static partial class CatalogFlowPolicy
 {
-    /// <summary>What a step that may only read can work with: the reading tools, and a shell, of which the client allows the reads.</summary>
-    private static readonly IReadOnlyList<string> s_readOnlyTools = s_defaultAiTools.Append("bash").ToArray();
+    /// <summary>What a step that may only read can work with: the reading tools, those for git, the code host and the tracker included, and a shell, of which the client allows the reads.</summary>
+    private static readonly IReadOnlyList<string> s_readOnlyTools = s_defaultAiTools.Concat(new[] { "bash", "git_read", "forge_read", "tracker_read" }).ToArray();
 
     /// <summary>True for a version whose client must know <c>read_only</c>.</summary>
     public static bool NeedsReadOnly(CatalogFlowSpec spec) => spec.Stages.Any(s => s.ReadOnly == true);

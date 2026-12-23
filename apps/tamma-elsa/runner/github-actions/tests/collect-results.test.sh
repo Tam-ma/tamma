@@ -225,6 +225,20 @@ rm -f "$TESTS"
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (no tests)"
 [ "$("$REAL_JQ" -r '.tests' "$RESULT")" = "null" ] || fail "no measured tests must be null"
 
+# unavailable: what the job could not run, in a fixed shape, redacted.
+ELSEWHERE="${WORK}/tamma-unavailable.json"
+unavailable() {
+  printf '%s' "$1" > "$ELSEWHERE"
+  (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_UNAVAILABLE_FILE="$ELSEWHERE" \
+    ANTHROPIC_API_KEY=sk-collect-secret-123 TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) \
+    || fail "collect-results.sh exited non-zero (unavailable)"
+  [ "$("$REAL_JQ" -c '.unavailable' "$RESULT")" = "$2" ] || fail "unavailable: wanted $2, got $("$REAL_JQ" -c '.unavailable' "$RESULT")"
+}
+unavailable '[{"name":"db sk-collect-secret-123","needs":"docker","extra":1},{"name":"x","needs":"rm -rf"},{"name":1,"needs":"sudo"}]' '[{"name":"db [redacted]","needs":"docker"}]'
+unavailable '[]' null
+unavailable 'not json' null
+rm -f "$ELSEWHERE"
+
 # test_check: the red and green verdicts pass through in a fixed shape; unknown
 # words are dropped, a side with an unknown outcome is null, names are redacted.
 CHECK="${WORK}/tamma-test-check.json"

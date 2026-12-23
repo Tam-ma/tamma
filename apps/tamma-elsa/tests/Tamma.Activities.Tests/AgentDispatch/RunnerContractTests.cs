@@ -460,6 +460,18 @@ public class RunnerContractTests
     public void TestCheck_ThatIsNotReadable_IsNull(string value)
         => AgentResultArtifactParser.ParseResultJson(ExampleWith("test_check", value))!.TestCheck.Should().BeNull();
 
+    [Test]
+    public void Unavailable_IsRead_AndKeepsOnlyTheKnownShape()
+    {
+        AgentResultArtifactParser.ParseResultJson(ReadRunnerFile("result.example.json"))!.Unavailable
+            .Should().Equal(new AgentUnavailable("src/db/store.test.ts > keeps a row", "docker"));
+        AgentResultArtifactParser.ParseResultJson(ExampleWith("unavailable", """
+            [{"name":"a token=ghp_abcdefghijklmnopqrstuvwxyz0123456789","needs":"sudo"},{"name":"b","needs":"luck"},{"needs":"docker"},7]
+            """))!.Unavailable.Should().ContainSingle().Which.Name.Should().NotContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+        foreach (var value in new[] { "null", "[]", "\"docker\"", "[{}]" })
+            AgentResultArtifactParser.ParseResultJson(ExampleWith("unavailable", value))!.Unavailable.Should().BeNull();
+    }
+
     // ── Desktop #574 round 5: exact strings shown at runtime ──
 
     [Test]

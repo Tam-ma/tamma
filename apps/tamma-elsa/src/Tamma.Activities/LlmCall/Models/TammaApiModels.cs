@@ -790,6 +790,7 @@ public sealed record AgentRunResultsApiResponse
     [JsonPropertyName("agentModel")] public string? AgentModel { get; init; }
     [JsonPropertyName("tests")] public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentTestMeasurement>? Tests { get; init; }
     [JsonPropertyName("testCheck")] public Tamma.Activities.AgentDispatch.Models.AgentTestCheck? TestCheck { get; init; }
+    [JsonPropertyName("unavailable")] public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentUnavailable>? Unavailable { get; init; }
     [JsonPropertyName("exactCheck")] public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentExactCheck>? ExactCheck { get; init; }
     [JsonPropertyName("failureCode")] public string? FailureCode { get; init; }
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }

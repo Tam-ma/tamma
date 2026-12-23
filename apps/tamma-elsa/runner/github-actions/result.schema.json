@@ -28,7 +28,8 @@
     "phases",
     "agent_model",
     "tests",
-    "test_check"
+    "test_check",
+    "unavailable"
   ],
   "properties": {
     "success": {
@@ -168,6 +169,20 @@
             "outcome": { "type": "string", "enum": ["passed", "failed", "unverified"] },
             "failing": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } }
           }
+        }
+      }
+    },
+    "unavailable": {
+      "type": ["array", "null"],
+      "maxItems": 100,
+      "description": "What the agent's job could not run because it has no Docker and no sudo (runner 1.27.0+): a test's full name, `the test command`, or `the agent's work:` and the agent's own words. Those tests are counted as skipped in `tests`, neither passed nor failed; the project's CI runs them. Null when there is nothing, or when the workspace details are withheld.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "needs"],
+        "properties": {
+          "name": { "type": "string", "maxLength": 200 },
+          "needs": { "type": "string", "enum": ["docker", "sudo"] }
         }
       }
     },

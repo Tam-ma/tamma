@@ -102,14 +102,14 @@ env:
   TAMMA_ANTHROPIC_ADDRESS: 'https://api.anthropic.com'
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: 'c456b1eb54a896b13a57032a0828fe4cc21c23e98b7350c3354d1ffc96a3b67d'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '3c692b3ad55b1b0531d204ad924200f0714b7d367c7d67ca461f7ba228b14fd4'
   TAMMA_SHA256_RUN_SECURITY_SCAN: '135616177fe4e458a2846bb5dac77e2d6d2b29e0ef7d32996870ccf767e0a47a'
-  TAMMA_SHA256_COLLECT_RESULTS: 'af39448b48c22c665c321b2628458efc51c203086a6c87d8e88bb71b14b72841'
-  TAMMA_SHA256_DELIVER_CHANGES: '82ccfc0add7267b2a575f015003a16e28492eff8db8a7045a77fc338e92ca22d'
+  TAMMA_SHA256_COLLECT_RESULTS: '8774efa8a34bf5ac3686b59351a943974dc873c0e2ffb628cb0f62620b13c0bd'
+  TAMMA_SHA256_DELIVER_CHANGES: 'f4f1dc7f266bb371092a395387b5f86718a2cdee4dd906444de3f0325beee830'
   TAMMA_SHA256_CHECK_SECRET_PATHS: '60bb205fd19f03c602c1870c65afa1018ccd25dd02aa885542e19d7276efed30'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
   TAMMA_SHA256_AGENT_NETWORK: '7cab2729e4444ccef4051d960bac549a23d731a38cb1306f6fe35d5c0c70b6d1'
-  TAMMA_SHA256_AGENT_USER: 'f9118ab7b38cea17392f0b8ee96a9e6b17287c41f0e681dfba1c673f326ad41b'
+  TAMMA_SHA256_AGENT_USER: 'd6e4b8563f335d467899797ae7a3b5ca7c30bd5ae4b6a3969d474544e03c7426'
   TAMMA_SHA256_TAMMA_CHANNEL: 'f8bf4a1f75e7db28c88f21306ed4530949b43ad3b7dc4eaec026b5f956105177'
 
 jobs:
@@ -196,7 +196,31 @@ jobs:
       blocked: ${{ steps.network.outputs.blocked }}
 
     steps:
-      # ── 0. Start the run clock. ──
+      # ── 0. Put a reused machine back in order. ──
+      # When an earlier job was killed before its last step, its two users and their
+      # files are still there, and the checkout could not replace them. Nothing of the
+      # repository is on the machine yet, so this is written out here. The user names and
+      # the mark are agent-user.sh's.
+      - name: Clean up after an ended run
+        run: |
+          export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
+          id="$(printf '%s' "${RUNNER_NAME:-runner} ${GITHUB_WORKSPACE}" | cksum | cut -d' ' -f1)"
+          left=""
+          for user in "tamma-agent-$id" "tamma-proxy-$id"; do
+            case "$(getent passwd "$user" 2>/dev/null)" in *":made by the Tamma runner:"*) ;; *) continue ;; esac
+            left=yes
+            for _ in 1 2 3 4 5; do root pkill -KILL -u "$user" || break; sleep 0.2; done
+            root userdel "$user" || root userdel --force "$user" || true
+            root rm -rf "/home/$user"
+          done
+          if [ -d "$GITHUB_WORKSPACE" ] && { [ -n "$left" ] || [ ! -O "$GITHUB_WORKSPACE" ]; }; then
+            echo "An earlier run on this machine did not end. Taking its files back."
+            root rm -rf "$GITHUB_WORKSPACE/.git"
+            root chown -hR "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+          fi
+
+      # ── 0a. Start the run clock. ──
       # Each step below writes "<phase> <epoch ms>" when it starts; collect-results.sh
       # turns the marks into result.json "phases". Outside the checkout, so the
       # agent's commit never carries it. A skipped step writes no mark.
@@ -592,7 +616,7 @@ jobs:
                   if [ "$TASK" = "release" ]; then
                     echo "2. Use the tools and files this project already uses for versions and changelogs."
                   elif [ "$TASK" = "write-migration" ]; then
-                    echo "2. Test it up, down, up on a throwaway database you start yourself, never a shared one."
+                    echo "2. Test it up, down, up on an empty database of your own, never a shared one. There is no Docker and no sudo here: start a database program that is on this machine as yourself, with its data in a new folder in your home (PostgreSQL: initdb and pg_ctl, often in /usr/lib/postgresql/<version>/bin). When there is none for this database, do not guess: set \"roundTrip\" to \"fail\" and say in \"detail\" that it was not tried, and why."
                   else
                     echo "2. Write or update tests first where the repo has a test suite (TDD)."
                   fi
@@ -631,6 +655,7 @@ jobs:
           TAMMA_ALLOWED_HOSTS: ${{ vars.TAMMA_ALLOWED_HOSTS }}
           TAMMA_TASK: ${{ inputs.task }}
           TAMMA_SCAN_NPM_REGISTRY: ${{ vars.TAMMA_SCAN_NPM_REGISTRY }}
+          JOB_MINUTES: ${{ vars.TAMMA_RUNNER_TIMEOUT_MINUTES || '30' }}
         run: |
           "${TAMMA_RUN_SCRIPTS_DIR}/agent-user.sh" start
 
@@ -1044,7 +1069,7 @@ jobs:
               error_message: "The Tamma runner on the default branch does not match the one on this branch, so nothing was delivered. Install the same runner version on the default branch, then merge it into this branch.",
               agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
               agent_version: null, review: null, security_scan: null, report: null, hygiene: null,
-              failure_kind: null, phases: null, agent_model: null, tests: null, test_check: null
+              failure_kind: null, phases: null, agent_model: null, tests: null, test_check: null, unavailable: null
             }' > "$TAMMA_OUT_DIR/result.json"
 
       # ── Hand the result to Tamma. This is the contract. ──
@@ -1084,13 +1109,17 @@ jobs:
           files="$(jq -r '.files_changed | length' "$result" 2>/dev/null || echo 0)"
           # Shown as code on one line: no Markdown, mention, link or issue number in it is live.
           err="$(jq -r '.error_message // "" | .[0:1000]' "$result" 2>/dev/null | tr '\r\n`' "  '" | sed 's/ *$//' || echo '')"
+          elsewhere="$(jq -r '.unavailable // [] | (.[0:5][] | "- `\(.name[0:100] | gsub("[`[:cntrl:]]"; " "))` needs \(if .needs == "docker" then "Docker" else "sudo" end)"),
+            (if length > 5 then "- and \(length - 5) more" else empty end)' "$result" 2>/dev/null || echo '')"
           if [ "$success" = "true" ]; then icon='OK'; else icon='FAILED'; fi
           {
             echo "**Tamma agent ${icon}** (session \`${SESSION_ID}\`) — success: \`${success}\`, files changed: \`${files}\`."
             if [ -n "$err" ]; then echo; echo "> \`${err}\`"; fi
-            # Names the agent tried: only the characters of an address go on.
-            blocked="$(printf '%s' "${BLOCKED:-}" | tr -cd 'A-Za-z0-9._:?, -' | head -c 1000)"
-            if [ -n "$blocked" ]; then echo; echo "Refused connections: \`${blocked}\`. To allow one, add it to the variable \`TAMMA_ALLOWED_HOSTS\`."; fi
+            if [ -n "$elsewhere" ]; then
+              echo
+              echo "Not run in the agent's job, which has no Docker and no sudo; your CI runs it:"
+              printf '%s\n' "$elsewhere"
+            fi
             echo
             echo "[Run log](${RUN_URL}) · runner v${TAMMA_RUNNER_VERSION}"
           } > "${RUNNER_TEMP}/tamma-out/comment.md"
