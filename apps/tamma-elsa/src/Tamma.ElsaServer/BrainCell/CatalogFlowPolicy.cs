@@ -1075,7 +1075,7 @@ public static partial class CatalogFlowPolicy
     }
 
     /// <param name="by">Who answered (<see cref="DesktopAuthors"/>). Only <see cref="DesktopLoopSettle.ByPerson"/> is a person.</param>
-    public static CatalogFlowState ApplyHumanResponse(CatalogFlowState state, bool timedOut, string? choice, string by = DesktopLoopSettle.ByPerson)
+    public static CatalogFlowState ApplyHumanResponse(CatalogFlowState state, bool timedOut, string? choice, string by)
         => Settled(ApplyAnswer(state, timedOut, choice, by));
 
     private static CatalogFlowState ApplyAnswer(CatalogFlowState state, bool timedOut, string? choice, string by)

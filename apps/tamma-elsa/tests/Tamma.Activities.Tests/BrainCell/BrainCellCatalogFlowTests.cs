@@ -671,7 +671,7 @@ public class BrainCellCatalogFlowTests
 
         // Wait expiry -> Halt("wait_expired").
         var gateState = CatalogFlowPolicy.Initial("plan", JsonSerializer.Serialize(spec)) with { StageIndex = 2 };
-        var expired = CatalogFlowPolicy.ApplyHumanResponse(gateState, timedOut: true, choice: null);
+        var expired = CatalogFlowPolicy.ApplyHumanResponse(gateState, timedOut: true, choice: null, DesktopLoopSettle.ByUnknown);
         expired.IsTerminal.Should().BeTrue();
         CatalogFlowPolicy.TerminalDirective(expired).Kind.Should().Be(DesktopDirectiveKinds.Halt);
         CatalogFlowPolicy.TerminalDirective(expired).ReasonCode.Should().Be("wait_expired");

@@ -247,7 +247,7 @@ public class BrainCellForEachTests
     {
         var asked = Send(At(""" "routes": {"failed": "ask"} """), Items("ok", "failed"));
         asked.PendingAsk!.ReasonCode.Should().Be("targets_failed");
-        var again = Stored(CatalogFlowPolicy.ApplyHumanResponse(asked, false, "retry"));
+        var again = Stored(CatalogFlowPolicy.ApplyHumanResponse(asked, false, "retry", DesktopLoopSettle.ByPerson));
         (again.CurrentStageId, again.PendingAsk).Should().Be(("each", (CatalogPendingAsk?)null));
         Ended(Send(again, Items("ok", "ok")), null, DesktopDirectiveKinds.Complete);
     }
@@ -359,7 +359,7 @@ public class BrainCellForEachTests
     {
         var state = CatalogFlowPolicy.Initial("sample", Flow(""" "loops": {"l": {"max": 3}} """,
             new[] { S("list"), Each("each", "list", AskAgain + fields) }.Concat(undo.Length > 0 ? new[] { undo } : Array.Empty<string>()).ToArray()));
-        return Stored(CatalogFlowPolicy.ApplyHumanResponse(Send(Send(state, null), Items("ok", "failed")), false, choice));
+        return Stored(CatalogFlowPolicy.ApplyHumanResponse(Send(Send(state, null), Items("ok", "failed")), false, choice, DesktopLoopSettle.ByPerson));
     }
 
     [Test]
@@ -376,7 +376,7 @@ public class BrainCellForEachTests
     public void A_list_that_could_not_be_read_sets_no_number()
     {
         var state = Send(At(""" "routes": {"failed": "ask"} """), Items("failed:truncated_stage_output"));
-        state = Stored(CatalogFlowPolicy.ApplyHumanResponse(state, false, "retry"));
+        state = Stored(CatalogFlowPolicy.ApplyHumanResponse(state, false, "retry", DesktopLoopSettle.ByPerson));
         Ended(Send(state, Items("ok", "ok")), null, DesktopDirectiveKinds.Complete);
     }
 
@@ -389,7 +389,7 @@ public class BrainCellForEachTests
         // This attempt changed nothing, but the one before it did.
         var after = Send(state, Items("failed", "skipped"));
         after.PendingAsk!.ReasonCode.Should().Be("targets_failed");
-        Stored(CatalogFlowPolicy.ApplyHumanResponse(after, false, "retry")).CurrentStageId.Should().Be("each", "a person may still go on");
+        Stored(CatalogFlowPolicy.ApplyHumanResponse(after, false, "retry", DesktopLoopSettle.ByPerson)).CurrentStageId.Should().Be("each", "a person may still go on");
     }
 
     [Test]
@@ -398,7 +398,7 @@ public class BrainCellForEachTests
         const string flow = """ "loops": {"l": {"max": 3}} """;
         var routes = """ "routes": {"failed": {"goto": "undo"}, "blocked": {"ask": {"choices": {"again": {"goto": "list", "loop": "l"}}}}} """;
         var state = Send(CatalogFlowPolicy.Initial("sample", Flow(flow, S("list"), Each("each", "list", routes), Each("undo", "each", UndoFields))), null);
-        state = Stored(CatalogFlowPolicy.ApplyHumanResponse(Send(state, Items("ok", "failed"), ReceiptStatus.Blocked), false, "again"));
+        state = Stored(CatalogFlowPolicy.ApplyHumanResponse(Send(state, Items("ok", "failed"), ReceiptStatus.Blocked), false, "again", DesktopLoopSettle.ByPerson));
         state = Send(Send(state, null), Items("ok", "failed"));
         state.CurrentStageId.Should().Be("undo");
         Ended(Send(state, Items("ok", "ok")), "undo_failed");

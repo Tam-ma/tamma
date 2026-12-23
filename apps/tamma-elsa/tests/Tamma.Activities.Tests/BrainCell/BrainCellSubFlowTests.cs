@@ -221,7 +221,7 @@ public class BrainCellSubFlowTests
             (end.TerminalKind, end.ReasonCode, end.Steps).Should().Be((DesktopDirectiveKinds.Halt, "depth_limit", 1));
         }
         // Also when the run gets there later.
-        CatalogFlowPolicy.ApplyHumanResponse(Start("", 3, Gate("g"), Sub("run", "sample-child")), false, "approve").ReasonCode.Should().Be("depth_limit");
+        CatalogFlowPolicy.ApplyHumanResponse(Start("", 3, Gate("g"), Sub("run", "sample-child")), false, "approve", DesktopLoopSettle.ByPerson).ReasonCode.Should().Be("depth_limit");
     }
 
     [Test]

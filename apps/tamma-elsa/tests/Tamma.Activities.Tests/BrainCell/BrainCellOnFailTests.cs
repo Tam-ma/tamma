@@ -127,7 +127,7 @@ public class BrainCellOnFailTests
     public void A_no_before_a_stage_starts_ends_without_undo()
     {
         var state = Start(Stage("a", onFail: "u", approval: "sample.apply"), Stage("u", undo: true));
-        var end = CatalogFlowPolicy.ApplyHumanResponse(state, timedOut: false, choice: "decline");
+        var end = CatalogFlowPolicy.ApplyHumanResponse(state, timedOut: false, choice: "decline", DesktopLoopSettle.ByPerson);
         end.TerminalKind.Should().Be(DesktopDirectiveKinds.NotDelivered);
     }
 
@@ -137,11 +137,11 @@ public class BrainCellOnFailTests
     {
         var state = Pass(Start(
             Stage("change", onFail: "u"), Stage("keep", onFail: "u", kind: CatalogStageKinds.Gate), Stage("u", undo: true)));
-        var declined = CatalogFlowPolicy.ApplyHumanResponse(state, expired, expired ? null : "decline");
+        var declined = CatalogFlowPolicy.ApplyHumanResponse(state, expired, expired ? null : "decline", expired ? DesktopLoopSettle.ByUnknown : DesktopLoopSettle.ByPerson);
         declined.CurrentStageId.Should().Be("u");
         declined.FailedReasonCode.Should().Be(reason);
 
-        CatalogFlowPolicy.ApplyHumanResponse(state, false, "Approve").TerminalKind.Should().Be(DesktopDirectiveKinds.Complete);
+        CatalogFlowPolicy.ApplyHumanResponse(state, false, "Approve", DesktopLoopSettle.ByPerson).TerminalKind.Should().Be(DesktopDirectiveKinds.Complete);
     }
 
     [Test]
@@ -149,7 +149,7 @@ public class BrainCellOnFailTests
     {
         var state = Break(Start(Stage("a", onFail: "u"), Stage("u", undo: true, approval: "sample.undo")));
         CatalogFlowPolicy.IsAwaitingApproval(state).Should().BeTrue();
-        CatalogFlowPolicy.ApplyHumanResponse(state, false, "decline").ReasonCode.Should().Be(CatalogFlowPolicy.ReasonUndoFailed);
+        CatalogFlowPolicy.ApplyHumanResponse(state, false, "decline", DesktopLoopSettle.ByPerson).ReasonCode.Should().Be(CatalogFlowPolicy.ReasonUndoFailed);
     }
 
     [Test]
@@ -180,7 +180,7 @@ public class BrainCellOnFailTests
 
         var gate = Pass(Start(1, Stage("a"), Stage("ok", kind: CatalogStageKinds.Gate), Stage("b")));
         gate.CurrentStageId.Should().Be("ok");
-        CatalogFlowPolicy.ApplyHumanResponse(gate, false, "approve").ReasonCode.Should().Be("step_budget_exhausted");
+        CatalogFlowPolicy.ApplyHumanResponse(gate, false, "approve", DesktopLoopSettle.ByPerson).ReasonCode.Should().Be("step_budget_exhausted");
     }
 
     [Test]

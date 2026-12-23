@@ -47,8 +47,8 @@ public class BrainCellRoutesTests
     private static CatalogFlowState Deny(CatalogFlowState s) => Send(s, WaitForDesktopStepActivity.OutcomeDenied, ReceiptStatus.Failed, action: ActionOutcome.Denied);
     private static CatalogFlowState Pending(CatalogFlowState s) => Send(s, WaitForDesktopStepActivity.OutcomeNeedsApproval, ReceiptStatus.Succeeded, action: ActionOutcome.NeedsApproval);
     private static CatalogFlowState Revise(CatalogFlowState s) => Send(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, ReceiptStatus.NeedsRevision);
-    private static CatalogFlowState Answer(CatalogFlowState s, string choice) => Stored(CatalogFlowPolicy.ApplyHumanResponse(s, false, choice));
-    private static CatalogFlowState Expire(CatalogFlowState s) => Stored(CatalogFlowPolicy.ApplyHumanResponse(s, true, null));
+    private static CatalogFlowState Answer(CatalogFlowState s, string choice) => Stored(CatalogFlowPolicy.ApplyHumanResponse(s, false, choice, DesktopLoopSettle.ByPerson));
+    private static CatalogFlowState Expire(CatalogFlowState s) => Stored(CatalogFlowPolicy.ApplyHumanResponse(s, true, null, DesktopLoopSettle.ByUnknown));
 
     private static void Ended(CatalogFlowState s, string kind, string? reason)
     {
@@ -378,7 +378,7 @@ public class BrainCellRoutesTests
         // The person asked for another try. That there is none left is the flow's rule.
         var capped = Answer(Break(Answer(asked, "again")), "again");
         Ended(Pass(capped), DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonHalted);
-        Ended(Pass(Stored(CatalogFlowPolicy.ApplyHumanResponse(asked, true, null))), DesktopDirectiveKinds.Halt, "wait_expired");
+        Ended(Pass(Stored(CatalogFlowPolicy.ApplyHumanResponse(asked, true, null, DesktopLoopSettle.ByUnknown))), DesktopDirectiveKinds.Halt, "wait_expired");
 
         var gate = Start("", Gate("g", """ "choices": {"go": "Go", "stop": "Stop"}, "routes": {"go": "next", "stop": "halt"} """), S("b"));
         Ended(Answer(gate, "stop"), DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonCancelled);

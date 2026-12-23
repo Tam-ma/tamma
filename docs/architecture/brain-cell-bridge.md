@@ -370,9 +370,11 @@ When the same stage is blocked again and no step succeeded since, `retry` there 
 A flow of the catalog engine says itself which asks the Orchestrator may answer (`"answers": "orchestrator"`), and there the marks hold for every client,
 with or without `marked_answers`: any other automatic answer, and one without `answered_by`, is `400 approval_requires_user`. The same limits hold:
 
-- An automatic `retry` keeps the stage's attempts and counts as one of them. With none left, `retry` is the person's, whichever route led to the question.
+- An automatic `retry` keeps the stage's attempts and counts as one of them, also when an `else` leads to it. With none left, `retry` is the person's,
+  whichever route led to the question. `max_retries` is for the whole run: retries after a failure and automatic ones count together.
 - A stage with `max_retries: 0` has one automatic `retry` per question, until a step succeeds and the run goes on.
 - `retry` with `attempts`, a `goto` with `reset`, and a loop without `max` are the person's, also when they are reached through `else`.
+- A `goto` with a `loop` is judged by what it does now: goes round while the loop has a round left, and takes its `else` once the loop is at its `max`.
 - A run that waits with an option an earlier cell marked asks again when an automatic answer picks it and it is the person's now.
 
 So no automatic answer gets a run past its limits, stops it, approves or declines an action, or finishes work as done with open findings.

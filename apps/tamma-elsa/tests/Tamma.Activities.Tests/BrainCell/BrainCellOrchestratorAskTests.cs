@@ -39,10 +39,7 @@ public class BrainCellOrchestratorAskTests
     [TestCase(""" {"end": "kept"} """, false)]
     [TestCase(""" {"goto": "undo"} """, false)]
     [TestCase(""" {"goto": "last", "reset": ["again"]} """, false)]
-    [TestCase(""" {"goto": "work", "loop": "again", "else": {"goto": "last", "reset": ["again"]}} """, false)]
-    [TestCase(""" {"goto": "work", "loop": "again"} """, false)]
-    [TestCase(""" {"goto": "work", "loop": "again", "else": "escalate"} """, false)]
-    [TestCase(""" {"goto": "work", "loop": "again", "else": {"goto": "work", "loop": "asked", "else": "halt"}} """, false)]
+    [TestCase(""" {"goto": "work", "loop": "again", "reset": ["asked"], "else": "ask"} """, false)]
     public void The_Orchestrator_may_only_pick_what_keeps_the_run_going(string route, bool marked)
     {
         var stages = new[] { Asks($"\"x\": {route}, \"stop\": \"escalate\", \"undo\": {{\"goto\": \"undo\"}}"), S("undo", """ "only_on_fail": true """), S("last") };
@@ -50,6 +47,41 @@ public class BrainCellOrchestratorAskTests
         var (rule, options) = AskOf(stages);
         rule.Should().Be(CatalogAnswerRules.Orchestrator);
         options.Should().Equal(marked ? new[] { "x" } : Array.Empty<string>());
+    }
+
+    /// <summary>While the loop has a round left the run goes round, and only then does what comes after it count.</summary>
+    [TestCase(""" "ask" """, true)]
+    [TestCase(""" "retry" """, true)]
+    [TestCase(""" "next" """, true)]
+    [TestCase(""" {"retry": {"attempts": 1}} """, false)]
+    [TestCase(""" "escalate" """, false)]
+    [TestCase(""" {"goto": "last", "reset": ["again"]} """, false)]
+    [TestCase(""" {"goto": "work", "loop": "open"} """, false)]
+    [TestCase(""" {"goto": "work", "loop": "asked", "else": "halt"} """, true)]
+    [TestCase(null, false)]
+    public void The_else_decides_only_when_the_loop_is_at_its_max(string? other, bool marked)
+    {
+        var x = """{"goto": "work", "loop": "again" """ + (other is null ? "}" : $", \"else\": {other}}}");
+        var stages = new[] { Asks($"\"x\": {x}, \"stop\": \"escalate\""), S("last") };
+        Accepted(Loops, stages);
+        var s = Fail(Begin(null, Loops, stages));
+        Marked(s).Should().Equal("x");
+        s = AnswerBy(s, "x", Auto);
+        s.LoopCounts.Should().Equal(new Dictionary<string, int> { ["again"] = 1 });
+
+        s = Fail(s);
+        Marked(s).Should().Equal(marked ? new[] { "x" } : Array.Empty<string>());
+        // What is not marked is not taken either.
+        CatalogFlowPolicy.Serialize(AnswerBy(s, "x", Auto) with { WaitSeq = s.WaitSeq }).Equals(CatalogFlowPolicy.Serialize(s)).Should().Be(!marked);
+    }
+
+    [Test]
+    public void An_else_that_is_a_loop_is_judged_by_its_own_rounds()
+    {
+        var s = Fail(Begin(null, Loops, Asks(""" "x": {"goto": "work", "loop": "again", "else": {"goto": "work", "loop": "asked", "else": "halt"}} """), S("last")));
+        s = Fail(AnswerBy(Fail(AnswerBy(s, "x", Auto)), "x", Auto));
+        s.LoopCounts.Should().Equal(new Dictionary<string, int> { ["again"] = 1, ["asked"] = 1 });
+        Marked(s).Should().BeEmpty();
     }
 
     // ── an automatic answer starts no limit over ────────────────────────
@@ -82,7 +114,8 @@ public class BrainCellOrchestratorAskTests
     public void Automatic_answers_always_come_to_the_person_or_an_end(
         [Values(0, 2)] int retries, [Values("failed", "blocked", "unsure", "revise")] string reply,
         [Values("\"retry\"", """{"goto": "work", "loop": "l", "else": "ask"}""", """{"goto": "work", "loop": "open"}""", """{"goto": "last", "reset": ["l"]}""",
-            """{"retry": {"attempts": 1}}""", """{"goto": "work", "loop": "l", "else": {"ask": {"answers": "orchestrator", "choices": {"y": "retry"}}}}""")] string route)
+            """{"retry": {"attempts": 1}}""", """{"goto": "work", "loop": "l", "else": "retry"}""", """{"goto": "work", "loop": "l", "else": "escalate"}""",
+            """{"goto": "work", "loop": "l", "else": {"ask": {"answers": "orchestrator", "choices": {"y": "retry"}}}}""")] string route)
     {
         const string top = """ "max_steps": 60, "loops": {"l": {"max": 2}, "open": {}} """;
         var ask = """{"ask": {"answers": "orchestrator", "timeout": "none", "choices": {"x": """ + route + """, "stop": "escalate"}}}""";
@@ -101,6 +134,82 @@ public class BrainCellOrchestratorAskTests
         Marked(s).Should().BeEmpty();
         // The person's answer still starts the limits over.
         if (route == "\"retry\"") AnswerBy(s, "x", DesktopLoopSettle.ByPerson).Attempts.Should().NotContainKey("work");
+    }
+
+    private const string RoundThenRetry = """{"ask": {"answers": "orchestrator", "timeout": "none", "choices": {"x": {"goto": "@", "loop": "l", "else": "retry"}, "stop": "escalate"}}}""";
+
+    [TestCase("failed")]
+    [TestCase("blocked")]
+    [TestCase("unsure")]
+    public void A_retry_behind_an_else_is_the_one_try_of_a_stage_without_retries(string reply)
+    {
+        const string top = """ "loops": {"l": {"max": 2}} """;
+        var ask = $"\"{reply}\": {RoundThenRetry.Replace("@", "work")}";
+        var stages = new[] { reply == "unsure" ? Work(0, ask + ", \"ok\": \"next\"", """ "result": ["ok", "unsure"], """) : Work(0, ask), S("last") };
+        Accepted(top, stages);
+
+        var s = AnswerAllItself(Begin(null, top, stages), at => reply switch
+        {
+            "failed" => Fail(at),
+            "blocked" => Send(at, ReceiptStatus.Blocked),
+            _ => Send(at, result: "unsure"),
+        });
+
+        s.Steps.Should().Be(4, "the first run, two rounds and one retry");
+        s.AutomaticRetries.Should().Equal($"work:{reply}");
+        CatalogFlowPolicy.PendingApprovalOf(s)!.StageId.Should().Be("work");
+        Marked(s).Should().BeEmpty();
+        CatalogFlowPolicy.PendingApprovalOf(AnswerBy(s, "x", Auto)).Should().NotBeNull("it is the person's now");
+        // The person still gets another try the same way, and that starts the limit over.
+        s = AnswerBy(s, "x", DesktopLoopSettle.ByPerson);
+        CatalogFlowPolicy.PendingApprovalOf(s).Should().BeNull();
+        s.AutomaticRetries.Should().BeNull();
+    }
+
+    [Test]
+    public void A_retry_behind_an_else_runs_out_also_when_the_rounds_go_over_another_stage()
+    {
+        const string top = """ "loops": {"l": {"max": 2}} """;
+        var stages = new[]
+        {
+            S("a"), S("b", """ "max_retries": 0, "result": ["good", "bad"], "routes": {"good": "next", "bad": """ + RoundThenRetry.Replace("@", "a") + "}"), S("c"),
+        };
+        Accepted(top, stages);
+
+        var s = AnswerAllItself(Begin(null, top, stages), at => at.CurrentStageId == "a" ? Send(at) : Send(at, result: "bad"));
+
+        s.Steps.Should().Be(7, "a and b three times, and one retry of b");
+        s.AutomaticRetries.Should().Equal("b:bad");
+        CatalogFlowPolicy.PendingApprovalOf(s)!.StageId.Should().Be("b");
+        Marked(s).Should().BeEmpty();
+    }
+
+    [Test]
+    public void A_retry_behind_an_else_spends_an_attempt()
+    {
+        var s = Begin(null, """ "loops": {"l": {"max": 1}} """, Work(1, $"\"blocked\": {RoundThenRetry.Replace("@", "work")}"), S("last"));
+        s = AnswerBy(Send(s, ReceiptStatus.Blocked), "x", Auto);
+        s.Attempts.Should().NotContainKey("work", "a round of the loop is not an attempt");
+        s = AnswerBy(Send(s, ReceiptStatus.Blocked), "x", Auto);
+        s.Attempts["work"].Should().Be(1);
+        Marked(Send(s, ReceiptStatus.Blocked)).Should().BeEmpty();
+    }
+
+    [Test]
+    public void Rounds_that_are_left_stay_the_Orchestrators_after_the_attempts_ran_out()
+    {
+        var s = Begin(null, """ "loops": {"l": {"max": 2}} """, Work(2, $"\"failed\": {RoundThenRetry.Replace("@", "work")}"), S("last"));
+        s = Fail(Fail(Fail(s)));
+        s.Attempts["work"].Should().BeGreaterThan(2, "all three tries failed");
+        for (var round = 1; round <= 2; round++)
+        {
+            Marked(s).Should().Equal("x");
+            s = AnswerBy(s, "x", Auto);
+            s.LoopCounts!["l"].Should().Be(round);
+            s = Fail(s);
+        }
+        Marked(s).Should().BeEmpty("now it would be a retry, and no attempt is left");
+        CatalogFlowPolicy.PendingApprovalOf(AnswerBy(s, "x", Auto)).Should().NotBeNull();
     }
 
     [Test]
