@@ -24,6 +24,7 @@ import { EmptyState } from '../../components/monitoring/EmptyState.js';
 import { ErrorBanner } from '../../components/monitoring/ErrorBanner.js';
 import {
   BOARD_GROUP_BY_OPTIONS,
+  formatAssigneeName,
   formatKindLabel,
   formatPriorityLabel,
   formatStatusLabel,
@@ -45,7 +46,11 @@ export function WorkBoardPage(): JSX.Element {
   const boardNotice = useTrackerStore((s) => s.boardNotice);
   const columnLoading = useTrackerStore((s) => s.columnLoading);
 
+  const assignable = useTrackerStore((s) => s.assignable);
+  const assignableLoading = useTrackerStore((s) => s.assignableLoading);
+
   const loadProjects = useTrackerStore((s) => s.loadProjects);
+  const loadAssignable = useTrackerStore((s) => s.loadAssignable);
   const setSelectedProjectId = useTrackerStore((s) => s.setSelectedProjectId);
   const setBoardGroupBy = useTrackerStore((s) => s.setBoardGroupBy);
   const dismissBoardNotice = useTrackerStore((s) => s.dismissBoardNotice);
@@ -56,6 +61,10 @@ export function WorkBoardPage(): JSX.Element {
   useEffect(() => {
     void loadProjects();
   }, [loadProjects]);
+
+  useEffect(() => {
+    if (boardGroupBy === 'assignee') void loadAssignable();
+  }, [boardGroupBy, loadAssignable]);
 
   useEffect(() => {
     if (selectedProjectId) {
@@ -253,7 +262,12 @@ export function WorkBoardPage(): JSX.Element {
               <BoardColumn
                 key={col.key}
                 columnKey={col.key}
-                label={col.label}
+                label={
+                  // An assignee column is keyed by the person's id, and the API labels it with that id.
+                  board.groupBy === 'assignee' && col.label === col.key
+                    ? formatAssigneeName(col.key, assignable, assignableLoading)
+                    : col.label
+                }
                 totalCount={col.totalCount}
                 itemIds={col.items.map((it) => it.id)}
                 hasMore={col.hasMore}

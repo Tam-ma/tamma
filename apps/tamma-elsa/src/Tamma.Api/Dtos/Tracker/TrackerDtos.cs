@@ -487,10 +487,14 @@ public sealed record WorkItemListResponse(
     [property: JsonPropertyName("nextCursor")] string? NextCursor,
     [property: JsonPropertyName("visibilityMode")] string VisibilityMode);
 
-/// <summary>One assignable user.</summary>
+/// <summary>
+/// One assignable user. <see cref="Name"/> is the display name, else the GitHub login, else null;
+/// never an email address the person did not choose as their name.
+/// </summary>
 public sealed record AssignableMemberResponse(
     [property: JsonPropertyName("userId")] Guid UserId,
-    [property: JsonPropertyName("role")] string Role);
+    [property: JsonPropertyName("role")] string Role,
+    [property: JsonPropertyName("name")] string? Name);
 
 /// <summary>
 /// GET /api/work-items/assignable envelope. <see cref="Source"/> is AC6's

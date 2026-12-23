@@ -68,6 +68,17 @@ public class TenantMembershipRepository(ControlPlaneDbContext db) : ITenantMembe
             .Where(m => m.TenantId == tenantId)
             .ToListAsync();
 
+    public async Task<Dictionary<Guid, string?>> ListMemberNamesAsync(Guid tenantId)
+    {
+        var rows = await db.TenantMemberships
+            .Where(m => m.TenantId == tenantId)
+            .Select(m => new { m.UserId, m.User.DisplayName, m.User.GitHubLogin })
+            .ToListAsync();
+        return rows.ToDictionary(
+            r => r.UserId,
+            r => new[] { r.DisplayName, r.GitHubLogin }.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n))?.Trim());
+    }
+
     public async Task<List<SoleOwnedTenant>> ListSoleOwnedTenantsAsync(Guid userId)
     {
         // Two-phase: find tenants where the user is an owner, then for each

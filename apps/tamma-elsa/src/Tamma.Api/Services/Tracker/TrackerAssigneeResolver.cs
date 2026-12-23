@@ -64,16 +64,18 @@ public sealed class TrackerAssigneeResolver(
         var audience = await audienceResolver.EligibleAudienceAsync(
             new TaskRef(tenant, InitiatorUserId: null, RepoKey: null, IssueId: null),
             BroadestRoleWire);
+        // Members of this tenant only, so an id from anywhere else gets no name.
+        var names = await memberships.ListMemberNamesAsync(tenant);
         if (audience.Count > 0)
         {
             return new AssignableResponse(
-                audience.Select(m => new AssignableMemberResponse(m.UserId, m.RoleWire)).ToList(),
+                audience.Select(m => new AssignableMemberResponse(m.UserId, m.RoleWire, names.GetValueOrDefault(m.UserId))).ToList(),
                 SourceAudienceResolver);
         }
 
         var members = await memberships.ListAllByTenantAsync(tenant);
         return new AssignableResponse(
-            members.Select(m => new AssignableMemberResponse(m.UserId, m.Role)).ToList(),
+            members.Select(m => new AssignableMemberResponse(m.UserId, m.Role, names.GetValueOrDefault(m.UserId))).ToList(),
             SourceTenantMembership);
     }
 }

@@ -97,23 +97,28 @@ describe('WorkListPage (Story 44-6 Tests 9 & 10)', () => {
     expect(secondArgs.cursor).toBe('cursor-page-2');
   });
 
-  it('tenant_visibility_note_is_shown (Test 10 / AC7 / D10)', async () => {
+  it('shows each assignee by name, in the list and in the filter', async () => {
     vi.spyOn(trackerApi, 'listProjects').mockResolvedValue([]);
     vi.spyOn(trackerApi, 'getAssignable').mockResolvedValue({
-      members: [],
+      members: [{ userId: 'u-1', role: 'member', name: 'Alice Example' }],
       source: 'audience-resolver',
     });
     vi.spyOn(trackerApi, 'listWorkItems').mockResolvedValue({
-      items: [makeItem('id-1', 'TAM-1', 'Tenant visible item')],
+      items: [
+        { ...makeItem('id-1', 'TAM-1', 'Named'), assigneeUserId: 'u-1' },
+        { ...makeItem('id-2', 'TAM-2', 'Left'), assigneeUserId: 'u-gone' },
+        makeItem('id-3', 'TAM-3', 'Nobody'),
+      ],
       nextCursor: null,
-      visibilityMode: 'tenant',
+      visibilityMode: 'per-user',
     });
 
-    renderList();
+    const { container } = renderList();
 
-    await waitFor(() => {
-      expect(screen.getByTestId('tenant-visibility-note')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('tenant-visibility-note')).toHaveTextContent(/tenant-wide view/i);
+    expect(await screen.findByRole('cell', { name: 'Alice Example' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Alice Example' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'No longer a member' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'Unassigned' })).toBeInTheDocument();
+    expect(container).not.toHaveTextContent(/u-1|u-gone/);
   });
 });

@@ -4,6 +4,8 @@
 
 import type { StatusKind } from '../monitoring/StatusBadge.js';
 import type {
+  AssignableMemberResponse,
+  AssignableResponse,
   BoardGroupBy,
   EstimateScale,
   ProjectAutomationMode,
@@ -121,6 +123,23 @@ export function isTrackerEventType(eventType: string): boolean {
     eventType.startsWith('PROJECT.') ||
     eventType.startsWith('ITERATION.')
   );
+}
+
+/** The name to show for a member. */
+export function formatMemberName(member: AssignableMemberResponse): string {
+  return member.name ?? 'Member without a name';
+}
+
+/** The name to show for an assignee id. The id itself is never shown. */
+export function formatAssigneeName(
+  userId: string | null,
+  assignable: AssignableResponse | null,
+  loading: boolean,
+): string {
+  if (!userId) return 'Unassigned';
+  if (!assignable) return loading ? 'Loading name…' : 'Name not available';
+  const member = assignable.members.find((m) => m.userId === userId);
+  return member ? formatMemberName(member) : 'No longer a member';
 }
 
 /** Upper-case parts of event names and codes that people know in that form. */

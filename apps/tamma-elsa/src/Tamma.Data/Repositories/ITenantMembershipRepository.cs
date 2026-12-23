@@ -21,6 +21,12 @@ public interface ITenantMembershipRepository
     Task<List<TenantMembership>> ListAllByTenantAsync(Guid tenantId);
 
     /// <summary>
+    /// The name to show for each member of the tenant: the display name, else the GitHub login, else
+    /// null. Reads no email address.
+    /// </summary>
+    Task<Dictionary<Guid, string?>> ListMemberNamesAsync(Guid tenantId);
+
+    /// <summary>
     /// Returns the ids + names of every tenant where the given user is the
     /// sole owner-role member. Drives the admin <c>DeleteUser</c> sole-owner
     /// guard (audit finding auth/019). An empty list means the user can be

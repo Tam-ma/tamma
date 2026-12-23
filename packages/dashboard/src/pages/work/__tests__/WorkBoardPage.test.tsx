@@ -162,6 +162,32 @@ describe('WorkBoardPage (Story 44-6 Tests 5, 6, 7, 8)', () => {
     expect(screen.getByTestId('board-column-count-done')).toHaveTextContent('0');
   });
 
+  it('labels assignee columns with names, not ids', async () => {
+    const column = { items: [], totalCount: 0, hasMore: false, nextCursor: null };
+    vi.spyOn(trackerApi, 'listProjects').mockResolvedValue([PROJECT]);
+    vi.spyOn(trackerApi, 'getAssignable').mockResolvedValue({
+      members: [{ userId: 'u-1', role: 'member', name: 'Alice Example' }],
+      source: 'audience-resolver',
+    });
+    vi.spyOn(trackerApi, 'getBoard').mockResolvedValue({
+      ...makeSevenColumnBoard(),
+      groupBy: 'assignee',
+      columns: [
+        { ...column, key: 'u-1', label: 'u-1' },
+        { ...column, key: 'u-gone', label: 'u-gone' },
+        { ...column, key: 'unassigned', label: 'Unassigned' },
+      ],
+    });
+    useTrackerStore.setState({ boardGroupBy: 'assignee' });
+
+    const { container } = renderBoard();
+
+    expect(await screen.findByText('Alice Example')).toBeInTheDocument();
+    expect(screen.getByText('No longer a member')).toBeInTheDocument();
+    expect(screen.getByText('Unassigned')).toBeInTheDocument();
+    expect(container).not.toHaveTextContent(/u-1|u-gone/);
+  });
+
   it('409_reverts_the_card (Test 6 / AC4 / D5)', async () => {
     const initialBoard = makeSevenColumnBoard();
     vi.spyOn(trackerApi, 'listProjects').mockResolvedValue([PROJECT]);
