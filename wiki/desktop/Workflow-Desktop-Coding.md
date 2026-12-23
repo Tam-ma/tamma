@@ -30,7 +30,7 @@ The cell holds the stages, the counters, the check statuses and document hashes.
 
 ### The original request and the assumptions
 
-What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). The list comes with the task; `design` and `green` can add to it, and `complete` carries it up to the issue cycle. Every brief shows the task and the list. `red_review`, `verify` and `self_review` compare the change with the original request and the existing behaviour as well as the criteria; a criterion that rests on an assumption and conflicts with either is a finding (category `acceptance` at self-review). An answer or a direction is shown with its author, the person or the Orchestrator.
+What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). The list comes with the task; `design` and `green` can add to it, and `complete` carries it up to the issue cycle. Every brief shows the task and the list. `red_review`, `verify` and `self_review` compare the change with the original request and the existing behaviour as well as the criteria; a criterion that rests on an assumption and conflicts with either is a finding (category `acceptance` at self-review). The `desktop-debug` child gets the original request in a field of its own. An answer or a direction is shown with its author: the person, the Orchestrator or unknown.
 
 ### Evidence
 
@@ -120,6 +120,10 @@ When a review runs out of rounds and the reviewer still asks for changes, the st
 - Review stages may report `review_issues` (`{id, severity, category}`) for this.
 
 In `desktop-coding` the settled reviews are `self_review` (stuck or at its guard, above; settled by the Orchestrator) and `red_review`. For `red_review`: its rejections spend the green budget, and a rejection on the last green attempt (v2 runs) is settled. Accept keeps the red-test change; revise grants one more green attempt. A green that fails its own tests is not a review and still goes to debugging.
+
+## Who may answer
+
+With a client that declares `marked_answers`, the Orchestrator may pick only `retry`: at `needs_debug`, at a step that is blocked or out of attempts, and as a direction in a stuck self-review. The person alone may pick `abort`, approve a commit, go with a settle's choice, or finish with the findings left open (`known_issue`, `tech_debt` and their "fix next" forms), and answers whether to file the issue. When a debug run finds no root cause, the `needs_debug` question stays open for the person. Any other automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user`. A deadline changes nothing: when it passes, the run halts with `wait_expired`, except that an unanswered filing question leaves the issue not filed.
 
 ## Complete
 

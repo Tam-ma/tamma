@@ -37,7 +37,9 @@ What Tamma chose where nobody stated a preference is kept apart from what the pe
 
 Children get the list too. When a child's instructions leave no room for the whole request, it gets the request in a section of its own.
 
-An answer or a direction given at a question is shown with its author, the person or the Orchestrator, in every later brief of the run.
+The plan approval and the final-acceptance question carry the list, and their text names the assumptions that may change existing behaviour. A run that asks neither shows them only in the body of `complete`; no question is added for them.
+
+An answer or a direction given at a question is shown with its author, the person, the Orchestrator or unknown (the client did not say), in every later brief of the run.
 
 ### Implement delegates coding
 
@@ -62,6 +64,7 @@ An issue labelled `fanout`, `epic` or `tamma:fanout` splits the first `implement
 |-----------------|------|
 | `Succeeded` | `plan → implement`, `implement → verify`, `repair → verify`, `verify → sync`, `sync → verify` if the branch changed and `sync → review` otherwise, `review → accept`, then the delivery stages in v2 or completion in v1 |
 | `NeedsRevision` or `Failed` | Go to the stage that can fix it, with what failed in the brief (`verify` failure goes to `repair`, `review` revision goes to `implement`, anything else runs again). See [Work does not end unfinished](#work-does-not-end-unfinished) for what happens when the attempts run out. A `review` revision with finding ids (`review_issues`) spends no review attempt while each round makes progress (its findings gone); a finding that comes back gets one round with a different approach, and coming back again (or more than `MaxReviewRounds`, default 10) goes to the Orchestrator: see [A stuck review](#a-stuck-review). |
+| `NeedsRevision` at `push`, `open_pull_request` or `merge` | v2 root: back to `verify`. See [The change is no longer verified](#the-change-is-no-longer-verified) |
 | `Blocked` | v2 root: ask the person, then carry on from the answer. A child or a v1 root escalates. |
 | Fan-in with a child that gave up | v2: implement again (see above). v1: escalate (`child_not_completed`) |
 | Fan-in with a halted (cancelled) child | Escalate (`child_not_completed`) |
@@ -119,7 +122,21 @@ The only ends are:
 
 A v2 root can pause for a plan decision, action approval, or guidance on an escalation. It returns `await_human` with a wait ID and the available choices. The client submits its decision to `POST /internal/brain/v1/workflows/respond`. A question waits until it is answered: there is no timeout unless the issue has a `wait-timeout:N` label or the flow definition sets one; only then does an unanswered wait halt with `wait_expired`. One limit remains: [run retention](Brain-Cell-Model#run-retention) deletes a run that sat idle past its retention window, and a question answered after that finds no run. A child escalates if a step requests approval.
 
+### The change is no longer verified
+
+A run can stop after its change was verified and reviewed, and its checkout can then be deleted or get a new commit. The client does not deliver that change. It answers `push`, `open_pull_request` or `merge` with `status: needs_revision`, and the cycle (engine 20 and later):
+
+1. goes back to `verify`, then through `sync`, `review` and `accept` as usual, and starts delivery again at `push`;
+2. counts it on the attempts that `verify`, `repair` and `sync` share;
+3. forgets what was decided about the earlier content: an approval of the action, an acceptance by a person, and a pull request that was opened with it.
+
+When those attempts run out, it asks the person with the reason `unverified_change`. `retry` verifies first; `abort` stops the work. Only a person answers this question, or the one with the reason `same_result_after_answer`, because an answer starts the attempts over: anything but `answered_by: user` is refused with `400 approval_requires_user`. A delivery that `failed` keeps its own attempts and is tried again.
+
 A denied or skipped push or pull request falls back to local merge. If the merge is denied and a pull request is already open, the cycle completes with that delivery. If no pull request was opened, it returns `not_delivered`.
+
+## Who may answer
+
+With a client that declares `marked_answers`, only the person answers this flow's questions: the plan, every approval, a stuck review and every "not done" question. An automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user` and the question stays open. A deadline changes nothing. An older client's automatic answers are taken as before, except at the two questions named above. The other flows' lists are on their pages.
 
 ## Inputs
 

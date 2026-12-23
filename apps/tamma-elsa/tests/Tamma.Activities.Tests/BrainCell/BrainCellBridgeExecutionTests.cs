@@ -339,6 +339,66 @@ public class BrainCellBridgeExecutionTests
         evs.Events.Last().Outcome.Should().Be("not_delivered");
     }
 
+    [TestCase("push")]
+    [TestCase("open_pull_request")]
+    [TestCase("merge")]
+    public async Task A_delivery_whose_change_is_not_verified_goes_back_to_verify_and_is_delivered(string found)
+    {
+        var r = await DriveToAsync("Resume with a new commit", found);
+        r = await NextAsync(r, found, Receipt(ReceiptStatus.NeedsRevision, notes: "git_action.unverified_change"));
+        r = await DeliverAsync(r);
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        (await EventsAsync(r.ElsaInstanceId)).Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.StageChanged && e.FromStage == found && e.ToStage == "verify");
+    }
+
+    [Test]
+    public async Task Only_a_person_starts_the_budget_over_when_the_change_stays_unverified()
+    {
+        var r = await DriveToAsync("Resume with a new commit", "push");
+        async Task<InternalCellDirectiveResponse> UnverifiedAsync(InternalCellDirectiveResponse at)
+            => await NextAsync(at, "push", Receipt(ReceiptStatus.NeedsRevision, notes: "git_action.unverified_change"));
+        async Task<InternalAwaitHuman> RefusedAsync(InternalCellDirectiveResponse at, string reason)
+        {
+            var wait = at.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+            wait.ReasonCode.Should().Be(reason);
+            foreach (var by in new AnsweredBy?[] { AnsweredBy.Auto, null })
+                foreach (var choice in new[] { "retry", "abort" })
+                {
+                    var refused = await Bridge(b => b.RespondAsync(RespondRequest(at, wait.WaitId, choice, answeredBy: by), default));
+                    (refused.StatusCode, refused.Error).Should().Be((400, "approval_requires_user"));
+                }
+            return wait;
+        }
+
+        r = await UnverifiedAsync(r);
+        while (r.Decision is InternalCellDecision.Execute)
+            r = await UnverifiedAsync(await DeliverAsync(r, until: "push"));
+        var asked = await RefusedAsync(r, DesktopCyclePolicy.UnverifiedChange);
+
+        // The person starts it over; the same thing straight after asks again, and that is theirs too.
+        r = await RespondAsync(r, asked.WaitId, "retry", answeredBy: AnsweredBy.User);
+        r = await UnverifiedAsync(await DeliverAsync(r, until: "push"));
+        await RefusedAsync(r, DesktopCyclePolicy.SameResultAfterAnswer);
+    }
+
+    /// <summary>From verify through every step to the end, or to <paramref name="until"/>.</summary>
+    private async Task<InternalCellDirectiveResponse> DeliverAsync(InternalCellDirectiveResponse r, string? until = null)
+    {
+        foreach (var (stage, receipt) in new[]
+                 {
+                     ("verify", Verified()), ("sync", Receipt(ReceiptStatus.Succeeded, changed: false)), ("review", Approved()), ("accept", Accepted()),
+                     ("push", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done)),
+                     ("open_pull_request", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done)),
+                     ("merge", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done)),
+                 })
+        {
+            ExpectExecute(r, stage);
+            if (stage == until) return r;
+            r = await NextAsync(r, stage, receipt);
+        }
+        return r;
+    }
+
     [Test]
     public async Task ClientSuspended_ResumeState_ReEmitsActiveStep()
     {
@@ -677,7 +737,7 @@ public class BrainCellBridgeExecutionTests
         r = await NextAsync(retried, "plan", Receipt(ReceiptStatus.NeedsRevision));
         var wait2 = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         wait2.ReasonCode.Should().Be(DesktopCyclePolicy.SameResultAfterAnswer);
-        var aborted = await RespondAsync(r, wait2.WaitId, "abort");
+        var aborted = await RespondAsync(r, wait2.WaitId, "abort", answeredBy: AnsweredBy.User);
         var escalate = aborted.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Subject.Directive;
         escalate.StageId.Should().Be("plan");
         escalate.ReasonCode.Should().Be("retries_exhausted");

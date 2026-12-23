@@ -38,7 +38,7 @@ public class DesktopRequirementsInitActivity : CodeActivity
             WaitTimeoutSeconds.GetOrDefault(context),
             protocolVersion,
             MaxRetries.GetOrDefault(context),
-            DesktopAssumptions.OfIssue(context));
+            DesktopAssumptions.OfIssue(context)?.Assumptions);
         RequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);
@@ -78,11 +78,7 @@ public class DesktopRequirementsPrepareStepActivity : Activity
         var state = DesktopRequirementsPolicy.Deserialize(RequirementsStateJson.Get(context));
         StageId.Set(context, state.Stage);
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RoundProperty] = state.Rounds;
-        // The approval's assumptions reach the bridge here, so a flow version that knows nothing of them needs no change.
-        if (state.Stage == DesktopRequirementsPolicy.Approve && state.PendingWait is not null && DesktopAssumptions.Json(state.Assumptions) is { } assumed)
-            context.WorkflowExecutionContext.Properties[DesktopAssumptions.WaitProperty] = assumed;
-        else
-            context.WorkflowExecutionContext.Properties.Remove(DesktopAssumptions.WaitProperty);
+        DesktopAssumptions.SetOnWait(context, state.Stage == DesktopRequirementsPolicy.Approve && state.PendingWait is not null ? state.Assumptions : null);
 
         if (state.IsTerminal)
         {

@@ -919,6 +919,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "accept_requires_user");
 
             var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
+            if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode) && request.AnsweredBy != AnsweredBy.User)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             if (!isCatalog && workflowId == DesktopRequirementsPolicy.WorkflowId
                 && choice == DesktopRequirementsPolicy.ChoiceProceed
                 && request.AnsweredBy == AnsweredBy.Auto)
@@ -934,8 +936,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 [DesktopStepMailbox.InputHumanWaitId] = request.WaitId!,
                 [DesktopStepMailbox.InputHumanChoice] = choice,
-                [DesktopStepMailbox.InputHumanAnsweredBy] = request.AnsweredBy == AnsweredBy.Auto || request.ReasonCode is not null ? "auto" : "user",
             };
+            // Left out when the client did not say: nobody downstream may take that for the person.
+            if (request.ReasonCode is not null || request.AnsweredBy is not null)
+                input[DesktopStepMailbox.InputHumanAnsweredBy] = request.ReasonCode is null && request.AnsweredBy == AnsweredBy.User ? "user" : "auto";
             // Triage, requirements, debug, catalog declarative flows, and waits with answer_stays_local
             // keep free-text answers on the computer; the cell keeps only the choice.
             if (directive.StageId != DesktopCyclePolicy.Accept && request.Answer is not null

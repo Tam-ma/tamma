@@ -32,7 +32,7 @@ The cell holds the steps, the counters, the hypothesis ids and the document hash
 
 ### The bug report and the assumptions
 
-What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). `intake` and `fix` can report `assumptions`; the cell keeps the list, shows it in every brief and sends it on `complete`. `verify` and `review` compare the fix with the original report, which they read on the computer, and with existing behaviour. Briefs say whether the person or the Orchestrator answered.
+What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). `intake` and `fix` can report `assumptions`; the cell keeps the list, shows it in every brief and sends it on `complete`. `verify` and `review` compare the fix with the original report, which they read on the computer, and with existing behaviour. A run that `desktop-coding` started has the original request in every brief instead, because the cell has it already. Briefs say whether the person, the Orchestrator or an unknown author answered.
 
 ### Evidence on every receipt
 
@@ -74,6 +74,19 @@ When the root-cause review runs out of rounds and the reviewer still asks for ch
 - Review stages may report `review_issues` (`{id, severity, category}`) for this.
 
 In `desktop-debug` the capped reviews are `root_cause_review` (when the rounds are used up) and the fix `review` (after 3 sends). Accepting the root cause goes on to the fix; accepting the fix completes the run with `fixed_with_follow_ups`. Verify rejections past the cap still escalate.
+
+## Who may answer
+
+| Question | The Orchestrator may pick | Only the person |
+|---|---|---|
+| The clarifying questions | `answer`, `proceed` | `escalate` |
+| Not reproduced | `more_info`, `no_repro` | `escalate` |
+| No root cause | `more_info` | `escalate` |
+| A step that keeps failing, comes back without evidence or is blocked | `retry` | `abort` |
+| A stuck fix review | `retry` with a direction | the rest |
+| A capped review, and filing an issue | nothing | everything |
+
+This holds for a client that declares `marked_answers`. Any other automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user` and the question stays open. A deadline changes nothing: when it passes, the run halts with `wait_expired`, except that an unanswered filing question leaves the issue not filed.
 
 ## Settings
 

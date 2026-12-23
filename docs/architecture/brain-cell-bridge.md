@@ -301,15 +301,41 @@ What Tamma chose where nobody stated a preference. Never part of the person's an
 | Where | Meaning |
 |---|---|
 | `issue.assumptions` on `start` | What was assumed before this run. |
-| `receipt.assumptions` on `next-step` | What this step assumed. In `desktop-requirements` the full list; elsewhere added to the run's list. |
-| `assumptions` on an `await_human` body | On the approval of `desktop-requirements` only. At the level of the wait, beside `question` and `questions`. **Never inside a question object**: a client that allows only `id`, `text` and `options` there cannot read the whole reply. |
-| `assumptions` on a `complete` body | The run's list, for the next workflow. |
+| `receipt.assumptions` on `next-step` | What this step assumed. Added to the run's list. Only the `write` step of `desktop-requirements` reports the full list, which replaces it, also when empty. |
+| `assumptions` on an `await_human` body | On the approval of `desktop-requirements`, the plan approval of `desktop-issue-cycle` and its final-acceptance question. The question text names the ones that may change existing behaviour. At the level of the wait, beside `question` and `questions`. **Never inside a question object**: a client that allows only `id`, `text` and `options` there cannot read the whole reply. |
+| `assumptions` on a `complete` body | The run's list, for the next workflow and to show the person. A run that asked for no approval shows it only here. |
 
 The cell always sends `description` and `keeps_existing`; the other keys are there when known. It reads the
 list without ever refusing the message: unknown keys are ignored, a plain string is a description, and
-an entry without `keeps_existing: true` counts as one that may change existing behaviour. At most 16 are
-kept. The field is left out when there is nothing in it, so an older client sees no change. The text is
+an entry without `keeps_existing: true` counts as one that may change existing behaviour. A list
+with entries of which none can be read counts as not sent. Secrets and personal data in the texts are redacted
+before they are stored. At most 16 are kept. The field is left out when there is nothing in it, so an older client sees no change. The text is
 in no log and no event. The gateway has to pass the field on in both directions.
+
+`answered_by` on `respond` decides who an answer is from: `user` is the person, `auto` the Orchestrator.
+Without it the author stays unknown, in the briefs, in `coding.deferred_by` (`unknown`) and in the events
+(no `answered_by`). It is never taken for the person.
+
+### Who may answer a wait (`marked_answers`, engine 20)
+
+A client that lists `marked_answers` in `capabilities` on `start` gets the coded Desktop flows' waits with
+`"orchestrator": true` on the options its Orchestrator may pick. The run keeps this, and its child runs have it too.
+Then an `auto` answer for any other option, or an answer without `answered_by`, is refused with
+`400 approval_requires_user`; the wait stays open and the client asks the person. The person may pick every option.
+
+| Flow | Options the Orchestrator may pick |
+|---|---|
+| `desktop-requirements` | `answer`, `change`, and `approve` only when no assumption may change existing behaviour |
+| `desktop-coding` | `retry`, except when a commit needs approval |
+| `desktop-debug` | `answer`, `proceed`, `more_info`, `no_repro`, `retry` |
+| `desktop-issue-cycle`, `desktop-subtask`, `desktop-triage` | none |
+
+So no automatic answer stops a run, approves or declines an action, or finishes work as done with open findings.
+A deadline changes none of this: when it passes, the wait takes its own expiry path.
+
+A client without `marked_answers` gets no marks, and these waits take the answers they always took. One rule
+holds for every client: the `desktop-issue-cycle` questions `unverified_change` and `same_result_after_answer`
+take only `answered_by: user`.
 
 ### The `debug` receipt (`desktop-debug`)
 

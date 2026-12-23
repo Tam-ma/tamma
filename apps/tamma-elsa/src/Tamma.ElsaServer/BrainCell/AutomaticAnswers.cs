@@ -38,17 +38,10 @@ public static class AutomaticAnswers
                 ("requirements_review", DesktopRequirementsPolicy.ChoiceApprove) => !MayChangeExisting(wait, assumptions),
                 _ => false,
             },
-            DesktopCodingPolicy.WorkflowId or DesktopDebugPolicy.WorkflowId => wait.WaitReasonCode switch
-            {
-                // The flow already decided that these are the person's: a critical finding, or a commit their rules hold back.
-                DesktopReviewProgress.StuckReason or DesktopReviewProgress.RoundCapReason or DesktopReviewSettle.ReasonPerson or "action_needs_approval" => false,
-                // The Orchestrator's own choice, or more work. Deferring other findings would skip the check for critical ones.
-                DesktopReviewSettle.ReasonApproval => option is DesktopReviewSettle.ChoiceApprove or DesktopReviewSettle.ChoiceRevise or DesktopLoopSettle.ChoiceRetry,
-                // Only a person approves an action.
-                _ when wait.WaitKind == "action_approval" => wait.ActionKey == DesktopFileIssue.ActionKey && option == DesktopFileIssue.ChoiceSkip,
-                _ => option is DesktopDebugPolicy.ChoiceRetry or DesktopDebugPolicy.ChoiceAnswer or DesktopDebugPolicy.ChoiceProceed
-                    or DesktopDebugPolicy.ChoiceMoreInfo or DesktopDebugPolicy.ChoiceNoRepro or DesktopDebugPolicy.ChoiceEscalate,
-            },
+            // More work only. Deferring findings finishes the work as done, and a commit the project's rules hold back is an approval.
+            DesktopCodingPolicy.WorkflowId => option == DesktopLoopSettle.ChoiceRetry && wait.WaitReasonCode != "action_needs_approval",
+            DesktopDebugPolicy.WorkflowId => option is DesktopDebugPolicy.ChoiceRetry or DesktopDebugPolicy.ChoiceAnswer
+                or DesktopDebugPolicy.ChoiceProceed or DesktopDebugPolicy.ChoiceMoreInfo or DesktopDebugPolicy.ChoiceNoRepro,
             _ => false,
         };
 

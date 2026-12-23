@@ -48,12 +48,24 @@ public class DesktopAssumptionsTests
     /// <summary>Nothing a client puts in the field refuses the step it came with.</summary>
     [TestCase("""{"status":"succeeded","assumptions":[{"about":"a","chose":"b","keeps_existing":true,"why":"c","new_key":{"x":1}}]}""", 1)]
     [TestCase("""{"status":"succeeded","assumptions":[{"description":"d","ask_id":7,"keeps_existing":"yes","changes":null}]}""", 1)]
-    [TestCase("""{"status":"succeeded","assumptions":[{},null,3,"",{"why":"only why"}]}""", 0)]
+    [TestCase("""{"status":"succeeded","assumptions":[{},null,3,"",{"why":"only why"}]}""", null)]
+    [TestCase("""{"status":"succeeded","assumptions":[]}""", 0)]
     [TestCase("""{"status":"succeeded","assumptions":"none"}""", null)]
     [TestCase("""{"status":"succeeded","assumptions":null}""", null)]
     [TestCase("""{"status":"succeeded"}""", null)]
     public void A_receipt_is_read_whatever_the_list_holds(string json, int? kept)
         => (BrainCellWire.Deserialize<StepReceipt>(json).Assumptions?.Count).Should().Be(kept);
+
+    [Test]
+    public void Secrets_and_personal_data_are_redacted_in_every_text_before_it_is_kept()
+    {
+        const string secret = "ghp_abcdefghijklmnop0123456789";
+        var json = $$"""[{"description":"{{new string('d', 280)}} {{secret}}","about":"mail jo@example.com","chose":"Bearer abc.def","changes":"/Users/jo/app","why":"sk-ant-abc123","ask_id":"{{secret}}"},"postgres://u:p@db/x"]""";
+        var kept = A.Json(Read(json))!;
+        kept.Should().Contain("[REDACTED").And.NotContainAny("ghp_", "jo@example", "abc.def", "/Users/jo", "sk-ant-", "u:p@");
+        Read(json)[0].AskId.Should().BeNull();
+        A.Json(A.Read(kept)).Should().Be(kept, "reading it again changes nothing");
+    }
 
     [Test]
     public void The_same_question_or_subject_is_updated_not_added()
@@ -80,7 +92,7 @@ public class DesktopAssumptionsTests
         s.PendingWait!.Question.Should().Contain("header row").And.NotContain("separator");
         s.Assumptions.Should().HaveCount(2);
 
-        var many = "[" + string.Join(",", Enumerable.Range(0, A.MaxCount).Select(i => $$"""{"description":"{{i}} {{new string('d', 280)}}"}""")) + "]";
+        var many = "[" + string.Join(",", Enumerable.Range(0, A.MaxCount).Select(i => $$"""{"description":"{{i}} {{Words(280)}}"}""")) + "]";
         Requirements(many).PendingWait!.Question.Length.Should().BeLessThanOrEqualTo(1_000, "the gateway refuses a longer question");
         Requirements(many).PendingWait!.Question.Should().EndWith("more.");
 
@@ -88,12 +100,60 @@ public class DesktopAssumptionsTests
     }
 
     [Test]
-    public void A_step_reports_the_full_list_so_an_answered_assumption_goes_away_and_none_reported_keeps_it()
+    public void Only_the_write_step_replaces_the_list_and_an_unreadable_one_never_does()
     {
         var s = R.Advance(R.Initial() with { Stage = R.Incorporate }, W.OutcomeSucceeded, Receipt(Two));
-        s = R.Advance(s, W.OutcomeSucceeded, """{"status":"succeeded","requirements":{"verdict":"proceed"}}""");
         s.Assumptions.Should().HaveCount(2);
-        R.Advance(s with { Stage = R.Incorporate }, W.OutcomeSucceeded, Receipt("[]")).Assumptions.Should().BeEmpty();
+        foreach (var stage in new[] { R.Assess, R.Ask, R.Incorporate, R.Write })
+            foreach (var unreadable in new[] { "null", "\"none\"", "{}", "[{}, 3]" })
+                R.Advance(s with { Stage = stage }, W.OutcomeSucceeded, Receipt(unreadable)).Assumptions.Should().HaveCount(2, $"{unreadable} at {stage}");
+        foreach (var stage in new[] { R.Assess, R.Ask, R.Incorporate })
+        {
+            R.Advance(s with { Stage = stage }, W.OutcomeSucceeded, Receipt("[]")).Assumptions.Should().HaveCount(2, stage);
+            R.Advance(s with { Stage = stage }, W.OutcomeSucceeded, Receipt("""["Dates stay in UTC."]""")).Assumptions.Should().HaveCount(3, stage);
+        }
+        R.Advance(s with { Stage = R.Write }, W.OutcomeSucceeded, Receipt("""["Dates stay in UTC."]""")).Assumptions.Should().ContainSingle();
+        R.Advance(s with { Stage = R.Write }, W.OutcomeSucceeded, Receipt("[]")).Assumptions.Should().BeEmpty();
+    }
+
+    // ── what the work assumed reaches the person ────────────────────────
+
+    [Test]
+    public void The_plan_approval_and_final_acceptance_call_out_what_changes_existing_behaviour()
+    {
+        var plan = C.Advance(Cycle("tamma:docs", labels: "plan-approval"), W.OutcomeSucceeded,
+            """{"status":"succeeded","assumptions":["The old endpoint goes away."]}""");
+        plan.PendingWait!.Question.Should().Contain("header row").And.Contain("The old endpoint goes away.").And.NotContain("separator");
+
+        // Final acceptance asks the person only when it did not pass: no question is added for the assumptions.
+        var accept = Cycle("tamma:docs") with { Stage = C.Accept, Replanned = true, Attempts = new Dictionary<string, int> { [C.BudgetKey(C.Accept)] = 99 } };
+        foreach (var outcome in new[] { W.OutcomeFailed, W.OutcomeBlocked })
+        {
+            var asked = C.Advance(accept, outcome, $$"""{"status":"failed","notes":"{{new string('n', 2_000)}}"}""").PendingWait!;
+            asked.Question.Should().Contain("Final acceptance").And.Contain("header row");
+            asked.Question.Length.Should().BeLessThanOrEqualTo(1_000);
+        }
+
+        var many = Enumerable.Range(0, A.MaxCount).Select(i => new Assumption { Description = $"{i} " + Words(A.MaxTextChars - 4) }).ToList();
+        for (var used = 0; used <= 900; used += 50)
+            (used + A.ChangesNote(many, used).Length).Should().BeLessThanOrEqualTo(1_000, "the gateway refuses a longer question");
+        A.ChangesNote(many, 900).Should().Contain("16 thing(s)");
+    }
+
+    [Test]
+    public void Every_flow_that_completes_reports_what_its_steps_assumed()
+    {
+        const string receipt = """{"status":"succeeded","assumptions":["The old endpoint goes away."]}""";
+        foreach (var stage in new[] { C.Plan, C.Implement })
+            C.TerminalDirective(C.Advance(Cycle("tamma:docs") with { Stage = stage }, W.OutcomeSucceeded, receipt) with { Stage = C.Complete, PendingWait = null })
+                .AssumptionsJson.Should().Contain("The old endpoint goes away.", stage);
+        foreach (var stage in new[] { K.Design, K.Green })
+            K.TerminalDirective(K.Advance(Coding() with { Stage = stage }, W.OutcomeSucceeded, receipt) with { Stage = K.Complete, PendingWait = null })
+                .AssumptionsJson.Should().Contain("The old endpoint goes away.", stage);
+        D.TerminalDirective(D.Advance(D.Initial() with { Stage = D.Fix }, W.OutcomeSucceeded, receipt) with { Stage = D.Complete, PendingWait = null })
+            .AssumptionsJson.Should().Contain("The old endpoint goes away.");
+        T.TerminalDirective(T.Advance(T.Initial(T.SafeIssueJson(Issue("x")), "v2") with { Stage = T.Fold }, W.OutcomeSucceeded, receipt) with { Stage = T.Complete, PendingWait = null })
+            .AssumptionsJson.Should().Contain("The old endpoint goes away.");
     }
 
     [Test]
@@ -167,7 +227,13 @@ public class DesktopAssumptionsTests
         var child = K.Initial(BrainCellWire.Serialize(revision), isChild: true);
         Judged(K.StepFor(child with { Stage = K.SelfReview }).Brief);
 
-        Children(K.FanOutJsonFor(child with { Stage = K.Debug })!).Single().Assumptions.Should().HaveCount(2);
+        // The debug child: the request in its own field, whole, whatever the failure notes push out of the summary.
+        var bug = Children(K.FanOutJsonFor(child with { Stage = K.Debug, LastNotes = new string('n', 4_000) })!).Single();
+        bug.Assumptions.Should().HaveCount(2);
+        bug.OriginalRequest.Should().Be(Request);
+        Children(K.FanOutJsonFor(Coding() with { Stage = K.Debug })!).Single().OriginalRequest.Should().Be(Request);
+        foreach (var stage in new[] { D.Intake, D.Fix, D.Verify, D.Review })
+            D.StepFor(D.Initial(originalRequest: bug.OriginalRequest) with { Stage = stage }).Brief.Should().Contain(Request, stage);
     }
 
     [Test]
@@ -187,6 +253,7 @@ public class DesktopAssumptionsTests
 
     [TestCase(DesktopLoopSettle.ByPerson, "person")]
     [TestCase(Orchestrator, "Orchestrator")]
+    [TestCase(DesktopLoopSettle.ByUnknown, "unknown author")]
     public void The_author_of_an_answer_stays_with_it(string by, string name)
     {
         var plan = C.Advance(Cycle("tamma:docs", labels: "plan-approval"), W.OutcomeSucceeded, """{"status":"succeeded"}""");
@@ -209,6 +276,22 @@ public class DesktopAssumptionsTests
         T.StepFor(triage).Brief.Should().Contain($"Fold the {name}'s answers").And.Contain($"answers to the clarifying questions: the {name}");
     }
 
+    [TestCase("user", DesktopLoopSettle.ByPerson)]
+    [TestCase("auto", Orchestrator)]
+    [TestCase(null, DesktopLoopSettle.ByUnknown)]
+    [TestCase("", DesktopLoopSettle.ByUnknown)]
+    [TestCase("someone", DesktopLoopSettle.ByUnknown)]
+    public void Only_user_is_the_person(string? wire, string by) => DesktopAuthors.From(wire).Should().Be(by);
+
+    [Test]
+    public void An_unknown_authors_approval_approves_no_assumption()
+    {
+        var plan = C.Advance(Cycle("tamma:docs", labels: "plan-approval"), W.OutcomeSucceeded, """{"status":"succeeded"}""");
+        var brief = C.StepFor(C.ApplyHumanResponse(plan, false, "approve", "Fine.", DesktopLoopSettle.ByUnknown) with { Stage = C.Review }).Brief;
+        brief.Should().Contain("answer at plan: the unknown author").And.Contain("do not take that for the person, or for an approval of an assumption")
+            .And.Contain("Tamma chose these. The person did not say them.").And.Contain("header row");
+    }
+
     [Test]
     public void A_direction_the_orchestrator_wrote_is_not_recorded_as_the_persons()
     {
@@ -225,8 +308,9 @@ public class DesktopAssumptionsTests
     {
         var most = Enumerable.Range(0, A.MaxCount).Select(i => new Assumption
         {
-            Description = new string('d', A.MaxTextChars), About = i + new string('a', A.MaxAboutChars - 2), AskId = new string('q', 62) + i,
-            Chose = new string('c', A.MaxTextChars), Changes = new string('x', A.MaxTextChars), Why = new string('w', A.MaxTextChars),
+            // Words, not one long run of letters: that would be redacted as a secret.
+            Description = Words(A.MaxTextChars), About = i + Words(A.MaxAboutChars - 2), AskId = string.Concat(Enumerable.Repeat("q-", 31)) + i,
+            Chose = Words(A.MaxTextChars), Changes = Words(A.MaxTextChars), Why = Words(A.MaxTextChars),
         }).ToList();
         var issue = BrainCellWire.Serialize(new IssueContext
         {
@@ -286,6 +370,8 @@ public class DesktopAssumptionsTests
         [{"description":"Exports stay comma separated.","about":"separator","ask_id":"r1q1","chose":"comma","keeps_existing":true,"why":"as today"},
          {"description":"Exports get a header row.","about":"header row","chose":"add one","keeps_existing":false,"changes":"exports had no header","why":"the importer needs it"}]
         """;
+
+    private static string Words(int length) => string.Concat(Enumerable.Repeat("word ", length)).Substring(0, length - 1) + "x";
 
     private static List<Assumption> Read(string json) => A.Of($$"""{"assumptions":{{json}}}""")!;
 

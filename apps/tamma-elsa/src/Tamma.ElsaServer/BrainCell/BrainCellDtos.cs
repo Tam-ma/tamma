@@ -912,7 +912,7 @@ public sealed class CodingResult
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FixWhen { get; init; }
 
-    /// <summary>With <see cref="DeferredAs"/>: <c>orchestrator</c> or <c>person</c>.</summary>
+    /// <summary>With <see cref="DeferredAs"/>: <c>orchestrator</c>, <c>person</c>, or <c>unknown</c> when the client did not say who answered.</summary>
     [JsonPropertyName("deferred_by")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DeferredBy { get; init; }

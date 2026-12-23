@@ -134,6 +134,8 @@ public class DesktopCyclePrepareStepActivity : Activity
     {
         var state = DesktopCyclePolicy.Deserialize(CycleStateJson.Get(context));
         StageId.Set(context, state.Stage);
+        DesktopAssumptions.SetOnWait(context, state.PendingWait is { } open && DesktopCyclePolicy.ShowsAssumptions(state.Stage, open.Kind)
+            ? DesktopCyclePolicy.ParseIssue(state.IssueJson).Assumptions : null);
 
         if (state.IsTerminal)
         {

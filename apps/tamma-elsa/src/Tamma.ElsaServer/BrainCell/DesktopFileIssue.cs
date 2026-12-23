@@ -176,7 +176,7 @@ public static class DesktopFileIssue
         var rest = new StringBuilder();
         rest.Append("\n## What was tried\n").Append(string.IsNullOrWhiteSpace(tried) ? "Not recorded." : Inert(tried, MaxTriedChars)).Append('\n');
         rest.Append("\n## Decision\nDeferred as ").Append(Words(kind)).Append(" by the ")
-            .Append(by == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
+            .Append(DesktopAuthors.Name(by))
             .Append(when == DesktopFindingRisk.WhenFixNext ? ", to be fixed next" : ", for the backlog").Append(".\n");
         if (settle.Loop?.Rationale is { Length: > 0 } rationale) rest.Append("\nReason:\n").Append(Fenced(FenceText(rationale, MaxRationaleChars)));
         if (!string.IsNullOrWhiteSpace(suggestedFix)) rest.Append("\n## Suggested fix\n").Append(Fenced(FenceText(suggestedFix, MaxFixChars)));
