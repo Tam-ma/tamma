@@ -5,7 +5,7 @@
 | **Definition ID** | `testing-pipeline` (was `testing` on the old wiki) |
 | **Class** | `TestingWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/TestingWorkflow.cs` |
-| **Started by** | [CI With Debug Retry](Workflow-CI-With-Debug-Retry) (`CiWithDebugRetryWorkflow.cs:115`), [TDD Cycle](Workflow-TDD-Cycle) (once per cycle, on the pushed commit), [Debugging](Workflow-Debugging) (`DebuggingWorkflow.cs:702`, `:839`) and [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:468`, `:486`). All wait for completion. |
+| **Started by** | [CI With Debug Retry](Workflow-CI-With-Debug-Retry) (`CiWithDebugRetryWorkflow.cs:110`), [TDD Cycle](Workflow-TDD-Cycle) (once per cycle, on the pushed commit), [Debugging](Workflow-Debugging) (`DebuggingWorkflow.cs:702`, `:855`) and [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:474`, `:495`). All wait for completion. |
 | **Waits** | `WaitForCIResultsActivity` until CI reports or 30 minutes pass; `WaitForAgentRunActivity` while the auto-fix runs in the customer's runner (30 minutes) |
 
 Line references without a path point into the source file above.
@@ -37,7 +37,7 @@ Triggers CI on a branch, waits for the result, and runs the quality gate. CI's o
    - **CI Ran On The Fix Commit?** (line 500). CI's `headSha` must equal the fix commit. Another or an unknown commit → escalate `ci-sha-mismatch`. Otherwise evaluate again, with the same outcomes as step 4.
 6. **Escalation.** All escalation paths emit `GATE.ESCALATED.FAILED` (line 681) and finish with `passed = false`, `escalated = true` and the reason.
 
-Every step with more than one way in goes through a first-branch join (`FlowJoins.WaitAny`, line 966), so an escalation or gate-failed step runs whichever path reaches it.
+Every step with more than one way in goes through a first-branch join (`FlowJoins.WaitAny`, line 955), so an escalation or gate-failed step runs whichever path reaches it.
 
 ## Numbers CI did not report
 

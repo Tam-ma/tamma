@@ -345,9 +345,11 @@ hard stop, never a wait a human can approve past).
 
 ### G6 — `ReviewFixWorkflow`: applies code changes with no gate, and is currently unreachable
 
+> **Closed.** The workflow was removed in #612 and its code-index step in #844. The text
+> below describes it as it was.
+
 **What it takes.** `ApplyReviewFixesActivity` (`ReviewFixWorkflow.cs:291`) applies
-LLM-generated fixes and `UpdateCodeIndexActivity` (`:343`) re-indexes them. No acceptance
-step exists on any edge.
+LLM-generated fixes and then re-indexed them. No acceptance step existed on any edge.
 
 **Also true, and it changes the priority.** No workflow in the tree dispatches
 `"review-fix"` — the string appears only at its own `builder.DefinitionId`

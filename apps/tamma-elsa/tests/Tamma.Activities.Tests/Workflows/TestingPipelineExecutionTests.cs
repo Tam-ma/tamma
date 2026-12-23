@@ -319,7 +319,6 @@ public class TestingPipelineExecutionTests
         {
             ["Tamma:ApiUrl"] = "http://tamma.test",
             ["Engine:CallbackUrl"] = "http://engine.test",
-            ["Tamma:KbApiUrl"] = "http://tamma.test",
         }).Build();
         services.AddSingleton<IConfiguration>(config);
 
