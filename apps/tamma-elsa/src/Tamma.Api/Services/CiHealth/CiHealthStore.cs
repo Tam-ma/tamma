@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Tamma.Api.Services.AgentDispatch;
 using Tamma.Core.CiHealth;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -18,6 +19,9 @@ public interface ICiHealthStore
 
     /// <summary>Pull requests Tamma merged into this repo recently, with their merge commits.</summary>
     Task<IReadOnlyList<TammaMerge>> RecentTammaMergesAsync(Guid tenantId, string repository, CancellationToken ct = default);
+
+    /// <summary>True once Tamma has started an agent run on this repository.</summary>
+    Task<bool> HasTammaRunAsync(Guid tenantId, string repository, CancellationToken ct = default);
 }
 
 /// <summary>The merge hold: Tamma does not merge into a repo while its main is red.</summary>
@@ -105,6 +109,23 @@ public sealed class CiHealthStore : ICiHealthStore, ICiMergeHold
             if (!string.IsNullOrEmpty(sha) && pr > 0) merges.Add(new TammaMerge(sha, pr));
         }
         return merges;
+    }
+
+    public async Task<bool> HasTammaRunAsync(Guid tenantId, string repository, CancellationToken ct = default)
+    {
+        long? cursor = null;
+        for (var read = 0; read < MaxEvents; read += PageSize)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (page, _) = await _events.QueryEventsAsync(
+                tenantId, AgentDispatchEventTypes.RunTriggeredSuccess, typeIsPrefix: false,
+                correlationId: null, actor: null, from: null, to: null,
+                cursor: cursor, limit: PageSize).ConfigureAwait(false);
+            if (page.Any(e => RepoMatches(ReadString(e.Tags, "repo"), repository))) return true;
+            if (page.Count < PageSize) return false;
+            cursor = page.Min(e => e.SequenceNumber);
+        }
+        return false;
     }
 
     public async Task<bool> IsHeldAsync(Guid? tenantId, string repository, int issueNumber, CancellationToken ct = default)

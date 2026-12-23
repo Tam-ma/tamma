@@ -129,7 +129,6 @@ jobs:
           TAMMA_GITHUB_OWNER: ${{ vars.TAMMA_GITHUB_OWNER }}
           TAMMA_GITHUB_REPO: ${{ vars.TAMMA_GITHUB_REPO }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          TAMMA_SERVICE_API_KEY: ${{ secrets.TAMMA_SERVICE_API_KEY }}
         run: bash scripts/deploy/render-prod-env.sh "$RUNNER_TEMP/prod.env"
 
       # Made by flow-relay-api-key.yml and kept on the server.

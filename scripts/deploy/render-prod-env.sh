@@ -41,7 +41,6 @@ OPTIONAL=(
   TAMMA_GITHUB_OWNER
   TAMMA_GITHUB_REPO
   ANTHROPIC_API_KEY
-  TAMMA_SERVICE_API_KEY
 )
 
 # Same for every production deploy.
@@ -68,8 +67,11 @@ ON_SERVER=(
 # Derived from the secrets above, so no extra GitHub secret is needed.
 #   INTELLIGENCE_SERVICE_TOKEN: the shared secret the API sends to the
 #   intelligence sidecar (HMAC-SHA256 of a fixed label under JWT_SECRET).
+#   TAMMA_ENGINE_API_KEY: the key the workflow engine signs in to the API with
+#   (tamma_sk_ and an HMAC of its own label).
 DERIVED=(
   INTELLIGENCE_SERVICE_TOKEN
+  TAMMA_ENGINE_API_KEY
 )
 
 case "${1:-}" in
@@ -142,10 +144,18 @@ if [ "${#errors[@]}" -gt 0 ]; then
   exit 1
 fi
 
-INTELLIGENCE_SERVICE_TOKEN=$(printf '%s' 'tamma-intelligence-server-v1' \
-  | openssl dgst -sha256 -hmac "$JWT_SECRET" -r | cut -d' ' -f1)
+# derive LABEL: HMAC-SHA256 of the label under JWT_SECRET, as 64 hex characters.
+derive() {
+  printf '%s' "$1" | openssl dgst -sha256 -hmac "$JWT_SECRET" -r | cut -d' ' -f1
+}
+INTELLIGENCE_SERVICE_TOKEN=$(derive 'tamma-intelligence-server-v1')
 if ! [[ "$INTELLIGENCE_SERVICE_TOKEN" =~ ^[0-9a-f]{64}$ ]]; then
   echo "::error::could not derive INTELLIGENCE_SERVICE_TOKEN" >&2
+  exit 1
+fi
+TAMMA_ENGINE_API_KEY="tamma_sk_$(derive 'tamma-engine-api-key-v1')"
+if ! [[ "$TAMMA_ENGINE_API_KEY" =~ ^tamma_sk_[0-9a-f]{64}$ ]]; then
+  echo "::error::could not derive TAMMA_ENGINE_API_KEY" >&2
   exit 1
 fi
 

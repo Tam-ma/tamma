@@ -15,7 +15,7 @@ Tamma never pushes to main. Every change is a pull request that a person merges.
 
 ## Who starts it
 
-A finished GitHub `workflow_run` webhook from a **push to the default branch** goes to the API's ci-health detector. Pull request runs, runs on other branches and Tamma's own dispatched agent runs are ignored. The detector does the rule-based steps itself (rerun, flake record, `main_red`) and starts this workflow only for the steps that need a model or an agent.
+A finished GitHub `workflow_run` webhook from a **push to the default branch** goes to the API's ci-health detector. Pull request runs, runs on other branches and Tamma's own dispatched agent runs are ignored. So is a repository on which Tamma has not yet started an agent run (`AGENT_DISPATCH.RUN_TRIGGERED.SUCCESS`): there is no rerun, no issue and no model call. The detector does the rule-based steps itself (rerun, flake record, `main_red`) and starts this workflow only for the steps that need a model or an agent.
 
 ## Flow
 

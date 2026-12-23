@@ -94,8 +94,31 @@ if ! grep -qF "if: startsWith(github.ref, 'refs/tags/qa-')" .github/workflows/do
   fail=1
 fi
 
+# The engine gets the API's address and its key under the names its code reads,
+# and the API gets the same key.
+# service_env FILE SERVICE: that service's block of the compose file.
+service_env() {
+  awk -v s="  $2:" '$0 == s { on = 1; next } on && /^  [^ #]/ { exit } on' "$1"
+}
+expect_env() { # FILE SERVICE LINE
+  if ! service_env "$1" "$2" | grep -qF -- "      $3"; then
+    echo "::error::$1: $2 must set $3"
+    fail=1
+  fi
+}
+for line in 'Engine__CallbackUrl: http://tamma-api:3100' 'Tamma__ApiUrl: http://tamma-api:3100'; do
+  expect_env docker/docker-compose.yml elsa-server "$line"
+done
+for f in "${COMPOSE_FILES[@]}"; do
+  # shellcheck disable=SC2016
+  expect_env "$f" elsa-server 'Tamma__ApiToken: ${TAMMA_ENGINE_API_KEY:?'
+  # shellcheck disable=SC2016
+  expect_env "$f" tamma-api 'Tamma__EngineApiKey: ${TAMMA_ENGINE_API_KEY:?'
+done
+
 # The render step derives INTELLIGENCE_SERVICE_TOKEN (the sidecar's service
-# auth) from JWT_SECRET; check a dry run with dummy values produces one.
+# auth) and TAMMA_ENGINE_API_KEY (the engine's key for the API) from JWT_SECRET;
+# check a dry run with dummy values produces both, from different labels.
 dry=$(mktemp -d)
 b64=$(head -c 32 /dev/zero | base64)
 if env -i PATH="$PATH" POSTGRES_PASSWORD=x GITHUB_APP_ID=1 GITHUB_WEBHOOK_SECRET=x \
@@ -107,6 +130,14 @@ if env -i PATH="$PATH" POSTGRES_PASSWORD=x GITHUB_APP_ID=1 GITHUB_WEBHOOK_SECRET
     bash "$RENDER" "$dry/prod.env" >/dev/null; then
   if ! grep -qE '^INTELLIGENCE_SERVICE_TOKEN=[0-9a-f]{64}$' "$dry/prod.env"; then
     echo "::error::$RENDER did not derive a 64-hex INTELLIGENCE_SERVICE_TOKEN"
+    fail=1
+  fi
+  if ! grep -qE '^TAMMA_ENGINE_API_KEY=tamma_sk_[0-9a-f]{64}$' "$dry/prod.env"; then
+    echo "::error::$RENDER did not derive TAMMA_ENGINE_API_KEY"
+    fail=1
+  fi
+  if [ "$(grep -ohE '[0-9a-f]{64}$' "$dry/prod.env" | sort -u | wc -l)" -ne 2 ]; then
+    echo "::error::$RENDER must derive two different values"
     fail=1
   fi
 else

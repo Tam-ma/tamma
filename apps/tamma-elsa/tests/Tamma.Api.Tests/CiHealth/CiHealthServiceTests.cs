@@ -41,6 +41,10 @@ public sealed class CiHealthServiceTests
 
         public Task<IReadOnlyList<TammaMerge>> RecentTammaMergesAsync(Guid tenantId, string repository, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<TammaMerge>>(Merges);
+
+        public bool HasTammaRun { get; set; } = true;
+        public Task<bool> HasTammaRunAsync(Guid tenantId, string repository, CancellationToken ct = default)
+            => Task.FromResult(HasTammaRun);
     }
 
     private sealed class FakeStarter : ICiHealthWorkflowStarter
@@ -95,6 +99,33 @@ public sealed class CiHealthServiceTests
 
     private Task Handle(int attempt, string conclusion) =>
         _service.HandleAsync(Tenant, Run(attempt, conclusion), "main", _driver.Object);
+
+    [Test]
+    public async Task A_repository_without_a_Tamma_run_is_left_alone()
+    {
+        _store.HasTammaRun = false;
+
+        await Handle(1, "failure");
+        await Handle(2, "failure");
+
+        _store.Appended.Should().BeEmpty();
+        _starter.Started.Should().BeEmpty();
+        _actions.VerifyNoOtherCalls();
+        _client.VerifyNoOtherCalls();
+    }
+
+    [TestCase("o/r", true)]
+    [TestCase("O/R", true)]
+    [TestCase("o/other", false)]
+    public async Task A_Tamma_run_is_an_agent_run_dispatched_on_that_repository(string repository, bool expected)
+    {
+        var events = new Mock<Tamma.Data.Repositories.IEventRepository>();
+        events.Setup(e => e.QueryEventsAsync(Tenant, "AGENT_DISPATCH.RUN_TRIGGERED.SUCCESS", false,
+                null, null, null, null, null, It.IsAny<int>(), It.IsAny<bool>()))
+            .ReturnsAsync((new[] { new DomainEvent { Tags = "{\"repo\":\"o/r\"}" } }, (int?)null));
+
+        (await new CiHealthStore(events.Object).HasTammaRunAsync(Tenant, repository)).Should().Be(expected);
+    }
 
     [Test]
     public async Task First_failure_reruns_failed_jobs_once_and_keeps_the_log_tail()

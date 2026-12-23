@@ -30,6 +30,7 @@ public sealed class ElsaCiHealthWorkflowStarter : ICiHealthWorkflowStarter
 /// branch. It does the cheap, rule-based part itself and starts the <c>ci-health</c>
 /// workflow for the parts that need a model or an agent:
 /// <list type="bullet">
+///   <item>A repository Tamma has not run an agent on: nothing.</item>
 ///   <item>First failure: stand down if a person is on it, else rerun the failed jobs once.</item>
 ///   <item>The rerun passes: record one flake per job that failed. A job with 3 flakes in
 ///     14 days starts a quarantine (once per job, ever).</item>
@@ -79,6 +80,9 @@ public sealed class CiHealthService
         }
 
         if (!CiHealthDecider.IsFailure(run.Conclusion)) return;
+
+        // A repository Tamma never ran on is left alone: no rerun, no issue, no model call.
+        if (!await _store.HasTammaRunAsync(tenantId, run.Repository, ct).ConfigureAwait(false)) return;
 
         var action = CiHealthDecider.OnFailure(run, ledger);
         switch (action)

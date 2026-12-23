@@ -258,6 +258,22 @@ if [ "${TARGET}" = "localhost" ]; then
   fi
 fi
 
+# The workflow engine reaches the API with its own key (local only: the check
+# runs in the engine's container, so the key never leaves it).
+if [ "${TARGET}" = "localhost" ]; then
+  ENGINE_ID=$(docker ps -q --filter label=com.docker.compose.service=elsa-server 2>/dev/null | head -1)
+  ENGINE_STATUS="000"
+  [ -n "${ENGINE_ID}" ] && ENGINE_STATUS=$(bash "$(dirname "$0")/docker/engine-api-check.sh" "${ENGINE_ID}")
+  if [ "${ENGINE_STATUS}" = "204" ]; then
+    PASS=$((PASS + 1))
+    printf "  ${GREEN}PASS${RESET}  %-55s  HTTP %s\n" "engine → API with its key" "${ENGINE_STATUS}"
+  else
+    FAIL=$((FAIL + 1))
+    RESULTS+=("engine → API with its key — got ${ENGINE_STATUS}, expected 204")
+    printf "  ${RED}FAIL${RESET}  %-55s  HTTP %s (expected 204)\n" "engine → API with its key" "${ENGINE_STATUS}"
+  fi
+fi
+
 # ---------------------------------------------------------------------------
 header "Story 17-1: Tenant Model"
 
