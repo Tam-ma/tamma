@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.LlmCall;
@@ -22,7 +23,8 @@ public class TammaApiClientTests
 {
     private static TammaApiClient BuildClient(
         StubHttpMessageHandler handler,
-        IDictionary<string, string?>? config = null)
+        IDictionary<string, string?>? config = null,
+        ILogger<TammaApiClient>? logger = null)
     {
         var http = new HttpClient(handler) { BaseAddress = null };
         var cfg = new ConfigurationBuilder()
@@ -31,7 +33,7 @@ public class TammaApiClientTests
                 ["Tamma:ApiUrl"] = "http://tamma.test",
             })
             .Build();
-        return new TammaApiClient(http, NullLogger<TammaApiClient>.Instance, cfg);
+        return new TammaApiClient(http, logger ?? NullLogger<TammaApiClient>.Instance, cfg);
     }
 
     [Test]
@@ -54,6 +56,32 @@ public class TammaApiClientTests
         var result = await client.GetProviderHealthAsync("anthropic");
 
         result.Should().BeNull();
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task AFailedAgentRunCall_LogsTheExceptionType_NeverItsText(bool dispatch)
+    {
+        const string theirText = "made-up text an agent wrote";
+        var logger = new LineLogger();
+        var client = BuildClient(new StubHttpMessageHandler(new HttpRequestException(theirText)), logger: logger);
+
+        if (dispatch)
+            (await client.DispatchAgentRunAsync("acme/app", new AgentDispatchRunApiRequest())).Should().BeNull();
+        else
+            (await client.CollectAgentResultsAsync("acme/app", 5, new CollectAgentRunApiRequest())).Should().BeNull();
+
+        var line = logger.Lines.Should().ContainSingle().Subject;
+        line.Should().Contain(nameof(HttpRequestException)).And.NotContain(theirText);
+    }
+
+    private sealed class LineLogger : ILogger<TammaApiClient>
+    {
+        public List<string> Lines { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? ex, Func<TState, Exception?, string> format)
+            => Lines.Add($"{format(state, ex)} {ex}");
     }
 
     [Test]
