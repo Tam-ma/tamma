@@ -1135,6 +1135,9 @@ public static class EngineEndpoints
             Type = "CYCLE.RESULT",
             TenantId = tc.TenantId,
             IssueNumber = req.IssueNumber,
+            // Who may read the result depends on the repository it names.
+            Tags = string.IsNullOrWhiteSpace(req.Repository) ? "{}"
+                : JsonSerializer.Serialize(new { repository = req.Repository.Trim() }),
             Data = JsonSerializer.Serialize(new
             {
                 exitReason = req.ExitReason,

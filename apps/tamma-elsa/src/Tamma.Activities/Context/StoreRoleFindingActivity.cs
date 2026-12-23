@@ -80,7 +80,7 @@ public class StoreRoleFindingActivity : TammaAsyncActivity
 
         try
         {
-            var httpClient = httpClientFactory.CreateClient();
+            var httpClient = EngineApiClient.ForRun(httpClientFactory, context);
 
             var response = await httpClient.PostAsJsonAsync(
                 $"{callbackUrl.TrimEnd('/')}/api/engine/store-context",

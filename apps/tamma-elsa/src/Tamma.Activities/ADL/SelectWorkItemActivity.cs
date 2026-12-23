@@ -161,7 +161,7 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
             {
                 // Story 18-4 AC5: the installation settings are read on every pass, so a
                 // change applies to the next selection without restarting the loop.
-                var tenant = CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context));
+                var tenant = EngineApiClient.TenantOf(context, TenantId.GetOrDefault(context));
                 var settingsClient = context.GetService<IRunSettingsClient>()
                     ?? BuildSettingsClient(httpClientFactory, configuration, tenant);
                 var settingsRead = settingsClient is null
@@ -293,9 +293,7 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
         var callbackUrl = configuration?["Engine:CallbackUrl"];
         if (string.IsNullOrWhiteSpace(callbackUrl)) callbackUrl = configuration?["Tamma:ApiUrl"];
         if (string.IsNullOrWhiteSpace(callbackUrl) || httpClientFactory is null) return null;
-        var http = httpClientFactory.CreateClient("tamma-engine");
-        if (tenant is not null)
-            http.DefaultRequestHeaders.Add("X-Tenant-Id", tenant);
+        var http = EngineApiClient.ForTenant(httpClientFactory, tenant);
         return new HttpRunSettingsClient(http, callbackUrl);
     }
 

@@ -127,7 +127,7 @@ public class ResolveConventionsActivity : TammaAsyncActivity
         // this, the API returns 401 in production and the activity maps that
         // to a non-retryable NO_ROW — permanently failing the workflow before
         // any LLM runs.
-        var httpClient = httpClientFactory?.CreateClient("tamma-engine") ?? new HttpClient();
+        var httpClient = (httpClientFactory ?? throw new InvalidOperationException("No HTTP client factory is registered.")).CreateClient("tamma-engine");
 
         var (body, source, version) = await CallResolveAsync(httpClient, callbackUrl!, role, action, tenantId, Logger);
 
