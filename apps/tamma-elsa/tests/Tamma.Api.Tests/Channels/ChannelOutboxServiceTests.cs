@@ -53,7 +53,7 @@ public class ChannelOutboxServiceTests
     }
 
     private ChannelOutboxService Build() => new(
-        _outbox.Object, _audience,
+        _outbox.Object, _audience, new DocumentAccess(_audience, Mock.Of<IEventRepository>()), Mock.Of<IDocumentInstanceRepository>(),
         _orchestratorHub.Object, _userHub.Object, NullLogger<ChannelOutboxService>.Instance);
 
     private static ChannelEnvelope Envelope(ChannelMessage message, ChannelAudience audience, Guid? tenant = null) =>

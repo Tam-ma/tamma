@@ -264,6 +264,7 @@ public class AdrAuthoringWorkflow : WorkflowBase
                     // D3 — producer-scoped so a sibling prose producer's document for the same issue
                     // is not mistaken for this binding's latest-accepted.
                     ["issueId"]             = scopedIssueId.Get(ctx) ?? "",
+                    ["documentRepository"] = repository.Get(ctx) ?? "",
                     ["correlationId"]       = scopedIssueId.Get(ctx) ?? "",
                     ["sessionId"]           = sessionId.Get(ctx),
                     ["tenantId"]            = tenantId.Get(ctx) ?? "",

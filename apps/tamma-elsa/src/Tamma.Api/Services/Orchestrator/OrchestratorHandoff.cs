@@ -20,30 +20,34 @@ namespace Tamma.Api.Services.Orchestrator;
 /// <param name="Text">The handoff for the Orchestrator's own session.</param>
 public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int OpenAssignments)
 {
-    /// <summary>One open item: its line (name, id, status), its details, and the repository it is in.</summary>
-    internal sealed record Entry(bool IsWorkflow, string Head, string Details, string? Repository);
+    /// <summary>One open item: its line (name, id, status), its details, and the run or the repository it is.</summary>
+    internal sealed record Entry(string? WorkflowInstanceId, string Head, string Details, string? Repository)
+    {
+        public bool IsWorkflow => WorkflowInstanceId is not null;
+    }
 
     private string Header { get; init; } = "";
     private IReadOnlyList<Entry> Entries { get; init; } = Array.Empty<Entry>();
     private int MaxChars { get; init; } = 2000;
 
     /// <summary>
-    /// The handoff for one user's chat (a chat user may see less than the tenant): only the open items in
-    /// repositories the user can read, each with its details. An item whose repository is not known is left
-    /// out. No tenant events and no context.
+    /// The handoff for one user's chat (a chat user may see less than the tenant): only the runs the user can
+    /// read and the assignments in repositories they can read, each with its details. An assignment whose
+    /// repository is not known is left out. No tenant events and no context.
     /// </summary>
-    public async Task<string> ForChatAsync(Func<string, Task<bool>> canReadRepository)
+    public async Task<string> ForChatAsync(Func<string, Task<bool>> canReadRepository, Func<string, Task<bool>> canReadRun)
     {
         var allowed = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var readable = new List<Entry>();
         foreach (var e in Entries)
         {
-            if (e.Repository is not { } repo) continue;
-            if (!allowed.TryGetValue(repo, out var may))
+            if ((e.WorkflowInstanceId ?? e.Repository) is not { } subject) continue;
+            var key = e.IsWorkflow ? $"run:{subject}" : subject;
+            if (!allowed.TryGetValue(key, out var may))
             {
-                try { may = await canReadRepository(repo).ConfigureAwait(false); }
+                try { may = await (e.IsWorkflow ? canReadRun(subject) : canReadRepository(subject)).ConfigureAwait(false); }
                 catch (Exception) { may = false; }
-                allowed[repo] = may;
+                allowed[key] = may;
             }
             if (may) readable.Add(e);
         }
@@ -92,7 +96,7 @@ public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int Ope
     /// <summary>Whether a workflow status names an ended workflow.</summary>
     internal static bool IsFinished(string? status) => status is not null && FinishedStatuses.Contains(status);
 
-    private sealed record OpenWorkflow(string Id, string Name, string Status, string Snapshot, string? Task, string? Repository);
+    private sealed record OpenWorkflow(string Id, string Name, string Status, string Snapshot, string? Task);
     private sealed record OpenAssignment(string Key, string? DocumentId, string? IssueId, string Data, string? Repository);
 
     /// <summary>
@@ -163,8 +167,8 @@ public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int Ope
             .Append(items)
             .ToString();
 
-        var entries = workflows.Select((w, i) => new Entry(true, heads[i], details[i], w.Repository))
-            .Concat(assignments.Select((a, i) => new Entry(false, heads[workflows.Count + i], details[workflows.Count + i], a.Repository)))
+        var entries = workflows.Select((w, i) => new Entry(w.Id, heads[i], details[i], null))
+            .Concat(assignments.Select((a, i) => new Entry(null, heads[workflows.Count + i], details[workflows.Count + i], a.Repository)))
             .ToList();
         return new OrchestratorHandoff(Compose(header, text, maxChars), workflows.Count, assignments.Count)
         {
@@ -177,12 +181,12 @@ public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int Ope
     private static async Task<List<OpenWorkflow>> OpenWorkflowsAsync(
         Guid tenantId, IEventRepository events, IElsaWorkflowService elsa, CancellationToken ct)
     {
-        var dispatched = new List<(string Id, string Name, string? Task, string? Repository)>();
+        var dispatched = new List<(string Id, string Name, string? Task)>();
         foreach (var row in await QueryAsync(events, tenantId, OrchestratorEvents.WorkflowDispatched, false, 100).ConfigureAwait(false))
         {
             var data = Parse(row.Data);
             if (Str(data, "workflowInstanceId") is not { } id || dispatched.Any(d => d.Id == id)) continue;
-            dispatched.Add((id, Str(data, "workflowName") ?? "?", Str(data, "initialTask"), Str(data, "repository")));
+            dispatched.Add((id, Str(data, "workflowName") ?? "?", Str(data, "initialTask")));
             if (dispatched.Count == MaxWorkflows) break;
         }
 
@@ -194,11 +198,11 @@ public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int Ope
                 var status = await elsa.GetWorkflowStatusAsync(d.Id).WaitAsync(StatusTimeout, ct).ConfigureAwait(false);
                 if (FinishedStatuses.Contains(status.Status)) return null;
                 var snapshot = JsonSerializer.Serialize(new { status.Status, status.CurrentActivity, status.StartedAt, status.Variables });
-                return new OpenWorkflow(d.Id, d.Name, status.Status, CredentialRedactor.RedactJsonStrings(snapshot) ?? "{}", d.Task, d.Repository);
+                return new OpenWorkflow(d.Id, d.Name, status.Status, CredentialRedactor.RedactJsonStrings(snapshot) ?? "{}", d.Task);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                return new OpenWorkflow(d.Id, d.Name, "unknown", "{\"status\":\"unknown (could not be read)\"}", d.Task, d.Repository);
+                return new OpenWorkflow(d.Id, d.Name, "unknown", "{\"status\":\"unknown (could not be read)\"}", d.Task);
             }
         })).ConfigureAwait(false);
         return read.Where(w => w is not null).Select(w => w!).ToList();

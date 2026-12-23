@@ -646,7 +646,7 @@ public class AssessmentFamilyLifecycleExecutionTests
             => Task.FromResult<DocumentInstance?>(null);
         public Task<IReadOnlyList<DocumentInstance>> ListByIssueAsync(Guid tenantId, string issueId, string? audience, CancellationToken ct)
             => Task.FromResult<IReadOnlyList<DocumentInstance>>(Array.Empty<DocumentInstance>());
-        public Task<DocumentInstance> InsertAsync(Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct)
+        public Task<DocumentInstance> InsertAsync(Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct, string? repository = null)
             => throw new NotSupportedException();
         public Task<DocumentInstance> SetStatusAsync(Guid tenantId, Guid documentId, DocumentInstanceStatus status, Guid? correlatingEventId, CancellationToken ct)
             => throw new NotSupportedException();

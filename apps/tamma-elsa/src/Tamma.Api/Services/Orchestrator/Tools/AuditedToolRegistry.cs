@@ -5,6 +5,8 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Activities.LlmCall.Tools;
+using Tamma.Api.Services.Access;
+using Tamma.Core;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
@@ -113,11 +115,13 @@ public sealed class AuditedToolRegistry : IToolExecutorRegistry
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 sw.Stop();
+                // The cause goes to the log; the model gets fixed words, which it may repeat to a person.
+                _logger?.LogWarning(ex, "Orchestrator tool {ToolName} failed (callId={ToolCallId})", executor.ToolName, toolCallId);
                 result = new ToolExecutionResult(
                     toolCallId,
                     executor.ToolName,
                     false,
-                    $"Tool '{executor.ToolName}' failed unexpectedly: {ex.Message}",
+                    FailureWords(executor.ToolName, ex),
                     sw.ElapsedMilliseconds);
             }
             sw.Stop();
@@ -132,6 +136,14 @@ public sealed class AuditedToolRegistry : IToolExecutorRegistry
 
         return result;
     }
+
+    /// <summary>What the model is told about a tool that threw: never the error's own text.</summary>
+    internal static string FailureWords(string toolName, Exception error) => error switch
+    {
+        TammaError { Code: DocumentAccess.CheckFailedCode } => "Access could not be checked, so nothing was read. Try again.",
+        JsonException => $"{toolName} could not read its arguments: they must be one valid JSON object.",
+        _ => $"{toolName} did not finish because of an internal error. It may work when tried again.",
+    };
 
     /// <summary>Compute the lowercase hex SHA-256 digest of tool arguments (never raw args).</summary>
     public static string ComputeArgsDigest(string? argumentsJson)
@@ -217,8 +229,8 @@ public sealed class AuditedToolRegistry : IToolExecutorRegistry
                     ["workflowInstanceId"] = refs.WorkflowInstanceId,
                     ["workflowName"] = refs.WorkflowName,
                     ["initialTask"] = refs.InitialTask,
-                    // The repository it works in, so a chat handoff shows its details only to users who can read it.
-                    ["repository"] = refs.Repository ?? Access.RepositoryNames.InIssue(_context.IssueId),
+                    // The repository the start was authorized for, as the tool reported it: who may read the run follows from it.
+                    ["repository"] = refs.Repository,
                     ["correlationId"] = _context.CorrelationId,
                 }),
             }).ConfigureAwait(false);

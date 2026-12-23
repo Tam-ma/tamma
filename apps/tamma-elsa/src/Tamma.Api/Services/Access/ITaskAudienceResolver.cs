@@ -48,6 +48,19 @@ public interface IRepoAccessEvaluator
         Guid? repositoryId,
         string? repoFullName,
         CancellationToken ct = default);
+
+    /// <summary>What the user may read in this organization, for filtering a query and noticing a change.</summary>
+    Task<RepositoryReadScope> GetReadScopeAsync(Guid userId, Guid tenantId, CancellationToken ct = default);
+}
+
+/// <summary>
+/// What a user may read: everything but <paramref name="HiddenRepositories"/> (lower case, sorted), and
+/// with <paramref name="ReadsUnnamed"/> (admins and owners) also what names no repository.
+/// </summary>
+public sealed record RepositoryReadScope(string? Role, bool ReadsUnnamed, IReadOnlyList<string> HiddenRepositories)
+{
+    /// <summary>The same text as long as the user may read the same things.</summary>
+    public string Fingerprint => $"{Role}\n{string.Join('\n', HiddenRepositories)}";
 }
 
 /// <summary>
@@ -63,7 +76,9 @@ public sealed record TaskRef(
     Guid? RepositoryId = null,
     Guid? DocumentId = null,
     string? RequiredPermission = null,
-    string? DecisionReference = null);
+    string? DecisionReference = null,
+    // It belongs to a repository, but which one can't be told: for admins and owners only.
+    bool RepositoryUnknown = false);
 
 /// <summary>
 /// One resolved audience member: user id, tenant role wire, eligibility basis

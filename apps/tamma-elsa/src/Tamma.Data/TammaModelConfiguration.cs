@@ -2111,6 +2111,7 @@ internal static class TammaModelConfiguration
             entity.Property(e => e.Id).HasColumnName("id");
             entity.Property(e => e.DocumentType).HasColumnName("document_type").IsRequired().HasMaxLength(64);
             entity.Property(e => e.IssueId).HasColumnName("issue_id").IsRequired();
+            entity.Property(e => e.Repository).HasColumnName("repository").HasMaxLength(255);
             entity.Property(e => e.ProducedByRole).HasColumnName("produced_by_role").IsRequired().HasMaxLength(64);
             entity.Property(e => e.ProducedByAction).HasColumnName("produced_by_action").IsRequired().HasMaxLength(64);
             entity.Property(e => e.ProducedByWorkflow).HasColumnName("produced_by_workflow").HasMaxLength(128);

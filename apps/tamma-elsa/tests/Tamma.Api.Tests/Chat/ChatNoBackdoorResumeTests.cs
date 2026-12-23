@@ -20,8 +20,18 @@ public sealed class ChatNoBackdoorResumeTests
     {
         var events = new Mock<IEventRepository>();
         events.Setup(e => e.ListByTagAsync(tenantId, It.IsAny<string>(), "sessionId", sessionId.ToString("D")))
-            .ReturnsAsync([new DomainEvent { TenantId = tenantId, Tags = $$"""{"sessionId":"{{sessionId:D}}","issueId":"{{issueId}}"}""" }]);
+            .ReturnsAsync([new DomainEvent { TenantId = tenantId, Tags = $$"""{"sessionId":"{{sessionId:D}}","issueId":"{{issueId}}","documentId":"{{Guid.NewGuid():D}}"}""" }]);
         return events.Object;
+    }
+
+    /// <summary>The stored document the request is about.</summary>
+    private static IDocumentInstanceRepository Documents()
+    {
+        var documents = new Mock<IDocumentInstanceRepository>();
+        documents.Setup(d => d.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid tenant, Guid id, CancellationToken _) =>
+                new DocumentInstance { Id = id, TenantId = tenant, IssueId = "acme/web#7", DocumentType = "plan", Status = "in_review" });
+        return documents.Object;
     }
 
     [Test]
@@ -80,7 +90,7 @@ public sealed class ChatNoBackdoorResumeTests
             audienceResolver: audience.Object,
             taskAssignment: taskAssignment.Object,
             documentAccess: new DocumentAccess(audience.Object, Request(tenantId, sessionId, "acme/web#7")),
-            documents: new Mock<IDocumentInstanceRepository>().Object);
+            documents: Documents());
 
         // Attempt to spoof deciderId/channel in tool arguments — MUST be ignored.
         var res = await tool.ExecuteAsync("c1", $$"""
@@ -128,7 +138,7 @@ public sealed class ChatNoBackdoorResumeTests
             audienceResolver: audience.Object,
             taskAssignment: taskAssignment.Object,
             documentAccess: new DocumentAccess(audience.Object, Request(tenantId, sessionId, "acme/web#7")),
-            documents: new Mock<IDocumentInstanceRepository>().Object);
+            documents: Documents());
 
         var res = await tool.ExecuteAsync("c1", $$"""
             {"verb":"resume","sessionId":"{{sessionId:D}}","decisionKind":"accept","repo":"acme/web"}

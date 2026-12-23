@@ -54,7 +54,8 @@ public sealed class TaskViewScopingTests
         resolver.Setup(r => r.EligibleAudienceAsync(It.IsAny<TaskRef>(), It.IsAny<string>()))
             .ReturnsAsync(Array.Empty<AudienceMember>());
 
-        var projection = new TaskInboxProjection(repo.Object, resolver.Object);
+        var projection = new TaskInboxProjection(
+            repo.Object, resolver.Object, new DocumentAccess(resolver.Object, repo.Object), Mock.Of<IDocumentInstanceRepository>());
         var tc = new Mock<ITenantContext>();
         tc.SetupGet(t => t.TenantId).Returns(tenantId);
 

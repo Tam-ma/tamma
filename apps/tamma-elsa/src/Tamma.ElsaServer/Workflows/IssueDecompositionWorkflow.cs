@@ -285,6 +285,7 @@ public class IssueDecompositionWorkflow : WorkflowBase
                     // Repair and revise notes go into a variable the template declares, so the model sees them.
                     ["feedbackVariableName"] = "findings",
                     ["issueId"]             = issueId.Get(ctx) ?? "",
+                    ["documentRepository"] = repository.Get(ctx) ?? "",
                     ["correlationId"]       = issueId.Get(ctx) ?? "",
                     ["tenantId"]            = tenantId.Get(ctx) ?? "",
                     ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",

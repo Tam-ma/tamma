@@ -266,10 +266,14 @@ public class DocumentLifecycleWorkflowStructureTests
             WorkflowTestHelper.ResolvedTargetId(fc, c) == "PublishAcceptanceRequest")
             .Should().BeTrue("a re-entered ACCEPT skips delivery and publishes straight away (exactly-once)");
 
-        // The ACCEPT region is still entered only through BuildAcceptanceRequest → HasDeliveryGate,
-        // so no path can reach DispatchDelivery around the re-entry gate.
+        // The ACCEPT region is entered only through BuildAcceptanceRequest → PersistWaiting → SavedGate →
+        // HasDeliveryGate, so no path can reach DispatchDelivery around the re-entry gate.
         fc.Connections.Where(c => c.Source.Activity.Id == "BuildAcceptanceRequest")
-            .Should().OnlyContain(c => c.Target.Activity.Id == "HasDeliveryGate");
+            .Should().OnlyContain(c => c.Target.Activity.Id == "PersistWaiting");
+        fc.Connections.Where(c => c.Target.Activity.Id == "HasDeliveryGate")
+            .Should().OnlyContain(c => c.Source.Activity.Id == "SavedGate" && c.Source.Port == "True");
+        fc.Connections.Where(c => c.Source.Activity.Id == "SavedGate" && c.Source.Port == "False")
+            .Select(c => WorkflowTestHelper.ResolvedTargetId(fc, c)).Should().Equal("SeedDeliveryFailed");
     }
 
     [Test]
@@ -289,8 +293,8 @@ public class DocumentLifecycleWorkflowStructureTests
     [Test]
     public void Workflow_PersistsDocumentInstance_AtSupersedeAndEveryTerminal()
     {
-        // The insert-only store (PK = envelope id) is written EXACTLY ONCE per
-        // distinct envelope: PersistRevised captures the about-to-be-superseded
+        // PersistWaiting writes the draft before a decision is asked for; the writes below then
+        // move that row's status. Without it, each distinct envelope is written once: PersistRevised captures the about-to-be-superseded
         // draft; Persist{Accepted|Rejected|Escalated} capture the final draft after
         // its terminal Finalize. Re-persisting a produced/validated/reviewed draft
         // that later reaches a terminal would double-insert the same id — so those
@@ -298,8 +302,8 @@ public class DocumentLifecycleWorkflowStructureTests
         var persistIds = AllActivities().OfType<PersistDocumentInstanceActivity>().Select(a => a.Id).ToHashSet();
         persistIds.Should().BeEquivalentTo(new[]
         {
-            "PersistRevised", "PersistAccepted", "PersistRejected", "PersistEscalated",
-        }, "the lifecycle persists each distinct envelope once — at supersede and at each terminal");
+            "PersistWaiting", "PersistRevised", "PersistAccepted", "PersistRejected", "PersistEscalated",
+        }, "the lifecycle persists before it asks for a decision, at supersede and at each terminal");
     }
 
     [Test]

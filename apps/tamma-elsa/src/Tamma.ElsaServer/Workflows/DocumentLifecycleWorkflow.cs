@@ -133,6 +133,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var requestDeliveryFailure = builder.WithVariable<string>("RequestDeliveryFailure", "").Persisted();
         // Set when the escalated document could not be saved (review of #758): the run still ends
         // with its status, outcome and draft in the outputs, and says the save failed.
+        var waitingPersistFailed = builder.WithVariable<bool>("WaitingPersistFailed", false).Persisted();
         var escalatedPersistFailed = builder.WithVariable<bool>("EscalatedPersistFailed", false).Persisted();
         var escalatedPersistError = builder.WithVariable<string>("EscalatedPersistError", "").Persisted();
         var reviewDecisionWire = builder.WithVariable<string>("ReviewDecisionWire", "approve").Persisted();
@@ -155,6 +156,8 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         // delivery — and its legacy emits — happen exactly once per delivered revision.
         var deliveryDefId = builder.WithVariable<string>("DeliveryWorkflowDefinitionId", "").Persisted();
         var deliveryRepository = builder.WithVariable<string>("DeliveryRepository", "").Persisted();
+        // The repository the document is about, saved with it: who may read it follows from this name.
+        var documentRepository = builder.WithVariable<string>("DocumentRepository", "").Persisted();
         var deliveryIssueNumber = builder.WithVariable<int>("DeliveryIssueNumber", 0).Persisted();
         var deliveryResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
 
@@ -222,6 +225,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             EventType = new(DocumentEvents.RulesFallback),
             DocumentType = new(ctx => ReadResolved(resolvedRulesJson.Get(ctx))?.DocumentTypeKey ?? ""),
             IssueId = new(ctx => ctx.GetInput<string>("issueId") ?? ""),
+            Repository = new(ctx => FirstNonEmpty(ctx.GetInput<string>("documentRepository"), ctx.GetInput<string>("repository"))),
             CorrelationId = new(ctx => ctx.GetInput<string>("correlationId") ?? ""),
             TenantId = new(ctx => ctx.GetInput<string>("tenantId") ?? ""),
             Detail = new(ctx => ReadResolved(resolvedRulesJson.Get(ctx))?.FallbackReason ?? ""),
@@ -296,6 +300,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 // Story 39-13 (D5) — optional pre-ACCEPT delivery spec (default "" = skip).
                 deliveryDefId.Set(ctx, ctx.GetInput<string>("deliveryWorkflowDefinitionId") ?? "");
                 deliveryRepository.Set(ctx, ctx.GetInput<string>("repository") ?? "");
+                documentRepository.Set(ctx, FirstNonEmpty(ctx.GetInput<string>("documentRepository"), ctx.GetInput<string>("repository")));
                 deliveryIssueNumber.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 sessionId.Set(ctx, sid.ToString());
                 currentRound.Set(ctx, 0);
@@ -453,6 +458,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             DocumentType = new(ctx => documentType.Get(ctx)),
             Round = new(ctx => currentRound.Get(ctx)),
             IssueId = new(ctx => issueId.Get(ctx)),
+            Repository = new(ctx => documentRepository.Get(ctx)),
             CorrelationId = new(ctx => correlationId.Get(ctx)),
             SessionId = new(ctx => sessionId.Get(ctx)),
             TenantId = new(ctx => tenantId.Get(ctx)),
@@ -509,6 +515,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             DocumentType = new(ctx => documentType.Get(ctx)),
             Round = new(ctx => currentRound.Get(ctx)),
             IssueId = new(ctx => issueId.Get(ctx)),
+            Repository = new(ctx => documentRepository.Get(ctx)),
             CorrelationId = new(ctx => correlationId.Get(ctx)),
             SessionId = new(ctx => sessionId.Get(ctx)),
             TenantId = new(ctx => tenantId.Get(ctx)),
@@ -593,7 +600,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         // ================================================================
         var emitReviewRequested = DocEvent(
             "EmitReviewRequested", "Emit Review Requested", DocumentEvents.ReviewRequested,
-            currentDocId, documentType, currentRound, issueId, correlationId, sessionId, tenantId,
+            currentDocId, documentType, currentRound, issueId, documentRepository, correlationId, sessionId, tenantId,
             "Review requested");
 
         var dispatchReview = new DispatchWorkflow
@@ -657,7 +664,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
 
         var emitReviewed = DocEvent(
             "EmitReviewed", "Emit Reviewed", DocumentEvents.Reviewed,
-            currentDocId, documentType, currentRound, issueId, correlationId, sessionId, tenantId,
+            currentDocId, documentType, currentRound, issueId, documentRepository, correlationId, sessionId, tenantId,
             "Review landed");
 
         var routeAccept = new FlowDecision(ctx => reviewRoute.Get(ctx) == "accept")
@@ -675,7 +682,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         // ================================================================
         var emitRevisionStarted = DocEvent(
             "EmitRevisionStarted", "Emit Revision Started", DocumentEvents.RevisionStarted,
-            currentDocId, documentType, currentRound, issueId, correlationId, sessionId, tenantId,
+            currentDocId, documentType, currentRound, issueId, documentRepository, correlationId, sessionId, tenantId,
             "Revision started");
         // AC7 — thread the pre-minted transition id so the emitted event and the
         // adjacent PersistRevised row (the about-to-be-superseded draft) share it.
@@ -750,6 +757,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                     RoundsUsed = state.Round,
                     Rules = state.Rules,
                     IssueId = state.IssueId,
+                    Repository = documentRepository.Get(ctx) is { Length: > 0 } repository ? repository : null,
                 };
                 return JsonSerializer.Serialize(request, DocumentJson.Options);
             })
@@ -776,6 +784,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             RequestedAtUtc = new(ctx => acceptRequestedAtUtc.Get(ctx)),
             RulesReference = new(ctx => rulesReference.Get(ctx)),
             IssueId = new(ctx => issueId.Get(ctx)),
+            Repository = new(ctx => documentRepository.Get(ctx)),
             DocumentId = new(ctx => currentDocId.Get(ctx)),
             DocumentType = new(ctx => documentType.Get(ctx)),
             CorrelationId = new(ctx => correlationId.Get(ctx)),
@@ -794,6 +803,18 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         // Story 39-13 (D5) — pre-ACCEPT delivery: dispatch the delivery sub-workflow (if any)
         // BEFORE publishing the acceptance request. Variable-backed definition id (default ""),
         // so a no-delivery lifecycle skips it entirely via HasDeliveryGate.
+        // The document is saved before anyone is asked about it: a person decides only on a stored
+        // document, because who may read it is checked on what is stored. When it can't be saved, nobody
+        // is asked and the run escalates, as for a document that could not be delivered.
+        // A run with no tenant can never save: it goes on to the publish step, which says why nobody was asked.
+        var persistWaiting = PersistDoc("PersistWaiting", "Persist Waiting",
+            currentDocJson, null, tenantId, documentRepository);
+        persistWaiting.CaptureFailure = new(true);
+        persistWaiting.PersistFailed = new(waitingPersistFailed);
+        var savedGate = new FlowDecision(ctx =>
+            !waitingPersistFailed.Get(ctx) || string.IsNullOrWhiteSpace(tenantId.Get(ctx))) { Id = "SavedGate", Name = "Saved?" };
+        savedGate.SetDisplayText("Saved?");
+
         var hasDeliveryGate = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(deliveryDefId.Get(ctx)))
         { Id = "HasDeliveryGate", Name = "Deliver Before Accept?" };
         hasDeliveryGate.SetDisplayText("Deliver Before Accept?");
@@ -910,11 +931,11 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             escalateOutcome, DocumentLifecycleOutcome.DeliveryFailed);
 
         var emitAccepted = TerminalEmit("EmitAccepted", "Emit Accepted", DocumentEvents.Accepted,
-            currentDocId, documentType, currentRound, issueId, correlationId, sessionId, tenantId, escalateOutcome, "Document accepted");
+            currentDocId, documentType, currentRound, issueId, documentRepository, correlationId, sessionId, tenantId, escalateOutcome, "Document accepted");
         var emitRejected = TerminalEmit("EmitRejected", "Emit Rejected", DocumentEvents.Rejected,
-            currentDocId, documentType, currentRound, issueId, correlationId, sessionId, tenantId, escalateOutcome, "Document rejected (human decision)");
+            currentDocId, documentType, currentRound, issueId, documentRepository, correlationId, sessionId, tenantId, escalateOutcome, "Document rejected (human decision)");
         var emitEscalated = TerminalEmit("EmitEscalated", "Emit Escalated", DocumentEvents.Escalated,
-            currentDocId, documentType, currentRound, issueId, correlationId, sessionId, tenantId, escalateOutcome, "Document escalated");
+            currentDocId, documentType, currentRound, issueId, documentRepository, correlationId, sessionId, tenantId, escalateOutcome, "Document escalated");
         // AC7 — each terminal emit shares its pre-minted id with the adjacent
         // Persist{Accepted|Rejected|Escalated} row (persisted AFTER the finalize
         // that stamps the terminal DocumentState onto the envelope).
@@ -935,19 +956,18 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         // ================================================================
         // Story 39-11 (D6) — document_instances persist wiring
         // ================================================================
-        // The store is an INSERT-ONLY read model keyed on the envelope id, where a
-        // superseding revise inserts a new row AND flips its predecessor to
-        // 'superseded' (DocumentInstanceRepository, D4). So each distinct envelope
-        // is persisted EXACTLY ONCE — re-inserting the same id would violate the
-        // primary key. Two write points cover every distinct draft with no
-        // double-insert:
+        // The store keeps one row per envelope id; a superseding revise inserts a new
+        // row AND flips its predecessor to 'superseded' (DocumentInstanceRepository, D4).
+        // PersistWaiting may have written the row already, as in review: a later write of
+        // the same id then only moves its status and event. The write points are:
+        //   • PersistWaiting — persists the CURRENT draft before a decision is asked for.
         //   • PersistRevised — persists the CURRENT draft at REVISION_STARTED, just
         //     BEFORE it is superseded, so the supersession chain has its ancestor.
         //   • Persist{Accepted|Rejected|Escalated} — persists the FINAL draft AFTER
         //     its terminal Finalize stamps Accepted/Rejected/Escalated, so
         //     GetLatestAcceptedAsync returns the accepted body and the terminal
         //     row's supersedes-lookup resolves the ancestor written above.
-        // A draft is superseded XOR terminal, never both, so no id is written twice.
+        // A draft is superseded XOR terminal, never both.
         // Each persist is fail-loud: a store failure FAULTS the run (the document is
         // the product, not telemetry).
         var mintRevisionEventId = MintEventId("MintRevisionEventId", "Mint Revision Event Id", transitionEventId);
@@ -956,13 +976,13 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var mintEscalatedEventId = MintEventId("MintEscalatedEventId", "Mint Escalated Event Id", transitionEventId);
 
         var persistRevised = PersistDoc("PersistRevised", "Persist Revised",
-            currentDocJson, transitionEventId, tenantId);
+            currentDocJson, transitionEventId, tenantId, documentRepository);
         var persistAccepted = PersistDoc("PersistAccepted", "Persist Accepted",
-            currentDocJson, transitionEventId, tenantId);
+            currentDocJson, transitionEventId, tenantId, documentRepository);
         var persistRejected = PersistDoc("PersistRejected", "Persist Rejected",
-            currentDocJson, transitionEventId, tenantId);
+            currentDocJson, transitionEventId, tenantId, documentRepository);
         var persistEscalated = PersistDoc("PersistEscalated", "Persist Escalated",
-            currentDocJson, transitionEventId, tenantId);
+            currentDocJson, transitionEventId, tenantId, documentRepository);
         // Review of #758 — an escalation is how the run hands a problem to a person, so it must end
         // even when the document store cannot be reached (a tenantless run gets 403; the API may be
         // down). The escalate persist records its failure instead of faulting; the outputs keep the
@@ -1057,7 +1077,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 emitReviewRequested, dispatchReview, ingestReview, emitReviewed,
                 routeAccept, routeRevise, routeRounds,
                 emitRevisionStarted, prepareRevision, dispatchRevise, ingestRevise,
-                buildAcceptanceRequest, hasDeliveryGate, deliveryReEntryGate, dispatchDelivery, deliveryOkGate, seedDeliveryFailed,
+                buildAcceptanceRequest, persistWaiting, savedGate, hasDeliveryGate, deliveryReEntryGate, dispatchDelivery, deliveryOkGate, seedDeliveryFailed,
                 publishRequest, waitForDecision, applyGuardrails,
                 acceptGate, rejectGate, reviseGate,
                 seedValidationExhausted, seedAmbiguity, seedRounds, seedUndecidable,
@@ -1133,10 +1153,13 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 Connect(ingestRevise, loopToValidate),
                 Connect(loopToValidate, reEntryCompleteGate),
 
-                // ACCEPT — (optional delivery) → publish → gate (NO decision between them) → guardrails → route.
+                // ACCEPT — save → (optional delivery) → publish → gate (NO decision between them) → guardrails → route.
                 // Delivery is behind TWO gates: "is a delivery workflow configured?" and
                 // "is this the first entry into ACCEPT?" (the exactly-once re-entry pin).
-                Connect(buildAcceptanceRequest, hasDeliveryGate),
+                Connect(buildAcceptanceRequest, persistWaiting),
+                Connect(persistWaiting, savedGate),
+                ConnectOutcome(savedGate, "True", hasDeliveryGate),
+                ConnectOutcome(savedGate, "False", seedDeliveryFailed),
                 ConnectOutcome(hasDeliveryGate, "True", deliveryReEntryGate),
                 ConnectOutcome(hasDeliveryGate, "False", publishRequest),
                 ConnectOutcome(deliveryReEntryGate, "True", dispatchDelivery),
@@ -1195,7 +1218,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         // completes silently with empty outputs (see FlowJoins).
         FlowJoins.WaitAny(flowchart,
             validateDraft, emitReviewRequested, buildAcceptanceRequest, publishRequest, applyGuardrails,
-            mintRevisionEventId, mintEscalatedEventId, setOutputs);
+            mintRevisionEventId, mintEscalatedEventId, seedDeliveryFailed, setOutputs);
         builder.Root = flowchart;
     }
 
@@ -1242,7 +1265,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
     private static EmitDocumentEventActivity DocEvent(
         string id, string name, string eventType,
         Variable<string> docId, Variable<string> docType, Variable<int> round,
-        Variable<string> issueId, Variable<string> corr, Variable<string> session, Variable<string> tenant,
+        Variable<string> issueId, Variable<string> documentRepository, Variable<string> corr, Variable<string> session, Variable<string> tenant,
         string detail)
     {
         var e = new EmitDocumentEventActivity
@@ -1253,6 +1276,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             DocumentType = new(ctx => docType.Get(ctx)),
             Round = new(ctx => round.Get(ctx)),
             IssueId = new(ctx => issueId.Get(ctx)),
+            Repository = new(ctx => documentRepository.Get(ctx)),
             CorrelationId = new(ctx => corr.Get(ctx)),
             SessionId = new(ctx => session.Get(ctx)),
             TenantId = new(ctx => tenant.Get(ctx)),
@@ -1265,7 +1289,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
     private static EmitDocumentEventActivity TerminalEmit(
         string id, string name, string eventType,
         Variable<string> docId, Variable<string> docType, Variable<int> round,
-        Variable<string> issueId, Variable<string> corr, Variable<string> session, Variable<string> tenant,
+        Variable<string> issueId, Variable<string> documentRepository, Variable<string> corr, Variable<string> session, Variable<string> tenant,
         Variable<string> outcome, string detail)
     {
         var e = new EmitDocumentEventActivity
@@ -1276,6 +1300,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             DocumentType = new(ctx => docType.Get(ctx)),
             Round = new(ctx => round.Get(ctx)),
             IssueId = new(ctx => issueId.Get(ctx)),
+            Repository = new(ctx => documentRepository.Get(ctx)),
             CorrelationId = new(ctx => corr.Get(ctx)),
             SessionId = new(ctx => session.Get(ctx)),
             TenantId = new(ctx => tenant.Get(ctx)),
@@ -1341,14 +1366,15 @@ public class DocumentLifecycleWorkflow : WorkflowBase
     /// </summary>
     private static PersistDocumentInstanceActivity PersistDoc(
         string id, string name,
-        Variable<string> envelopeJson, Variable<string> eventId, Variable<string> tenantId)
+        Variable<string> envelopeJson, Variable<string>? eventId, Variable<string> tenantId, Variable<string> documentRepository)
     {
         var p = new PersistDocumentInstanceActivity
         {
             Id = id, Name = name,
             EnvelopeJson = new(ctx => envelopeJson.Get(ctx)),
-            CorrelatingEventId = new(ctx => eventId.Get(ctx)),
+            CorrelatingEventId = new(ctx => eventId == null ? null : eventId.Get(ctx)),
             TenantId = new(ctx => tenantId.Get(ctx)),
+            Repository = new(ctx => documentRepository.Get(ctx)),
         };
         p.SetDisplayText(name);
         return p;

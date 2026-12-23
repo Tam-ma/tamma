@@ -253,7 +253,7 @@ public class DocumentEndpointsGuardTests
             return Task.FromResult(RowById);
         }
 
-        public Task<DocumentInstance> InsertAsync(Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct)
+        public Task<DocumentInstance> InsertAsync(Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct, string? repository = null)
             => throw new NotSupportedException();
         public Task<DocumentInstance> SetStatusAsync(Guid tenantId, Guid documentId, DocumentInstanceStatus status, Guid? correlatingEventId, CancellationToken ct)
             => throw new NotSupportedException();

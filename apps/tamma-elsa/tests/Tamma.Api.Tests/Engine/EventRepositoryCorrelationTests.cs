@@ -75,6 +75,61 @@ public class EventRepositoryCorrelationTests
         events.Select(e => e.Type).Should().ContainInOrder("E.1", "E.2", "E.3");
     }
 
+    // ── what one person may read, and the lookup by a tag ─────────────────────
+
+    [Test]
+    public async Task ListForReader_LeavesOutWhatThePersonMayNotRead_AndPages()
+    {
+        var (tenantId, person) = (Guid.NewGuid(), Guid.NewGuid());
+        await EnsureTenantProvisionedAsync(tenantId);
+        await using (var db = await _factory.CreateAsync(tenantId))
+        {
+            void Add(string type, object tags, object data) => db.DomainEvents.Add(new DomainEvent
+            {
+                Id = Guid.NewGuid(), Type = type, TenantId = tenantId, Metadata = "{}", Tags = JsonSerializer.Serialize(tags), Data = JsonSerializer.Serialize(data),
+                CreatedAt = Base,
+            });
+            Add("X.OPEN", new { repository = "acme/open" }, new { });
+            Add("X.ISSUE", new { issueId = "acme/open#1" }, new { });
+            Add("X.MINE", new { userId = person }, new { repository = "acme/vault" });
+            Add("X.THEIRS", new { userId = Guid.NewGuid() }, new { repository = "acme/open" });
+            Add("X.HIDDEN", new { repository = "Acme/Vault" }, new { });
+            Add("X.HIDDEN_DATA", new { }, new { repo = "acme/vault" });
+            Add("X.UNNAMED", new { }, new { });
+            Add("Y.OPEN", new { repository = "acme/open" }, new { });
+            await db.SaveChangesAsync();
+        }
+        async Task<string[]> Types(bool unnamed, long? before = null, int limit = 50) => (await _events.ListForReaderAsync(
+            tenantId, new EventSearch("X.", TypeIsPrefix: true), new EventReader(person, unnamed, ["acme/vault"]), before, limit)).Select(e => e.Type).ToArray();
+
+        (await Types(unnamed: false)).Should().BeEquivalentTo("X.OPEN", "X.ISSUE", "X.MINE");
+        (await Types(unnamed: true)).Should().BeEquivalentTo("X.OPEN", "X.ISSUE", "X.MINE", "X.UNNAMED");
+        var first = (await _events.ListForReaderAsync(tenantId, new EventSearch("X.", TypeIsPrefix: true), new EventReader(person, false, ["acme/vault"]), null, 1)).Single();
+        (await Types(unnamed: false, first.SequenceNumber)).Should().HaveCount(2).And.NotContain(first.Type);
+    }
+
+    [TestCase("workflowInstanceId")]
+    [TestCase("sessionId")]
+    [TestCase("escalationId")]
+    [TestCase("somethingElse")]
+    public async Task ListByTag_FindsTheEventsWithTheValue(string tag)
+    {
+        var tenantId = Guid.NewGuid();
+        await EnsureTenantProvisionedAsync(tenantId);
+        await using (var db = await _factory.CreateAsync(tenantId))
+        {
+            foreach (var value in new[] { "one", "two" })
+                db.DomainEvents.Add(new DomainEvent
+                {
+                    Id = Guid.NewGuid(), Type = "X.TAGGED", TenantId = tenantId, Metadata = "{}", CreatedAt = Base, Data = "{}",
+                    Tags = JsonSerializer.Serialize(new Dictionary<string, string> { [tag] = value }),
+                });
+            await db.SaveChangesAsync();
+        }
+
+        (await _events.ListByTagAsync(tenantId, "X.TAGGED", tag, "one")).Should().ContainSingle().Which.Tags.Should().Contain("one");
+    }
+
     // ── Fix D: empty-tenant guard on BOTH overloads ───────────────────────────
 
     [Test]

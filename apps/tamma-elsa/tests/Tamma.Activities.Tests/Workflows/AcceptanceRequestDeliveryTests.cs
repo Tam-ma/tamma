@@ -207,6 +207,21 @@ public class AcceptanceRequestDeliveryTests
     }
 
     [Test]
+    public async Task ADocumentThatCannotBeSaved_IsNotSentForADecision()
+    {
+        var api = new FakeApi { DocumentsStatus = HttpStatusCode.ServiceUnavailable };
+        await using var provider = await BuildHostAsync(api);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(
+            provider, await StartAsync(provider, Tenant), TimeSpan.FromSeconds(60));
+
+        state.Output["status"].Should().Be("escalated");
+        state.Output["outcome"].Should().Be("delivery-failed");
+        state.Output["documentJson"].ToString().Should().Contain("Split rate limiting", "the draft is kept in the outputs");
+        api.PostedMessageIds.Should().BeEmpty("nobody is asked about a document that is not stored");
+    }
+
+    [Test]
     public async Task ACommittedWrite_WhoseResponseIsLost_IsStoredOnce_AndWakesTheOrchestratorOnce()
     {
         // Review of #758 round 2 (finding 6): the first write is stored but its answer never comes back,
@@ -683,7 +698,7 @@ public class AcceptanceRequestDeliveryTests
             var tenantContext = new TenantContext();
             if (Guid.TryParse(header, out var tenant)) tenantContext.SetTenantId(tenant);
             var service = new ChannelOutboxService(
-                Store, Mock.Of<ITaskAudienceResolver>(),
+                Store, Mock.Of<ITaskAudienceResolver>(), new DocumentAccess(Mock.Of<ITaskAudienceResolver>(), Mock.Of<IEventRepository>()), Mock.Of<IDocumentInstanceRepository>(),
                 new Mock<IHubContext<OrchestratorChannelHub, IOrchestratorChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
                 new Mock<IHubContext<UserChannelHub, IUserChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
                 NullLogger<ChannelOutboxService>.Instance, Notifier);

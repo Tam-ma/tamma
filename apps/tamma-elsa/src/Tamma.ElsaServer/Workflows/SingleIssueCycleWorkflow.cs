@@ -420,6 +420,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Input = new(ctx => new Dictionary<string, object>
             {
                 ["issueId"] = $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}",
+                ["repository"] = repository.Get(ctx),
                 ["requirement"] = workItemJson.Get(ctx),
                 ["context"] = "",
                 ["tenantId"] = tenantId.Get(ctx),

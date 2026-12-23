@@ -344,6 +344,7 @@ public class DiffReviewWorkflow : WorkflowBase
                                                 positionStage.Get(ctx), reEntryDocJson.Get(ctx),
                                                 criteriaDocId.Get(ctx), planDocId.Get(ctx)),
                 ["issueId"]               = scopedIssueId.Get(ctx) ?? "",
+                ["documentRepository"] = repository.Get(ctx) ?? "",
                 ["correlationId"]         = scopedIssueId.Get(ctx) ?? "",
                 ["tenantId"]              = tenantId.Get(ctx) ?? "",
                 // The reviewer comes from these rules (the tenant's when empty); none is named here.

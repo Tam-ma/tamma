@@ -322,6 +322,7 @@ public class TestPlanAuthoringWorkflow : WorkflowBase
                     ["parentDocumentId"]      = TestPlanBindingHelper.ChooseParentDocumentId(
                                                     criteriaDocId.Get(ctx), findingsDocId.Get(ctx)),
                     ["issueId"]               = issueId.Get(ctx) ?? "",
+                    ["documentRepository"] = repository.Get(ctx) ?? "",
                     ["correlationId"]         = issueId.Get(ctx) ?? "",
                     ["tenantId"]              = tenantId.Get(ctx) ?? "",
                     ["acceptanceRulesJson"]   = acceptanceRulesJson.Get(ctx) ?? "",

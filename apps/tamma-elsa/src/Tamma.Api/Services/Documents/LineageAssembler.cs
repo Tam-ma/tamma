@@ -32,8 +32,9 @@ public static class LineageAssembler
     /// Assemble the full lineage response (AC3). Types are grouped in first-produced
     /// order, revisions ascending; reviews attach to their subject; the terminal
     /// outcome is derived from row statuses (never events, per 39-8's split).
+    /// With <paramref name="nameable"/>, a parent, superseded or reviewed document outside it is not named.
     /// </summary>
-    public static IssueDocumentLineage Assemble(string issueId, IReadOnlyList<DocumentInstance> rows)
+    public static IssueDocumentLineage Assemble(string issueId, IReadOnlyList<DocumentInstance> rows, IReadOnlySet<Guid>? nameable = null)
     {
         var reviews = new List<DocumentInstance>();
         var subjects = new List<DocumentInstance>();
@@ -53,9 +54,9 @@ public static class LineageAssembler
         var reviewSubject = new Dictionary<Guid, Guid?>();
         foreach (var review in reviews)
         {
-            var entry = ToEntry(review, Array.Empty<LineageDocumentEntry>());
+            var entry = ToEntry(review, Array.Empty<LineageDocumentEntry>(), nameable);
             reviewEntries[review.Id] = entry;
-            var subjectId = review.ParentDocumentId ?? ResolveReviewSubject(entry.Body);
+            var subjectId = entry.ParentDocumentId ?? ResolveReviewSubject(entry.Body);
             reviewSubject[review.Id] = subjectId;
             if (subjectId is Guid sid)
             {
@@ -79,7 +80,7 @@ public static class LineageAssembler
             var attached = reviewsBySubject.TryGetValue(subject.Id, out var revs)
                 ? (IReadOnlyList<LineageDocumentEntry>)revs
                 : Array.Empty<LineageDocumentEntry>();
-            var entry = ToEntry(subject, attached);
+            var entry = ToEntry(subject, attached, nameable);
             if (!byType.TryGetValue(subject.DocumentType, out var trail))
             {
                 byType[subject.DocumentType] = trail = new List<LineageDocumentEntry>();
@@ -109,10 +110,10 @@ public static class LineageAssembler
     /// the latest-accepted set (repository <c>GetLatestAcceptedAsync</c>).
     /// </summary>
     public static LatestAcceptedDocuments AssembleLatest(
-        string issueId, IReadOnlyList<DocumentInstance> rows)
+        string issueId, IReadOnlyList<DocumentInstance> rows, IReadOnlySet<Guid>? nameable = null)
     {
         var docs = rows
-            .Select(r => ToEntry(r, Array.Empty<LineageDocumentEntry>()))
+            .Select(r => ToEntry(r, Array.Empty<LineageDocumentEntry>(), nameable))
             .OrderBy(e => e.CreatedAt)
             .ToList();
         return new LatestAcceptedDocuments(issueId, docs);
@@ -122,8 +123,8 @@ public static class LineageAssembler
     /// Project a single stored row to a <see cref="LineageDocumentEntry"/> (no
     /// attached reviews) for the bare-id fetch (AC5). Re-validates the body (D5).
     /// </summary>
-    public static LineageDocumentEntry AssembleDocument(DocumentInstance row) =>
-        ToEntry(row, Array.Empty<LineageDocumentEntry>());
+    public static LineageDocumentEntry AssembleDocument(DocumentInstance row, IReadOnlySet<Guid>? nameable = null) =>
+        ToEntry(row, Array.Empty<LineageDocumentEntry>(), nameable);
 
     /// <summary>
     /// Outcome (D-terminal): <c>escalated</c> if any non-superseded row is
@@ -162,9 +163,33 @@ public static class LineageAssembler
         return Guid.TryParse(docId.GetString(), out var g) ? g : null;
     }
 
-    private static LineageDocumentEntry ToEntry(DocumentInstance row, IReadOnlyList<LineageDocumentEntry> reviews)
+    /// <summary>The document a stored review is about, or null when it is no review or names none.</summary>
+    internal static Guid? ReviewSubject(DocumentInstance row)
     {
+        try
+        {
+            using var body = JsonDocument.Parse(row.BodyJson);
+            return ResolveReviewSubject(body.RootElement);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static JsonElement WithoutSubjectId(JsonElement body)
+    {
+        var copy = System.Text.Json.Nodes.JsonObject.Create(body)!;
+        copy["subject"]!.AsObject().Remove("documentId");
+        return JsonSerializer.SerializeToElement(copy);
+    }
+
+    private static LineageDocumentEntry ToEntry(DocumentInstance row, IReadOnlyList<LineageDocumentEntry> reviews, IReadOnlySet<Guid>? nameable)
+    {
+        Guid? Named(Guid? id) => id is Guid other && nameable?.Contains(other) != false ? id : null;
         var body = ParseAndRevalidate(row);
+        if (ResolveReviewSubject(body) is { } subject && Named(subject) is null)
+            body = WithoutSubjectId(body);
         return new LineageDocumentEntry(
             row.Id,
             row.DocumentType,
@@ -174,8 +199,8 @@ public static class LineageAssembler
             row.Revision,
             row.Status,
             row.Audience,
-            row.SupersedesDocumentId,
-            row.ParentDocumentId,
+            Named(row.SupersedesDocumentId),
+            Named(row.ParentDocumentId),
             row.CorrelatingEventId,
             new DateTimeOffset(DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc)),
             new DateTimeOffset(DateTime.SpecifyKind(row.UpdatedAt, DateTimeKind.Utc)),

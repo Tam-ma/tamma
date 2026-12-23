@@ -133,229 +133,223 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
         CancellationToken cancellationToken = default)
     {
         var sw = Stopwatch.StartNew();
-        try
+        if (string.IsNullOrWhiteSpace(argumentsJson))
+            return Fail(toolCallId, sw, "verb is required ('inspect', 'dispatch', 'resume', or 'cancel').");
+
+        using var doc = JsonDocument.Parse(argumentsJson);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            return Fail(toolCallId, sw, "Arguments must be a JSON object.");
+
+        var root = doc.RootElement;
+        var verb = root.TryGetProperty("verb", out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString()?.Trim().ToLowerInvariant()
+            : null;
+
+        if (string.IsNullOrWhiteSpace(verb) || (!ReadVerbs.Contains(verb) && !WriteVerbs.Contains(verb)))
+            return Fail(toolCallId, sw, $"Unknown workflow_control verb '{verb}'. Allowed: inspect, dispatch, resume, cancel.");
+
+        if (WriteVerbs.Contains(verb) && !_ctx.AllowWriteVerbs)
+            return Fail(toolCallId, sw, $"Write verb '{verb}' is denied for the current acting principal (attenuated read-only scope).");
+
+        switch (verb)
         {
-            if (string.IsNullOrWhiteSpace(argumentsJson))
-                return Fail(toolCallId, sw, "verb is required ('inspect', 'dispatch', 'resume', or 'cancel').");
-
-            using var doc = JsonDocument.Parse(argumentsJson);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                return Fail(toolCallId, sw, "Arguments must be a JSON object.");
-
-            var root = doc.RootElement;
-            var verb = root.TryGetProperty("verb", out var v) && v.ValueKind == JsonValueKind.String
-                ? v.GetString()?.Trim().ToLowerInvariant()
-                : null;
-
-            if (string.IsNullOrWhiteSpace(verb) || (!ReadVerbs.Contains(verb) && !WriteVerbs.Contains(verb)))
-                return Fail(toolCallId, sw, $"Unknown workflow_control verb '{verb}'. Allowed: inspect, dispatch, resume, cancel.");
-
-            if (WriteVerbs.Contains(verb) && !_ctx.AllowWriteVerbs)
-                return Fail(toolCallId, sw, $"Write verb '{verb}' is denied for the current acting principal (attenuated read-only scope).");
-
-            switch (verb)
+            case "inspect":
             {
-                case "inspect":
-                {
-                    var instanceId = GetString(root, "instanceId");
-                    if (string.IsNullOrWhiteSpace(instanceId))
-                        return Fail(toolCallId, sw, "instanceId is required for verb 'inspect'.");
-                    // A run the person may not read is answered as one that does not exist.
-                    if (_ctx.ActingUserId is { } reader
-                        && (_eventAccess is null || _ctx.TenantId is not { } readerTenant
-                            || !await _eventAccess.CanReadRunAsync(reader, readerTenant, instanceId, cancellationToken).ConfigureAwait(false)))
-                        return Fail(toolCallId, sw, $"Workflow run '{instanceId}' not found in tenant scope.");
-                    var status = await _elsa.GetWorkflowStatusAsync(instanceId).ConfigureAwait(false);
-                    return Ok(toolCallId, sw, JsonSerializer.Serialize(status));
-                }
-                case "dispatch":
-                {
-                    var workflowName = GetString(root, "workflowName");
-                    if (string.IsNullOrWhiteSpace(workflowName))
-                        return Fail(toolCallId, sw, "workflowName is required for verb 'dispatch'.");
-
-                    // The model writes this dispatch on both paths below (a chat user's turn, and the
-                    // orchestrator's own acceptance and escalation turns). Both apply
-                    // ModelStartableWorkflows.Check: only listed workflows start, and a dispatch with any
-                    // unlisted input is refused whole. A chat turn's check runs in the chat service, so
-                    // its refusals are written to the chat audit trail.
-                    var repo = (GetString(root, "repo") ?? GetString(root, "repository") ?? string.Empty).Trim();
-                    var chatUserId = _ctx.ActingUserId is { } acting && acting != Guid.Empty ? acting : (Guid?)null;
-                    var conversationId = ParseChatConversationId(_ctx.CorrelationId);
-                    var issueId = GetString(root, "issueId") ?? _ctx.IssueId;
-
-                    // An input that is there but is not an object is refused, never dropped: the
-                    // workflow would otherwise start without what the model meant to pass.
-                    var rawInput = new Dictionary<string, object>();
-                    if (root.TryGetProperty("input", out var inputEl) && inputEl.ValueKind != JsonValueKind.Null)
-                    {
-                        if (inputEl.ValueKind != JsonValueKind.Object)
-                            return await RefuseAsync(toolCallId, sw, chatUserId, conversationId, workflowName, repo, issueId,
-                                $"'{workflowName}' was not started: input must be a JSON object of named inputs, not {inputEl.ValueKind.ToString().ToLowerInvariant()}.")
-                                .ConfigureAwait(false);
-                        foreach (var prop in inputEl.EnumerateObject())
-                            rawInput[prop.Name] = prop.Value.Clone();
-                    }
-
-                    // Story 39-19 AC2 / D5: chat-originated dispatches MUST flow through
-                    // IChatWorkflowInitiationService (authorizer + server-derived initiatedBy + audit).
-                    if (chatUserId is { } actingUserId)
-                    {
-                        if (_chatInitiation is null)
-                            return await RefuseAsync(toolCallId, sw, chatUserId, conversationId, workflowName, repo, issueId,
-                                "Chat workflow initiation service is not configured; refusing un-authorized chat dispatch.")
-                                .ConfigureAwait(false);
-
-                        var initResult = await _chatInitiation.InitiateAsync(
-                            new ChatWorkflowInitiationRequest(
-                                TenantId: _ctx.TenantId,
-                                UserId: actingUserId,
-                                WorkflowName: workflowName,
-                                RepoFullName: repo,
-                                ConversationId: conversationId,
-                                TurnId: UuidV7.NewGuid(),
-                                Input: rawInput,
-                                IssueId: issueId),
-                            cancellationToken).ConfigureAwait(false);
-
-                        if (!initResult.Allowed)
-                            return Fail(toolCallId, sw, $"Workflow initiation refused: {initResult.RefusalReason}");
-
-                        return Ok(toolCallId, sw, JsonSerializer.Serialize(new
-                        {
-                            dispatched = true,
-                            workflowName,
-                            instanceId = initResult.WorkflowInstanceId,
-                            initiatedBy = actingUserId.ToString("D"),
-                        }));
-                    }
-
-                    // The orchestrator's own dispatch: no acting user, so no user-access check. It may
-                    // name only a repository its tenant may use (the tenant-boundary fence), and the
-                    // server sets the tenant and repository inputs.
-                    // Each refusal is recorded (WORKFLOW.START.REFUSED, source orchestrator).
-                    var check = ModelStartableWorkflows.Check(workflowName, repo, rawInput);
-                    if (!check.Allowed)
-                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, check.Reason!).ConfigureAwait(false);
-                    var input = check.Input;
-                    if (string.IsNullOrEmpty(repo))
-                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, "repo is required for verb 'dispatch' (owner/name).").ConfigureAwait(false);
-                    if (_ctx.TenantId is not { } tid || tid == Guid.Empty)
-                        return Fail(toolCallId, sw, "A tenant is required to dispatch a workflow.");
-                    if (_repoAuthorizer is null)
-                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, "Repository authorization is not configured; refusing the dispatch.").ConfigureAwait(false);
-                    var repoDecision = await _repoAuthorizer.AuthorizeAsync(tid, repo, cancellationToken).ConfigureAwait(false);
-                    if (!repoDecision.Allowed)
-                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, $"Dispatch refused: {repoDecision.Reason ?? $"the tenant may not use '{repo}'"}").ConfigureAwait(false);
-
-                    input["tenantId"] = tid.ToString("D");
-                    input["repository"] = repo;
-
-                    var instanceId = await _elsa.StartWorkflowAsync(workflowName, input).ConfigureAwait(false);
-                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new { dispatched = true, workflowName, instanceId }));
-                }
-                case "resume":
-                {
-                    // Story 39-19 AC5 / D8: when acting for a chat user, task completion MUST flow
-                    // through Story 39-8's DocumentDecisionSubmissionService with server-derived
-                    // decider identity (never a caller/LLM-supplied decider or raw workflow bypass).
-                    if (root.TryGetProperty("agentRun", out var agentRun) && agentRun.ValueKind != JsonValueKind.Null)
-                        return await AnswerAgentRunAsync(toolCallId, sw, root, agentRun).ConfigureAwait(false);
-
-                    if (_ctx.ActingUserId is { } actingUserId && actingUserId != Guid.Empty)
-                    {
-                        var sessionRaw = GetString(root, "sessionId");
-                        var decisionKind = GetString(root, "decisionKind") ?? GetString(root, "kind");
-                        if (!Guid.TryParse(sessionRaw, out var sessionId) || sessionId == Guid.Empty)
-                            return Fail(toolCallId, sw, "Chat resume requires a valid decision sessionId and decisionKind (no raw workflow resume backdoor).");
-
-                        if (string.IsNullOrWhiteSpace(decisionKind) || !DocumentDecisionSubmissionService.IsAllowedKind(decisionKind))
-                            return Fail(toolCallId, sw, "decisionKind must be one of: accept, request-revision, reject, escalate.");
-
-                        // The repository is the stored request's, never one the model gives. A session the
-                        // person may not read is answered as one that does not wait.
-                        if (_documentAccess is null || _documents is null || _ctx.TenantId is not { } tenantId
-                            || await _documentAccess.DecisionAsync(actingUserId, tenantId, sessionId, _documents, cancellationToken)
-                                .ConfigureAwait(false) is not { } subject)
-                            return Fail(toolCallId, sw, GateNotWaiting);
-
-                        // An accept typed by the chat agent is the model's words, not the person's
-                        // action, and a prompt-injected model could send it on the user channel. No
-                        // confirmation step exists that the model cannot fake, so the tool never submits
-                        // accept: the person accepts in the UI (the document decision endpoint).
-                        if (string.Equals(decisionKind.Trim(), "accept", StringComparison.OrdinalIgnoreCase))
-                        {
-                            return Ok(toolCallId, sw, JsonSerializer.Serialize(new
-                            {
-                                submitted = false,
-                                status = "needs_person_in_ui",
-                                sessionId = sessionId.ToString("D"),
-                                message = "Accepting a document needs the person's own action. Ask the user to accept it " +
-                                          "in the Tamma UI (the document's decision page); the chat assistant cannot accept for them.",
-                            }));
-                        }
-
-                        var submission = _decisionSubmission ?? new DocumentDecisionSubmissionService(_elsa);
-                        var req = new DocumentDecisionEndpoints.DecisionRequest(
-                            Kind: decisionKind,
-                            Notes: GetString(root, "notes"),
-                            Reason: GetString(root, "reason"),
-                            Detail: GetString(root, "detail"),
-                            Feedback: GetString(root, "feedback"));
-
-                        // Server-derived decider = actingUserId, channel = User (NEVER read from args!).
-                        var res = await submission.SubmitAsync(
-                            sessionId,
-                            req,
-                            _ctx.TenantId,
-                            deciderId: actingUserId.ToString("D"),
-                            channel: ApprovalChannel.User).ConfigureAwait(false);
-
-                        if (res.GateNotFound)
-                            return Fail(toolCallId, sw, GateNotWaiting);
-
-                        // AC5: emit TASK.COMPLETED.SUCCESS (surface: "chat") so every role-holder's inbox clears.
-                        if (res.Resumed && _taskAssignment is not null && _ctx.TenantId is { } compTid && compTid != Guid.Empty)
-                        {
-                            var compTask = new TaskRef(compTid, InitiatorUserId: null, subject.Repository, subject.IssueId, DocumentId: subject.DocumentId);
-                            await _taskAssignment.CompleteAsync(
-                                compTid, compTask, actingUserId, TaskEvents.SurfaceChat, cancellationToken).ConfigureAwait(false);
-                        }
-
-                        return Ok(toolCallId, sw, JsonSerializer.Serialize(new
-                        {
-                            resumed = res.Resumed,
-                            workflowInstanceId = res.WorkflowInstanceId,
-                            kind = decisionKind.Trim().ToLowerInvariant(),
-                            decider = actingUserId.ToString("D"),
-                            channel = ApprovalChannel.User.ToWire(),
-                        }));
-                    }
-
-                    var instanceId = GetString(root, "instanceId");
-                    if (string.IsNullOrWhiteSpace(instanceId))
-                        return Fail(toolCallId, sw, "instanceId is required for verb 'resume'.");
-                    await _elsa.ResumeWorkflowAsync(instanceId).ConfigureAwait(false);
-                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new { resumed = true, instanceId }));
-                }
-                case "cancel":
-                {
-                    if (_ctx.ActingUserId is { } actingUid && actingUid != Guid.Empty)
-                        return Fail(toolCallId, sw, "Write verb 'cancel' is denied for chat user scope.");
-
-                    var instanceId = GetString(root, "instanceId");
-                    if (string.IsNullOrWhiteSpace(instanceId))
-                        return Fail(toolCallId, sw, "instanceId is required for verb 'cancel'.");
-                    await _elsa.CancelWorkflowAsync(instanceId).ConfigureAwait(false);
-                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new { cancelled = true, instanceId }));
-                }
-                default:
-                    return Fail(toolCallId, sw, $"Unsupported verb '{verb}'.");
+                var instanceId = GetString(root, "instanceId");
+                if (string.IsNullOrWhiteSpace(instanceId))
+                    return Fail(toolCallId, sw, "instanceId is required for verb 'inspect'.");
+                // A run the person may not read is answered as one that does not exist.
+                if (_ctx.ActingUserId is { } reader
+                    && (_eventAccess is null || _ctx.TenantId is not { } readerTenant
+                        || !await _eventAccess.CanReadRunAsync(reader, readerTenant, instanceId, cancellationToken).ConfigureAwait(false)))
+                    return Fail(toolCallId, sw, $"Workflow run '{instanceId}' not found in tenant scope.");
+                var status = await _elsa.GetWorkflowStatusAsync(instanceId).ConfigureAwait(false);
+                return Ok(toolCallId, sw, JsonSerializer.Serialize(status));
             }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return Fail(toolCallId, sw, $"workflow_control failed: {ex.Message}");
+            case "dispatch":
+            {
+                var workflowName = GetString(root, "workflowName");
+                if (string.IsNullOrWhiteSpace(workflowName))
+                    return Fail(toolCallId, sw, "workflowName is required for verb 'dispatch'.");
+
+                // The model writes this dispatch on both paths below (a chat user's turn, and the
+                // orchestrator's own acceptance and escalation turns). Both apply
+                // ModelStartableWorkflows.Check: only listed workflows start, and a dispatch with any
+                // unlisted input is refused whole. A chat turn's check runs in the chat service, so
+                // its refusals are written to the chat audit trail.
+                var repo = (GetString(root, "repo") ?? GetString(root, "repository") ?? string.Empty).Trim();
+                var chatUserId = _ctx.ActingUserId is { } acting && acting != Guid.Empty ? acting : (Guid?)null;
+                var conversationId = ParseChatConversationId(_ctx.CorrelationId);
+                var issueId = GetString(root, "issueId") ?? _ctx.IssueId;
+
+                // An input that is there but is not an object is refused, never dropped: the
+                // workflow would otherwise start without what the model meant to pass.
+                var rawInput = new Dictionary<string, object>();
+                if (root.TryGetProperty("input", out var inputEl) && inputEl.ValueKind != JsonValueKind.Null)
+                {
+                    if (inputEl.ValueKind != JsonValueKind.Object)
+                        return await RefuseAsync(toolCallId, sw, chatUserId, conversationId, workflowName, repo, issueId,
+                            $"'{workflowName}' was not started: input must be a JSON object of named inputs, not {inputEl.ValueKind.ToString().ToLowerInvariant()}.")
+                            .ConfigureAwait(false);
+                    foreach (var prop in inputEl.EnumerateObject())
+                        rawInput[prop.Name] = prop.Value.Clone();
+                }
+
+                // Story 39-19 AC2 / D5: chat-originated dispatches MUST flow through
+                // IChatWorkflowInitiationService (authorizer + server-derived initiatedBy + audit).
+                if (chatUserId is { } actingUserId)
+                {
+                    if (_chatInitiation is null)
+                        return await RefuseAsync(toolCallId, sw, chatUserId, conversationId, workflowName, repo, issueId,
+                            "Chat workflow initiation service is not configured; refusing un-authorized chat dispatch.")
+                            .ConfigureAwait(false);
+
+                    var initResult = await _chatInitiation.InitiateAsync(
+                        new ChatWorkflowInitiationRequest(
+                            TenantId: _ctx.TenantId,
+                            UserId: actingUserId,
+                            WorkflowName: workflowName,
+                            RepoFullName: repo,
+                            ConversationId: conversationId,
+                            TurnId: UuidV7.NewGuid(),
+                            Input: rawInput,
+                            IssueId: issueId),
+                        cancellationToken).ConfigureAwait(false);
+
+                    if (!initResult.Allowed)
+                        return Fail(toolCallId, sw, $"Workflow initiation refused: {initResult.RefusalReason}");
+
+                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new
+                    {
+                        dispatched = true,
+                        workflowName,
+                        instanceId = initResult.WorkflowInstanceId,
+                        repository = repo,
+                        initiatedBy = actingUserId.ToString("D"),
+                    }));
+                }
+
+                // The orchestrator's own dispatch: no acting user, so no user-access check. It may
+                // name only a repository its tenant may use (the tenant-boundary fence), and the
+                // server sets the tenant and repository inputs.
+                // Each refusal is recorded (WORKFLOW.START.REFUSED, source orchestrator).
+                var check = ModelStartableWorkflows.Check(workflowName, repo, rawInput);
+                if (!check.Allowed)
+                    return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, check.Reason!).ConfigureAwait(false);
+                var input = check.Input;
+                if (string.IsNullOrEmpty(repo))
+                    return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, "repo is required for verb 'dispatch' (owner/name).").ConfigureAwait(false);
+                if (_ctx.TenantId is not { } tid || tid == Guid.Empty)
+                    return Fail(toolCallId, sw, "A tenant is required to dispatch a workflow.");
+                if (_repoAuthorizer is null)
+                    return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, "Repository authorization is not configured; refusing the dispatch.").ConfigureAwait(false);
+                var repoDecision = await _repoAuthorizer.AuthorizeAsync(tid, repo, cancellationToken).ConfigureAwait(false);
+                if (!repoDecision.Allowed)
+                    return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, $"Dispatch refused: {repoDecision.Reason ?? $"the tenant may not use '{repo}'"}").ConfigureAwait(false);
+
+                input["tenantId"] = tid.ToString("D");
+                input["repository"] = repo;
+
+                var instanceId = await _elsa.StartWorkflowAsync(workflowName, input).ConfigureAwait(false);
+                return Ok(toolCallId, sw, JsonSerializer.Serialize(new { dispatched = true, workflowName, instanceId, repository = repo }));
+            }
+            case "resume":
+            {
+                // Story 39-19 AC5 / D8: when acting for a chat user, task completion MUST flow
+                // through Story 39-8's DocumentDecisionSubmissionService with server-derived
+                // decider identity (never a caller/LLM-supplied decider or raw workflow bypass).
+                if (root.TryGetProperty("agentRun", out var agentRun) && agentRun.ValueKind != JsonValueKind.Null)
+                    return await AnswerAgentRunAsync(toolCallId, sw, root, agentRun).ConfigureAwait(false);
+
+                if (_ctx.ActingUserId is { } actingUserId && actingUserId != Guid.Empty)
+                {
+                    var sessionRaw = GetString(root, "sessionId");
+                    var decisionKind = GetString(root, "decisionKind") ?? GetString(root, "kind");
+                    if (!Guid.TryParse(sessionRaw, out var sessionId) || sessionId == Guid.Empty)
+                        return Fail(toolCallId, sw, "Chat resume requires a valid decision sessionId and decisionKind (no raw workflow resume backdoor).");
+
+                    if (string.IsNullOrWhiteSpace(decisionKind) || !DocumentDecisionSubmissionService.IsAllowedKind(decisionKind))
+                        return Fail(toolCallId, sw, "decisionKind must be one of: accept, request-revision, reject, escalate.");
+
+                    // The repository is the stored request's, never one the model gives. A session the
+                    // person may not read is answered as one that does not wait.
+                    if (_documentAccess is null || _documents is null || _ctx.TenantId is not { } tenantId
+                        || await _documentAccess.DecisionAsync(actingUserId, tenantId, sessionId, _documents, cancellationToken)
+                            .ConfigureAwait(false) is not { } subject)
+                        return Fail(toolCallId, sw, GateNotWaiting);
+
+                    // An accept typed by the chat agent is the model's words, not the person's
+                    // action, and a prompt-injected model could send it on the user channel. No
+                    // confirmation step exists that the model cannot fake, so the tool never submits
+                    // accept: the person accepts in the UI (the document decision endpoint).
+                    if (string.Equals(decisionKind.Trim(), "accept", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Ok(toolCallId, sw, JsonSerializer.Serialize(new
+                        {
+                            submitted = false,
+                            status = "needs_person_in_ui",
+                            sessionId = sessionId.ToString("D"),
+                            message = "Accepting a document needs the person's own action. Ask the user to accept it " +
+                                      "in the Tamma UI (the document's decision page); the chat assistant cannot accept for them.",
+                        }));
+                    }
+
+                    var submission = _decisionSubmission ?? new DocumentDecisionSubmissionService(_elsa);
+                    var req = new DocumentDecisionEndpoints.DecisionRequest(
+                        Kind: decisionKind,
+                        Notes: GetString(root, "notes"),
+                        Reason: GetString(root, "reason"),
+                        Detail: GetString(root, "detail"),
+                        Feedback: GetString(root, "feedback"));
+
+                    // Server-derived decider = actingUserId, channel = User (NEVER read from args!).
+                    var res = await submission.SubmitAsync(
+                        sessionId,
+                        req,
+                        _ctx.TenantId,
+                        deciderId: actingUserId.ToString("D"),
+                        channel: ApprovalChannel.User).ConfigureAwait(false);
+
+                    if (res.GateNotFound)
+                        return Fail(toolCallId, sw, GateNotWaiting);
+
+                    // AC5: emit TASK.COMPLETED.SUCCESS (surface: "chat") so every role-holder's inbox clears.
+                    if (res.Resumed && _taskAssignment is not null && _ctx.TenantId is { } compTid && compTid != Guid.Empty)
+                    {
+                        var compTask = new TaskRef(compTid, InitiatorUserId: null, subject.Repository, subject.IssueId, DocumentId: subject.DocumentId);
+                        await _taskAssignment.CompleteAsync(
+                            compTid, compTask, actingUserId, TaskEvents.SurfaceChat, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new
+                    {
+                        resumed = res.Resumed,
+                        workflowInstanceId = res.WorkflowInstanceId,
+                        kind = decisionKind.Trim().ToLowerInvariant(),
+                        decider = actingUserId.ToString("D"),
+                        channel = ApprovalChannel.User.ToWire(),
+                    }));
+                }
+
+                var instanceId = GetString(root, "instanceId");
+                if (string.IsNullOrWhiteSpace(instanceId))
+                    return Fail(toolCallId, sw, "instanceId is required for verb 'resume'.");
+                await _elsa.ResumeWorkflowAsync(instanceId).ConfigureAwait(false);
+                return Ok(toolCallId, sw, JsonSerializer.Serialize(new { resumed = true, instanceId }));
+            }
+            case "cancel":
+            {
+                if (_ctx.ActingUserId is { } actingUid && actingUid != Guid.Empty)
+                    return Fail(toolCallId, sw, "Write verb 'cancel' is denied for chat user scope.");
+
+                var instanceId = GetString(root, "instanceId");
+                if (string.IsNullOrWhiteSpace(instanceId))
+                    return Fail(toolCallId, sw, "instanceId is required for verb 'cancel'.");
+                await _elsa.CancelWorkflowAsync(instanceId).ConfigureAwait(false);
+                return Ok(toolCallId, sw, JsonSerializer.Serialize(new { cancelled = true, instanceId }));
+            }
+            default:
+                return Fail(toolCallId, sw, $"Unsupported verb '{verb}'.");
         }
     }
 

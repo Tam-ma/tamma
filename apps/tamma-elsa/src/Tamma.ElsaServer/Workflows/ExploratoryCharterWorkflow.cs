@@ -301,6 +301,7 @@ public class ExploratoryCharterWorkflow : WorkflowBase
                     ["parentDocumentId"]      = ExploratoryCharterBindingHelper.ChooseParentDocumentId(
                                                     testPlanDocId.Get(ctx), criteriaDocId.Get(ctx)),
                     ["issueId"]               = scopedIssueId.Get(ctx) ?? "",
+                    ["documentRepository"] = repository.Get(ctx) ?? "",
                     ["correlationId"]         = scopedIssueId.Get(ctx) ?? "",
                     ["tenantId"]              = tenantId.Get(ctx) ?? "",
                     ["acceptanceRulesJson"]   = acceptanceRulesJson.Get(ctx) ?? "",

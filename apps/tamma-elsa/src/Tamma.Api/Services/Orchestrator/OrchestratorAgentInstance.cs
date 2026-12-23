@@ -83,6 +83,9 @@ public sealed class OrchestratorAgentInstance
     private OrchestratorHandoff? _handoff;
     private int _handoffVersion;
     private readonly ConcurrentDictionary<Guid, int> _chatHandoffVersion = new();
+
+    /// <summary>What each person could read when their chat session started.</summary>
+    private readonly Dictionary<Guid, string> _chatAccess = new();
     private int _busyTurns;
     private readonly ConcurrentDictionary<Guid, List<ConversationMessage>> _userChatSessions = new();
     private DateOnly _spendDayUtc;
@@ -461,7 +464,7 @@ public sealed class OrchestratorAgentInstance
                 var taskRef = new TaskRef(
                     _tenantId,
                     InitiatorUserId: _ownerUserId,
-                    RepoKey: RepositoryNames.InIssue(request.IssueId),
+                    RepoKey: RepositoryNames.Scope(request.Repository, request.IssueId).First,
                     IssueId: request.IssueId,
                     DocumentId: request.Document.Id,
                     DecisionReference: IdOf(requestId));
@@ -843,7 +846,9 @@ public sealed class OrchestratorAgentInstance
             var tools = OrchestratorToolCatalog.ToResolvedTools(registry);
 
             // Isolated per-user conversation transcript (never shared with another user's session).
-            // A new chat starts with the recent events (and any handoff) this person may read.
+            // A new chat starts with the recent events (and any handoff) this person may read. When what
+            // they may read has changed, it starts again: the old one holds what they read before.
+            await ForgetChatIfAccessChangedAsync(userId, ct).ConfigureAwait(false);
             if (!_userChatSessions.TryGetValue(userId, out var userMessages))
                 _userChatSessions[userId] = userMessages = await NewUserChatAsync(userId, ct).ConfigureAwait(false);
             await ApplyChatHandoffAsync(userId, userMessages, ct).ConfigureAwait(false);
@@ -1276,6 +1281,32 @@ public sealed class OrchestratorAgentInstance
     /// <summary>The Orchestrator's own system prompt for this tenant, read again for every turn.</summary>
     private Task<string> SystemPromptAsync() => _prompts.RoleSystemAsync(_tenantId, PromptRole);
 
+    /// <summary>
+    /// Drops the person's model session when their repository access is not what it was when the session
+    /// started, or can't be read. Their chat history on the page is its own record and stays.
+    /// </summary>
+    private async Task ForgetChatIfAccessChangedAsync(Guid userId, CancellationToken ct)
+    {
+        string? now = string.Empty;
+        if (_toolDeps.RepoAccessEvaluator is { } evaluator)
+        {
+            try
+            {
+                now = (await evaluator.GetReadScopeAsync(userId, _tenantId, ct).ConfigureAwait(false))?.Fingerprint ?? string.Empty;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "A person's access in tenant {TenantId} could not be read; their chat starts again", _tenantId);
+                now = null;
+            }
+        }
+        if (now is not null && _chatAccess.TryGetValue(userId, out var before) && before == now) return;
+        _userChatSessions.Remove(userId, out _);
+        _chatHandoffVersion.Remove(userId, out _);
+        if (now is null) _chatAccess.Remove(userId, out _);
+        else _chatAccess[userId] = now;
+    }
+
     private async Task<List<ConversationMessage>> NewUserChatAsync(Guid userId, CancellationToken ct)
     {
         // The first message is the system prompt's place; each turn fills it.
@@ -1285,9 +1316,7 @@ public sealed class OrchestratorAgentInstance
         try
         {
             var recent = await OrchestratorSession.RecentEventsAsync((prefix, limit) => access.NewestReadableAsync(
-                userId, _tenantId, null, limit, async (before, take) => (await _events.QueryEventsAsync(
-                    _tenantId, type: prefix, typeIsPrefix: true, correlationId: null, actor: null, from: null, to: null,
-                    cursor: before, limit: take, includeTotal: false).ConfigureAwait(false)).Events, ct)).ConfigureAwait(false);
+                userId, _tenantId, new EventSearch(prefix, TypeIsPrefix: true), null, limit, ct)).ConfigureAwait(false);
             if (OrchestratorSession.RecentEventsMessage(recent) is { } message) chat.Add(message);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1298,16 +1327,18 @@ public sealed class OrchestratorAgentInstance
     }
 
     /// <summary>
-    /// Gives a user's chat the latest handoff once, built for that user: only the open items in
-    /// repositories the user can read (the same check the chat's tools make). No evaluator: none.
+    /// Gives a user's chat the latest handoff once, built for that user: only the runs and the assignments
+    /// the user can read (the same checks the chat's tools make). No evaluator: none.
     /// </summary>
     private async Task ApplyChatHandoffAsync(Guid userId, List<ConversationMessage> chat, CancellationToken ct)
     {
         if (_handoff is not { } handoff || _chatHandoffVersion.TryGetValue(userId, out var seen) && seen == _handoffVersion)
             return;
         var access = _toolDeps.RepoAccessEvaluator;
+        var runs = access is null ? null : new EventAccess(access, _events);
         var text = await handoff.ForChatAsync(async repo => access is not null
-            && !string.IsNullOrEmpty(await access.GetEffectiveAccessLevelAsync(userId, _tenantId, null, repo, ct).ConfigureAwait(false)))
+            && !string.IsNullOrEmpty(await access.GetEffectiveAccessLevelAsync(userId, _tenantId, null, repo, ct).ConfigureAwait(false)),
+            async run => runs is not null && await runs.CanReadRunAsync(userId, _tenantId, run, ct).ConfigureAwait(false))
             .ConfigureAwait(false);
         OrchestratorSession.SetHandoff(chat, text);
         _chatHandoffVersion[userId] = _handoffVersion;
@@ -1526,7 +1557,7 @@ public sealed class OrchestratorAgentInstance
             new TaskRef(
                 _tenantId,
                 InitiatorUserId: _ownerUserId,
-                RepoKey: RepositoryNames.InIssue(request.IssueId),
+                RepoKey: RepositoryNames.Scope(request.Repository, request.IssueId).First,
                 IssueId: request.IssueId,
                 DocumentId: request.Document.Id,
                 DecisionReference: IdOf(requestId)),

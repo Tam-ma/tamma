@@ -36,6 +36,12 @@ public class DocumentInstance
     /// <summary>The mandatory lineage anchor (39-2: a string DCB tag, non-nullable — D11).</summary>
     public string IssueId { get; set; } = null!;
 
+    /// <summary>
+    /// The full name of the repository the document is about, as the run that wrote it gave it.
+    /// Null when the run had none, and for rows saved before the column.
+    /// </summary>
+    public string? Repository { get; set; }
+
     /// <summary>Producer provenance — the agent role wire string.</summary>
     public string ProducedByRole { get; set; } = null!;
 

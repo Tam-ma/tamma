@@ -19,6 +19,9 @@ public class DocumentInstanceRepository(
     ITenantDbContextFactory tenantDbFactory,
     ITenantContext tenantContext) : IDocumentInstanceRepository
 {
+    private static readonly string[] Undecided =
+        [DocumentInstanceStatus.Draft.ToWire(), DocumentInstanceStatus.Validated.ToWire(), DocumentInstanceStatus.InReview.ToWire()];
+
     private Guid RequireTenantId() => tenantContext.TenantId
         ?? throw new InvalidOperationException(
             "DocumentInstanceRepository requires an ambient tenant id. document_instances " +
@@ -26,7 +29,7 @@ public class DocumentInstanceRepository(
             "calling tenant's physical database (single-user binds a personal tenant up-front).");
 
     public async Task<DocumentInstance> InsertAsync(
-        Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct)
+        Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct, string? repository = null)
     {
         if (tenantId == Guid.Empty)
             throw new ArgumentException("Tenant id required.", nameof(tenantId));
@@ -104,6 +107,21 @@ public class DocumentInstanceRepository(
         var now = DateTime.UtcNow;
         var revision = 1;
 
+        // The lifecycle saves a document before it asks for a decision, and again when it is decided.
+        // The second write moves the row's status and event; its body and lineage are the first one's.
+        // A document that was already decided or superseded is never rewritten: the insert below fails.
+        if (await db.Documents.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(d => d.Id == envelope.Id && d.TenantId == tenantId, ct) is { } saved
+            && Undecided.Contains(saved.Status))
+        {
+            saved.Status = DocumentInstanceStatusExtensions.FromState(envelope.State).ToWire();
+            saved.CorrelatingEventId = correlatingEventId ?? saved.CorrelatingEventId;
+            saved.Repository ??= repository;
+            saved.UpdatedAt = now;
+            await db.SaveChangesAsync(ct);
+            return saved;
+        }
+
         // D4 — supersession is a branch of insert, in one transaction. Load the
         // prior (tenant-checked) row and flip it to superseded; the unique filtered
         // index on supersedes_document_id keeps the chain linear (two rows can't
@@ -130,6 +148,7 @@ public class DocumentInstanceRepository(
             Id = envelope.Id,
             DocumentType = envelope.Type,
             IssueId = envelope.IssueId,
+            Repository = repository,
             ProducedByRole = envelope.ProducedBy.Role,
             ProducedByAction = envelope.ProducedBy.Action,
             ProducedByWorkflow = envelope.ProducedBy.WorkflowDefinitionId,

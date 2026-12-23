@@ -54,37 +54,31 @@ public sealed class DocumentGetTool : IPrincipalScopedToolExecutor
         CancellationToken cancellationToken = default)
     {
         var sw = Stopwatch.StartNew();
-        try
+        if (_ctx.TenantId is null || _ctx.TenantId == Guid.Empty)
+            return Fail(toolCallId, sw, "document_get requires a non-empty tenant scope.");
+
+        if (string.IsNullOrWhiteSpace(argumentsJson))
+            return Fail(toolCallId, sw, "documentId is required.");
+
+        using var doc = JsonDocument.Parse(argumentsJson);
+        if (!doc.RootElement.TryGetProperty("documentId", out var idEl)
+            || idEl.ValueKind != JsonValueKind.String
+            || !Guid.TryParse(idEl.GetString(), out var documentId)
+            || documentId == Guid.Empty)
         {
-            if (_ctx.TenantId is null || _ctx.TenantId == Guid.Empty)
-                return Fail(toolCallId, sw, "document_get requires a non-empty tenant scope.");
-
-            if (string.IsNullOrWhiteSpace(argumentsJson))
-                return Fail(toolCallId, sw, "documentId is required.");
-
-            using var doc = JsonDocument.Parse(argumentsJson);
-            if (!doc.RootElement.TryGetProperty("documentId", out var idEl)
-                || idEl.ValueKind != JsonValueKind.String
-                || !Guid.TryParse(idEl.GetString(), out var documentId)
-                || documentId == Guid.Empty)
-            {
-                return Fail(toolCallId, sw, "Valid UUID 'documentId' is required.");
-            }
-
-            var row = await _documents.GetByIdAsync(_ctx.TenantId.Value, documentId, cancellationToken)
-                .ConfigureAwait(false);
-            if (row is null || _ctx.ActingUserId is { } person
-                && (_access is null || !await _access.CanReadAsync(person, row).ConfigureAwait(false)))
-                return Fail(toolCallId, sw, $"Document '{documentId}' not found in tenant scope.");
-
-            var entry = LineageAssembler.AssembleDocument(row);
-            var output = JsonSerializer.Serialize(entry, DocumentJson.Options);
-            return new ToolExecutionResult(toolCallId, ToolName, true, output, sw.ElapsedMilliseconds);
+            return Fail(toolCallId, sw, "Valid UUID 'documentId' is required.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return Fail(toolCallId, sw, $"document_get failed: {ex.Message}");
-        }
+
+        var row = await _documents.GetByIdAsync(_ctx.TenantId.Value, documentId, cancellationToken)
+            .ConfigureAwait(false);
+        if (row is null || _ctx.ActingUserId is { } person
+            && (_access is null || !await _access.CanReadAsync(person, row).ConfigureAwait(false)))
+            return Fail(toolCallId, sw, $"Document '{documentId}' not found in tenant scope.");
+
+        var nameable = _access is null ? null : await _access.NameableAsync(_ctx.ActingUserId, [row], _documents, cancellationToken).ConfigureAwait(false);
+        var entry = LineageAssembler.AssembleDocument(row, nameable);
+        var output = JsonSerializer.Serialize(entry, DocumentJson.Options);
+        return new ToolExecutionResult(toolCallId, ToolName, true, output, sw.ElapsedMilliseconds);
     }
 
     private ToolExecutionResult Fail(string toolCallId, Stopwatch sw, string msg) =>
@@ -134,39 +128,33 @@ public sealed class DocumentLineageTool : IPrincipalScopedToolExecutor
         CancellationToken cancellationToken = default)
     {
         var sw = Stopwatch.StartNew();
-        try
+        if (_ctx.TenantId is null || _ctx.TenantId == Guid.Empty)
+            return Fail(toolCallId, sw, "document_lineage requires a non-empty tenant scope.");
+
+        if (string.IsNullOrWhiteSpace(argumentsJson))
+            return Fail(toolCallId, sw, "issueId is required.");
+
+        using var doc = JsonDocument.Parse(argumentsJson);
+        if (!doc.RootElement.TryGetProperty("issueId", out var issueEl)
+            || issueEl.ValueKind != JsonValueKind.String
+            || string.IsNullOrWhiteSpace(issueEl.GetString()))
         {
-            if (_ctx.TenantId is null || _ctx.TenantId == Guid.Empty)
-                return Fail(toolCallId, sw, "document_lineage requires a non-empty tenant scope.");
-
-            if (string.IsNullOrWhiteSpace(argumentsJson))
-                return Fail(toolCallId, sw, "issueId is required.");
-
-            using var doc = JsonDocument.Parse(argumentsJson);
-            if (!doc.RootElement.TryGetProperty("issueId", out var issueEl)
-                || issueEl.ValueKind != JsonValueKind.String
-                || string.IsNullOrWhiteSpace(issueEl.GetString()))
-            {
-                return Fail(toolCallId, sw, "issueId is required.");
-            }
-
-            var issueId = issueEl.GetString()!.Trim();
-            string? audience = null;
-            if (doc.RootElement.TryGetProperty("audience", out var audEl) && audEl.ValueKind == JsonValueKind.String)
-                audience = audEl.GetString();
-
-            var rows = await _documents.ListByIssueAsync(_ctx.TenantId.Value, issueId, audience, cancellationToken)
-                .ConfigureAwait(false);
-            if (_ctx.ActingUserId is { } person)
-                rows = _access is null ? [] : await _access.ReadableAsync(person, rows).ConfigureAwait(false);
-            var lineage = LineageAssembler.Assemble(issueId, rows);
-            var output = JsonSerializer.Serialize(lineage, DocumentJson.Options);
-            return new ToolExecutionResult(toolCallId, ToolName, true, output, sw.ElapsedMilliseconds);
+            return Fail(toolCallId, sw, "issueId is required.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return Fail(toolCallId, sw, $"document_lineage failed: {ex.Message}");
-        }
+
+        var issueId = issueEl.GetString()!.Trim();
+        string? audience = null;
+        if (doc.RootElement.TryGetProperty("audience", out var audEl) && audEl.ValueKind == JsonValueKind.String)
+            audience = audEl.GetString();
+
+        var rows = await _documents.ListByIssueAsync(_ctx.TenantId.Value, issueId, audience, cancellationToken)
+            .ConfigureAwait(false);
+        if (_ctx.ActingUserId is { } person)
+            rows = _access is null ? [] : await _access.ReadableAsync(person, rows).ConfigureAwait(false);
+        var nameable = _access is null ? null : await _access.NameableAsync(_ctx.ActingUserId, rows, _documents, cancellationToken).ConfigureAwait(false);
+        var lineage = LineageAssembler.Assemble(issueId, rows, nameable);
+        var output = JsonSerializer.Serialize(lineage, DocumentJson.Options);
+        return new ToolExecutionResult(toolCallId, ToolName, true, output, sw.ElapsedMilliseconds);
     }
 
     private ToolExecutionResult Fail(string toolCallId, Stopwatch sw, string msg) =>

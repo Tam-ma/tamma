@@ -31,13 +31,19 @@ public sealed class TaskInboxProjection
 
     private readonly IEventRepository _events;
     private readonly ITaskAudienceResolver _audienceResolver;
+    private readonly DocumentAccess _documentAccess;
+    private readonly IDocumentInstanceRepository _documents;
     private readonly IChannelOutboxRepository? _outbox;
 
     public TaskInboxProjection(
         IEventRepository events,
         ITaskAudienceResolver audienceResolver,
+        DocumentAccess documentAccess,
+        IDocumentInstanceRepository documents,
         IChannelOutboxRepository? outbox = null)
     {
+        _documentAccess = documentAccess ?? throw new ArgumentNullException(nameof(documentAccess));
+        _documents = documents ?? throw new ArgumentNullException(nameof(documents));
         _outbox = outbox;
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _audienceResolver = audienceResolver ?? throw new ArgumentNullException(nameof(audienceResolver));
@@ -60,7 +66,7 @@ public sealed class TaskInboxProjection
             if (!includeCompleted && state.Completed)
                 continue;
 
-            if (!await CanUserSeeTaskAsync(tenantId, userId, state).ConfigureAwait(false))
+            if (!await CanUserSeeTaskAsync(tenantId, userId, state, ct).ConfigureAwait(false))
                 continue;
 
             visible.Add(state);
@@ -87,7 +93,7 @@ public sealed class TaskInboxProjection
         if (!folded.TryGetValue(sessionId, out var state))
             return null;
 
-        if (!await CanUserSeeTaskAsync(tenantId, userId, state).ConfigureAwait(false))
+        if (!await CanUserSeeTaskAsync(tenantId, userId, state, ct).ConfigureAwait(false))
             return null;
 
         return (await ToViewItemsAsync(tenantId, [state], ct).ConfigureAwait(false))[0];
@@ -104,7 +110,7 @@ public sealed class TaskInboxProjection
             ? reasons.GetValueOrDefault(reference) ?? DecisionReason.NotSaved : null)).ToList();
     }
 
-    private async Task<bool> CanUserSeeTaskAsync(Guid? tenantId, Guid userId, FoldedTask state)
+    private async Task<bool> CanUserSeeTaskAsync(Guid? tenantId, Guid userId, FoldedTask state, CancellationToken ct)
     {
         if (tenantId is null || tenantId == Guid.Empty)
             return false;
@@ -121,6 +127,12 @@ public sealed class TaskInboxProjection
         // 1. Live visibility predicate from Story 39-20 (tenant member AND (initiator OR repo access)).
         var canSee = await _audienceResolver.CanSeeAsync(userId, taskRef).ConfigureAwait(false);
         if (!canSee)
+            return false;
+
+        // The task shows its document, so the person must be able to read that one too, also when they
+        // started the run.
+        if (state.DocumentId is { } documentId
+            && !await _documentAccess.CanReadTaskDocumentAsync(userId, tenantId.Value, documentId, state.IssueId, state.RepoKey, _documents, ct).ConfigureAwait(false))
             return false;
 
         // 2. Role-addressed audience check: if the resolver returns a live eligible audience
@@ -198,7 +210,7 @@ public sealed class TaskInboxProjection
                     state.IssueId ??= TryGetString(tags, "issueId") ?? TryGetString(data, "issueId");
                     state.CorrelationId ??= TryGetString(tags, "correlationId") ?? TryGetString(data, "correlationId");
                     state.RulesReference ??= TryGetString(data, "rulesReference");
-                    state.RepoKey ??= TryGetString(tags, "repo") ?? TryGetString(data, "repoKey") ?? RepositoryNames.InIssue(state.IssueId);
+                    state.RepoKey ??= TryGetString(tags, "repository") ?? TryGetString(tags, "repo") ?? TryGetString(data, "repoKey") ?? RepositoryNames.InIssue(state.IssueId);
                     state.InitiatorUserId ??= TryGetGuid(tags, "initiatedBy") ?? TryGetGuid(data, "initiatedBy");
                     if (TryParseTimestamp(TryGetString(data, "requestedAtUtc")) is { } reqAt)
                         state.RequestedAt ??= reqAt;
@@ -299,6 +311,7 @@ public sealed class TaskInboxProjection
         state.IssueId ??= TryGetString(tags, "issueId") ?? TryGetString(data, "issueId");
         state.CorrelationId ??= TryGetString(tags, "correlationId") ?? TryGetString(data, "correlationId");
         state.RepoKey = TryGetString(tags, "repo")
+            ?? TryGetString(tags, "repository")
             ?? TryGetString(data, "repoKey")
             ?? state.RepoKey
             ?? RepositoryNames.InIssue(state.IssueId);

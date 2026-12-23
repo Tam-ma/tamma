@@ -147,9 +147,12 @@ public class OrchestratorHandoffTests
         }.Select(w => new DomainEvent
         {
             Type = OrchestratorEvents.WorkflowDispatched, TenantId = rig.TenantId,
+            Tags = JsonSerializer.Serialize(new { workflowInstanceId = w.Item1 }),
             Data = JsonSerializer.Serialize(new { workflowInstanceId = w.Item1, workflowName = "single-issue-cycle", initialTask = w.Item3, repository = w.Item2 }),
         }).ToArray();
         Seed(rig, OrchestratorEvents.WorkflowDispatched, false, rows);
+        rig.Events.Setup(e => e.ListByTagAsync(rig.TenantId, OrchestratorEvents.WorkflowDispatched, "workflowInstanceId", It.IsAny<string>()))
+            .ReturnsAsync((Guid _, string _, string _, string run) => rows.Where(r => r.Tags.Contains($"\"{run}\"")).ToList());
         rig.Elsa.Setup(e => e.GetWorkflowStatusAsync(It.IsAny<string>()))
             .ReturnsAsync(new WorkflowStatus { Status = "Running", CurrentActivity = "TddForTask" });
         var user = Guid.NewGuid();
@@ -293,7 +296,7 @@ public class OrchestratorHandoffTests
 
         handoff.Text.Length.Should().BeLessThanOrEqualTo(2000);
         foreach (var id in ids) handoff.Text.Should().Contain($"workflowInstanceId={id}");
-        (await handoff.ForChatAsync(_ => Task.FromResult(false)))
+        (await handoff.ForChatAsync(_ => Task.FromResult(false), _ => Task.FromResult(false)))
             .Should().NotContain("vvvv", "a chat user who cannot read the repository gets names and statuses only");
     }
 

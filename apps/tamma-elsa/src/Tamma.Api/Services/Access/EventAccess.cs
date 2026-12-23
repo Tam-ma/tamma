@@ -17,8 +17,7 @@ namespace Tamma.Api.Services.Access;
 /// </summary>
 public sealed class EventAccess(IRepoAccessEvaluator access, IEventRepository events)
 {
-    private const int PageSize = 100;
-    private const int MaxPages = 10;
+    private const int PageSize = 200;
 
     public static IReadOnlyList<string> RepositoriesOf(DomainEvent evt) =>
         RepositoriesOf(ChatHistoryProjection.ParseObject(evt.Tags), ChatHistoryProjection.ParseObject(evt.Data));
@@ -29,12 +28,44 @@ public sealed class EventAccess(IRepoAccessEvaluator access, IEventRepository ev
         var names = new List<string?>();
         foreach (var map in new[] { tags, data })
         {
-            foreach (var key in new[] { "repository", "repo", "repoKey", "repoFullName" })
-                names.Add(ChatHistoryProjection.TryGetString(map, key)?.Trim());
+            foreach (var key in RepositoryKeys)
+                names.Add(RepositoryNames.Read(ChatHistoryProjection.TryGetString(map, key)));
             names.Add(RepositoryNames.InIssue(ChatHistoryProjection.TryGetString(map, "issueId")));
         }
         return names.Where(RepositoryNames.IsFullName).Select(n => n!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
+
+    /// <summary>What the event says: the repositories it names, none, or that it can't be told.</summary>
+    public static RepositoryScope ScopeOf(DomainEvent evt)
+    {
+        if (!IsObject(evt.Tags) || !IsObject(evt.Data)) return RepositoryScope.Unknown;
+        var (tags, data) = (ChatHistoryProjection.ParseObject(evt.Tags), ChatHistoryProjection.ParseObject(evt.Data));
+        if (RepositoriesOf(tags, data) is { Count: > 0 } names) return new RepositoryScope(names);
+        foreach (var map in new[] { tags, data })
+        {
+            if (RepositoryKeys.Any(key => map.TryGetValue(key, out var value)
+                    && (value.ValueKind == JsonValueKind.String ? !string.IsNullOrWhiteSpace(value.GetString()) : value.ValueKind != JsonValueKind.Null))
+                || RepositoryNames.IsMadeFromARepository(ChatHistoryProjection.TryGetString(map, "issueId")))
+                return RepositoryScope.Unknown;
+        }
+        return RepositoryScope.None;
+
+        static bool IsObject(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return true;
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                return doc.RootElement.ValueKind == JsonValueKind.Object;
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+    }
+
+    private static readonly string[] RepositoryKeys = ["repository", "repo", "repoKey", "repoFullName"];
 
     /// <summary>Whether the person is an admin or owner: what names no repository is theirs to read.</summary>
     public Task<bool> CanReadUnnamedAsync(Guid viewer, Guid tenantId, CancellationToken ct) =>
@@ -52,58 +83,62 @@ public sealed class EventAccess(IRepoAccessEvaluator access, IEventRepository ev
     }
 
     /// <summary>
-    /// The newest events the person may read, up to <paramref name="limit"/>. Pages past the ones they
-    /// may not, so a page of those does not look like the end. <paramref name="page"/> reads the rows
-    /// before a sequence number.
+    /// The newest events the person may read, up to <paramref name="limit"/>, from before
+    /// <paramref name="cursor"/>. Reads on until it has them or the searched range ends. The database
+    /// already leaves out what the person certainly may not read, and each row is still checked here.
     /// </summary>
     public async Task<IReadOnlyList<DomainEvent>> NewestReadableAsync(
-        Guid viewer, Guid tenantId, long? cursor, int limit, Func<long?, int, Task<IReadOnlyList<DomainEvent>>> page, CancellationToken ct)
+        Guid viewer, Guid tenantId, EventSearch search, long? cursor, int limit, CancellationToken ct)
     {
+        var scope = await DocumentAccess.CheckedAsync(() => access.GetReadScopeAsync(viewer, tenantId, ct)).ConfigureAwait(false);
+        var reader = new EventReader(viewer, scope?.ReadsUnnamed ?? true, scope?.HiddenRepositories ?? []);
         var readable = new List<DomainEvent>();
-        for (var i = 0; i < MaxPages; i++)
+        while (true)
         {
-            var rows = await page(cursor, PageSize).ConfigureAwait(false) ?? [];
+            ct.ThrowIfCancellationRequested();
+            var rows = await events.ListForReaderAsync(tenantId, search, reader, cursor, PageSize).ConfigureAwait(false) ?? [];
             foreach (var row in rows)
             {
                 if (!await CanReadAsync(viewer, tenantId, row, ct).ConfigureAwait(false)) continue;
                 readable.Add(row);
                 if (readable.Count == limit) return readable;
             }
-            if (rows.Count < PageSize) break;
+            if (rows.Count < PageSize) return readable;
             cursor = rows[^1].SequenceNumber;
         }
-        return readable;
     }
 
     /// <summary>
-    /// Whether the person may read a workflow run. The engine's own read knows no organization or person,
-    /// so the run must be one this organization's events name, in repositories the person may read. A run
-    /// whose events name no repository is for the person who started it, and for admins and owners.
+    /// Whether the person may read a workflow run, for every place that shows one. The engine's own read
+    /// knows no organization or person, so the repository is the one in the run's own start record, looked
+    /// up by the run's id in this organization. A start without a repository is for the person who started
+    /// it, admins and owners. Without a start record, only admins and owners read it, and only when this
+    /// organization's events name the run.
     /// </summary>
     public Task<bool> CanReadRunAsync(Guid viewer, Guid tenantId, string instanceId, CancellationToken ct) =>
         DocumentAccess.CheckedAsync(async () =>
         {
-            async Task<IReadOnlyList<DomainEvent>> Rows(string? type, string? correlationId) => (await events.QueryEventsAsync(
-                tenantId, type, false, correlationId, null, null, null, null, 200, false).ConfigureAwait(false)).Events ?? [];
+            var starts = await StartsOfAsync(events, tenantId, instanceId).ConfigureAwait(false);
+            if (starts.Count == 0)
+                return await CanReadUnnamedAsync(viewer, tenantId, ct).ConfigureAwait(false)
+                    && (await events.QueryEventsAsync(tenantId, null, false, instanceId, null, null, null, null, 1, false).ConfigureAwait(false)).Events is { Count: > 0 };
 
-            // A start names the run in its own fields; its correlation id is the chat's.
-            var starts = (await Rows(ChatEvents.WorkflowInitiated, null).ConfigureAwait(false))
-                .Concat(await Rows(OrchestratorEvents.WorkflowDispatched, null).ConfigureAwait(false))
-                .Where(e => Names(e, instanceId));
-            var about = (await Rows(null, instanceId).ConfigureAwait(false)).Concat(starts).ToList();
-            if (about.Count == 0) return false;
-
-            var repositories = about.SelectMany(RepositoriesOf).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var repositories = starts.SelectMany(RepositoriesOf).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (repositories.Count > 0)
                 return await CanReadAllAsync(viewer, tenantId, repositories, ct).ConfigureAwait(false);
-            foreach (var evt in about)
-                if (await CanReadAsync(viewer, tenantId, evt, ct).ConfigureAwait(false)) return true;
+            foreach (var start in starts)
+                if (await CanReadAsync(viewer, tenantId, start, ct).ConfigureAwait(false)) return true;
             return false;
         });
 
-    private static bool Names(DomainEvent evt, string instanceId) =>
-        ChatHistoryProjection.TryGetString(ChatHistoryProjection.ParseObject(evt.Data), "workflowInstanceId") == instanceId
-        || ChatHistoryProjection.TryGetString(ChatHistoryProjection.ParseObject(evt.Tags), "workflowInstanceId") == instanceId;
+    /// <summary>The records of a run's start, by the run's id.</summary>
+    public static async Task<IReadOnlyList<DomainEvent>> StartsOfAsync(IEventRepository events, Guid tenantId, string instanceId)
+    {
+        var starts = new List<DomainEvent>();
+        foreach (var type in new[] { ChatEvents.WorkflowInitiated, OrchestratorEvents.WorkflowDispatched })
+            starts.AddRange(await events.ListByTagAsync(tenantId, type, "workflowInstanceId", instanceId).ConfigureAwait(false) ?? []);
+        return starts;
+    }
 
     private static string? OwnerOf(Dictionary<string, JsonElement> tags, Dictionary<string, JsonElement> data) =>
         ChatHistoryProjection.TryGetString(tags, "userId")

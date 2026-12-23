@@ -297,6 +297,7 @@ public class ThreatModelWorkflow : WorkflowBase
                     ["parentDocumentId"]      = ThreatModelBindingHelper.ChooseParentDocumentId(
                                                     planDocId.Get(ctx), designDocId.Get(ctx)),
                     ["issueId"]               = issueId.Get(ctx) ?? "",
+                    ["documentRepository"] = repository.Get(ctx) ?? "",
                     ["correlationId"]         = issueId.Get(ctx) ?? "",
                     ["tenantId"]              = tenantId.Get(ctx) ?? "",
                     ["acceptanceRulesJson"]   = acceptanceRulesJson.Get(ctx) ?? "",

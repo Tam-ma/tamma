@@ -623,6 +623,51 @@ public class EventRepository(
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<DomainEvent>> ListForReaderAsync(
+        Guid tenantId, EventSearch search, EventReader reader, long? before, int limit)
+    {
+        // Same hard tenant guard as QueryEventsAsync: no cross-tenant read path.
+        if (tenantId == Guid.Empty)
+            throw new NotSupportedException("ListForReaderAsync requires a non-empty tenant id.");
+
+        var (person, unnamed, hidden) = (reader.UserId.ToString("N"), reader.ReadsUnnamed, reader.HiddenRepositories.ToArray());
+        var (correlationId, actor) = (search.CorrelationId, search.Actor);
+        await using var db = await tenantDbFactory.CreateAsync(tenantId);
+        var query = db.DomainEvents
+            .FromSqlInterpolated($@"
+                SELECT * FROM domain_events
+                WHERE ({correlationId}::text IS NULL OR ""Tags""->>'correlationId' = {correlationId})
+                  AND ({actor}::text IS NULL OR ""Tags""->>'userId' = {actor})
+                  AND CASE WHEN COALESCE(""Tags""->>'userId', ""Tags""->>'actingUserId', ""Data""->>'initiatedBy') IS NOT NULL
+                      THEN replace(lower(COALESCE(""Tags""->>'userId', ""Tags""->>'actingUserId', ""Data""->>'initiatedBy')), '-', '') = {person}
+                      ELSE NOT (ARRAY[
+                                lower(trim(""Tags""->>'repository')), lower(trim(""Tags""->>'repo')), lower(trim(""Tags""->>'repoKey')), lower(trim(""Tags""->>'repoFullName')),
+                                lower(trim(""Data""->>'repository')), lower(trim(""Data""->>'repo')), lower(trim(""Data""->>'repoKey')), lower(trim(""Data""->>'repoFullName'))]
+                              && {hidden}::text[])
+                        AND ({unnamed}::boolean
+                          OR COALESCE(""Tags""->>'repository', ""Tags""->>'repo', ""Tags""->>'repoKey', ""Tags""->>'repoFullName',
+                                      ""Data""->>'repository', ""Data""->>'repo', ""Data""->>'repoKey', ""Data""->>'repoFullName') IS NOT NULL
+                          OR COALESCE(""Tags""->>'issueId', '') || COALESCE(""Data""->>'issueId', '') LIKE '%/%')
+                      END")
+            .Where(e => e.TenantId == tenantId);
+
+        if (!string.IsNullOrEmpty(search.Type))
+        {
+            var like = search.Type + "%";
+            query = search.TypeIsPrefix ? query.Where(e => EF.Functions.Like(e.Type, like)) : query.Where(e => e.Type == search.Type);
+        }
+        if (search.From is { } from)
+        {
+            var fromUtc = from.UtcDateTime;
+            query = query.Where(e => e.CreatedAt >= fromUtc);
+        }
+        if (before is { } cursor)
+            query = query.Where(e => e.SequenceNumber < cursor);
+
+        return await query.AsNoTracking().OrderByDescending(e => e.SequenceNumber).Take(limit).ToListAsync();
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<DomainEvent>> ListByTagAsync(Guid tenantId, string type, string tag, string value)
     {
         // Same hard tenant guard as QueryEventsAsync: no cross-tenant read path.
@@ -630,8 +675,16 @@ public class EventRepository(
             throw new NotSupportedException("ListByTagAsync requires a non-empty tenant id.");
 
         await using var db = await tenantDbFactory.CreateAsync(tenantId);
-        return await db.DomainEvents
-            .FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>{tag}::text = {value}")
+        // The tags that are looked up have an index each (AddDocumentRepository). It is used only when the
+        // tag is written in the query, not passed as a value.
+        var rows = tag switch
+        {
+            "sessionId" => db.DomainEvents.FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>'sessionId' = {value}"),
+            "escalationId" => db.DomainEvents.FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>'escalationId' = {value}"),
+            "workflowInstanceId" => db.DomainEvents.FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>'workflowInstanceId' = {value}"),
+            _ => db.DomainEvents.FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>{tag}::text = {value}"),
+        };
+        return await rows
             .Where(e => e.TenantId == tenantId && e.Type == type)
             .AsNoTracking()
             .OrderByDescending(e => e.SequenceNumber)

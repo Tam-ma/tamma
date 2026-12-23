@@ -58,6 +58,9 @@ public sealed class StatusSourceLinksTests
                 DateTimeOffset? _, long? _, int _, bool _) =>
                 ((IReadOnlyList<DomainEvent>)_rows.Where(r => (type is null || r.Type == type)
                     && (correlationId is null || r.Tags.Contains($"\"correlationId\":\"{correlationId}\""))).ToList(), (int?)null));
+        _events.Setup(e => e.ListByTagAsync(TenantId, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync((Guid _, string type, string tag, string value) =>
+                _rows.Where(r => r.Type == type && r.Tags.Contains($"\"{tag}\":\"{value}\"")).ToList());
         _elsa = new Mock<IElsaWorkflowService>();
         _elsa.Setup(e => e.GetWorkflowStatusAsync(It.IsAny<string>()))
             .ReturnsAsync((string id) => new WorkflowStatus { InstanceId = id, WorkflowName = "single-issue-cycle", Status = "Running" });
@@ -157,6 +160,10 @@ public sealed class StatusSourceLinksTests
         return evt;
     }
 
+    /// <summary>The record of a run's own start.</summary>
+    private void AddStart(string run, string repository) =>
+        Add(OrchestratorEvents.WorkflowDispatched, $"{{\"workflowInstanceId\":\"{run}\",\"repository\":\"{repository}\"}}");
+
     private DocumentInstance AddDocument(string issueId, Guid? correlatingEvent = null)
     {
         var doc = new DocumentInstance
@@ -183,7 +190,7 @@ public sealed class StatusSourceLinksTests
     public async Task Every_kind_of_source_links_to_a_page_that_shows_the_same_record()
     {
         Add("AGENT.RUN.SUCCESS", "{\"repository\":\"acme/shop\",\"correlationId\":\"r1\"}", "{\"issueId\":\"TAM-42\"}");
-        Add(OrchestratorEvents.WorkflowDispatched, $"{{\"userId\":\"{UserId:D}\"}}", "{\"workflowInstanceId\":\"wf 1/a\",\"issueId\":\"TAM-42\"}");
+        Add(OrchestratorEvents.WorkflowDispatched, $"{{\"userId\":\"{UserId:D}\",\"workflowInstanceId\":\"wf 1/a\"}}", "{\"workflowInstanceId\":\"wf 1/a\",\"issueId\":\"TAM-42\"}");
         AddDocument("TAM-42");
         var item = new WorkItemEntity { Id = Guid.NewGuid(), Key = "TAM-42", Title = "Checkout", Status = "open", Kind = "issue" };
         _tracker.Setup(t => t.GetWorkItemByKeyAsync("TAM-42", UserId)).ReturnsAsync(item);
@@ -259,9 +266,9 @@ public sealed class StatusSourceLinksTests
     [Test]
     public async Task A_run_page_opens_only_for_a_run_the_person_may_read_and_never_asks_the_engine_otherwise()
     {
-        Add("WORKFLOW.STARTED", "{\"correlationId\":\"wf-mine\",\"repository\":\"acme/shop\"}");
-        Add("WORKFLOW.STARTED", "{\"correlationId\":\"wf-secret\",\"repository\":\"acme/secret\"}");
-        Add(OrchestratorEvents.WorkflowDispatched, $"{{\"userId\":\"{OtherUser:D}\"}}", "{\"workflowInstanceId\":\"wf-theirs\"}");
+        AddStart("wf-mine", "acme/shop");
+        AddStart("wf-secret", "acme/secret");
+        Add(OrchestratorEvents.WorkflowDispatched, $"{{\"userId\":\"{OtherUser:D}\",\"workflowInstanceId\":\"wf-theirs\"}}", "{\"workflowInstanceId\":\"wf-theirs\"}");
 
         (await Read(StatusSourcePage.Run, "wf-mine")).Should().NotBeNull();
         foreach (var id in new[] { "wf-secret", "wf-theirs", "wf-unknown" })
@@ -336,7 +343,7 @@ public sealed class StatusSourceLinksTests
         _tracker.Setup(t => t.GetWorkItemAsync(item.Id, UserId)).ReturnsAsync(item);
         (await Changed("work-item", item.Id.ToString())).Should().Be(new DateTimeOffset(weeksAgo));
 
-        Add("WORKFLOW.STARTED", "{\"correlationId\":\"wf-mine\",\"repository\":\"acme/shop\"}");
+        AddStart("wf-mine", "acme/shop");
         (await Changed("run", "wf-mine")).Should().BeNull("the engine gave no time");
         _elsa.Setup(e => e.GetWorkflowStatusAsync("wf-mine"))
             .ReturnsAsync(new WorkflowStatus { WorkflowName = "debugging", Status = "Running", SubStatus = "Suspended", UpdatedAt = weeksAgo });
@@ -461,6 +468,7 @@ public sealed class StatusSourceLinksTests
     [Test]
     public async Task A_run_page_shows_what_happened_but_only_what_the_person_may_read()
     {
+        AddStart("wf-mine", "acme/shop");
         Add("WORKFLOW.STARTED", "{\"correlationId\":\"wf-mine\",\"repository\":\"acme/shop\",\"issueId\":\"41\"}");
         Add("CODE.GENERATED.SUCCESS", "{\"correlationId\":\"wf-mine\",\"repository\":\"acme/shop\"}", "{\"summary\":\"3 files changed\"}");
         Add("AGENT_RUN.QUESTION.ASKED", "{\"correlationId\":\"wf-mine\",\"repository\":\"acme/shop\"}", "{\"question\":\"Which key?\"}");

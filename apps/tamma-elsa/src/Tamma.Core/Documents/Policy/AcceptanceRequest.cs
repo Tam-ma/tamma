@@ -37,6 +37,11 @@ public sealed record AcceptanceRequest
 
     [JsonPropertyName("issueId")]
     public required string IssueId { get; init; }
+
+    /// <summary>Full name of the repository the document is about, when the run has one.</summary>
+    [JsonPropertyName("repository")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Repository { get; init; }
 }
 
 /// <summary>

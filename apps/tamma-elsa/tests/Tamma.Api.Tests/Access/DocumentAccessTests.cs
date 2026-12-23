@@ -33,7 +33,7 @@ namespace Tamma.Api.Tests.Access;
 /// documents, events and runs name it in another case. The real <see cref="TaskAudienceResolver"/> decides.
 /// </summary>
 [TestFixture]
-public sealed class DocumentAccessTests
+public sealed partial class DocumentAccessTests
 {
     private const string Restricted = "acme/VAULT#7";
     private const string Secret = "made-up vault text";
@@ -57,6 +57,8 @@ public sealed class DocumentAccessTests
     private Mock<IRepoAccessRepository> _repos = null!;
     private Mock<IDiagnosticsService> _diagnostics = null!;
     private TaskAudienceResolver _resolver = null!;
+    private UserRepoScopeCache _scopes = null!;
+    private bool _grantIsRevoked;
     private List<DomainEvent> _events = null!;
     private List<DocumentInstance> _documents = null!;
     private DocumentInstance _document = null!;
@@ -72,11 +74,18 @@ public sealed class DocumentAccessTests
         _repos = new Mock<IRepoAccessRepository>();
         _repos.Setup(r => r.GetUserRepoScopeAsync(Tenant, It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid _, Guid user, CancellationToken _) => new UserRepoScopeSnapshotData(
-                [vault, open], user == Granted ? [new RepoGrantEntry(vault.Id, RepoAccessLevels.Read)] : []));
+                [vault, open], user == Granted && !_grantIsRevoked ? [new RepoGrantEntry(vault.Id, RepoAccessLevels.Read)] : []));
         var members = new Mock<ITenantMembershipRepository>();
         members.Setup(m => m.GetRoleAsync(Tenant, It.IsAny<Guid>())).ReturnsAsync((Guid _, Guid user) =>
             user == Admin ? "admin" : user == Outsider || user == Granted ? "member" : null);
-        _resolver = new TaskAudienceResolver(_repos.Object, members.Object, new UserRepoScopeCache(TimeProvider.System));
+        members.Setup(m => m.ListAllByTenantAsync(Tenant)).ReturnsAsync(
+            [Member(Outsider, "member"), Member(Granted, "member"), Member(Admin, "admin")]);
+        _repos.Setup(r => r.GetByFullNameAsync(Tenant, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, string name, CancellationToken _) => new[] { vault, open }.FirstOrDefault(r => r.RepoFullName.Equals(name, StringComparison.OrdinalIgnoreCase)));
+        _repos.Setup(r => r.GetRepoAudienceAsync(Tenant, vault.Id, It.IsAny<CancellationToken>())).ReturnsAsync([new UserGrantEntry(Granted, RepoAccessLevels.Read)]);
+        _grantIsRevoked = false;
+        _scopes = new UserRepoScopeCache(TimeProvider.System);
+        _resolver = new TaskAudienceResolver(_repos.Object, members.Object, _scopes);
 
         _rig = new OrchestratorTestHarness.Rig(tenantId: Tenant);
         _rig.AudienceResolver.Setup(a => a.CanSeeAsync(It.IsAny<Guid>(), It.IsAny<TaskRef>()))
@@ -85,6 +94,8 @@ public sealed class DocumentAccessTests
                 It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .Returns((Guid user, Guid tenant, Guid? id, string? name, CancellationToken ct) =>
                 _resolver.GetEffectiveAccessLevelAsync(user, tenant, id, name, ct));
+
+        _rig.RepoAccess.Setup(a => a.GetReadScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>())).Returns((Guid user, Guid tenant, CancellationToken ct) => _resolver.GetReadScopeAsync(user, tenant, ct));
 
         _document = Document(Restricted);
         _unnamed = Document(NoRepository);
@@ -96,8 +107,11 @@ public sealed class DocumentAccessTests
         _rig.Documents.Setup(d => d.GetLatestAcceptedAsync(Tenant, It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid _, string issue, CancellationToken _) => _documents.Where(d => d.IssueId == issue).ToList());
 
+        _sequence = 0;
         _events =
         [
+            Started("wf-vault", "acme/VAULT"),
+            Started("wf-open", "acme/open"),
             Event("DOCUMENT.ACCEPTED", new { issueId = Restricted, correlationId = "wf-vault" }, new { note = Secret }),
             Event("DOCUMENT.ACCEPTED", new { issueId = "acme/open#1", correlationId = "wf-open" }, new { note = "open text" }),
             Event("DOCUMENT.ACCEPTED", new { }, new { note = "unnamed text" }),
@@ -116,8 +130,6 @@ public sealed class DocumentAccessTests
                     .OrderByDescending(e => e.SequenceNumber).Take(limit).ToList(), (int?)null));
         _rig.Events.Setup(e => e.QueryAsync(It.IsAny<Guid?>(), It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<int>()))
             .ReturnsAsync((Guid? _, string? type, int? _, int _) => _events.Where(e => e.Type == type).ToList());
-        // The interface's own ListByTagAsync, which pages through QueryEventsAsync.
-        _rig.Events.CallBase = true;
 
         _rig.Elsa.Setup(e => e.GetWorkflowStatusAsync(It.IsAny<string>()))
             .ReturnsAsync((string id) => new WorkflowStatus { InstanceId = id, Status = "Running", CurrentActivity = Secret });
@@ -132,6 +144,12 @@ public sealed class DocumentAccessTests
         CreatedAt = DateTime.UtcNow, SequenceNumber = Interlocked.Increment(ref _sequence),
     };
     private long _sequence;
+
+    /// <summary>The record of a run's own start.</summary>
+    private DomainEvent Started(string run, string repository) =>
+        Event(OrchestratorEvents.WorkflowDispatched, new { workflowInstanceId = run }, new { workflowInstanceId = run, workflowName = "made-up", repository });
+
+    private static TenantMembership Member(Guid user, string role) => new() { TenantId = Tenant, UserId = user, Role = role };
 
     private static DocumentInstance Document(string issueId, string? body = null) =>
         DocumentTestData.Row(Guid.NewGuid(), issueId, "plan", "accepted", 1, body ?? $$"""{"tasks":[{"id":"A","description":"{{Secret}}","files":["src/a.cs"],"testing":"unit tests"}]}""", Tenant);
@@ -324,7 +342,7 @@ public sealed class DocumentAccessTests
         (await Inspect("wf-none", null)).Success.Should().BeTrue("the Orchestrator itself");
 
         // Right after a person starts one from chat, only the start names it.
-        _events.Add(Event("CHAT.WORKFLOW.INITIATED", new { userId = Outsider }, new { workflowInstanceId = "wf-new", repo = "acme/open" }));
+        _events.Add(Event("CHAT.WORKFLOW.INITIATED", new { userId = Outsider, workflowInstanceId = "wf-new" }, new { workflowInstanceId = "wf-new", repo = "acme/open" }));
         (await Inspect("wf-new", Outsider)).Success.Should().BeTrue();
     }
 
@@ -418,6 +436,10 @@ public sealed class DocumentAccessTests
     [TestCase("acme/shop#12#task-creation", "acme/shop")]
     [TestCase("acme/shop:scan:Fix the build", "acme/shop")]
     [TestCase("group/team/shop#3", "group/team/shop")]
+    [TestCase("techdebt:acme/shop#12", "acme/shop")]
+    [TestCase("acme/shop@0a1b2c@diff", "acme/shop")]
+    [TestCase("git.example.com|acme/shop#12", "acme/shop")]
+    [TestCase("backlog:acme-shop:q1", null)]
     [TestCase("TAM-42", null)]
     [TestCase("#12", null)]
     [TestCase("mentorship:a/b", null)]

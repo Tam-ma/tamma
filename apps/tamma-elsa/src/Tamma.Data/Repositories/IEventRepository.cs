@@ -220,6 +220,15 @@ public interface IEventRepository
             "tenant-scoped EventRepository, which routes via ITenantDbContextFactory.");
 
     /// <summary>
+    /// The newest events that match, from before <paramref name="before"/>, without those the reader
+    /// certainly may not read. The caller still checks each row: this only keeps the reading short.
+    /// The default implementation leaves nothing out.
+    /// </summary>
+    async Task<IReadOnlyList<DomainEvent>> ListForReaderAsync(Guid tenantId, EventSearch search, EventReader reader, long? before, int limit) =>
+        (await QueryEventsAsync(tenantId, search.Type, search.TypeIsPrefix, search.CorrelationId, search.Actor, search.From, null, before, limit, false)
+            .ConfigureAwait(false)).Events;
+
+    /// <summary>
     /// Every event of one organization and one type whose tag <paramref name="tag"/> is
     /// <paramref name="value"/>, newest first. The default implementation pages through
     /// <see cref="QueryEventsAsync"/>; <c>EventRepository</c> asks the database for exactly these rows.
@@ -312,3 +321,13 @@ public interface IEventRepository
     Task<int> CountByTypePrefixSinceAsync(Guid? tenantId, string typePrefix, DateTime sinceUtc)
         => Task.FromResult(0);
 }
+
+/// <summary>Which events to look for.</summary>
+public sealed record EventSearch(
+    string? Type = null, bool TypeIsPrefix = false, string? CorrelationId = null, string? Actor = null, DateTimeOffset? From = null);
+
+/// <summary>
+/// Who reads: events of another person, and those that name a hidden repository (lower case), are not
+/// theirs. Without <paramref name="ReadsUnnamed"/>, nor are those that name none.
+/// </summary>
+public sealed record EventReader(Guid UserId, bool ReadsUnnamed, IReadOnlyList<string> HiddenRepositories);

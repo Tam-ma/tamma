@@ -218,6 +218,7 @@ public class TriagePODecisionWorkflow : WorkflowBase
                     }),
                     ["feedbackVariableName"] = "contextFindings",
                     ["issueId"] = issueId.Get(ctx) ?? "",
+                    ["documentRepository"] = repository.Get(ctx) ?? "",
                     ["correlationId"] = issueId.Get(ctx) ?? "",
                     ["tenantId"] = tenantId.Get(ctx) ?? "",
                     // Behavior-preserving triage default rules (panel roster + quorum 2 + needs-human

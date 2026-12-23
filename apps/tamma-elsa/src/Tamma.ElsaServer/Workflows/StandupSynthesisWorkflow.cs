@@ -397,6 +397,7 @@ public class StandupSynthesisWorkflow : WorkflowBase
                 ["validationContextJson"] = evidenceJson.Get(ctx) ?? "",
                 ["sessionId"]             = sessionId.Get(ctx),
                 ["issueId"]               = scopedIssueId.Get(ctx) ?? "",
+                ["documentRepository"] = repository.Get(ctx) ?? "",
                 ["correlationId"]         = scopedIssueId.Get(ctx) ?? "",
                 ["tenantId"]              = tenantId.Get(ctx) ?? "",
                 ["acceptanceRulesJson"]   = acceptanceRulesJson.Get(ctx) ?? "",

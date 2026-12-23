@@ -42,11 +42,18 @@ public class DocumentDecisionApiTests
         audience.Setup(a => a.CanSeeAsync(It.IsAny<Guid>(), It.IsAny<TaskRef>())).ReturnsAsync(true);
         var events = new Mock<IEventRepository>();
         events.Setup(e => e.ListByTagAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
-            .ReturnsAsync([new DomainEvent { Tags = """{"issueId":"acme/web#7"}""" }]);
+            .ReturnsAsync([new DomainEvent { Tags = """{"issueId":"acme/web#7","documentId":"0d6f1c52-6a55-4b3e-9a3c-0a6d3c9b7f11"}""" }]);
         return new DocumentAccess(audience.Object, events.Object);
     }
 
-    private static IDocumentInstanceRepository Documents() => new Mock<IDocumentInstanceRepository>().Object;
+    private static IDocumentInstanceRepository Documents()
+    {
+        var documents = new Mock<IDocumentInstanceRepository>();
+        documents.Setup(d => d.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid tenant, Guid id, CancellationToken _) =>
+                new DocumentInstance { Id = id, TenantId = tenant, IssueId = "acme/web#7", DocumentType = "plan", Status = "in_review" });
+        return documents.Object;
+    }
 
     private static ITenantContext TenantContext(Guid? tenantId)
     {

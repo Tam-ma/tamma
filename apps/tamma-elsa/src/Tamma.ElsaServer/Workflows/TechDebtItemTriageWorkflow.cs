@@ -334,6 +334,7 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
             }),
             ["feedbackVariableName"] = "contextFindings",
             ["issueId"] = issueId,
+            ["documentRepository"] = repository,
             ["correlationId"] = issueId,
             ["tenantId"] = tenantId,
             ["acceptanceRulesJson"] = TriageBindingHelper.DefaultTriageRulesJson(),

@@ -50,6 +50,9 @@ public class EmitDocumentEventActivity : Activity
     [Input(Description = "Issue / requirement id (lineage anchor)")]
     public Input<string?> IssueId { get; set; } = new((string?)null);
 
+    [Input(Description = "Full name of the repository the document is about (owner/repo), when there is one")]
+    public Input<string?> Repository { get; set; } = new((string?)null);
+
     [Input(Description = "Correlation id (lineage anchor)")]
     public Input<string?> CorrelationId { get; set; } = new((string?)null);
 
@@ -97,6 +100,8 @@ public class EmitDocumentEventActivity : Activity
 
         var evt = BuildTammaEvent(
             type, documentId, documentType, round, issueId, correlationId, sessionId, tenantId, detail, dataJson);
+
+        DocumentEvents.TagRepository(evt, Repository.GetOrDefault(context));
 
         // D6 — override the auto-minted id with the pre-minted transition event id
         // when supplied, so the store's correlating_event_id resolves to THIS row.

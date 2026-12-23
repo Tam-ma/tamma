@@ -34,6 +34,10 @@ public sealed class TaskAudienceResolver(
         if (!scope.IsTenantMember)
             return false;
 
+        // Which repository it belongs to can't be told: admins and owners only, whoever started it.
+        if (IsRepositoryUnknown(task))
+            return ReadsUnnamed(scope.TenantRole);
+
         // Visibility predicate (a): user initiated the workflow.
         if (task.InitiatorUserId is Guid initiator && initiator == userId)
             return true;
@@ -95,8 +99,12 @@ public sealed class TaskAudienceResolver(
         }
 
         var candidates = new List<AudienceMember>();
+        var unknown = repo is null && IsRepositoryUnknown(task);
         foreach (var member in tenantMembers)
         {
+            if (unknown && !ReadsUnnamed(member.Role))
+                continue;
+
             // Addressed role check: member's tenant role must satisfy the addressed role hierarchy.
             if (!TenantRoleHierarchy.IsAtLeast(member.Role, roleWire))
                 continue;
@@ -149,6 +157,24 @@ public sealed class TaskAudienceResolver(
     /// <summary>The task's repository: the one it names, else the one in its issue id.</summary>
     private static string? RepositoryOf(TaskRef task) =>
         string.IsNullOrWhiteSpace(task.RepoKey) ? RepositoryNames.InIssue(task.IssueId) : task.RepoKey.Trim();
+
+    private static bool IsRepositoryUnknown(TaskRef task) =>
+        task.RepositoryId is null
+        && (task.RepositoryUnknown
+            || string.IsNullOrWhiteSpace(task.RepoKey) && RepositoryNames.Scope(null, task.IssueId).CannotTell);
+
+    private static bool ReadsUnnamed(string? role) => role is not null && TenantRoleHierarchy.IsAtLeast(role, TenantRoleHierarchy.Admin);
+
+    public async Task<RepositoryReadScope> GetReadScopeAsync(Guid userId, Guid tenantId, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty || userId == Guid.Empty)
+            return new RepositoryReadScope(null, false, []);
+
+        var scope = await GetOrLoadScopeAsync(tenantId, userId, ct);
+        return new RepositoryReadScope(scope.TenantRole, ReadsUnnamed(scope.TenantRole),
+            scope.RepoIdByFullName.Where(r => scope.GetEffectiveLevel(r.Value, null) is null)
+                .Select(r => r.Key.ToLowerInvariant()).Order(StringComparer.Ordinal).ToList());
+    }
 
     public async Task<string?> GetEffectiveAccessLevelAsync(
         Guid userId,

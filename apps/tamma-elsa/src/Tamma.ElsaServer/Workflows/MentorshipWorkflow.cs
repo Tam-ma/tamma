@@ -442,6 +442,7 @@ public class MentorshipWorkflow : WorkflowBase
             Input = new(context => new Dictionary<string, object>
             {
                 ["issueId"] = $"mentorship:{storyId.Get(context)}",
+                ["documentRepository"] = StoryRepository(repository.Get(context)),
                 ["workItemJson"] = storyId.Get(context) ?? "",
                 ["revisionNumber"] = planIteration.Get(context),
                 ["tenantId"] = tenantId.Get(context),

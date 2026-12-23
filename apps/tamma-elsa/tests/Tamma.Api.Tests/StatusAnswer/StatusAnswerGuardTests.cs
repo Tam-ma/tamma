@@ -44,6 +44,9 @@ public sealed class StatusAnswerGuardTests
                     : Array.Empty<DomainEvent>();
                 return (rows, (int?)null);
             });
+        events.Setup(e => e.ListByTagAsync(It.IsAny<Guid>(), "CHAT.WORKFLOW.INITIATED", "workflowInstanceId", It.IsAny<string>()))
+            .ReturnsAsync((Guid _, string type, string _, string run) => ownedWorkflowEvents > 0 && run == ownedWorkflowId
+                ? [Evt(type, ownedTags ?? $"{{\"userId\":\"{UserId:D}\"}}")] : []);
         Recent(events);
         events.Setup(e => e.QueryAsync(It.IsAny<Guid?>(), It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<int>()))
             .ReturnsAsync(new List<DomainEvent>());
@@ -130,7 +133,7 @@ public sealed class StatusAnswerGuardTests
         var elsa = new Mock<IElsaWorkflowService>();
         elsa.Setup(e => e.GetWorkflowStatusAsync("wf-mine")).ReturnsAsync(new WorkflowStatus { InstanceId = "wf-mine", Status = status, SubStatus = subStatus });
 
-        var (sources, _) = await Gather(Gatherer(Events(1, "wf-mine"), elsa, new Mock<IPlatformResolver>()), "Why did the run wf-mine stop?");
+        var (sources, _) = await Gather(Gatherer(Events(1, "wf-mine"), elsa, new Mock<IPlatformResolver>(), CanRead("acme/shop").Object), "Why did the run wf-mine stop?");
 
         StatusAnswerReconciler.ClassifySection(sources.Single(s => s.SourceId == "workflow:wf-mine")).Should().Be(section);
     }
@@ -286,7 +289,7 @@ public sealed class StatusAnswerGuardTests
         var elsa = new Mock<IElsaWorkflowService>();
         elsa.Setup(e => e.GetWorkflowStatusAsync("wf-mine"))
             .ReturnsAsync(new WorkflowStatus { InstanceId = "wf-mine", WorkflowName = "single-issue-cycle", Status = "Suspended" });
-        var gatherer = Gatherer(Events(ownedWorkflowEvents: 1, ownedWorkflowId: "wf-mine"), elsa, new Mock<IPlatformResolver>());
+        var gatherer = Gatherer(Events(ownedWorkflowEvents: 1, ownedWorkflowId: "wf-mine"), elsa, new Mock<IPlatformResolver>(), CanRead("acme/shop").Object);
         var question = "Why did the run wf-mine stop?";
 
         var (sources, _) = await gatherer.GatherAsync(

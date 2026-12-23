@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Tamma.Activities.LlmCall.Models;
+using Tamma.Api.Services.Orchestrator.Tools;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Core.Redaction;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Services.Orchestrator;
@@ -114,7 +116,7 @@ public sealed class OrchestratorSession
         {
             foreach (var r in await read(prefix, Math.Max(5, maxEvents / 4)).ConfigureAwait(false))
             {
-                var summary = r.Data is { Length: > 160 } d ? d[..160] + "..." : r.Data ?? "{}";
+                var summary = OrchestratorToolRefs.Clip(CredentialRedactor.RedactJsonStrings(r.Data) ?? "{}", 160);
                 recent.Add($"[{r.CreatedAt:O}] {r.Type} (seq={r.SequenceNumber}): {summary}");
             }
         }

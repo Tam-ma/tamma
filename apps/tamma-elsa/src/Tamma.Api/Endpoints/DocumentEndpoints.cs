@@ -79,7 +79,8 @@ public static class DocumentEndpoints
         {
             var rows = await repo.ListByIssueAsync(tenantId, issueId, audience, ct).ConfigureAwait(false);
             var readable = await access.ReadableAsync(DocumentAccess.Viewer(principal), rows).ConfigureAwait(false);
-            return Results.Json(LineageAssembler.Assemble(issueId, readable), DocumentJson.Options, statusCode: StatusCodes.Status200OK);
+            var nameable = await access.NameableAsync(DocumentAccess.Viewer(principal), readable, repo, ct).ConfigureAwait(false);
+            return Results.Json(LineageAssembler.Assemble(issueId, readable, nameable), DocumentJson.Options, statusCode: StatusCodes.Status200OK);
         }).ConfigureAwait(false);
     }
 
@@ -106,7 +107,8 @@ public static class DocumentEndpoints
         {
             var rows = await repo.GetLatestAcceptedAsync(tenantId, issueId, ct).ConfigureAwait(false);
             var readable = await access.ReadableAsync(DocumentAccess.Viewer(principal), rows).ConfigureAwait(false);
-            return Results.Json(LineageAssembler.AssembleLatest(issueId, readable), DocumentJson.Options, statusCode: StatusCodes.Status200OK);
+            var nameable = await access.NameableAsync(DocumentAccess.Viewer(principal), readable, repo, ct).ConfigureAwait(false);
+            return Results.Json(LineageAssembler.AssembleLatest(issueId, readable, nameable), DocumentJson.Options, statusCode: StatusCodes.Status200OK);
         }).ConfigureAwait(false);
     }
 
@@ -134,7 +136,8 @@ public static class DocumentEndpoints
                 || !await access.CanReadAsync(DocumentAccess.Viewer(principal), row).ConfigureAwait(false))
                 return Results.NotFound(new { error = "document_not_found" });
 
-            return Results.Json(LineageAssembler.AssembleDocument(row), DocumentJson.Options, statusCode: StatusCodes.Status200OK);
+            var nameable = await access.NameableAsync(DocumentAccess.Viewer(principal), [row], repo, ct).ConfigureAwait(false);
+            return Results.Json(LineageAssembler.AssembleDocument(row, nameable), DocumentJson.Options, statusCode: StatusCodes.Status200OK);
         }).ConfigureAwait(false);
     }
 
@@ -170,7 +173,7 @@ public static class DocumentEndpoints
 
         try
         {
-            var row = await repo.InsertAsync(tenantId, envelope, req.CorrelatingEventId, ct)
+            var row = await repo.InsertAsync(tenantId, envelope, req.CorrelatingEventId, ct, RepositoryNames.Read(req.Repository))
                 .ConfigureAwait(false);
             return Results.Created(
                 $"/api/documents/{row.Id}",
@@ -219,7 +222,7 @@ public static class DocumentEndpoints
 /// the same canonical options; the tenant is asserted by the <c>X-Tenant-Id</c>
 /// header (never the body).
 /// </summary>
-public sealed record PersistDocumentRequest(string EnvelopeJson, Guid? CorrelatingEventId);
+public sealed record PersistDocumentRequest(string EnvelopeJson, Guid? CorrelatingEventId, string? Repository = null);
 
 /// <summary>Engine→API status-transition request (D6).</summary>
 public sealed record SetDocumentStatusRequest(string Status, Guid? CorrelatingEventId);
