@@ -242,7 +242,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     {
         // The saved reasons of the Orchestrator's decisions among them. A person sees one only with its event.
         _forAPerson = request.ActingUserId != Guid.Empty;
-        var decisions = rows.Select(r => Str(ChatHistoryProjection.ParseObject(r.Data), "transcript")).OfType<string>()
+        var decisions = rows.Select(r => DecisionOf(ChatHistoryProjection.ParseObject(r.Data))).OfType<string>()
             .Distinct().Where(d => !_decisionReasons.ContainsKey(d)).ToArray();
         if (_forAPerson && _outbox is not null && decisions.Length > 0)
             foreach (var (decision, reason) in await _outbox.GetDecisionReasonsAsync(request.TenantId, decisions, ct).ConfigureAwait(false))
@@ -314,6 +314,9 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         };
         return string.IsNullOrWhiteSpace(s) ? null : s;
     }
+
+    /// <summary>The id of the Orchestrator's decision an event is about, or null.</summary>
+    private static string? DecisionOf(Dictionary<string, JsonElement> data) => DecisionReason.IdIn(name => Str(data, name));
 
     private static string? RepositoryOf(Dictionary<string, JsonElement> tags, Dictionary<string, JsonElement> data) =>
         Str(tags, "repository") ?? Str(tags, "repo") ?? Str(data, "repository") ?? Str(data, "repo");
@@ -1130,9 +1133,9 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     private (string Field, string Text)? EventText(Dictionary<string, JsonElement> data)
     {
         // The Orchestrator's decision: the event has its id, and the reason is saved with the request it decided.
-        if (Str(data, "transcript") is not null && !_forAPerson)
+        if (DecisionOf(data) is not null && !_forAPerson)
             return ("reason", _arabic ? "قرار المنسّق." : "Decided by the Orchestrator.");
-        if (Str(data, "transcript") is { } decision)
+        if (DecisionOf(data) is { } decision)
             return ("reason", _decisionReasons.TryGetValue(decision, out var reason)
                 ? (_arabic ? $"قرار المنسّق: {reason}" : $"Decided by the Orchestrator: {reason}")
                 : (_arabic ? "قرار المنسّق. لم يُحفظ سبب لهذا القرار." : $"Decided by the Orchestrator. {DecisionReason.NotSaved}"));

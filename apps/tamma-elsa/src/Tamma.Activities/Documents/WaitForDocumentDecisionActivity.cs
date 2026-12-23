@@ -145,6 +145,9 @@ public class WaitForDocumentDecisionActivity : Activity
     [Output(Description = "Time-to-decision in milliseconds (denormalized)")]
     public Output<long> DurationMs { get; set; } = default!;
 
+    [Input(Description = "The revision round the acceptance request asks about (AcceptanceRequest.RoundsUsed)")]
+    public Input<int?> Round { get; set; } = new((int?)null);
+
     [JsonConstructor]
     public WaitForDocumentDecisionActivity() { }
 
@@ -380,7 +383,7 @@ public class WaitForDocumentDecisionActivity : Activity
         TammaEventEmitter.Emit(context, this, _logger, BuildProvidedEvent(
             SessionId.Get(context), TenantId.GetOrDefault(context),
             IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
-            CorrelationId.GetOrDefault(context), rulesReference, read, durationMs));
+            CorrelationId.GetOrDefault(context), rulesReference, read, durationMs, Round.GetOrDefault(context)));
 
         context.Set(DecisionJson, read.DecisionJson);
         context.Set(Feedback, read.Feedback);
@@ -600,7 +603,7 @@ public class WaitForDocumentDecisionActivity : Activity
         Guid sessionId, string? tenantId,
         string? issueId, string? documentId, string? documentType,
         string? correlationId, string? rulesReference,
-        DecisionReadResult read, long durationMs)
+        DecisionReadResult read, long durationMs, int? round = null)
     {
         var tags = BuildApprovalTags(sessionId, tenantId, issueId, documentId, documentType, correlationId);
 
@@ -612,7 +615,10 @@ public class WaitForDocumentDecisionActivity : Activity
         };
         if (!string.IsNullOrWhiteSpace(read.DeciderId)) data["deciderId"] = read.DeciderId;
         if (!string.IsNullOrWhiteSpace(read.DeciderDisplay)) data["deciderDisplay"] = read.DeciderDisplay;
-        // A person's own words are kept. The Orchestrator's are the model's: they are in its transcript, under this session's id.
+        // The Orchestrator's decision is named by the message that asked for it; its short reason is saved with that message.
+        if (read.Channel == "orchestrator" && round is int answered && ApprovalEvents.ParseTenantId(tenantId) is Guid tenant)
+            data["decisionId"] = EngineChannelPublisher.AcceptanceRequestMessageId(tenant, sessionId, answered).ToString("D");
+        // A person's own words are kept. The Orchestrator's are the model's.
         if (!string.IsNullOrWhiteSpace(read.Feedback) && read.Channel != "orchestrator") data["feedback"] = read.Feedback;
         if (!string.IsNullOrWhiteSpace(rulesReference)) data["rulesReference"] = rulesReference;
 

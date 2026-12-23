@@ -246,16 +246,24 @@ public sealed class PersistedOrchestratorInbox : IOrchestratorInbox, IOrchestrat
         await repo.AckAsync(tenantId, itemId, recipientUserId: null, ct).ConfigureAwait(false);
     }
 
-    public async Task AckDecidedAsync(
-        Guid tenantId, Guid itemId, string decisionReference, string? reasoning, CancellationToken ct = default)
-    {
-        if (tenantId == Guid.Empty || itemId == Guid.Empty)
-            return;
+    public Task<string?> UnfinishedDecisionAsync(Guid tenantId, Guid itemId, CancellationToken ct = default) =>
+        InTenantAsync(tenantId, repo => repo.GetUnfinishedDecisionAsync(tenantId, itemId, ct));
 
+    public Task<bool> SaveDecisionAsync(Guid tenantId, Guid itemId, string kind, string? reasoning, CancellationToken ct = default) =>
+        InTenantAsync(tenantId, repo => repo.SaveDecisionAsync(tenantId, itemId, kind, reasoning, ct));
+
+    public Task FinishDecisionAsync(Guid tenantId, Guid itemId, bool applied, CancellationToken ct = default) =>
+        InTenantAsync(tenantId, async repo =>
+        {
+            await repo.FinishDecisionAsync(tenantId, itemId, applied, ct).ConfigureAwait(false);
+            return true;
+        });
+
+    private async Task<T> InTenantAsync<T>(Guid tenantId, Func<IChannelOutboxRepository, Task<T>> call)
+    {
         await using var scope = _scopeFactory.CreateAsyncScope();
         scope.ServiceProvider.GetService<ITenantContext>()?.SetTenantId(tenantId);
-        var repo = scope.ServiceProvider.GetRequiredService<IChannelOutboxRepository>();
-        await repo.AckDecidedAsync(tenantId, itemId, decisionReference, reasoning, ct).ConfigureAwait(false);
+        return await call(scope.ServiceProvider.GetRequiredService<IChannelOutboxRepository>()).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<Guid>> GetTenantsWithPendingItemsAsync(CancellationToken ct = default)

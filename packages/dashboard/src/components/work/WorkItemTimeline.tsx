@@ -117,9 +117,10 @@ export function WorkItemTimeline({
                 )}
 
                 {evt.orchestratorReason && (
-                  <p className="mt-1.5 whitespace-pre-line break-words text-sm text-gray-700 dark:text-gray-300">
-                    Decided by the Orchestrator: <span dir="auto">{evt.orchestratorReason}</span>
-                  </p>
+                  <div className="mt-1.5 text-sm text-gray-700 dark:text-gray-300">
+                    <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Decided by the Orchestrator</p>
+                    <p className="whitespace-pre-line break-words" dir="auto">{evt.orchestratorReason}</p>
+                  </div>
                 )}
 
                 {runId && (

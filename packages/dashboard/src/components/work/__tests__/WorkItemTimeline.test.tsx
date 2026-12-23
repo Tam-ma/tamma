@@ -38,7 +38,8 @@ describe('WorkItemTimeline (Story 44-6 Test 14 / AC5 / D9)', () => {
     );
 
     const row = screen.getByTestId('timeline-event-evt-3');
-    expect(row).toHaveTextContent('Decided by the Orchestrator: The plan covers every requirement.');
+    expect(within(row).getByText('Decided by the Orchestrator')).toBeInTheDocument();
+    expect(within(row).getByText('The plan covers every requirement.')).toBeInTheDocument();
     expect(row).not.toHaveTextContent('model-decision');
   });
 

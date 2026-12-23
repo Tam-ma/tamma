@@ -564,6 +564,8 @@ public static class TrackerEndpoints
                 ? new Dictionary<string, string>()
                 : await outbox.GetDecisionReasonsAsync(tenantId, decisions);
 
+            // Two events can be about one decision (that it was made, that the document took it): the first one says why.
+            var said = new HashSet<string>();
             return Results.Ok(new WorkItemTimelineResponse(
                 page.WorkItemId,
                 page.IssueId,
@@ -575,7 +577,7 @@ public static class TrackerEndpoints
                     ParseJsonObject(e.Tags),
                     ParseJsonObject(e.Metadata),
                     ParseJsonObject(e.Data),
-                    DecisionOf(e) is { } decision ? reasons.GetValueOrDefault(decision) ?? DecisionReason.NotSaved : null)).ToList(),
+                    DecisionOf(e) is { } decision && said.Add(decision) ? reasons.GetValueOrDefault(decision) ?? DecisionReason.NotSaved : null)).ToList(),
                 page.NextCursor,
                 page.HasMore));
         }
@@ -587,8 +589,8 @@ public static class TrackerEndpoints
 
     /// <summary>The id of the Orchestrator's decision an event is about, or null.</summary>
     private static string? DecisionOf(DomainEvent evt) =>
-        ParseJsonObject(evt.Data) is { ValueKind: JsonValueKind.Object } data
-        && data.TryGetProperty("transcript", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+        DecisionReason.IdIn(name => ParseJsonObject(evt.Data) is { ValueKind: JsonValueKind.Object } data
+            && data.TryGetProperty(name, out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null);
 
     private static JsonElement ParseJsonObject(string? json)
     {

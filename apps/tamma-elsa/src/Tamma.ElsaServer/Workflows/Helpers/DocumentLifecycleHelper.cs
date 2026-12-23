@@ -578,11 +578,13 @@ public static class DocumentLifecycleHelper
     /// <summary>
     /// Fold the review's summary + issues (severity / category / suggested fix) into
     /// the producer's declared feedback variable AND the canonical
-    /// <c>revisionNotes</c> variable for a revise turn (D11).
+    /// <c>revisionNotes</c> variable for a revise turn (D11), after what the decider asked to
+    /// change (<paramref name="decisionNotes"/>), when a decision asked for the revision.
     /// </summary>
-    public static string BuildRevisionVariables(string variablesJson, string? reviewJson, string feedbackVariable)
+    public static string BuildRevisionVariables(
+        string variablesJson, string? reviewJson, string feedbackVariable, string? decisionNotes = null)
     {
-        var notes = ComposeReviewNotes(reviewJson);
+        var notes = string.Join("; ", new[] { decisionNotes?.Trim(), ComposeReviewNotes(reviewJson) }.Where(n => !string.IsNullOrWhiteSpace(n)));
         if (string.IsNullOrWhiteSpace(notes))
             return NormalizeVariables(variablesJson);
 

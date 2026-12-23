@@ -138,35 +138,67 @@ public class PersistedOrchestratorInboxTests
         var otherTenant = await CreateAndProvisionTenantAsync("pbox-reason-b");
         var scopeFactory = ApiTestFixture.Factory.Services.GetRequiredService<IServiceScopeFactory>();
         var inbox = new PersistedOrchestratorInbox(scopeFactory, NullLogger<PersistedOrchestratorInbox>.Instance);
-        async Task<Guid> Raise(string escalation)
+        var session = Guid.NewGuid();
+        async Task<Guid> Raise(ChannelMessage message)
         {
             var id = UuidV7.NewGuid();
-            await inbox.EnqueueAsync(new OrchestratorInboxItem(
-                id, tenantId, new EscalationRaised(escalation, "escalated", "[]", "acme/shop#7", null), DateTimeOffset.UtcNow));
+            await inbox.EnqueueAsync(new OrchestratorInboxItem(id, tenantId, message, DateTimeOffset.UtcNow));
             return id;
         }
+        Task<Guid> Round(int round) => Raise(new AcceptanceRequested(
+            OrchestratorTestHarness.MakeRequest(roundsUsed: round) with { DecisionSessionId = session }));
+        Task<Guid> Escalation(string id) => Raise(new EscalationRaised(id, "escalated", "[]", "acme/shop#7", null));
 
-        var (first, second, silent) = (await Raise("e1"), await Raise("e2"), await Raise("e3"));
-        await inbox.AckDecidedAsync(tenantId, first, "escalation:e1", "It can wait.");
-        await inbox.AckDecidedAsync(tenantId, first, "escalation:e1", "Said again."); // The first one is kept.
+        // Two rounds of one document: each keeps its own reason.
+        var (first, second) = (await Round(0), await Round(1));
+        (await inbox.SaveDecisionAsync(tenantId, first, "accept", "A first try.")).Should().BeTrue();
+        (await inbox.UnfinishedDecisionAsync(tenantId, first)).Should().Be("accept");
+        (await inbox.SaveDecisionAsync(tenantId, first, "request-revision", "A test is missing.")).Should().BeTrue("the first try did not finish");
+        await inbox.FinishDecisionAsync(tenantId, first, applied: true);
+        (await inbox.UnfinishedDecisionAsync(tenantId, first)).Should().BeNull();
+        (await inbox.SaveDecisionAsync(tenantId, first, "accept", "Too late.")).Should().BeFalse("that decision took effect");
+        await inbox.FinishDecisionAsync(tenantId, first, applied: false);
+        await inbox.SaveDecisionAsync(tenantId, second, "accept", "The test is there now.");
         await inbox.AckAsync(tenantId, second); // Another reader of the channel acknowledged it first.
-        await inbox.AckDecidedAsync(tenantId, second, "escalation:e2", "A person must look.");
-        await inbox.AckDecidedAsync(tenantId, silent, "escalation:e3", null);
+        await inbox.FinishDecisionAsync(tenantId, second, applied: true);
+
+        var (silent, elsewhere, open) = (await Escalation("e1"), await Escalation("e2"), await Escalation("e3"));
+        await inbox.SaveDecisionAsync(tenantId, silent, "resolved", null);
+        await inbox.FinishDecisionAsync(tenantId, silent, applied: true);
+        await inbox.SaveDecisionAsync(tenantId, elsewhere, "resolved", "A person was faster.");
+        await inbox.FinishDecisionAsync(tenantId, elsewhere, applied: false);
+        await inbox.SaveDecisionAsync(tenantId, open, "resolved", "Not applied yet.");
 
         using var scope = scopeFactory.CreateScope();
         scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenantId(tenantId);
         var repo = scope.ServiceProvider.GetRequiredService<IChannelOutboxRepository>();
-        string[] ids = ["escalation:e1", "escalation:e2", "escalation:e3"];
-        (await repo.ListUnackedAsync(tenantId, ChannelAudience.Orchestrator.ToWire(), null, 50)).Should().BeEmpty();
+        var ids = new[] { first, second, silent, elsewhere, open }.Select(id => id.ToString("D")).Append("escalation:e1").ToArray();
+        (await repo.ListUnackedAsync(tenantId, ChannelAudience.Orchestrator.ToWire(), null, 50)).Select(r => r.Id).Should().Equal(open);
         (await repo.GetDecisionReasonsAsync(tenantId, ids)).Should().BeEquivalentTo(new Dictionary<string, string>
         {
-            ["escalation:e1"] = "It can wait.", ["escalation:e2"] = "A person must look.",
+            [first.ToString("D")] = "A test is missing.", [second.ToString("D")] = "The test is there now.",
         });
         (await repo.GetDecisionReasonsAsync(otherTenant, ids)).Should().BeEmpty();
 
-        var export = await ActivatorUtilities.CreateInstance<Tamma.Api.Services.Accounts.AccountExportService>(scope.ServiceProvider)
-            .ExportTenantAsync(tenantId);
-        export!["orchestratorDecisions"]!.AsArray().Select(d => (string)d!["reason"]!).Should().Equal("It can wait.", "A person must look.");
+        var exporter = ActivatorUtilities.CreateInstance<Tamma.Api.Services.Accounts.AccountExportService>(scope.ServiceProvider);
+        var export = (await exporter.ExportTenantAsync(tenantId))!;
+        export["orchestratorDecisions"]!.AsArray().Select(d => ((string)d!["decision"]!, (string)d["reason"]!))
+            .Should().Equal(("request-revision", "A test is missing."), ("accept", "The test is there now."));
+        export["truncated"]!.AsArray().Should().BeEmpty();
+
+        // Past the row limit the export says that the list is cut.
+        await using (var db = await scope.ServiceProvider.GetRequiredService<Tamma.Data.Abstractions.ITenantDbContextFactory>().CreateAsync(tenantId))
+        {
+            db.ChannelOutbox.AddRange(Enumerable.Range(0, Tamma.Api.Services.Accounts.AccountExportService.MaxRows).Select(_ => new ChannelOutboxMessage
+            {
+                Id = UuidV7.NewGuid(), TenantId = tenantId, Audience = ChannelAudience.Orchestrator.ToWire(), Kind = "escalation", PayloadJson = "{}",
+                Status = "acked", DecisionKind = "resolved", DecisionReasoning = "r", DecisionAppliedAt = DateTime.UtcNow,
+            }));
+            await db.SaveChangesAsync();
+        }
+        var cut = (await exporter.ExportTenantAsync(tenantId))!;
+        cut["orchestratorDecisions"]!.AsArray().Should().HaveCount(Tamma.Api.Services.Accounts.AccountExportService.MaxRows);
+        cut["truncated"]!.AsArray().Select(n => (string)n!).Should().Contain("orchestratorDecisions");
     }
 
     [Test]

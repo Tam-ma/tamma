@@ -83,6 +83,10 @@ public class DocumentLifecycleHelperTests
         using var doc = JsonDocument.Parse(result);
         var notes = doc.RootElement.GetProperty("revisionNotes").GetString();
         notes.Should().Contain("Needs migration ordering").And.Contain("Reorder ST-2");
+
+        // What the decider asked to change comes first.
+        using var decided = JsonDocument.Parse(DocumentLifecycleHelper.BuildRevisionVariables("{}", reviewJson, "revisionNotes", "Name the owner."));
+        decided.RootElement.GetProperty("revisionNotes").GetString().Should().MatchRegex("(?s)Name the owner.*Needs migration ordering");
     }
 
     // ── D8 — ambiguity threshold ───────────────────────────────────────

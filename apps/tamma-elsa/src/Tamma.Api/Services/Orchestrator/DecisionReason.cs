@@ -13,6 +13,12 @@ public static class DecisionReason
     /// <summary>What people read when a decision has no saved reason.</summary>
     public const string NotSaved = "No reason was saved for this decision.";
 
+    /// <summary>
+    /// The id of the Orchestrator's decision an event is about (<c>decisionId</c>: the id of the request's row), or null when
+    /// it is about none. An event that names only the turn's transcript is an Orchestrator's too; it has no saved reason.
+    /// </summary>
+    public static string? IdIn(Func<string, string?> field) => field("decisionId") ?? field("transcript");
+
     /// <summary>The reason without secrets and personal data (the transcripts' rules), at most <see cref="MaxLength"/> characters.</summary>
     public static string? ToSave(string? reasoning)
     {

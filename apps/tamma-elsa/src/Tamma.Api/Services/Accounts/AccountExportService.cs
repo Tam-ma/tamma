@@ -199,14 +199,15 @@ public sealed class AccountExportService(
             result["auditRecords"] = Audit(audit, "auditRecords", truncated);
             // Why the Orchestrator decided what it decided: masked when it was saved.
             var decisions = await tdb.ChannelOutbox.AsNoTracking()
-                .Where(m => m.TenantId == tenantId && m.DecisionReasoning != null)
+                .Where(m => m.TenantId == tenantId && m.DecisionReasoning != null && m.DecisionAppliedAt != null)
                 .OrderBy(m => m.Id).Take(MaxRows + 1).ToListAsync(ct);
             result["orchestratorDecisions"] = Capped(decisions, "orchestratorDecisions", truncated, m => new JsonObject
             {
-                ["id"] = m.DecisionReference,
+                ["id"] = m.Id,
                 ["request"] = m.Kind,
+                ["decision"] = m.DecisionKind,
                 ["reason"] = m.DecisionReasoning,
-                ["decidedAt"] = m.AckedAt,
+                ["decidedAt"] = m.DecisionAppliedAt,
             });
             // #440: kept model prompts/responses, already masked; empty once the tenant key is gone.
             if (transcripts is not null)

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.Documents;
 using Tamma.Api.Services.Orchestrator;
+using Tamma.Api.Services.Tasks;
 using Tamma.Core.Documents;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -53,7 +54,8 @@ public sealed class EscalationDispositionService
     /// when the escalation was already dispositioned (→ 409), or
     /// <see cref="EscalationDispositionOutcome.Resolved"/> after appending the
     /// <c>ESCALATION.RESOLVED</c> event (→ 200). The event keeps a person's <paramref name="note"/>. The
-    /// Orchestrator's is what the model wrote: the event has a reason code and the transcript's id instead.
+    /// Orchestrator's is what the model wrote: the event has a reason code, the transcript's id and
+    /// <paramref name="decisionId"/> (the request's row, where the short reason is saved) instead.
     /// </summary>
     public async Task<EscalationDispositionResult> DispositionAsync(
         Guid? tenantId,
@@ -61,7 +63,8 @@ public sealed class EscalationDispositionService
         EscalationDisposition disposition,
         string? note,
         string deciderId,
-        ApprovalChannel channel)
+        ApprovalChannel channel,
+        Guid decisionId = default)
     {
         if (string.IsNullOrWhiteSpace(escalationId))
             return new EscalationDispositionResult(EscalationDispositionOutcome.NotFound, 0);
@@ -91,6 +94,7 @@ public sealed class EscalationDispositionService
         var tags = CopyTags(trigger, "issueId", "documentId", "documentType", "correlationId");
         tags["escalationId"] = escalationId;
         if (tenantId is not null) tags["tenantId"] = tenantId.Value.ToString("D");
+        if (TaskInboxProjection.ExtractRepoKey(TagValue(trigger, "issueId")) is { } repository) tags["repository"] = repository;
 
         var data = new Dictionary<string, object?>
         {
@@ -103,6 +107,7 @@ public sealed class EscalationDispositionService
         {
             data["reason"] = OrchestratorDecisionReasons.ModelDecision;
             data["transcript"] = TranscriptOf(escalationId);
+            if (decisionId != Guid.Empty) data["decisionId"] = decisionId.ToString("D");
         }
         else if (!string.IsNullOrWhiteSpace(note))
         {

@@ -233,6 +233,7 @@ public sealed class TaskInboxProjectionTests
 
         tasks.Select(t => t.OrchestratorReason).Should().Equal(
             "It changes what customers pay.", "No reason was saved for this decision.", null);
+        JsonSerializer.Serialize(tasks[0], JsonSerializerOptions.Web).Should().Contain("\"orchestratorReason\":\"It changes what customers pay.\"");
     }
 
     private static DomainEvent MakeAssigned(Guid tenantId, Guid sessionId, long seq, DateTime at, params Guid[] users) =>

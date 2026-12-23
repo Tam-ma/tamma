@@ -259,29 +259,26 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
                         href={task.lineageUrl}
                         target="_blank"
                         rel="noreferrer"
+                        aria-label={`View history of ${task.issueId ?? 'this document'}`}
                         className="text-xs text-indigo-700 hover:underline"
                       >
-                        View history ({task.issueId})
+                        View history
                       </a>
                     )}
                   </td>
                   <td className="px-3 py-2 text-gray-700 whitespace-nowrap">
-                    {task.correlationId ?? task.issueId ?? '—'}
+                    <div>{task.issueId ?? task.correlationId ?? '—'}</div>
+                    {task.issueId && task.correlationId && task.correlationId !== task.issueId && (
+                      <div className="text-xs text-gray-500">{task.correlationId}</div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-gray-600 whitespace-nowrap">
                     <When at={task.assignedAt} />
                   </td>
                   <td className="px-3 py-2 text-gray-700">
-                    {task.orchestratorReason && (
-                      <p className="max-w-prose whitespace-pre-line break-words" dir="auto">{task.orchestratorReason}</p>
-                    )}
-                    {task.autonomyContext ? (
-                      <div className={task.orchestratorReason ? 'mt-1 text-xs text-gray-500' : undefined}>
-                        {task.autonomyContext}
-                      </div>
-                    ) : (
-                      !task.orchestratorReason && '—'
-                    )}
+                    <span className="whitespace-pre-line break-words" dir="auto">
+                      {task.orchestratorReason || '—'}
+                    </span>
                   </td>
                   <td className="px-3 py-2 text-right whitespace-nowrap">
                     <button

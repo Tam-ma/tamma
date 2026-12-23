@@ -146,7 +146,8 @@ public class WorkItemVisibilityTests
         DomainEvent Decision(string data) => new() { Id = Guid.NewGuid(), Type = "APPROVAL.PROVIDED", Data = data };
         _items.Setup(r => r.GetTimelineAsync(It.IsAny<string>(), null, 50, It.IsAny<IReadOnlyList<string>>())).ReturnsAsync((new[]
         {
-            Decision("""{"transcript":"d-1"}"""), Decision("""{"transcript":"d-2"}"""), Decision("""{"note":"by a person"}"""),
+            Decision("""{"decisionId":"d-1","transcript":"s-1"}"""), Decision("""{"decisionId":"d-1"}"""), Decision("""{"transcript":"s-2"}"""),
+            Decision("""{"note":"by a person"}"""),
         }, false));
         var outbox = new Mock<IChannelOutboxRepository>();
         outbox.Setup(o => o.GetDecisionReasonsAsync(_org.TenantContext.Object.TenantId!.Value, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
@@ -156,7 +157,7 @@ public class WorkItemVisibilityTests
 
         using var body = JsonDocument.Parse(Answer(await As(_org.Creator)).Body);
         body.RootElement.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("orchestratorReason").GetString())
-            .Should().Equal("The plan covers it.", "No reason was saved for this decision.", null);
+            .Should().Equal("The plan covers it.", null, "No reason was saved for this decision.", null);
 
         Answer(await As(_org.Unrelated)).Status.Should().Be(404);
         outbox.Verify(o => o.GetDecisionReasonsAsync(It.IsAny<Guid>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()), Times.Once);

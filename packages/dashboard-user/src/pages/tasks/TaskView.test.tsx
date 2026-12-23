@@ -42,7 +42,7 @@ const SAMPLE_TASK = {
   repoKey: 'acme/web',
   assignedRole: 'member',
   eligibilityBasis: 'repo-access',
-  autonomyContext: 'autonomy level 65: Design requires human acceptance',
+  autonomyContext: 'autonomy=65;rulesV=4',
   rulesReference: 'rules-v4',
   assignedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
   status: 'pending',
@@ -68,6 +68,7 @@ describe('TaskView', () => {
     render(<TaskView channelFactory={() => createMockTaskChannel().channel} />);
 
     expect(await screen.findByText('The design changes what customers pay.')).toBeInTheDocument();
+    expect(screen.queryByText(/autonomy=/)).not.toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole('button', { name: 'Act' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('Why it needs you: The design changes what customers pay.');
   });
@@ -77,10 +78,12 @@ describe('TaskView', () => {
     render(<TaskView channelFactory={() => createMockTaskChannel().channel} />);
 
     await userEvent.setup().click(await screen.findByRole('button', { name: 'Act' }));
+    expect(screen.getByRole('cell', { name: '—' })).toBeInTheDocument();
+    expect(screen.queryByText(/autonomy=/)).not.toBeInTheDocument();
     expect(screen.getByRole('dialog')).not.toHaveTextContent('Why it needs you');
   });
 
-  it('renders task metadata, autonomy context, lineage link, and submits decision to 39-8 resume endpoint', async () => {
+  it('renders task metadata, the history link, and submits decision to 39-8 resume endpoint', async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -101,10 +104,12 @@ describe('TaskView', () => {
     render(<TaskView channelFactory={() => mock.channel} />);
 
     await waitFor(() => {
-      expect(screen.getByText('autonomy level 65: Design requires human acceptance')).toBeInTheDocument();
+      expect(screen.getByText('acme/web#42')).toBeInTheDocument();
     });
 
-    const lineageLink = screen.getByRole('link', { name: /view history/i });
+    const lineageLink = screen.getByRole('link', { name: 'View history of acme/web#42' });
+    expect(lineageLink).toHaveTextContent(/^View history$/);
+    expect(screen.getByText('wf-42')).toBeInTheDocument();
     expect(lineageLink).toHaveAttribute('href', SAMPLE_TASK.lineageUrl);
 
     await user.click(screen.getByRole('button', { name: 'Act' }));

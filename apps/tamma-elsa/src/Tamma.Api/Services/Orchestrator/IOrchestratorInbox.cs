@@ -42,11 +42,20 @@ public interface IOrchestratorInbox
     /// </summary>
     Task AckAsync(Guid tenantId, Guid itemId, CancellationToken ct = default);
 
+    /// <summary>The kind of the decision an earlier attempt at this item saved and did not finish, or null.</summary>
+    Task<string?> UnfinishedDecisionAsync(Guid tenantId, Guid itemId, CancellationToken ct = default);
+
     /// <summary>
-    /// As <see cref="AckAsync"/>, for an item the Orchestrator decided: the short reason is saved with the item in the same
-    /// write. The reason is masked and bounded already.
+    /// Save what the Orchestrator decided on the item before it takes effect, with its short reason (masked and bounded
+    /// already). False when the item's decision already took effect: do not apply this one.
     /// </summary>
-    Task AckDecidedAsync(Guid tenantId, Guid itemId, string decisionReference, string? reasoning, CancellationToken ct = default);
+    Task<bool> SaveDecisionAsync(Guid tenantId, Guid itemId, string kind, string? reasoning, CancellationToken ct = default);
+
+    /// <summary>
+    /// As <see cref="AckAsync"/>, for a decided item: with <paramref name="applied"/> the saved decision took effect and is
+    /// kept; without it something else decided, and the saved reason is removed.
+    /// </summary>
+    Task FinishDecisionAsync(Guid tenantId, Guid itemId, bool applied, CancellationToken ct = default);
 
     /// <summary>
     /// The handling of <paramref name="itemId"/> failed: the running subscriber gets it again after a delay. Until this is

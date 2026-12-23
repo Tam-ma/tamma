@@ -65,9 +65,10 @@ public class AssessmentFamilyLifecycleExecutionTests
 
     private static readonly ConcurrentQueue<string> Llm = new();
     private static readonly ConcurrentQueue<string> Reviews = new();
+    private static readonly ConcurrentQueue<string> LlmVariables = new();
 
     [SetUp]
-    public void Reset() { Llm.Clear(); Reviews.Clear(); }
+    public void Reset() { Llm.Clear(); Reviews.Clear(); LlmVariables.Clear(); }
 
     // ── (a) Research happy path ─────────────────────────────────────────
 
@@ -285,6 +286,52 @@ public class AssessmentFamilyLifecycleExecutionTests
         CapturedTypes(capture).Should().Contain("DESIGN.PROPOSAL.REJECTED");
     }
 
+    // What the model writes with a decision goes to the reviser only as masked instructions, and never into an event.
+    [Test]
+    public async Task Design_TheOrchestratorsText_ReachesNoEvent_AndTheReviserGetsMaskedInstructions()
+    {
+        for (var i = 0; i < 2; i++) { Llm.Enqueue(ValidDesign()); Reviews.Enqueue(ApproveReview()); }
+        var secret = "ghp_" + new string('a', 36);
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture);
+        var publisher = provider.GetRequiredService<CapturingPublisher>();
+
+        // The API's own submission service, with the engine's resume endpoint behind it.
+        var engine = new Moq.Mock<Tamma.Api.Services.IElsaWorkflowService>();
+        engine.Setup(e => e.ResumeDocumentDecisionForRoundAsync(Moq.It.IsAny<Guid>(), Moq.It.IsAny<string?>(), Moq.It.IsAny<string>(), Moq.It.IsAny<string?>(),
+                Moq.It.IsAny<string?>(), Moq.It.IsAny<string?>(), Moq.It.IsAny<string>(), Moq.It.IsAny<string?>(), Moq.It.IsAny<int>()))
+            .Returns(async (Guid session, string? tenant, string json, string? feedback, string? decider, string? display, string channel, string? rules, int round) =>
+            {
+                await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, session);
+                var answer = await DocumentDecisionResumeEndpoint.Resume(
+                    new DocumentDecisionResumeEndpoint.ResumeRequest(session, tenant, json, feedback, decider, display, channel, rules, Round: round),
+                    provider.GetRequiredService<IBookmarkStore>(), provider.GetRequiredService<IWorkflowRuntime>(),
+                    provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
+                    provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
+                return new Tamma.Api.Services.MergeApprovalResumeResult(StatusCode(answer) == 200, StatusCode(answer) == 404, null);
+            });
+        var submission = new Tamma.Api.Services.Documents.DocumentDecisionSubmissionService(engine.Object);
+        async Task Decide(AcceptanceRequest request, string json, string kind) =>
+            (await submission.ResumeAsync(request.DecisionSessionId, json, $"quokka because {secret}", Tenant, "orchestrator",
+                ApprovalChannel.Orchestrator, kind, request.RoundsUsed)).GateNotFound.Should().BeFalse();
+
+        var (instanceId, first) = await RunToSuspendAsync(provider, "design-proposal", DesignInput());
+        await Decide(first!, $$"""{"kind":"request-revision","notes":"Drop {{secret}} from the wombat section"}""", "request-revision");
+        await ElsaRuntimeHarness.UntilAsync(() => publisher.Count >= 2, "the second round's request");
+        var second = publisher.Last!;
+        await Decide(second, Accept(), "accept");
+        Status(await ReadParentAsync(provider, instanceId)).Should().Be("approved");
+
+        LlmVariables.Should().HaveCount(2);
+        LlmVariables.Last().Should().Contain("from the wombat section").And.NotContain(secret).And.NotContain("quokka");
+        CapturedTypes(capture).Should().Contain("DESIGN.PROPOSAL.APPROVED").And.Contain(ApprovalEvents.Provided);
+        capture.Bodies.Should().NotContain(b => b.Contains(secret) || b.Contains("quokka"));
+        // Each round's answer names its own request.
+        capture.Bodies.SelectMany(b => ElsaRuntimeHarness.EventsIn([b])).Where(e => e.GetProperty("eventType").GetString() == ApprovalEvents.Provided)
+            .Select(e => e.GetProperty("data").GetProperty("decisionId").GetString()).Should().Equal(
+                new[] { first!, second }.Select(r => EngineChannelPublisher.AcceptanceRequestMessageId(Tenant, r.DecisionSessionId, r.RoundsUsed).ToString("D")));
+    }
+
     // ════════════════════════════════════════════════════════════════════
     // Harness
     // ════════════════════════════════════════════════════════════════════
@@ -486,7 +533,11 @@ public class AssessmentFamilyLifecycleExecutionTests
             {
                 Activities =
                 {
-                    new SetOutput { Id = "OutSuccess", OutputName = new("success"), OutputValue = new(_ => (object)true) },
+                    new SetOutput { Id = "OutSuccess", OutputName = new("success"), OutputValue = new(ctx =>
+                    {
+                        LlmVariables.Enqueue(JsonSerializer.Serialize(ctx.GetInput("variables")));
+                        return (object)true;
+                    }) },
                     new SetOutput { Id = "OutResponse", OutputName = new("llmResponse"),
                         OutputValue = new(_ => (object)(Llm.TryDequeue(out var v) ? v : "{}")) },
                 },

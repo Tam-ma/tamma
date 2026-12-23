@@ -1024,10 +1024,13 @@ namespace Tamma.Data.Migrations.Tenant
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("now()");
 
-                    b.Property<string>("DecisionReasoning")
+                    b.Property<DateTime?>("DecisionAppliedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DecisionKind")
                         .HasColumnType("text");
 
-                    b.Property<string>("DecisionReference")
+                    b.Property<string>("DecisionReasoning")
                         .HasColumnType("text");
 
                     b.Property<Guid?>("DecisionSessionId")
@@ -1062,9 +1065,6 @@ namespace Tamma.Data.Migrations.Tenant
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
-
-                    b.HasIndex("DecisionReference")
-                        .HasDatabaseName("IX_channel_outbox_decision_reference");
 
                     b.HasIndex("TenantId", "Audience", "Status")
                         .HasDatabaseName("IX_channel_outbox_tenant_audience_status");
