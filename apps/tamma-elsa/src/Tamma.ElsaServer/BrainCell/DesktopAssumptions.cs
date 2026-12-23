@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Tamma.Activities.BrainCell;
+using Tamma.Activities.Security;
 
 namespace Tamma.ElsaServer.BrainCell;
 
@@ -76,7 +77,15 @@ public static partial class DesktopAssumptions
     private const int ShortTextChars = 120;
     private const int MaxNamedChars = 700;
 
-    /// <summary>Workflow property: the list the open approval question carries. Absent on every other wait.</summary>
+    /// <summary>The gateway refuses a question over 1,000 characters.</summary>
+    private const int MaxQuestionChars = 1_000;
+
+    /// <summary>The most of one text that is read at all.</summary>
+    private const int MaxReadChars = 4_000;
+
+    private static readonly ErrorRedactor Redactor = new();
+
+    /// <summary>Workflow property: the list the open question carries (an approval of requirements or a plan, final acceptance). Absent on every other wait.</summary>
     public const string WaitProperty = "Tamma:BrainCell:WaitAssumptions";
 
     // ── The words of the briefs ─────────────────────────────────────────
@@ -95,8 +104,8 @@ public static partial class DesktopAssumptions
         + "the top level of the result, never as an answer of the person: [{\"description\" (one plain sentence saying what was chosen), "
         + "\"about\", \"chose\", \"keeps_existing\": true | false, \"why\"}], at most 16, with \"ask_id\" (the question's id) and \"changes\" (the existing behaviour it changes) where they apply.";
 
-    /// <summary>For a step that owns the list: what it reports replaces what was there.</summary>
-    public const string FullListRule = " Report the full list each time, without the ones an answer or a requested change has settled.";
+    /// <summary>For the step that owns the list: what it reports replaces what was there.</summary>
+    public const string FullListRule = " Report the full list, without the ones an answer or a requested change has settled; an empty list when none is left.";
 
     /// <summary>For a step that may ask the person something.</summary>
     public const string AskRule = " Do not ask what the request or the repository already answers, and do not repeat a question that was answered.";
@@ -125,7 +134,8 @@ public static partial class DesktopAssumptions
 
     /// <summary>
     /// The list in <paramref name="json"/>, one line per text, cut to size, one entry per question or subject.
-    /// Null when it is not a list. An entry with no text at all is left out. One that does not say it keeps
+    /// Null when it is not a list, or has entries and none can be read. An entry with no text at all is left out,
+    /// and secrets and personal data are redacted before anything is kept. One that does not say it keeps
     /// existing behaviour counts as one that may change it.
     /// </summary>
     internal static List<Assumption>? ReadList(JsonElement json)
@@ -136,9 +146,9 @@ public static partial class DesktopAssumptions
         {
             string? Field(string name, int max)
                 => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
-                    ? Text(v.GetString(), max) : null;
+                    ? Clean(v.GetString(), max) : null;
             var (about, chose, askId) = (Field("about", MaxAboutChars), Field("chose", MaxTextChars), Field("ask_id", MaxTextChars));
-            var description = (e.ValueKind == JsonValueKind.String ? Text(e.GetString(), MaxTextChars) : Field("description", MaxTextChars))
+            var description = (e.ValueKind == JsonValueKind.String ? Clean(e.GetString(), MaxTextChars) : Field("description", MaxTextChars))
                 ?? Text(string.Join(": ", new[] { about, chose }.Where(t => t is not null)), MaxTextChars);
             if (description is null) continue;
             list.Add(new Assumption
@@ -152,8 +162,12 @@ public static partial class DesktopAssumptions
                 Why = Field("why", MaxTextChars),
             });
         }
-        return Merge(null, list);
+        return list.Count == 0 && json.GetArrayLength() > 0 ? null : Merge(null, list);
     }
+
+    /// <summary>One line of a client's text, redacted before it is cut, so no half of a secret is left.</summary>
+    private static string? Clean(string? text, int max)
+        => Text(text, MaxReadChars) is { } line ? Text(Redactor.Redact(line), max) : null;
 
     /// <summary><paramref name="reported"/> added to <paramref name="known"/>; the same question or subject is updated in place.</summary>
     public static List<Assumption> Merge(IReadOnlyList<Assumption>? known, IReadOnlyList<Assumption>? reported)
@@ -244,10 +258,20 @@ public static partial class DesktopAssumptions
         catch (JsonException) { return Array.Empty<Assumption>(); }
     }
 
-    /// <summary>The assumptions of the issue a run was started with; null when there are none.</summary>
-    public static List<Assumption>? OfIssue(ActivityExecutionContext context)
+    /// <summary>
+    /// Puts the list on the open question, or takes it off (null). It reaches the bridge as a property, so a
+    /// flow version that knows nothing of it needs no change.
+    /// </summary>
+    public static void SetOnWait(ActivityExecutionContext context, IReadOnlyList<Assumption>? list)
+    {
+        if (Json(list) is { } json) context.WorkflowExecutionContext.Properties[WaitProperty] = json;
+        else context.WorkflowExecutionContext.Properties.Remove(WaitProperty);
+    }
+
+    /// <summary>The issue a run was started with; null when it has none.</summary>
+    public static IssueContext? OfIssue(ActivityExecutionContext context)
         => context.TryGetWorkflowInput<string>(DesktopStepMailbox.InputIssueJson, out var json) && !string.IsNullOrWhiteSpace(json)
-            ? DesktopCyclePolicy.ParseIssue(json).Assumptions
+            ? DesktopCyclePolicy.ParseIssue(json)
             : null;
 
     /// <summary>The list as JSON for a directive; null when it is empty.</summary>
@@ -258,20 +282,27 @@ public static partial class DesktopAssumptions
 
     // ── Showing ─────────────────────────────────────────────────────────
 
-    /// <summary>What the approval question adds: the assumptions that change existing behaviour, by subject. Empty when none does.</summary>
-    public static string ChangesNote(IReadOnlyList<Assumption>? list)
+    /// <summary>
+    /// What a question of <paramref name="questionChars"/> characters adds: the assumptions that change existing
+    /// behaviour, by subject. Empty when none does.
+    /// </summary>
+    public static string ChangesNote(IReadOnlyList<Assumption>? list, int questionChars = 0)
     {
         var changes = (list ?? Array.Empty<Assumption>()).Where(a => !a.KeepsExisting).Select(Subject).ToList();
         if (changes.Count == 0) return string.Empty;
-        // The gateway refuses a question over 1,000 characters; the wait's own list has every one.
+        // The wait's own list has every one.
+        const string opening = " Tamma assumed these, and they change existing behaviour or may do so: ";
+        var room = Math.Min(MaxNamedChars, MaxQuestionChars - questionChars - opening.Length - "; and 16 more.".Length);
         var named = new List<string>();
         foreach (var change in changes.Select(c => Text(c, MaxAboutChars)!))
         {
-            if (named.Sum(n => n.Length + 2) + change.Length > MaxNamedChars) break;
+            if (named.Sum(n => n.Length + 2) + change.Length > room) break;
             named.Add(change);
         }
         var more = changes.Count - named.Count;
-        return " Tamma assumed these, and they change existing behaviour or may do so: " + string.Join("; ", named)
+        if (named.Count == 0)
+            return $" Tamma assumed {more.ToString(CultureInfo.InvariantCulture)} thing(s) that change existing behaviour or may do so.";
+        return opening + string.Join("; ", named)
             + (more > 0 ? $"; and {more.ToString(CultureInfo.InvariantCulture)} more" : string.Empty) + ".";
     }
 
@@ -302,7 +333,7 @@ public static partial class DesktopAssumptions
 
 /// <summary>One thing somebody told the run at a wait: what it was and who said it.</summary>
 /// <param name="What">For example <c>answers to r1q1, r1q2</c> or <c>requested change 1</c>.</param>
-/// <param name="By"><see cref="DesktopLoopSettle.ByPerson"/> or <see cref="DesktopLoopSettle.ByOrchestrator"/>.</param>
+/// <param name="By"><see cref="DesktopLoopSettle.ByPerson"/>, <see cref="DesktopLoopSettle.ByOrchestrator"/> or <see cref="DesktopLoopSettle.ByUnknown"/>.</param>
 /// <param name="Text">What they said, only in the flows whose request reaches the cell. Where the request stays on the computer, so does this.</param>
 public sealed record SaidAtWait(string What, string By, string? Text = null);
 
@@ -313,13 +344,25 @@ public static class DesktopAuthors
     private const int MaxKeptTexts = 8;
     private const int MaxTextChars = 300;
 
-    /// <summary>The author of the response that resumed the run. Only <c>auto</c> is the Orchestrator.</summary>
+    /// <summary>The author of the response that resumed the run: the person only when the client said <c>user</c>.</summary>
     public static string Of(ActivityExecutionContext context)
-        => context.WorkflowInput.TryGetValue(DesktopStepMailbox.InputHumanAnsweredBy, out var by) && DesktopStepMailbox.ExtractString(by) == "auto"
-            ? DesktopLoopSettle.ByOrchestrator
-            : DesktopLoopSettle.ByPerson;
+        => From(context.WorkflowInput.TryGetValue(DesktopStepMailbox.InputHumanAnsweredBy, out var by) ? DesktopStepMailbox.ExtractString(by) : null);
 
-    public static string Name(string? by) => by == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person";
+    /// <summary>The author a wire <c>answered_by</c> names. Anything but <c>auto</c> and <c>user</c>, or nothing, is unknown.</summary>
+    public static string From(string? answeredBy) => answeredBy switch
+    {
+        "auto" => DesktopLoopSettle.ByOrchestrator,
+        "user" => DesktopLoopSettle.ByPerson,
+        _ => DesktopLoopSettle.ByUnknown,
+    };
+
+    /// <summary>The author in a brief or a message, after "the".</summary>
+    public static string Name(string? by) => by switch
+    {
+        DesktopLoopSettle.ByOrchestrator => "Orchestrator",
+        DesktopLoopSettle.ByPerson => "person",
+        _ => "unknown author",
+    };
 
     public static IReadOnlyList<SaidAtWait> Add(IReadOnlyList<SaidAtWait> said, string what, string by)
         => said.Append(new SaidAtWait(what, by)).TakeLast(MaxKept).ToList();
@@ -337,7 +380,10 @@ public static class DesktopAuthors
         if (said.Count == 0) return string.Empty;
         var sb = new StringBuilder("\n## Who said what\n\n");
         foreach (var s in said) sb.Append("- ").Append(s.What).Append(": the ").Append(Name(s.By)).Append(s.Text is null ? "" : $": \"{s.Text}\"").Append('\n');
-        return sb.Append("\nKeep the author with each answer and each requested change in what you write. ")
-            .Append("What the Orchestrator said is Tamma's own choice, not the person's.\n").ToString();
+        sb.Append("\nKeep the author with each answer and each requested change in what you write. ")
+            .Append("What the Orchestrator said is Tamma's own choice, not the person's.");
+        if (said.Any(s => s.By is not (DesktopLoopSettle.ByPerson or DesktopLoopSettle.ByOrchestrator)))
+            sb.Append(" Nobody recorded who the unknown author is: do not take that for the person, or for an approval of an assumption.");
+        return sb.Append('\n').ToString();
     }
 }

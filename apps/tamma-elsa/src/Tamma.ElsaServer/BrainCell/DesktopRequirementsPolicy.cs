@@ -273,7 +273,7 @@ public static partial class DesktopRequirementsPolicy
                     ? $"Apply the change the {DesktopAuthors.Name(s.Said.LastOrDefault()?.By)} asked for (kept on this computer) to the clarified requirement."
                     : $"Fold the {DesktopAuthors.Name(s.Said.LastOrDefault()?.By)}'s answers (kept on this computer) into the clarified requirement.")
                 + " Report requirements.new_questions = true only when the answers open a real new question that was not asked before."
-                + DesktopAssumptions.RecordRule + DesktopAssumptions.FullListRule,
+                + DesktopAssumptions.RecordRule,
                 "clarified requirement written; requirements.new_questions reported"),
             Write => (ModelTier.Frontier, "define-acceptance-criteria",
                 "Write the requirements document from the clarified requirement: what is being built, the acceptance criteria "
@@ -312,8 +312,10 @@ public static partial class DesktopRequirementsPolicy
             return Retry(next);
 
         var receipt = Read(receiptJson);
-        // The step reports the full list, so an assumption an answer settled goes away; none reported keeps the list.
-        if (receipt?.Assumptions is { } assumed) next = next with { Assumptions = assumed };
+        // Only the document's step reports the full list, so only it can drop one (an empty list drops all).
+        // The others add to it. A list nobody can read reads as none reported, and keeps what is there.
+        if (receipt?.Assumptions is { } assumed)
+            next = next with { Assumptions = s.Stage == Write ? assumed : DesktopAssumptions.Merge(s.Assumptions, assumed) };
         switch (s.Stage)
         {
             case Assess:

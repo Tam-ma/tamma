@@ -32,7 +32,7 @@ The cell holds the steps, the counters, the hypothesis ids and the document hash
 
 ### The bug report and the assumptions
 
-What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). `intake` and `fix` can report `assumptions`; the cell keeps the list, shows it in every brief and sends it on `complete`. `verify` and `review` compare the fix with the original report, which they read on the computer, and with existing behaviour. Briefs say whether the person or the Orchestrator answered.
+What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). `intake` and `fix` can report `assumptions`; the cell keeps the list, shows it in every brief and sends it on `complete`. `verify` and `review` compare the fix with the original report, which they read on the computer, and with existing behaviour. A run that `desktop-coding` started has the original request in every brief instead, because the cell has it already. Briefs say whether the person, the Orchestrator or an unknown author answered.
 
 ### Evidence on every receipt
 

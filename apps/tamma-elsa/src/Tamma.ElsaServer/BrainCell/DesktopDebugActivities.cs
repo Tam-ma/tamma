@@ -53,7 +53,7 @@ public class DesktopDebugInitActivity : CodeActivity
             WaitTimeoutSeconds.GetOrDefault(context), MaxInstrumentRounds.GetOrDefault(context), MaxReviewRounds.GetOrDefault(context),
             DesktopFileIssue.IsSupported(context), protocolVersion,
             MaxIntakeRounds.GetOrDefault(context), MaxRetries.GetOrDefault(context),
-            DesktopAssumptions.OfIssue(context));
+            DesktopAssumptions.OfIssue(context)?.Assumptions, DesktopAssumptions.OfIssue(context)?.OriginalRequest);
         DebugStateJson.Set(context, DesktopDebugPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopFileIssue.RecordFollowUpStart(context, DesktopDebugPolicy.WorkflowId);

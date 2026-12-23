@@ -594,6 +594,7 @@ public static partial class DesktopCodingPolicy
             Labels = issue.Labels,
             Language = issue.Language,
             Assumptions = issue.Assumptions,
+            OriginalRequest = issue.OriginalRequest ?? issue.Summary,
         };
         return JsonSerializer.Serialize(
             new[] { new DesktopChildRequest(DebugWorkflowId, "repairer", BrainCellWire.Serialize(child)) },
@@ -1277,7 +1278,7 @@ public static partial class DesktopCodingPolicy
         return s with
         {
             Settle = DesktopLoopSettle.Resolved(c),
-            SettleExtraRounds = c.By == DesktopLoopSettle.ByOrchestrator
+            SettleExtraRounds = c.By != DesktopLoopSettle.ByPerson
                 ? new Dictionary<string, int>(s.SettleExtraRounds) { [SelfReview] = (s.SettleExtraRounds.TryGetValue(SelfReview, out var u) ? u : 0) + 1 }
                 : s.SettleExtraRounds,
             SelfReviewLoop = DesktopReviewProgress.AfterDirection(s.SelfReviewLoop),
@@ -1314,7 +1315,7 @@ public static partial class DesktopCodingPolicy
             DeferredBy = d.By,
         };
         var message = $"The change is tested. The self-review loop could not go on by itself ({settle.Trigger}); the "
-            + (d.By == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
+            + DesktopAuthors.Name(d.By)
             + (d.Kind == DesktopFindingRisk.TechDebt ? " deferred the open findings as tech debt" : " accepted the open findings as a known issue")
             + (d.When == DesktopFindingRisk.WhenFixNext ? " (fix queued next)." : " (backlog).");
         var tried = s.SelfReviewLoop is { } l

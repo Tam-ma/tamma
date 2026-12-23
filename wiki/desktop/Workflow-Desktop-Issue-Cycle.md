@@ -37,7 +37,9 @@ What Tamma chose where nobody stated a preference is kept apart from what the pe
 
 Children get the list too. When a child's instructions leave no room for the whole request, it gets the request in a section of its own.
 
-An answer or a direction given at a question is shown with its author, the person or the Orchestrator, in every later brief of the run.
+The plan approval and the final-acceptance question carry the list, and their text names the assumptions that may change existing behaviour. A run that asks neither shows them only in the body of `complete`; no question is added for them.
+
+An answer or a direction given at a question is shown with its author, the person, the Orchestrator or unknown (the client did not say), in every later brief of the run.
 
 ### Implement delegates coding
 

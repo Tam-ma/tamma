@@ -31,7 +31,7 @@ The triage fields come back on the step receipt under `triage` (`clarity`, `kind
 
 Triage never starts work. When the decision is a bug kind (`ui-bug`, `backend-bug`, `security-bug`, `investigation`) and says `cause_unknown`, a v2 `complete` directive carries a body with `next_workflow_id = desktop-debug`, so whoever starts work on the issue uses [Desktop Debug](Workflow-Desktop-Debug). Otherwise `complete` has no body, unless the run assumed something.
 
-What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). The fold, criteria and draft steps can report `assumptions`; the cell keeps the list, shows it in every brief and sends it on `complete` (v2 and later). The decision and split reviews compare with the original issue, which they read on the computer, and with existing behaviour. The fold step is told whether the person or the Orchestrator gave the answers.
+What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). The fold, criteria and draft steps can report `assumptions`; the cell keeps the list, shows it in every brief and sends it on `complete` (v2 and later). The decision and split reviews compare with the original issue, which they read on the computer, and with existing behaviour. The fold step is told whether the person, the Orchestrator or an unknown author gave the answers.
 
 ## Failures
 

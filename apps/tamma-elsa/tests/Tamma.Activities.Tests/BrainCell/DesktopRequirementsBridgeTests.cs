@@ -473,6 +473,46 @@ public class DesktopRequirementsBridgeTests
         Execute(r, P.Incorporate).Brief.Should().Contain("answers to r1q1: the Orchestrator").And.Contain("requested change 1: the person");
     }
 
+    /// <summary>
+    /// A response without <c>answered_by</c>, as an older or another client may send it: nobody becomes the
+    /// person, in the next brief or in the events.
+    /// </summary>
+    [Test]
+    public async Task An_answer_without_an_author_is_never_the_persons()
+    {
+        var r = await StartAsync(Context(thread: "thread-unknown"));
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictClarify));
+        r = await NextAsync(r, P.Ask, Questions(("Which separator?", new[] { "Comma" })));
+        r = await RespondAsync(r, r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId, P.ChoiceAnswer, null);
+        Execute(r, P.Incorporate).Brief.Should().Contain("answers to r1q1: the unknown author").And.NotContain("answers to r1q1: the person");
+
+        var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest { RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId }, default));
+        events.Value!.Events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.Resumed && e.Choice == P.ChoiceAnswer).Which.AnsweredBy.Should().BeNull();
+    }
+
+    /// <summary>The issue cycle's plan approval carries the list and names the changes, on the wire.</summary>
+    [Test]
+    public async Task The_plan_approval_of_the_cycle_carries_what_the_plan_assumed()
+    {
+        var start = Start(DesktopCyclePolicy.RootWorkflowId, Context(thread: "thread-plan"));
+        var cycle = await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = start.RunId, Caller = start.Caller, WorkflowId = start.WorkflowId, ProtocolVersion = "v2", RunContext = start.RunContext,
+            Issue = new IssueContext { Title = "CSV export", Summary = "Export orders as CSV", Labels = new() { "tamma:docs", "plan-approval" } },
+        }, default));
+        cycle.Ok.Should().BeTrue(cycle.Error);
+        var r = await NextAsync(cycle.Value!, DesktopCyclePolicy.Plan, Wire("""
+            {"status":"succeeded","assumptions":[{"description":"Exports get a header row.","keeps_existing":false},{"description":"Commas stay.","keeps_existing":true}]}
+            """));
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.Assumptions.Should().HaveCount(2);
+        wait.Question.Should().Contain("Exports get a header row.").And.NotContain("Commas stay.");
+        r = await RespondAsync(r, wait.WaitId, "approve");
+        Execute(r, DesktopCyclePolicy.Implement);
+        r = await NextAsync(r, DesktopCyclePolicy.Implement, new StepReceipt { Status = ReceiptStatus.Blocked });
+        r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.Assumptions.Should().BeNull("only an approval shows the list");
+    }
+
     private static StepReceipt Wire(string json) => BrainCellWire.Deserialize<StepReceipt>(json);
 
     private static StepReceipt Document() => new()
@@ -537,7 +577,7 @@ public class DesktopRequirementsBridgeTests
     }
 
     private async Task<InternalCellDirectiveResponse> RespondAsync(
-        InternalCellDirectiveResponse current, string waitId, string choice, AnsweredBy answeredBy = AnsweredBy.User)
+        InternalCellDirectiveResponse current, string waitId, string choice, AnsweredBy? answeredBy = AnsweredBy.User)
     {
         var result = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {

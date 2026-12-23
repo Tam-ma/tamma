@@ -66,6 +66,12 @@ public sealed record DesktopDebugState
     /// <summary>What Tamma chose where nobody stated a preference. Never the person's answers.</summary>
     public IReadOnlyList<Assumption>? Assumptions { get; init; }
 
+    /// <summary>
+    /// The original request, only for a child of <c>desktop-coding</c>, which has it already. The report of a run
+    /// a person starts stays on the computer (<see cref="DesktopDebugPolicy.SafeIssueJson"/>).
+    /// </summary>
+    public string? OriginalRequest { get; init; }
+
     /// <summary>Who gave each answer and asked for each change so far; never the text.</summary>
     public IReadOnlyList<SaidAtWait> Said { get; init; } = Array.Empty<SaidAtWait>();
 
@@ -422,10 +428,11 @@ public static partial class DesktopDebugPolicy
         string? protocolVersion = null,
         int intakeRoundLimit = MaxIntakeRounds,
         int retryLimit = MaxRetries,
-        IReadOnlyList<Assumption>? assumptions = null)
+        IReadOnlyList<Assumption>? assumptions = null, string? originalRequest = null)
         => new()
         {
             Stage = Intake,
+            OriginalRequest = originalRequest,
             Assumptions = assumptions,
             IntakeRoundLimit = Math.Clamp(intakeRoundLimit, 0, 10),
             RetryLimit = Math.Clamp(retryLimit, 0, 10),
@@ -1088,7 +1095,7 @@ public static partial class DesktopDebugPolicy
         {
             case LoopAnswer.Continue c:
             {
-                var extra = c.By == DesktopLoopSettle.ByOrchestrator
+                var extra = c.By != DesktopLoopSettle.ByPerson
                     ? new Dictionary<string, int>(s.SettleExtraRounds) { [Review] = (s.SettleExtraRounds.TryGetValue(Review, out var u) ? u : 0) + 1 }
                     : s.SettleExtraRounds;
                 var next = s with
@@ -1118,7 +1125,7 @@ public static partial class DesktopDebugPolicy
                     FixWhen = d.When,
                     DeferredBy = d.By,
                     DeferMessage = "Root cause found and fixed; the "
-                        + (d.By == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
+                        + DesktopAuthors.Name(d.By)
                         + (d.Kind == DesktopFindingRisk.TechDebt ? " deferred the review's open findings as tech debt" : " accepted the review's open findings as a known issue")
                         + (d.When == DesktopFindingRisk.WhenFixNext ? " (fix queued next)." : " (backlog)."),
                 };
@@ -1574,6 +1581,7 @@ public static partial class DesktopDebugPolicy
             sb.Append(s.Rehypothesized && s.Rejection.Count > 0
                 ? $"\nThe fix for the last root cause kept being sent back ({string.Join(", ", s.Rejection)}). The cause may be wrong: look for another one."
                 : "\nThe independent reviewer did not accept the last root cause. Use the review on this computer.");
+        if (!string.IsNullOrWhiteSpace(s.OriginalRequest)) sb.Append("\n\n## Original request\n\n").Append(DesktopCyclePolicy.Truncate(s.OriginalRequest, 4_000)).Append('\n');
         sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(s.Assumptions));
         if (s.IsRevision)
         {

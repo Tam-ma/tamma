@@ -36,6 +36,9 @@ public static class DesktopLoopSettle
     public const string ByOrchestrator = "orchestrator";
     public const string ByPerson = "person";
 
+    /// <summary>The client did not say who answered. Never treated as the person.</summary>
+    public const string ByUnknown = "unknown";
+
     /// <summary>
     /// The wait for a decided loop settle. continue / replan / known issue / tech debt: an
     /// <c>action_approval</c> at the settle's action, so the run's dial decides whether the

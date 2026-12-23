@@ -30,7 +30,7 @@ The cell holds the stages, the counters, the check statuses and document hashes.
 
 ### The original request and the assumptions
 
-What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). The list comes with the task; `design` and `green` can add to it, and `complete` carries it up to the issue cycle. Every brief shows the task and the list. `red_review`, `verify` and `self_review` compare the change with the original request and the existing behaviour as well as the criteria; a criterion that rests on an assumption and conflicts with either is a finding (category `acceptance` at self-review). An answer or a direction is shown with its author, the person or the Orchestrator.
+What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). The list comes with the task; `design` and `green` can add to it, and `complete` carries it up to the issue cycle. Every brief shows the task and the list. `red_review`, `verify` and `self_review` compare the change with the original request and the existing behaviour as well as the criteria; a criterion that rests on an assumption and conflicts with either is a finding (category `acceptance` at self-review). The `desktop-debug` child gets the original request in a field of its own. An answer or a direction is shown with its author: the person, the Orchestrator or unknown.
 
 ### Evidence
 

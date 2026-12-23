@@ -975,7 +975,7 @@ public static class DesktopCyclePolicy
         return s with
         {
             Settle = DesktopLoopSettle.Resolved(c),
-            SettleExtraRounds = s.SettleExtraRounds + (c.By == DesktopLoopSettle.ByOrchestrator ? 1 : 0),
+            SettleExtraRounds = s.SettleExtraRounds + (c.By != DesktopLoopSettle.ByPerson ? 1 : 0),
             ReviewLoop = DesktopReviewProgress.AfterDirection(s.ReviewLoop),
             LoopDirection = c.Direction,
             LoopDirectionBy = c.By,
@@ -1365,6 +1365,10 @@ public static class DesktopCyclePolicy
         },
     };
 
+    /// <summary>The questions that judge the plan or the finished work: the plan approval and final acceptance. They show what Tamma assumed.</summary>
+    public static bool ShowsAssumptions(string stage, string kind)
+        => kind == "plan_decision" || (stage == Accept && kind == "escalation");
+
     private static DesktopCycleState PauseForDecision(
         DesktopCycleState s,
         string kind,
@@ -1383,7 +1387,9 @@ public static class DesktopCyclePolicy
                 WaitId = $"wait-{s.Stage}-{seq}",
                 Kind = kind,
                 ReasonCode = reasonCode,
-                Question = question,
+                Question = ShowsAssumptions(s.Stage, kind)
+                    ? question + DesktopAssumptions.ChangesNote(ParseIssue(s.IssueJson).Assumptions, question.Length)
+                    : question,
                 Options = options,
                 ActionKey = actionKey,
                 TimeoutSeconds = s.HumanWaitTimeoutSeconds,
@@ -1588,5 +1594,5 @@ public static class DesktopCyclePolicy
         return sb.ToString();
     }
 
-    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
+    internal static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
 }

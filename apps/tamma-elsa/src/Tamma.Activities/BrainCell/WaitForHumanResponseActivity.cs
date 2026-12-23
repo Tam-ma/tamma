@@ -206,11 +206,11 @@ public class WaitForHumanResponseActivity : Activity
             stageId: stage,
             waitId: waitId,
             choice: choice,
-            answeredBy: string.IsNullOrWhiteSpace(answeredBy) ? "user" : answeredBy,
+            answeredBy: string.IsNullOrWhiteSpace(answeredBy) ? null : answeredBy,
             waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(WaitStartedAtMsProperty)));
 
         _logger?.LogInformation("Brain human wait {WaitId} at stage {Stage}: resumed with choice {Choice} (answered_by={AnsweredBy})",
-            waitId, stage, choice, answeredBy ?? "user");
+            waitId, stage, choice, answeredBy ?? "unknown");
         await context.CompleteActivityWithOutcomesAsync(OutcomeResponded);
     }
 
