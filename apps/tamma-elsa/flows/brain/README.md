@@ -258,6 +258,7 @@ What the checker also refuses:
 At run time:
 
 - A pause waits as long as an approval does (`timeout_seconds`, else an hour; engine 8 adds `none`) and survives a restart.
+  Without a route, `needs_approval` and `blocked` wait until the person answers, unless the stage sets `timeout_seconds`.
   Unanswered, it ends the run with `wait_expired`, after the undo the stage's `failed` route has.
   An answer that comes late or twice gets the run's ending.
 - **Who stopped the run.** A person's own choice, in an `ask` or among a gate's `choices`, whose route is `halt` ends the

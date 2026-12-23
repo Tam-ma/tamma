@@ -46,6 +46,16 @@ public class BrainCellOpenWaitTests
         CatalogFlowPolicy.PendingApprovalOf(asked)!.TimeoutSeconds.Should().Be(3600);
     }
 
+    [TestCase(ActionOutcome.NeedsApproval, "approval_missing")]
+    [TestCase(null, "blocked")]
+    public void A_missing_approval_or_a_blocked_step_waits_for_the_person_unless_the_stage_sets_a_deadline(ActionOutcome? action, string reason)
+    {
+        CatalogApprovalWait Asked(string more) => CatalogFlowPolicy.PendingApprovalOf(
+            BrainCellRoutesTests.Send(Begin(null, "", S("a", more)), WaitForDesktopStepActivity.OutcomeBlocked, ReceiptStatus.Blocked, action: action))!;
+        Asked("").Should().Match<CatalogApprovalWait>(w => w.TimeoutSeconds == WaitForHumanResponseActivity.NoTimeout && w.ReasonCode == reason);
+        Asked(""" "timeout_seconds": 120 """).TimeoutSeconds.Should().Be(120);
+    }
+
     [Test]
     public void Nothing_but_a_person_ends_the_wait()
     {

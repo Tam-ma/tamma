@@ -102,16 +102,18 @@ public static partial class CatalogFlowPolicy
         if (state.FailedStageId is not null) return TakeInUndo(state, stage, cause, route?.Kind);
         if (route is not null) return Follow(state, stage, cause, route);
 
+        // Without a route of its own the run waits for the person: no answer yet is no reason to end it.
+        var waits = stage.TimeoutSeconds is null;
         switch (cause.Key)
         {
             case CatalogRouteKeys.Pass:
                 return Follow(state, stage, cause, CatalogRoute.Of(CatalogRouteKind.Next));
             case CatalogRouteKeys.Blocked:
-                return Follow(state, stage, cause, new CatalogRoute { Kind = CatalogRouteKind.Ask });
+                return Follow(state, stage, cause, new CatalogRoute { Kind = CatalogRouteKind.Ask, Ask = new CatalogAsk { NoTimeout = waits } });
             case CatalogRouteKeys.NeedsApproval:
                 return state with
                 {
-                    PendingAsk = new CatalogPendingAsk { Key = cause.Key, ReasonCode = cause.Reason!, Approval = true, CanUndo = false },
+                    PendingAsk = new CatalogPendingAsk { Key = cause.Key, ReasonCode = cause.Reason!, Approval = true, CanUndo = false, NoTimeout = waits },
                 };
             // A gate comes after the work it guards, so a "no" or no answer is a failure when the gate has a route for one.
             case CatalogRouteKeys.HashChanged when cause.CanUndo:
