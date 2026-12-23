@@ -39,7 +39,7 @@ Only the issue author, the repository owner, or someone with write access can an
 
 The coding agent, the code review and the security scan run in the team's own GitHub Actions, through a workflow Tamma installs in the repository: `.github/workflows/tamma-agent.yml` and the scripts under `.github/tamma/scripts/`. Agent keys are repository secrets. They stay on the runner; Tamma never sees them, and the agent gets only the address of a proxy that holds the key.
 
-### Upgrading to runner 1.27.0
+### Upgrading to runner 1.28.0
 
 **Existing installations must upgrade.** Tamma no longer starts a run on an older runner: the dispatch is refused with `RUNNER_OUTDATED`.
 
@@ -47,9 +47,11 @@ From 1.26.0 the run has [two jobs](Agent-Dispatch#two-jobs-one-works-one-deliver
 
 From 1.27.0 the agent runs as a user of its own and [cannot read the model provider's key](Agent-Dispatch#two-jobs-one-works-one-delivers-runner-1260). Tests that need `sudo` or Docker do not work in the agent's job; they still run in CI on the pushed commit.
 
+From 1.28.0 the agent's job reaches only [listed addresses](Agent-Dispatch#two-jobs-one-works-one-delivers-runner-1260). If the project needs others (a database, a private registry, a test service), set `TAMMA_ALLOWED_HOSTS` before you upgrade.
+
 How to upgrade:
 
-1. Install the files (they change as a set; `deliver-changes.sh` and `agent-user.sh` are new):
+1. Install the files (they change as a set; `deliver-changes.sh`, `agent-user.sh` and `agent-network.sh` are new):
    - With the GitHub App: `POST /api/v1/repos/{owner}/{repo}/runner/install` with the body `{"upgrade": true}`. It opens a pull request.
    - Without the App: run `apps/tamma-elsa/runner/github-actions/install-runner.sh --repo <path> --upgrade` from a Tamma checkout and commit the files.
 2. Merge them into the **default branch**. The second job takes its scripts from there.
@@ -59,7 +61,7 @@ If the default branch has other delivery scripts than the dispatched branch, the
 
 **Open work branches.** A person has to merge the default branch into each work branch that is still open, so that it gets the new workflow file. Tamma starts no run on a branch with the old runner.
 
-**Self-hosted runners.** The two jobs need separate machines, or machines made new for each job. On a shared machine, something the agent leaves behind could still be there when the second job starts. So the second job runs on GitHub's `ubuntu-latest`, also when `TAMMA_RUNNER_LABEL` is set for the agent's job. To use your own machines for it, set the repository or organization variable `TAMMA_PUSH_RUNNER_LABEL` to their label. They need Git 2.38 or newer, `jq` and `gh`. The machines of the agent's job need Linux, `python3` and passwordless `sudo` for the runner's user; without them the run stops before the agent starts and says so. They must reach the model provider directly (`HTTPS_PROXY` is not used). A run removes other users' write access from the machine's program folders and leaves it that way.
+**Self-hosted runners.** The two jobs need separate machines, or machines made new for each job. On a shared machine, something the agent leaves behind could still be there when the second job starts. So the second job runs on GitHub's `ubuntu-latest`, also when `TAMMA_RUNNER_LABEL` is set for the agent's job. To use your own machines for it, set the repository or organization variable `TAMMA_PUSH_RUNNER_LABEL` to their label. They need Git 2.38 or newer, `jq` and `gh`. The machines of the agent's job need Linux, `python3`, `iptables`, `setfacl` and passwordless `sudo` for the runner's user; without them the run stops before the agent starts and says so. They must reach the model provider directly (`HTTPS_PROXY` is not used). A run removes other users' write access from the machine's program folders and leaves it that way.
 
 **Database secrets.** The runner knows one secret per environment and an optional read-only one, for example `TAMMA_DB_PROD` and `TAMMA_DB_PROD_RO`. Rename a secret with any other ending. See [Database](Workflow-Database).
 
@@ -80,7 +82,7 @@ The [Code Review Panel](Workflow-Code-Review-Panel) and the [Security Scan](Work
 - Review and scan runs hold a read-only token and no longer comment on the issue. Tamma posts their results on the pull request.
 - The run title ends with the Tamma session id, so Tamma can match a finished run to the right pull request.
 
-Until the base branch has the current runner, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.27.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
+Until the base branch has the current runner, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.28.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
 
 Optional repository variables for the scan:
 

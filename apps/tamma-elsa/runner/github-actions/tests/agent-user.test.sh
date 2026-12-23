@@ -200,7 +200,7 @@ export GITHUB_ENV="$work/env" GITHUB_PATH="$work/path" GITHUB_OUTPUT="$work/outp
 export GITHUB_WORKFLOW_REF="o/r/.github/workflows/tamma-agent.yml@refs/heads/tamma/1"
 mkdir -p "$RUNNER_TEMP/scripts" "$GITHUB_WORKSPACE/.github/workflows"
 printf 'setup 1700000000000\n' > "$RUNNER_TEMP/tamma-phases"
-cp "$script" "$RUNNER_TEMP/scripts/agent-user.sh"
+cp "$script" "$runner/scripts/agent-network.sh" "$RUNNER_TEMP/scripts/"
 script="$RUNNER_TEMP/scripts/agent-user.sh"
 : > "$GITHUB_ENV"; : > "$GITHUB_PATH"; : > "$GITHUB_OUTPUT"
 cd "$GITHUB_WORKSPACE"

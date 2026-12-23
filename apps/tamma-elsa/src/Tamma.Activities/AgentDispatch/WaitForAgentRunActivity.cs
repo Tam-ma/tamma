@@ -1197,6 +1197,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             ["failureKind"] = result.FailureKind,
             // What the agent's job could not run, so the timeline says why it is not proven here.
             ["unavailable"] = result.Unavailable,
+            // What it could not reach: a person can add it to TAMMA_ALLOWED_HOSTS.
+            ["refusedAddresses"] = result.RefusedAddresses,
         });
         // Each phase of the tests the runner measured (after red, after green) is its own row,
         // tagged like the run's wait events, so a refusal can be replayed from the stream.

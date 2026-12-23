@@ -108,7 +108,7 @@ A run counts as a success only when its conclusion and its result both say so. O
 
 | From Git, GitHub and the job's outcome | The agent's own report |
 |----------------------------------------|------------------------|
-| `success`, `task`, `issue_number`, `branch_name`, `tamma_session_id`, `files_changed`, `commit_sha`, `pr_number`, `duration_seconds`, `hygiene` | `agent_log_summary`, `tokens_used`, `agent_version`, `agent_model`, `phases`, `tests`, `test_check`, `unavailable`, `report`, `review`, `security_scan`, `failure_kind`, and the error text of a failed agent |
+| `success`, `task`, `issue_number`, `branch_name`, `tamma_session_id`, `files_changed`, `commit_sha`, `pr_number`, `duration_seconds`, `hygiene`, `refused_addresses` | `agent_log_summary`, `tokens_used`, `agent_version`, `agent_model`, `phases`, `tests`, `test_check`, `unavailable`, `report`, `review`, `security_scan`, `failure_kind`, and the error text of a failed agent |
 
 The agent's report can make a run fail. It can never make one pass: `success` also needs the agent's step and job to have succeeded, the patch to apply, the checks to pass and the push to go through. Tamma then counts the run as passed only when `result.json` says so **and** the Actions run ended as `success`. CI on the pushed commit is still checked separately.
 
@@ -116,7 +116,9 @@ The agent's report can make a run fail. It can never make one pass: `success` al
 
 **Tests that need Docker or `sudo`** cannot run in the agent's job. The run names each one ("needs Docker, which is not available in the agent's job; CI runs it") and counts it as neither passed nor failed, so it causes no extra turn and no failed run. `unavailable` in `result.json`, the `AGENT_RUN.RECEIVED` event and the issue comment list them. Only the test's own error counts, and a test that passed at the start commit and now fails this way counts as failed. CI on the pushed commit decides.
 
-**Every run needs runner 1.27.0**, on the dispatched branch and on the default branch. Tamma reads the version before it dispatches; an older runner, or one it cannot read, is refused with `RUNNER_OUTDATED`. See [upgrading](GitHub-Integration#upgrading-to-runner-1270).
+**The network.** From runner 1.28.0 the agent, the project's tests and the scan reach only GitHub, the package registries the project uses, Tamma's server, the machine itself and the model provider (through the proxy). The repository or organization variable `TAMMA_ALLOWED_HOSTS` adds addresses, for example `db.example.com:5432 *.example.org`. A database step needs its database there. The list is fixed at the start of a run. A connection must ask for the name that was looked up (the server name of TLS, the `Host` of HTTP). Refused addresses are shown as a warning in the run, in its summary and in the issue comment, and are in `result.json` as `refused_addresses` and on the `AGENT_RUN.RECEIVED` event: the last three parts of a name, at most 60 characters.
+
+**Every run needs runner 1.28.0**, on the dispatched branch and on the default branch. Tamma reads the version before it dispatches; an older runner, or one it cannot read, is refused with `RUNNER_OUTDATED`. See [upgrading](GitHub-Integration#upgrading-to-runner-1280).
 
 ## A structured report from a run
 

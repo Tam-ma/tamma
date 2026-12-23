@@ -29,7 +29,8 @@
     "agent_model",
     "tests",
     "test_check",
-    "unavailable"
+    "unavailable",
+    "refused_addresses"
   ],
   "properties": {
     "success": {
@@ -171,6 +172,12 @@
           }
         }
       }
+    },
+    "refused_addresses": {
+      "type": ["array", "null"],
+      "maxItems": 20,
+      "description": "Addresses the agent's job tried to reach and was not allowed to (runner 1.28.0+), the most tried first: name:port, with at most the last three parts and 60 characters of the name. To allow one, add it to the repository variable TAMMA_ALLOWED_HOSTS. Written by the runner, not by the agent. Null when there is none, and when the run found a secret file.",
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9._?*-]{1,60}:[0-9]{1,5}$" }
     },
     "unavailable": {
       "type": ["array", "null"],

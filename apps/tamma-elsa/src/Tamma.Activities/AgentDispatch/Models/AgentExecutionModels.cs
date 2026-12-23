@@ -109,6 +109,8 @@ public sealed record AgentExecutionResult(
     AgentTestCheck? TestCheck = null,
     // What the agent's job could not run, for want of Docker or sudo; null when nothing.
     IReadOnlyList<AgentUnavailable>? Unavailable = null,
+    // Addresses the agent's job tried to reach and was not allowed to; null when none.
+    IReadOnlyList<string>? RefusedAddresses = null,
     // Final acceptance's verify run: whether each exact string was shown at runtime; null when not reported.
     IReadOnlyList<AgentExactCheck>? ExactCheck = null,
     // True when CommitSha is the one the run's own result names; false when it is the live
@@ -234,7 +236,9 @@ public sealed record AgentResultArtifact(
     // The runner's red and green checks (result.json test_check, runner 1.15.0+).
     AgentTestCheck? TestCheck = null,
     // What the agent's job could not run (result.json unavailable, runner 1.27.0+).
-    IReadOnlyList<AgentUnavailable>? Unavailable = null);
+    IReadOnlyList<AgentUnavailable>? Unavailable = null,
+    // Addresses the agent's job was not allowed to reach (result.json refused_addresses, runner 1.28.0+).
+    IReadOnlyList<string>? RefusedAddresses = null);
 
 /// <summary>
 /// Something the agent's job could not run because it has no Docker and no sudo (result.json

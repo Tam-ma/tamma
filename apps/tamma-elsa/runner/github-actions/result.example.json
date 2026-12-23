@@ -52,5 +52,6 @@
       "already_passing": [], "guards": [] },
     "green": { "outcome": "passed", "failing": [] }
   },
-  "unavailable": [{ "name": "src/db/store.test.ts > keeps a row", "needs": "docker" }]
+  "unavailable": [{ "name": "src/db/store.test.ts > keeps a row", "needs": "docker" }],
+  "refused_addresses": ["*.api.example.com:443"]
 }

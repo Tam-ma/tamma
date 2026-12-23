@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.27.0
+# tamma-runner-version: 1.28.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -2091,6 +2091,10 @@ if [ "$IS_REVIEW" = true ]; then
     --setting-sources user
     --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
     --disallowedTools "$REVIEW_DENY")
+else
+  # Before its own web fetch the CLI asks claude.ai whether the site is safe. The agent's
+  # job cannot reach claude.ai; which sites it can reach, agent-network.sh decides.
+  CLAUDE_ARGS+=(--settings '{"skipWebFetchPreflight":true}')
 fi
 
 # A database step or a migration review reads a branch Tamma did not write
@@ -2214,6 +2218,7 @@ run_turn() {
   # What the CLI sends as its key is this run's own value: the proxy asks for it, drops
   # it and adds the real key.
   ANTHROPIC_BASE_URL="$TAMMA_PROVIDER_ADDRESS" ANTHROPIC_API_KEY="${TAMMA_PROXY_TOKEN:-none}" \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     NO_PROXY="127.0.0.1${NO_PROXY:+,${NO_PROXY}}" no_proxy="127.0.0.1${no_proxy:+,${no_proxy}}" \
     claude --print --output-format json "${CLAUDE_ARGS[@]}" ${resume[@]+"${resume[@]}"} \
     < "$1" > "$OUTPUT_JSON" 2> "$AGENT_STDERR"
@@ -2285,6 +2290,8 @@ missing_tool_instructions() {
   echo "Tamma then asks the person once what to do."
   echo
   echo "Docker and \`sudo\` are not available in this job, and cannot be installed. Do not stop for them. A test that needs one of them cannot run here: do not start Docker, and do not skip, change or delete the test. Say in your report which test it is, and that it needs Docker (or sudo), which is not available in the agent's job; CI runs it. It counts as neither passed nor failed. Wherever these instructions say the tests must pass, that means the tests that can run here."
+  echo
+  echo "This job can reach only GitHub, the package registries this project uses, this machine itself (127.0.0.1) and what the repository's owner allowed. A refused connection ends at once. Do not look for a way around it: say in your report which address the work needs. The run shows refused addresses to the owner."
   program="$(jq -r '.missingTool.program // empty | strings' "${TAMMA_DIR}/plan.json" 2>/dev/null | one_line 80 || true)"
   answer="$(jq -r '.missingTool.answer // empty | strings' "${TAMMA_DIR}/plan.json" 2>/dev/null | one_line 20 || true)"
   note="$(jq -r '.missingTool.note // empty | strings' "${TAMMA_DIR}/plan.json" 2>/dev/null | one_line 1000 || true)"

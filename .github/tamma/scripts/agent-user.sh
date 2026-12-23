@@ -1,5 +1,5 @@
 #!/bin/bash
-# tamma-runner-version: 1.27.0
+# tamma-runner-version: 1.28.0
 #
 # Tamma runner — the agent's own user, and the key proxy (runner 1.27.0+).
 #
@@ -11,11 +11,13 @@
 #   the proxy's user   runs one small proxy that holds the key in its memory. It
 #                      listens on 127.0.0.1, adds the key to requests for the model
 #                      and sends them to the provider, and to nowhere else.
+# A third user runs the gate of agent-network.sh, which limits what the agent's user can
+# reach (runner 1.28.0+): from the moment that user exists.
 # The runner's own user keeps its rights and runs no code of the branch after that.
 #
-#   agent-user.sh start    before the agent. Makes the users, hands the checkout to the
-#                          agent's user and starts the proxy. Writes the proxy's address
-#                          to $GITHUB_ENV (TAMMA_PROVIDER_ADDRESS), and to $GITHUB_PATH
+#   agent-user.sh start    before the agent. Makes the users, limits the agent's network,
+#                          hands the checkout to the agent's user and starts the proxy.
+#                          Writes the proxy's address to $GITHUB_ENV (TAMMA_PROVIDER_ADDRESS), and to $GITHUB_PATH
 #                          the folder with `as-tamma-agent`, the shell of the agent's
 #                          steps. When it cannot, it writes `problem` to $GITHUB_OUTPUT.
 #                          Environment: PROVIDER_KEY (may be empty: no proxy then),
@@ -25,7 +27,7 @@
 #                          when a process of the proxy's user is left.
 #   agent-user.sh take FILE DEST   copies a plain file of the agent's, with the
 #                          agent's rights, so a link never leads to another file.
-#   agent-user.sh finish   last. Ends everything the two users left running, removes
+#   agent-user.sh finish   last. Ends everything the users left running, removes
 #                          them and gives the checkout back to the runner's user.
 #
 # What the runner's user runs must not be the agent's to change. So `start` takes other
@@ -47,10 +49,11 @@ problem() {
 as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
 as_user() { local user="$1"; shift; as_root runuser -u "$user" -- "$@"; }
 
-# One pair of users per runner, so that two runners on one machine never share them.
+# Users of its own for each runner, so that two runners on one machine never share them.
 ID="$(printf '%s' "${RUNNER_NAME:-runner} ${GITHUB_WORKSPACE:?}" | cksum | cut -d' ' -f1)"
 AGENT_USER="tamma-agent-${ID}"
 PROXY_USER="tamma-proxy-${ID}"
+GATE_USER="tamma-net-${ID}"
 AGENT_DIR="/home/${AGENT_USER}"
 MARK="made by the Tamma runner"
 
@@ -62,6 +65,8 @@ remove_user() {
   case "$entry" in *":${MARK}:"*) ;; *) problem "The machine already has a user named $1 that Tamma did not make." ;; esac
   # Until nothing is left that could start something new.
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    # What cron or at would start later.
+    as_root find /var/spool/cron /var/spool/at -type f -user "$1" -delete 2>/dev/null || true
     as_root pkill -KILL -u "$1" || true
     [ -n "$(running "$1")" ] || break
     sleep 0.2
@@ -443,6 +448,9 @@ done
 LAUNCH
   printf "export HOME='%s' USER='%s' LOGNAME='%s' SHELL=/bin/bash RUNNER_TEMP='%s'\n" \
     "$AGENT_DIR" "$AGENT_USER" "$AGENT_USER" "${AGENT_DIR}/temp"
+  # Go gets a module from its source when the proxy's own storage is not reachable.
+  # shellcheck disable=SC2016  # expands in the launcher
+  printf 'export GOPROXY="${GOPROXY:-https://proxy.golang.org|direct}"\n'
   # shellcheck disable=SC2016  # expands in the launcher
   printf 'export PATH="$TAMMA_STEP_PATH"\nunset pair TAMMA_STEP_PATH\nexec /bin/bash --noprofile --norc -eo pipefail "$1" < /dev/null\n'
 }
@@ -481,6 +489,7 @@ start() {
 
   remove_user "$AGENT_USER"
   remove_user "$PROXY_USER"
+  remove_user "$GATE_USER"
   took() { echo "$1: ${SECONDS} s"; SECONDS=0; }
   SECONDS=0
   SEARCHED="${STEP_PATH}:$(as_root printenv PATH)"
@@ -491,9 +500,14 @@ start() {
   # kind, so a later run's proxy never gets the number of an earlier run's agent.
   add_user "$AGENT_USER" 800 899 --home-dir "$AGENT_DIR" --shell /bin/bash
   add_user "$PROXY_USER" 700 749 --home-dir / --shell /usr/sbin/nologin
+  add_user "$GATE_USER" 750 799 --home-dir / --shell /usr/sbin/nologin
   if grep -sqE "^(${AGENT_USER}|$(id -u "$AGENT_USER")):" /etc/subuid /etc/subgid; then
     problem "The agent's user has subordinate user numbers on this machine (/etc/subuid), so it could leave its own."
   fi
+  # Before anything runs as the agent's user, and while the checkout is the runner's:
+  # Git lists no files in a folder of somebody else.
+  "${TAMMA_RUN_SCRIPTS_DIR:?}/agent-network.sh" start "$AGENT_USER" "$GATE_USER"
+  took "Network limited"
   as_root install -d -m 700 -o "$AGENT_USER" -g "$AGENT_USER" "$AGENT_DIR"
   fill_home
   as_root install -d -m 700 -o "$AGENT_USER" -g "$AGENT_USER" "${AGENT_DIR}/temp"
@@ -567,7 +581,8 @@ case "${1:-}" in
       || { rm -f "$3"; echo "There is no file $2 to take."; }
     ;;
   finish)
-    if [ -z "$(getent passwd "$AGENT_USER" "$PROXY_USER")" ] && [ -O "$GITHUB_WORKSPACE" ]; then
+    if [ -z "$(getent passwd "$AGENT_USER" "$PROXY_USER" "$GATE_USER")" ] && [ -O "$GITHUB_WORKSPACE" ]; then
+      "${TAMMA_RUN_SCRIPTS_DIR}/agent-network.sh" stop
       writable_again
       echo "Nothing to end."; exit 0
     fi
@@ -579,6 +594,8 @@ case "${1:-}" in
     ( remove_user "$AGENT_USER" ) || failed=1
     as_root rm -rf "${GITHUB_WORKSPACE}/.git" || failed=1  # written again meanwhile
     as_root chown -hR "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" || failed=1
+    "${TAMMA_RUN_SCRIPTS_DIR}/agent-network.sh" stop || failed=1  # once nothing runs that it limits
+    ( remove_user "$GATE_USER" ) || failed=1
     writable_again || failed=1
     exit "$failed"
     ;;

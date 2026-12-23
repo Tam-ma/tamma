@@ -472,6 +472,20 @@ public class RunnerContractTests
             AgentResultArtifactParser.ParseResultJson(ExampleWith("unavailable", value))!.Unavailable.Should().BeNull();
     }
 
+    [Test]
+    public void RefusedAddresses_AreRead_AndKeepOnlyTheKnownShape()
+    {
+        AgentResultArtifactParser.ParseResultJson(ReadRunnerFile("result.example.json"))!.RefusedAddresses
+            .Should().Equal("*.api.example.com:443");
+        AgentResultArtifactParser.ParseResultJson(ExampleWith("refused_addresses",
+            $$"""["a.test:443","a b:1","c.test","[x](http://y):80","{{new string('d', 61)}}:443","e.test:80\n",7,"b?.test:5432"]"""))!
+            .RefusedAddresses.Should().Equal("a.test:443", "b?.test:5432");
+        AgentResultArtifactParser.ParseResultJson(ExampleWith("refused_addresses",
+            "[" + string.Join(",", Enumerable.Range(0, 30).Select(n => $"\"h{n}:1\"")) + "]"))!.RefusedAddresses.Should().HaveCount(20);
+        foreach (var value in new[] { "null", "[]", "\"a:1\"", "[{}]" })
+            AgentResultArtifactParser.ParseResultJson(ExampleWith("refused_addresses", value))!.RefusedAddresses.Should().BeNull();
+    }
+
     // ── Desktop #574 round 5: exact strings shown at runtime ──
 
     [Test]
@@ -931,6 +945,7 @@ public class RunnerContractTests
             RunnerPath("scripts", "check-secret-paths.sh"),
             RunnerPath("scripts", "tamma-channel.sh"),
             RunnerPath("scripts", "agent-user.sh"),
+            RunnerPath("scripts", "agent-network.sh"),
             RunnerPath("install-runner.sh"),
         };
 
@@ -964,6 +979,7 @@ public class RunnerContractTests
             (RunnerPath("scripts", "secret-paths.v1.json"), Path.Combine(repo, ".github", "tamma", "scripts", "secret-paths.v1.json")),
             (RunnerPath("scripts", "tamma-channel.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "tamma-channel.sh")),
             (RunnerPath("scripts", "agent-user.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "agent-user.sh")),
+            (RunnerPath("scripts", "agent-network.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "agent-network.sh")),
         };
 
         foreach (var (canonical, installed) in pairs)
@@ -1086,9 +1102,33 @@ public class RunnerContractTests
             "Close Tamma channel", "Check exact strings");
         // The runner's own user only uploads, or calls agent-user.sh: nothing of the branch.
         foreach (var name in after.Where(n => steps[n].Contains("        run: |\n") && !steps[n].Contains("shell: as-tamma-agent")))
-            steps[name].Should().MatchRegex(@"agent-user\.sh"" (stop-proxy|take|finish)", name);
+            steps[name].Should().MatchRegex(@"agent-user\.sh"" (stop-proxy|take|finish)|agent-network\.sh"" report", name);
         names.IndexOf("Stop the key proxy").Should().Be(names.IndexOf("Run coding agent") + 1);
         names[^1].Should().Be("Remove the agent's user");
+    }
+
+    /// <summary>The list's variable reaches the step that limits the network, and what was refused reaches the result.</summary>
+    [Test]
+    public void TheAgentsNetwork_IsWired_FromTheVariableToTheResult()
+    {
+        var job = AgentJob();
+        var user = Regex.Split(job, @"(?m)^      - (?=name: )").Single(s => s.StartsWith("name: Give the agent its own user\n", StringComparison.Ordinal));
+        user.Should().Contain("          TAMMA_ALLOWED_HOSTS: ${{ vars.TAMMA_ALLOWED_HOSTS }}\n")
+            .And.Contain("          TAMMA_TASK: ${{ inputs.task }}\n")
+            .And.Contain("          TAMMA_SCAN_NPM_REGISTRY: ${{ vars.TAMMA_SCAN_NPM_REGISTRY }}\n");
+        job.Should().Contain("      refused: ${{ steps.network.outputs.refused }}\n")
+            .And.Contain("      - name: Show refused connections\n        id: network\n        if: always()\n");
+        job.IndexOf("agent-network.sh\" report", StringComparison.Ordinal)
+            .Should().BeLessThan(job.IndexOf("agent-user.sh\" finish", StringComparison.Ordinal), "the clean-up removes what the report reads");
+        DeliveryJob().Should().Contain("          TAMMA_REFUSED: ${{ needs.tamma-agent.outputs.refused }}\n");
+
+        // The limit is there before the agent's shell is, and before the checkout is the agent's.
+        var script = ReadRunnerFile("scripts", "agent-user.sh").Replace("\r", "");
+        var limited = script.IndexOf("/agent-network.sh\" start \"$AGENT_USER\" \"$GATE_USER\"", StringComparison.Ordinal);
+        limited.Should().BeGreaterThan(0)
+            .And.BeLessThan(script.IndexOf("chown -hR \"${AGENT_USER}:", StringComparison.Ordinal))
+            .And.BeLessThan(script.IndexOf(">> \"$GITHUB_PATH\"", StringComparison.Ordinal))
+            .And.BeLessThan(script.IndexOf("as_user \"$AGENT_USER\" sudo -n true", StringComparison.Ordinal));
     }
 
     [Test]

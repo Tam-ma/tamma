@@ -1,11 +1,12 @@
-# tamma-runner-version: 1.27.0
+# tamma-runner-version: 1.28.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
 #
 # INSTALL: copy this file to .github/workflows/tamma-agent.yml in YOUR repository,
 # together with .github/tamma/scripts/{run-claude-code.sh,run-security-scan.sh,collect-results.sh,
-# deliver-changes.sh,check-secret-paths.sh,secret-paths.v1.json,tamma-channel.sh,agent-user.sh}.
+# deliver-changes.sh,check-secret-paths.sh,secret-paths.v1.json,tamma-channel.sh,agent-user.sh,
+# agent-network.sh}.
 # `apps/tamma-elsa/runner/github-actions/install-runner.sh` does that for you.
 # See apps/tamma-elsa/runner/github-actions/README.md for the required secrets.
 #
@@ -24,7 +25,9 @@
 #                  The agent, and every step after it that touches its files, runs
 #                  as a user of its own (runner 1.27.0+, agent-user.sh). The model
 #                  provider's key is held by a proxy that another user runs; the
-#                  agent gets the proxy's address, never the key.
+#                  agent gets the proxy's address, never the key. That user can
+#                  reach only the addresses on a list (runner 1.28.0+,
+#                  agent-network.sh).
 #   tamma-deliver  runs no code of the branch. It applies the patch, commits, pushes,
 #                  comments and writes result.json from Git, GitHub and the outcome
 #                  of the first job.
@@ -88,7 +91,7 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.27.0'
+  TAMMA_RUNNER_VERSION: '1.28.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
@@ -99,14 +102,15 @@ env:
   TAMMA_ANTHROPIC_ADDRESS: 'https://api.anthropic.com'
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: 'd639f3a404e7eda487e17013dd7b845ff6a3f69443dc06007bbe896e5c5d4eca'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '74258352cf0c23fb84d1687fa93f92079fcad88444bb5f28b98efb739715b758'
-  TAMMA_SHA256_COLLECT_RESULTS: 'ebad0771d19e979aae65522271a894d2792402aee3f85eb8464e5eae5152dfa5'
-  TAMMA_SHA256_DELIVER_CHANGES: '9f22e594904f6de7df72b6c53f6957218eb67648b3e5be376c66f036c2cbbf8c'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: '7978848da381ee6154c50e3c8da9739c5ac3e84bc587a8ed2bd4ba8686a67783'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '9984002dbfc6ecd701016d9d0d76480c29d13a6325e2cfaaf176a7c3f75d55f6'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: '135616177fe4e458a2846bb5dac77e2d6d2b29e0ef7d32996870ccf767e0a47a'
+  TAMMA_SHA256_COLLECT_RESULTS: '8774efa8a34bf5ac3686b59351a943974dc873c0e2ffb628cb0f62620b13c0bd'
+  TAMMA_SHA256_DELIVER_CHANGES: '41f99560dcc100dfeadfc3627114d92a37d522591760cb3fcf95689ce277339d'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '60bb205fd19f03c602c1870c65afa1018ccd25dd02aa885542e19d7276efed30'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
-  TAMMA_SHA256_AGENT_USER: 'b31cc993591fb0abcd9d78c292f56aa563dae7f9501e0e93014f0ed2afddbb73'
-  TAMMA_SHA256_TAMMA_CHANNEL: 'd5a52ec88d3e7306b4b675447127ba5eeafe15c9dbcd202ddff4204cf18abd32'
+  TAMMA_SHA256_AGENT_NETWORK: '1d5825f652375116ffa9b9a3b9a5bee2a430d424f8d4fd5791c78caeb50b5141'
+  TAMMA_SHA256_AGENT_USER: 'a5fce2bc5dc164fb189420aa2d04d144a05946fa36c598f76c46c6fb473b359f'
+  TAMMA_SHA256_TAMMA_CHANNEL: 'f8bf4a1f75e7db28c88f21306ed4530949b43ad3b7dc4eaec026b5f956105177'
 
 jobs:
   # ── The run's channel session (runner 1.19.0+). ──
@@ -189,22 +193,24 @@ jobs:
       base_sha: ${{ steps.prepare.outputs.base_sha }}
       started_at: ${{ steps.prepare.outputs.started_at }}
       problem: ${{ steps.user.outputs.problem }}
+      refused: ${{ steps.network.outputs.refused }}
 
     steps:
       # ── 0. Put a reused machine back in order. ──
-      # When an earlier job was killed before its last step, its two users and their
+      # When an earlier job was killed before its last step, its users and their
       # files are still there, and the checkout could not replace them. Nothing of the
       # repository is on the machine yet, so this is written out here. The user names and
-      # the mark are agent-user.sh's.
+      # the mark are agent-user.sh's; its firewall rules go when that starts.
       - name: Clean up after an ended run
         run: |
           export PATH=/usr/sbin:/usr/bin:/sbin:/bin
           root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
           id="$(printf '%s' "${RUNNER_NAME:-runner} ${GITHUB_WORKSPACE}" | cksum | cut -d' ' -f1)"
           left=""
-          for user in "tamma-agent-$id" "tamma-proxy-$id"; do
+          for user in "tamma-agent-$id" "tamma-proxy-$id" "tamma-net-$id"; do
             case "$(getent passwd "$user" 2>/dev/null)" in *":made by the Tamma runner:"*) ;; *) continue ;; esac
             left=yes
+            root find /var/spool/cron /var/spool/at -type f -user "$user" -delete 2>/dev/null || true
             for _ in 1 2 3 4 5; do root pkill -KILL -u "$user" || break; sleep 0.2; done
             root userdel "$user" || root userdel --force "$user" || true
             root rm -rf "/home/$user"
@@ -246,7 +252,7 @@ jobs:
           set -euo pipefail
           echo "tamma-runner-version=${TAMMA_RUNNER_VERSION}"
           echo "tamma-runner-version \`${TAMMA_RUNNER_VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
-          files=(run-claude-code.sh run-security-scan.sh collect-results.sh tamma-channel.sh agent-user.sh)
+          files=(run-claude-code.sh run-security-scan.sh collect-results.sh tamma-channel.sh agent-user.sh agent-network.sh)
           if [ "$TASK" = "review" ] || [ "$TASK" = "security-scan" ]; then
             # One exception: a review of the default branch itself (final acceptance,
             # a scheduled check). The judged code is then the trusted ref.
@@ -291,6 +297,7 @@ jobs:
               secret-paths.v1.json) pinned="$TAMMA_SHA256_SECRET_PATHS_SPEC" ;;
               tamma-channel.sh) pinned="$TAMMA_SHA256_TAMMA_CHANNEL" ;;
               agent-user.sh) pinned="$TAMMA_SHA256_AGENT_USER" ;;
+              agent-network.sh) pinned="$TAMMA_SHA256_AGENT_NETWORK" ;;
             esac
             actual="$(sha256 "$path")"
             if [ "$actual" != "$pinned" ]; then
@@ -645,6 +652,10 @@ jobs:
         env:
           PROVIDER_KEY: ${{ inputs.agent_provider == 'claude-code' && inputs.task != 'security-scan' && secrets.ANTHROPIC_API_KEY || '' }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # For the list of addresses the agent's user can reach.
+          TAMMA_ALLOWED_HOSTS: ${{ vars.TAMMA_ALLOWED_HOSTS }}
+          TAMMA_TASK: ${{ inputs.task }}
+          TAMMA_SCAN_NPM_REGISTRY: ${{ vars.TAMMA_SCAN_NPM_REGISTRY }}
           JOB_MINUTES: ${{ vars.TAMMA_RUNNER_TIMEOUT_MINUTES || '30' }}
         run: |
           "${TAMMA_RUN_SCRIPTS_DIR}/agent-user.sh" start
@@ -961,6 +972,14 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+      # ── The connections that were refused, in the run's summary. ──
+      - name: Show refused connections
+        id: network
+        if: always()
+        run: |
+          [ -n "${TAMMA_RUN_SCRIPTS_DIR:-}" ] || exit 0
+          "${TAMMA_RUN_SCRIPTS_DIR}/agent-network.sh" report
+
       # ── 10. End what the agent left running and remove its user. ──
       # A self-hosted machine is then as it was. If this fails, the next run on the
       # machine removes the user before it starts.
@@ -1018,6 +1037,7 @@ jobs:
           TAMMA_REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}
           TAMMA_JOB_RESULT: ${{ needs.tamma-agent.result }}
           TAMMA_JOB_PROBLEM: ${{ needs.tamma-agent.outputs.problem }}
+          TAMMA_REFUSED: ${{ needs.tamma-agent.outputs.refused }}
           TAMMA_AGENT_OUTCOME: ${{ needs.tamma-agent.outputs.agent_outcome }}
           TAMMA_BASE_SHA: ${{ needs.tamma-agent.outputs.base_sha }}
           TAMMA_STARTED_AT: ${{ needs.tamma-agent.outputs.started_at }}
@@ -1051,7 +1071,7 @@ jobs:
               error_message: "The Tamma runner on the default branch does not match the one on this branch, so nothing was delivered. Install the same runner version on the default branch, then merge it into this branch.",
               agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
               agent_version: null, review: null, security_scan: null, report: null, hygiene: null,
-              failure_kind: null, phases: null, agent_model: null, tests: null, test_check: null, unavailable: null
+              failure_kind: null, phases: null, agent_model: null, tests: null, test_check: null, unavailable: null, refused_addresses: null
             }' > "$TAMMA_OUT_DIR/result.json"
 
       # ── Hand the result to Tamma. This is the contract. ──
@@ -1092,6 +1112,7 @@ jobs:
           err="$(jq -r '.error_message // "" | .[0:1000]' "$result" 2>/dev/null | tr '\r\n`' "  '" | sed 's/ *$//' || echo '')"
           elsewhere="$(jq -r '.unavailable // [] | (.[0:5][] | "- `\(.name[0:100] | gsub("[`[:cntrl:]]"; " "))` needs \(if .needs == "docker" then "Docker" else "sudo" end)"),
             (if length > 5 then "- and \(length - 5) more" else empty end)' "$result" 2>/dev/null || echo '')"
+          refused="$(jq -r '.refused_addresses // [] | (.[0:10] | map("`\(.)`") | join(", ")) + (if length > 10 then " and \(length - 10) more" else "" end)' "$result" 2>/dev/null || echo '')"
           if [ "$success" = "true" ]; then icon='OK'; else icon='FAILED'; fi
           {
             echo "**Tamma agent ${icon}** (session \`${SESSION_ID}\`) — success: \`${success}\`, files changed: \`${files}\`."
@@ -1100,6 +1121,10 @@ jobs:
               echo
               echo "Not run in the agent's job, which has no Docker and no sudo; your CI runs it:"
               printf '%s\n' "$elsewhere"
+            fi
+            if [ -n "$refused" ]; then
+              echo
+              echo "Addresses the agent's job was not allowed to reach: ${refused}. To allow one, add it to the repository variable \`TAMMA_ALLOWED_HOSTS\`."
             fi
             echo
             echo "[Run log](${RUN_URL}) · runner v${TAMMA_RUNNER_VERSION}"

@@ -134,6 +134,9 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     /// <summary>What the agent's job could not run for want of Docker or sudo (runner 1.27.0+); null when nothing.</summary>
     public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentUnavailable>? Unavailable { get; init; }
 
+    /// <summary>Addresses the agent's job was not allowed to reach (runner 1.28.0+), name:port; null when none.</summary>
+    public IReadOnlyList<string>? RefusedAddresses { get; init; }
+
     /// <summary>Whether each exact string was shown at runtime (runner 1.16.0+); null when not reported.</summary>
     public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentExactCheck>? ExactCheck { get; init; }
 

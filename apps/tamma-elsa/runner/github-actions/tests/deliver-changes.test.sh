@@ -143,9 +143,9 @@ patch_of() { # <path>: a patch that adds a file at that path
 patch_of .env
 printf '{"success":true,"agent_log_summary":"what the agent printed","tests":[{"phase":"red"}],"test_check":{},"unavailable":[{"name":"db","needs":"docker"}]}' \
   > "$RUNNER_TEMP/tamma-handover/agent-report.json"
-deliver_run success success
+TAMMA_REFUSED='["a.test:443"]' deliver_run success success
 refused "blocked-secret: 1 staged file(s)"
-test "$(result '[.tests, .test_check, .unavailable] | tojson')" = '[null,null,null]'
+test "$(result '[.tests, .test_check, .unavailable, .refused_addresses] | tojson')" = '[null,null,null,null]'
 test "$(result '[.hygiene.outcome, .agent_log_summary] | tojson')" = '["secret-staged",null]'
 for path in .git/hooks/post-commit ../outside; do
   patch_of "$path"
@@ -293,6 +293,22 @@ RUN_URL=http://example.invalid/run PATH="$work/bin:$PATH" bash "$work/comment-st
 grep -qxF -- '- `db  x  @someone # a` needs Docker' "$work/comment"
 test "$(grep -c '^- ' "$work/comment")" = 6
 grep -qx -- '- and 2 more' "$work/comment"
+
+# Addresses the job was not allowed to reach: from the runner, only in their own shape.
+note "$(jq -cn '{success: true, refused_addresses: ["from.the.report:1"]}')"
+: > "$RUNNER_TEMP/tamma-handover/changes.patch"
+TAMMA_REFUSED="$(jq -cn '["a.test:443", "*.b?.test:80", "c d:1", "`x`:1", "\("e" * 61):1", "f.test:1\n", 7] + [range(30) | "n\(.).test:443"]')" deliver_run success success
+test "$(result '.refused_addresses | [length, .[0], .[1], .[2]] | tojson')" = '[20,"a.test:443","*.b?.test:80","n0.test:443"]'
+RUN_URL=http://example.invalid/run PATH="$work/bin:$PATH" bash "$work/comment-step"
+# shellcheck disable=SC2016
+grep -qF 'not allowed to reach: `a.test:443`, `*.b?.test:80`, `n0.test:443`' "$work/comment"
+grep -qF ' and 10 more. To allow one' "$work/comment"
+for none in '' '[]' 'x' '{"a":1}' '[1]'; do
+  TAMMA_REFUSED="$none" deliver_run success success
+  test "$(result .refused_addresses)" = null
+done
+RUN_URL=http://example.invalid/run PATH="$work/bin:$PATH" bash "$work/comment-step"
+if grep -q "not allowed to reach" "$work/comment"; then echo "Nothing was refused." >&2; false; fi
 
 # ── GitHub refuses a workflow file: the error says so. ──
 # shellcheck disable=SC2016  # GitHub's own words
