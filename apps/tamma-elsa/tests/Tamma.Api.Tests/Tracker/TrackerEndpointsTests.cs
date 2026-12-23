@@ -1425,8 +1425,8 @@ public class TrackerEndpointsTests
                 .Select(r => new TenantMembership { TenantId = tenantId, UserId = r.UserId, Role = r.Role })
                 .ToList());
 
-        public Task<Dictionary<Guid, string?>> ListMemberNamesAsync(Guid tenantId) =>
-            Task.FromResult(rows.ToDictionary(r => r.UserId, r => (string?)null));
+        public Task<Dictionary<Guid, MemberName>> ListMemberNamesAsync(Guid tenantId) =>
+            Task.FromResult(rows.ToDictionary(r => r.UserId, r => new MemberName(null, null)));
 
         public Task<TenantMembership> AddAsync(Guid tenantId, Guid userId, string role) => throw new NotSupportedException();
         public Task RemoveAsync(Guid tenantId, Guid userId) => throw new NotSupportedException();

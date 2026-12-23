@@ -21,10 +21,9 @@ public interface ITenantMembershipRepository
     Task<List<TenantMembership>> ListAllByTenantAsync(Guid tenantId);
 
     /// <summary>
-    /// The name to show for each member of the tenant: the display name, else the GitHub login, else
-    /// null. Reads no email address.
+    /// The display name and GitHub login of each member of the tenant. Reads no email address.
     /// </summary>
-    Task<Dictionary<Guid, string?>> ListMemberNamesAsync(Guid tenantId);
+    Task<Dictionary<Guid, MemberName>> ListMemberNamesAsync(Guid tenantId);
 
     /// <summary>
     /// Returns the ids + names of every tenant where the given user is the
@@ -47,3 +46,6 @@ public interface ITenantMembershipRepository
 /// Projection used by <see cref="ITenantMembershipRepository.ListSoleOwnedTenantsAsync"/>.
 /// </summary>
 public sealed record SoleOwnedTenant(Guid TenantId, string Name, string Slug);
+
+/// <summary>What a member can be called; null where nothing is set.</summary>
+public sealed record MemberName(string? DisplayName, string? GitHubLogin);

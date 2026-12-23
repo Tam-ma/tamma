@@ -139,7 +139,7 @@ export function formatAssigneeName(
   if (!userId) return 'Unassigned';
   if (!assignable) return loading ? 'Loading name…' : 'Name not available';
   const member = assignable.members.find((m) => m.userId === userId);
-  return member ? formatMemberName(member) : 'No longer a member';
+  return member ? formatMemberName(member) : 'Not in the member list';
 }
 
 /** Upper-case parts of event names and codes that people know in that form. */

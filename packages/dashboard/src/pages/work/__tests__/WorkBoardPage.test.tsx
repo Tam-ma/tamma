@@ -184,7 +184,7 @@ describe('WorkBoardPage (Story 44-6 Tests 5, 6, 7, 8)', () => {
     const { container } = renderBoard();
 
     expect(await screen.findByText('Alice Example')).toBeInTheDocument();
-    expect(screen.getByText('No longer a member')).toBeInTheDocument();
+    expect(screen.getByText('Not in the member list')).toBeInTheDocument();
     expect(screen.getByText('Unassigned')).toBeInTheDocument();
     expect(container).not.toHaveTextContent(/u-1|u-gone/);
     // Nobody was left out, so there is nothing to say about the limit.

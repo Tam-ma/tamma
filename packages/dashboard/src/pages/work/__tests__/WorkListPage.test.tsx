@@ -117,7 +117,7 @@ describe('WorkListPage (Story 44-6 Tests 9 & 10)', () => {
 
     expect(await screen.findByRole('cell', { name: 'Alice Example' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'Alice Example' })).toBeInTheDocument();
-    expect(screen.getByRole('cell', { name: 'No longer a member' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'Not in the member list' })).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: 'Unassigned' })).toBeInTheDocument();
     expect(container).not.toHaveTextContent(/u-1|u-gone/);
   });

@@ -488,8 +488,8 @@ public sealed record WorkItemListResponse(
     [property: JsonPropertyName("visibilityMode")] string VisibilityMode);
 
 /// <summary>
-/// One assignable user. <see cref="Name"/> is the display name, else the GitHub login, else null;
-/// never an email address the person did not choose as their name.
+/// One assignable user. <see cref="Name"/> is the display name, else the GitHub login, else null,
+/// with the login or the end of the id added when two people would look the same; never an email address the person did not choose as their name.
 /// </summary>
 public sealed record AssignableMemberResponse(
     [property: JsonPropertyName("userId")] Guid UserId,

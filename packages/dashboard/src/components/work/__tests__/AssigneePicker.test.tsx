@@ -48,7 +48,7 @@ describe('AssigneePicker (Story 44-6 Tests 11 & 12 / AC7 / D10)', () => {
       <AssigneePicker value="u-gone" onChange={vi.fn()} assignable={assignable} />,
     );
 
-    expect(screen.getByLabelText('Assignee')).toHaveDisplayValue('No longer a member');
+    expect(screen.getByLabelText('Assignee')).toHaveDisplayValue('Not in the member list');
     expect(container).not.toHaveTextContent('u-gone');
   });
 });

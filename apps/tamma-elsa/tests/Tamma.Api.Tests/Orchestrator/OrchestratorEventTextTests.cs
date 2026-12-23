@@ -61,6 +61,7 @@ public class OrchestratorEventTextTests
 
     [TestCase("PROVIDER_ERROR", "I can't answer right now: the AI provider answered with an error. Try again.")]
     [TestCase("BUDGET_EXCEEDED", "I can't answer right now: the budget is used up. Try again later, or ask an admin about the spending limit.")]
+    [TestCase("PROMPT.RESOLVE.NO_DEFAULT", "I can't answer right now: the Orchestrator's prompt is missing. Ask an admin to check the Orchestrator's prompt.")]
     [TestCase("MARKER-5d0e", "I can't answer right now: something went wrong. Try again.")]
     public async Task AFailedChatTurn_SaysWhatThePersonCanDo_AndNeverTheProvidersText(string code, string said)
     {

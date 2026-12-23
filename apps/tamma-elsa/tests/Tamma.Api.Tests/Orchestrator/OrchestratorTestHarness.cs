@@ -118,7 +118,8 @@ internal static class OrchestratorTestHarness
             Guid? tenantId = null,
             Guid? ownerUserId = null,
             OrchestratorAgentConfig? config = null,
-            bool gateNotFound = false)
+            bool gateNotFound = false,
+            IOrchestratorTurnRunner? turns = null)
         {
             TenantId = tenantId ?? Guid.NewGuid();
             OwnerUserId = ownerUserId;
@@ -186,7 +187,7 @@ internal static class OrchestratorTestHarness
                 TenantId,
                 OwnerUserId,
                 Inbox,
-                Runner,
+                turns ?? Runner,
                 ConfigService.Object,
                 toolDeps,
                 new DocumentDecisionSubmissionService(Elsa.Object),

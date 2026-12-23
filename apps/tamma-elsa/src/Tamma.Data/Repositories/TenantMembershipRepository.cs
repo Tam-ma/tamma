@@ -68,15 +68,15 @@ public class TenantMembershipRepository(ControlPlaneDbContext db) : ITenantMembe
             .Where(m => m.TenantId == tenantId)
             .ToListAsync();
 
-    public async Task<Dictionary<Guid, string?>> ListMemberNamesAsync(Guid tenantId)
+    public async Task<Dictionary<Guid, MemberName>> ListMemberNamesAsync(Guid tenantId)
     {
         var rows = await db.TenantMemberships
             .Where(m => m.TenantId == tenantId)
             .Select(m => new { m.UserId, m.User.DisplayName, m.User.GitHubLogin })
             .ToListAsync();
-        return rows.ToDictionary(
-            r => r.UserId,
-            r => new[] { r.DisplayName, r.GitHubLogin }.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n))?.Trim());
+        return rows.ToDictionary(r => r.UserId, r => new MemberName(Clean(r.DisplayName), Clean(r.GitHubLogin)));
+
+        static string? Clean(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
     }
 
     public async Task<List<SoleOwnedTenant>> ListSoleOwnedTenantsAsync(Guid userId)

@@ -53,6 +53,32 @@ public class AssigneeNameTests
         result.Members.Single(m => m.UserId == outsider).Name.Should().BeNull();
     }
 
+    [Test]
+    public async Task People_with_the_same_name_also_get_their_login_or_the_end_of_their_id()
+    {
+        var withLogin = await MemberAsync(Tenant, "Alex Example", "alex-2");
+        var noLogin = await MemberAsync(Tenant, "alex example", null);
+        var loginOnly = await MemberAsync(Tenant, null, "sam");
+        var sameAsLogin = await MemberAsync(Tenant, "sam", "sam-1");
+        var nameless = await MemberAsync(Tenant, null, null);
+        var alsoNameless = await MemberAsync(Tenant, " ", null);
+        var alone = await MemberAsync(Tenant, "Robin Example", "robin-login");
+        static string End(Guid id) => id.ToString("N")[^8..];
+
+        var result = await ResolveAsync([]);
+
+        result.Members.ToDictionary(m => m.UserId, m => m.Name).Should().BeEquivalentTo(new Dictionary<Guid, string?>
+        {
+            [withLogin] = "Alex Example (alex-2)",
+            [noLogin] = $"alex example ({End(noLogin)})",
+            [loginOnly] = $"sam ({End(loginOnly)})",
+            [sameAsLogin] = "sam (sam-1)",
+            [nameless] = $"Member without a name ({End(nameless)})",
+            [alsoNameless] = $"Member without a name ({End(alsoNameless)})",
+            [alone] = "Robin Example",
+        });
+    }
+
     private async Task<Guid> MemberAsync(Guid tenant, string? displayName, string? login)
     {
         var id = Guid.NewGuid();

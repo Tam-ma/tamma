@@ -878,7 +878,11 @@ public sealed class OrchestratorAgentInstance
                 }
             }
 
-            var replyText = turn.Success && !string.IsNullOrWhiteSpace(turn.ResponseText)
+            // A blank answer is a failed turn: the reply, the warning and the event all say so.
+            if (turn.Success && string.IsNullOrWhiteSpace(turn.ResponseText))
+                turn = turn with { Success = false, ErrorCode = AgentRunFailureCodes.EmptyReply };
+
+            var replyText = turn.Success
                 ? turn.ResponseText.Trim()
                 : OrchestratorTurnFailure.ChatText(turn.ErrorCode);
             if (!turn.Success)
