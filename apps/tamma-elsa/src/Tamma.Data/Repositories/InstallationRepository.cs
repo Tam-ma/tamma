@@ -129,27 +129,17 @@ public class InstallationRepository(ControlPlaneDbContext db) : IInstallationRep
 
     // ── Router-service additions ────────────────────────────────────────────
 
-    public async Task<long?> GetInstalledByAsync(long installationId)
+    public async Task<long?> GetInstalledByAsync(long installationId, CancellationToken ct = default)
         => await db.GitHubInstallations.AsNoTracking()
-            .Where(i => i.InstallationId == installationId).Select(i => i.InstalledByGitHubId).FirstOrDefaultAsync();
+            .Where(i => i.InstallationId == installationId).Select(i => i.InstalledByGitHubId).FirstOrDefaultAsync(ct);
 
     public async Task<bool> UseInstallStateAsync(string nonce, DateTime expiresAt)
     {
         var now = DateTime.UtcNow;
-        db.UsedInstallStates.RemoveRange(await db.UsedInstallStates.Where(s => s.ExpiresAt < now).ToListAsync());
-        if (await db.UsedInstallStates.AsNoTracking().AnyAsync(s => s.Nonce == nonce)) return false;
-        var used = db.UsedInstallStates.Add(new UsedInstallState { Nonce = nonce, ExpiresAt = expiresAt });
-        try
-        {
-            await db.SaveChangesAsync();
-            return true;
-        }
-        catch (DbUpdateException)
-        {
-            // Used by another request at the same moment.
-            used.State = EntityState.Detached;
-            return false;
-        }
+        await db.UsedInstallStates.Where(s => s.ExpiresAt < now).ExecuteDeleteAsync();
+        // One statement, so of two requests with the same link one adds the row and the other finds it there.
+        return await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""INSERT INTO used_install_states ("Nonce", "ExpiresAt") VALUES ({nonce}, {expiresAt}) ON CONFLICT ("Nonce") DO NOTHING""") == 1;
     }
 
     public async Task<GitHubInstallation> CreateAsync(GitHubInstallation install)

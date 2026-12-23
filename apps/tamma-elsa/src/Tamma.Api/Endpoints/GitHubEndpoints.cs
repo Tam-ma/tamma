@@ -91,7 +91,7 @@ public static class GitHubEndpoints
                     : Refused("link_expired", canRetry: true);
             }
 
-            var result = await router.HandleCallbackAsync(installationId, setupActionId, userId, tenantId!.Value);
+            var result = await router.HandleCallbackAsync(installationId, setupActionId, userId, tenantId!.Value, context.RequestAborted);
             if (!result.Success)
                 return Refused(result.ErrorReason ?? "unknown_error", canRetry: result.ErrorReason == "not_confirmed");
 
@@ -99,6 +99,10 @@ public static class GitHubEndpoints
                 "Install callback linked installation {InstallationId} to tenant {TenantId}",
                 installationId, result.TenantId);
             return Results.Redirect($"{dashboardBase}{SuccessRedirectPath}");
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

@@ -52,6 +52,17 @@ describe('InstallError', () => {
     expect(screen.getAllByRole('link')).toHaveLength(1);
   });
 
+  it('says that an organization comes first, and links to it', () => {
+    renderPage('/onboarding/error?reason=no_active_tenant');
+    expect(screen.getByText(/you need an organization before/i)).toBeInTheDocument();
+    expect(screen.queryByText(/no_active_tenant/)).not.toBeInTheDocument();
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+    expect(screen.getByRole('link', { name: /go to organizations/i })).toHaveAttribute(
+      'href',
+      '/settings/organization',
+    );
+  });
+
   it('ignores an installation number that is not a number', () => {
     renderPage('/onboarding/error?reason=link_expired&installation_id=7%26x');
     expect(screen.queryByRole('link', { name: /connect it now/i })).not.toBeInTheDocument();

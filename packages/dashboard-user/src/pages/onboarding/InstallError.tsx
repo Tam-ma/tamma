@@ -17,6 +17,8 @@ const EXPLANATIONS: Record<string, string> = {
     'GitHub has not confirmed that you installed the app. If you just installed it, try again in a moment, signed in to Tamma with the same GitHub account. Otherwise ask the person who installed it to connect it.',
   linked_elsewhere:
     'This installation is already connected to another organization. To connect it here, uninstall the app on GitHub, then install it again from Tamma.',
+  no_active_tenant:
+    'You need an organization before you can connect GitHub. Create one, or accept an invitation to one, and then connect GitHub.',
   not_allowed: 'Only an owner or admin of your organization can connect GitHub. Ask one of them to do it.',
 };
 
@@ -38,7 +40,7 @@ export function InstallError(): JSX.Element {
         {explanation ?? (
           <>
             The installation could not be completed
-            {reason ? (
+            {reason !== null && reason !== '' ? (
               <>
                 {' '}
                 (reason: <span className="font-mono">{reason}</span>)
@@ -57,6 +59,10 @@ export function InstallError(): JSX.Element {
         {reason === 'not_allowed' ? (
           <Link to="/" className={primary}>
             Back to Tamma
+          </Link>
+        ) : reason === 'no_active_tenant' ? (
+          <Link to="/settings/organization" className={primary}>
+            Go to organizations
           </Link>
         ) : (
           <Link to="/onboarding/platforms" className={retry === null ? primary : secondary}>

@@ -27,7 +27,7 @@ public interface IInstallationRepository
 
     // ── Router-service additions ────────────────────────────────────────────
     /// <summary>GitHub's id of the person who installed it, read fresh; null until the signed webhook has told us.</summary>
-    Task<long?> GetInstalledByAsync(long installationId);
+    Task<long?> GetInstalledByAsync(long installationId, CancellationToken ct = default);
 
     /// <summary>Marks an install link as used. False when it was used before.</summary>
     Task<bool> UseInstallStateAsync(string nonce, DateTime expiresAt);

@@ -42,7 +42,7 @@ public interface IInstallationRouterService
     /// </summary>
     /// <returns>When refused, <c>ErrorReason</c> is <c>not_confirmed</c>, <c>linked_elsewhere</c>,
     /// <c>unknown_user</c> or <c>tenant_not_found</c>.</returns>
-    Task<CallbackResult> HandleCallbackAsync(long installationId, int? setupActionId, Guid callingUserId, Guid tenantId);
+    Task<CallbackResult> HandleCallbackAsync(long installationId, int? setupActionId, Guid callingUserId, Guid tenantId, CancellationToken ct = default);
 
     /// <summary>
     /// Dispatch a verified webhook payload to the appropriate handler.

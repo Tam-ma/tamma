@@ -72,7 +72,7 @@ public class InstallationRouterServiceTests
             .ReturnsAsync(new List<GitHubInstallationRepo>());
 
         // The webhook said who installed it; the callback tests' people have that id.
-        _installRepo.Setup(r => r.GetInstalledByAsync(It.IsAny<long>())).ReturnsAsync(501);
+        _installRepo.Setup(r => r.GetInstalledByAsync(It.IsAny<long>(), It.IsAny<CancellationToken>())).ReturnsAsync(501);
 
         _service = new InstallationRouterService(
             _installRepo.Object,

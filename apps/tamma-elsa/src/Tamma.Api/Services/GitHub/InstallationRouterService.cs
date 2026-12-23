@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
 using Tamma.Activities.AgentDispatch;
@@ -100,7 +101,7 @@ public sealed class InstallationRouterService : IInstallationRouterService
 
     /// <inheritdoc />
     public async Task<CallbackResult> HandleCallbackAsync(
-        long installationId, int? setupActionId, Guid callingUserId, Guid tenantId)
+        long installationId, int? setupActionId, Guid callingUserId, Guid tenantId, CancellationToken ct = default)
     {
         var user = await _users.GetByIdAsync(callingUserId);
         if (user is null)
@@ -121,13 +122,13 @@ public sealed class InstallationRouterService : IInstallationRouterService
         }
 
         // Without App credentials GitHub can't be asked: the signed webhook then has to be enough.
-        var installFetch = await _gitHubApp.GetInstallationAsync(installationId);
+        var installFetch = await _gitHubApp.GetInstallationAsync(installationId, ct);
         var details = installFetch.ServiceUnavailable ? null : installFetch.Result;
 
         if (installFetch.ErrorReason == "installation_not_found") return await RefuseAsync("not_confirmed");
 
         var linkedHere = (await _installations.GetByInstallationIdAsync(installationId))?.TenantId == tenantId;
-        if (!await IsInstallerAsync(installationId, user.GitHubId, details, linkedHere ? TimeSpan.Zero : _webhookWait))
+        if (!await IsInstallerAsync(installationId, user.GitHubId, details, linkedHere ? TimeSpan.Zero : _webhookWait, ct))
             // Another admin of the organization, or a link from before the installer was stored: it stays as it is.
             return linkedHere
                 ? new CallbackResult(true, null, installationId, tenantId, null)
@@ -244,15 +245,17 @@ public sealed class InstallationRouterService : IInstallationRouterService
     /// together with the person, so it gets a few seconds.
     /// </summary>
     private async Task<bool> IsInstallerAsync(
-        long installationId, long? gitHubId, GitHubAppInstallationDetails? details, TimeSpan webhookWait)
+        long installationId, long? gitHubId, GitHubAppInstallationDetails? details, TimeSpan webhookWait, CancellationToken ct)
     {
         if (gitHubId is null) return false;
         if (details is { AccountType: "User" } && details.AccountId == gitHubId) return true;
-        for (var waited = TimeSpan.Zero; ; waited += WebhookPoll)
+        var started = Stopwatch.GetTimestamp();
+        while (true)
         {
-            if (await _installations.GetInstalledByAsync(installationId) is long installer) return installer == gitHubId;
-            if (waited >= webhookWait) return false;
-            await Task.Delay(WebhookPoll);
+            if (await _installations.GetInstalledByAsync(installationId, ct) is long installer) return installer == gitHubId;
+            var left = webhookWait - Stopwatch.GetElapsedTime(started);
+            if (left <= TimeSpan.Zero) return false;
+            await Task.Delay(left < WebhookPoll ? left : WebhookPoll, ct);
         }
     }
 

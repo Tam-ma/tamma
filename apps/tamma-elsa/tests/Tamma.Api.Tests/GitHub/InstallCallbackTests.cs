@@ -46,6 +46,8 @@ public class InstallCallbackTests
     private Mock<IInstallationSecretsPusher> _secrets = null!;
     private Mock<IApiKeyRepository> _keys = null!;
     private TimeSpan _wait;
+    private TimeSpan _readTime;
+    private int _reads;
     private WebApplication _app = null!;
     private HttpClient _client = null!;
 
@@ -53,7 +55,8 @@ public class InstallCallbackTests
     public async Task SetUp()
     {
         _ann.Role = _bob.Role = "admin";
-        _wait = TimeSpan.Zero;
+        _wait = _readTime = TimeSpan.Zero;
+        _reads = 0;
         Person[] people = [_ann, _bob];
         _gitHub = new Mock<IGitHubAppInstallationReader>();
         GitHubSays(GitHubAppReadResult<GitHubAppInstallationDetails>.NotConfigured());
@@ -74,12 +77,13 @@ public class InstallCallbackTests
         });
         var database = Guid.NewGuid().ToString();
         builder.Services.AddDbContext<ControlPlaneDbContext>(o => o.UseInMemoryDatabase(database));
-        builder.Services.AddScoped<IInstallationRepository, InstallationRepository>();
+        builder.Services.AddScoped<IInstallationRepository, InMemoryInstallations>();
         builder.Services.AddSingleton(Mock.Of<IEventRepository>());
         builder.Services.AddSingleton(_gitHub.Object);
         builder.Services.AddSingleton(_secrets.Object);
         builder.Services.AddSingleton(_keys.Object);
         builder.Services.AddMemoryCache();
+        builder.Services.AddSingleton(this);
 
         var users = new Mock<IUserRepository>();
         var tenants = new Mock<ITenantRepository>();
@@ -116,6 +120,28 @@ public class InstallCallbackTests
     {
         _client.Dispose();
         await _app.DisposeAsync();
+    }
+
+    /// <summary>
+    /// The real repository. Only marking a link as used is one SQL statement, which the in-memory database
+    /// can't run: <see cref="UsedInstallStatePostgresTests"/> covers that one.
+    /// </summary>
+    private sealed class InMemoryInstallations(ControlPlaneDbContext db, IMemoryCache used, InstallCallbackTests test)
+        : InstallationRepository(db), IInstallationRepository
+    {
+        Task<bool> IInstallationRepository.UseInstallStateAsync(string nonce, DateTime expiresAt)
+        {
+            var first = !used.TryGetValue(nonce, out _);
+            used.Set(nonce, true);
+            return Task.FromResult(first);
+        }
+
+        async Task<long?> IInstallationRepository.GetInstalledByAsync(long installationId, CancellationToken ct)
+        {
+            test._reads++;
+            await Task.Delay(test._readTime, ct);
+            return await GetInstalledByAsync(installationId, ct);
+        }
     }
 
     private void GitHubSays(GitHubAppReadResult<GitHubAppInstallationDetails> answer) =>
@@ -266,6 +292,29 @@ public class InstallCallbackTests
         (await answer).Should().EndWith("/onboarding/success");
 
         (await StoredAsync())!.TenantId.Should().Be(_ann.Org);
+    }
+
+    [Test]
+    public async Task Slow_reads_do_not_make_the_wait_longer()
+    {
+        (_wait, _readTime) = (TimeSpan.FromMilliseconds(900), TimeSpan.FromMilliseconds(400));
+
+        (await ComeBackAsync(_ann, await StateForAsync(_ann))).Should().Contain("reason=not_confirmed");
+
+        // Read, wait, read, wait, read: past the 900 ms. Counting only the delays would read five times.
+        _reads.Should().BeInRange(2, 3);
+    }
+
+    [Test]
+    public async Task The_wait_ends_when_the_person_leaves()
+    {
+        _wait = TimeSpan.FromMinutes(5);
+        using var left = new CancellationTokenSource(300);
+        using var scope = _app.Services.CreateScope();
+        var callback = () => scope.ServiceProvider.GetRequiredService<IInstallationRouterService>()
+            .HandleCallbackAsync(Installation, null, _ann.Id, _ann.Org, left.Token);
+
+        await callback.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [TestCase(501, "User", true)]
