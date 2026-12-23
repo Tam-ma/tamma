@@ -107,6 +107,12 @@ checkout back. **What changes for your project:** tests and setup that need
 `sudo`, `apt` or Docker (Testcontainers, for example) do not work in the agent's
 job. They still run in your CI on the pushed commit.
 
+A test that fails only because of that is counted as neither passed nor failed.
+The run names it: "needs Docker, which is not available in the agent's job; CI
+runs it". It never causes another turn or a failed run, also when the whole test
+command needs Docker: the red and green checks then say `unverified`, and your CI
+decides. The runner recognises it by the error in the test's own report.
+
 `tests/agent-user.test.sh` checks this with a made-up provider and key.
 
 ## Secret files are never committed

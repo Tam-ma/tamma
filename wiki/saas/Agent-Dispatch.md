@@ -114,6 +114,8 @@ The agent's report can make a run fail. It can never make one pass: `success` al
 
 **The provider key.** From runner 1.27.0 the agent runs as a user of its own on the job's machine, without `sudo` and without Docker. The model provider's key is held by a small proxy that another user runs. The agent gets the proxy's address, not the key. The proxy passes on only calls to the model, only to the address set in the workflow file on the default branch, and stops when the agent's step ends. Only the key of the provider in use is given to the run.
 
+**Tests that need Docker or `sudo`** cannot run in the agent's job. The run names each one ("needs Docker, which is not available in the agent's job; CI runs it") and counts it as neither passed nor failed, so it causes no extra turn and no failed run. CI on the pushed commit decides.
+
 **Every run needs runner 1.27.0**, on the dispatched branch and on the default branch. Tamma reads the version before it dispatches; an older runner, or one it cannot read, is refused with `RUNNER_OUTDATED`. See [upgrading](GitHub-Integration#upgrading-to-runner-1270).
 
 ## A structured report from a run

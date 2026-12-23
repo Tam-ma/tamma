@@ -143,6 +143,22 @@ check "lines (no report)" "$(parse lines /nonexistent "$F/cargo.log")" \
   '.source == "lines" and .passed == ["app::adds"] and .failed == ["app::subtracts"]'
 check "a missing report falls back to lines" "$(parse jest-json /nonexistent "$F/cargo.log")" \
   '.source == "lines" and .counts.failed == 1'
+# Failed tests that need Docker or sudo could not run here: skipped, and named.
+D='Cannot connect to the Docker daemon at unix:///var/run/docker.sock.'
+printf '{"testResults":[{"name":"a.js","status":"failed","assertionResults":[{"fullName":"db","status":"failed","failureMessages":["%s"]},{"fullName":"x","status":"failed","failureMessages":["expected 1"]}]}]}' "$D" > "$F/need.jest"
+printf '<testsuite><testcase classname="t" name="db"><error message="docker.errors.DockerException: Error while fetching server API version"/></testcase><testcase classname="t" name="x"><failure>sudo: a password is required</failure></testcase></testsuite>' > "$F/need.xml"
+mkdir -p "$F/needtrx"
+printf '<TestRun xmlns="urn:x"><Results><UnitTestResult testName="T.db" outcome="Failed"><Output><ErrorInfo><Message>OneTimeSetUp: DotNet.Testcontainers.Builders.DockerUnavailableException : no</Message></ErrorInfo></Output></UnitTestResult><UnitTestResult testName="T.x" outcome="Failed"><Output><StdOut>docker: not found</StdOut></Output></UnitTestResult></Results></TestRun>' > "$F/needtrx/r.trx"
+printf '{"Action":"output","Package":"p","Test":"TestDb","Output":"%s"}\n{"Action":"fail","Package":"p","Test":"TestDb"}\n{"Action":"fail","Package":"p"}\n' "$D" > "$F/need.go"
+printf 'test db ... FAILED\ntest x ... FAILED\n\nfailures:\n\n---- db stdout ----\n%s\n\n---- x stdout ----\nassertion failed\n\nfailures:\n    db\n    x\n' "$D" > "$F/need.cargo"
+check "Docker, jest" "$(parse jest-json "$F/need.jest" /dev/null)" '.unavailable == [{"name":"a.js > db","needs":"docker"}] and .failed == ["a.js > x"] and .counts == {"passed":0,"failed":1,"skipped":1}'
+check "Docker and sudo, JUnit" "$(parse junit-xml "$F/need.xml" /dev/null)" '(.unavailable | map(.needs)) == ["docker","sudo"] and .failed == []'
+check "Docker, TRX (the error, not the output)" "$(parse trx "$F/needtrx" /dev/null)" '.unavailable == [{"name":"T.db","needs":"docker"}] and .failed == ["T.x"]'
+check "Docker, go" "$(parse go-json "$F/need.go" /dev/null)" '.skipped == ["p.TestDb"] and (.unavailable | length) == 1 and .failed == []'
+check "Docker, cargo lines" "$(parse lines /nonexistent "$F/need.cargo")" '.skipped == ["db"] and .failed == ["x"]'
+printf '%s\n' "$D" > "$F/need.log"
+check "Docker, the command itself" "$(parse jest-json /nonexistent "$F/need.log")" '.source == "none" and .unavailable == [{"name":"","needs":"docker"}]'
+
 printf 'not json' > "$F/garbage.json"
 check "nothing readable" "$(parse jest-json "$F/garbage.json" /dev/null)" \
   '.source == "none" and .reason == "nothing_readable" and .counts == {"passed":0,"failed":0,"skipped":0}'

@@ -123,6 +123,11 @@ run_agent implement ok $'MISSING_TOOL: wrangler — global installs are refused'
 [ "$(tr '\n' ' ' < "${WORK}/turns")" = "red " ] || fail "green must not run, got: $(tr '\n' ' ' < "${WORK}/turns")"
 grep -q 'MISSING_TOOL: <program>' "${WORK}/turns.red" || fail "red's prompt should carry the missing-program section"
 
+# 8b. Docker and sudo cannot be had in this job, whoever is asked: the run goes on.
+new_project
+run_agent investigate $'MISSING_TOOL: Docker — permission denied' || fail "Docker should not stop the run, got: $(error_text)"
+grep -q "it needs Docker — permission denied. That is not available in the agent's job; CI runs" "${WORK}/p/.tamma/agent.log" || fail "the log should say the agent asked for Docker"
+
 # 9. Green stops on a missing program after red: missing_tool too.
 new_project
 run_agent implement ok ok $'MISSING_TOOL: wrangler — global installs are refused'

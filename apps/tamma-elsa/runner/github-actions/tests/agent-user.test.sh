@@ -83,6 +83,26 @@ test $(( last - first )) -ge 2
 if pgrep -fl "$work/key-proxy.py" | grep -q "$KEY"; then echo "The key is an argument." >&2; false; fi
 echo "Key proxy tests passed"
 
+# A machine that cannot give the agent its own user: stopped here, before the agent, with the reason.
+mkdir "$work/machine" "$work/tools"
+for tool in bash env id cksum cut sed grep dirname git true; do ln -s "$(command -v "$tool")" "$work/tools/$tool"; done
+cannot() { # <what the machine is missing> <the reason given>
+  local os=Linux may=0 has="runuser useradd userdel setsid pkill getent python3" t
+  case "$1" in linux) os=Darwin ;; sudo) may=1 ;; *) has="${has/$1/}" ;; esac
+  rm -f "$work/machine/"*; : > "$work/output"
+  printf '#!/bin/sh\necho %s\n' "$os" > "$work/machine/uname"
+  printf '#!/bin/sh\nexit %s\n' "$may" > "$work/machine/sudo"
+  for t in $has; do printf '#!/bin/sh\nexit 0\n' > "$work/machine/$t"; done
+  chmod +x "$work/machine/"*
+  if PATH="$work/machine:$work/tools" GITHUB_OUTPUT="$work/output" GITHUB_WORKSPACE="$work" RUNNER_TEMP="$work" DEFAULT_BRANCH=main \
+      TAMMA_RUN_SCRIPTS_DIR="$work" PROVIDER_KEY="$KEY" bash "$script" start > "$work/out" 2>&1; then echo "Started without $1." >&2; false; fi
+  grep -qF "problem=$2" "$work/output"
+}
+cannot linux "The agent's job needs a Linux runner."
+if [ "$(id -u)" != 0 ]; then cannot sudo "The runner's user needs passwordless sudo"; fi
+if [ ! -x /usr/sbin/python3 ]; then cannot python3 "The runner machine has no 'python3'"; fi
+echo "Machine requirement tests passed"
+
 if [ "$(uname -s)" != Linux ] || ! sudo -n true 2>/dev/null; then
   echo "The agent's own user: not tested here (needs Linux and passwordless sudo)."
   exit 0
