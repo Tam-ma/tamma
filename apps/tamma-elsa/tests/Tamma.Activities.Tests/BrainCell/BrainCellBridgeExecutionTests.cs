@@ -339,12 +339,50 @@ public class BrainCellBridgeExecutionTests
         evs.Events.Last().Outcome.Should().Be("not_delivered");
     }
 
-    [Test]
-    public async Task A_delivery_whose_change_is_not_verified_goes_back_to_verify_and_is_delivered()
+    [TestCase("push")]
+    [TestCase("open_pull_request")]
+    [TestCase("merge")]
+    public async Task A_delivery_whose_change_is_not_verified_goes_back_to_verify_and_is_delivered(string found)
     {
-        var r = await DriveToAsync("Resume with a new commit", "merge");
-        r = await NextAsync(r, "merge", Receipt(ReceiptStatus.NeedsRevision, notes: "git_action.unverified_change"));
-        ExpectExecute(r, "verify");
+        var r = await DriveToAsync("Resume with a new commit", found);
+        r = await NextAsync(r, found, Receipt(ReceiptStatus.NeedsRevision, notes: "git_action.unverified_change"));
+        r = await DeliverAsync(r);
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        (await EventsAsync(r.ElsaInstanceId)).Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.StageChanged && e.FromStage == found && e.ToStage == "verify");
+    }
+
+    [Test]
+    public async Task An_automatic_answer_never_starts_the_budget_over_when_the_change_stays_unverified()
+    {
+        var r = await DriveToAsync("Resume with a new commit", "push");
+        async Task<InternalCellDirectiveResponse> UnverifiedAsync(InternalCellDirectiveResponse at)
+            => await NextAsync(at, "push", Receipt(ReceiptStatus.NeedsRevision, notes: "git_action.unverified_change"));
+        async Task<InternalAwaitHuman> RefusedAsync(InternalCellDirectiveResponse at, string reason)
+        {
+            var wait = at.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+            wait.ReasonCode.Should().Be(reason);
+            foreach (var choice in new[] { "retry", "abort" })
+            {
+                var refused = await Bridge(b => b.RespondAsync(RespondRequest(at, wait.WaitId, choice, answeredBy: AnsweredBy.Auto), default));
+                (refused.StatusCode, refused.Error).Should().Be((400, "approval_requires_user"));
+            }
+            return wait;
+        }
+
+        r = await UnverifiedAsync(r);
+        while (r.Decision is InternalCellDecision.Execute)
+            r = await UnverifiedAsync(await DeliverAsync(r, until: "push"));
+        var asked = await RefusedAsync(r, DesktopCyclePolicy.UnverifiedChange);
+
+        // The person starts it over; the same thing straight after asks again, and that is theirs too.
+        r = await RespondAsync(r, asked.WaitId, "retry", answeredBy: AnsweredBy.User);
+        r = await UnverifiedAsync(await DeliverAsync(r, until: "push"));
+        await RefusedAsync(r, DesktopCyclePolicy.SameResultAfterAnswer);
+    }
+
+    /// <summary>From verify through every step to the end, or to <paramref name="until"/>.</summary>
+    private async Task<InternalCellDirectiveResponse> DeliverAsync(InternalCellDirectiveResponse r, string? until = null)
+    {
         foreach (var (stage, receipt) in new[]
                  {
                      ("verify", Verified()), ("sync", Receipt(ReceiptStatus.Succeeded, changed: false)), ("review", Approved()), ("accept", Accepted()),
@@ -354,10 +392,10 @@ public class BrainCellBridgeExecutionTests
                  })
         {
             ExpectExecute(r, stage);
+            if (stage == until) return r;
             r = await NextAsync(r, stage, receipt);
         }
-        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
-        (await EventsAsync(r.ElsaInstanceId)).Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.StageChanged && e.FromStage == "merge" && e.ToStage == "verify");
+        return r;
     }
 
     [Test]

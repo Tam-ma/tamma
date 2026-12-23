@@ -256,6 +256,13 @@ public static class DesktopCyclePolicy
     /// <summary>The reason code of the question asked when the change to deliver keeps being another one than was verified.</summary>
     public const string UnverifiedChange = "unverified_change";
 
+    /// <summary>
+    /// An answer to these two questions starts the budgets over, so without a person a run could go on for ever.
+    /// Only for this flow: the Orchestrator answers the coding and debug questions of the same name.
+    /// </summary>
+    public static bool NeverAnsweredAutomatically(string workflowId, string? reasonCode)
+        => workflowId is RootWorkflowId or ChildWorkflowId && reasonCode is UnverifiedChange or SameResultAfterAnswer;
+
     public const string Plan = "plan";
     public const string Implement = "implement";
     public const string Verify = "verify";
