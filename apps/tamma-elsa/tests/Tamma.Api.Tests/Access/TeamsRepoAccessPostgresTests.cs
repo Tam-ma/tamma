@@ -353,24 +353,28 @@ ON CONFLICT (""TenantId"", ""PlatformKind"", ""RepoFullName"") DO NOTHING;");
 
         var tenantId = Guid.NewGuid();
         var people = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid()).ToArray();
-        db.Tenants.Add(new Tenant { Id = tenantId, Name = "Acme", Slug = $"acme-{tenantId:N}"[..24], Type = "org" });
+        // The tables are older than the model here, so each row names only the columns they had then.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO tenants ("Id", "Name", "Slug", "Type") VALUES ({tenantId}, 'Acme', {$"acme-{tenantId:N}"[..24]}, 'org')
+            """);
         foreach (var person in people)
-            db.Users.Add(new User { Id = person, GitHubId = Random.Shared.NextInt64(100_000, 999_999_999), DisplayName = $"u-{person:N}"[..20], Email = $"{person:N}@test.local", Role = "member" });
-        var install = new GitHubInstallation
-        {
-            Id = Guid.NewGuid(), InstallationId = 970, AccountLogin = "acme", AccountType = "Organization", TenantId = tenantId,
-        };
-        db.GitHubInstallations.Add(install);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO users ("Id", "GitHubId", "DisplayName", "Email", "EmailVerified", "Role")
+                VALUES ({person}, {Random.Shared.NextInt64(100_000, 999_999_999)}, {$"u-{person:N}"[..20]}, {$"{person:N}@test.local"}, false, 'member')
+                """);
+        var install = Guid.NewGuid();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO github_installations ("Id", "InstallationId", "AccountLogin", "AccountType", "AppId", "TenantId")
+            VALUES ({install}, 970, 'acme', 'Organization', 0, {tenantId})
+            """);
         foreach (var (id, name, active) in new[]
                  {
                      (971L, "missing", true), (972L, "by-name", true), (973L, "after", true), (974L, "inactive", false), (975L, "reused", true),
                  })
-            db.GitHubInstallationRepos.Add(new GitHubInstallationRepo
-            {
-                Id = Guid.NewGuid(), InstallationEntityId = install.Id, RepoId = id,
-                Owner = "acme", Name = name, RepoFullName = $"acme/{name}", IsActive = active,
-            });
-        await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO github_installation_repos ("Id", "InstallationEntityId", "RepoId", "Owner", "Name", "RepoFullName", "IsActive")
+                VALUES ({Guid.NewGuid()}, {install}, {id}, 'acme', {name}, {$"acme/{name}"}, {active})
+                """);
 
         async Task<Guid> Repo(string name, string? externalId, string visibility)
         {

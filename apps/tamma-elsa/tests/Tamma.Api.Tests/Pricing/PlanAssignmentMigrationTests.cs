@@ -240,17 +240,15 @@ public class PlanAssignmentBackfillMigrationTests
         //    silently vanish.
         await using (var ctx = NewContext())
         {
-            await PlansSeeder.SeedAsync(ctx);
+            await RowsBeforePlanAssignments.AddPlansAsync(ctx);
 
-            // Deprecate the active 'enterprise' version so slug 'enterprise' has no
-            // active row (bypasses EF plan-immutability enforcement via raw SQL).
+            // Deprecate the active 'enterprise' version so slug 'enterprise' has no active row.
             await ctx.Database.ExecuteSqlRawAsync(
                 "UPDATE plans SET \"Status\" = 'deprecated' WHERE \"Slug\" = 'enterprise';");
 
-            AddTenant(ctx, TeamTenantId, "team-tenant", planId: PlansSeeder.TeamPlanId, planSlug: "team");
-            AddTenant(ctx, FreeTenantId, "free-tenant", planId: null, planSlug: "free");
-            AddTenant(ctx, OrphanSlugTenantId, "orphan-tenant", planId: null, planSlug: "enterprise");
-            await ctx.SaveChangesAsync();
+            await RowsBeforePlanAssignments.AddTenantAsync(ctx, TeamTenantId, "team-tenant", planId: PlansSeeder.TeamPlanId, planSlug: "team");
+            await RowsBeforePlanAssignments.AddTenantAsync(ctx, FreeTenantId, "free-tenant", planId: null, planSlug: "free");
+            await RowsBeforePlanAssignments.AddTenantAsync(ctx, OrphanSlugTenantId, "orphan-tenant", planId: null, planSlug: "enterprise");
         }
 
         // 3. Apply AddTenantPlanAssignment — its back-fill runs.
@@ -272,25 +270,6 @@ public class PlanAssignmentBackfillMigrationTests
 
     private ControlPlaneDbContext NewContext() =>
         new(new DbContextOptionsBuilder<ControlPlaneDbContext>().UseNpgsql(_cs).Options);
-
-    private static void AddTenant(
-        ControlPlaneDbContext ctx, Guid id, string name, Guid? planId, string planSlug)
-    {
-        var tenant = new Tenant
-        {
-            Id = id,
-            Name = name,
-            Slug = name + "-" + id.ToString("N")[..6],
-            Type = "team",
-            Plan = planSlug,
-            CreatedAt = DateTime.UtcNow.AddMinutes(-5),
-            UpdatedAt = DateTime.UtcNow,
-        };
-        ctx.Tenants.Add(tenant);
-        ctx.Entry(tenant).Property("Status").CurrentValue = "active";
-        ctx.Entry(tenant).Property("PlanId").CurrentValue = planId;
-        ctx.Entry(tenant).Property("EncryptedConnectionString").CurrentValue = new byte[] { 1, 2, 3, 4 };
-    }
 
     [Test]
     public async Task Backfill_Creates_Exactly_One_Active_Assignment_Per_Tenant()
@@ -378,32 +357,18 @@ public class PlanAssignmentBackfillFreeAbsentMigrationTests
             await migrator.MigrateAsync(PreviousMigration);
         }
 
-        // 2. Seed plans, then deprecate EVERY plan version (raw SQL, bypassing EF's
-        //    plan-immutability guard) so there is no active `free` terminal
+        // 2. Seed plans, then deprecate EVERY plan version so there is no active `free` terminal
         //    fallback (nor any other active plan). Add an orphan tenant (NULL
         //    PlanId + a canonical slug 'free' that no longer resolves to an active
         //    plan) that therefore resolves to no plan at all.
         await using (var ctx = NewContext())
         {
-            await PlansSeeder.SeedAsync(ctx);
+            await RowsBeforePlanAssignments.AddPlansAsync(ctx);
             await ctx.Database.ExecuteSqlRawAsync(
                 "UPDATE plans SET \"Status\" = 'deprecated';");
 
-            var tenant = new Tenant
-            {
-                Id = OrphanTenantId,
-                Name = "orphan-tenant",
-                Slug = "orphan-" + OrphanTenantId.ToString("N")[..6],
-                Type = "team",
-                Plan = "free", // canonical (passes ck_tenants_plan); no active row now
-                CreatedAt = DateTime.UtcNow.AddMinutes(-5),
-                UpdatedAt = DateTime.UtcNow,
-            };
-            ctx.Tenants.Add(tenant);
-            ctx.Entry(tenant).Property("Status").CurrentValue = "active";
-            ctx.Entry(tenant).Property("PlanId").CurrentValue = (Guid?)null;
-            ctx.Entry(tenant).Property("EncryptedConnectionString").CurrentValue = new byte[] { 1, 2, 3, 4 };
-            await ctx.SaveChangesAsync();
+            // The canonical slug 'free' passes ck_tenants_plan, and has no active row now.
+            await RowsBeforePlanAssignments.AddTenantAsync(ctx, OrphanTenantId, "orphan", planId: null, planSlug: "free");
         }
         // NOTE: AddTenantPlanAssignment is intentionally NOT applied here — the
         // test applies it and asserts it throws.
@@ -454,4 +419,29 @@ public class PlanAssignmentBackfillFreeAbsentMigrationTests
         }
         return string.Join(" | ", messages);
     }
+}
+
+/// <summary>
+/// Rows for the tables as they were before <c>AddTenantPlanAssignment</c>. The model is newer than those
+/// tables, so each row names only the columns they had then.
+/// </summary>
+internal static class RowsBeforePlanAssignments
+{
+    public static async Task AddPlansAsync(ControlPlaneDbContext ctx)
+    {
+        foreach (var (id, slug) in new[]
+                 {
+                     (PlansSeeder.FreePlanId, "free"), (PlansSeeder.TeamPlanId, "team"), (PlansSeeder.EnterprisePlanId, "enterprise"),
+                 })
+            await ctx.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO plans ("Id", "Slug", "DisplayName", "MonthlyPriceUsd", "Version", "Status")
+                VALUES ({id}, {slug}, {slug}, 0, 1, 'active')
+                """);
+    }
+
+    public static Task AddTenantAsync(ControlPlaneDbContext ctx, Guid id, string name, Guid? planId, string planSlug) =>
+        ctx.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO tenants ("Id", "Name", "Slug", "Type", "Plan", "PlanId", "Status", "EncryptedConnectionString", "CreatedAt")
+            VALUES ({id}, {name}, {$"{name}-{id.ToString("N")[..6]}"}, 'team', {planSlug}, {planId}, 'active', {new byte[] { 1, 2, 3, 4 }}, now() - interval '5 minutes')
+            """);
 }
