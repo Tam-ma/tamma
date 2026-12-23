@@ -89,6 +89,10 @@ jobs:
       - name: Test the runner result collector
         run: bash apps/tamma-elsa/runner/github-actions/tests/collect-results.test.sh
 
+      - name: Test the runner's two jobs (the agent cannot push, the delivery job checks)
+        # A scripted agent, a local Git server folder and a fake gh; no network.
+        run: bash apps/tamma-elsa/runner/github-actions/tests/deliver-changes.test.sh
+
       - name: Test the runner partial push after a provider limit
         run: bash apps/tamma-elsa/runner/github-actions/tests/partial-push.test.sh
 

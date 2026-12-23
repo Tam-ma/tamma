@@ -91,14 +91,14 @@ done
 # file and any agent log in the worktree.
 git -C "$repo" reset -q
 printf 'Updated .env.production with fixture-value\n' > "${repo}/.tamma/agent.log"
-collect_out="$(cd "$repo" && TAMMA_AGENT_OUTCOME=success TAMMA_PUSH_OUTCOME=failure TAMMA_AGENT_PROVIDER=mock \
+collect_out="$(cd "$repo" && TAMMA_AGENT_OUTCOME=success TAMMA_SAVE_OUTCOME=failure \
   "${SCRIPTS}/collect-results.sh" 2>&1)"
-result="${repo}/.tamma/result.json"
+result="${repo}/.tamma/handover/agent-report.json"
 [ "$(jq -r '.success' "$result")" = "false" ] || fail "blocked run reported success"
-[ "$(jq -r '.hygiene.workflow_outcome' "$result")" = "blocked-secret" ] || fail "result hygiene: $(jq -c '.hygiene' "$result")"
+[ "$(jq -r '.hygiene.outcome' "$result")" = "secret-staged" ] || fail "result hygiene: $(jq -c '.hygiene' "$result")"
 [ "$(jq -r '.hygiene.counts.secret' "$result")" = "2" ] || fail "result secret count"
 case "$(jq -r '.error_message' "$result")" in (blocked-secret:*) : ;; (*) fail "error_message: $(jq -r '.error_message' "$result")" ;; esac
-[ "$(jq -c '[.files_changed, .agent_log_summary]' "$result")" = '[[],null]' ] || fail "blocked result includes workspace details"
+[ "$(jq -r '.agent_log_summary' "$result")" = null ] || fail "blocked result includes workspace details"
 case "${collect_out}$(cat "$result")" in
   (*server.pem*|*.env.production*|*fixture-value*) fail "collector leaked secret file details" ;;
 esac

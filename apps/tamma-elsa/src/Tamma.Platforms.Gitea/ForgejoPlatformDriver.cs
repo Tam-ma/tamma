@@ -93,6 +93,10 @@ public sealed class ForgejoPlatformDriver : IGitPlatformDriver
             defaults.Remove(PlatformCapability.Artifacts);
             defaults.Remove(PlatformCapability.Secrets);
         }
+        if (detectedVersion is null || detectedVersion < GiteaPlatformDriver.MinimumRunArtifactsVersion)
+        {
+            defaults.Remove(PlatformCapability.NamedRunArtifacts);
+        }
         // Epic 31 P5 M1 — lifecycle floor mirrors Gitea's (Forgejo forked at
         // 1.18, well above the 1.14 requested_reviewers floor; Forgejo v7+
         // reports 7.x/12.x-style versions that also clear it). Kept as an

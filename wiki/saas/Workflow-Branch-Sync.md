@@ -59,7 +59,8 @@ The run fails, and the branch goes to a person, when:
 
 - any file is marked `unsure`;
 - any conflict markers are left;
-- the conflict is in a database migration or in CI, infrastructure or deploy config (the runner stops before starting the agent).
+- a file without a conflict is not exactly what the merge gives;
+- the conflict is in a database migration or in CI, infrastructure or deploy config (the runner stops before starting the agent, and the delivery job checks it again).
 
 Only GitHub supports this today. On other platforms the sync call answers `capability_unsupported` and the branch goes to a person.
 

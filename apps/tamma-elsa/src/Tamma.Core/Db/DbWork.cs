@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 
 namespace Tamma.Core.Db;
 
@@ -88,6 +87,8 @@ public static class DbEnvironments
     public const string Staging = "staging";
     public const string Prod = "prod";
 
+    public static IReadOnlyList<string> All { get; } = new[] { Local, Dev, Qa, Staging, Prod };
+
     /// <summary>The canonical environment. Anything unlabelled or unknown counts as prod.</summary>
     public static string Normalize(string? environment)
         => (environment ?? "").Trim().ToLowerInvariant() switch
@@ -133,7 +134,16 @@ public static class DbKinds
 /// <summary>The access-table gate keys (<c>effect:db.*</c>) and the credential naming rule.</summary>
 public static class DbAccess
 {
-    private static readonly Regex CredentialName = new("^TAMMA_DB_[A-Z0-9_]{1,64}$", RegexOptions.CultureInvariant);
+    /// <summary>
+    /// The secret names an environment can use: <c>TAMMA_DB_&lt;ENV&gt;</c> and the read-only
+    /// <c>TAMMA_DB_&lt;ENV&gt;_RO</c>. The runner's workflow lists the same names one by one, so a
+    /// job gets only the secrets it names (RunnerContractTests compares them).
+    /// </summary>
+    public static IReadOnlyList<string> CredentialNames(string environment)
+    {
+        var name = "TAMMA_DB_" + environment.ToUpperInvariant();
+        return new[] { name, name + "_RO" };
+    }
 
     /// <summary>The gate key for a kind in an environment, or null when the environment is local (never gated).</summary>
     public static string? GateKey(string kind, string environment)
@@ -150,22 +160,18 @@ public static class DbAccess
 
     /// <summary>
     /// A database credential is the NAME of a repository secret on the runner, never its value.
-    /// The runner only hands secrets named <c>TAMMA_DB_*</c> to a database step, so the flow
-    /// refuses any other name up front.
+    /// The runner only hands the secrets of <see cref="CredentialNames"/> to a database step, so
+    /// the flow refuses any other name up front.
     /// </summary>
-    public static bool IsValidCredentialName(string? name) => name is not null && CredentialName.IsMatch(name);
+    public static bool IsValidCredentialName(string? name)
+        => name is not null && DbEnvironments.All.Any(e => CredentialNames(e).Contains(name, StringComparer.Ordinal));
 
     /// <summary>
-    /// The credential must belong to the environment the gate checked: <c>TAMMA_DB_&lt;ENV&gt;</c> or
-    /// <c>TAMMA_DB_&lt;ENV&gt;_*</c> (for example <c>TAMMA_DB_PROD</c>, <c>TAMMA_DB_PROD_RO</c>). Otherwise a
-    /// task labelled local could carry the prod secret past every gate.
+    /// The credential must belong to the environment the gate checked. Otherwise a task
+    /// labelled local could carry the prod secret past every gate.
     /// </summary>
     public static bool CredentialMatchesEnvironment(string? name, string environment)
-    {
-        if (!IsValidCredentialName(name)) return false;
-        var prefix = "TAMMA_DB_" + environment.ToUpperInvariant();
-        return name == prefix || name!.StartsWith(prefix + "_", StringComparison.Ordinal);
-    }
+        => IsValidCredentialName(name) && CredentialNames(environment).Contains(name, StringComparer.Ordinal);
 
     /// <summary>A prod change (write, migration, apply) always waits for a person, whatever the dial says.</summary>
     public static bool AlwaysNeedsHuman(string kind, string environment)

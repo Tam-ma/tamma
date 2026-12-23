@@ -335,7 +335,8 @@ refuses such flows, so this is a second guard.
 
 **On the wire** the stage answers `spawn_sub_workflows` with one child, which the client drives like a
 fan-out child and then reports in `children`. New fields: `inputs` and `reads_stages` on the child, and
-`child_states` (`running` or `waiting_for_person`) on the answer and on `/workflows/active`.
+`child_states` (`running` or `waiting_for_person`) on the answer and on `/workflows/active`. The answer has
+it only for a `sub_flow` stage; `/workflows/active` has it for every stage that waits for children.
 `child_run_id` is the child's `elsa_instance_id`. The child has its own `max_steps`; the parent counts the
 stage as one step. Cancelling or expiring a run ends every level below it, and a child belongs to its
 parent's tenant, seat and pool.

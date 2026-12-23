@@ -95,5 +95,5 @@ internal sealed class FakePlatformDriver : IGitPlatformDriver
     public IGitPlatformClient Client { get; }
     public IGitPlatformActionsClient? Actions { get; }
     public IReadOnlySet<PlatformCapability> Capabilities { get; init; } =
-        new HashSet<PlatformCapability> { PlatformCapability.Actions };
+        new HashSet<PlatformCapability> { PlatformCapability.Actions, PlatformCapability.NamedRunArtifacts };
 }

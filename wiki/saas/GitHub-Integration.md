@@ -39,32 +39,46 @@ Only the issue author, the repository owner, or someone with write access can an
 
 The coding agent, the code review and the security scan run in the team's own GitHub Actions, through a workflow Tamma installs in the repository: `.github/workflows/tamma-agent.yml` and the scripts under `.github/tamma/scripts/`. Agent keys are repository secrets. They stay on the runner; Tamma never sees them.
 
-### Runner 1.4.0: conflict resolution
+### Upgrading to runner 1.26.0
 
-Runner 1.4.0 adds the `resolve-conflicts` task used by [Branch Sync](Workflow-Branch-Sync). Install it on the pull request's base branch. The runner stops before starting the agent if a migration or CI configuration file conflicts. For other files, it checks the agent's resolution report and the staged changes before pushing. An incomplete resolution goes to a person.
+**Existing installations must upgrade.** Tamma no longer starts a run on an older runner: the dispatch is refused with `RUNNER_OUTDATED`.
 
-### Upgrading to runner 1.2.0
-
-Runner 1.2.0 is needed for the [Code Review Panel](Workflow-Code-Review-Panel) and the [Security Scan](Workflow-Security-Scan). Both run the copy of the runner on the pull request's **base branch**, so that is where 1.2.0 has to be.
-
-What changed in 1.2.0:
-
-- A new task, `security-scan`, and a new script, `run-security-scan.sh`.
-- Review and scan runs take the workflow and the scripts from the base branch. The branch they judge is checked out only to be read.
-- The workflow file pins the SHA-256 of the three runner scripts. A review or scan job checks the base branch's scripts against those hashes first. If one does not match, nothing runs: the review is unreadable and the scan is unavailable. If you change a script on purpose, update its hash in `tamma-agent.yml` in the same commit.
-- A review reads only the checkout. It needs claude-code 2.1.257 or newer; with an older CLI the review fails.
-- Before the result leaves the runner, the values of secret environment variables (names containing KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL) are removed from it. A review in which one was found becomes `request_changes`.
-
-**Protect the base branch.** The implement run's token can write to the repository. It cannot change workflow files, but on an unprotected branch it can push other files. Add a branch protection rule or ruleset on every branch that pull requests target, so that `github-actions[bot]` cannot push to it. The hash check stops a changed script from running; branch protection stops the push.
-- Review and scan runs hold a read-only token and no longer comment on the issue. Tamma posts their results on the pull request.
-- The run title ends with the Tamma session id, so Tamma can match a finished run to the right pull request.
+From 1.26.0 the run has [two jobs](Agent-Dispatch#two-jobs-one-works-one-delivers-runner-1260). The agent's job can only read the repository. A second job, on a clean checkout, commits and pushes the agent's changes and writes the result.
 
 How to upgrade:
 
-- With the GitHub App: `POST /api/v1/repos/{owner}/{repo}/runner/install` with the body `{"upgrade": true}`. It opens a pull request with the new files. The runner is upgraded once that pull request is merged into the base branch.
-- Without the App: run `apps/tamma-elsa/runner/github-actions/install-runner.sh --repo <path> --upgrade` from a Tamma checkout, commit the files, and merge them into the base branch.
+1. Install the files (they change as a set; `deliver-changes.sh` is new):
+   - With the GitHub App: `POST /api/v1/repos/{owner}/{repo}/runner/install` with the body `{"upgrade": true}`. It opens a pull request.
+   - Without the App: run `apps/tamma-elsa/runner/github-actions/install-runner.sh --repo <path> --upgrade` from a Tamma checkout and commit the files.
+2. Merge them into the **default branch**. The second job takes its scripts from there.
+3. Merge the default branch into the other branches pull requests target, and into open work branches.
 
-Until the base branch has 1.2.0, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.9.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
+If the default branch has other delivery scripts than the dispatched branch, the run stops before the agent starts and says so.
+
+**Open work branches.** A person has to merge the default branch into each work branch that is still open, so that it gets the new workflow file. Tamma starts no run on a branch with the old runner.
+
+**Self-hosted runners.** The two jobs need separate machines, or machines made new for each job. On a shared machine, something the agent leaves behind could still be there when the second job starts. So the second job runs on GitHub's `ubuntu-latest`, also when `TAMMA_RUNNER_LABEL` is set for the agent's job. To use your own machines for it, set the repository or organization variable `TAMMA_PUSH_RUNNER_LABEL` to their label. They need Git 2.38 or newer, `jq` and `gh`.
+
+**Database secrets.** The runner knows one secret per environment and an optional read-only one, for example `TAMMA_DB_PROD` and `TAMMA_DB_PROD_RO`. Rename a secret with any other ending. See [Database](Workflow-Database).
+
+### Runner 1.4.0: conflict resolution
+
+Runner 1.4.0 adds the `resolve-conflicts` task used by [Branch Sync](Workflow-Branch-Sync). The runner stops before starting the agent if a migration or CI configuration file conflicts. For other files, it checks the agent's resolution report and the staged changes before pushing. An incomplete resolution goes to a person.
+
+### Reviews and scans
+
+The [Code Review Panel](Workflow-Code-Review-Panel) and the [Security Scan](Workflow-Security-Scan) run the copy of the runner on the pull request's **base branch**, so that branch needs the current runner too.
+
+- Review and scan runs take the workflow and the scripts from the base branch. The branch they judge is checked out only to be read.
+- The workflow file pins the SHA-256 of every runner script. A review or scan job checks the base branch's scripts against those hashes first. If one does not match, nothing runs: the review is unreadable and the scan is unavailable. If you change a script on purpose, update its hash in `tamma-agent.yml` in the same commit.
+- A review reads only the checkout. It needs claude-code 2.1.257 or newer; with an older CLI the review fails.
+- Before the result leaves the runner, the values of secret environment variables (names containing KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL) are removed from it. A review in which one was found becomes `request_changes`.
+
+**Protect the base branch.** The delivery job's token can write to the repository. Add a branch protection rule or ruleset on every branch that pull requests target, so that `github-actions[bot]` cannot push to it. The hash check stops a changed script from running; branch protection stops the push.
+- Review and scan runs hold a read-only token and no longer comment on the issue. Tamma posts their results on the pull request.
+- The run title ends with the Tamma session id, so Tamma can match a finished run to the right pull request.
+
+Until the base branch has the current runner, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.26.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
 
 Optional repository variables for the scan:
 

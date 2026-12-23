@@ -56,9 +56,10 @@ public static class CodeReviewPanel
 
     /// <summary>What a person is told when the runner is too old for the two gates.</summary>
     public const string RunnerUpgradeNote =
-        "Upgrade the Tamma runner to 1.25.0 to enable code review and security scan. " +
+        "Upgrade the Tamma runner to 1.26.0 to enable code review and security scan. " +
         "Upgrade it with `POST /api/v1/repos/{owner}/{repo}/runner/install` (body `{\"upgrade\": true}`), " +
-        "or run `install-runner.sh --upgrade` from a Tamma checkout, then merge the pull request it opens into the base branch.";
+        "or run `install-runner.sh --upgrade` from a Tamma checkout, then merge the pull request it opens into the base branch. " +
+        "Tamma cannot do the next step for you: a person merges the default branch into each work branch that is still open, so it gets the new workflow file.";
 
     /// <summary>The one commit the members with a verdict reviewed: null, a sha, or <see cref="JudgedHead.Mixed"/>.</summary>
     public static string? JudgedCommit(IReadOnlyList<PanelMemberResult> members)

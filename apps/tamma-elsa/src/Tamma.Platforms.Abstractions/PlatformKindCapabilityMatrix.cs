@@ -35,6 +35,7 @@ public static class PlatformKindCapabilityMatrix
             {
                 PlatformCapability.Actions,
                 PlatformCapability.Artifacts,
+                PlatformCapability.NamedRunArtifacts,
                 PlatformCapability.Secrets,
                 PlatformCapability.LibsodiumSecrets,
                 PlatformCapability.PrFileReview,
@@ -62,6 +63,7 @@ public static class PlatformKindCapabilityMatrix
             {
                 PlatformCapability.Actions,
                 PlatformCapability.Artifacts,
+                PlatformCapability.NamedRunArtifacts,
                 PlatformCapability.Secrets,
                 PlatformCapability.PrFileReview,
                 PlatformCapability.WebhookHmac,
@@ -82,6 +84,7 @@ public static class PlatformKindCapabilityMatrix
             {
                 PlatformCapability.Actions,
                 PlatformCapability.Artifacts,
+                PlatformCapability.NamedRunArtifacts,
                 PlatformCapability.Secrets,
                 PlatformCapability.PrFileReview,
                 PlatformCapability.WebhookHmac,

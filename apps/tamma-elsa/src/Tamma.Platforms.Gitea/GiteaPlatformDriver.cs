@@ -27,6 +27,9 @@ public sealed class GiteaPlatformDriver : IGitPlatformDriver
     /// </summary>
     public static readonly Version MinimumActionsVersion = new(1, 21);
 
+    /// <summary>A run's artifacts can be listed by name from this version on.</summary>
+    public static readonly Version MinimumRunArtifactsVersion = new(1, 22);
+
     /// <summary>
     /// Epic 31 P5 M1 — floor for the six 31-13 PR lifecycle verbs. The
     /// binding constraint is the review-request endpoint
@@ -104,6 +107,10 @@ public sealed class GiteaPlatformDriver : IGitPlatformDriver
             // Gitea Secrets API ships alongside Actions in 1.21; older
             // instances don't have it.
             defaults.Remove(PlatformCapability.Secrets);
+        }
+        if (detectedVersion is null || detectedVersion < MinimumRunArtifactsVersion)
+        {
+            defaults.Remove(PlatformCapability.NamedRunArtifacts);
         }
         // Epic 31 P5 M1 — lifecycle verbs need 1.14+ (requested_reviewers);
         // a failed version probe conservatively drops the flag so the client

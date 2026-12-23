@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.25.0
+# tamma-runner-version: 1.26.0
 #
 # Tamma runner installer — the self-serve half of story 40-1 AC7.
 #
@@ -8,6 +8,7 @@
 #   .github/tamma/scripts/run-claude-code.sh
 #   .github/tamma/scripts/run-security-scan.sh
 #   .github/tamma/scripts/collect-results.sh
+#   .github/tamma/scripts/deliver-changes.sh
 #   .github/tamma/scripts/check-secret-paths.sh
 #   .github/tamma/scripts/secret-paths.v1.json  (data; no version marker)
 #   .github/tamma/scripts/tamma-channel.sh
@@ -68,7 +69,7 @@ DST_WORKFLOW="${TARGET_REPO}/.github/workflows/tamma-agent.yml"
 SHIPPED_VERSION="$(version_of "$SRC_WORKFLOW")"
 # Installed under .github/tamma/scripts/. The JSON is data with no version
 # marker, so an edited copy reads as "drifted".
-RUNNER_SCRIPTS="run-claude-code.sh run-security-scan.sh collect-results.sh check-secret-paths.sh secret-paths.v1.json tamma-channel.sh"
+RUNNER_SCRIPTS="run-claude-code.sh run-security-scan.sh collect-results.sh deliver-changes.sh check-secret-paths.sh secret-paths.v1.json tamma-channel.sh"
 
 # ── State ──────────────────────────────────────────────────────────────────
 # Evaluated across ALL runner files, not the workflow alone. Two bugs came from
@@ -160,7 +161,7 @@ case "$STATE" in
 esac
 
 # ── Install ────────────────────────────────────────────────────────────────
-# The four files move as a SET: the workflow refuses to run against scripts
+# The files move as a SET: the workflow refuses to run against scripts
 # carrying a different version marker, so a half-install fails loud rather than
 # running a mismatched contract.
 mkdir -p "${TARGET_REPO}/.github/workflows" "${TARGET_REPO}/.github/tamma/scripts"
@@ -176,6 +177,7 @@ Installed:
   .github/tamma/scripts/run-claude-code.sh
   .github/tamma/scripts/run-security-scan.sh
   .github/tamma/scripts/collect-results.sh
+  .github/tamma/scripts/deliver-changes.sh
   .github/tamma/scripts/check-secret-paths.sh
   .github/tamma/scripts/secret-paths.v1.json
   .github/tamma/scripts/tamma-channel.sh
@@ -185,7 +187,15 @@ Settings → Secrets and variables → Actions. Tamma dispatches the workflow;
 it never sees that key.
 
 Protect every branch that pull requests target (branch protection or a
-ruleset) so that github-actions[bot] cannot push to it. Reviews and security
-scans run the runner scripts from that branch, and only when they match the
-hashes pinned in tamma-agent.yml.
+ruleset) so that github-actions[bot] cannot push to it. Reviews, security
+scans and the delivery job run the runner scripts from there, and only when
+they match the hashes pinned in tamma-agent.yml.
+
+After an upgrade: once these files are on the default branch, a person merges
+the default branch into each work branch that is still open, so that it gets
+the new workflow file.
+
+Self-hosted runners: TAMMA_RUNNER_LABEL is for the job that runs the agent. The
+job that pushes runs on ubuntu-latest unless TAMMA_PUSH_RUNNER_LABEL names other
+machines; they must not be the agent's. See the runner README.
 EOF

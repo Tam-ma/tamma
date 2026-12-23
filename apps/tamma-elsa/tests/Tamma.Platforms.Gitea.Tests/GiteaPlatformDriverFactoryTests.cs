@@ -14,6 +14,14 @@ namespace Tamma.Platforms.Gitea.Tests;
 [TestFixture]
 public class GiteaPlatformDriverFactoryTests
 {
+    [TestCase(null, false)]
+    [TestCase("1.20.5", false)]
+    [TestCase("1.21.11", false)]
+    [TestCase("1.22.0", true)]
+    public void ComputeCapabilities_ListsNamedRunArtifacts_From1_22(string? version, bool expected)
+        => GiteaPlatformDriver.ComputeCapabilities(version is null ? null : new Version(version))
+            .Contains(PlatformCapability.NamedRunArtifacts).Should().Be(expected);
+
     [Test]
     public void ComputeCapabilities_OmitsActions_WhenVersionUnknown()
     {

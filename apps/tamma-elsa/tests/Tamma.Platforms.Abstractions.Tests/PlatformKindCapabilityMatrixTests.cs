@@ -131,6 +131,13 @@ public sealed class PlatformKindCapabilityMatrixTests
     }
 
     [Test]
+    public void NamedRunArtifacts_IsWhereAWorkflowsArtifactNamesAreListed()
+        => Enum.GetValues<PlatformKind>()
+            .Where(k => PlatformKindCapabilityMatrix.Supports(k, PlatformCapability.NamedRunArtifacts))
+            .Should().BeEquivalentTo(new[] { PlatformKind.GitHub, PlatformKind.Gitea, PlatformKind.Forgejo },
+                "GitLab lists jobs, and the other two have no driver yet");
+
+    [Test]
     public void Returned_set_is_read_only()
     {
         var set = PlatformKindCapabilityMatrix.DefaultsFor(PlatformKind.GitHub);
