@@ -31,7 +31,7 @@ public static partial class DesktopRefusals
         ["tracked_test_weakened"] = LiftedBy.UnchangedFiles,
         ["guarded_diff_too_large"] = LiftedBy.UnchangedFiles,
         [TestsAlreadyPass] = LiftedBy.FailingTests,
-                ["new_tests_pass_on_base"] = LiftedBy.FailingTests,
+        ["new_tests_pass_on_base"] = LiftedBy.FailingTests,
         ["no_new_tests"] = LiftedBy.FailingTests,
         ["no_tests_to_keep"] = LiftedBy.FailingTests,
         ["old_test_broke"] = LiftedBy.PassingTests,
@@ -114,10 +114,14 @@ public static partial class DesktopRefusals
     public const string Continue = "continue";
     public const string SameStage = "same_stage";
     public const string ToDebug = "flow:" + DesktopCodingPolicy.DebugWorkflowId;
+    public const string RequirementQuestion = "requirement-question";
+    public const string ToolAvailability = "tool-availability";
+    public const string ToRequirementQuestion = "flow:" + RequirementQuestion;
+    public const string ToToolAvailability = "flow:" + ToolAvailability;
     public const string ToRedReview = "stage:" + DesktopCodingPolicy.RedReview;
     public const string ToDesign = "stage:" + DesktopCodingPolicy.Design;
 
-    /// <summary>Each outcome, in the order it is offered, with the one target besides <see cref="Person"/> it can have; null when it has none yet.</summary>
+    /// <summary>Each outcome, in the order it is offered, with the one target besides <see cref="Person"/> it can have; null when it has none.</summary>
     public static readonly IReadOnlyList<(string Outcome, string? Target)> Outcomes = new (string, string?)[]
     {
         (RefusalWrong, Continue),
@@ -125,10 +129,29 @@ public static partial class DesktopRefusals
         (RealBug, ToDebug),
         (TestsChange, ToRedReview),
         (DesignChange, ToDesign),
-        (RequirementUnclear, null),
-        (ToolMissing, null),
+        (RequirementUnclear, ToRequirementQuestion),
+        (ToolMissing, ToToolAvailability),
         (Unsettled, null),
     };
+
+    /// <summary>The flow a target starts below the run; null for any other target. Debugging is the parent's or the client's to start.</summary>
+    public static string? FlowOf(string target) => target is ToRequirementQuestion or ToToolAvailability ? target["flow:".Length..] : null;
+
+    /// <summary>The flows the routes can start.</summary>
+    public static IEnumerable<string> FlowsIn(string? routesJson)
+        => ReadRoutes(routesJson)?.Values.Select(FlowOf).OfType<string>().Distinct() ?? Enumerable.Empty<string>();
+
+    // How a flow ended, as its declared outcome. Any other code is no answer.
+    public const string Answered = "answered";
+    public const string Available = "available";
+    public const string Alternative = "alternative";
+    public const string ProceedWithout = "proceed_without";
+    public const string NotAvailable = "not_available";
+    public const string StoppedByPerson = "stopped_by_person";
+
+    /// <summary>Why a tool counts as missing, from the measured facts.</summary>
+    public const string MissingExit127 = "exit_127";
+    public const string MissingCheck = "unavailable_check";
 
     private static bool IsOutcome(string? outcome) => Outcomes.Any(o => o.Outcome == outcome);
 

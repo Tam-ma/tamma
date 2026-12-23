@@ -2315,6 +2315,41 @@
       }
     },
     {
+      "kind": "spawn_sub_workflows",
+      "body": {
+        "stage_id": "refusal_flow",
+        "await_all": true,
+        "children": [
+          {
+            "elsa_instance_id": "inst-tool-1",
+            "bookmark_token": "bm-tool-1",
+            "workflow_id": "tool-availability",
+            "role": "orchestrator",
+            "step": {
+              "stage_id": "plain",
+              "role": "planner",
+              "recommended_tier": "fast",
+              "brief": "A step with no optional fields.",
+              "acceptance_checks": [],
+              "exact_calls": [],
+              "max_retries": 0
+            },
+            "inputs": {
+              "from_run_id": "run-sample-1",
+              "missing_code": "exit_127",
+              "needed_for": "green"
+            }
+          }
+        ],
+        "child_states": [
+          {
+            "child_run_id": "inst-tool-1",
+            "state": "running"
+          }
+        ]
+      }
+    },
+    {
       "kind": "execute",
       "body": {
         "stage_id": "threat-model",
@@ -2806,7 +2841,8 @@
       },
       "protocol_version": "v2",
       "capabilities": [
-        "refusal_dispute"
+        "refusal_dispute",
+        "refusal_flows"
       ],
       "measured_failure": {
         "measured_seq": 11,

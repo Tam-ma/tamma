@@ -72,7 +72,7 @@ public static class BrainFlowValidator
                 needed = Math.Max(needed, BrainEngine.Since(type, name));
             }
             problems.AddRange(FloorProblems(type, activity));
-            if (type == BrainEngine.CodingInitTypeName) problems.AddRange(RefusalRouteProblems(activity));
+            if (type == BrainEngine.CodingInitTypeName) problems.AddRange(RefusalRouteProblems(file, activity));
             if (type == BrainCell.CatalogFlowActivities.InitTypeName && LiteralSpec(activity) is { } spec)
             {
                 needed = Math.Max(needed, BrainCell.CatalogFlowPolicy.RequiredEngine(spec));
@@ -148,17 +148,27 @@ public static class BrainFlowValidator
     /// A route the cell could not follow would send the outcome to the person without a word, so the version is refused.
     /// Whatever the case of its name: Elsa may still read it.
     /// </summary>
-    private static IEnumerable<BrainFlowProblem> RefusalRouteProblems(JsonObject activity)
+    private static IEnumerable<BrainFlowProblem> RefusalRouteProblems(BrainFlowFile file, JsonObject activity)
     {
         foreach (var (name, value) in activity.Where(p => p.Value is not null && string.Equals(p.Key, "refusalRoutes", StringComparison.OrdinalIgnoreCase)))
         {
             if (name != "refusalRoutes" || (value as JsonObject)?["expression"] is not JsonObject expression || expression["type"]?.ToString() != "Literal")
                 yield return new BrainFlowProblem(InvalidRefusalRoutes, "refusalRoutes is a literal text, not a variable or an expression");
             else
+            {
                 foreach (var problem in BrainCell.DesktopRefusals.RouteProblems(expression["value"]?.ToString()))
                     yield return new BrainFlowProblem(InvalidRefusalRoutes, problem);
+                foreach (var id in BrainCell.DesktopRefusals.FlowsIn(expression["value"]?.ToString()).Where(id => !file.Subflows.ContainsKey(id)))
+                    yield return new BrainFlowProblem(InvalidRefusalRoutes, $"requires.flows must list {id}, a target of refusalRoutes");
+            }
         }
     }
+
+    /// <summary>The flows a disputed refusal of this version can start.</summary>
+    internal static IReadOnlySet<string> RefusalFlowsOf(BrainFlowFile file)
+        => ActivitiesIn(JsonNode.Parse(file.Json)?["root"]).Where(a => a["type"]?.ToString() == BrainEngine.CodingInitTypeName)
+            .SelectMany(a => BrainCell.DesktopRefusals.FlowsIn((a["refusalRoutes"] as JsonObject)?["expression"]?["value"]?.ToString()))
+            .ToHashSet(StringComparer.Ordinal);
 
     private static readonly IReadOnlySet<string> s_catalogActivities = new HashSet<string>(StringComparer.Ordinal)
     {

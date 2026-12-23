@@ -219,6 +219,10 @@ public class AdvanceCatalogFlow : CodeActivity
         // Kept apart from the directive, which a cancel or an expiry replaces.
         if (CatalogFlowPolicy.RefusalOf(next) is { } refusal)
             context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropDeliveryRefused] = refusal;
+        // This one transition: a step or an expiry between the choice and the end would be another.
+        if (answered && next.IsTerminal && !TimedOut.GetOrDefault(context)
+            && context.WorkflowInput.TryGetValue(DesktopStepMailbox.InputHumanAnsweredBy, out var by) && DesktopStepMailbox.ExtractString(by) == "user")
+            context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropEndedByPerson] = "true";
         if (next.JustReported is { } reported)
             context.WorkflowExecutionContext.Properties[BrainRunEndEvent.LastReportProperty] = JsonSerializer.Serialize(reported);
         CatalogFlowEvents.RecordSkipped(context, next);

@@ -29,11 +29,16 @@ public static class DesktopRefusalEvents
 
     /// <summary>The bridge takes the support off the run when its client stops declaring it.</summary>
     public static DesktopCodingState WithClientSupport(ActivityExecutionContext context, DesktopCodingState state)
-        => state.RefusalDisputeSupported
-           && context.WorkflowExecutionContext.Properties.TryGetValue(ElsaBrainCellBridgeService.PropRefusalDispute, out var on)
-           && DesktopStepMailbox.ExtractString(on) != "true"
-            ? state with { RefusalDisputeSupported = false }
-            : state;
+    {
+        return state with
+        {
+            RefusalDisputeSupported = state.RefusalDisputeSupported && !TakenOff(ElsaBrainCellBridgeService.PropRefusalDispute),
+            RefusalFlowsSupported = state.RefusalFlowsSupported && !TakenOff(ElsaBrainCellBridgeService.PropRefusalFlows),
+        };
+
+        bool TakenOff(string property)
+            => context.WorkflowExecutionContext.Properties.TryGetValue(property, out var on) && DesktopStepMailbox.ExtractString(on) != "true";
+    }
 
     public static void SetMeasuredFailure(ActivityExecutionContext context, MeasuredFailure? failure)
     {

@@ -15,6 +15,7 @@ public sealed class BrainFlowFacts
     {
         Spec = CatalogFlowPolicy.EffectiveSpecOf(file);
         TargetInputs = BrainFlowSubflows.TargetInputsOf(file);
+        RefusalFlows = BrainFlowValidator.RefusalFlowsOf(file);
         var coded = CodedStepsOf(file.FlowId, protocolVersion: null);
         DeliversChanges = (Spec is null && coded is null) || Spec?.Stages.Any(CatalogFlowPolicy.ReachesOutside) == true || coded?.Any(ReachesOutside) == true;
         _roles = new[] { BrainCellProtocolVersion.V1, BrainCellProtocolVersion.V2, BrainCellProtocolVersion.V3 }
@@ -26,6 +27,9 @@ public sealed class BrainFlowFacts
 
     /// <summary>Of the inputs a caller with a flow per target gives: the ones this flow declares.</summary>
     public List<string> TargetInputs { get; }
+
+    /// <summary>The flows its <c>refusalRoutes</c> can start.</summary>
+    public IReadOnlySet<string> RefusalFlows { get; }
 
     /// <summary>
     /// A stage of this version can change something outside the run's own worktree (a commit, a push, a pull
