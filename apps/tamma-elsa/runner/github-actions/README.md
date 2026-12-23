@@ -10,10 +10,12 @@ workflow that runs on Tamma's own CI (Tamma's own copy under
 | `tamma-agent.yml` | `.github/workflows/tamma-agent.yml` | The `workflow_dispatch` runner Tamma triggers |
 | `scripts/run-claude-code.sh` | `.github/tamma/scripts/run-claude-code.sh` | claude-code provider: install → run |
 | `scripts/run-security-scan.sh` | `.github/tamma/scripts/run-security-scan.sh` | The deterministic security scan (`task=security-scan`) |
-| `scripts/collect-results.sh` | `.github/tamma/scripts/collect-results.sh` | Assembles `.tamma/result.json` |
+| `scripts/collect-results.sh` | `.github/tamma/scripts/collect-results.sh` | Hands the agent's changes (a patch) and its own report to the delivery job |
+| `scripts/deliver-changes.sh` | `.github/tamma/scripts/deliver-changes.sh` | The delivery job: applies the patch, commits, pushes and writes `result.json` |
 | `scripts/check-secret-paths.sh` | `.github/tamma/scripts/check-secret-paths.sh` | Blocks the commit when a secret file is staged |
 | `scripts/secret-paths.v1.json` | `.github/tamma/scripts/secret-paths.v1.json` | Shared secret-file list, copied from tamma-desktop |
 | `tests/check-secret-paths.test.sh` | *(not installed)* | Shell tests for the secret check (run in CI) |
+| `tests/deliver-changes.test.sh` | *(not installed)* | Shell tests for the two jobs, with a scripted agent (run in CI) |
 | `tests/secret-write-guard.test.sh` | *(not installed)* | Shell tests for the agent's secret-file write guard (run in CI) |
 | `result.schema.json` | *(not installed)* | The result contract, pinned to Tamma's parser |
 | `result.example.json` | *(not installed)* | Golden fixture used by `RunnerContractTests` |
@@ -23,13 +25,48 @@ The workflow, the scripts and the installer carry a `# tamma-runner-version:` ma
 workflow refuses to run if the scripts' marker differs from its own — a
 half-upgraded install fails loud instead of running a mismatched contract.
 
+## Two jobs: one works, one pushes (runner 1.26.0+)
+
+| | `tamma-agent` | `tamma-deliver` |
+|---|---|---|
+| Runs | the agent, the tests, the scan | `deliver-changes.sh` only |
+| Token | `contents: read`; it is not stored in the checkout, and the agent's step does not get it | `contents`, `issues` and `pull-requests: write` |
+| Scripts from | the dispatched commit, checked against the pinned hashes | the **default branch**, checked against the pinned hashes |
+| Hands on | `changes.patch` and `agent-report.json` (artifact `tamma-agent-output`, 1 day) | `result.json` (artifact `tamma-result`) |
+
+The delivery job runs no code, script, filter or Git hook of the branch or of
+the patch. It applies the patch to the index of a repository without a working
+tree, checks it for secret files, commits it on the commit the run started
+from, and pushes it. It never forces a push: if the branch moved, nothing is
+delivered.
+
+**The result comes from facts.** The delivery job takes the changed files, the
+commit and the branch from Git, the pull request from GitHub, and the outcome
+from the agent's job. `success` is true only when that job and its agent step
+succeeded and the changes were delivered. The agent's report can make a run
+fail; it can never make one pass. Its log, token count and version are passed
+on as what the agent said about itself. Tamma counts the run as successful only
+when `success` and the workflow run's conclusion both say so, and CI decides
+about the code after that.
+
+The delivery job runs even when the agent's job failed, was cancelled or ran
+out of time, so such a run still reports a result.
+
+**Upgrade.** Every installation must move to 1.26.0: Tamma refuses to dispatch
+any task to an older runner (`RUNNER_OUTDATED`). Install it with
+`POST /api/v1/repos/{owner}/{repo}/runner/install` (`upgrade: true`) or
+`install-runner.sh --upgrade`, merge it into the default branch, and merge the
+default branch into work branches that are still open. Until the default branch
+has the same version as the work branch, the delivery job delivers nothing and
+says so. On self-hosted runners read "Self-hosted runners" below first.
+
 ## Secret files are never committed
 
-Before the commit step commits, `check-secret-paths.sh` checks every staged
+Before the delivery job commits, `check-secret-paths.sh` checks every staged
 path (`git diff --cached --name-only -z`, deletions excluded) against
 `secret-paths.v1.json`. It matches path and file name only and never reads a
-file. If a secret file is staged, nothing is committed or pushed, the commit
-step fails, and `result.json` reports `success: false` with
+file. If a secret file is staged, nothing is committed or pushed, the run
+fails, and `result.json` reports `success: false` with
 `hygiene.workflow_outcome: "blocked-secret"` (step `hygiene-check`, outcome
 `secret-staged`). A blocked run reports counts and omits the changed-file list
 and agent log summary. The contract is tamma-desktop
@@ -60,7 +97,7 @@ GET  /api/v1/repos/{owner}/{repo}/runner           # state: absent | current | d
 POST /api/v1/repos/{owner}/{repo}/runner/install   # body: { "upgrade"?: bool, "force"?: bool }
 ```
 
-The install never pushes to your default branch. It commits the four files as
+The install never pushes to your default branch. It commits the files as
 one commit on a `tamma/runner-<version>` branch and opens a pull request; the
 runner is live once you merge it (`workflow_dispatch` only sees workflows on the
 default branch). The same no-clobber rule as the script applies: `drifted` needs
@@ -93,7 +130,8 @@ dead end this template removes.
 | `ANTHROPIC_API_KEY` | secret | yes, for `claude-code` | The agent's key. Lives only on your runner — Tamma never sends, receives, or logs it |
 | `OPENAI_API_KEY` | secret | no | Passed through for providers that need it |
 | `TAMMA_RUNNER_LABEL` | variable | no | `runs-on` label for self-hosted runners (default `ubuntu-latest`) |
-| `TAMMA_RUNNER_TIMEOUT_MINUTES` | variable | no | Whole-job budget (default `30`) |
+| `TAMMA_PUSH_RUNNER_LABEL` | variable | no | `runs-on` label of the delivery job (default: `TAMMA_RUNNER_LABEL`, then `ubuntu-latest`). Set it on self-hosted runners, see below |
+| `TAMMA_RUNNER_TIMEOUT_MINUTES` | variable | no | Budget of the agent's job (default `30`). The delivery job has its own 15 minutes |
 | `TAMMA_AGENT_TIMEOUT_MINUTES` | variable | no | Agent-step budget (default `25`; keep it below the job budget so collect still runs) |
 | `TAMMA_CLAUDE_CODE_VERSION` | variable | no | Pin the agent CLI (default `latest`; pinning is recommended for reproducible runs) |
 | `TAMMA_CLAUDE_EXTRA_ARGS` | variable | no | Extra `claude` flags, added to the defaults (for example `--model …`). Setting the permission mode or `--settings` here fails the run: the agent must be able to run the app and its tests unattended |
@@ -108,8 +146,19 @@ timing out on a silent run.
 
 ### Self-hosted runners
 
-Set `TAMMA_RUNNER_LABEL`, and make sure the runner image has `git`, `jq`, `node`
-(22+), and ideally `gh`. Without `jq` the run still produces a schema-complete
+**The two jobs need separate machines, or machines made new for each job.** The
+delivery job holds a token that can push. On a machine the agent used before,
+something the agent left running or changed could read that token. Either:
+
+- use ephemeral runners, which take one job and are then thrown away; or
+- set `TAMMA_PUSH_RUNNER_LABEL` to a label that only the delivery job's machines
+  have. `ubuntu-latest` works: the delivery job needs no access to your network
+  beyond GitHub.
+
+GitHub's own runners are new for every job, so nothing is needed there.
+
+Set `TAMMA_RUNNER_LABEL`, and make sure the runner images have `git` (2.38 or
+newer for the delivery job), `jq`, `node` (22+, agent's job only), and ideally `gh`. Without `jq` the run still produces a schema-complete
 `result.json`, but it reports failure with "jq is not installed on this runner".
 Without `gh` the issue comment is skipped (never fatal).
 
@@ -137,17 +186,19 @@ the cleanup; the runner wipes its temp directory at the next job.
    excluded, so an agent that creates it commits it.
 4. Runs the agent for `agent_provider` — `claude-code` today, `mock` for smoke
    tests, and a documented `case` seam for adding others.
-5. Commits and pushes to `branch_name`. **It does not open a pull request**: in a
-   Tamma cycle the PR already exists, so a per-task run only adds commits.
-   An agent that stopped at a provider limit still pushes its work (below).
-6. Always writes `.tamma/result.json`, uploads it as the `tamma-result` artifact
-   (1-day retention), comments on the issue (not for a review or a scan), and fails
-   the run if the agent failed.
+5. Hands the changes over as a patch, with the agent's own report.
+6. The delivery job commits the patch and pushes it to `branch_name`. **It does not
+   open a pull request**: in a Tamma cycle the PR already exists, so a per-task run
+   only adds commits. The work of an agent that stopped at a provider limit is
+   still pushed (below).
+7. The delivery job always writes `result.json`, uploads it as the `tamma-result`
+   artifact (1-day retention), comments on the issue (not for a review or a scan),
+   and fails the run if the agent failed.
 
 ## Review runs (`task=review`, runner 1.2.0+)
 
-A review is a separate job, `tamma-review`, with `contents: read`, no stored git
-credentials, and no commit step. The agent gets only the Read, Grep and Glob
+A review runs in the agent's job, which can only read, and the delivery job
+commits nothing for it. The agent gets only the Read, Grep and Glob
 tools, and they read only the checkout.
 
 - **The branch under review is data only.** Tamma dispatches a review (and a
@@ -162,9 +213,9 @@ tools, and they read only the checkout.
   with those hashes before it runs anything. On a mismatch nothing runs: the
   review is unreadable and the scan is unavailable. If you change a script on
   purpose, put its new hash in `tamma-agent.yml` in the same commit.
-- **Protect the base branch.** The implement job's token can write to the
+- **Protect the base branch.** The delivery job's token can write to the
   repository. It cannot change workflow files, so it cannot change the pinned
-  hashes, but on an unprotected base branch it can push other files. Add a
+  hashes, but on an unprotected base branch it could push other files. Add a
   branch protection rule or ruleset on every branch pull requests target, so
   that `github-actions[bot]` cannot push to it and changes arrive by pull
   request only. The hash check stops a changed script from running; branch
@@ -175,7 +226,7 @@ tools, and they read only the checkout.
   `blockReadsOutsideWorkingDirectories` (claude-code 2.1.257 or newer; an older
   CLI fails the review), gives no blanket read approval, and denies `/proc`,
   the home directory's dot-directories and the runner temp directory by rule.
-- **Secrets are removed from the result.** Before `result.json` is uploaded,
+- **Secrets are removed from the report.** Before the agent's job hands its report over,
   `collect-results.sh` removes the value of every environment variable whose
   name contains KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL (8
   characters or longer; also its base64 form) from the verdict, the scan
@@ -200,13 +251,6 @@ tools, and they read only the checkout.
 - **Read-only proof.** The run fails if `HEAD` moved, the working tree changed, or
   the branch head on GitHub is no longer the commit the review started from.
 
-**Upgrade before reviews run.** Tamma refuses to dispatch a review to a base
-branch whose runner is older than 1.2.0 (`RUNNER_OUTDATED`): a 1.0.0 runner
-treats every task as "implement" and pushes, and a 1.1.0 runner runs the scripts
-of the branch under review. Upgrade with
-`POST /api/v1/repos/{owner}/{repo}/runner/install` (`upgrade: true`) or
-`install-runner.sh --upgrade`.
-
 ## Review panel
 
 Tamma's cycle runs one review run per panel member, one after the other:
@@ -217,7 +261,7 @@ on the pull request; the runner does not comment for a review.
 
 ## Security scan runs (`task=security-scan`, runner 1.2.0+)
 
-A scan runs in the same read-only job as a review. No agent runs and no agent key
+A scan runs in the agent's job, which can only read. No agent runs and no agent key
 is in the scan step's environment. `run-security-scan.sh` scans what the branch
 adds on top of `origin/<baseBranch>`:
 
@@ -271,9 +315,9 @@ also names the commit that was scanned. The runner and Tamma both check that the
 branch is still at that commit; a report for another commit is not used, and the
 scan is unavailable.
 
-**When the base branch's runner is older than 1.2.0** Tamma cannot scan or
+**When the base branch's runner is older than 1.26.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.25.0 to enable code review and security scan" with the upgrade
+runner to 1.26.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -281,11 +325,11 @@ issue to a person.
 
 A reproduction run in the debug flows (`tester / write-regression-test` and `tester / generate-test-data`, dispatched as `task=implement`) gets its own instructions: reproduce the defect, change only tests and test data, and leave the new test failing. The generic "run the repo's tests and make them pass" step does not apply to it.
 
-Runner 1.8.0 adds `task=investigate`, a read-only run for the debug flows (`debug-by-environment`, `debug-without-data`). The checkout keeps no git token and nothing is committed or pushed; the agent's answer is `.tamma/report.json`. The API refuses to dispatch it to an older runner, which would push.
+Runner 1.8.0 adds `task=investigate`, a read-only run for the debug flows (`debug-by-environment`, `debug-without-data`). Nothing is committed or pushed; the agent's answer is `.tamma/report.json`.
 
 Runner 1.7.0 can review the repository's default branch itself (`branch_name` equal to the base branch). There is no diff, so the agent reads the checkout. Final acceptance on a split parent uses this; the API allows it only when the platform confirms the ref is the default branch.
 
-A dispatch that specifies a coding role and action needs runner 1.5.0 or later on the dispatched ref. The API renders the tenant's prompt and sends it inside the existing plan input. Update the runner as a set, then sync existing work branches with their base before retrying. Runs that omit both fields retain their existing version requirements.
+For a dispatch that specifies a coding role and action, the API renders the tenant's prompt and sends it inside the existing plan input.
 
 ## Dependency runs (`task=deps-scan` / `deps-apply`, runner 1.6.0+)
 
@@ -293,8 +337,7 @@ The `dependency-updates` flow asks the agent for a structured report at
 `.tamma/report.json`. `collect-results.sh` passes it back as `report`: only from a
 successful run, only when the file is exactly one JSON object of at most 64 KB
 (compact), and never when it holds a runner secret anywhere (keys included).
-`deps-scan` only reads: its checkout keeps no credentials and nothing it changed
-is committed or pushed. An older runner sends no report, so the flow fails closed.
+`deps-scan` only reads: nothing it changed is committed or pushed.
 
 ## Database runs (`task=db-read` / `db-dry-run` / `db-write` / `db-apply`, runner 1.9.0+)
 
@@ -305,12 +348,11 @@ NAME of a repository secret that starts with `TAMMA_DB_` (for example
 `TAMMA_DB_CREDENTIAL`; any other name gives an empty value. Add one secret per
 environment under the repository's Actions secrets.
 
-These tasks, and `review-migration`, run in the read-only `tamma-review` job:
-the checkout keeps no git token, nothing is committed or pushed, and the runner
-posts no issue comment. The agent writes counts to `.tamma/report.json`, never
+For these tasks, and `review-migration`, nothing is committed or pushed, and the
+runner posts no issue comment. The agent writes counts to `.tamma/report.json`, never
 row values. `TAMMA_DB_CREDENTIAL` is redacted from logs like every other
-secret-named variable. `write-migration` runs in the normal job and pushes the
-migration files to its `tamma/` branch.
+secret-named variable. The files of `write-migration` are pushed
+ to its `tamma/` branch.
 
 The project's database needs its own backups. Before a write or a migration in
 staging or prod the agent reports the newest backup; without one from the last
@@ -330,7 +372,8 @@ base. `plan_json` carries `resolvePrompt` and `baseBranch`. The run:
 3. Fails, and pushes nothing, when a conflicted file is missing from the report,
    is marked `unsure`, or still has conflict markers. The reason is in the run's
    `agent-error.txt`; Tamma hands the branch to a person.
-4. Otherwise stages the files and the commit step pushes the merge commit.
+4. Otherwise hands the changes over. The delivery job works out the conflicting files
+   itself, checks the same things again, and pushes the merge commit.
 
 ## The merge is for the commit that was judged
 
@@ -366,7 +409,7 @@ Tamma sends exactly seven `workflow_dispatch` inputs — `issue_number`, `task`,
 strings also uploads `tamma-exact-check` (see "Exact strings").
 
 Three copies of that key set exist: this schema, `TAMMA_RESULT_KEYS` in
-`collect-results.sh`, and the `AgentResultArtifact` record in C#.
+`deliver-changes.sh`, and the `AgentResultArtifact` record in C#.
 `RunnerContractTests` (`Tamma.Activities.Tests/AgentDispatch/`) asserts all three
 agree, plus that the workflow's declared inputs equal what
 `AgentDispatchService.BuildDispatchInputs` sends and that the installed copies are
@@ -375,16 +418,19 @@ byte-identical to the files here. Changing one side alone fails Tamma's build.
 ## Security posture
 
 - Agent keys are repo secrets: they never leave the runner, and Tamma never sees them.
-  `collect-results.sh` removes secret values from the result before upload.
-- Review and scan jobs run the base branch's scripts only when they match the
-  hashes pinned in `tamma-agent.yml`. Protect the base branch from pushes by
+  `collect-results.sh` removes secret values from the report before upload.
+- The agent's job runs the dispatched commit's scripts and the delivery job the
+  default branch's, both only when they match the hashes pinned in
+  `tamma-agent.yml`. Protect the base branch from pushes by
   `github-actions[bot]` as well.
-- The artifact is **metadata only** — paths, counts, a log tail. Never source.
+- The `tamma-result` artifact is **metadata only** — paths, counts, a log tail. Never
+  source. The patch is in `tamma-agent-output`, which stays in your repository's own
+  artifacts for a day; Tamma does not read it.
 - Tamma's inputs (`plan_json` above all) are attacker-shaped text and are passed to
   every `run:` block through `env:`, never interpolated into a shell body.
-- Job permissions are `contents: write`, `pull-requests: write`, `issues: write` —
-  nothing else. A review or scan job gets `contents: read` and
-  `pull-requests: read` only.
+- The agent's job gets `contents: read`. Only the delivery
+  job gets `contents: write`, `pull-requests: write` and `issues: write`, and it runs
+  nothing of the branch.
 - Only the small `tamma-channel` job may request a GitHub OIDC token
   (`id-token: write`). It runs no repository code (it fetches only the pinned
   `tamma-channel.sh`) and hands the agent's job a single-use ticket that is good
@@ -444,9 +490,9 @@ alternative, the person's words (one line, at most 1,000 characters).
 
 Each step writes `<phase> <epoch ms>` to `$RUNNER_TEMP/tamma-phases` when it
 starts: `setup` (the first step, before checkout and the install check),
-`prepare`, `agent`, `scan`
-and `push`. `collect-results.sh` adds `collect` and
-reports `phases` in `result.json`, in order: a phase lasts until the next mark,
+`prepare`, `agent` and `scan`. `collect-results.sh` adds `collect`, and the delivery
+job adds `push`, the time it measured itself, in the place before `collect`.
+`result.json` reports them as `phases`: a phase lasts until the next mark,
 and `collect` lasts until the result is assembled (its redaction pass is not counted). A skipped step has no entry; its
 time is in the phase before it. The agent runs the tests inside `agent`. A mark
 file that is missing, has an unknown line, or goes back in time gives `null`.
@@ -611,8 +657,8 @@ program to show exactly as written (port of tamma-desktop #574, round 5). The
 verifier only reads the change, so the runner shows each string at runtime.
 
 A review holds the agent key and reads untrusted code, so it runs nothing. The
-check runs the branch's code, so it runs last, in the step `Check exact
-strings` (`run-claude-code.sh --exact-check`): after the result is uploaded and
+check runs the branch's code, so it runs last in the agent's job, in the step `Check exact
+strings` (`run-claude-code.sh --exact-check`): after the report is handed over and
 after every step that holds a secret, with no secret in its environment. Its
 tests cannot reach a key or change the review's result. It runs only when the
 review succeeded and the plan has strings (at most 50). It:
@@ -719,7 +765,7 @@ runner needs no open port.
    two minutes.
 3. In the agent's job, `Open Tamma channel` starts the channel in the background
    with that ticket (passed in a private file the channel reads and deletes),
-   and `Close Tamma channel` closes it after the result is uploaded and waits
+   and `Close Tamma channel` closes it after the report is handed over and waits
    until it has ended, before the exact-string check runs the branch's code.
 4. The socket's first message is `auth` with the ticket (never in the URL).
    GitHub shows a step's inputs in the job log, so a ticket opens one socket
