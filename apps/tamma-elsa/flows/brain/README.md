@@ -172,11 +172,15 @@ work goes on. Without it, or for a client without `refusal_dispute`, a refusal c
 | `real_bug` | `flow:desktop-debug` |
 | `tests_change` | `stage:red_review` |
 | `design_change` | `stage:design` |
-| `requirement_unclear`, `tool_missing`, `unsettled` | none yet |
+| `requirement_unclear` | `flow:requirement-question` |
+| `tool_missing` | `flow:tool-availability` |
+| `unsettled` | none |
 
 - An outcome that is left out goes to the person. The code decides which outcomes the measurements allow; a route cannot add one.
 - A version with an unknown outcome or target, an empty object, or a variable or expression instead of a literal is refused
   (`invalid_refusal_routes`).
+- `requirement-question` and `tool-availability` must also be in `requires.flows`, or the version is refused with the same code. So publish and
+  switch them on before a `desktop-coding` version that routes to them. `desktop-debug` is not a child, so it is not listed.
 
 The rules of a dispute are in [the bridge document](../../../../docs/architecture/brain-cell-bridge.md#a-refusal-can-be-disputed-engine-22).
 

@@ -38,12 +38,20 @@ public class DesktopCodingDisputeBridgeTests
     private static readonly List<string> Older = new() { BrainCellCapabilities.RedTestsEdited };
     private ServiceProvider _provider = null!;
 
+    private sealed class MovedTime : TimeProvider
+    {
+        public TimeSpan Ahead { get; set; }
+        public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Ahead;
+    }
+
+    private MovedTime _time = null!;
+
     [SetUp]
     public async Task SetUp()
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<TimeProvider>(_time = new());
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         services.AddSingleton<ICellCapabilityPolicy>(CellCapabilityPolicy.Desktop);
         services.AddSingleton<WorkflowSeedReadiness>();
@@ -366,6 +374,456 @@ public class DesktopCodingDisputeBridgeTests
         Execute(await NextAsync(r, P.Green, Dispute(id, Verification(id, D.Lifted, D.BlobEqual, D.RefusalWrong))), P.Refactor);
     }
 
+    // ── the flows a refusal can start ───────────────────────────────────
+
+    private const string ToolFlow = "tool-availability", QuestionFlow = "requirement-question", FlowStage = "refusal_flow";
+    private const string FlowRoutes = """
+        {"refusal_agreed":"same_stage","requirement_unclear":"flow:requirement-question","tool_missing":"flow:tool-availability"}
+        """;
+    private static readonly List<string> WithFlows = Capable.Append("refusal_flows").ToList();
+
+    /// <summary>Made up: one step whose result is how the flow ends, or a question first. After <c>ask_next</c> a second step says how it ends.</summary>
+    private static BrainFlowFile Made(string id, string codes, string inputs, string stop = "complete")
+    {
+        var all = codes.Split(' ');
+        JsonObject End(string code) => new() { ["end"] = code };
+        var routes = new JsonObject(all.Select(c => KeyValuePair.Create(c, (JsonNode?)End(c))))
+        {
+            ["give_up"] = "escalate", ["failed"] = "escalate",
+            ["ask"] = new JsonObject { ["ask"] = new JsonObject { ["choices"] = new JsonObject { ["yes"] = End(all[^1]), ["no"] = "halt" } } },
+            ["ask_next"] = new JsonObject { ["ask"] = new JsonObject { ["answers"] = "orchestrator", ["choices"] = new JsonObject { ["on"] = new JsonObject { ["goto"] = "close" } } } },
+        };
+        routes["ask_twice"] = new JsonObject { ["ask"] = new JsonObject { ["choices"] = new JsonObject { ["on"] = "next" } } };
+        var spec = new JsonObject
+        {
+            ["outcomes"] = new JsonObject(all.Select(c => KeyValuePair.Create(c, (JsonNode?)(c == all[^1] ? stop : "complete")))),
+            ["stages"] = new JsonArray(new JsonObject
+            {
+                ["stage_id"] = "look", ["title"] = "Look", ["role"] = "developer", ["kind"] = "work", ["max_retries"] = 0,
+                ["result"] = JsonSerializer.SerializeToNode(all.Append("give_up").Append("ask").Append("ask_next").Append("ask_twice")), ["routes"] = routes,
+            }, new JsonObject
+            {
+                ["stage_id"] = "confirm", ["title"] = "Confirm", ["role"] = "developer", ["kind"] = "gate",
+                ["routes"] = new JsonObject { ["pass"] = "next", ["denied"] = "halt", ["timed_out"] = stop == "complete" ? "halt" : End(all[^1]) },
+            }, new JsonObject
+            {
+                ["stage_id"] = "close", ["title"] = "Close", ["role"] = "developer", ["kind"] = "work", ["max_retries"] = 0,
+                ["result"] = JsonSerializer.SerializeToNode(all), ["routes"] = new JsonObject(all.Select(c => KeyValuePair.Create(c, (JsonNode?)End(c)))),
+            }),
+        };
+        var contract = JsonSerializer.Serialize(new
+        {
+            inputs = inputs.Split(' ').Select(i => new { name = i, meaning = "Made up.", required = true }),
+            outputs = new[] { new { name = "result", meaning = "How it ended.", codes = all } },
+        });
+        return SampleSubFlows.File(id, spec.ToJsonString(), contract, change: json => json["requires"]!["engine"] = ">=22");
+    }
+
+    private static BrainFlowFile Tool(string stop = "complete") => Made(ToolFlow, "available alternative not_available proceed_without stopped_by_person", "tool why needed_for checks from_run_id missing_code", stop);
+    private static BrainFlowFile Question() => Made(QuestionFlow, "answered declined", "question_code question subject_refs from_run_id");
+
+    private static BrainFlowFile CodingWithFlows()
+    {
+        var coding = CodingWithRoutes(FlowRoutes);
+        var root = JsonNode.Parse(coding.Json)!;
+        var flows = root["requires"]!["flows"] as JsonObject ?? new JsonObject();
+        root["requires"]!["flows"] = flows;
+        (flows[ToolFlow], flows[QuestionFlow]) = ("^1.0.0", "^1.0.0");
+        return BrainFlowCatalog.Parse(root.ToJsonString(), coding.Path);
+    }
+
+    private Task SeedFlowsAsync(params BrainFlowFile[] children)
+        => SampleFlowCell.SeedAsync(_provider, SampleFlowCell.Flows.Where(f => f.FlowId != P.WorkflowId).Append(CodingWithFlows()).Concat(children).ToArray());
+
+    private void SwitchOff(string id)
+    {
+        var store = _provider.GetRequiredService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>();
+        store.Activate(store.Active! with { Index = store.Active.Index with { Disabled = new HashSet<string> { id } } });
+    }
+
+    private static StepReceipt ToolDispute(string id) => Dispute(id, Verification(id, D.Upheld, D.CommandNotFound, D.RefusalAgreed, D.ToolMissing));
+
+    /// <summary>Takes a run at green to the question about its missing tool, and picks that.</summary>
+    private async Task<InternalCellDirectiveResponse> ToolMissingAsync(InternalCellDirectiveResponse green, AnsweredBy by = AnsweredBy.Auto)
+    {
+        var r = await NextAsync(green, P.Green, Edited(10));
+        r = await NextAsync(r, P.Green, ToolDispute(Execute(r, P.Green).Refusal!.RefusalId));
+        return Value(await AnswerAsync(r, D.ToolMissing, by));
+    }
+
+    private async Task<InternalCellDirectiveResponse> GreenAsync(InternalCellStartRequest? start = null)
+        => await ToGreenAsync(Value(await Bridge(b => b.StartAsync(start ?? Start(P.WorkflowId, WithFlows), default))));
+
+    private static InternalChildSpawn Spawned(InternalCellDirectiveResponse r)
+    {
+        var body = r.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
+        body.StageId.Should().Be(FlowStage);
+        return body.Children.Single();
+    }
+
+    private static StepReceipt Look(string result) => new() { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Result = result };
+
+    private static InternalCellDirectiveResponse At(InternalChildSpawn c) => new()
+    {
+        ElsaInstanceId = c.ElsaInstanceId, BookmarkToken = c.BookmarkToken, WorkflowVersion = "x", PackVersion = "x", Decision = new InternalCellDecision.Execute(c.Step),
+    };
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> JoinAsync(InternalCellDirectiveResponse parent, string childId, ChildOutcome outcome)
+        => Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = parent.ElsaInstanceId, BookmarkToken = parent.BookmarkToken, StepSeq = 1, StageId = FlowStage,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Result = "available" },
+            Children = new() { new InternalChildResult { ElsaInstanceId = childId, Outcome = outcome } },
+        }, default));
+
+    private async Task<InternalCellDirectiveResponse> FlowEndsAsync(InternalCellDirectiveResponse parent, string result, ChildOutcome outcome = ChildOutcome.Completed)
+    {
+        var child = Spawned(parent);
+        await NextAsync(At(child), "look", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Result = result });
+        return Value(await JoinAsync(parent, child.ElsaInstanceId, outcome));
+    }
+
+    [Test]
+    public void A_version_that_routes_to_a_flow_lists_it_in_its_requires()
+    {
+        Problems(CodingWithRoutes(FlowRoutes)).Should().Contain(BrainFlowValidator.InvalidRefusalRoutes);
+        Problems(CodingWithFlows()).Should().Equal(Problems(SampleFlowCell.Flow(P.WorkflowId)));
+    }
+
+    [TestCase("available", ChildOutcome.Completed, true)]
+    [TestCase("proceed_without", ChildOutcome.Completed, true)]
+    [TestCase("give_up", ChildOutcome.Escalated, false)]
+    public async Task A_missing_tool_starts_its_flow_and_the_run_goes_on_at_the_same_stage(string result, ChildOutcome outcome, bool noted)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var child = Spawned(r);
+        child.WorkflowId.Should().Be(ToolFlow);
+        child.Inputs.Should().Contain("needed_for", "green").And.Contain("missing_code", "exit_127").And.ContainKey("from_run_id").And.HaveCount(3);
+        // A client that restarts finds the flow under its run.
+        var run = (await ActiveAsync()).Runs.Should().ContainSingle().Subject;
+        (run.StageId, run.WaitingFor, run.Children!.Single().ElsaInstanceId).Should().Be((FlowStage, "children", child.ElsaInstanceId));
+        var stored = await StoredAsync(child.ElsaInstanceId);
+        JsonSerializer.Serialize(stored).Should().NotContain(ClaimText).And.NotContain("Export the orders");
+
+        r = await FlowEndsAsync(r, result, outcome);
+        var step = Execute(r, P.Green);
+        if (noted) step.Brief.Should().Contain(result);
+        step.Refusal!.DisputeAllowed.Should().BeFalse();
+        Execute(await NextAsync(r, P.Green, Passing(P.Green, 41)), P.Refactor);
+    }
+
+    [Test]
+    public async Task Not_available_asks_the_person()
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await FlowEndsAsync(await ToolMissingAsync(await GreenAsync()), "not_available");
+        Wait(r).ReasonCode.Should().Be(P.RefusalDisputed);
+        (await AnswerAsync(r, D.RefusalAgreed, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        Execute(Value(await AnswerAsync(r, D.ToolMissing, AnsweredBy.User)), P.Green);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task A_flow_that_waits_for_the_person_shows_its_question_and_its_cancel_is_a_normal_retry(bool cancelled)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var child = Spawned(r);
+        var asked = await NextAsync(At(child), "look", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Result = "ask" });
+        asked.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
+        (await ActiveAsync()).Runs.Single().Children!.Single().WaitingFor.Should().Be("human");
+        if (cancelled) Value(await Bridge(b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run", Caller = Caller(), ElsaInstanceId = child.ElsaInstanceId }, default)));
+        else Value(await AnswerAsync(asked, "no", AnsweredBy.User));
+        Execute(Value(await JoinAsync(r, child.ElsaInstanceId, ChildOutcome.Halted)), P.Green);
+    }
+
+    /// <summary>Only the person's choice that itself ends the flow makes it their stop: no answer before a step or an expiry does.</summary>
+    [TestCase("ask", "yes", AnsweredBy.User, null, true)]
+    [TestCase(null, null, null, "look", false)]
+    [TestCase("ask_next", "on", AnsweredBy.User, "close", false)]
+    [TestCase("ask_next", "on", AnsweredBy.Auto, "close", false)]
+    public async Task A_stop_ends_the_run_only_when_the_person_gave_it(string? question, string? choice, AnsweredBy? by, string? stoppedAt, bool ends)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var at = At(Spawned(r));
+        if (question is not null) at = Value(await AnswerAsync(await NextAsync(at, "look", Look(question)), choice!, by!.Value));
+        if (stoppedAt is not null) await NextAsync(at, stoppedAt, Look("stopped_by_person"));
+        r = Value(await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Completed));
+        if (ends) r.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+        else Execute(r, P.Green);
+    }
+
+    /// <summary>The person answered the first question; the second ran out, and that is what ended the flow.</summary>
+    [Test]
+    public async Task A_question_that_runs_out_after_the_persons_answer_is_no_stop_of_theirs()
+    {
+        await SeedFlowsAsync(Tool(stop: "escalate"), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var second = Value(await AnswerAsync(await NextAsync(At(Spawned(r)), "look", Look("ask_twice")), "on", AnsweredBy.User));
+        _time.Ahead = TimeSpan.FromDays(400);
+        // Too late, so this answer is not one.
+        await AnswerAsync(second, "approve", AnsweredBy.User);
+        var ended = await StoredAsync(second.ElsaInstanceId);
+        DesktopStepMailbox.Read(ended.Properties[DesktopStepMailbox.DirectiveProperty])!.FlowOutcome.Should().Be("stopped_by_person");
+        DesktopEventLedger.ReadEvents(ended).Should().Contain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
+        _time.Ahead = TimeSpan.Zero;
+        Execute(Value(await JoinAsync(r, second.ElsaInstanceId, ChildOutcome.Escalated)), P.Green);
+    }
+
+    /// <summary>A coding child starts only its refusal flows, so what else its version lists does not stop the issue run, as before.</summary>
+    [Test]
+    public async Task Another_flow_the_coding_version_lists_does_not_stop_the_issue_run()
+    {
+        var coding = JsonNode.Parse(CodingWithFlows().Json)!;
+        coding["requires"]!["flows"]!["sample-absent"] = "^1.0.0";
+        await SampleFlowCell.SeedAsync(_provider, SampleFlowCell.Flows.Where(f => f.FlowId != P.WorkflowId)
+            .Append(BrainFlowCatalog.Parse(coding.ToJsonString())).Append(Tool()).Append(Question()).ToArray());
+        (await Bridge(b => b.StartAsync(Start(P.WorkflowId, WithFlows), default))).Error.Should().Be("subflow_unavailable");
+        Spawned(await ToolMissingAsync((await ChildAtGreenAsync(WithFlows)).Child)).WorkflowId.Should().Be(ToolFlow);
+    }
+
+    /// <summary>The rule every flow has: what it lists in <c>requires.flows</c> must be there and switched on.</summary>
+    [TestCase(P.WorkflowId)]
+    [TestCase(C.RootWorkflowId)]
+    public async Task A_run_does_not_start_while_a_flow_it_routes_to_is_off_or_missing(string workflowId)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        SwitchOff(ToolFlow);
+        (await Bridge(b => b.StartAsync(Start(workflowId, WithFlows), default))).Error.Should().Be("WORKFLOW.NOT_AVAILABLE");
+        await SeedFlowsAsync(Question());
+        (await Bridge(b => b.StartAsync(Start(workflowId, WithFlows), default))).Error.Should().Be("subflow_unavailable");
+    }
+
+    /// <summary>What only the flow needs of a client is no reason to refuse the coding run of one that never starts it.</summary>
+    [Test]
+    public async Task What_the_flow_needs_of_a_client_does_not_stop_an_older_one()
+    {
+        var tool = Tool();
+        var json = JsonNode.Parse(tool.Json)!;
+        var spec = json["customProperties"]!["tamma:catalogSpec"]!;
+        var parsed = JsonNode.Parse(spec.GetValueKind() == JsonValueKind.String ? spec.GetValue<string>() : spec.ToJsonString())!;
+        parsed["stages"]![0]!["read_only"] = true;
+        json["customProperties"]!["tamma:catalogSpec"] = spec.GetValueKind() == JsonValueKind.String ? parsed.ToJsonString() : parsed;
+        await SeedFlowsAsync(BrainFlowCatalog.Parse(json.ToJsonString()), Question());
+        // It has the flows, but not what this one needs.
+        foreach (var (capabilities, starts) in new[] { (Older, false), (WithFlows, false), (WithFlows.Append(BrainCellCapabilities.ReadOnlySteps).ToList(), true) })
+        {
+            var start = Start(P.WorkflowId, capabilities);
+            var green = await GreenAsync(start);
+            if (!BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.RefusalDispute)) continue;
+            var r = await ToolMissingAsync(green, AnsweredBy.User);
+            if (starts) Spawned(r); else Execute(r, P.Green);
+        }
+    }
+
+    [Test]
+    public async Task A_client_without_the_capability_keeps_the_persons_decision()
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await NextAsync(await GreenAsync(Start(P.WorkflowId, Capable)), P.Green, Edited(10));
+        r = await NextAsync(r, P.Green, ToolDispute(Execute(r, P.Green).Refusal!.RefusalId));
+        (await AnswerAsync(r, D.ToolMissing, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        Execute(Value(await AnswerAsync(r, D.ToolMissing, AnsweredBy.User)), P.Green);
+    }
+
+    [Test]
+    public async Task A_coding_child_starts_the_flow_too()
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var (parent, green) = await ChildAtGreenAsync(WithFlows);
+        var c = await ToolMissingAsync(green);
+        var flow = Spawned(c);
+        (await StoredAsync(flow.ElsaInstanceId)).Properties[ElsaBrainCellBridgeService.PropDepth].ToString().Should().Be("3");
+        var listed = (await ActiveAsync()).Runs.Should().ContainSingle().Subject;
+        listed.ElsaInstanceId.Should().Be(parent.ElsaInstanceId);
+        listed.Children!.Single().Children!.Single().ElsaInstanceId.Should().Be(flow.ElsaInstanceId);
+        c = await FlowEndsAsync(c, "alternative");
+        Execute(c, P.Green).Brief.Should().Contain("alternative");
+        Execute(await NextAsync(c, P.Green, Passing(P.Green, 41)), P.Refactor);
+    }
+
+    [Test]
+    public async Task A_flow_that_runs_out_of_time_is_a_normal_retry()
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var child = Spawned(r);
+        Value(await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken,
+            ResumeState = ResumeState.Interrupted, Expired = true,
+        }, default)));
+        Execute(Value(await JoinAsync(r, child.ElsaInstanceId, ChildOutcome.Halted)), P.Green);
+    }
+
+    /// <summary>On the third level nothing more can start, so the outcome is the person's.</summary>
+    [Test]
+    public async Task A_coding_run_on_the_last_level_leaves_the_outcome_to_the_person()
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var root = Value(await Bridge(b => b.StartAsync(Start(C.RootWorkflowId, WithFlows), default)));
+        using (var scope = _provider.CreateScope())
+        {
+            var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(root.ElsaInstanceId);
+            var state = await client.ExportStateAsync();
+            state.Properties[ElsaBrainCellBridgeService.PropLevel] = "2";
+            await client.ImportStateAsync(state);
+        }
+        var parent = await NextAsync(root, C.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        var spawned = parent.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        var r = await NextAsync(await ToGreenAsync(At(spawned)), P.Green, Edited(10));
+        r = await NextAsync(r, P.Green, ToolDispute(Execute(r, P.Green).Refusal!.RefusalId));
+        (await AnswerAsync(r, D.ToolMissing, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        Execute(Value(await AnswerAsync(r, D.ToolMissing, AnsweredBy.User)), P.Green);
+    }
+
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public async Task A_client_that_can_no_longer_run_the_flow_ends_it_with_the_refusal_standing(bool child, bool disputes)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var start = Start(child ? C.RootWorkflowId : P.WorkflowId, WithFlows);
+        var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(start)).Child : await GreenAsync(start));
+        var flow = Spawned(r);
+        await Bridge(b => b.StartAsync(Start(start.WorkflowId, disputes ? Capable : Older, runId: start.RunId), default));
+        (await StoredAsync(flow.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+        var run = (await ActiveAsync()).Runs.Single();
+        var coding = child ? run.Children!.Single() : run;
+        (coding.ElsaInstanceId, coding.StageId, coding.WaitingFor).Should().Be((r.ElsaInstanceId, P.Green, "step"));
+    }
+
+    /// <summary>While the flow runs, the client names the flow's run and not the coding run.</summary>
+    [TestCase(false, false, false)]
+    [TestCase(false, true, false)]
+    [TestCase(true, false, false)]
+    [TestCase(true, true, false)]
+    [TestCase(false, false, true)]
+    [TestCase(false, true, true)]
+    [TestCase(true, false, true)]
+    [TestCase(true, true, true)]
+    public async Task A_request_to_the_flow_without_the_capability_ends_the_flow(bool child, bool answers, bool disputes)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var start = Start(child ? C.RootWorkflowId : P.WorkflowId, WithFlows);
+        var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(start)).Child : await GreenAsync(start));
+        var flow = At(Spawned(r));
+        var now = disputes ? Capable : Older;
+        if (answers)
+        {
+            var asked = await NextAsync(flow, "look", Look("ask"));
+            // Another seat ends nothing.
+            var other = new InternalCaller { TenantId = "tenant-a", SeatId = "seat-2", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+            (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run", Caller = other, ElsaInstanceId = asked.ElsaInstanceId, BookmarkToken = asked.BookmarkToken,
+                WaitId = Wait(asked).WaitId, Choice = "yes", AnsweredBy = AnsweredBy.User, Capabilities = now,
+            }, default))).StatusCode.Should().Be(404);
+            (await StoredAsync(asked.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
+            // As for any child that was cancelled: how it ended.
+            Value(await AnswerAsync(asked, "yes", AnsweredBy.User, now)).Decision
+                .Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.Code.Should().Be(HaltCode.Cancelled);
+        }
+        else
+        {
+            var refused = await SendAsync(flow, "look", Look("available"), now);
+            (refused.StatusCode, refused.Error).Should().Be((409, "instance_finished"));
+        }
+        (await StoredAsync(flow.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+        var run = (await ActiveAsync()).Runs.Single();
+        var coding = child ? run.Children!.Single() : run;
+        (coding.ElsaInstanceId, coding.StageId, coding.WaitingFor).Should().Be((r.ElsaInstanceId, P.Green, "step"));
+    }
+
+    /// <summary>The request dies after the support was taken off and before the flow was cancelled.</summary>
+    [TestCase("available", true)]
+    [TestCase("not_available", true)]
+    [TestCase("available", false)]
+    [TestCase("not_available", false)]
+    public async Task What_the_flow_brings_after_a_cut_off_request_does_not_count(string result, bool disputes)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        await CutOffAsync(r, disputes ? Capable : Older);
+        r = await FlowEndsAsync(r, result);
+        Execute(r, P.Green).Brief.Should().NotContain("available");
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task A_cut_off_request_sent_again_finishes_what_it_began(bool toTheFlow)
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        var flow = At(Spawned(r));
+        await CutOffAsync(r, Capable);
+        (await StoredAsync(flow.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
+        await SendAsync(toTheFlow ? flow : r, toTheFlow ? "look" : FlowStage, Look("available"), Capable);
+        (await StoredAsync(flow.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+        (await ActiveAsync()).Runs.Single().StageId.Should().Be(P.Green);
+    }
+
+    [Test]
+    public async Task A_question_left_open_by_a_cut_off_request_ends_with_the_next_one()
+    {
+        var r = await AskedAsync(Capable);
+        await CutOffAsync(r, Older);
+        Execute(await NextAsync(r, P.Green, Edited(30), Older), P.Green).Refusal.Should().BeNull();
+    }
+
+    /// <summary>Every request locks a parent before its child, so none waits for one that waits for it.</summary>
+    [Test]
+    public async Task Requests_to_the_run_and_its_flow_at_once_all_end()
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync((await ChildAtGreenAsync(WithFlows)).Child);
+        var flow = At(Spawned(r));
+        var all = Enumerable.Range(0, 4).SelectMany(_ => new[]
+        {
+            Task.Run(() => SendAsync(flow, "look", Look("available"), Older)),
+            Task.Run(() => SendAsync(r, FlowStage, Look("available"), Older)),
+            Task.Run(() => JoinAsync(r, flow.ElsaInstanceId, ChildOutcome.Halted)),
+        });
+        await Task.WhenAll(all).WaitAsync(TimeSpan.FromSeconds(30));
+        (await StoredAsync(flow.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+        (await ActiveAsync()).Runs.Single().Children!.Single().StageId.Should().Be(P.Green);
+    }
+
+    private async Task CutOffAsync(InternalCellDirectiveResponse r, List<string> capabilities)
+    {
+        using var scope = _provider.CreateScope();
+        var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+        bridge.AfterSupportTakenOffForTesting = () => throw new OperationCanceledException();
+        var cut = () => bridge.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+            StepSeq = 1, StageId = FlowStage, Receipt = Look("available"), Capabilities = capabilities,
+        }, default);
+        await cut.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Test]
+    public async Task Cancelling_the_run_ends_the_flow_it_started()
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var r = await ToolMissingAsync(await GreenAsync());
+        Value(await Bridge(b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId }, default)));
+        (await StoredAsync(Spawned(r).ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+    }
+
+    [Test]
+    public async Task The_same_answer_sent_again_finds_the_same_flow()
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var start = Start(P.WorkflowId, WithFlows);
+        var r = await ToolMissingAsync(await GreenAsync(start));
+        var again = Value(await Bridge(b => b.StartAsync(start, default)));
+        Spawned(again).ElsaInstanceId.Should().Be(Spawned(r).ElsaInstanceId);
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private static BrainFlowFile CodingWithRoutes(string routes, int engine = 22, string type = "Literal", string input = "refusalRoutes")
@@ -508,8 +966,8 @@ public class DesktopCodingDisputeBridgeTests
             StepSeq = 1, StageId = stage, Receipt = receipt, Capabilities = capabilities,
         }, default));
 
-    private async Task<InternalCellDirectiveResponse> NextAsync(InternalCellDirectiveResponse current, string stage, StepReceipt receipt)
-        => Value(await SendAsync(current, stage, receipt));
+    private async Task<InternalCellDirectiveResponse> NextAsync(InternalCellDirectiveResponse current, string stage, StepReceipt receipt, List<string>? capabilities = null)
+        => Value(await SendAsync(current, stage, receipt, capabilities));
 
     private Task<BrainCellResult<InternalCellDirectiveResponse>> AnswerAsync(
         InternalCellDirectiveResponse asked, string choice, AnsweredBy by, List<string>? capabilities = null)

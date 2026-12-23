@@ -2564,6 +2564,12 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string RefusalDispute = "refusal_dispute";
 
+    /// <summary>
+    /// The client can run a flow that a disputed refusal starts from <c>desktop-coding</c> (<c>spawn_sub_workflows</c> at stage
+    /// <c>refusal_flow</c>, also of a child run) and fills in that flow's texts from its own store. Without it those outcomes go to the person.
+    /// </summary>
+    public const string RefusalFlows = "refusal_flows";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }

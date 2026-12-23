@@ -667,6 +667,144 @@ public class DesktopCodingDisputeTests
         P.StepFor(s).Refusal.Should().BeNull();
     }
 
+    // ── the flows a refusal can start ───────────────────────────────────
+
+    [TestCase("tool_missing", "tool-availability", D.CommandNotFound, "tool_missing", "missing_code=exit_127")]
+    [TestCase("tool_missing", "tool-availability", D.CheckUnavailable, "tool_missing", "missing_code=unavailable_check")]
+    [TestCase("requirement_unclear", "requirement-question", null, "tests_wrong", "question_code=requirement_unclear")]
+    [TestCase("requirement_unclear", "requirement-question", null, "requirement_conflict", "question_code=requirement_conflict")]
+    public void A_routed_outcome_starts_its_flow_with_closed_codes(string outcome, string flow, string? fact, string claim, string code)
+    {
+        foreach (var child in new[] { false, true })
+        {
+            var asked = AskedFor(outcome, AtGreen(child: child, routes: FlowRoutes, flows: true), fact, claim);
+            asked.PendingWait!.Options.Single(o => o.Id == outcome).Orchestrator.Should().BeTrue();
+            var s = Answer(asked, outcome, "SECRET", DesktopLoopSettle.ByOrchestrator);
+            (s.Stage, s.PendingWait).Should().Be(("refusal_flow", null));
+            var start = W.SubFlowOf(P.StepJsonFor(s))!;
+            start.WorkflowId.Should().Be(flow);
+            start.Inputs!.Select(i => $"{i.Key}={i.Value}").Should().BeEquivalentTo(
+                outcome == "tool_missing" ? new[] { code, "needed_for=green", "from_run_id=run-1" } : new[] { code, "from_run_id=run-1" });
+            JsonSerializer.Serialize(start).Should().NotContain("SECRET").And.NotContain("Export orders");
+            P.FanOutJsonFor(s).Should().BeNull();
+            s.Attempts[P.Green].Should().Be(1);
+            s.RefusalEvents.Select(e => (e.Kind, e.Outcome, e.Reason)).Should().Equal(("settled", outcome, "orchestrator"), ("routed", outcome, "flow:" + flow));
+        }
+    }
+
+    [TestCase("requirement_unclear", "answered")]
+    [TestCase("tool_missing", "available")]
+    [TestCase("tool_missing", "alternative")]
+    [TestCase("tool_missing", "proceed_without")]
+    public void An_answer_sends_the_work_back_to_the_same_stage(string outcome, string result)
+    {
+        var s = Ended(InFlow(outcome), result);
+        (s.Stage, s.PendingWait, s.Attempts[P.Green]).Should().Be((P.Green, null, 1));
+        var step = P.StepFor(s);
+        step.Brief.Should().Contain(result);
+        step.Refusal!.DisputeAllowed.Should().BeFalse();
+        s.RefusalEvents.Should().ContainSingle(e => e.Kind == "routed" && e.Reason == "same_stage").Which.Data["result"].Should().Be(result);
+    }
+
+    [TestCase("requirement_unclear", "declined")]
+    [TestCase("requirement_unclear", "timed_out")]
+    [TestCase("requirement_unclear", "available")]
+    [TestCase("tool_missing", "answered")]
+    [TestCase("tool_missing", "completed")]
+    [TestCase("tool_missing", "escalated")]
+    [TestCase("tool_missing", "halted")]
+    [TestCase("tool_missing", "stopped_by_person")]
+    [TestCase("tool_missing", null)]
+    public void Without_an_answer_the_refusal_stands_as_a_normal_retry(string outcome, string? result)
+    {
+        foreach (var child in new[] { false, true })
+        {
+            var s = Ended(InFlow(outcome, child), result);
+            (s.Stage, s.PendingWait, s.Attempts[P.Green]).Should().Be((P.Green, null, 1));
+            P.StepFor(s).Refusal!.DisputeAllowed.Should().BeFalse();
+            // And the attempts it has left are used like any.
+            s = Edited(Edited(s, 60), 61);
+            (s.PendingWait is not null || s.IsTerminal).Should().BeTrue();
+        }
+    }
+
+    [Test]
+    public void A_tool_that_is_not_available_goes_to_the_person()
+    {
+        foreach (var child in new[] { false, true })
+        {
+            var s = P.Deserialize(P.Serialize(Ended(InFlow("tool_missing", child), "not_available")));
+            s.PendingWait!.ReasonCode.Should().Be(P.RefusalDisputed);
+            s.PendingWait.Options.Should().OnlyContain(o => !o.Orchestrator);
+            Answer(s, "refusal_agreed", by: DesktopLoopSettle.ByOrchestrator).PendingWait!.Options.Should().OnlyContain(o => !o.Orchestrator);
+            // The same outcome again is the person's own answer. It does not start the flow a second time.
+            var again = Answer(s, "tool_missing", "Use the other runner.");
+            (again.Stage, again.PendingWait).Should().Be((P.Green, null));
+            P.StepFor(again).Brief.Should().Contain("Use the other runner.");
+        }
+    }
+
+    [Test]
+    public void The_persons_stop_in_the_flow_ends_the_run()
+    {
+        var s = Ended(InFlow("tool_missing"), "stopped_by_person", person: true);
+        (s.Stage, s.ReasonCode).Should().Be((P.Escalate, "refusal_disputed"));
+    }
+
+    [Test]
+    public void Without_the_capability_or_the_route_the_outcome_is_the_persons()
+    {
+        foreach (var s in new[]
+        {
+            AskedFor("tool_missing", AtGreen(routes: FlowRoutes)),
+            AskedFor("tool_missing", AtGreen(flows: true)),
+            AskedFor("tool_missing", AtGreen(routes: FlowRoutes, flows: true)) with { RefusalFlowsSupported = false },
+        })
+        {
+            Answer(s, "tool_missing", "Use make.").Stage.Should().Be(P.Green);
+            P.StepFor(Answer(s, "tool_missing", "Use make.")).Brief.Should().Contain("Use make.");
+        }
+        AskedFor("tool_missing", AtGreen(routes: FlowRoutes)).PendingWait!.Options.Single(o => o.Id == "tool_missing").Orchestrator.Should().BeFalse();
+    }
+
+    [Test]
+    public void The_same_refusal_starts_the_flow_once()
+    {
+        var s = Edited(Ended(InFlow("tool_missing"), "available"), 60);
+        P.StepFor(s).Refusal!.DisputeAllowed.Should().BeTrue("there is a newer run");
+        s = DisputeWith(s, Missing(D.CommandNotFound) with { MeasuredSeq = 61, EvidenceSha256 = Evidence2 }, id: "dp-0000000000000002", evidence: Evidence2, claim: "tool_missing");
+        s.PendingWait!.Options.Single(o => o.Id == "tool_missing").Orchestrator.Should().BeFalse("the flow was tried");
+        Answer(s, "tool_missing").Stage.Should().Be(P.Green);
+    }
+
+    [Test]
+    public void The_flow_running_out_of_the_runs_own_time_ends_like_any_step()
+    {
+        var s = P.Advance(InFlow("tool_missing"), W.OutcomeExpired, null);
+        (s.Stage, s.ReasonCode).Should().Be((P.Halt, "wait_expired"));
+    }
+
+    [Test]
+    public void A_new_missing_tool_every_round_does_not_go_on_for_ever()
+    {
+        var s = AtGreen(routes: FlowRoutes, flows: true);
+        var starts = 0;
+        uint seq = 100;
+        for (var i = 0; i < 40 && s.Stage == P.Green && s.PendingWait is null; i++)
+        {
+            seq += 2;
+            s = Send(s, Result(sha: seq.ToString("x64"), seq: seq));
+            if (s.PendingWait is not null || s.IsTerminal) break;
+            s = DisputeWith(s, Missing(D.CommandNotFound) with { MeasuredSeq = seq + 1 }, id: $"dp-{seq:x16}", claim: "tool_missing");
+            s = Answer(s, "tool_missing", by: DesktopLoopSettle.ByOrchestrator);
+            if (s.Stage != "refusal_flow") continue;
+            starts++;
+            s = Ended(s, "available");
+        }
+        (s.PendingWait is not null || s.IsTerminal).Should().BeTrue();
+        starts.Should().BeInRange(1, 3);
+    }
+
     // ── it ends, and it leaks nothing ───────────────────────────────────
 
     /// <summary>Every order of refusals, failures, disputes that are lifted, upheld, unchecked or refused comes to a question or an end.</summary>
@@ -757,7 +895,10 @@ public class DesktopCodingDisputeTests
     [TestCase("not json", false)]
     [TestCase("""{"refusal_wrong":"same_stage"}""", false)]
     [TestCase("""{"unsettled":"same_stage"}""", false)]
-    [TestCase("""{"requirement_unclear":"flow:requirement-question"}""", false)]
+    [TestCase("""{"requirement_unclear":"flow:requirement-question","tool_missing":"flow:tool-availability"}""", true)]
+    [TestCase("""{"tool_missing":"flow:requirement-question"}""", false)]
+    [TestCase("""{"unsettled":"flow:tool-availability"}""", false)]
+    [TestCase("""{"requirement_unclear":"flow:desktop-debug"}""", false)]
     [TestCase("""{"real_bug":"flow:other"}""", false)]
     [TestCase("""{"other":"person"}""", false)]
     [TestCase("""{"real_bug":1}""", false)]
@@ -770,14 +911,33 @@ public class DesktopCodingDisputeTests
 
     // ── helpers ─────────────────────────────────────────────────────────
 
+    private const string FlowRoutes = """
+        {"refusal_agreed":"same_stage","requirement_unclear":"flow:requirement-question","tool_missing":"flow:tool-availability"}
+        """;
+
+    private static RefusalVerification Missing(string fact) => Check(D.Upheld, new[] { Fact(fact) }, All);
+
+    private static DesktopCodingState AskedFor(string outcome, DesktopCodingState s, string? fact = null, string claim = "tool_missing")
+        => DisputeWith(Edited(s), outcome == "tool_missing" ? Missing(fact ?? D.CommandNotFound)
+            : Check(D.Upheld, new[] { new RefusalFact { Code = D.DocMatch, Kind = "requirement", ExpectedSha256 = PlanSha, ObservedSha256 = PlanSha }, Fact(D.TestFailed) }, All), claim: claim);
+
+    private static DesktopCodingState InFlow(string outcome, bool child = false)
+        => Answer(AskedFor(outcome, AtGreen(child: child, routes: FlowRoutes, flows: true)), outcome, by: DesktopLoopSettle.ByOrchestrator);
+
+    /// <summary>What the bridge resumes with: the code comes from the cell's own record of the child; without one nothing started.</summary>
+    private static DesktopCodingState Ended(DesktopCodingState s, string? result, bool person = false)
+        => P.Advance(P.Deserialize(P.Serialize(s)), result is null ? W.OutcomeFailed : W.OutcomeSucceeded,
+            result is null ? null : BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, Result = result }),
+            JsonSerializer.Serialize(new[] { new DesktopChildResult("child", "completed", FlowOutcome: result, EndedByPerson: person) }, DesktopStepMailbox.Json));
+
     private static readonly string[] All =
     {
         D.RefusalWrong, D.RefusalAgreed, D.RealBug, D.TestsChange, D.DesignChange, D.RequirementUnclear, D.ToolMissing, D.Unsettled,
     };
 
-    private static DesktopCodingState AtGreen(bool child = false, bool capability = true, string? routes = AllRoutes, string instance = "inst-1")
+    private static DesktopCodingState AtGreen(bool child = false, bool capability = true, string? routes = AllRoutes, string instance = "inst-1", bool flows = false)
         => P.Initial(BrainCellWire.Serialize(new IssueContext { Title = "Add CSV export", Summary = "Export orders." }), child, "v2",
-                redTestsEditedSupported: true, refusalRoutes: routes, refusalDisputeSupported: capability, instanceId: instance)
+                redTestsEditedSupported: true, refusalRoutes: routes, refusalDisputeSupported: capability, instanceId: instance, refusalFlowsSupported: flows, runId: "run-1")
             with { Stage = P.Green, RedTestsSha256 = RedSha, TestsWritten = 4, RedTestsFailed = 4, Documents = new[] { new DesktopDocumentRef("plan", PlanSha, 5) } };
 
     private static DesktopCodingState Send(DesktopCodingState s, StepReceipt receipt)
@@ -820,16 +980,16 @@ public class DesktopCodingDisputeTests
     private static RefusalVerification Uphold(uint seq = 20, string? evidence = null)
         => Check(D.Upheld, new[] { Fact(D.BlobDiffers) }, D.RefusalAgreed, D.Unsettled) with { MeasuredSeq = seq, EvidenceSha256 = evidence ?? Evidence };
 
-    private static StepReceipt Dispute(string refusalId, RefusalVerification? check, string? evidence = null, string id = Dispute1, string? change = null, string? reason = null, string? notes = null) => new()
+    private static StepReceipt Dispute(string refusalId, RefusalVerification? check, string? evidence = null, string id = Dispute1, string? change = null, string? reason = null, string? notes = null, string claim = "not_edited") => new()
     {
         Status = ReceiptStatus.NeedsRevision, Notes = notes,
-        Dispute = new RefusalDispute { RefusalId = refusalId, DisputeId = id, ClaimCode = "not_edited", EvidenceSha256 = evidence ?? Evidence, EvidenceCount = 1, ReasonSha256 = reason },
+        Dispute = new RefusalDispute { RefusalId = refusalId, DisputeId = id, ClaimCode = claim, EvidenceSha256 = evidence ?? Evidence, EvidenceCount = 1, ReasonSha256 = reason },
         Verification = check is null ? null : check with { RefusalId = refusalId, DisputeId = id },
         Coding = change is null ? null : new CodingReceipt { ChangeSha256 = change },
     };
 
-    private static DesktopCodingState DisputeWith(DesktopCodingState s, RefusalVerification? check, string id = Dispute1, string? evidence = null, string? change = "same", string? reason = null)
-        => Send(s, Dispute(P.StepFor(s).Refusal!.RefusalId, check, evidence, id, change == "same" ? ChangeSha : change, reason));
+    private static DesktopCodingState DisputeWith(DesktopCodingState s, RefusalVerification? check, string id = Dispute1, string? evidence = null, string? change = "same", string? reason = null, string claim = "not_edited")
+        => Send(s, Dispute(P.StepFor(s).Refusal!.RefusalId, check, evidence, id, change == "same" ? ChangeSha : change, reason, claim: claim));
 
     /// <summary>The check for the dispute <paramref name="s"/> asks about.</summary>
     private static RefusalVerification For(DesktopCodingState s, RefusalVerification check)

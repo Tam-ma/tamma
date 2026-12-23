@@ -102,8 +102,12 @@ the real problem is somewhere else. What counts is what the computer measures ag
 | It is a bug | Debugging starts with the measured failure. Only when the latest measured run failed. |
 | The tests have to change | An edit with a stated reason goes to `red_review`. |
 | The design has to change | Back to `design`. The red tests stay. |
-| The requirement is unclear, a tool is missing, or none of these | The person decides. |
+| The requirement is unclear | The flow `requirement-question` starts. |
+| A tool is missing | The flow `tool-availability` starts. |
+| None of these | The person decides. |
 
+- The two flows start only for a client that declares `refusal_flows`, on a flow version that has routes to them, and each once for the same thing. Otherwise the person decides. A child run of the issue cycle can start them too.
+- After an answer, or when the tool is available, has an alternative or can be left out, the work goes back to the same stage. When the tool is not available, the person decides. When the person's choice in that flow stops the work, the run ends. When the flow fails, runs out of time or gives no answer, the refusal stands and the stage runs again.
 - A dispute costs no attempt. The same thing can be disputed again only with new evidence and a newer measurement.
 - Once the person is asked `red_tests_edited`, that change can no longer be disputed.
 - The claim stays on the computer. Events hold ids, codes, counts and hashes.

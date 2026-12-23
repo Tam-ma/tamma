@@ -357,7 +357,8 @@
       ],
       "spec_fields_added": [],
       "coded_rules_added": [
-        "desktop-coding refusal_disputed"
+        "desktop-coding refusal_disputed",
+        "desktop-coding refusal_flow"
       ]
     }
   ],
