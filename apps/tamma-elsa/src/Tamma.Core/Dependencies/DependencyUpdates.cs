@@ -401,7 +401,6 @@ public static class DependencyGrouping
         {
             ["flow"] = "dependency-updates",
             ["step"] = "apply",
-            ["task"] = "Apply the approved dependency updates.",
             ["repository"] = repository,
             ["baseBranch"] = baseBranch,
             ["approvedUpdates"] = plan.Groups.Select(g => new

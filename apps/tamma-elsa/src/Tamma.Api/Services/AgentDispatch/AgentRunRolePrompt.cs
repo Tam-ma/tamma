@@ -111,7 +111,7 @@ public static class AgentRunRolePrompt
             ["planJson"] = plan,
             ["currentTask"] = plan,
             ["conventions"] = conventions == "{}" ? string.Empty : conventions,
-            ["codeContext"] = "Read the code in the checkout.",
+            ["codeContext"] = "", // Nothing to send: the run has the checkout itself.
         };
         foreach (var (name, value) in PlanValues(plan)) variables.TryAdd(name, value);
         return variables;

@@ -90,6 +90,22 @@ public class OrchestratorEscalationToPersonTests
     }
 
     [Test]
+    public async Task ADispositionFromAFailedTurn_ClosesNothing_AndGoesToTheAdmins()
+    {
+        _rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn(
+            """{"routing":"disposition","disposition":"resolved","reasoningSummary":"MARKER-91c2"}""",
+            Success: false, ErrorCode: "PROVIDER_ERROR", ErrorMessage: "MARKER-91c2"));
+
+        var result = await _rig.Instance.HandleEscalationAsync(Escalation());
+
+        result.Routing.Should().Be("assign-to-role");
+        result.AssignedRole.Should().Be("admin");
+        _rig.EmittedEvents.Should().NotContain(e => e.Type == "ESCALATION.RESOLVED");
+        var decision = _rig.EmittedEvents.Should().ContainSingle(e => e.Type == OrchestratorEvents.DecisionMade).Subject;
+        decision.Data.Should().Contain("\"reason\":\"turn-failed\"").And.NotContain("MARKER-91c2");
+    }
+
+    [Test]
     public async Task ARoleTheModelMayChoose_IsKept()
     {
         Reply("""{"routing":"assign-to-role","roleWire":"member","basis":"repo-access","reasoningSummary":"x"}""");

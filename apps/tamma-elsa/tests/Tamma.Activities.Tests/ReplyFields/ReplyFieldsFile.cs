@@ -244,11 +244,11 @@ public class ReplyFieldsFile
             Reader = "CiHealthPlan.ParseDiagnosis",
             Fields = new Dictionary<string, string>
             {
-                ["summary"] = "string", ["data"] = "object", ["data.class"] = "string", ["data.intermittent"] = "boolean",
+                ["status"] = "string", ["summary"] = "string", ["data"] = "object", ["data.class"] = "string", ["data.intermittent"] = "boolean",
                 ["data.suspect_change"] = "object", ["data.suspect_change.ref"] = "string",
             },
-            Good = ["""{"summary":"x","data":{"class":"code","intermittent":false,"suspect_change":{"ref":"abcdef1"}}}"""],
-            Refusals = json => Refused(CiHealthPlan.ParseDiagnosis(json).Cause == "unknown"),
+            Good = ["""{"status":"succeeded","summary":"x","data":{"class":"code","intermittent":false,"suspect_change":{"ref":"abcdef1"}}}"""],
+            Refusals = json => Refused(CiHealthPlan.ParseDiagnosis(json).Cause is "unknown" or "not-diagnosed"),
             Sources = ["Tamma.Core/CiHealth/CiHealthPlan.cs"],
             Otherwise = new Dictionary<string, string> { ["data.class"] = "cannot_classify" },
         });
@@ -318,7 +318,7 @@ public class ReplyFieldsFile
     {
         yield return new("escalation-disposition", new()
         {
-            Reader = "OrchestratorOutcomeParser.ParseEscalationOutcome",
+            Reader = "OrchestratorOutcomeParser.ParseEscalationOutcome", RefusesOtherFields = true,
             Fields = new Dictionary<string, string>
             {
                 ["routing"] = "string", ["disposition"] = "string", ["note"] = "string", ["reasoningSummary"] = "string",
@@ -329,7 +329,7 @@ public class ReplyFieldsFile
         });
         yield return new("escalation-handover", new()
         {
-            Reader = "OrchestratorOutcomeParser.ParseEscalationOutcome",
+            Reader = "OrchestratorOutcomeParser.ParseEscalationOutcome", RefusesOtherFields = true,
             Fields = new Dictionary<string, string>
             {
                 ["routing"] = "string", ["roleWire"] = "string", ["basis"] = "string", ["reasoningSummary"] = "string",
@@ -441,8 +441,9 @@ public class ReplyFieldsFile
     }
 
     [Test]
-    public void Every_reader_ignores_fields_it_does_not_know()
-        => Shapes.SelectMany(s => s.Value.Good.Where(g => s.Value.Refusals(ReplyShape.WithExtraFields(g)).Count > 0).Select(_ => s.Key))
+    public void Every_reader_ignores_fields_it_does_not_know_unless_its_shape_says_it_refuses_them()
+        => Shapes.SelectMany(s => s.Value.Good
+                .Where(g => (s.Value.Refusals(ReplyShape.WithExtraFields(g)).Count > 0) != s.Value.RefusesOtherFields).Select(_ => s.Key))
             .Should().BeEmpty();
 
     /// <summary>These readers have no record to take the names from, so the names come from their code.</summary>

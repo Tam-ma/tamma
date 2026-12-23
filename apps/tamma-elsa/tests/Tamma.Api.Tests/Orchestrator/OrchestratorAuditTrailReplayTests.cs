@@ -82,6 +82,6 @@ public class OrchestratorAuditTrailReplayTests
         decision.RootElement.GetProperty("routing").GetString().Should().Be("decide-self");
         decision.RootElement.GetProperty("decisionKind").GetString().Should().Be("accept");
         decision.RootElement.GetProperty("rulesVersion").GetInt32().Should().Be(5);
-        decision.RootElement.GetProperty("reasoningSummary").GetString().Should().Contain("Evidence checked");
+        decision.RootElement.GetProperty("reason").GetString().Should().Be("model-decision", "the reasoning itself is in the transcript");
     }
 }

@@ -39,6 +39,20 @@ public class OrchestratorEscalationReplyTests
     [TestCase("""{"routing":"assign-to-role","roleWire":"architect","basis":"repo-access","reasoningSummary":"why"}""")]
     [TestCase("""{"routing":"assign-to-role","roleWire":"member","reasoningSummary":"why"}""")]
     [TestCase("""{"routing":"assign-to-role","roleWire":"member","basis":"initiator","disposition":"resolved","reasoningSummary":"why"}""")]
+    // A field of the other shape counts also when it is null or empty.
+    [TestCase("""{"routing":"disposition","disposition":"resolved","roleWire":null,"reasoningSummary":"why"}""")]
+    [TestCase("""{"routing":"disposition","disposition":"resolved","basis":"","reasoningSummary":"why"}""")]
+    [TestCase("""{"routing":"assign-to-role","roleWire":"member","basis":"initiator","note":null,"reasoningSummary":"why"}""")]
+    // The same field twice, with the same value or another, also when one name is written with an escape.
+    [TestCase("""{"routing":"assign-to-role","routing":"disposition","disposition":"resolved","reasoningSummary":"why"}""")]
+    [TestCase("""{"routing":"disposition","disposition":"abandoned","disposition":"resolved","reasoningSummary":"why"}""")]
+    [TestCase("""{"routing":"disposition","disposition":"abandoned","d\u0069sposition":"resolved","reasoningSummary":"why"}""")]
+    [TestCase("""{"routing":"disposition","routing":"disposition","disposition":"resolved","reasoningSummary":"why"}""")]
+    // A field nobody published, and a field of the wrong type.
+    [TestCase("""{"routing":"disposition","disposition":"resolved","confidence":"low","reasoningSummary":"why"}""")]
+    [TestCase("""{"routing":"disposition","disposition":"resolved","note":null,"reasoningSummary":"why"}""")]
+    [TestCase("""{"routing":"disposition","disposition":"resolved","note":7,"reasoningSummary":"why"}""")]
+    [TestCase("""{"routing":"disposition","disposition":"resolved","reasoningSummary":["why"]}""")]
     public void AnyOtherReply_IsRefused_AndClosesNothing(string reply)
     {
         var outcome = OrchestratorOutcomeParser.ParseEscalationOutcome(reply).Should().BeOfType<OrchestratorTurnOutcome.AssignToRole>().Subject;

@@ -146,7 +146,7 @@ public sealed class CiHealthPlanTests
     [Test]
     public void Diagnosis_is_read_from_the_answer()
     {
-        var d = CiHealthPlan.ParseDiagnosis("""Here: {"summary":"The parser broke.","data":{"class":"CODE","suspect_change":{"ref":"abcdef1234"}}} done""");
+        var d = CiHealthPlan.ParseDiagnosis("""Here: {"status":"succeeded","summary":"The parser broke.","data":{"class":"CODE","suspect_change":{"ref":"abcdef1234"}}} done""");
         d.Cause.Should().Be("code");
         d.CulpritSha.Should().Be("abcdef1234");
         d.Summary.Should().Be("The parser broke.");
@@ -155,16 +155,23 @@ public sealed class CiHealthPlanTests
     [TestCase(null)]
     [TestCase("no json here")]
     [TestCase("{not json}")]
-    public void Unreadable_diagnosis_is_unknown(string? text)
+    // A diagnosis that did not finish names nothing, whatever else it says.
+    [TestCase("""{"summary":"x","data":{"class":"code","suspect_change":{"ref":"abcdef1234"}}}""")]
+    [TestCase("""{"status":"failed","summary":"x","data":{"class":"code","suspect_change":{"ref":"abcdef1234"}}}""")]
+    [TestCase("""{"status":"blocked","summary":"x","data":{"class":"code","suspect_change":{"ref":"abcdef1234"}}}""")]
+    [TestCase("""{"status":"SUCCEEDED ","summary":"x","data":{"class":"code"}}""")]
+    [TestCase("""{"status":true,"summary":"x","data":{"class":"code"}}""")]
+    [TestCase("""{"status":"failed","status":"succeeded","summary":"x","data":{"class":"code"}}""")]
+    public void An_unreadable_or_unfinished_diagnosis_is_none(string? text)
     {
-        CiHealthPlan.ParseDiagnosis(text).Should().Be(CiDiagnosis.Unknown);
+        CiHealthPlan.ParseDiagnosis(text).Should().Be(CiDiagnosis.NotDiagnosed);
     }
 
     [Test]
     public void A_culprit_that_is_not_a_sha_is_dropped()
     {
-        CiHealthPlan.ParseDiagnosis("""{"summary":"x","data":{"class":"code","suspect_change":{"ref":"the last one"}}}""").CulpritSha.Should().BeNull();
-        CiHealthPlan.ParseDiagnosis("""{"summary":"x","data":{"class":"code","suspect_change":null}}""").CulpritSha.Should().BeNull();
+        CiHealthPlan.ParseDiagnosis("""{"status":"succeeded","summary":"x","data":{"class":"code","suspect_change":{"ref":"the last one"}}}""").CulpritSha.Should().BeNull();
+        CiHealthPlan.ParseDiagnosis("""{"status":"succeeded","summary":"x","data":{"class":"code","suspect_change":null}}""").CulpritSha.Should().BeNull();
     }
 
     [TestCase("code", "null", "code")]
@@ -175,7 +182,7 @@ public sealed class CiHealthPlanTests
     [TestCase("cannot_classify", "null", "unknown")]
     [TestCase("weird", "null", "unknown")]
     public void The_class_of_the_reply_gives_the_cause(string cls, string intermittent, string cause) =>
-        CiHealthPlan.ParseDiagnosis($"{{\"summary\":\"x\",\"data\":{{\"class\":\"{cls}\",\"intermittent\":{intermittent}}}}}")
+        CiHealthPlan.ParseDiagnosis($"{{\"status\":\"succeeded\",\"summary\":\"x\",\"data\":{{\"class\":\"{cls}\",\"intermittent\":{intermittent}}}}}")
             .Cause.Should().Be(cause);
 
     [Test]
@@ -207,6 +214,14 @@ public sealed class CiHealthPlanTests
 
         var tracking = CiHealthPlan.BrokenIssueDraftJson("abc1234567", "https://run", d, new TammaMerge("abc", 9));
         tracking.Should().Contain(CiHealthLabels.CiBroken).And.NotContain("tamma-auto").And.Contain("#9");
+    }
+
+    [Test]
+    public void Without_a_diagnosis_the_issue_waits_for_a_person()
+    {
+        var issue = CiHealthPlan.BrokenIssueDraftJson("abc1234567", "https://run", CiHealthPlan.ParseDiagnosis("""{"status":"failed"}"""), revert: null);
+
+        issue.Should().Contain(CiHealthLabels.CiBroken).And.NotContain("tamma-auto").And.Contain("A person needs to look");
     }
 
     [Test]

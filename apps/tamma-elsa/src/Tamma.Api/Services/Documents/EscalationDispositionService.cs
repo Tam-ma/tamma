@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.Documents;
+using Tamma.Api.Services.Orchestrator;
 using Tamma.Core.Documents;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -42,13 +43,17 @@ public sealed class EscalationDispositionService
         _logger = logger;
     }
 
+    /// <summary>The id the Orchestrator's turn on this escalation is kept under in the transcripts.</summary>
+    public static string TranscriptOf(string escalationId) => $"escalation:{escalationId}";
+
     /// <summary>
     /// Disposition the escalation identified by <paramref name="escalationId"/>. Returns
     /// <see cref="EscalationDispositionOutcome.NotFound"/> when no paired
     /// <c>ESCALATION.TRIGGERED</c> exists (→ 404), <see cref="EscalationDispositionOutcome.AlreadyResolved"/>
     /// when the escalation was already dispositioned (→ 409), or
     /// <see cref="EscalationDispositionOutcome.Resolved"/> after appending the
-    /// <c>ESCALATION.RESOLVED</c> event (→ 200).
+    /// <c>ESCALATION.RESOLVED</c> event (→ 200). The event keeps a person's <paramref name="note"/>. The
+    /// Orchestrator's is what the model wrote: the event has a reason code and the transcript's id instead.
     /// </summary>
     public async Task<EscalationDispositionResult> DispositionAsync(
         Guid? tenantId,
@@ -94,7 +99,15 @@ public sealed class EscalationDispositionService
             ["channel"] = channel.ToWire(),
             ["durationMs"] = durationMs,
         };
-        if (!string.IsNullOrWhiteSpace(note)) data["note"] = note;
+        if (channel == ApprovalChannel.Orchestrator)
+        {
+            data["reason"] = OrchestratorDecisionReasons.ModelDecision;
+            data["transcript"] = TranscriptOf(escalationId);
+        }
+        else if (!string.IsNullOrWhiteSpace(note))
+        {
+            data["note"] = note;
+        }
 
         var metadata = new Dictionary<string, object?>
         {

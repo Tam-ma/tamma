@@ -99,6 +99,27 @@ public class OrchestratorModelHoldTests
     }
 
     [Test]
+    public async Task A_failed_call_is_logged_as_a_code_and_a_status_only()
+    {
+        _gate.Setup(g => g.InspectAsync(It.IsAny<ProviderGateContext>(), It.IsAny<CancellationToken>())).ReturnsAsync(ProviderGateDecision.Allow(null));
+        var budget = Mock.Of<IBudgetGuard>(b => b.IsWithinBudgetAsync(It.IsAny<Guid?>(), It.IsAny<decimal>(), It.IsAny<CancellationToken>()) == Task.FromResult(true));
+        var keys = new Mock<IProviderCredentialResolver>();
+        keys.Setup(k => k.ResolveAsync(_tenant, "anthropic", It.IsAny<CancellationToken>())).ReturnsAsync(new ProviderCredential("k", default, null, null));
+        _runner.Setup(r => r.RunConversationAsync("anthropic", It.IsAny<LlmProviderConfig>(), "claude-sonnet-4", It.IsAny<List<ConversationMessage>>(),
+                It.IsAny<int>(), It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<ToolLoopConfig>(),
+                It.IsAny<IToolExecutorRegistry?>(), "corr-1", It.IsAny<Tamma.Api.Services.Agents.AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InlineToolLoopResult { Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = 529, ErrorMessage = "MARKER-77" } });
+        var log = new Mock<Microsoft.Extensions.Logging.ILogger<ToolLoopTurnRunner>>();
+
+        var result = await new ToolLoopTurnRunner(_gate.Object, budget, keys.Object, _runner.Object, Mock.Of<IProviderPricingService>(), log.Object, _settings.Object)
+            .RunTurnAsync(Request("anthropic", "claude-sonnet-4"));
+
+        result.ErrorCode.Should().Be("PROVIDER_ERROR");
+        var line = log.Invocations.Single(i => i.Method.Name == "Log").Arguments[2].ToString();
+        line.Should().Contain("PROVIDER_ERROR").And.Contain("529").And.Contain("corr-1").And.NotContain("MARKER-77");
+    }
+
+    [Test]
     public void A_hosted_model_with_room_runs()
         => Sut().Refuse(Request("anthropic", ""), "anthropic", "claude-sonnet-4").Should().BeNull();
 }

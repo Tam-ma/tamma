@@ -190,7 +190,7 @@ public class DependencyUpdatesTests
     {
         var plan = JsonDocument.Parse(DependencyGrouping.ApplyPlanJson(DependencyGrouping.Group([C("a", "patch")], false), "acme/shop", "main")).RootElement;
 
-        plan.GetProperty("task").GetString().Should().NotBeNullOrWhiteSpace();
+        plan.TryGetProperty("task", out _).Should().BeFalse("the stored prompt says what to do");
         plan.GetProperty("repository").GetString().Should().Be("acme/shop");
         var group = plan.GetProperty("approvedUpdates")[0];
         group.GetProperty("name").GetString().Should().Be("patch and minor updates");
