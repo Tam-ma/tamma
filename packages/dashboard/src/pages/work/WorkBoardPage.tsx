@@ -224,7 +224,7 @@ export function WorkBoardPage(): JSX.Element {
           data-testid="assignee-board-cap-note"
           className="mb-4 rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-xs text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200"
         >
-          Showing the {board.columnCap ?? 20} people with the most items.
+          Showing the {board.columnCap ?? 20} people with the most items. Everyone else is under Other.
         </div>
       )}
 

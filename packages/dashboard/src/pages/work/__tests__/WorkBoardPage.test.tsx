@@ -331,6 +331,6 @@ describe('WorkBoardPage (Story 44-6 Tests 5, 6, 7, 8)', () => {
     });
 
     const note = screen.getByTestId('assignee-board-cap-note');
-    expect(note).toHaveTextContent('Showing the 30 people with the most items.');
+    expect(note).toHaveTextContent('Showing the 30 people with the most items. Everyone else is under Other.');
   });
 });

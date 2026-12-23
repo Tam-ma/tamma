@@ -129,33 +129,140 @@ public class OrchestratorProviderFailureTests
         rig.EmittedEvents.Should().NotContain(e => e.Type == OrchestratorEvents.DecisionMade);
     }
 
-    [Test]
-    public async Task ANetworkFailure_SendsAnAcceptanceToAPerson()
+    private const string Accept = """{"routing":"decide-self","decision":{"kind":"accept"},"reasoningSummary":"x"}""";
+    private const string Assign = """{"routing":"assign-to-role","roleWire":"admin","basis":"initiator","reasoningSummary":"x"}""";
+    private const string Resolve = """{"routing":"disposition","disposition":"resolved","reasoningSummary":"x"}""";
+    private static readonly EscalationRaised Escalation = new("esc-1", "escalated", "[]", "org/repo#42", "findings@v2");
+
+    private static Task<HttpResponseMessage> Fail(string kind) => kind switch
     {
-        var rig = Rig(_ => throw new HttpRequestException(Marker));
+        "network" => throw new HttpRequestException(Marker),
+        "blank" => Reply(" "),
+        _ => Says(int.Parse(kind), """{"error":{"message":"MARKER-9c1f"}}""")(default),
+    };
 
-        var result = await rig.Instance.HandleAcceptanceRequestAsync(OrchestratorTestHarness.MakeRequest());
-
-        result.Decision.Should().BeOfType<AcceptanceDecision.Escalate>().Which.Detail
-            .Should().Be("The Orchestrator could not decide: the AI provider could not be reached (PROVIDER_UNREACHABLE). A person must decide.");
-        rig.ResumeCalls.Should().ContainSingle();
-        SaysNothingOfTheProvidersText(rig);
-    }
-
-    [Test]
-    public async Task ANetworkFailure_ClosesNoEscalation_AndSendsItToTheAdmins()
+    private static Task<HttpResponseMessage> Reply(string text) => Says(200, System.Text.Json.JsonSerializer.Serialize(new
     {
-        var rig = Rig(_ => throw new HttpRequestException(Marker));
+        content = new[] { new { type = "text", text } }, stop_reason = "end_turn", usage = new { input_tokens = 1, output_tokens = 1 },
+    }))(default);
+
+    /// <summary>Each call of the model takes the next answer.</summary>
+    private OrchestratorTestHarness.Rig RigWith(params Func<Task<HttpResponseMessage>>[] answers)
+    {
+        var next = new Queue<Func<Task<HttpResponseMessage>>>(answers);
+        var rig = Rig(_ => next.Dequeue()());
         rig.Events.Setup(e => e.QueryAsync(It.IsAny<Guid?>(), "ESCALATION.TRIGGERED", null, It.IsAny<int>()))
             .ReturnsAsync([new DomainEvent { Type = "ESCALATION.TRIGGERED", Tags = """{"escalationId":"esc-1"}""", CreatedAt = DateTime.UtcNow }]);
         rig.Events.Setup(e => e.QueryAsync(It.IsAny<Guid?>(), "ESCALATION.RESOLVED", null, It.IsAny<int>())).ReturnsAsync([]);
+        return rig;
+    }
 
-        await rig.Instance.HandleEscalationAsync(new EscalationRaised("esc-1", "escalated", "[]", "org/repo#42", "findings@v2"));
+    private static Task HandleAsync(OrchestratorTestHarness.Rig rig, bool escalation, Guid id) => escalation
+        ? rig.Instance.HandleEscalationAsync(Escalation, id)
+        : rig.Instance.HandleAcceptanceRequestAsync(OrchestratorTestHarness.MakeRequest(), id);
 
-        rig.EmittedEvents.Should().NotContain(e => e.Type == "ESCALATION.RESOLVED");
-        rig.TaskAssignment.Verify(t => t.AssignAsync(It.IsAny<Guid>(), It.IsAny<Tamma.Api.Services.Access.TaskRef>(), "admin",
-            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+    private static void NothingIsDecided(OrchestratorTestHarness.Rig rig)
+    {
+        rig.ResumeCalls.Should().BeEmpty();
+        rig.EmittedEvents.Should().NotContain(e => e.Type == OrchestratorEvents.DecisionMade || e.Type == "ESCALATION.RESOLVED");
+    }
+
+    private static void NobodyIsAsked(OrchestratorTestHarness.Rig rig, Times times) => rig.TaskAssignment.Verify(t => t.AssignAsync(
+        It.IsAny<Guid>(), It.IsAny<Tamma.Api.Services.Access.TaskRef>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+        It.IsAny<CancellationToken>()), times);
+
+    [Test]
+    public async Task AFailureThatMayPass_DecidesNothing_AndTheNextAttemptDecides(
+        [Values("network", "500", "529", "429", "blank")] string kind, [Values] bool escalation)
+    {
+        var rig = RigWith(() => Fail(kind), () => Reply(escalation ? Resolve : Accept));
+        var id = Guid.NewGuid();
+        var before = rig.Instance.Session.Snapshot().Count(m => m.Role != "system");
+
+        (await FluentActions.Awaiting(() => HandleAsync(rig, escalation, id)).Should().ThrowAsync<Tamma.Core.TammaError>())
+            .Which.Retryable.Should().BeTrue();
+
+        NothingIsDecided(rig);
+        NobodyIsAsked(rig, Times.Never());
+        rig.Inbox.Decided.Should().BeEmpty();
+        rig.Instance.Session.Snapshot().Count(m => m.Role != "system").Should().Be(before);
         SaysNothingOfTheProvidersText(rig);
+
+        await HandleAsync(rig, escalation, id);
+
+        rig.Inbox.Decided[id].Kind.Should().Be(escalation ? "resolved" : "accept");
+        rig.EmittedEvents.Single(e => e.Type == OrchestratorEvents.DecisionMade).Data.Should().Contain("\"reason\":\"model-decision\"");
+        NobodyIsAsked(rig, Times.Never());
+    }
+
+    [Test]
+    public async Task TheInbox_DeliversItAgain([Values] bool escalation)
+    {
+        var rig = RigWith(() => Fail("529"), () => Reply(escalation ? Resolve : Accept));
+        var id = Guid.NewGuid();
+        await rig.Inbox.EnqueueAsync(new OrchestratorInboxItem(
+            id, rig.TenantId, escalation ? Escalation : new AcceptanceRequested(OrchestratorTestHarness.MakeRequest()), DateTimeOffset.UtcNow));
+        using var stop = new CancellationTokenSource();
+        var loop = rig.Instance.RunAsync(stop.Token);
+
+        for (var i = 0; i < 100 && !(rig.Inbox.Decided.TryGetValue(id, out var saved) && saved.Applied); i++) await Task.Delay(50);
+        await stop.CancelAsync();
+        try { await loop; } catch (OperationCanceledException) { }
+
+        rig.Inbox.Decided[id].Applied.Should().BeTrue();
+        (await rig.Inbox.GetTenantsWithPendingItemsAsync()).Should().NotContain(rig.TenantId);
+        rig.EmittedEvents.Should().ContainSingle(e => e.Type == OrchestratorEvents.DecisionMade);
+    }
+
+    [TestCase("network")]
+    [TestCase("529")]
+    public async Task AfterARefusedAssignment_AFailureThatMayPass_DecidesNothingEither(string kind)
+    {
+        var rig = RigWith(() => Reply(Assign), () => Fail(kind), () => Reply(Accept));
+        rig.TaskAssignment.Setup(t => t.AssignAsync(It.IsAny<Guid>(), It.IsAny<Tamma.Api.Services.Access.TaskRef>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(AssignmentResult.Refused(AssignmentOutcome.RefusedEmptyAudience, "nobody"));
+        var id = Guid.NewGuid();
+        var before = rig.Instance.Session.Snapshot();
+
+        await FluentActions.Awaiting(() => HandleAsync(rig, escalation: false, id)).Should().ThrowAsync<Tamma.Core.TammaError>();
+
+        NothingIsDecided(rig);
+        NobodyIsAsked(rig, Times.Once());
+        rig.Instance.Session.Snapshot().Should().Equal(before);
+
+        await HandleAsync(rig, escalation: false, id);
+
+        rig.Inbox.Decided[id].Kind.Should().Be("accept");
+        rig.ResumeCalls.Should().ContainSingle();
+    }
+
+    [TestCase("401", "the AI provider did not accept its key (PROVIDER_KEY_REFUSED)")]
+    [TestCase("400", "the AI provider answered with an error (PROVIDER_REQUEST_FAILED)")]
+    public async Task AFailureThatLasts_GoesToAPerson(string kind, string why)
+    {
+        var acceptance = RigWith(() => Fail(kind));
+        var result = await acceptance.Instance.HandleAcceptanceRequestAsync(OrchestratorTestHarness.MakeRequest());
+
+        result.Decision.Should().BeOfType<AcceptanceDecision.Escalate>().Which.Detail
+            .Should().Be($"The Orchestrator could not decide: {why}. A person must decide.");
+        acceptance.ResumeCalls.Should().ContainSingle();
+        SaysNothingOfTheProvidersText(acceptance);
+
+        var escalation = RigWith(() => Fail(kind));
+        (await escalation.Instance.HandleEscalationAsync(Escalation)).AssignedRole.Should().Be("admin");
+        escalation.EmittedEvents.Should().NotContain(e => e.Type == "ESCALATION.RESOLVED");
+        SaysNothingOfTheProvidersText(escalation);
+    }
+
+    [Test]
+    public async Task ATurnOutOfSteps_GoesToAPerson_AndIsNotTriedForEver()
+    {
+        var rig = Rig(Says(200, """{"content":[{"type":"tool_use","id":"t1","name":"no_such_tool","input":{}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}}"""));
+
+        var result = await rig.Instance.HandleAcceptanceRequestAsync(OrchestratorTestHarness.MakeRequest());
+
+        result.Decision.Should().BeOfType<AcceptanceDecision.Escalate>().Which.Detail.Should().Contain("(LOOP_EXHAUSTED)");
     }
 
     private sealed class Answers(Func<CancellationToken, Task<HttpResponseMessage>> answer) : HttpMessageHandler

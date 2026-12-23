@@ -442,7 +442,7 @@ public sealed class OrchestratorAgentInstance
                 Content = PromptStoreService.Render(RequestRecord, values).Rendered,
             };
 
-            var turnResult = await RunTurnAndTrackSpendAsync(
+            var turnResult = await RunDecisionTurnAsync(
                 config, turnMessages, registry, tools, correlationId, ct).ConfigureAwait(false);
             kept = [requestRecord, .. turnResult.NewMessages];
 
@@ -518,8 +518,12 @@ public sealed class OrchestratorAgentInstance
                     $"SERVER ASSIGNMENT REFUSED ({assignResult.Outcome}): {assignResult.RefusalReason}" };
                 turnMessages.Add(refusal);
                 kept.Add(refusal);
-                var retryTurn = await RunTurnAndTrackSpendAsync(
+                // When this turn has to be tried again, so is the whole request: the session keeps nothing of it.
+                var soFar = kept;
+                kept = null;
+                var retryTurn = await RunDecisionTurnAsync(
                     config, turnMessages, registry, tools, correlationId, ct).ConfigureAwait(false);
+                kept = soFar;
                 kept.AddRange(retryTurn.NewMessages);
                 outcome = retryTurn.Success
                     ? OrchestratorOutcomeParser.ParseAcceptanceOutcome(retryTurn.ResponseText)
@@ -647,7 +651,7 @@ public sealed class OrchestratorAgentInstance
             OrchestratorSession.UseSystemPrompt(turnMessages, prompt.SystemPrompt);
             turnMessages.Add(new ConversationMessage { Role = "user", Content = prompt.UserPrompt });
 
-            var turn = await RunTurnAndTrackSpendAsync(
+            var turn = await RunDecisionTurnAsync(
                 config, turnMessages, registry, tools, correlationId, ct).ConfigureAwait(false);
             // As for an acceptance: the session keeps what was asked, not this turn's instructions.
             Session.AppendTurnMessages(
@@ -877,10 +881,6 @@ public sealed class OrchestratorAgentInstance
                     }
                 }
             }
-
-            // A blank answer is a failed turn: the reply, the warning and the event all say so.
-            if (turn.Success && string.IsNullOrWhiteSpace(turn.ResponseText))
-                turn = turn with { Success = false, ErrorCode = AgentRunFailureCodes.EmptyReply };
 
             var replyText = turn.Success
                 ? turn.ResponseText.Trim()
@@ -1240,7 +1240,27 @@ public sealed class OrchestratorAgentInstance
             }
         }
 
-        return result;
+        // A blank answer is a failed turn, for a decision, a reply, the log and the event.
+        return result.Success && string.IsNullOrWhiteSpace(result.ResponseText)
+            ? result with { Success = false, ErrorCode = AgentRunFailureCodes.EmptyReply }
+            : result;
+    }
+
+    /// <summary>A turn that has to decide. A failure that may pass is thrown, so nothing is decided and the inbox delivers the
+    /// item again later: people are asked only when a decision needs them. A failure that lasts is returned.</summary>
+    private async Task<OrchestratorTurnResult> RunDecisionTurnAsync(
+        OrchestratorAgentConfig config,
+        List<ConversationMessage> messages,
+        AuditedToolRegistry registry,
+        IReadOnlyList<ResolvedTool> tools,
+        string correlationId,
+        CancellationToken ct)
+    {
+        var turn = await RunTurnAndTrackSpendAsync(config, messages, registry, tools, correlationId, ct).ConfigureAwait(false);
+        if (!turn.Success && OrchestratorTurnFailure.Passes(turn.ErrorCode))
+            throw new TammaError(turn.ErrorCode!, "The Orchestrator's turn failed for a reason that may pass; nothing was decided.",
+                retryable: true, severity: TammaErrorSeverity.Medium);
+        return turn;
     }
 
     private bool IsDailySpendExhausted(OrchestratorAgentConfig config)

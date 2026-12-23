@@ -37,7 +37,7 @@ public class OrchestratorEventTextTests
     public async Task AnAcceptance_HasAFixedReason(string reply, bool success, string reason)
     {
         _rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn(reply, Success: success,
-            ErrorCode: success ? null : "PROVIDER_ERROR", ErrorMessage: success ? null : "The provider answered with an error."));
+            ErrorCode: success ? null : "PROVIDER_KEY_REFUSED", ErrorMessage: success ? null : "The provider refused the key."));
 
         await _rig.Instance.HandleAcceptanceRequestAsync(OrchestratorTestHarness.MakeRequest());
 

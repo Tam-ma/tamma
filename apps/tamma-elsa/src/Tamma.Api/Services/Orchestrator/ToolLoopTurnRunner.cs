@@ -224,6 +224,16 @@ public sealed class ToolLoopTurnRunner : IOrchestratorTurnRunner
                 ErrorMessage: loopResult.Response.ErrorMessage) { NewMessages = loopResult.NewMessages };
         }
 
+        // Out of steps with nothing said. Not an empty answer that may pass: asking again takes the same steps.
+        if (loopResult.Exhausted && string.IsNullOrWhiteSpace(loopResult.Response.ResponseText))
+        {
+            _logger.LogWarning("Orchestrator turn failed for tenant={TenantId} correlation={CorrelationId}: {Code}",
+                request.TenantId, request.CorrelationId, AgentRunFailureCodes.LoopExhausted);
+            return new OrchestratorTurnResult(false, string.Empty, loopResult.InputTokens, loopResult.OutputTokens, costUsd,
+                ErrorCode: AgentRunFailureCodes.LoopExhausted, ErrorMessage: "The turn used all its steps without an answer.")
+                { NewMessages = loopResult.NewMessages };
+        }
+
         // Issue #440 — compliance transcript (tenant opt-in; masked; tenant-key encrypted).
         if (_transcripts is not null && request.TenantId is Guid tenant && tenant != Guid.Empty)
         {

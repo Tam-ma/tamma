@@ -223,7 +223,7 @@ public class OrchestratorSavedReasonTests
         Named("ORCHESTRATOR.DECISION.MADE").Should().BeEmpty();
     }
 
-    [TestCase("PROVIDER_ERROR", "the AI provider answered with an error (PROVIDER_ERROR)")]
+    [TestCase("PROVIDER_KEY_REFUSED", "the AI provider did not accept its key (PROVIDER_KEY_REFUSED)")]
     [TestCase("quokka-code", "its turn failed")]
     public async Task AFailedTurn_SavesFixedWords_NotTheProvidersText(string code, string said)
     {

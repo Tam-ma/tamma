@@ -71,7 +71,6 @@ public class OrchestratorEscalationToPersonTests
         _rig.Inbox.PendingCount(_rig.TenantId).Should().Be(0);
     }
 
-    [TestCase("")]
     [TestCase("""{"routing":"assign-to-role","roleWire":"tech_lead","basis":"repo-access","reasoningSummary":"x"}""")]
     [TestCase("""{"routing":"assign-to-role","basis":"repo-access","reasoningSummary":"x"}""")]
     [TestCase("""{"routing":"disposition","reasoningSummary":"x"}""")]
@@ -94,7 +93,7 @@ public class OrchestratorEscalationToPersonTests
     {
         _rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn(
             """{"routing":"disposition","disposition":"resolved","reasoningSummary":"MARKER-91c2"}""",
-            Success: false, ErrorCode: "PROVIDER_ERROR", ErrorMessage: "MARKER-91c2"));
+            Success: false, ErrorCode: "PROVIDER_KEY_REFUSED", ErrorMessage: "MARKER-91c2"));
 
         var result = await _rig.Instance.HandleEscalationAsync(Escalation());
 
@@ -117,7 +116,7 @@ public class OrchestratorEscalationToPersonTests
     public async Task AnEscalationNobodyCanTake_IsNotHandled()
     {
         UsePeople((Guid.NewGuid(), "member"));
-        Reply("");
+        Reply("not JSON");
 
         await FluentActions.Awaiting(() => _rig.Instance.HandleEscalationAsync(Escalation())).Should().ThrowAsync<TammaError>();
 
