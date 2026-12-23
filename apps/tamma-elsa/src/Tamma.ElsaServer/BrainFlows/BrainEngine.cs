@@ -168,6 +168,9 @@ public static class BrainEngine
         [SpecLocalFlowRun] = 19,
     };
 
+    /// <summary>A push, pull request or merge of <c>desktop-issue-cycle</c> with <c>needs_revision</c> goes back to verify.</summary>
+    public const string RuleUnverifiedDelivery = "desktop-issue-cycle unverified_change";
+
     /// <summary>The Desktop cycles carry what Tamma assumed and who gave each answer (<c>DesktopAssumptions</c>).</summary>
     public const string RuleAssumptions = "desktop cycles assumptions";
 
@@ -177,6 +180,7 @@ public static class BrainEngine
     /// </summary>
     public static readonly IReadOnlyDictionary<string, int> CodedRulesIntroduced = new Dictionary<string, int>(StringComparer.Ordinal)
     {
+        [RuleUnverifiedDelivery] = 20,
         [RuleAssumptions] = 20,
     };
 
