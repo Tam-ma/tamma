@@ -223,6 +223,7 @@ unreadable list aside as it is, logs an error without its content, and goes on i
 | `next-step` | `409 instance_finished`. Ask with a resume. |
 
 A run that faulted, or whose cancel stopped half way, has no ending to tell and stays `409 instance_finished`.
+So does a child of a coded flow that was not at a client step when its parent's window expired: the cell cancels it without recording an ending.
 
 With an ending, `"ended_by_cell": true` beside `decision` says that the cell ended the run: a cancel of the run or its
 parent, a question or step that ran out of time, or the cell's deadline. Then no receipt or answer with that ending is
