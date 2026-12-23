@@ -92,6 +92,7 @@ public class AssigneeNameTests
     {
         var resolver = new Mock<ITaskAudienceResolver>();
         resolver.Setup(a => a.EligibleAudienceAsync(It.IsAny<TaskRef>(), It.IsAny<string>())).ReturnsAsync(audience);
-        return new TrackerAssigneeResolver(resolver.Object, new TenantMembershipRepository(_db)).ResolveAsync(Tenant, null);
+        return new TrackerAssigneeResolver(resolver.Object, new TenantMembershipRepository(_db),
+            WorkItemVisibilityTests.Unlimited(Mock.Of<IProjectRepository>(), Mock.Of<ITenantContext>())).ResolveAsync(Tenant, null);
     }
 }

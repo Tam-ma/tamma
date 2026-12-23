@@ -61,6 +61,20 @@ export function ProjectsAdminPage(): JSX.Element {
     }
   };
 
+  // Someone else changed the project first: load the current list, so the next try is based on it.
+  const showChangeError = async (err: unknown, fallback: string): Promise<void> => {
+    if (!(err instanceof TrackerApiError) || err.code !== 'TRACKER.CONCURRENCY_CONFLICT') {
+      setActionError(err instanceof Error ? err.message : fallback);
+      return;
+    }
+    await loadProjects(includeArchived);
+    setActionError(
+      useTrackerStore.getState().projectsError
+        ? 'Your change was not saved because this project was changed in the meantime. Reload the page and try again.'
+        : 'Your change was not saved because this project was changed in the meantime. The latest version is shown now. Make your change again.',
+    );
+  };
+
   const handleAutomationChange = async (
     project: ProjectResponse,
     mode: ProjectAutomationMode,
@@ -69,7 +83,7 @@ export function ProjectsAdminPage(): JSX.Element {
     try {
       await patchProject(project.id, { automationMode: mode }, project.version);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to update automation mode');
+      await showChangeError(err, 'Failed to update automation mode');
     }
   };
 
@@ -78,7 +92,7 @@ export function ProjectsAdminPage(): JSX.Element {
     try {
       await patchProject(project.id, { archived: project.archivedAt === null }, project.version);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to update archive state');
+      await showChangeError(err, 'Failed to update archive state');
     }
   };
 
@@ -93,7 +107,7 @@ export function ProjectsAdminPage(): JSX.Element {
         const keys = err.body.workItems.map((w) => w.key).join(', ');
         setActionError(`${err.message} Blocking items: ${keys}`);
       } else {
-        setActionError(err instanceof Error ? err.message : 'Failed to delete project');
+        await showChangeError(err, 'Failed to delete project');
       }
       setDeleteTarget(null);
     }
