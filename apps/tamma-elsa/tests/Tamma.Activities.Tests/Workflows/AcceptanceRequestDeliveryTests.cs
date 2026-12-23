@@ -709,6 +709,19 @@ public class AcceptanceRequestDeliveryTests
     /// <summary>The outbox table: one row per message id, as the real repository keeps it.</summary>
     internal sealed class MemoryOutbox : IChannelOutboxRepository
     {
+        public Task<string?> GetUnfinishedDecisionAsync(Guid tenantId, Guid messageId, CancellationToken ct = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task<bool> SaveDecisionAsync(Guid tenantId, Guid messageId, string kind, string? reasoning, CancellationToken ct = default) =>
+            Task.FromResult(true);
+
+        public Task FinishDecisionAsync(Guid tenantId, Guid messageId, bool applied, CancellationToken ct = default) =>
+            AckAsync(tenantId, messageId, null, ct);
+
+        public Task<IReadOnlyDictionary<string, string>> GetDecisionReasonsAsync(
+            Guid tenantId, IReadOnlyCollection<string> decisionIds, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>());
+
         private readonly ConcurrentDictionary<Guid, ChannelOutboxMessage> _rows = new();
 
         public IReadOnlyList<ChannelOutboxMessage> Rows => _rows.Values.OrderBy(r => r.Id).ToList();

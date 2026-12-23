@@ -210,6 +210,32 @@ public sealed class TaskInboxProjectionTests
         }
     }
 
+    [Test]
+    public async Task ATaskFromTheOrchestrator_HasItsSavedReason_OrSaysThereIsNone()
+    {
+        var (tenantId, user) = (Guid.NewGuid(), Guid.NewGuid());
+        var at = DateTime.UtcNow.AddMinutes(-5);
+        DomainEvent From(long seq, string? decision)
+        {
+            var evt = MakeAssigned(tenantId, Guid.NewGuid(), seq, at.AddSeconds(seq), user);
+            evt.Data = JsonSerializer.Serialize(new { roleWire = "member", basis = "repo-access", decisionReference = decision });
+            return evt;
+        }
+        var resolver = new Mock<ITaskAudienceResolver>();
+        resolver.Setup(r => r.CanSeeAsync(user, It.IsAny<TaskRef>())).ReturnsAsync(true);
+        resolver.Setup(r => r.EligibleAudienceAsync(It.IsAny<TaskRef>(), "member")).ReturnsAsync([new AudienceMember(user, "member")]);
+        var outbox = new Mock<IChannelOutboxRepository>();
+        outbox.Setup(o => o.GetDecisionReasonsAsync(tenantId, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, string> { ["escalation:e1"] = "It changes what customers pay." });
+        List<DomainEvent> events = [From(1, "escalation:e1"), From(2, "escalation:e2"), From(3, null)];
+
+        var tasks = await new TaskInboxProjection(MakeEventRepo(tenantId, events), resolver.Object, outbox.Object).ListForUserAsync(tenantId, user);
+
+        tasks.Select(t => t.OrchestratorReason).Should().Equal(
+            "It changes what customers pay.", "No reason was saved for this decision.", null);
+        JsonSerializer.Serialize(tasks[0], JsonSerializerOptions.Web).Should().Contain("\"orchestratorReason\":\"It changes what customers pay.\"");
+    }
+
     private static DomainEvent MakeAssigned(Guid tenantId, Guid sessionId, long seq, DateTime at, params Guid[] users) =>
         new()
         {

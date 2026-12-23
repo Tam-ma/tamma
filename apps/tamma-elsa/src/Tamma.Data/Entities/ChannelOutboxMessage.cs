@@ -76,4 +76,19 @@ public class ChannelOutboxMessage
 
     /// <summary>Set when <see cref="Status"/> transitions to <c>acked</c>.</summary>
     public DateTime? AckedAt { get; set; }
+
+    /// <summary>
+    /// What the Orchestrator decided on this request, as a code (<c>accept</c>, <c>assign-to-role</c>, <c>resolved</c>). It is
+    /// saved before the decision takes effect. The decision's events name it by this row's <see cref="Id"/> (<c>decisionId</c>).
+    /// </summary>
+    public string? DecisionKind { get; set; }
+
+    /// <summary>
+    /// Why the Orchestrator decided so, in short: masked and bounded. It is kept here and in the account export, never in an
+    /// event or a log. Null when it did not decide, or when nothing was saved.
+    /// </summary>
+    public string? DecisionReasoning { get; set; }
+
+    /// <summary>When the saved decision was known to have taken effect. Until then another attempt may replace it, and nobody sees it.</summary>
+    public DateTime? DecisionAppliedAt { get; set; }
 }

@@ -366,7 +366,7 @@ public class TestingWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantIdVar.Get(ctx)),
             Success = new Output<bool>(fixRunOkVar),
-            ErrorMessage = new Output<string?>(fixRunErrorVar),
+            FailureText = new Output<string?>(fixRunErrorVar),
             CommitSha = new Output<string>(fixRunCommitVar),
             FilesChangedJson = new Output<string>(fixRunFilesVar),
             ReportJson = new Output<string?>(fixRunReportVar),

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Tamma.Activities.Documents;
 using Tamma.Api.Services.Access;
+using Tamma.Api.Services.Orchestrator;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
@@ -30,11 +31,14 @@ public sealed class TaskInboxProjection
 
     private readonly IEventRepository _events;
     private readonly ITaskAudienceResolver _audienceResolver;
+    private readonly IChannelOutboxRepository? _outbox;
 
     public TaskInboxProjection(
         IEventRepository events,
-        ITaskAudienceResolver audienceResolver)
+        ITaskAudienceResolver audienceResolver,
+        IChannelOutboxRepository? outbox = null)
     {
+        _outbox = outbox;
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _audienceResolver = audienceResolver ?? throw new ArgumentNullException(nameof(audienceResolver));
     }
@@ -49,7 +53,7 @@ public sealed class TaskInboxProjection
             return Array.Empty<TaskViewItem>();
 
         var folded = await FoldTasksAsync(tenantId).ConfigureAwait(false);
-        var visible = new List<TaskViewItem>();
+        var visible = new List<FoldedTask>();
 
         foreach (var state in folded.Values)
         {
@@ -59,11 +63,11 @@ public sealed class TaskInboxProjection
             if (!await CanUserSeeTaskAsync(tenantId, userId, state).ConfigureAwait(false))
                 continue;
 
-            visible.Add(ToViewItem(state));
+            visible.Add(state);
         }
 
         // Oldest pending first (AC3); stable tie-breaker by SessionId.
-        return visible
+        return (await ToViewItemsAsync(tenantId, visible, ct).ConfigureAwait(false))
             .OrderBy(t => t.Status == "completed" ? 1 : 0)
             .ThenBy(t => t.AssignedAt)
             .ThenBy(t => t.SessionId)
@@ -86,7 +90,18 @@ public sealed class TaskInboxProjection
         if (!await CanUserSeeTaskAsync(tenantId, userId, state).ConfigureAwait(false))
             return null;
 
-        return ToViewItem(state);
+        return (await ToViewItemsAsync(tenantId, [state], ct).ConfigureAwait(false))[0];
+    }
+
+    /// <summary>The tasks as people see them, each with the saved reason of the decision that sent it to them.</summary>
+    private async Task<IReadOnlyList<TaskViewItem>> ToViewItemsAsync(Guid? tenantId, IReadOnlyList<FoldedTask> tasks, CancellationToken ct)
+    {
+        var references = tasks.Select(t => t.DecisionReference).OfType<string>().Distinct().ToArray();
+        var reasons = _outbox is null || references.Length == 0 || tenantId is not { } tid
+            ? new Dictionary<string, string>()
+            : await _outbox.GetDecisionReasonsAsync(tid, references, ct).ConfigureAwait(false);
+        return tasks.Select(t => ToViewItem(t, t.DecisionReference is { } reference
+            ? reasons.GetValueOrDefault(reference) ?? DecisionReason.NotSaved : null)).ToList();
     }
 
     private async Task<bool> CanUserSeeTaskAsync(Guid? tenantId, Guid userId, FoldedTask state)
@@ -276,6 +291,9 @@ public sealed class TaskInboxProjection
         if (!string.IsNullOrWhiteSpace(rulesRef))
             state.RulesReference = rulesRef;
 
+        // A reassignment without one keeps the decision that sent it here.
+        state.DecisionReference = TryGetString(data, "decisionReference") ?? state.DecisionReference;
+
         state.DocumentType ??= TryGetString(tags, "documentType") ?? TryGetString(data, "documentType");
         state.DocumentId ??= TryGetGuid(tags, "documentId") ?? TryGetGuid(data, "documentId");
         state.IssueId ??= TryGetString(tags, "issueId") ?? TryGetString(data, "issueId");
@@ -367,7 +385,7 @@ public sealed class TaskInboxProjection
         return state;
     }
 
-    private static TaskViewItem ToViewItem(FoldedTask state)
+    private static TaskViewItem ToViewItem(FoldedTask state, string? orchestratorReason)
     {
         string? lineageUrl = !string.IsNullOrWhiteSpace(state.IssueId)
             ? $"/api/documents/issues/{Uri.EscapeDataString(state.IssueId)}/lineage"
@@ -387,7 +405,8 @@ public sealed class TaskInboxProjection
             RulesReference: state.RulesReference,
             AssignedAt: state.AssignedAt,
             Status: state.Completed ? "completed" : "pending",
-            LineageUrl: lineageUrl);
+            LineageUrl: lineageUrl,
+            OrchestratorReason: orchestratorReason);
     }
 
     internal static string? ExtractRepoKey(string? issueId)
@@ -455,6 +474,7 @@ public sealed class TaskInboxProjection
         public string? EligibilityBasis { get; set; }
         public string? AutonomyContext { get; set; }
         public string? RulesReference { get; set; }
+        public string? DecisionReference { get; set; }
         public DateTimeOffset? RequestedAt { get; set; }
         public DateTimeOffset AssignedAt { get; set; }
         public HashSet<Guid>? RecordedAudienceUserIds { get; set; }

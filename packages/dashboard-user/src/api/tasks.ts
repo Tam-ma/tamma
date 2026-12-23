@@ -26,6 +26,8 @@ export interface TaskViewItem {
   assignedAt: string;
   status: 'pending' | 'completed' | string;
   lineageUrl: string | null;
+  /** Why the Orchestrator sent it to a person, or that no reason was saved. Null when it did not. */
+  orchestratorReason?: string | null;
 }
 
 export interface TaskListResponse {

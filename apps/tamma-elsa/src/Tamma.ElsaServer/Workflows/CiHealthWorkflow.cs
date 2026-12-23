@@ -486,7 +486,7 @@ public class CiHealthWorkflow : WorkflowBase
             Success = new Output<bool>(success),
             CommitSha = new Output<string>(commitSha),
             CommitShaFromResult = new Output<bool>(commitIsItsOwn),
-            ErrorMessage = new Output<string?>(error),
+            FailureText = new Output<string?>(error),
         };
         node.SetDisplayText(name);
         return node;

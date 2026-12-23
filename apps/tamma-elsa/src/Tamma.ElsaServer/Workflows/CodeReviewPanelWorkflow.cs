@@ -247,7 +247,7 @@ public class CodeReviewPanelWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(runSuccess),
-            ErrorMessage = new Output<string?>(runError),
+            FailureText = new Output<string?>(runError),
             ErrorCode = new Output<string?>(runErrorCode),
             CommitSha = new Output<string>(runCommitSha),
             ReviewDecision = new Output<string?>(runDecision),

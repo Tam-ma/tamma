@@ -33,7 +33,8 @@ public static class TaskTypes
 /// <summary>
 /// Story 39-19 (AC3 / D7) — one projected inbox item rendered by the Task View.
 /// Derived purely from <c>TASK.*</c> and <c>APPROVAL.*</c> events; never persisted
-/// in a separate table.
+/// in a separate table. <c>OrchestratorReason</c> is why the Orchestrator sent it to a person, or that no reason was
+/// saved; null when another part of Tamma assigned it.
 /// </summary>
 public sealed record TaskViewItem(
     Guid SessionId,
@@ -49,4 +50,5 @@ public sealed record TaskViewItem(
     string? RulesReference,
     DateTimeOffset AssignedAt,
     string Status,
-    string? LineageUrl);
+    string? LineageUrl,
+    string? OrchestratorReason = null);

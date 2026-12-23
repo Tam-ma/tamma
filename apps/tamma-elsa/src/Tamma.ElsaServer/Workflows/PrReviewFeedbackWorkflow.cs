@@ -248,7 +248,7 @@ public class PrReviewFeedbackWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(fixSuccess),
-            ErrorMessage = new Output<string?>(fixError),
+            FailureText = new Output<string?>(fixError),
             CommitSha = new Output<string>(commitSha),
         };
         fixRun.SetDisplayText("Fix Review Comments (agent run)");

@@ -56,7 +56,8 @@ public sealed record TaskRef(
     string? IssueId,
     Guid? RepositoryId = null,
     Guid? DocumentId = null,
-    string? RequiredPermission = null);
+    string? RequiredPermission = null,
+    string? DecisionReference = null);
 
 /// <summary>
 /// One resolved audience member: user id, tenant role wire, eligibility basis

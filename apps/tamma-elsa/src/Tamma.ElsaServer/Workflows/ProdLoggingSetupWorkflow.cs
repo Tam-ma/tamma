@@ -209,7 +209,7 @@ public class ProdLoggingSetupWorkflow : WorkflowBase
                 TimeoutMinutes = new Input<int>(30),
                 TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
                 Success = new Output<bool>(reviewOk),
-                ErrorMessage = new Output<string?>(reviewError),
+                FailureText = new Output<string?>(reviewError),
                 ReviewDecision = new Output<string?>(reviewDecision),
                 ReviewSummary = new Output<string?>(reviewSummary),
                 ReviewCommentsJson = new Output<string?>(reviewComments),
@@ -238,7 +238,7 @@ public class ProdLoggingSetupWorkflow : WorkflowBase
                 TimeoutMinutes = new Input<int>(30),
                 TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
                 Success = new Output<bool>(ok),
-                ErrorMessage = new Output<string?>(agentError),
+                FailureText = new Output<string?>(agentError),
             };
             if (report is not null) run.ReportJson = new Output<string?>(report);
             run.SetDisplayText(name);

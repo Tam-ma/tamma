@@ -6,6 +6,7 @@ using Tamma.Activities.LlmCall.Models;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Agents;
+using Tamma.Api.Services.Chat;
 using Tamma.Api.Services.Documents;
 using Tamma.Api.Services.Orchestrator.Tools;
 using Tamma.Api.Services.PromptStore;
@@ -213,8 +214,11 @@ public sealed class OrchestratorAgentInstance
                 switch (item.Message)
                 {
                     case EscalationRaised esc:
-                        await HandleEscalationAsync(esc, ct).ConfigureAwait(false);
-                        break;
+                        var decided = await HandleEscalationAsync(esc, item.ItemId, ct).ConfigureAwait(false);
+                        // An escalation a person closed first was not decided here.
+                        await _inbox.FinishDecisionAsync(_tenantId, item.ItemId,
+                            applied: decided.DispositionOutcome is null or EscalationDispositionOutcome.Resolved, ct).ConfigureAwait(false);
+                        continue;
                     case AgentQuestionAsked question:
                         await HandleAgentQuestionAsync(question, ct).ConfigureAwait(false);
                         break;
@@ -256,8 +260,8 @@ public sealed class OrchestratorAgentInstance
                 Interlocked.Increment(ref _busyTurns);
                 try
                 {
-                    await HandleAcceptanceRequestAsync(request, ct).ConfigureAwait(false);
-                    await _inbox.AckAsync(_tenantId, itemId, ct).ConfigureAwait(false);
+                    var decided = await HandleAcceptanceRequestAsync(request, itemId, ct).ConfigureAwait(false);
+                    await _inbox.FinishDecisionAsync(_tenantId, itemId, applied: !decided.AlreadyAnswered, ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -283,6 +287,9 @@ public sealed class OrchestratorAgentInstance
         }
     }
 
+    public Task<OrchestratorAcceptanceResult> HandleAcceptanceRequestAsync(AcceptanceRequest request, CancellationToken ct = default) =>
+        HandleAcceptanceRequestAsync(request, Guid.Empty, ct);
+
     /// <summary>
     /// Story 39-17 (AC3 / D11) — single routing &amp; acceptance decision handler.
     /// Pre-gates deterministically, then runs one audited turn, clamps any
@@ -290,8 +297,11 @@ public sealed class OrchestratorAgentInstance
     /// either on 39-8's idempotent resume surface (channel <c>orchestrator</c>)
     /// or on 39-20's server-validated <see cref="ITaskAssignmentService"/>.
     /// </summary>
+    /// <param name="requestId">The id of the request's row. The decision is saved on it before it takes effect, and the
+    /// decision's events name it. Empty: nothing is saved.</param>
     public async Task<OrchestratorAcceptanceResult> HandleAcceptanceRequestAsync(
         AcceptanceRequest request,
+        Guid requestId,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -304,6 +314,12 @@ public sealed class OrchestratorAgentInstance
         try
         {
             TouchActivity();
+            // An earlier attempt stopped after its decision took effect: that one stands, with its own reason.
+            if (await EarlierDecisionAsync(requestId, Tamma.Activities.Documents.ApprovalEvents.Provided, ct).ConfigureAwait(false) is { } earlier)
+                return new OrchestratorAcceptanceResult(
+                    earlier == AssignToRole ? AssignToRole : "decide-self", Decision: null, AssignedRole: null, AlreadyAnswered: false,
+                    PreGated: false, Clamped: false, ReasoningSummary: "Decided in an earlier attempt.");
+
             var docType = DocumentTypeKeyExtensions.TryParse(request.Document.Type, out var parsedType)
                 ? parsedType
                 : DocumentTypeKey.Review;
@@ -326,8 +342,8 @@ public sealed class OrchestratorAgentInstance
             if (AcceptanceGuardrails.TryPreGate(gateCtx, out var preGateEsc))
             {
                 var preResume = await SubmitDecisionAsync(
-                    request, preGateEsc, preGateEsc.Detail, ct).ConfigureAwait(false);
-                if (!preResume.GateNotFound)
+                    request, requestId, preGateEsc, preGateEsc.Detail, ct).ConfigureAwait(false);
+                if (preResume == Landed.Now)
                 {
                     await EmitDecisionMadeAsync(
                         kind: "acceptance",
@@ -340,14 +356,14 @@ public sealed class OrchestratorAgentInstance
                         correlationId: request.DecisionSessionId.ToString("D"),
                         assignedRole: null,
                         preGated: true,
-                        clamped: false).ConfigureAwait(false);
+                        clamped: false, requestId: requestId).ConfigureAwait(false);
                 }
 
                 return new OrchestratorAcceptanceResult(
                     Routing: "decide-self",
                     Decision: preGateEsc,
                     AssignedRole: null,
-                    AlreadyAnswered: preResume.GateNotFound,
+                    AlreadyAnswered: preResume == Landed.Elsewhere,
                     PreGated: true,
                     Clamped: false,
                     ReasoningSummary: preGateEsc.Detail);
@@ -358,7 +374,7 @@ public sealed class OrchestratorAgentInstance
             // the autonomy dial says. The clamp below refuses an orchestrator Accept as well.
             if (humanRequirement.Required)
             {
-                return await HandOffToPersonAsync(request, docType, humanRequirement, ct).ConfigureAwait(false);
+                return await HandOffToPersonAsync(request, requestId, docType, humanRequirement, ct).ConfigureAwait(false);
             }
 
             // 2. Load tenant config & enforce daily spend cap.
@@ -370,16 +386,16 @@ public sealed class OrchestratorAgentInstance
                     AcceptanceEscalationReason.AcceptorJudgment,
                     $"Orchestrator daily spend cap (${config.MaxUsdPerDay:F2}) reached; escalating for human decision.");
                 var spendResume = await SubmitDecisionAsync(
-                    request, spendEsc, spendEsc.Detail, ct).ConfigureAwait(false);
-                if (!spendResume.GateNotFound)
+                    request, requestId, spendEsc, spendEsc.Detail, ct).ConfigureAwait(false);
+                if (spendResume == Landed.Now)
                 {
                     await EmitDecisionMadeAsync(
                         "acceptance", "decide-self", "escalate", OrchestratorDecisionReasons.SpendCapReached,
                         request.Rules.Version, request.DecisionSessionId, request.IssueId,
-                        request.DecisionSessionId.ToString("D"), null, false, false).ConfigureAwait(false);
+                        request.DecisionSessionId.ToString("D"), null, false, false, requestId: requestId).ConfigureAwait(false);
                 }
                 return new OrchestratorAcceptanceResult(
-                    "decide-self", spendEsc, null, spendResume.GateNotFound, false, false, spendEsc.Detail);
+                    "decide-self", spendEsc, null, spendResume == Landed.Elsewhere, false, false, spendEsc.Detail);
             }
 
             // 3. Build principal-bound audited tool registry for this decision turn.
@@ -435,8 +451,8 @@ public sealed class OrchestratorAgentInstance
                 : new OrchestratorTurnOutcome.DecideSelf(
                     new AcceptanceDecision.Escalate(
                         AcceptanceEscalationReason.AcceptorJudgment,
-                        $"Orchestrator LLM turn failed ({turnResult.ErrorCode}): {turnResult.ErrorMessage}"),
-                    turnResult.ErrorMessage ?? "LLM turn failed.") { Reason = OrchestratorDecisionReasons.TurnFailed };
+                        OrchestratorTurnFailure.Text(turnResult.ErrorCode)),
+                    OrchestratorTurnFailure.Text(turnResult.ErrorCode)) { Reason = OrchestratorDecisionReasons.TurnFailed };
 
             // 5. Handle role assignment with bounded server-validated re-routing.
             var rerouteAttempt = 0;
@@ -447,7 +463,11 @@ public sealed class OrchestratorAgentInstance
                     InitiatorUserId: _ownerUserId,
                     RepoKey: ExtractRepoKey(request.IssueId),
                     IssueId: request.IssueId,
-                    DocumentId: request.Document.Id);
+                    DocumentId: request.Document.Id,
+                    DecisionReference: IdOf(requestId));
+
+                if (!await SaveDecisionAsync(requestId, AssignToRole, assign.ReasoningSummary, ct).ConfigureAwait(false))
+                    return new OrchestratorAcceptanceResult(AssignToRole, null, null, AlreadyAnswered: true, false, false, assign.ReasoningSummary);
 
                 var assignResult = await _taskAssignment.AssignAsync(
                     _tenantId,
@@ -470,7 +490,7 @@ public sealed class OrchestratorAgentInstance
                         correlationId: correlationId,
                         assignedRole: assignResult.RoleWire,
                         preGated: false,
-                        clamped: false).ConfigureAwait(false);
+                        clamped: false, requestId: requestId).ConfigureAwait(false);
 
                     return new OrchestratorAcceptanceResult(
                         Routing: "assign-to-role",
@@ -506,8 +526,8 @@ public sealed class OrchestratorAgentInstance
                     : new OrchestratorTurnOutcome.DecideSelf(
                         new AcceptanceDecision.Escalate(
                             AcceptanceEscalationReason.AcceptorJudgment,
-                            $"Re-route turn failed: {retryTurn.ErrorMessage}"),
-                        retryTurn.ErrorMessage ?? "Re-route turn failed.") { Reason = OrchestratorDecisionReasons.TurnFailed };
+                            OrchestratorTurnFailure.Text(retryTurn.ErrorCode)),
+                        OrchestratorTurnFailure.Text(retryTurn.ErrorCode)) { Reason = OrchestratorDecisionReasons.TurnFailed };
             }
 
             // 6. Self-decision path: ALWAYS clamp via AcceptanceGuardrails BEFORE resume (AC3 / AC7).
@@ -522,11 +542,11 @@ public sealed class OrchestratorAgentInstance
             var wasClamped = !ReferenceEquals(clampedDecision, decideSelf.Decision);
 
             var resume = await SubmitDecisionAsync(
-                request, clampedDecision, decideSelf.ReasoningSummary, ct).ConfigureAwait(false);
+                request, requestId, clampedDecision, decideSelf.ReasoningSummary, ct).ConfigureAwait(false);
 
             // Idempotency on restart redelivery: if the gate is already answered (GateNotFound),
             // do NOT emit a duplicate decision event — ack and drop cleanly (AC1 / AC7).
-            if (!resume.GateNotFound)
+            if (resume == Landed.Now)
             {
                 await EmitDecisionMadeAsync(
                     kind: "acceptance",
@@ -539,14 +559,14 @@ public sealed class OrchestratorAgentInstance
                     correlationId: correlationId,
                     assignedRole: null,
                     preGated: false,
-                    clamped: wasClamped).ConfigureAwait(false);
+                    clamped: wasClamped, requestId: requestId).ConfigureAwait(false);
             }
 
             return new OrchestratorAcceptanceResult(
                 Routing: "decide-self",
                 Decision: clampedDecision,
                 AssignedRole: null,
-                AlreadyAnswered: resume.GateNotFound,
+                AlreadyAnswered: resume == Landed.Elsewhere,
                 PreGated: false,
                 Clamped: wasClamped,
                 ReasoningSummary: decideSelf.ReasoningSummary);
@@ -572,13 +592,18 @@ public sealed class OrchestratorAgentInstance
         }
     }
 
+    public Task<OrchestratorEscalationResult> HandleEscalationAsync(EscalationRaised escalation, CancellationToken ct = default) =>
+        HandleEscalationAsync(escalation, Guid.Empty, ct);
+
     /// <summary>
     /// Story 39-17 (AC4) — consume a 39-8 <see cref="EscalationRaised"/> delivery
     /// and either disposition it (<c>ESCALATION.RESOLVED</c>) or assign it to an
     /// eligible role via <see cref="ITaskAssignmentService"/>.
     /// </summary>
+    /// <param name="requestId">As for an acceptance: the id of the escalation's row.</param>
     public async Task<OrchestratorEscalationResult> HandleEscalationAsync(
         EscalationRaised escalation,
+        Guid requestId,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(escalation);
@@ -586,6 +611,11 @@ public sealed class OrchestratorAgentInstance
         try
         {
             TouchActivity();
+            if (await EarlierDecisionAsync(requestId, Tamma.Activities.Documents.ApprovalEvents.EscalationResolved, ct).ConfigureAwait(false) is { } earlier)
+                return new OrchestratorEscalationResult(
+                    earlier == AssignToRole ? AssignToRole : "disposition",
+                    earlier == AssignToRole ? null : EscalationDispositionOutcome.Resolved, null, "Decided in an earlier attempt.");
+
             var config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
             await HandOffIfModelChangedAsync(config, ct).ConfigureAwait(false);
             Session.UseSystemPrompt(await SystemPromptAsync().ConfigureAwait(false));
@@ -631,30 +661,41 @@ public sealed class OrchestratorAgentInstance
 
             if (parsed is OrchestratorTurnOutcome.DispositionEscalation disp)
             {
-                var dispResult = await _escalationDisposition.DispositionAsync(
-                    _tenantId,
-                    escalation.EscalationId,
-                    disp.Disposition,
-                    disp.Note,
-                    ApprovalChannels.OrchestratorPrincipalType,
-                    ApprovalChannel.Orchestrator).ConfigureAwait(false);
+                var kind = disp.Disposition.ToWire();
+                var outcome = EscalationDispositionOutcome.AlreadyResolved;
+                if (await SaveDecisionAsync(requestId, kind, disp.ReasoningSummary, ct).ConfigureAwait(false))
+                {
+                    outcome = (await _escalationDisposition.DispositionAsync(
+                        _tenantId,
+                        escalation.EscalationId,
+                        disp.Disposition,
+                        disp.Note,
+                        ApprovalChannels.OrchestratorPrincipalType,
+                        ApprovalChannel.Orchestrator,
+                        requestId).ConfigureAwait(false)).Outcome;
+                }
 
-                await EmitDecisionMadeAsync(
-                    kind: "escalation",
-                    routing: "disposition",
-                    decisionKind: disp.Disposition.ToWire(),
-                    reason: disp.Reason,
-                    rulesVersion: null,
-                    decisionSessionId: null,
-                    issueId: escalation.IssueId,
-                    correlationId: correlationId,
-                    assignedRole: null,
-                    preGated: false,
-                    clamped: false).ConfigureAwait(false);
+                // As for an acceptance: a decision that did not take effect here has no event.
+                if (outcome == EscalationDispositionOutcome.Resolved)
+                {
+                    await EmitDecisionMadeAsync(
+                        kind: "escalation",
+                        routing: "disposition",
+                        decisionKind: kind,
+                        reason: disp.Reason,
+                        rulesVersion: null,
+                        decisionSessionId: null,
+                        issueId: escalation.IssueId,
+                        correlationId: correlationId,
+                        assignedRole: null,
+                        preGated: false,
+                        clamped: false,
+                        requestId: requestId).ConfigureAwait(false);
+                }
 
                 return new OrchestratorEscalationResult(
                     Routing: "disposition",
-                    DispositionOutcome: dispResult.Outcome,
+                    DispositionOutcome: outcome,
                     AssignedRole: null,
                     ReasoningSummary: disp.ReasoningSummary);
             }
@@ -663,7 +704,10 @@ public sealed class OrchestratorAgentInstance
             if (roleAssign.RefusedReply is { } refused)
                 _logger.LogWarning("The orchestrator's reply to escalation {EscalationId} of tenant {TenantId} was refused: {Reason}",
                     escalation.EscalationId, _tenantId, refused);
-            var taskRef = new TaskRef(_tenantId, _ownerUserId, ExtractRepoKey(escalation.IssueId), escalation.IssueId);
+            var taskRef = new TaskRef(_tenantId, _ownerUserId, ExtractRepoKey(escalation.IssueId), escalation.IssueId,
+                DecisionReference: IdOf(requestId));
+            if (!await SaveDecisionAsync(requestId, AssignToRole, roleAssign.ReasoningSummary, ct).ConfigureAwait(false))
+                return new OrchestratorEscalationResult(AssignToRole, null, null, roleAssign.ReasoningSummary);
             var assignRes = await _taskAssignment.AssignAsync(
                 _tenantId, taskRef, roleAssign.RoleWire, roleAssign.Basis.ToWire(), escalation.RulesReference, ct)
                 .ConfigureAwait(false);
@@ -687,7 +731,7 @@ public sealed class OrchestratorAgentInstance
                 assignedRole: assignRes.RoleWire,
                 preGated: false,
                 clamped: false,
-                refusedReply: roleAssign.RefusedReply).ConfigureAwait(false);
+                refusedReply: roleAssign.RefusedReply, requestId: requestId).ConfigureAwait(false);
 
             return new OrchestratorEscalationResult(
                 Routing: "assign-to-role",
@@ -1325,23 +1369,71 @@ public sealed class OrchestratorAgentInstance
 
     // Review of #758 round 3 (finding 1): the answer names the round of the request it answers, so a
     // redelivered request from an earlier round cannot decide the round the gate is waiting on now.
-    private Task<DecisionSubmitResult> SubmitDecisionAsync(
+    private async Task<Landed> SubmitDecisionAsync(
         AcceptanceRequest request,
+        Guid requestId,
         AcceptanceDecision decision,
-        string? feedback,
+        string? reasoning,
         CancellationToken ct)
     {
-        var decisionJson = DocumentDecisionSubmissionService.SerializeDecision(decision);
         var kind = DecisionKindWire(decision);
-        return _decisionSubmission.ResumeAsync(
+        if (!await SaveDecisionAsync(requestId, kind, reasoning, ct).ConfigureAwait(false)) return Landed.Elsewhere;
+
+        // The reasoning is not sent: it stays on the request's row.
+        var result = await _decisionSubmission.ResumeAsync(
             request.DecisionSessionId,
-            decisionJson,
-            feedback,
+            DocumentDecisionSubmissionService.SerializeDecision(decision),
+            feedback: null,
             _tenantId,
             ApprovalChannels.OrchestratorPrincipalType,
             ApprovalChannel.Orchestrator,
             kind,
-            request.RoundsUsed);
+            request.RoundsUsed).ConfigureAwait(false);
+        if (!result.GateNotFound) return Landed.Now;
+        // The gate has its answer: from an earlier attempt that decided the same, or from someone else.
+        return await TookEffectAsync(requestId, kind, Tamma.Activities.Documents.ApprovalEvents.Provided).ConfigureAwait(false)
+            ? Landed.Earlier : Landed.Elsewhere;
+    }
+
+    /// <summary>Where a decision's request was answered: by this attempt, by an earlier one that decided the same, or by something else.</summary>
+    private enum Landed { Now, Earlier, Elsewhere }
+
+    /// <summary>The routing, and the saved kind, of a decision handed to people.</summary>
+    private const string AssignToRole = "assign-to-role";
+
+    /// <summary>How far back the event that applied a decision is looked for; as for an escalation's trigger.</summary>
+    private const int AppliedScanLimit = 500;
+
+    private static string? IdOf(Guid requestId) => requestId == Guid.Empty ? null : requestId.ToString("D");
+
+    /// <summary>Saves the decision on its request before it takes effect. False: the request's decision already did, so this one is not applied.</summary>
+    private async Task<bool> SaveDecisionAsync(Guid requestId, string kind, string? reasoning, CancellationToken ct)
+    {
+        if (requestId == Guid.Empty) return true;
+        if (await _inbox.SaveDecisionAsync(_tenantId, requestId, kind, DecisionReason.ToSave(reasoning), ct).ConfigureAwait(false)) return true;
+        _logger.LogWarning("Request {RequestId} of tenant {TenantId} is decided already (or gone); this decision is not applied.", requestId, _tenantId);
+        return false;
+    }
+
+    /// <summary>The kind of the decision an earlier attempt saved, when it took effect; null when this attempt has to decide.</summary>
+    private async Task<string?> EarlierDecisionAsync(Guid requestId, string appliedBy, CancellationToken ct) =>
+        requestId != Guid.Empty
+        && await _inbox.UnfinishedDecisionAsync(_tenantId, requestId, ct).ConfigureAwait(false) is { } kind
+        && await TookEffectAsync(requestId, kind, appliedBy).ConfigureAwait(false) ? kind : null;
+
+    /// <summary>Whether the event that applies such a decision names this request and this kind.</summary>
+    private async Task<bool> TookEffectAsync(Guid requestId, string kind, string appliedBy)
+    {
+        if (IdOf(requestId) is not { } id) return false;
+        var assigned = kind == AssignToRole;
+        var applied = await _events.QueryAsync(_tenantId, assigned ? Tamma.Api.Services.Tasks.TaskEvents.Assigned : appliedBy, null, AppliedScanLimit)
+            .ConfigureAwait(false);
+        return (applied ?? []).Select(e => ChatHistoryProjection.ParseObject(e.Data)).Any(data =>
+            Is(data, assigned ? "decisionReference" : "decisionId", id)
+            && (assigned || Is(data, "decisionKind", kind) || Is(data, "disposition", kind)));
+
+        static bool Is(Dictionary<string, JsonElement> data, string name, string value) =>
+            data.TryGetValue(name, out var el) && el.ValueKind == JsonValueKind.String && el.GetString() == value;
     }
 
     /// <summary>
@@ -1350,7 +1442,7 @@ public sealed class OrchestratorAgentInstance
     /// <see cref="AcceptanceEscalationReason.HumanRequired"/>; never accept.
     /// </summary>
     private async Task<OrchestratorAcceptanceResult> HandOffToPersonAsync(
-        AcceptanceRequest request, DocumentTypeKey docType, HumanAcceptanceVerdict verdict, CancellationToken ct)
+        AcceptanceRequest request, Guid requestId, DocumentTypeKey docType, HumanAcceptanceVerdict verdict, CancellationToken ct)
     {
         var correlationId = request.DecisionSessionId.ToString("D");
         // The rules name the expertise the decision needs, an agent role; the decision itself goes to people.
@@ -1386,6 +1478,9 @@ public sealed class OrchestratorAgentInstance
             }),
         }).ConfigureAwait(false);
 
+        if (!await SaveDecisionAsync(requestId, AssignToRole, verdict.Reason, ct).ConfigureAwait(false))
+            return new OrchestratorAcceptanceResult(AssignToRole, null, null, AlreadyAnswered: true, true, false, verdict.Reason);
+
         var assignResult = await _taskAssignment.AssignAsync(
             _tenantId,
             new TaskRef(
@@ -1393,7 +1488,8 @@ public sealed class OrchestratorAgentInstance
                 InitiatorUserId: _ownerUserId,
                 RepoKey: ExtractRepoKey(request.IssueId),
                 IssueId: request.IssueId,
-                DocumentId: request.Document.Id),
+                DocumentId: request.Document.Id,
+                DecisionReference: IdOf(requestId)),
             role,
             AssignmentBasis.RepoAccess.ToWire(),
             autonomyContextRef: $"autonomy={request.Rules.Rules.AutonomyLevel};rulesV={request.Rules.Version};human-required",
@@ -1406,7 +1502,7 @@ public sealed class OrchestratorAgentInstance
                 reason: AcceptanceEscalationReason.HumanRequired.ToWire(), rulesVersion: request.Rules.Version,
                 decisionSessionId: request.DecisionSessionId, issueId: request.IssueId,
                 correlationId: correlationId, assignedRole: assignResult.RoleWire,
-                preGated: true, clamped: false).ConfigureAwait(false);
+                preGated: true, clamped: false, requestId: requestId).ConfigureAwait(false);
             return new OrchestratorAcceptanceResult(
                 Routing: "assign-to-role", Decision: null, AssignedRole: assignResult.RoleWire,
                 AlreadyAnswered: false, PreGated: true, Clamped: false,
@@ -1417,19 +1513,19 @@ public sealed class OrchestratorAgentInstance
             AcceptanceEscalationReason.HumanRequired,
             $"{verdict.Reason} No one in role '{role}' could take it: {assignResult.RefusalReason}");
         var resume = await SubmitDecisionAsync(
-            request, escalation, escalation.Detail, ct).ConfigureAwait(false);
-        if (!resume.GateNotFound)
+            request, requestId, escalation, escalation.Detail, ct).ConfigureAwait(false);
+        if (resume == Landed.Now)
         {
             await EmitDecisionMadeAsync(
                 kind: "acceptance", routing: "decide-self", decisionKind: "escalate",
                 reason: AcceptanceEscalationReason.HumanRequired.ToWire(), rulesVersion: request.Rules.Version,
                 decisionSessionId: request.DecisionSessionId, issueId: request.IssueId,
                 correlationId: correlationId, assignedRole: null,
-                preGated: true, clamped: false).ConfigureAwait(false);
+                preGated: true, clamped: false, requestId: requestId).ConfigureAwait(false);
         }
         return new OrchestratorAcceptanceResult(
             Routing: "decide-self", Decision: escalation, AssignedRole: null,
-            AlreadyAnswered: resume.GateNotFound, PreGated: true, Clamped: false,
+            AlreadyAnswered: resume == Landed.Elsewhere, PreGated: true, Clamped: false,
             ReasoningSummary: escalation.Detail);
     }
 
@@ -1446,7 +1542,8 @@ public sealed class OrchestratorAgentInstance
         bool preGated,
         bool clamped,
         Guid? actingUserId = null,
-        string? refusedReply = null)
+        string? refusedReply = null,
+        Guid requestId = default)
     {
         var tags = new Dictionary<string, object?>
         {
@@ -1457,6 +1554,8 @@ public sealed class OrchestratorAgentInstance
         if (decisionSessionId is { } dsid && dsid != Guid.Empty) tags["decisionSessionId"] = dsid.ToString("D");
         if (!string.IsNullOrWhiteSpace(issueId)) tags["issueId"] = issueId;
         if (actingUserId is { } uid && uid != Guid.Empty) tags["userId"] = uid.ToString("D");
+        // Whoever may read the repository may read the decision; a chat turn stays its person's.
+        else if (ExtractRepoKey(issueId) is { } repository) tags["repository"] = repository;
 
         var data = new Dictionary<string, object?>
         {
@@ -1464,8 +1563,10 @@ public sealed class OrchestratorAgentInstance
             ["routing"] = routing,
             ["decisionKind"] = decisionKind,
             ["assignedRole"] = assignedRole,
-            // A code only: what the model wrote is in the turn's transcript, kept under this id.
+            // Codes only: the short reason is on the request's row, found by decisionId. What the model wrote is in the
+            // turn's transcript, when the tenant keeps those.
             ["reason"] = reason,
+            ["decisionId"] = IdOf(requestId),
             ["transcript"] = OrchestratorDecisionReasons.HasTranscript(reason) ? correlationId : null,
             ["rulesVersion"] = rulesVersion,
             ["preGated"] = preGated,

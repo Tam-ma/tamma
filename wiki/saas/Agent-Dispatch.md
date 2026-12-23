@@ -114,7 +114,7 @@ A new run uses the same branch and session, so it starts from the partial work t
 
 ### What a failed run records
 
-The activity's events (`AGENT.EXECUTION.FAILED`, `AGENT_RUN.TIMED_OUT` and the `ESCALATED` events) and its logs carry a reason code and fixed words (`AgentRunFailure`), never what the agent, a provider or the platform wrote. That text is only in the activity's `ErrorMessage` output, for the workflow's next step.
+The activity's events (`AGENT.EXECUTION.FAILED`, `AGENT_RUN.TIMED_OUT` and the `ESCALATED` events) and its logs carry a reason code and fixed words (`AgentRunFailure`), never what the agent, a provider or the platform wrote. The same words, with the code, are its `FailureText` output: every workflow event, comment and output uses that one. The full text is only in its `ErrorMessage` output, which only the next agent run or a diagnosis gets (a test lists the steps that take it).
 
 `AGENT.EXECUTION.FAILED` has `reason`: the run's `failure_kind`, or `timed_out`, `signal_unreadable`, `collect_failed`, `not_dispatched`, `not_configured`, `unsupported_in_pool`, `stopped_by_person` or `no_answer`. A run that could not be dispatched adds `errorCode`, the API's own code (such as `RUNNER_OUTDATED`). A question the person must answer is the one exception: `AGENT_RUN.QUESTION.ASKED` holds the question, and `AGENT_RUN.MISSING_TOOL.ASKED` the program and why it is needed.
 

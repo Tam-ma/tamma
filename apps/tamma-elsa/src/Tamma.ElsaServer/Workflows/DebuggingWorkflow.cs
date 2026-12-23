@@ -786,7 +786,7 @@ public class DebuggingWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(fixRunOk),
-            ErrorMessage = new Output<string?>(fixRunError),
+            FailureText = new Output<string?>(fixRunError),
             CommitSha = new Output<string>(fixRunCommit),
             FilesChangedJson = new Output<string>(fixRunFiles),
             ReportJson = new Output<string?>(fixRunReport),

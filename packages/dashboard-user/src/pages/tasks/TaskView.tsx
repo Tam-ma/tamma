@@ -206,6 +206,11 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
             {words(linkedTask.documentType ?? linkedTask.taskType)}
             {linkedTask.issueId !== null && ` · ${linkedTask.issueId}`} · {words(linkedTask.status)} · for the {words(linkedTask.assignedRole).toLowerCase()}
           </p>
+          {linkedTask.orchestratorReason && (
+            <p className="mt-1 whitespace-pre-line break-words text-gray-700">
+              Why it needed a person: <span dir="auto">{linkedTask.orchestratorReason}</span>
+            </p>
+          )}
         </section>
       )}
 
@@ -254,20 +259,26 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
                         href={task.lineageUrl}
                         target="_blank"
                         rel="noreferrer"
+                        aria-label={`View history of ${task.issueId ?? 'this document'}`}
                         className="text-xs text-indigo-700 hover:underline"
                       >
-                        View history ({task.issueId})
+                        View history
                       </a>
                     )}
                   </td>
                   <td className="px-3 py-2 text-gray-700 whitespace-nowrap">
-                    {task.correlationId ?? task.issueId ?? '—'}
+                    <div>{task.issueId ?? task.correlationId ?? '—'}</div>
+                    {task.issueId && task.correlationId && task.correlationId !== task.issueId && (
+                      <div className="text-xs text-gray-500">{task.correlationId}</div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-gray-600 whitespace-nowrap">
                     <When at={task.assignedAt} />
                   </td>
                   <td className="px-3 py-2 text-gray-700">
-                    {task.autonomyContext ?? '—'}
+                    <span className="whitespace-pre-line break-words" dir="auto">
+                      {task.orchestratorReason || '—'}
+                    </span>
                   </td>
                   <td className="px-3 py-2 text-right whitespace-nowrap">
                     <button
@@ -310,6 +321,11 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
             <p className="text-xs text-gray-600">
               {activeTask.issueId ?? activeTask.sessionId} — {words(activeTask.documentType ?? activeTask.taskType)}
             </p>
+            {activeTask.orchestratorReason && (
+              <p className="max-h-40 overflow-y-auto whitespace-pre-line break-words text-sm text-gray-700">
+                Why it needs you: <span dir="auto">{activeTask.orchestratorReason}</span>
+              </p>
+            )}
 
             <label className="block text-xs text-gray-700">
               Decision

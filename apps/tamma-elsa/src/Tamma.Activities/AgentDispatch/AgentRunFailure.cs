@@ -6,7 +6,7 @@ namespace Tamma.Activities.AgentDispatch;
 /// <summary>
 /// Why an agent run failed, as its events and logs say it: a reason code and fixed words. What
 /// the agent, a provider or the platform wrote stays in the activity's <c>ErrorMessage</c>
-/// output, for the workflow's next step.
+/// output, only for the next agent run or a diagnosis.
 /// </summary>
 public static class AgentRunFailure
 {
@@ -46,6 +46,13 @@ public static class AgentRunFailure
         AgentFailureKinds.WaitingOnPerson => "The agent asked a person a question.",
         _ => "The agent run failed.",
     };
+
+    /// <summary>
+    /// <see cref="Describe"/> with the reason code, and the API's code when there is one: the activity's
+    /// <c>FailureText</c> output, safe for an event, a comment or a workflow's output.
+    /// </summary>
+    public static string Text(string reason, string? errorCode = null) =>
+        $"{Describe(reason)} ({reason}{(Code(errorCode) is { } code ? $", {code}" : "")})";
 
     /// <summary>The failure codes the API gives a run. An API test keeps them equal to its own.</summary>
     public static readonly FrozenSet<string> ApiCodes = new[]

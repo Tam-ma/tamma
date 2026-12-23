@@ -1024,6 +1024,15 @@ namespace Tamma.Data.Migrations.Tenant
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("now()");
 
+                    b.Property<DateTime?>("DecisionAppliedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DecisionKind")
+                        .HasColumnType("text");
+
+                    b.Property<string>("DecisionReasoning")
+                        .HasColumnType("text");
+
                     b.Property<Guid?>("DecisionSessionId")
                         .HasColumnType("uuid");
 

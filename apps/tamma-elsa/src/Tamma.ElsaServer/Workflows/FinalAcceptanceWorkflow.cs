@@ -289,7 +289,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(runSuccess),
-            ErrorMessage = new Output<string?>(runError),
+            FailureText = new Output<string?>(runError),
             CommitSha = new Output<string>(verifiedSha),
             ReviewDecision = new Output<string?>(runDecision),
             ReviewCommentsJson = new Output<string?>(runCommentsJson),

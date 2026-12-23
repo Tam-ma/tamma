@@ -60,6 +60,10 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     private readonly Dictionary<string, bool> _answerableRepos = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _agentRunWorkflows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _runIssues = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _decisionReasons = new(StringComparer.Ordinal);
+    private readonly IChannelOutboxRepository? _outbox;
+    // The engine may ask without a person: nobody's access is checked then, so no reason is given.
+    private bool _forAPerson;
     private bool _arabic;
 
     public LiveStatusAnswerSourceGatherer(
@@ -74,8 +78,10 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         ChatHistoryProjection? chatHistory = null,
         ITrackerService? tracker = null,
         IDecisionBoardReader? decisionBoard = null,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        IChannelOutboxRepository? outbox = null)
     {
+        _outbox = outbox;
         _dashboardBase = configuration is null ? DashboardUrls.DefaultCustomerUrl : DashboardUrls.CustomerBase(configuration);
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _elsa = elsa ?? throw new ArgumentNullException(nameof(elsa));
@@ -105,6 +111,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         _answerableRepos.Clear();
         _agentRunWorkflows.Clear();
         _runIssues.Clear();
+        _decisionReasons.Clear();
         _arabic = classification.Arabic;
 
         var targetSet = new HashSet<StatusSourceKind>(classification.TargetSources);
@@ -231,8 +238,16 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
 
     /// <summary>The events the person may read, as records. Each event once.</summary>
     private async Task AddEventsAsync(
-        Guid runId, StatusAnswerRequest request, IEnumerable<DomainEvent> rows, List<StatusSourceRecord> sink, CancellationToken ct)
+        Guid runId, StatusAnswerRequest request, IReadOnlyCollection<DomainEvent> rows, List<StatusSourceRecord> sink, CancellationToken ct)
     {
+        // The saved reasons of the Orchestrator's decisions among them. A person sees one only with its event.
+        _forAPerson = request.ActingUserId != Guid.Empty;
+        var decisions = rows.Select(r => DecisionOf(ChatHistoryProjection.ParseObject(r.Data))).OfType<string>()
+            .Distinct().Where(d => !_decisionReasons.ContainsKey(d)).ToArray();
+        if (_forAPerson && _outbox is not null && decisions.Length > 0)
+            foreach (var (decision, reason) in await _outbox.GetDecisionReasonsAsync(request.TenantId, decisions, ct).ConfigureAwait(false))
+                _decisionReasons[decision] = reason;
+
         foreach (var evt in rows)
         {
             ct.ThrowIfCancellationRequested();
@@ -299,6 +314,9 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         };
         return string.IsNullOrWhiteSpace(s) ? null : s;
     }
+
+    /// <summary>The id of the Orchestrator's decision an event is about, or null.</summary>
+    private static string? DecisionOf(Dictionary<string, JsonElement> data) => DecisionReason.IdIn(name => Str(data, name));
 
     private static string? RepositoryOf(Dictionary<string, JsonElement> tags, Dictionary<string, JsonElement> data) =>
         Str(tags, "repository") ?? Str(tags, "repo") ?? Str(data, "repository") ?? Str(data, "repo");
@@ -673,7 +691,9 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                     // Two tasks on one issue are two facts.
                     SubjectKey: $"approval:{task.SessionId:D}",
                     State: state,
-                    Summary: string.Empty,
+                    Summary: task.OrchestratorReason is null ? string.Empty
+                        : _arabic && task.OrchestratorReason == DecisionReason.NotSaved ? "لم يُحفظ سبب لهذا القرار."
+                        : task.OrchestratorReason,
                     ObservedAt: task.AssignedAt,
                     ReadInRunId: runId,
                     WaitingOn: state == "awaiting_approval" ? task.AssignedRole : null,
@@ -704,6 +724,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         _answerableRepos.Clear();
         _agentRunWorkflows.Clear();
         _runIssues.Clear();
+        _decisionReasons.Clear();
         _arabic = false; // The dashboard is in English.
 
         var request = new StatusAnswerRequest(tenantId, actingUserId, Guid.Empty, string.Empty);
@@ -1111,9 +1132,13 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     /// <summary>What an event says in words, or null when it holds only codes.</summary>
     private (string Field, string Text)? EventText(Dictionary<string, JsonElement> data)
     {
-        // The Orchestrator's decision: the event says where the model's reasoning is kept, not what it was.
-        if (Str(data, "transcript") is { } transcript)
-            return ("reason", _arabic ? $"قرار المنسّق؛ أسبابه في السجل المحفوظ {transcript}" : $"Decided by the Orchestrator; its reasoning is in the kept transcript {transcript}");
+        // The Orchestrator's decision: the event has its id, and the reason is saved with the request it decided.
+        if (DecisionOf(data) is not null && !_forAPerson)
+            return ("reason", _arabic ? "قرار المنسّق." : "Decided by the Orchestrator.");
+        if (DecisionOf(data) is { } decision)
+            return ("reason", _decisionReasons.TryGetValue(decision, out var reason)
+                ? (_arabic ? $"قرار المنسّق: {reason}" : $"Decided by the Orchestrator: {reason}")
+                : (_arabic ? "قرار المنسّق. لم يُحفظ سبب لهذا القرار." : $"Decided by the Orchestrator. {DecisionReason.NotSaved}"));
         foreach (var field in new[] { "question", "comment", "deciderComment", "reason", "detail", "summary", "note" })
             if (Str(data, field) is { } said)
                 // Only a reason can be a code (max-iterations-reached). The rest is what someone wrote.

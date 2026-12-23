@@ -446,7 +446,9 @@ public sealed record WorkItemTimelineEventResponse(
     [property: JsonPropertyName("createdAt")] DateTime CreatedAt,
     [property: JsonPropertyName("tags")] JsonElement Tags,
     [property: JsonPropertyName("metadata")] JsonElement Metadata,
-    [property: JsonPropertyName("data")] JsonElement Data);
+    [property: JsonPropertyName("data")] JsonElement Data,
+    // Why the Orchestrator decided so, or that no reason was saved. Null when the event is not its decision.
+    [property: JsonPropertyName("orchestratorReason")] string? OrchestratorReason = null);
 
 /// <summary>GET /api/work-items/{id}/timeline envelope (Story 44-5 AC7 / D7).</summary>
 public sealed record WorkItemTimelineResponse(

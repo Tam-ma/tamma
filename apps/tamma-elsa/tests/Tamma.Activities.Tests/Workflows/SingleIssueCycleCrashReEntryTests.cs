@@ -367,7 +367,8 @@ public class SingleIssueCycleCrashReEntryTests
         await WaitUntilAsync(() => Stubs.Invoked.Contains("merge-approval"), "the human merge gate opened");
 
         var unavailable = _world.Events(ReviewGateEvents.ScanUnavailable).Should().ContainSingle().Subject;
-        Data(unavailable).GetProperty("detail").GetString().Should().Contain("older than 1.2.0");
+        Data(unavailable).GetProperty("detail").GetString().Should().Contain("The agent run failed. (agent_failed)")
+            .And.NotContain("older than 1.2.0", "an event has a code and fixed words, not what the run wrote");
         _world.Events(ReviewGateEvents.ScanPassed).Should().BeEmpty("unavailable is never recorded as passed");
         _world.PrComments.Should().Contain(c => c.Contains("security scan: could not run") && c.Contains("not passed"));
         Stubs.Calls.Any(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)

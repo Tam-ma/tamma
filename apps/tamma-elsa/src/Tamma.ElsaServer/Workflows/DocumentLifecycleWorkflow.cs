@@ -691,7 +691,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 state = DocumentLifecycleHelper.IncrementRound(state);
                 var reviewJson = state.Reviews.Count == 0 ? null : state.Reviews[^1].Payload.GetRawText();
                 var vars = DocumentLifecycleHelper.BuildRevisionVariables(
-                    state.ProducerVariablesJson, reviewJson, state.FeedbackVariableName);
+                    state.ProducerVariablesJson, reviewJson, state.FeedbackVariableName,
+                    // Set only when a decision, not the review, asked for this revision; used once.
+                    decisionJson.Get(ctx) is { Length: > 0 } decided ? (ParseDecision(decided) as AcceptanceDecision.RequestRevision)?.Notes : null);
+                decisionJson.Set(ctx, "");
                 // On a repair-then-revise the producer var base is the original spec.
                 stateJson.Set(ctx, DocumentLifecycleHelper.Serialize(state));
                 currentRound.Set(ctx, state.Round);
@@ -776,6 +779,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             DocumentId = new(ctx => currentDocId.Get(ctx)),
             DocumentType = new(ctx => documentType.Get(ctx)),
             CorrelationId = new(ctx => correlationId.Get(ctx)),
+            Round = new(ctx => (int?)DocumentLifecycleHelper.Deserialize(stateJson.Get(ctx)).Round),
             ExpireAfterMinutes = new(ctx => decisionExpiryMinutes.Get(ctx) > 0 ? decisionExpiryMinutes.Get(ctx) : (int?)null),
             // An undelivered request escalates at once (request-undelivered) instead of waiting.
             RequestDelivered = new(ctx => requestDelivered.Get(ctx)),

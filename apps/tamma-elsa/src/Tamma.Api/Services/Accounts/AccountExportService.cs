@@ -197,6 +197,18 @@ public sealed class AccountExportService(
                 .OrderBy(a => a.OccurredAt).Take(MaxRows + 1).ToListAsync(ct), ct);
             result["events"] = Events(events, "events", truncated);
             result["auditRecords"] = Audit(audit, "auditRecords", truncated);
+            // Why the Orchestrator decided what it decided: masked when it was saved.
+            var decisions = await tdb.ChannelOutbox.AsNoTracking()
+                .Where(m => m.TenantId == tenantId && m.DecisionReasoning != null && m.DecisionAppliedAt != null)
+                .OrderBy(m => m.Id).Take(MaxRows + 1).ToListAsync(ct);
+            result["orchestratorDecisions"] = Capped(decisions, "orchestratorDecisions", truncated, m => new JsonObject
+            {
+                ["id"] = m.Id,
+                ["request"] = m.Kind,
+                ["decision"] = m.DecisionKind,
+                ["reason"] = m.DecisionReasoning,
+                ["decidedAt"] = m.DecisionAppliedAt,
+            });
             // #440: kept model prompts/responses, already masked; empty once the tenant key is gone.
             if (transcripts is not null)
                 result["llmTranscripts"] = Capped(await transcripts.ExportAsync(tenantId, MaxRows + 1, ct), "llmTranscripts", truncated, t => new JsonObject

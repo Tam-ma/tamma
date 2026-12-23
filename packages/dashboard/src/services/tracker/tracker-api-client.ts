@@ -238,6 +238,8 @@ export interface WorkItemTimelineEventResponse {
   tags: Record<string, unknown>;
   metadata: Record<string, unknown>;
   data: Record<string, unknown>;
+  /** Why the Orchestrator decided so, or that no reason was saved. Null when the event is not its decision. */
+  orchestratorReason?: string | null;
 }
 
 export interface WorkItemTimelineResponse {

@@ -300,7 +300,7 @@ public class ReviewGateExecutionTests
         var output = await OutputAsync(host, id);
 
         output["status"].Should().Be("unavailable");
-        output["detail"].ToString().Should().Contain("not dispatched");
+        output["detail"].ToString().Should().Contain("could not be dispatched");
         output["reported"].Should().Be(true);
         _world.PrComments.Single().Should().Contain("could not run").And.Contain("not passed");
         _world.EventBodies().Should().Contain(ReviewGateEvents.ScanUnavailable).And.NotContain(ReviewGateEvents.ScanPassed);

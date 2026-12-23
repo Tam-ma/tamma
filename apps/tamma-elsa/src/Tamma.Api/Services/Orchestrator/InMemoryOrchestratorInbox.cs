@@ -113,6 +113,26 @@ public sealed class InMemoryOrchestratorInbox(TimeSpan? retryDelay = null) : IOr
         }
     }
 
+    /// <summary>An item's decision, as the persisted inbox keeps it on the item's row.</summary>
+    public sealed record SavedDecision(string Kind, string? Reasoning, bool Applied);
+
+    /// <summary>The saved decision of each item, for tests.</summary>
+    public ConcurrentDictionary<Guid, SavedDecision> Decided { get; } = new();
+
+    public Task<string?> UnfinishedDecisionAsync(Guid tenantId, Guid itemId, CancellationToken ct = default) =>
+        Task.FromResult(Decided.TryGetValue(itemId, out var saved) && !saved.Applied ? saved.Kind : null);
+
+    public Task<bool> SaveDecisionAsync(Guid tenantId, Guid itemId, string kind, string? reasoning, CancellationToken ct = default) =>
+        Task.FromResult(!Decided.AddOrUpdate(itemId, _ => new(kind, reasoning, false),
+            (_, saved) => saved.Applied ? saved : new(kind, reasoning, false)).Applied);
+
+    public Task FinishDecisionAsync(Guid tenantId, Guid itemId, bool applied, CancellationToken ct = default)
+    {
+        if (Decided.TryGetValue(itemId, out var saved) && !saved.Applied)
+            Decided[itemId] = applied ? saved with { Applied = true } : saved with { Reasoning = null };
+        return AckAsync(tenantId, itemId, ct);
+    }
+
     public Task AckAsync(Guid tenantId, Guid itemId, CancellationToken ct = default)
     {
         if (!_queues.TryGetValue(tenantId, out var queue))

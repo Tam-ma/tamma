@@ -72,6 +72,64 @@ public sealed class StatusSourceLinksTests
         _audience.Setup(a => a.EligibleAudienceAsync(It.IsAny<TaskRef>(), It.IsAny<string>())).ReturnsAsync(Array.Empty<AudienceMember>());
     }
 
+    private readonly Mock<IChannelOutboxRepository> _outbox = new();
+
+    private const string Accepts = """{"routing":"decide-self","decision":{"kind":"accept"},"reasoningSummary":"The plan covers it."}""";
+    private const string Resolves = """{"routing":"disposition","disposition":"resolved","note":"n","reasoningSummary":"It can wait."}""";
+
+    /// <summary>The events the Orchestrator itself emits for one acceptance request and one escalation about this repository.</summary>
+    private async Task<(Guid Acceptance, Guid Escalation, List<DomainEvent> Events)> DecideAsync(string repository)
+    {
+        var rig = new Orchestrator.OrchestratorTestHarness.Rig(tenantId: TenantId);
+        rig.Events.Setup(e => e.QueryAsync(It.IsAny<Guid?>(), It.IsAny<string?>(), null, It.IsAny<int>()))
+            .ReturnsAsync((Guid? _, string? type, int? _, int _) => type == "ESCALATION.TRIGGERED"
+                ? [new DomainEvent { Type = type, Tags = $"{{\"escalationId\":\"esc-1\",\"issueId\":\"{repository}#7\"}}" }] : []);
+        rig.Runner.Enqueue(new Orchestrator.ScriptedTurnRunner.ScriptedTurn(Accepts));
+        rig.Runner.Enqueue(new Orchestrator.ScriptedTurnRunner.ScriptedTurn(Resolves));
+        var (acceptance, escalation) = (Guid.NewGuid(), Guid.NewGuid());
+        await rig.Instance.HandleAcceptanceRequestAsync(Orchestrator.OrchestratorTestHarness.MakeRequest(issueId: $"{repository}#7"), acceptance);
+        await rig.Instance.HandleEscalationAsync(
+            new Tamma.Core.Documents.Channels.EscalationRaised("esc-1", "escalated", "[]", $"{repository}#7", null), escalation);
+        var decided = rig.EmittedEvents.Where(e => e.Type is "ORCHESTRATOR.DECISION.MADE" or "ESCALATION.RESOLVED")
+            .Select(e => Add(e.Type, e.Tags, e.Data)).ToList();
+        decided.Should().HaveCount(3);
+        return (acceptance, escalation, decided);
+    }
+
+    private void Saved(params (Guid Decision, string Reason)[] reasons) =>
+        _outbox.Setup(o => o.GetDecisionReasonsAsync(TenantId, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(reasons.ToDictionary(r => r.Decision.ToString("D"), r => r.Reason));
+
+    [Test]
+    public async Task The_orchestrators_decisions_show_their_saved_reasons_or_say_there_is_none()
+    {
+        var (acceptance, escalation, shown) = await DecideAsync("acme/shop");
+        var (hiddenOne, hiddenTwo, hidden) = await DecideAsync("acme/other");
+        Saved((acceptance, "The plan covers it."), (hiddenOne, "Hidden."), (hiddenTwo, "Hidden."));
+
+        foreach (var evt in shown)
+            (await Read("event", evt.Id.ToString()))!.Record.Summary.Should().Be(evt.Data.Contains(escalation.ToString("D"))
+                ? "Decided by the Orchestrator. No reason was saved for this decision."
+                : "Decided by the Orchestrator: The plan covers it.");
+        foreach (var evt in hidden)
+            (await Read("event", evt.Id.ToString())).Should().BeNull("the person may not see that repository");
+    }
+
+    [Test]
+    public async Task An_answer_has_the_reasons_only_for_a_person_who_may_see_the_decisions()
+    {
+        var (acceptance, escalation, _) = await DecideAsync("acme/shop");
+        Saved((acceptance, "The plan covers it."), (escalation, "It can wait."));
+        const string question = "what is the status of everything?";
+        async Task<string> Texts(Guid person) => string.Join("\n", (await Gatherer().GatherAsync(
+            Guid.NewGuid(), new StatusAnswerRequest(TenantId, person, Guid.NewGuid(), question), StatusAnswerFlowSelector.Classify(question),
+            Enum.GetValues<StatusSourceKind>(), attempt: 1)).Sources.Select(s => s.Summary));
+
+        (await Texts(UserId)).Should().Contain("Decided by the Orchestrator: The plan covers it.").And.Contain("Decided by the Orchestrator: It can wait.");
+        (await Texts(Guid.NewGuid())).Should().NotContain("Orchestrator", "this person may not read the repository");
+        (await Texts(Guid.Empty)).Should().Contain("Decided by the Orchestrator.", "the engine asked").And.NotContain("The plan covers it.").And.NotContain("It can wait.");
+    }
+
     private LiveStatusAnswerSourceGatherer Gatherer()
     {
         var access = new Mock<IRepoAccessEvaluator>();
@@ -83,7 +141,7 @@ public sealed class StatusSourceLinksTests
         return new LiveStatusAnswerSourceGatherer(
             _events.Object, _elsa.Object, _documents.Object, platforms.Object,
             NullLogger<LiveStatusAnswerSourceGatherer>.Instance, repoAccess: access.Object, audience: _audience.Object,
-            tracker: _tracker.Object,
+            tracker: _tracker.Object, outbox: _outbox.Object,
             configuration: new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?> { ["Dashboard:CustomerUrl"] = Dashboard }).Build());
     }

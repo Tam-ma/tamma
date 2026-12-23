@@ -75,7 +75,8 @@ export function WorkItemTimeline({
         <ol className="space-y-2.5">
           {events.map((evt) => {
             const isTracker = isTrackerEventType(evt.type);
-            const summary = summarizePayload(evt);
+            // The Orchestrator's decision has its reason in words; the event itself only has a code.
+            const summary = evt.orchestratorReason ? null : summarizePayload(evt);
             const runId = !isTracker ? extractRunId(evt) : null;
 
             return (
@@ -113,6 +114,13 @@ export function WorkItemTimeline({
 
                 {summary && (
                   <p className="mt-1.5 text-sm text-gray-700 dark:text-gray-300">{summary}</p>
+                )}
+
+                {evt.orchestratorReason && (
+                  <div className="mt-1.5 text-sm text-gray-700 dark:text-gray-300">
+                    <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Decided by the Orchestrator</p>
+                    <p className="whitespace-pre-line break-words" dir="auto">{evt.orchestratorReason}</p>
+                  </div>
                 )}
 
                 {runId && (

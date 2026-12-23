@@ -132,6 +132,76 @@ public class PersistedOrchestratorInboxTests
     }
 
     [Test]
+    public async Task ADecisionsReason_IsSavedOnItsRequest_ReadByItsId_AndExported()
+    {
+        var tenantId = await CreateAndProvisionTenantAsync("pbox-reason");
+        var otherTenant = await CreateAndProvisionTenantAsync("pbox-reason-b");
+        var scopeFactory = ApiTestFixture.Factory.Services.GetRequiredService<IServiceScopeFactory>();
+        var inbox = new PersistedOrchestratorInbox(scopeFactory, NullLogger<PersistedOrchestratorInbox>.Instance);
+        var session = Guid.NewGuid();
+        async Task<Guid> Raise(ChannelMessage message)
+        {
+            var id = UuidV7.NewGuid();
+            await inbox.EnqueueAsync(new OrchestratorInboxItem(id, tenantId, message, DateTimeOffset.UtcNow));
+            return id;
+        }
+        Task<Guid> Round(int round) => Raise(new AcceptanceRequested(
+            OrchestratorTestHarness.MakeRequest(roundsUsed: round) with { DecisionSessionId = session }));
+        Task<Guid> Escalation(string id) => Raise(new EscalationRaised(id, "escalated", "[]", "acme/shop#7", null));
+
+        // Two rounds of one document: each keeps its own reason.
+        var (first, second) = (await Round(0), await Round(1));
+        (await inbox.SaveDecisionAsync(tenantId, first, "accept", "A first try.")).Should().BeTrue();
+        (await inbox.UnfinishedDecisionAsync(tenantId, first)).Should().Be("accept");
+        (await inbox.SaveDecisionAsync(tenantId, first, "request-revision", "A test is missing.")).Should().BeTrue("the first try did not finish");
+        await inbox.FinishDecisionAsync(tenantId, first, applied: true);
+        (await inbox.UnfinishedDecisionAsync(tenantId, first)).Should().BeNull();
+        (await inbox.SaveDecisionAsync(tenantId, first, "accept", "Too late.")).Should().BeFalse("that decision took effect");
+        await inbox.FinishDecisionAsync(tenantId, first, applied: false);
+        await inbox.SaveDecisionAsync(tenantId, second, "accept", "The test is there now.");
+        await inbox.AckAsync(tenantId, second); // Another reader of the channel acknowledged it first.
+        await inbox.FinishDecisionAsync(tenantId, second, applied: true);
+
+        var (silent, elsewhere, open) = (await Escalation("e1"), await Escalation("e2"), await Escalation("e3"));
+        await inbox.SaveDecisionAsync(tenantId, silent, "resolved", null);
+        await inbox.FinishDecisionAsync(tenantId, silent, applied: true);
+        await inbox.SaveDecisionAsync(tenantId, elsewhere, "resolved", "A person was faster.");
+        await inbox.FinishDecisionAsync(tenantId, elsewhere, applied: false);
+        await inbox.SaveDecisionAsync(tenantId, open, "resolved", "Not applied yet.");
+
+        using var scope = scopeFactory.CreateScope();
+        scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenantId(tenantId);
+        var repo = scope.ServiceProvider.GetRequiredService<IChannelOutboxRepository>();
+        var ids = new[] { first, second, silent, elsewhere, open }.Select(id => id.ToString("D")).Append("escalation:e1").ToArray();
+        (await repo.ListUnackedAsync(tenantId, ChannelAudience.Orchestrator.ToWire(), null, 50)).Select(r => r.Id).Should().Equal(open);
+        (await repo.GetDecisionReasonsAsync(tenantId, ids)).Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            [first.ToString("D")] = "A test is missing.", [second.ToString("D")] = "The test is there now.",
+        });
+        (await repo.GetDecisionReasonsAsync(otherTenant, ids)).Should().BeEmpty();
+
+        var exporter = ActivatorUtilities.CreateInstance<Tamma.Api.Services.Accounts.AccountExportService>(scope.ServiceProvider);
+        var export = (await exporter.ExportTenantAsync(tenantId))!;
+        export["orchestratorDecisions"]!.AsArray().Select(d => ((string)d!["decision"]!, (string)d["reason"]!))
+            .Should().Equal(("request-revision", "A test is missing."), ("accept", "The test is there now."));
+        export["truncated"]!.AsArray().Should().BeEmpty();
+
+        // Past the row limit the export says that the list is cut.
+        await using (var db = await scope.ServiceProvider.GetRequiredService<Tamma.Data.Abstractions.ITenantDbContextFactory>().CreateAsync(tenantId))
+        {
+            db.ChannelOutbox.AddRange(Enumerable.Range(0, Tamma.Api.Services.Accounts.AccountExportService.MaxRows).Select(_ => new ChannelOutboxMessage
+            {
+                Id = UuidV7.NewGuid(), TenantId = tenantId, Audience = ChannelAudience.Orchestrator.ToWire(), Kind = "escalation", PayloadJson = "{}",
+                Status = "acked", DecisionKind = "resolved", DecisionReasoning = "r", DecisionAppliedAt = DateTime.UtcNow,
+            }));
+            await db.SaveChangesAsync();
+        }
+        var cut = (await exporter.ExportTenantAsync(tenantId))!;
+        cut["orchestratorDecisions"]!.AsArray().Should().HaveCount(Tamma.Api.Services.Accounts.AccountExportService.MaxRows);
+        cut["truncated"]!.AsArray().Select(n => (string)n!).Should().Contain("orchestratorDecisions");
+    }
+
+    [Test]
     public async Task ChannelOutboxService_wakes_PersistedOrchestratorInbox_live_and_filters_non_inbound_replies()
     {
         var tenantId = await CreateAndProvisionTenantAsync("pbox-live");

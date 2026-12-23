@@ -228,7 +228,7 @@ public class AddLoggingWorkflow : WorkflowBase
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(writeOkVar),
-            ErrorMessage = new Output<string?>(writeError),
+            FailureText = new Output<string?>(writeError),
         };
         writeRun.SetDisplayText("Add Logging (agent run)");
 
@@ -293,7 +293,7 @@ public class AddLoggingWorkflow : WorkflowBase
                 TimeoutMinutes = new Input<int>(30),
                 TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
                 Success = new Output<bool>(reviewOk),
-                ErrorMessage = new Output<string?>(reviewError),
+                FailureText = new Output<string?>(reviewError),
                 ReviewDecision = new Output<string?>(reviewDecision),
                 ReviewSummary = new Output<string?>(reviewSummary),
                 ReviewCommentsJson = new Output<string?>(reviewComments),

@@ -140,6 +140,29 @@ public class WorkItemVisibilityTests
         yield return ("assign", (id, _, http) => TrackerEndpoints.AssignWorkItem(id, Body<AssignRequest>("""{"assigneeUserId":null}"""), Tracker(), http));
     }
 
+    [Test]
+    public async Task TheTimeline_HasTheSavedReason_ForWhoeverMaySeeTheItem()
+    {
+        DomainEvent Decision(string data) => new() { Id = Guid.NewGuid(), Type = "APPROVAL.PROVIDED", Data = data };
+        _items.Setup(r => r.GetTimelineAsync(It.IsAny<string>(), null, 50, It.IsAny<IReadOnlyList<string>>())).ReturnsAsync((new[]
+        {
+            Decision("""{"decisionId":"d-1","transcript":"s-1"}"""), Decision("""{"decisionId":"d-1"}"""), Decision("""{"transcript":"s-2"}"""),
+            Decision("""{"note":"by a person"}"""),
+        }, false));
+        var outbox = new Mock<IChannelOutboxRepository>();
+        outbox.Setup(o => o.GetDecisionReasonsAsync(_org.TenantContext.Object.TenantId!.Value, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, string> { ["d-1"] = "The plan covers it." });
+        Task<IResult> As(Guid person) => TrackerEndpoints.GetTimeline(
+            _item.Id, null, null, Tracker(), WorkItemVisibilityTests.As(person).User, outbox.Object, _org.TenantContext.Object);
+
+        using var body = JsonDocument.Parse(Answer(await As(_org.Creator)).Body);
+        body.RootElement.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("orchestratorReason").GetString())
+            .Should().Equal("The plan covers it.", null, "No reason was saved for this decision.", null);
+
+        Answer(await As(_org.Unrelated)).Status.Should().Be(404);
+        outbox.Verify(o => o.GetDecisionReasonsAsync(It.IsAny<Guid>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private async Task ExpectAsync(Guid person, bool sees)
     {
         foreach (var (name, call) in Calls())

@@ -1538,7 +1538,8 @@ public class WaitForAgentRunActivityTests
     /// <summary>The text is in the activity's output, and in no event and no log; the failure event has the code and its words.</summary>
     private void AssertTextStaysInTheOutput(RunWorkflowResult result, string text, string reason)
     {
-        Output(result, "error").Should().Contain(text, "the next step still gets it");
+        Output(result, "error").Should().Contain(text, "the next run or a diagnosis still gets it");
+        Output(result, "failureText").Should().StartWith(AgentRunFailure.Describe(reason)).And.Contain(reason).And.NotContain(text);
         string.Join("\n", _capture.Bodies).Should().NotContain(text);
         Logs.Lines.Should().NotBeEmpty("the activity's logger is connected");
         string.Join("\n", Logs.Lines).Should().NotContain(text);
@@ -1600,6 +1601,10 @@ public class WaitForAgentRunActivityTests
         AgentRunFailure.Code(TheirText).Should().BeNull();
         AgentRunFailure.Code("SOME_OTHER_TEXT").Should().BeNull();
         AgentRunFailure.Describe(TheirText).Should().Be("The agent run failed.");
+        AgentRunFailure.Text(AgentRunFailure.NotDispatched, "RUNNER_OUTDATED")
+            .Should().Be("The agent run could not be dispatched. (not_dispatched, RUNNER_OUTDATED)");
+        AgentRunFailure.Text(AgentRunFailure.TimedOut, TheirText)
+            .Should().Be("The agent run timed out with no completion signal. (timed_out)");
     }
 
     // ── Harness ─────────────────────────────────────────────────────────
@@ -1707,6 +1712,7 @@ public class WaitForAgentRunActivityTests
     {
         var success = new Variable<bool>("AgentSuccess", false);
         var error = new Variable<string?>("AgentError", null);
+        var failureText = new Variable<string?>("AgentFailureText", null);
         var commitSha = new Variable<string>("AgentCommitSha", "");
         var model = new Variable<string?>("AgentModel", null);
 
@@ -1725,6 +1731,7 @@ public class WaitForAgentRunActivityTests
             PlanJson = new Input<string>(_ => planJson ?? "{}"),
             Success = new Output<bool>(success),
             ErrorMessage = new Output<string?>(error),
+            FailureText = new Output<string?>(failureText),
             CommitSha = new Output<string>(commitSha),
             AgentModelFallback = new Input<string?>(_ => "claude-earlier-run"),
             AgentModel = new Output<string?>(model),
@@ -1740,6 +1747,7 @@ public class WaitForAgentRunActivityTests
                     new SetOutput { OutputName = new("terminal"), OutputValue = new(_ => (object)outcome) },
                     new SetOutput { OutputName = new("success"), OutputValue = new(ctx => (object)success.Get(ctx)) },
                     new SetOutput { OutputName = new("error"), OutputValue = new(ctx => (object?)error.Get(ctx) ?? "") },
+                    new SetOutput { OutputName = new("failureText"), OutputValue = new(ctx => (object?)failureText.Get(ctx) ?? "") },
                     new SetOutput { OutputName = new("commitSha"), OutputValue = new(ctx => (object?)commitSha.Get(ctx) ?? "") },
                     new SetOutput { OutputName = new("agentModel"), OutputValue = new(ctx => (object?)model.Get(ctx) ?? "") },
                     new Finish(),
@@ -1756,7 +1764,7 @@ public class WaitForAgentRunActivityTests
         {
             Id = "AgentRunHarness",
             Start = wait,
-            Variables = { success, error, commitSha, model },
+            Variables = { success, error, failureText, commitSha, model },
             Activities = { wait, received, timeout, failed },
             Connections =
             {

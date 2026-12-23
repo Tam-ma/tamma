@@ -113,6 +113,64 @@ public class ChannelOutboxRepository(
         return true;
     }
 
+    /// <inheritdoc />
+    public async Task<string?> GetUnfinishedDecisionAsync(Guid tenantId, Guid messageId, CancellationToken ct = default)
+    {
+        await using var db = await tenantDbFactory.CreateAsync(Required(tenantId), ct);
+        return await OrchestratorRow(db, tenantId, messageId)
+            .Where(m => m.DecisionAppliedAt == null)
+            .Select(m => m.DecisionKind)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> SaveDecisionAsync(
+        Guid tenantId, Guid messageId, string kind, string? reasoning, CancellationToken ct = default)
+    {
+        await using var db = await tenantDbFactory.CreateAsync(Required(tenantId), ct);
+        return await OrchestratorRow(db, tenantId, messageId)
+            .Where(m => m.DecisionAppliedAt == null)
+            .ExecuteUpdateAsync(row => row
+                .SetProperty(m => m.DecisionKind, kind)
+                .SetProperty(m => m.DecisionReasoning, reasoning), ct) == 1;
+    }
+
+    /// <inheritdoc />
+    public async Task FinishDecisionAsync(Guid tenantId, Guid messageId, bool applied, CancellationToken ct = default)
+    {
+        await using var db = await tenantDbFactory.CreateAsync(Required(tenantId), ct);
+        DateTime? now = DateTime.UtcNow;
+        await OrchestratorRow(db, tenantId, messageId)
+            .ExecuteUpdateAsync(row => row
+                .SetProperty(m => m.Status, "acked")
+                .SetProperty(m => m.AckedAt, m => m.AckedAt ?? now)
+                .SetProperty(m => m.DecisionReasoning, m => applied || m.DecisionAppliedAt != null ? m.DecisionReasoning : null)
+                .SetProperty(m => m.DecisionAppliedAt, m => applied ? m.DecisionAppliedAt ?? now : m.DecisionAppliedAt), ct);
+    }
+
+    private static IQueryable<ChannelOutboxMessage> OrchestratorRow(TenantDbContext db, Guid tenantId, Guid messageId) =>
+        db.ChannelOutbox.Where(m => m.Id == messageId && m.TenantId == tenantId && m.RecipientUserId == null);
+
+    private static Guid Required(Guid tenantId) =>
+        tenantId == Guid.Empty ? throw new ArgumentException("Tenant id is required.", nameof(tenantId)) : tenantId;
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<string, string>> GetDecisionReasonsAsync(
+        Guid tenantId, IReadOnlyCollection<string> decisionIds, CancellationToken ct = default)
+    {
+        Required(tenantId);
+        // An event from before decisions had ids names its transcript instead: no reason is saved for it.
+        var ids = decisionIds.Select(d => Guid.TryParse(d, out var id) ? id : Guid.Empty).Where(id => id != Guid.Empty).ToArray();
+        if (ids.Length == 0) return new Dictionary<string, string>();
+
+        await using var db = await tenantDbFactory.CreateAsync(tenantId, ct);
+        var rows = await db.ChannelOutbox.AsNoTracking()
+            .Where(m => m.TenantId == tenantId && ids.Contains(m.Id) && m.DecisionAppliedAt != null && m.DecisionReasoning != null)
+            .Select(m => new { m.Id, m.DecisionReasoning })
+            .ToListAsync(ct);
+        return rows.ToDictionary(m => m.Id.ToString("D"), m => m.DecisionReasoning!, StringComparer.OrdinalIgnoreCase);
+    }
+
     public async Task<List<ChannelOutboxMessage>> ListStaleAsync(
         Guid tenantId, DateTime staleBefore, int limit, CancellationToken ct = default)
     {

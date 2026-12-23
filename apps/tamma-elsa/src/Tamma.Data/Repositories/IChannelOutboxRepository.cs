@@ -58,6 +58,29 @@ public interface IChannelOutboxRepository
     /// </summary>
     Task<bool> AckAsync(Guid tenantId, Guid messageId, Guid? recipientUserId, CancellationToken ct = default);
 
+    /// <summary>The kind of the decision an earlier attempt saved on the Orchestrator's row and did not finish, or null.</summary>
+    Task<string?> GetUnfinishedDecisionAsync(Guid tenantId, Guid messageId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Save the Orchestrator's decision on its row before it takes effect, in one conditional write. It replaces one that was
+    /// saved but not finished. False when the row's decision already took effect (or there is no such row): do not apply this one.
+    /// </summary>
+    Task<bool> SaveDecisionAsync(Guid tenantId, Guid messageId, string kind, string? reasoning, CancellationToken ct = default);
+
+    /// <summary>
+    /// Acknowledge the Orchestrator's row in one write. With <paramref name="applied"/> the saved decision is the one that took
+    /// effect. Without it something else decided, so the saved reason is removed. A decision that was finished before is kept.
+    /// </summary>
+    Task FinishDecisionAsync(Guid tenantId, Guid messageId, bool applied, CancellationToken ct = default);
+
+    /// <summary>
+    /// The saved reasons of the decisions with these ids (the ids of their rows), only of decisions that took effect. A
+    /// decision without a saved reason is not in the result. The caller
+    /// checks that the person may see the document or issue the decision is about.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, string>> GetDecisionReasonsAsync(
+        Guid tenantId, IReadOnlyCollection<string> decisionIds, CancellationToken ct = default);
+
     /// <summary>
     /// List stale unacked rows for the sweeper: <c>pending</c> rows (never delivered —
     /// crash between persist and publish) and <c>delivered</c> rows whose

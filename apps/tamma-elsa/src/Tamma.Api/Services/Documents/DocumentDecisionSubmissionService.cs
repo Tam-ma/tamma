@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Tamma.Api.Endpoints;
+using Tamma.Api.Services.Compliance;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Policy;
 
@@ -93,6 +94,11 @@ public sealed class DocumentDecisionSubmissionService
         Guid sessionId, string decisionJson, string? feedback,
         Guid? tenantId, string deciderId, ApprovalChannel channel, string kind, int? round = null)
     {
+        // What the Orchestrator writes is the model's text: only the revision's instructions go on, masked. Its reason is
+        // saved with the request, never sent: a workflow passes feedback on to its events.
+        if (channel == ApprovalChannel.Orchestrator)
+            (decisionJson, feedback) = (OrchestratorDecision(decisionJson), null);
+
         var result = round is int answeredRound
             ? await _elsa.ResumeDocumentDecisionForRoundAsync(
                 sessionId, tenantId?.ToString(), decisionJson, feedback,
@@ -104,6 +110,30 @@ public sealed class DocumentDecisionSubmissionService
         return new DecisionSubmitResult(
             result.Resumed, result.GateNotFound, result.WorkflowInstanceId, kind, channel.ToWire(),
             result.AnotherAnswerReceived);
+    }
+
+    /// <summary>The Orchestrator's decision as the workflow gets it. An unreadable one is sent empty, which the gate escalates.</summary>
+    private static string OrchestratorDecision(string? decisionJson)
+    {
+        AcceptanceDecision? decision = null;
+        try
+        {
+            decision = JsonSerializer.Deserialize<AcceptanceDecision>(decisionJson ?? "", DecisionJsonOptions);
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        {
+            // Escalated by the gate.
+        }
+        return decision switch
+        {
+            null => string.Empty,
+            AcceptanceDecision.RequestRevision revision =>
+                SerializeDecision(new AcceptanceDecision.RequestRevision(TranscriptMasker.Mask(revision.Notes) ?? string.Empty)),
+            AcceptanceDecision.Escalate escalate =>
+                SerializeDecision(new AcceptanceDecision.Escalate(escalate.Reason, "The Orchestrator escalated this decision.")),
+            AcceptanceDecision.Reject => SerializeDecision(new AcceptanceDecision.Reject("The Orchestrator rejected this document.")),
+            _ => SerializeDecision(decision),
+        };
     }
 
     // A person may not claim the decision window expired (Story 41-22, review F2).
