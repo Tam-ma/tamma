@@ -29,5 +29,9 @@ The engine 22 examples are about a disputed refusal of `desktop-coding`: `refusa
 `capabilities`. All of these need the gateway to know them. It holds back a step with `refusal` or `verify_refusal`, and a wait
 `refusal_disputed`, from a client without `refusal_dispute`.
 
+The flow a disputed refusal starts is an ordinary `spawn_sub_workflows` at the stage `refusal_flow`, with the closed inputs
+`question_code` or `needed_for` and `missing_code`, and `from_run_id`. It can answer a next-step and a respond, for a run of
+`desktop-coding` too. The gateway passes the capability `refusal_flows` on and holds the decision back from a client without it.
+
 To add a step field, call type or enum value: change the file in tamma-brain first, copy it here, then
 update the commit above and the checksum in `BrainProtocolContractTests`.
