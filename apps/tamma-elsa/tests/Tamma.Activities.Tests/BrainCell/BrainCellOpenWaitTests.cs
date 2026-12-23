@@ -52,8 +52,8 @@ public class BrainCellOpenWaitTests
     {
         CatalogApprovalWait Asked(string more) => CatalogFlowPolicy.PendingApprovalOf(
             BrainCellRoutesTests.Send(Begin(null, "", S("a", more)), WaitForDesktopStepActivity.OutcomeBlocked, ReceiptStatus.Blocked, action: action))!;
-        Asked("").Should().Match<CatalogApprovalWait>(w => w.TimeoutSeconds == WaitForHumanResponseActivity.NoTimeout && w.ReasonCode == reason);
-        Asked(""" "timeout_seconds": 120 """).TimeoutSeconds.Should().Be(120);
+        Asked(""" "routes": {"pass": "next"} """).Should().Match<CatalogApprovalWait>(w => w.TimeoutSeconds == WaitForHumanResponseActivity.NoTimeout && w.ReasonCode == reason);
+        Asked(""" "timeout_seconds": 120, "routes": {"pass": "next"} """).TimeoutSeconds.Should().Be(120);
     }
 
     [Test]

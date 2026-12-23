@@ -103,7 +103,7 @@ public static partial class CatalogFlowPolicy
         if (route is not null) return Follow(state, stage, cause, route);
 
         // Without a route of its own the run waits for the person: no answer yet is no reason to end it.
-        var waits = stage.TimeoutSeconds is null;
+        var waits = stage.TimeoutSeconds is not > 0;
         switch (cause.Key)
         {
             case CatalogRouteKeys.Pass:

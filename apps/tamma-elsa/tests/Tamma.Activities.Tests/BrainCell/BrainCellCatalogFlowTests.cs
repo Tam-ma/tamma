@@ -615,7 +615,7 @@ public class BrainCellCatalogFlowTests
         {
             Stages = new()
             {
-                new() { StageId = "apply", Title = "Apply", Role = "devops", Kind = CatalogStageKinds.Work, MaxRetries = 0, Routes = new() { ["pass"] = CatalogRoute.Of(CatalogRouteKind.Next) } },
+                new() { StageId = "apply", Title = "Apply", Role = "devops", Kind = CatalogStageKinds.Work, MaxRetries = 0, TimeoutSeconds = 3600, Routes = new() { ["pass"] = CatalogRoute.Of(CatalogRouteKind.Next) } },
             },
         }), "emergency-rollback/1.0.0.json");
         await using var saas = await BuildCellAsync(CellPool.Saas, new[] { flow }, clock);

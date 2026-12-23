@@ -394,8 +394,9 @@ the run's last activity. In a Desktop-pool cell, `DesktopCellRetentionService` e
   updated more than `RunRetentionHours` (default 46) ago. The worst case is the window plus two
   sweeps (one to notice, one more if the run is busy then): 47 hours with the defaults. A run is deleted only when every instance in it is past
   the window, so a parent waiting at fan-in is kept while a child is still moving. Running and
-  suspended runs are included. (The longest human wait is 24 hours, so a live wait is never cut
-  short.)
+  suspended runs are included. A run that waits for a person without a deadline is kept until the
+  person answers or cancels it; both limits then count from the answer. A wait with a deadline lasts
+  at most 24 hours, so it is never cut short.
 - Hard cap: a run started more than `RunMaxAgeHours` (default 166) ago is deleted even if it
   was just updated. Elsa's interrupted-workflow restarts and heartbeats can keep a stuck
   instance looking fresh forever.
