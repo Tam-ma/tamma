@@ -195,6 +195,24 @@ public class MergePullRequestActivityTests
     }
 
     [Test]
+    public async Task ExecuteCore_MergeAnsweredOk_ButThePullRequestIsStillOpen_IsAnError()
+    {
+        // The sha of an open pull request is the platform's trial merge, not a merge.
+        var client = OpenMergeablePr();
+        client.Setup(c => c.MergePullRequestAsync(
+                It.IsAny<Tamma.Platforms.Abstractions.Models.MergePullRequestRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PrOk(MPr(Tamma.Platforms.Abstractions.Models.PullRequestState.Open, mergeSha: "trial-merge")));
+
+        var outcome = await MergePullRequestActivity.ExecuteCoreAsync(
+            client.Object, "o/r", 7, 12, "b", "squash", true, true);
+
+        (outcome.Outcome, outcome.FailureCode).Should().Be(("Error", "not_mergeable"));
+        outcome.MergeSha.Should().BeNullOrEmpty();
+        client.Verify(c => c.CloseIssueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        client.Verify(c => c.DeleteBranchAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
     public async Task ExecuteCore_ConfirmedConflict_FailsBeforeMerge_NoBlindMerge()
     {
         var client = new Mock<IGitPlatformClient>();

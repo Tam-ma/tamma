@@ -379,6 +379,14 @@ public class MergePullRequestActivity : TammaOutcomeActivity
                     "the platform refused every merge method in the fallback order (rebase, squash, merge)");
             }
 
+            if (mergedOk.Value.State != Tamma.Platforms.Abstractions.Models.PullRequestState.Merged)
+            {
+                // The platform took the request but the PR is not merged. Its SHA can be a trial
+                // merge, so it proves nothing. Closing the issue or deleting the branch now would lose work.
+                logger?.LogError("Merge of PR #{Pr} was answered, but the PR is not merged — treating as failure", prNumber);
+                return MergeOutcome.Failed("not_mergeable", "the platform answered, but the pull request is not merged");
+            }
+
             var mergeSha = mergedOk.Value.MergeCommitSha ?? "";
             if (string.IsNullOrEmpty(mergeSha))
             {

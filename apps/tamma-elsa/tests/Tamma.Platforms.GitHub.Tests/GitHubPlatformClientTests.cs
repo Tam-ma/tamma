@@ -485,6 +485,48 @@ public sealed class GitHubPlatformClientTests
         handler.Requests.First().Body.Should().Contain("\"merge_method\":\"squash\"");
     }
 
+    [TestCase("""{ "merged": false, "message": "made-up text" }""")]
+    [TestCase("{}")]
+    public async Task MergePullRequest_answered_without_a_merge_is_a_failure(string answer)
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/merge", HttpStatusCode.OK, answer);
+        // An open pull request also has a merge_commit_sha: GitHub's trial merge.
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7", HttpStatusCode.OK, PrJson(state: "open", merged: false));
+
+        var result = await client.MergePullRequestAsync(new MergePullRequestRequest("o", "r", "7", MergeMethod.Squash));
+
+        result.Should().BeOfType<PlatformResult<PullRequest>.Failed>().Subject.Error
+            .Should().BeOfType<PlatformError.InvalidRequest>().Which.Code.Should().Be("not_mergeable");
+    }
+
+    [Test]
+    public async Task MergePullRequest_takes_the_merge_answer_over_a_late_read()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/merge",
+            HttpStatusCode.OK, """{ "merged": true, "sha": "mergesha" }""");
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7", HttpStatusCode.OK, PrJson(state: "open", merged: false));
+
+        var pr = (await client.MergePullRequestAsync(new MergePullRequestRequest("o", "r", "7", MergeMethod.Squash))).GetValueOrDefault()!;
+
+        (pr.State, pr.MergeCommitSha).Should().Be((PullRequestState.Merged, "mergesha"));
+    }
+
+    [TestCase("open", false, null)]
+    [TestCase("closed", true, "readsha")]
+    public async Task MergePullRequest_without_a_sha_in_the_answer_takes_only_a_merged_pull_requests_sha(string state, bool merged, string? expected)
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/merge", HttpStatusCode.OK, """{ "merged": true, "sha": "" }""");
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7", HttpStatusCode.OK,
+            PrJson(state: state, merged: merged).Replace("\"title\"", "\"merge_commit_sha\": \"readsha\", \"title\""));
+
+        var pr = (await client.MergePullRequestAsync(new MergePullRequestRequest("o", "r", "7", MergeMethod.Squash))).GetValueOrDefault()!;
+
+        pr.MergeCommitSha.Should().Be(expected);
+    }
+
     [Test]
     public async Task UpdateBranchFromBase_puts_update_branch_with_the_expected_head()
     {
