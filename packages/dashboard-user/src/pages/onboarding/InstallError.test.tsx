@@ -52,15 +52,13 @@ describe('InstallError', () => {
     expect(screen.getAllByRole('link')).toHaveLength(1);
   });
 
-  it('says that an organization comes first, and links to it', () => {
+  it('tells a person without an organization to ask for an invitation', () => {
     renderPage('/onboarding/error?reason=no_active_tenant');
-    expect(screen.getByText(/you need an organization before/i)).toBeInTheDocument();
+    expect(screen.getByText(/ask an owner or admin of the organization for an invitation/i)).toBeInTheDocument();
+    expect(screen.queryByText(/create/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/no_active_tenant/)).not.toBeInTheDocument();
     expect(screen.getAllByRole('link')).toHaveLength(1);
-    expect(screen.getByRole('link', { name: /go to organizations/i })).toHaveAttribute(
-      'href',
-      '/settings/organization',
-    );
+    expect(screen.getByRole('link', { name: /back to tamma/i })).toHaveAttribute('href', '/');
   });
 
   it('ignores an installation number that is not a number', () => {

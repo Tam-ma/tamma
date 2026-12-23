@@ -941,7 +941,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                 to: null, cursor: null, limit: StatusAnswerPolicy.TargetedEventRows, includeTotal: false).ConfigureAwait(false);
             // A person who may read the run got that from its own records above.
             var named = Viewer(request) is not null;
-            foreach (var evt in (rows ?? []).Concat(await EventAccess.StartsOfAsync(_events, request.TenantId, workflowInstanceId).ConfigureAwait(false)))
+            foreach (var evt in (rows ?? []).Concat(await EventAccess.StartsOfAsync(_events, request.TenantId, workflowInstanceId, ct).ConfigureAwait(false)))
             {
                 named = true;
                 var (tags, data) = (ChatHistoryProjection.ParseObject(evt.Tags), ChatHistoryProjection.ParseObject(evt.Data));
@@ -995,13 +995,30 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             return true;
 
         // An event that belongs to one person (a chat turn, an orchestrator reply) is theirs alone:
-        // another member never sees it, whatever repository it names (39-17).
+        // another member never sees it, whatever repository it names (39-17). It stays theirs unless it names
+        // a registered repository they may not read (EventAccess, the rule chat uses too).
         var ownerTag = Str(tags, "userId") ?? Str(tags, "actingUserId") ?? Str(data, "initiatedBy");
         if (ownerTag is not null)
-            return Guid.TryParse(ownerTag, out var owner) && owner == request.ActingUserId;
+            return Guid.TryParse(ownerTag, out var owner) && owner == request.ActingUserId && await OwnStaysReadableAsync().ConfigureAwait(false);
 
         // Otherwise the event must name a repository the person can read; with neither, deny.
         return RepositoryOf(tags, data) is { } repo && await CanReadRepositoryAsync(request, repo, ct).ConfigureAwait(false);
+
+        async Task<bool> OwnStaysReadableAsync()
+        {
+            var repositories = EventAccess.RepositoriesOf(tags, data);
+            if (repositories.Count == 0) return true;
+            try
+            {
+                return _eventAccess is not null
+                    && await _eventAccess.CanReadOwnAsync(request.ActingUserId, request.TenantId, repositories, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "status-answer gather: access check failed for an event of the person's own; left out");
+                return false;
+            }
+        }
     }
 
     /// <summary>Whether the person can read the repository, asked once per gather. No access check, or one that fails: no.</summary>

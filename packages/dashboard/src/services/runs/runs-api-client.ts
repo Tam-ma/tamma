@@ -47,7 +47,10 @@ export interface WorkflowRunSummary {
 
 export interface RunsListResponse {
   tenantId: string;
-  total: number;
+  /** Null for a member: they get the runs they may read, which are not counted. */
+  total: number | null;
+  /** The search stopped before the last run. */
+  truncated?: boolean;
   page: number;
   pageSize: number;
   runs: WorkflowRunSummary[];

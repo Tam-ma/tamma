@@ -308,7 +308,7 @@ public class EventRepository(
         Guid tenantId, Guid agentId, string? typePrefix,
         DateTimeOffset? from, DateTimeOffset? to,
         string? role, string? provider, string? outcome,
-        long? cursor, int limit, bool includeTotal = false)
+        long? cursor, int limit, bool includeTotal = false, CancellationToken ct = default)
     {
         // Story 32-6 AC4 — the hard tenant guard. An empty tenant is not a
         // cross-tenant scan we implement; it is a bug. Mirror the
@@ -323,7 +323,7 @@ public class EventRepository(
                 ".dev/decisions/story-28-1-design-calls.md Decision #2.");
         }
 
-        await using var db = await tenantDbFactory.CreateAsync(tenantId);
+        await using var db = await tenantDbFactory.CreateAsync(tenantId, ct);
 
         // The agentId + role + provider predicates live in the Tags JSONB. They
         // are expressed as raw SQL `->>` extractions (the column is jsonb) so they
@@ -383,7 +383,7 @@ public class EventRepository(
         // tenant's 100%-audit stream; running it on every page is wasteful.
         // Compute it ONLY when the caller opts in; otherwise pagination relies on
         // hasMore/nextCursor and Total stays null ("not computed", not "zero").
-        int? total = includeTotal ? await query.CountAsync() : null;
+        int? total = includeTotal ? await query.CountAsync(ct) : null;
 
         if (cursor is { } c)
         {
@@ -396,7 +396,7 @@ public class EventRepository(
         var rows = await query
             .OrderByDescending(e => e.SequenceNumber)
             .Take(limit)
-            .ToListAsync();
+            .ToListAsync(ct);
 
         return (rows, total);
     }
@@ -626,7 +626,7 @@ public class EventRepository(
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<DomainEvent>> ListForReaderAsync(
-        Guid tenantId, EventSearch search, EventReader reader, long? before, int limit)
+        Guid tenantId, EventSearch search, EventReader reader, long? before, int limit, CancellationToken ct = default)
     {
         // Same hard tenant guard as QueryEventsAsync: no cross-tenant read path.
         if (tenantId == Guid.Empty)
@@ -634,7 +634,7 @@ public class EventRepository(
 
         var (person, hidden) = (reader.UserId.ToString("N"), reader.HiddenRepositories.ToArray());
         var (correlationId, actor) = (search.CorrelationId, search.Actor);
-        await using var db = await tenantDbFactory.CreateAsync(tenantId);
+        await using var db = await tenantDbFactory.CreateAsync(tenantId, ct);
         // Only the tags can be compared here: Data is encrypted (DomainEventCipherInterceptor). An event
         // that names its repository or its person only in Data is returned, and the caller's check decides.
         var query = db.DomainEvents
@@ -642,11 +642,10 @@ public class EventRepository(
                 SELECT * FROM domain_events
                 WHERE ({correlationId}::text IS NULL OR ""Tags""->>'correlationId' = {correlationId})
                   AND ({actor}::text IS NULL OR ""Tags""->>'userId' = {actor})
-                  AND CASE WHEN COALESCE(""Tags""->>'userId', ""Tags""->>'actingUserId') IS NOT NULL
-                      THEN replace(lower(COALESCE(""Tags""->>'userId', ""Tags""->>'actingUserId')), '-', '') = {person}
-                      ELSE NOT (ARRAY[lower(trim(""Tags""->>'repository')), lower(trim(""Tags""->>'repo')),
-                                      lower(trim(""Tags""->>'repoKey')), lower(trim(""Tags""->>'repoFullName'))] && {hidden}::text[])
-                      END")
+                  AND (COALESCE(""Tags""->>'userId', ""Tags""->>'actingUserId') IS NULL
+                       OR replace(lower(COALESCE(""Tags""->>'userId', ""Tags""->>'actingUserId')), '-', '') = {person})
+                  AND NOT (ARRAY[lower(trim(""Tags""->>'repository')), lower(trim(""Tags""->>'repo')),
+                                 lower(trim(""Tags""->>'repoKey')), lower(trim(""Tags""->>'repoFullName'))] && {hidden}::text[])")
             .Where(e => e.TenantId == tenantId);
 
         if (!string.IsNullOrEmpty(search.Type))
@@ -659,29 +658,48 @@ public class EventRepository(
             var fromUtc = from.UtcDateTime;
             query = query.Where(e => e.CreatedAt >= fromUtc);
         }
+        if (search.To is { } to)
+        {
+            var toUtc = to.UtcDateTime;
+            query = query.Where(e => e.CreatedAt < toUtc);
+        }
+        if (search.IssueNumber is { } issue)
+            query = query.Where(e => e.IssueNumber == issue);
         if (before is { } cursor)
             query = query.Where(e => e.SequenceNumber < cursor);
 
-        return await query.AsNoTracking().OrderByDescending(e => e.SequenceNumber).Take(limit).ToListAsync();
+        return await query.AsNoTracking().OrderByDescending(e => e.SequenceNumber).Take(limit).ToListAsync(ct);
     }
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<EventFields>> ListRunFieldsAsync(Guid tenantId, string runId, string[] fields, CancellationToken ct = default)
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<EventFields>>> ListRunFieldsAsync(
+        Guid tenantId, IReadOnlyCollection<string> runIds, string[] fields, CancellationToken ct = default)
     {
         // Same hard tenant guard as QueryEventsAsync: no cross-tenant read path.
         if (tenantId == Guid.Empty)
             throw new NotSupportedException("ListRunFieldsAsync requires a non-empty tenant id.");
 
-        await using var db = await tenantDbFactory.CreateAsync(tenantId);
-        // Both tags have an index. Data is encrypted, so its fields are picked here, one row at a time.
-        var said = new HashSet<EventFields>();
-        await foreach (var row in db.DomainEvents
-            .FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>'workflowInstanceId' = {runId} OR ""Tags""->>'correlationId' = {runId}")
-            .Where(e => e.TenantId == tenantId)
-            .Select(e => new { e.Tags, e.Data })
-            .AsAsyncEnumerable().WithCancellation(ct))
-            said.Add(new EventFields(Only(row.Tags), Only(DomainEventCipherInterceptor.Open(db, row.Data))));
-        return said.ToList();
+        var ids = runIds.Distinct(StringComparer.Ordinal).ToArray();
+        var said = new Dictionary<string, HashSet<EventFields>>(StringComparer.Ordinal);
+        if (ids.Length > 0)
+        {
+            await using var db = await tenantDbFactory.CreateAsync(tenantId, ct);
+            // Both tags have an index. Data is encrypted, so its fields are picked here, one row at a time.
+            await foreach (var row in db.DomainEvents
+                .FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>'workflowInstanceId' = ANY({ids}::text[]) OR ""Tags""->>'correlationId' = ANY({ids}::text[])")
+                .Where(e => e.TenantId == tenantId)
+                .Select(e => new { e.Tags, e.Data })
+                .AsAsyncEnumerable().WithCancellation(ct))
+            {
+                var answer = new EventFields(Only(row.Tags), Only(DomainEventCipherInterceptor.Open(db, row.Data)));
+                foreach (var id in new[] { TagOf(row.Tags, "workflowInstanceId"), TagOf(row.Tags, "correlationId") }.OfType<string>().Distinct().Where(ids.Contains))
+                {
+                    if (!said.TryGetValue(id, out var answers)) said[id] = answers = [];
+                    answers.Add(answer);
+                }
+            }
+        }
+        return said.ToDictionary(s => s.Key, s => (IReadOnlyList<EventFields>)s.Value.ToList(), StringComparer.Ordinal);
 
         string Only(string json)
         {
@@ -699,6 +717,35 @@ public class EventRepository(
                 return json;
             }
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<DomainEvent>>> ListByRunsAsync(
+        Guid tenantId, IReadOnlyCollection<string> runIds, string[] types, CancellationToken ct = default)
+    {
+        // Same hard tenant guard as QueryEventsAsync: no cross-tenant read path.
+        if (tenantId == Guid.Empty)
+            throw new NotSupportedException("ListByRunsAsync requires a non-empty tenant id.");
+
+        var ids = runIds.Distinct(StringComparer.Ordinal).ToArray();
+        if (ids.Length == 0) return new Dictionary<string, IReadOnlyList<DomainEvent>>();
+        await using var db = await tenantDbFactory.CreateAsync(tenantId, ct);
+        var rows = await db.DomainEvents
+            .FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>'workflowInstanceId' = ANY({ids}::text[])")
+            .Where(e => e.TenantId == tenantId && types.Contains(e.Type))
+            .AsNoTracking()
+            .OrderByDescending(e => e.SequenceNumber)
+            .ToListAsync(ct);
+        return rows.GroupBy(e => TagOf(e.Tags, "workflowInstanceId")!, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<DomainEvent>)g.ToList(), StringComparer.Ordinal);
+    }
+
+    /// <summary>A tag as the database's <c>->></c> gives it, or null.</summary>
+    private static string? TagOf(string tags, string name)
+    {
+        using var doc = JsonDocument.Parse(tags);
+        return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(name, out var value)
+            && value.ValueKind != JsonValueKind.Null ? value.ToString() : null;
     }
 
     /// <inheritdoc />

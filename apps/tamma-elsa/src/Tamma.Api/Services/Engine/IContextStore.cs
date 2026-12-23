@@ -33,14 +33,15 @@ public interface IContextStore
     /// Persist findings for an issue. Subsequent calls with the same
     /// (repository, issueNumber) replace the prior entry.
     /// </summary>
-    Task StoreAsync(string repository, int issueNumber, JsonElement findings, CancellationToken ct = default);
+    Task StoreAsync(Guid? tenantId, string repository, int issueNumber, JsonElement findings, CancellationToken ct = default);
 
     /// <summary>
     /// Get the stored entry for an exact (repository, issueNumber). When
     /// repository is null, returns the most recent entry for the issue
     /// number across any repository.
     /// </summary>
-    Task<ContextEntry?> GetAsync(string? repository, int issueNumber, CancellationToken ct = default);
+    Task<ContextEntry?> GetAsync(
+        Guid? tenantId, string? repository, int issueNumber, IReadOnlySet<string>? readable = null, CancellationToken ct = default);
 
     /// <summary>
     /// Score stored findings for an issue against a query. Mirrors the TS
@@ -48,10 +49,15 @@ public interface IContextStore
     /// budget.
     /// </summary>
     Task<(IReadOnlyList<ContextChunk> Chunks, int TotalTokens)> QueryAsync(
+        Guid? tenantId,
         string? repository,
         int? issueNumber,
         string query,
         string? role,
         int? maxTokens,
+        IReadOnlySet<string>? readable = null,
         CancellationToken ct = default);
+
+    /// <summary>The repositories the organization has stored context for.</summary>
+    Task<IReadOnlyList<string>> RepositoriesAsync(Guid? tenantId, CancellationToken ct = default);
 }

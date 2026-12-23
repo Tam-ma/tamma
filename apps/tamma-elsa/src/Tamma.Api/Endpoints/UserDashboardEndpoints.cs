@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Tamma.Api.Services.Access;
 using Tamma.Data;
 using Tamma.Data.Abstractions;
 using Tamma.Data.Repositories;
@@ -44,43 +45,49 @@ public static class UserDashboardEndpoints
         Guid tenantId,
         ITenantDbContextFactory tenantDbFactory,
         IEventRepository eventRepo,
-        IWorkflowRepository workflowRepo)
+        IWorkflowRepository workflowRepo,
+        CallerAccess access,
+        CancellationToken ct = default)
     {
-        long totalEvents;
-        long totalWorkflows;
-        await using (var tdb = await tenantDbFactory.CreateAsync(tenantId))
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            // Defence-in-depth `Where(TenantId == tenantId)` predicate —
-            // the factory-issued context binds the tenant via the
-            // per-tenant Npgsql connection (the real isolation plane);
-            // explicit predicate is required during the transitional
-            // shared-DB phase where multiple tenants still share a
-            // physical database.
-            totalEvents = await tdb.DomainEvents
-                .Where(e => e.TenantId == tenantId)
-                .LongCountAsync();
-            totalWorkflows = await tdb.WorkflowInstances
-                .Where(i => i.TenantId == tenantId)
-                .LongCountAsync();
-        }
-
-        var defs = await workflowRepo.ListDefinitionsAsync();
-        var recent = await eventRepo.QueryAsync(tenantId, null, null, RecentEventsLimit);
-
-        return Results.Ok(new
-        {
-            tenantId,
-            totalEvents,
-            totalWorkflows,
-            workflowDefinitions = defs.Count,
-            recentEvents = recent.Select(e => new
+            long totalEvents;
+            long totalWorkflows;
+            await using (var tdb = await tenantDbFactory.CreateAsync(tenantId))
             {
-                id = e.Id,
-                type = e.Type,
-                createdAt = e.CreatedAt,
-                issueNumber = e.IssueNumber,
-            }),
-            timestamp = DateTime.UtcNow,
+                // Defence-in-depth `Where(TenantId == tenantId)` predicate —
+                // the factory-issued context binds the tenant via the
+                // per-tenant Npgsql connection (the real isolation plane);
+                // explicit predicate is required during the transitional
+                // shared-DB phase where multiple tenants still share a
+                // physical database.
+                totalEvents = await tdb.DomainEvents
+                    .Where(e => e.TenantId == tenantId)
+                    .LongCountAsync();
+                totalWorkflows = await tdb.WorkflowInstances
+                    .Where(i => i.TenantId == tenantId)
+                    .LongCountAsync();
+            }
+
+            var defs = await workflowRepo.ListDefinitionsAsync();
+            var recent = (await access.EventsAsync(tenantId, new EventSearch(), null, RecentEventsLimit, ct))?.Rows
+                ?? await eventRepo.QueryAsync(tenantId, null, null, RecentEventsLimit);
+
+            return Results.Ok(new
+            {
+                tenantId,
+                totalEvents,
+                totalWorkflows,
+                workflowDefinitions = defs.Count,
+                recentEvents = recent.Select(e => new
+                {
+                    id = e.Id,
+                    type = e.Type,
+                    createdAt = e.CreatedAt,
+                    issueNumber = e.IssueNumber,
+                }),
+                timestamp = DateTime.UtcNow,
+            });
         });
     }
 
@@ -91,34 +98,37 @@ public static class UserDashboardEndpoints
     public static async Task<IResult> GetRecentRuns(
         Guid tenantId,
         IWorkflowRepository workflowRepo,
-        int? limit)
+        int? limit,
+        CallerAccess access,
+        CancellationToken ct = default)
     {
         var pageSize = Math.Clamp(limit ?? DefaultRunLimit, 1, MaxRunLimit);
-        var (instances, total) = await workflowRepo.ListInstancesAsync(
-            definitionId: null,
-            tenantId: tenantId,
-            page: 1,
-            pageSize: pageSize);
-
-        return Results.Ok(new
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            tenantId,
-            total,
-            runs = instances.Select(i => new
+            var (instances, total, truncated) = await ReposRunsEndpoints.ReadableRunsAsync(
+                workflowRepo, access, tenantId, definitionId: null, page: 1, pageSize, ct);
+
+            return Results.Ok(new
             {
-                id = i.Id,
-                definitionId = i.DefinitionId,
-                // Not loaded only when a caller hands in instances of its own.
-                definitionName = i.Definition?.Name,
-                status = i.Status,
-                currentActivity = i.CurrentActivity,
-                createdAt = i.CreatedAt,
-                startedAt = i.StartedAt,
-                completedAt = i.CompletedAt,
-                durationMs = i.StartedAt is null || i.CompletedAt is null
-                    ? (double?)null
-                    : (i.CompletedAt.Value - i.StartedAt.Value).TotalMilliseconds,
-            }),
+                tenantId,
+                total,
+                truncated,
+                runs = instances.Select(i => new
+                {
+                    id = i.Id,
+                    definitionId = i.DefinitionId,
+                    // Not loaded only when a caller hands in instances of its own.
+                    definitionName = i.Definition?.Name,
+                    status = i.Status,
+                    currentActivity = i.CurrentActivity,
+                    createdAt = i.CreatedAt,
+                    startedAt = i.StartedAt,
+                    completedAt = i.CompletedAt,
+                    durationMs = i.StartedAt is null || i.CompletedAt is null
+                        ? (double?)null
+                        : (i.CompletedAt.Value - i.StartedAt.Value).TotalMilliseconds,
+                }),
+            });
         });
     }
 

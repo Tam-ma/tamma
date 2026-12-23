@@ -51,7 +51,8 @@ public static class OnboardingEndpoints
         IUserRepository userRepo,
         ITenantMembershipRepository membershipRepo,
         IInstallationRepository installations,
-        IEventRepository events)
+        IEventRepository events,
+        CallerAccess access)
     {
         var userId = ResolveUserId(principal);
         if (userId is null) return Results.Unauthorized();
@@ -91,18 +92,20 @@ public static class OnboardingEndpoints
             var rows = await installations.ListByTenantAsync(activeTenantId.Value);
             foreach (var row in rows)
             {
+                var repos = new List<OnboardingRepoDto>();
+                foreach (var repo in row.Repos.Where(r => r.IsActive).OrderBy(r => r.RepoFullName))
+                {
+                    if (repos.Count == 20) break; // wizard only renders a preview; cap to keep payload small
+                    if (await access.CanReadStoredRepositoryAsync(activeTenantId.Value, repo.RepoFullName))
+                        repos.Add(new OnboardingRepoDto(repo.RepoId, repo.RepoFullName));
+                }
                 installationDtos.Add(new OnboardingInstallationDto(
                     InstallationId: row.InstallationId,
                     AccountLogin: row.AccountLogin,
                     AccountType: row.AccountType,
                     Suspended: row.SuspendedAt is not null,
                     RepoCount: row.Repos.Count(r => r.IsActive),
-                    Repos: row.Repos
-                        .Where(r => r.IsActive)
-                        .OrderBy(r => r.RepoFullName)
-                        .Take(20) // wizard only renders a preview; cap to keep payload small
-                        .Select(r => new OnboardingRepoDto(r.RepoId, r.RepoFullName))
-                        .ToList()));
+                    Repos: repos));
             }
         }
         var hasInstallation = installationDtos.Any(d => !d.Suspended);

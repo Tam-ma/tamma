@@ -3,6 +3,7 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using NUnit.Framework;
+using Tamma.Api.Tests.Access;
 using Tamma.Api.Dtos.Agents;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services.Agents;
@@ -68,7 +69,7 @@ public class AgentTrailEndpointsTests
         }, total: 2);
 
         var result = await AgentTrailEndpoints.ListRuns(
-            Http(), repo, Tenant, Agent, limit: 50, includeTotal: true);
+            Http(), repo, TestCallerAccess.Engine, Tenant, Agent, limit: 50, includeTotal: true);
 
         repo.LastTenantId.Should().Be(Tenant);
         repo.LastAgentId.Should().Be(Agent);
@@ -100,7 +101,7 @@ public class AgentTrailEndpointsTests
 
         // No includeTotal ⇒ endpoint must NOT ask the repo for the unbounded count,
         // and Total must be null ("not computed", not 0).
-        var result = await AgentTrailEndpoints.ListRuns(Http(), repo, Tenant, Agent, limit: 50);
+        var result = await AgentTrailEndpoints.ListRuns(Http(), repo, TestCallerAccess.Engine, Tenant, Agent, limit: 50);
 
         repo.LastIncludeTotal.Should().BeFalse("includeTotal defaults to false");
         var page = ((Ok<AgentTrailPage<AgentRunDto>>)result).Value!;
@@ -116,7 +117,7 @@ public class AgentTrailEndpointsTests
             .ToArray();
         var repo = new CapturingRepo(rows, total: 10);
 
-        var result = await AgentTrailEndpoints.ListRuns(Http(), repo, Tenant, Agent, limit: 2);
+        var result = await AgentTrailEndpoints.ListRuns(Http(), repo, TestCallerAccess.Engine, Tenant, Agent, limit: 2);
 
         var page = ((Ok<AgentTrailPage<AgentRunDto>>)result).Value!;
         // rows.Count == take(2) ⇒ more pages; cursor is the last (smallest) seq.
@@ -133,7 +134,7 @@ public class AgentTrailEndpointsTests
         var from = DateTimeOffset.UtcNow.AddDays(-1);
         var to = DateTimeOffset.UtcNow;
 
-        await AgentTrailEndpoints.ListRuns(Http(), repo, Tenant, Agent,
+        await AgentTrailEndpoints.ListRuns(Http(), repo, TestCallerAccess.Engine, Tenant, Agent,
             from: from, to: to, role: "developer", provider: "openai", outcome: "failed",
             cursor: 500, limit: 25);
 
@@ -150,7 +151,7 @@ public class AgentTrailEndpointsTests
     public async Task ListRuns_ClampsLimitToMax500()
     {
         var repo = new CapturingRepo(Array.Empty<DomainEvent>(), total: 0);
-        await AgentTrailEndpoints.ListRuns(Http(), repo, Tenant, Agent, limit: 100000);
+        await AgentTrailEndpoints.ListRuns(Http(), repo, TestCallerAccess.Engine, Tenant, Agent, limit: 100000);
         repo.LastLimit.Should().Be(500);
     }
 
@@ -164,7 +165,7 @@ public class AgentTrailEndpointsTests
             TaskEvent(40, "AGENT.TOOL_CALL.SUCCESS", Agent, DateTime.UtcNow),
         }, total: 1);
 
-        var result = await AgentTrailEndpoints.ListTrail(Http(), repo, Tenant, Agent, limit: 50);
+        var result = await AgentTrailEndpoints.ListTrail(Http(), repo, TestCallerAccess.Engine, Tenant, Agent, limit: 50);
 
         repo.LastTypePrefix.Should().BeNull("trail defaults to all agentId-tagged events");
         var page = ((Ok<AgentTrailPage<AgentTrailEventDto>>)result).Value!;
@@ -177,7 +178,7 @@ public class AgentTrailEndpointsTests
     public async Task ListTrail_ForwardsExplicitTypePrefix()
     {
         var repo = new CapturingRepo(Array.Empty<DomainEvent>(), total: 0);
-        await AgentTrailEndpoints.ListTrail(Http(), repo, Tenant, Agent, type: "AGENT.TOOL_CALL");
+        await AgentTrailEndpoints.ListTrail(Http(), repo, TestCallerAccess.Engine, Tenant, Agent, type: "AGENT.TOOL_CALL");
         repo.LastTypePrefix.Should().Be("AGENT.TOOL_CALL");
     }
 
@@ -187,7 +188,7 @@ public class AgentTrailEndpointsTests
     public async Task ListRuns_EmptyTenant_BadRequest()
     {
         var repo = new CapturingRepo(Array.Empty<DomainEvent>(), total: 0);
-        var result = await AgentTrailEndpoints.ListRuns(Http(), repo, Guid.Empty, Agent);
+        var result = await AgentTrailEndpoints.ListRuns(Http(), repo, TestCallerAccess.Engine, Guid.Empty, Agent);
         result.Should().BeAssignableTo<IStatusCodeHttpResult>()
             .Which.StatusCode.Should().Be(400);
     }
@@ -196,7 +197,7 @@ public class AgentTrailEndpointsTests
     public async Task ListRuns_EmptyAgent_BadRequest()
     {
         var repo = new CapturingRepo(Array.Empty<DomainEvent>(), total: 0);
-        var result = await AgentTrailEndpoints.ListRuns(Http(), repo, Tenant, Guid.Empty);
+        var result = await AgentTrailEndpoints.ListRuns(Http(), repo, TestCallerAccess.Engine, Tenant, Guid.Empty);
         result.Should().BeAssignableTo<IStatusCodeHttpResult>()
             .Which.StatusCode.Should().Be(400);
     }
@@ -230,7 +231,7 @@ public class AgentTrailEndpointsTests
             Guid tenantId, Guid agentId, string? typePrefix,
             DateTimeOffset? from, DateTimeOffset? to,
             string? role, string? provider, string? outcome,
-            long? cursor, int limit, bool includeTotal = false)
+            long? cursor, int limit, bool includeTotal = false, CancellationToken ct = default)
         {
             LastTenantId = tenantId;
             LastAgentId = agentId;

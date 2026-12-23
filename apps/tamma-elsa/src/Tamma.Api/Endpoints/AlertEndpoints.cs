@@ -1,9 +1,10 @@
 using System.Security.Claims;
-using Tamma.Api.Auth;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Tamma.Api.Auth;
 using Tamma.Api.Authorization;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Alerts;
 using Tamma.Api.Services.Secrets;
 using Tamma.Api.Services.Secrets.Postgres;
@@ -576,6 +577,7 @@ public static class AlertEndpoints
     public static async Task<IResult> ListTenantAlerts(
         HttpContext http,
         ControlPlaneDbContext db,
+        CallerAccess access,
         Guid tenantId,
         string? status = null,
         string? severity = null,
@@ -599,14 +601,19 @@ public static class AlertEndpoints
         if (since is { } cutoff)
             query = query.Where(a => a.CreatedAt >= cutoff.UtcDateTime);
 
-        var rows = await query
-            .OrderByDescending(a => a.CreatedAt)
-            .Take(take)
-            .ToListAsync(http.RequestAborted)
-            .ConfigureAwait(false);
+        var newest = query.OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id);
+        return await DocumentAccess.AnswerAsync(async () =>
+        {
+            // An alert about a run is for the people who may read the run. One without a run holds only the
+            // rule's own text and the event type, so every member sees it.
+            var (rows, truncated) = await access.KeepAsync<Alert>(tenantId,
+                    async (page, size, ct) => await newest.Skip((page - 1) * size).Take(size).ToListAsync(ct).ConfigureAwait(false),
+                    alert => alert.CorrelationId, withoutRun: true, skip: 0, take, http.RequestAborted).ConfigureAwait(false)
+                ?? (await newest.Take(take).ToListAsync(http.RequestAborted).ConfigureAwait(false), false);
 
-        var items = rows.Select(ToDto).ToList();
-        return Results.Ok(new { items, count = items.Count, limit = take });
+            var items = rows.Select(ToDto).ToList();
+            return Results.Ok(new { items, count = items.Count, limit = take, truncated });
+        });
     }
 
     /// <summary>
@@ -617,37 +624,43 @@ public static class AlertEndpoints
     public static async Task<IResult> GetTenantAlert(
         HttpContext http,
         ControlPlaneDbContext db,
+        CallerAccess access,
         Guid tenantId,
         Guid id)
     {
-        var alert = await db.Alerts.AsNoTracking()
-            .FirstOrDefaultAsync(
-                a => a.Id == id && a.TenantId == tenantId,
-                http.RequestAborted)
-            .ConfigureAwait(false);
-        if (alert is null)
-            return Results.NotFound(new { error = "alert not found" });
-
-        var attempts = await db.AlertDeliveryAttempts.AsNoTracking()
-            .Where(a => a.AlertId == id)
-            .OrderByDescending(a => a.CreatedAt)
-            .ToListAsync(http.RequestAborted)
-            .ConfigureAwait(false);
-
-        return Results.Ok(new
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            alert = ToDto(alert),
-            deliveryAttempts = attempts.Select(a => new
+            var alert = await db.Alerts.AsNoTracking()
+                .FirstOrDefaultAsync(
+                    a => a.Id == id && a.TenantId == tenantId,
+                    http.RequestAborted)
+                .ConfigureAwait(false);
+            if (alert is null
+                || !string.IsNullOrWhiteSpace(alert.CorrelationId)
+                && !await access.CanReadRunAsync(tenantId, alert.CorrelationId, http.RequestAborted).ConfigureAwait(false))
+                return Results.NotFound(new { error = "alert not found" });
+
+            var attempts = await db.AlertDeliveryAttempts.AsNoTracking()
+                .Where(a => a.AlertId == id)
+                .OrderByDescending(a => a.CreatedAt)
+                .ToListAsync(http.RequestAborted)
+                .ConfigureAwait(false);
+
+            return Results.Ok(new
             {
-                id = a.Id,
-                channelId = a.ChannelId,
-                attemptNumber = a.AttemptNumber,
-                status = a.Status,
-                error = AlertDeliveryErrors.Describe(a.Error),
-                deliveredAt = a.DeliveredAt,
-                nextAttemptAt = a.NextAttemptAt,
-                createdAt = a.CreatedAt,
-            }).ToList(),
+                alert = ToDto(alert),
+                deliveryAttempts = attempts.Select(a => new
+                {
+                    id = a.Id,
+                    channelId = a.ChannelId,
+                    attemptNumber = a.AttemptNumber,
+                    status = a.Status,
+                    error = AlertDeliveryErrors.Describe(a.Error),
+                    deliveredAt = a.DeliveredAt,
+                    nextAttemptAt = a.NextAttemptAt,
+                    createdAt = a.CreatedAt,
+                }).ToList(),
+            });
         });
     }
 

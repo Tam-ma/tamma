@@ -95,7 +95,7 @@ public interface IEventRepository
         Guid tenantId, Guid agentId, string? typePrefix,
         DateTimeOffset? from, DateTimeOffset? to,
         string? role, string? provider, string? outcome,
-        long? cursor, int limit, bool includeTotal = false)
+        long? cursor, int limit, bool includeTotal = false, CancellationToken ct = default)
         => throw new NotSupportedException(
             "QueryAgentTrailAsync is not implemented by this IEventRepository. " +
             "The per-agent action trail (Story 32-6) reads only through the " +
@@ -224,17 +224,40 @@ public interface IEventRepository
     /// certainly may not read. The caller still checks each row: this only keeps the reading short.
     /// The default implementation leaves nothing out.
     /// </summary>
-    async Task<IReadOnlyList<DomainEvent>> ListForReaderAsync(Guid tenantId, EventSearch search, EventReader reader, long? before, int limit) =>
-        (await QueryEventsAsync(tenantId, search.Type, search.TypeIsPrefix, search.CorrelationId, search.Actor, search.From, null, before, limit, false)
+    async Task<IReadOnlyList<DomainEvent>> ListForReaderAsync(Guid tenantId, EventSearch search, EventReader reader, long? before, int limit, CancellationToken ct = default) =>
+        (await QueryEventsAsync(tenantId, search.Type, search.TypeIsPrefix, search.CorrelationId, search.Actor, search.From, search.To, before, limit, false)
             .ConfigureAwait(false)).Events;
 
     /// <summary>
-    /// What all the events of one workflow run say in the given fields, each distinct answer once, with no
-    /// row limit. An event is the run's own when its tag <c>workflowInstanceId</c> or <c>correlationId</c>
-    /// is the run's id. A side that is not a JSON object comes back as it is.
+    /// What all the events of each workflow run say in the given fields, each distinct answer once, with no
+    /// row limit. An event is a run's own when its tag <c>workflowInstanceId</c> or <c>correlationId</c>
+    /// is the run's id. A side that is not a JSON object comes back as it is. A run without events is left out.
     /// </summary>
-    Task<IReadOnlyList<EventFields>> ListRunFieldsAsync(Guid tenantId, string runId, string[] fields, CancellationToken ct = default) =>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<EventFields>>> ListRunFieldsAsync(
+        Guid tenantId, IReadOnlyCollection<string> runIds, string[] fields, CancellationToken ct = default) =>
         throw new NotSupportedException("ListRunFieldsAsync reads only through the tenant-scoped EventRepository.");
+
+    /// <summary>
+    /// The events of the given types of each workflow run, by the run's id in the tag
+    /// <c>workflowInstanceId</c>. A run without one is left out. The default implementation asks for each
+    /// run and type; <c>EventRepository</c> asks once.
+    /// </summary>
+    async Task<IReadOnlyDictionary<string, IReadOnlyList<DomainEvent>>> ListByRunsAsync(
+        Guid tenantId, IReadOnlyCollection<string> runIds, string[] types, CancellationToken ct = default)
+    {
+        var found = new Dictionary<string, IReadOnlyList<DomainEvent>>(StringComparer.Ordinal);
+        foreach (var runId in runIds.Distinct(StringComparer.Ordinal))
+        {
+            var rows = new List<DomainEvent>();
+            foreach (var type in types)
+            {
+                ct.ThrowIfCancellationRequested();
+                rows.AddRange(await ListByTagAsync(tenantId, type, "workflowInstanceId", runId).ConfigureAwait(false) ?? []);
+            }
+            if (rows.Count > 0) found[runId] = rows;
+        }
+        return found;
+    }
 
     /// <summary>
     /// Every event of one organization and one type whose tag <paramref name="tag"/> is
@@ -335,10 +358,11 @@ public sealed record EventFields(string Tags, string Data);
 
 /// <summary>Which events to look for.</summary>
 public sealed record EventSearch(
-    string? Type = null, bool TypeIsPrefix = false, string? CorrelationId = null, string? Actor = null, DateTimeOffset? From = null);
+    string? Type = null, bool TypeIsPrefix = false, string? CorrelationId = null, string? Actor = null, DateTimeOffset? From = null,
+    DateTimeOffset? To = null, int? IssueNumber = null);
 
 /// <summary>
 /// Who reads: events tagged as another person's, and those tagged with a hidden repository (lower case),
-/// are not theirs.
+/// their own included, are not theirs.
 /// </summary>
 public sealed record EventReader(Guid UserId, IReadOnlyList<string> HiddenRepositories);

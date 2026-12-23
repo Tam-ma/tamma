@@ -18,7 +18,7 @@ const EXPLANATIONS: Record<string, string> = {
   linked_elsewhere:
     'This installation is already connected to another organization. To connect it here, uninstall the app on GitHub, then install it again from Tamma.',
   no_active_tenant:
-    'You need an organization before you can connect GitHub. Create one, or accept an invitation to one, and then connect GitHub.',
+    'You need to be in an organization to connect GitHub. Ask an owner or admin of the organization for an invitation.',
   not_allowed: 'Only an owner or admin of your organization can connect GitHub. Ask one of them to do it.',
 };
 
@@ -56,13 +56,9 @@ export function InstallError(): JSX.Element {
             {reason === 'link_expired' ? 'Connect it now' : 'Try again'}
           </a>
         )}
-        {reason === 'not_allowed' ? (
+        {reason === 'not_allowed' || reason === 'no_active_tenant' ? (
           <Link to="/" className={primary}>
             Back to Tamma
-          </Link>
-        ) : reason === 'no_active_tenant' ? (
-          <Link to="/settings/organization" className={primary}>
-            Go to organizations
           </Link>
         ) : (
           <Link to="/onboarding/platforms" className={retry === null ? primary : secondary}>

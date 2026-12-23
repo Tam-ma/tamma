@@ -2,6 +2,7 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using Tamma.Api.Tests.Access;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services.Diagnostics;
 using Tamma.Api.Services.Diagnostics.Models;
@@ -264,7 +265,7 @@ public class Story28_1_PrC_CrossTenantQueryRoutingTests
         var workflowRepo = new WorkflowRepository(spyFactory, tenantContext);
 
         var result = await UserDashboardEndpoints.GetOrgSummary(
-            tenantId, spyFactory, eventRepo, workflowRepo);
+            tenantId, spyFactory, eventRepo, workflowRepo, TestCallerAccess.Engine);
 
         result.Should().NotBeNull();
 

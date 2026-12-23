@@ -1,6 +1,6 @@
 # API Reference
 
-_Last updated: 2026-07-15._
+_Last updated: 2026-12-22._
 
 Reference for Tamma's REST surface: the C# ASP.NET minimal APIs in `Tamma.Api` (plus the ELSA engine's resume seams). This page is a **companion** to the machine-generated OpenAPI — it documents the route map, the auth/RBAC policies, the SSE streams, the webhook signature schemes, the DCB event catalog, and how the two operating modes differ. For request/response schemas of an individual endpoint, use Swagger (below).
 
@@ -22,6 +22,18 @@ In Production the Swagger middleware is not mounted, so this markdown page is th
 - **Base URL:** `https://api.tamma.dev` in production; `http://localhost:3100` in local dev.
 - **Versioning is mixed.** Newer surfaces are under `/api/v1/…` (auth, orgs/tenants, secrets, billing, the engine-mediation `llm`/`git`/`ci`/`jira`/`agent-dispatch`/`notifications` routes, admin alerts/audit). Many established surfaces are unversioned `/api/…` (the large admin tenant surface, pricing, agents-v2, prompts, conventions, config, providers, engine, workflows, github, webhooks, dashboard, kb). Health checks are `/health*` (no prefix). ELSA resume seams are `/elsa/api/adl/*`.
 - **Auth schemes:** JWT `Bearer` (user sessions) and `ApiKey` (service principals). `AuthenticatedAny` also accepts the oauth2-proxy cookie (nginx `auth_request`).
+
+## What a member can read
+
+Admins, owners and the engine's service key read everything in the organization. A member reads what their repository access allows. This holds for every endpoint that shows events, runs, logs, stored context, or a repository the request names:
+
+- **Events**: those of repositories the member may read, and those that belong to the member, such as their chats. An event of their own that names a repository registered in the organization follows that repository. An event that names no repository and belongs to nobody is for admins and owners.
+- **Runs**: those the member may read; [Orchestrator Agent](Orchestrator-Agent) says how a run's repository is found. The same check covers replay, the run page, a run's events, the live run stream, alerts about a run and actions waiting for approval in a run. An alert without a run is for every member; an action waiting for approval without a run is for admins and owners.
+- **Repositories**: a member's lists and usage by repository hold the ones they may read. A repository the request names must be registered in the organization and readable by the member.
+- **Commands Tamma could not read** (`/api/actions/unread-shell`): a member's report is built from the events they may read.
+- **Live streams** (`/api/engine/events/state`, `/events/logs`): each frame is checked when it is sent. Frames of queued tasks are for admins and owners.
+
+What the member may not read is answered as what does not exist: left out of a list, or the same 404. In a member's lists `total` is `null`, a page of events can be short and still have a `nextCursor`, and `truncated: true` says the search stopped before the end of the list: a request looks through at most 5,000 events, or 1,000 runs, alerts or approvals. Summaries that hold only numbers count the whole organization. If access cannot be checked, the answer is `503 access_check_failed` and nothing is read.
 
 ## Route groups → default policy
 
@@ -204,7 +216,7 @@ Tenant-facing read surface behind the SPA's `/repos` and `/runs` pages. All four
 | Verb | Path | Returns |
 |------|------|---------|
 | GET | `/api/v1/repos` | The tenant's connected platform installations, newest-first: `{tenantId, repos[{id,name,platform,baseUrl,externalId,status,isPrimary,connectedAt,updatedAt}], count}` |
-| GET | `/api/v1/runs?limit&page` | Workflow runs, newest-first, offset-paginated (`limit` clamp 1–100, default 25): `{tenantId, total, page, pageSize, runs[{id,definitionId,status,currentActivity,createdAt,startedAt,completedAt,durationMs}]}` |
+| GET | `/api/v1/runs?limit&page` | Workflow runs, newest-first, offset-paginated (`limit` clamp 1–100, default 25): `{tenantId, total, page, pageSize, truncated, runs[{id,definitionId,status,currentActivity,createdAt,startedAt,completedAt,durationMs}]}` |
 | GET | `/api/v1/runs/summary?from&to` | Workflow Monitor aggregate: per-status + per-definition instance counts over an optional `[from,to)` window (`from`/`to` ISO-8601 parsed as UTC; unparseable values are ignored). Counts only — no cost/economics. |
 | GET | `/api/v1/runs/{runId}` | One run's detail: instance metadata + the full DCB event timeline (correlationId = run id, oldest-first) + derived `logs`, `filesChanged`, `prUrl`, `totalCostUsd`. Foreign/unknown run → `404 run_not_found`. The timeline fetch is bounded to **10,000** events; over the cap the response carries the capped slice with `truncated: true`. |
 | GET | `/api/v1/task-graph?repository&issueNumber` | The dependency graph of the issue's accepted task list (tenant-scoped): `{documentId, graph{isValid, nodes[{id,description,kind,weight,dependsOn,dependents,downstream,level,earliestStart,earliestFinish,slack,critical}], edges[{from,to}], order, levels, criticalPath, criticalPathLength}}`. No accepted task list → `404 task_list_not_found`; a cycle, unknown/self dependency or duplicate id → `422 invalid_task_graph` with a `message` naming the problem (e.g. `Cyclic dependsOn: A -> B -> A`) and `violations`. An optional numeric `estimate` per task (capped at 10000) weights the critical path; `critical` marks every task with zero slack. |
