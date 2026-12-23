@@ -57,8 +57,9 @@ internal sealed record CallParam(string Type, bool Fill = false, IReadOnlyList<s
     IReadOnlyDictionary<string, ItemField>? Item = null);
 
 /// <param name="Type"><c>text</c>, <c>text_list</c>, <c>number</c>, <c>id</c> (a text or a whole number), <c>id_list</c>, or <c>list</c> with <paramref name="Item"/>.</param>
+/// <param name="Pattern">The regular expression the whole text matches.</param>
 internal sealed record ItemField(string Type, bool Required = false, int? MaxChars = null, IReadOnlyList<string>? Values = null,
-    IReadOnlyDictionary<string, ItemField>? Item = null);
+    IReadOnlyDictionary<string, ItemField>? Item = null, string? Pattern = null);
 
 /// <param name="Changes">Running it twice could do something twice.</param>
 /// <param name="SinceEngine">The engine that introduced the key, when it came after its type.</param>
@@ -81,6 +82,14 @@ public static partial class CatalogCalls
 
     /// <summary>Files an issue for work the flow defers, so that it is not lost.</summary>
     public const string FileIssue = "file_issue";
+
+    /// <summary>Makes the tag at the commit and publishes the release on the code host.</summary>
+    public const string ReleasePublish = "git.release.publish";
+
+    public const int MaxTag = 200;
+
+    /// <summary>A full commit id.</summary>
+    public const string CommitPattern = "^[0-9a-f]{40}$";
 
     public const string GitAction = "git_action";
     public const string TrackerAction = "tracker_action";
@@ -149,6 +158,9 @@ public static partial class CatalogCalls
             OnItems("forge.pr.review.comment", ("pr", new("id")), ("verdict", new("text", true, Values: new[] { "approve", "request_changes", "comment" })), ("body", Body),
                 ("comments", new("list", Item: Fields(("path", new("text", true)), ("line", new("number", true)), ("body", Body))))),
             OnItems("git.branch.delete.local", ("branch", new("text", true))),
+            // The exact commit is named, so a release never follows a branch that moved after the approval.
+            OnItems(ReleasePublish, ("tag", new("text", true, MaxTag)), ("commit", new("text", true, Pattern: CommitPattern)), ("title", new("text", MaxChars: MaxIssueTitle)),
+                ("notes", new("text", MaxChars: MaxItemBody))) with { SinceEngine = ReleasePublishEngine },
             new("worktree.create", SinceEngine: DataCallsEngine),
             new("worktree.remove.clean", SinceEngine: DataCallsEngine),
         },
@@ -157,6 +169,8 @@ public static partial class CatalogCalls
     };
 
     private static int DataCallsEngine => BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecDataCalls];
+
+    private static int ReleasePublishEngine => BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecReleasePublish];
 
     private static ItemField Body => new("text", true, MaxItemBody);
 
@@ -257,6 +271,7 @@ public static partial class CatalogCalls
         {
             var field = new JsonObject { ["type"] = f.Type, ["required"] = f.Required };
             if (f.MaxChars is { } max) field["max_chars"] = max;
+            if (f.Pattern is { } pattern) field["pattern"] = pattern;
             if (f.Values is { } values) field["values"] = new JsonArray(values.Select(v => (JsonNode)v).ToArray());
             if (f.Item is { } item) field["item"] = DescribeFields(item);
             return field;

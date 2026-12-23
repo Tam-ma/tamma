@@ -131,7 +131,9 @@ public static class Program
                 var prompts = library.Prepend(flow).Any(f => BrainPrompts.NamesIn(CatalogFlowPolicy.EffectiveSpecOf(f)).Any());
                 // It answers for every call alike, and has no lists to read.
                 var dataCalls = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsDataCalls(spec));
+                var releases = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.PublishesRelease(spec));
                 var capabilities = options.Capabilities
+                    .Union(releases ? new[] { BrainCellCapabilities.ReleasePublish } : Array.Empty<string>())
                     .Union(dataCalls ? new[] { BrainCellCapabilities.DataCalls } : Array.Empty<string>())
                     .Union(prompts ? new[] { BrainCellCapabilities.StagePrompts } : Array.Empty<string>())
                     .Union(seats ? new[] { BrainCellCapabilities.Seats } : Array.Empty<string>())
