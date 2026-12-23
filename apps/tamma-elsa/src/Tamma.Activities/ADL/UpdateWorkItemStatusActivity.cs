@@ -54,7 +54,7 @@ public class UpdateWorkItemStatusActivity : Activity
     [Input(Description = "Target WorkItemStatus wire value (e.g. in_progress, in_review)")]
     public Input<string> TargetStatus { get; set; } = default!;
 
-    [Input(Description = "Tenant id header (optional)")]
+    [Input(Description = "Tenant id, used only when the run has no organization of its own")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
 
     [Input(Description = "Audit actor tag carried in WORKITEM.STATUS_CHANGED.SUCCESS (default 'loop')")]
@@ -89,9 +89,6 @@ public class UpdateWorkItemStatusActivity : Activity
     {
         var key = WorkItemKey.GetOrDefault(context) ?? string.Empty;
         var targetStatus = TargetStatus.GetOrDefault(context) ?? string.Empty;
-        var tenantId = TenantId.GetOrDefault(context);
-        if (string.IsNullOrWhiteSpace(tenantId))
-            tenantId = RunTenant.Resolve(context)?.ToString("D");
         var actor = Actor.GetOrDefault(context);
         if (string.IsNullOrWhiteSpace(actor))
             actor = "loop";
@@ -99,6 +96,7 @@ public class UpdateWorkItemStatusActivity : Activity
         var configuration = _configuration ?? context.GetService<IConfiguration>();
         var httpClientFactory = _httpClientFactory ?? context.GetService<IHttpClientFactory>();
         var logger = _logger ?? context.GetService<ILogger<UpdateWorkItemStatusActivity>>();
+        var tenantId = EngineApiClient.TenantOf(context, TenantId.GetOrDefault(context));
 
         var result = await ExecuteCoreAsync(
             key, targetStatus, tenantId, actor, configuration, httpClientFactory, logger, context.CancellationToken);

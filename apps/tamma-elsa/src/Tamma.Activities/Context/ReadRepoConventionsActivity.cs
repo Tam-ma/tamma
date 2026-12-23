@@ -34,7 +34,7 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
     [Input(Description = "Repository (owner/repo)")]
     public Input<string> Repository { get; set; } = default!;
 
-    [Input(Description = "Tenant id (GUID string); sent as X-Tenant-Id so the API reads the tenant's repo")]
+    [Input(Description = "Tenant id (GUID string), used only when the run has no organization of its own")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
 
     [Output(Description = "Coding conventions string for LLM prompt injection")]
@@ -75,9 +75,7 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
         var callbackUrl = configuration?["Engine:CallbackUrl"]
                           ?? configuration?["Tamma:ApiUrl"]
                           ?? Environment.GetEnvironmentVariable("TAMMA_API_URL");
-        var tenantId = TenantId.GetOrDefault(context);
-        if (string.IsNullOrWhiteSpace(tenantId))
-            tenantId = RunTenant.Resolve(context)?.ToString("D");
+        var tenantId = EngineApiClient.TenantOf(context, TenantId.GetOrDefault(context));
 
         if (string.IsNullOrEmpty(callbackUrl) || httpClientFactory == null)
         {

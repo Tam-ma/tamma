@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Tamma.Data;
 using Tamma.Data.Entities;
 
@@ -79,31 +80,38 @@ public sealed class EmailAlertChannel : IAlertChannel
         var text = BuildPlainTextBody(alert);
         var html = BuildHtmlBody(alert);
 
+        var message = new PlatformEmailOutboxMessage
+        {
+            TenantId = alert.TenantId,
+            UserId = null,
+            Template = "alert.notification",
+            ToAddress = toAddress,
+            Subject = Truncate(subject, 512),
+            HtmlBody = html,
+            TextBody = text,
+            FromAddress = fromAddress,
+            Status = "pending",
+            Attempts = 0,
+            MaxAttempts = 5,
+            NextAttemptAt = now,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
         try
         {
-            _db.PlatformEmailOutbox.Add(new PlatformEmailOutboxMessage
-            {
-                TenantId = alert.TenantId,
-                UserId = null,
-                Template = "alert.notification",
-                ToAddress = toAddress,
-                Subject = Truncate(subject, 512),
-                HtmlBody = html,
-                TextBody = text,
-                FromAddress = fromAddress,
-                Status = "pending",
-                Attempts = 0,
-                MaxAttempts = 5,
-                NextAttemptAt = now,
-                CreatedAt = now,
-                UpdatedAt = now,
-            });
+            _db.PlatformEmailOutbox.Add(message);
             await _db.SaveChangesAsync(ct).ConfigureAwait(false);
             return new DeliveryResult(Success: true, Error: null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             _logger?.LogWarning("Alert channel {ChannelId}: writing to the email outbox failed with {ExceptionType}.", channel.Id, ex.GetType().Name);
+            // The dispatcher records the failure on the same context, which must not try this row again.
+            _db.Entry(message).State = EntityState.Detached;
             return new DeliveryResult(
                 Success: false,
                 Error: AlertDeliveryErrors.OutboxFailed);

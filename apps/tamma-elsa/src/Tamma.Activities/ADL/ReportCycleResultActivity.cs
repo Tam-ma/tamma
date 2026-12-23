@@ -79,6 +79,7 @@ public class ReportCycleResultActivity : TammaAsyncActivity
                 {
                     exitReason = reason,
                     issueNumber,
+                    repository = EngineApiClient.RepositoryOf(context),
                     error,
                     timestamp = DateTime.UtcNow,
                 };

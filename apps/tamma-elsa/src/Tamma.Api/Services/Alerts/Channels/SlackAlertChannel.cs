@@ -64,6 +64,10 @@ public sealed class SlackAlertChannel : IAlertChannel
                 .GetPlaintextAsync(channel.CredentialsSecretId.Value, ct)
                 .ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogWarning("Alert channel {ChannelId}: reading its secret failed with {ExceptionType}.", channel.Id, ex.GetType().Name);
@@ -114,7 +118,7 @@ public sealed class SlackAlertChannel : IAlertChannel
                 Success: false,
                 Error: AlertDeliveryErrors.SlackStatus(response.StatusCode));
         }
-        catch (TaskCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }

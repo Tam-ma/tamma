@@ -128,8 +128,7 @@ public sealed class NotificationDispatcher : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex,
-                    "NotificationDispatcher tick threw; continuing.");
+                _logger.LogError("NotificationDispatcher tick threw {ExceptionType}; continuing.", ex.GetType().Name);
             }
 
             try
@@ -196,13 +195,18 @@ public sealed class NotificationDispatcher : BackgroundService
                     .ConfigureAwait(false);
                 processed++;
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // A shutdown is not a failed delivery: the attempt stays as it is and is sent after the restart.
+                throw;
+            }
             catch (Exception ex)
             {
                 // A row-level crash must not take down the batch —
                 // record the failure against the attempt and move on.
-                _logger.LogError(ex,
-                    "Row-level dispatch crash for attemptId {AttemptId}.",
-                    attempt.Id);
+                _logger.LogError(
+                    "Row-level dispatch crash for attemptId {AttemptId}: {ExceptionType}.",
+                    attempt.Id, ex.GetType().Name);
                 await RecordFailureAsync(
                         db, events, attempt,
                         AlertDeliveryErrors.Unknown,
@@ -283,7 +287,8 @@ public sealed class NotificationDispatcher : BackgroundService
 
         if (result.Success)
         {
-            await RecordSuccessAsync(db, events, attempt, alert, channel, ct)
+            // It went out: a shutdown must not make it go out again.
+            await RecordSuccessAsync(db, events, attempt, alert, channel, CancellationToken.None)
                 .ConfigureAwait(false);
         }
         else
@@ -414,9 +419,9 @@ public sealed class NotificationDispatcher : BackgroundService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex,
-                "Event emission for {Type} failed; continuing.",
-                evt.Type);
+            _logger.LogWarning(
+                "Event emission for {Type} failed with {ExceptionType}; continuing.",
+                evt.Type, ex.GetType().Name);
         }
     }
 }

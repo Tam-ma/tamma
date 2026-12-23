@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
 namespace Tamma.Activities.LlmCall;
 
@@ -33,9 +34,11 @@ namespace Tamma.Activities.LlmCall;
 /// <b>Behaviour.</b>
 /// <list type="bullet">
 ///   <item>Token configured → adds <c>Authorization: Bearer &lt;token&gt;</c>
-///     on every outgoing request UNLESS the caller already set an
+///     on every request to a configured API address (scheme, host and port of
+///     <c>Tamma:ApiUrl</c>, <c>TAMMA_API_URL</c> or <c>Engine:CallbackUrl</c>) UNLESS the caller already set an
 ///     <see cref="HttpRequestMessage.Headers"/>.Authorization (don't clobber
-///     an explicit caller override).</item>
+///     an explicit caller override). A request to any other address gets no key,
+///     and an error is logged.</item>
 ///   <item>Token NOT configured (dev mode / local-only) → handler is a
 ///     no-op. The API's <c>AllowAnonymousHandler</c> short-circuits in
 ///     Development so this still works without breaking local flows.</item>
@@ -56,8 +59,10 @@ namespace Tamma.Activities.LlmCall;
 public sealed class TammaEngineAuthHandler : DelegatingHandler
 {
     private readonly string? _token;
+    private readonly HashSet<string> _apiOrigins;
+    private readonly ILogger<TammaEngineAuthHandler>? _logger;
 
-    public TammaEngineAuthHandler(IConfiguration configuration)
+    public TammaEngineAuthHandler(IConfiguration configuration, ILogger<TammaEngineAuthHandler>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         // Mirror TammaApiClient's exact config key + env-var fallback so
@@ -65,7 +70,17 @@ public sealed class TammaEngineAuthHandler : DelegatingHandler
         // and the resolve activities.
         _token = configuration["Tamma:ApiToken"]
                  ?? Environment.GetEnvironmentVariable("TAMMA_API_TOKEN");
+        _apiOrigins = new[]
+            {
+                configuration["Tamma:ApiUrl"], configuration["TAMMA_API_URL"],
+                Environment.GetEnvironmentVariable("TAMMA_API_URL"), configuration["Engine:CallbackUrl"],
+            }
+            .Select(url => Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri) ? OriginOf(uri) : null)
+            .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _logger = logger;
     }
+
+    private static string OriginOf(Uri uri) => $"{uri.Scheme}://{uri.IdnHost}:{uri.Port}";
 
     /// <summary>
     /// Test hook — exposes the resolved token so the integration test for
@@ -78,11 +93,14 @@ public sealed class TammaEngineAuthHandler : DelegatingHandler
         HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(_token) &&
-            request.Headers.Authorization is null)
+        if (HasToken && request.Headers.Authorization is null)
         {
-            request.Headers.Authorization =
-                new AuthenticationHeaderValue("Bearer", _token);
+            if (request.RequestUri is { IsAbsoluteUri: true } address && _apiOrigins.Contains(OriginOf(address)))
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+            else
+                _logger?.LogError(
+                    "The service key was not sent: {Host} is not one of the configured API addresses (Tamma:ApiUrl, TAMMA_API_URL, Engine:CallbackUrl)",
+                    request.RequestUri is { IsAbsoluteUri: true } other ? other.Host : "(none)");
         }
 
         return base.SendAsync(request, cancellationToken);

@@ -4,13 +4,21 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using NUnit.Framework;
 using Tamma.Api.Endpoints;
+using Tamma.Api.Extensions;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Alerts;
 using Tamma.Api.Services.Alerts.Channels;
 using Tamma.Data;
 using Tamma.Data.Entities;
+using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Tests.Alerts;
 
@@ -45,6 +53,58 @@ public sealed class AlertDeliveryErrorsTests
     }
 
     [Test]
+    public async Task The_email_channel_describes_its_failures_without_their_text()
+    {
+        await using var db = new ControlPlaneDbContext(new DbContextOptionsBuilder<ControlPlaneDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).AddInterceptors(new RefusedOutbox()).Options);
+        var email = new EmailAlertChannel(db, TimeProvider.System, new ConfigurationBuilder().Build());
+        async Task<string?> Send(string config) => (await email.SendAsync(MadeUpAlert(),
+            new AlertChannel { Id = Guid.NewGuid(), Name = "ops", ChannelType = AlertChannelType.Email, Config = config }, default)).Error;
+
+        (await Send($"{{{Made}")).Should().Be(AlertDeliveryErrors.ConfigUnreadable);
+        (await Send("""{"toAddress":"ops@example.test"}""")).Should().Be(AlertDeliveryErrors.OutboxFailed);
+        // The dispatcher writes the failure with the same context.
+        db.Alerts.Add(MadeUpAlert());
+        (await db.SaveChangesAsync()).Should().Be(1);
+    }
+
+    [Test]
+    public void The_channels_client_writes_no_request_to_the_log()
+    {
+        var lines = new List<string>();
+        var services = new ServiceCollection();
+        services.AddLogging(l => l.SetMinimumLevel(LogLevel.Trace).AddProvider(new Lines(lines)));
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddTammaAlerts();
+        services.AddHttpClient(AlertServiceCollectionExtensions.AlertChannelHttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new Handler(() => new HttpResponseMessage(HttpStatusCode.OK)));
+        using var provider = services.BuildServiceProvider();
+
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(AlertServiceCollectionExtensions.AlertChannelHttpClientName);
+        client.GetAsync("https://hooks.test/made-up-secret").GetAwaiter().GetResult().Dispose();
+
+        lines.Should().BeEmpty();
+    }
+
+    private sealed class Lines(List<string> lines) : ILoggerProvider, ILogger
+    {
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            lines.Add($"{formatter(state, exception)} {exception}");
+        public void Dispose() { }
+    }
+
+    private sealed class RefusedOutbox : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData data, InterceptionResult<int> result, CancellationToken ct = default) =>
+            data.Context!.ChangeTracker.Entries<PlatformEmailOutboxMessage>().Any() ? throw new DbUpdateException(Made) : ValueTask.FromResult(result);
+    }
+
+    private static Alert MadeUpAlert() => new() { Id = Guid.NewGuid(), Severity = AlertSeverity.Warning, Title = "Made-up alert", Description = "", CreatedAt = DateTime.UtcNow };
+
+    [Test]
     public void Every_fixed_description_is_kept_and_anything_else_is_not()
     {
         var texts = typeof(AlertDeliveryErrors).GetFields(BindingFlags.Public | BindingFlags.Static).Where(f => f.IsLiteral).Select(f => (string)f.GetValue(null)!).ToList();
@@ -69,7 +129,8 @@ public sealed class AlertDeliveryErrorsTests
         await db.SaveChangesAsync();
 
         var http = new DefaultHttpContext();
-        var result = organizationPage ? await AlertEndpoints.GetTenantAlert(http, db, tenant, alert) : await AlertEndpoints.GetAlert(http, db, alert);
+        var result = organizationPage ? await AlertEndpoints.GetTenantAlert(http, db,
+            new CallerAccess(new EventAccess(Mock.Of<IRepoAccessEvaluator>(), Mock.Of<IEventRepository>()), Mock.Of<IRepoAccessEvaluator>(), Mock.Of<IEventRepository>(), () => null), tenant, alert) : await AlertEndpoints.GetAlert(http, db, alert);
 
         var body = System.Text.Json.JsonSerializer.Serialize(((IValueHttpResult)result).Value);
         body.Should().Contain("Webhook returned 502.").And.Contain(AlertDeliveryErrors.Unknown).And.NotContain(Made);
@@ -87,7 +148,7 @@ public sealed class AlertDeliveryErrorsTests
             _ => new WebhookAlertChannel(http, secrets, TimeProvider.System, NullLogger<WebhookAlertChannel>.Instance),
         };
         var result = await channel.SendAsync(
-            new Alert { Id = Guid.NewGuid(), Severity = AlertSeverity.Warning, Title = "Made-up alert", Description = "", CreatedAt = DateTime.UtcNow },
+            MadeUpAlert(),
             new AlertChannel { Id = Guid.NewGuid(), Name = "ops", ChannelType = type, Config = """{"url":"https://hooks.test/a"}""", CredentialsSecretId = secret }, default);
         result.Success.Should().BeFalse();
         return result.Error;

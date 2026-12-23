@@ -134,6 +134,51 @@ public class NotificationDispatcherTests
         System.Text.Json.JsonDocument.Parse(evt.Data!).RootElement.GetProperty("error").GetString().Should().Be(kept);
     }
 
+    [Test]
+    public async Task A_shutdown_during_a_delivery_records_no_failure()
+    {
+        await SeedPendingAttemptAsync();
+        using var shutdown = new CancellationTokenSource();
+        _stubChannel.Sending = () =>
+        {
+            shutdown.Cancel();
+            shutdown.Token.ThrowIfCancellationRequested();
+        };
+
+        await FluentActions.Awaiting(() => NewDispatcher().DispatchOnceAsync(shutdown.Token)).Should().ThrowAsync<OperationCanceledException>();
+
+        var attempt = await ReadAttemptAsync();
+        (attempt.Status, attempt.AttemptNumber).Should().Be((AlertDeliveryStatus.Pending, 1));
+        _events.Emitted.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task A_delivery_that_went_out_is_recorded_when_a_shutdown_starts()
+    {
+        await SeedPendingAttemptAsync();
+        using var shutdown = new CancellationTokenSource();
+        _stubChannel.Sending = shutdown.Cancel;
+
+        await NewDispatcher().DispatchOnceAsync(shutdown.Token);
+
+        (await ReadAttemptAsync()).Status.Should().Be(AlertDeliveryStatus.Success, "it must not be sent again after the restart");
+    }
+
+    [Test]
+    public async Task The_log_names_the_type_of_an_exception_and_not_its_text()
+    {
+        await SeedPendingAttemptAsync();
+        _events.ThrowOnAppend = new InvalidOperationException("made-up text");
+        _stubChannel.Sending = () => throw new HttpRequestException("made-up text");
+        var log = new Moq.Mock<Microsoft.Extensions.Logging.ILogger<NotificationDispatcher>>();
+
+        await new NotificationDispatcher(_sp, DefaultOptions(), _time, log.Object).DispatchOnceAsync(default);
+
+        var lines = log.Invocations.Where(i => i.Method.Name == "Log").Select(i => $"{i.Arguments[2]} {i.Arguments[3]}").ToList();
+        lines.Should().Contain(l => l.Contains(nameof(HttpRequestException))).And.Contain(l => l.Contains(nameof(InvalidOperationException)));
+        lines.Should().NotContain(l => l.Contains("made-up text"));
+    }
+
     // ── Backoff schedule coverage ───────────────────────────────
     //
     // Regression guard for the "dead delay entries" bug: before the
@@ -353,11 +398,13 @@ public class NotificationDispatcherTests
         public DeliveryResult NextResult { get; set; } =
             new(Success: true, Error: null);
         public int Invocations { get; private set; }
+        public Action? Sending { get; set; }
 
         public Task<DeliveryResult> SendAsync(
             Alert alert, AlertChannel channel, CancellationToken ct)
         {
             Invocations++;
+            Sending?.Invoke();
             return Task.FromResult(NextResult);
         }
     }
