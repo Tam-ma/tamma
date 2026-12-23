@@ -48,6 +48,9 @@ public sealed record DesktopCodingState
     /// spending a new round of attempts on it (port of tamma-desktop #538).</summary>
     public string? AnsweredResultCode { get; init; }
 
+    /// <summary>Stages where an answer that was not the person's went past "blocked", since the last step that succeeded. There the next one is the person's.</summary>
+    public IReadOnlyList<string> AutoRetriedStages { get; init; } = Array.Empty<string>();
+
     /// <summary>The hash of the red tests as accepted at <c>red</c> (or after a reviewer accepted a change).</summary>
     public string? RedTestsSha256 { get; init; }
     public int TestsWritten { get; init; }
@@ -743,6 +746,7 @@ public static partial class DesktopCodingPolicy
         {
             Steps = s.Steps + 1,
             PendingWait = null,
+            AutoRetriedStages = outcome == WaitForDesktopStepActivity.OutcomeSucceeded ? Array.Empty<string>() : s.AutoRetriedStages,
             LastNotes = receipt?.Notes is { Length: > 0 } n ? Truncate(n, 2_000) : s.LastNotes,
             LastNotesBy = receipt?.Notes is { Length: > 0 } ? null : s.LastNotesBy,
             IssueJson = DesktopAssumptions.Add(s.IssueJson, receiptJson, childResultsJson),
@@ -934,6 +938,7 @@ public static partial class DesktopCodingPolicy
             return cleared with
             {
                 IsRevision = true,
+                AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList(),
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
             };
@@ -1480,6 +1485,7 @@ public static partial class DesktopCodingPolicy
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = reason,
+                AutomaticRound = reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null,
             },
         };
     }

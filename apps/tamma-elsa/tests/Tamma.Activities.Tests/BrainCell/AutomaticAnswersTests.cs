@@ -22,7 +22,7 @@ public class AutomaticAnswersTests
         new object[] { Requirements, "plan_decision", "requirements_review", "doc.accept.acceptance_criteria", "approve change", "approve change", "approve" },
         new object[] { Requirements, "escalation", "step_failed", "", "retry abort", "", "" },
         new object[] { Coding, "escalation", "needs_debug", "", "retry abort", "retry", "retry" },
-        new object[] { Coding, "escalation", "blocked", "", "retry abort", "retry", "retry" },
+        new object[] { Coding, "escalation", "blocked", "", "retry abort", "retry", "" },
         new object[] { Coding, "escalation", "retries_exhausted", "", "retry abort", "", "" },
         new object[] { Coding, "escalation", "same_result_after_answer", "", "retry abort", "", "" },
         new object[] { Coding, "escalation", "action_needs_approval", "", "retry abort", "", "" },
@@ -34,7 +34,7 @@ public class AutomaticAnswersTests
         new object[] { Debug, "question", "clarifying_questions", "", "answer proceed escalate", "answer proceed", "answer proceed" },
         new object[] { Debug, "escalation", "not_reproduced", "", "more_info no_repro escalate", "no_repro", "no_repro" },
         new object[] { Debug, "escalation", "no_root_cause", "", "more_info escalate", "", "" },
-        new object[] { Debug, "escalation", "blocked", "", "retry abort", "retry", "retry" },
+        new object[] { Debug, "escalation", "blocked", "", "retry abort", "retry", "" },
         new object[] { Debug, "escalation", "step_failed", "", "retry abort", "", "" },
         new object[] { Debug, "escalation", "evidence_missing", "", "retry abort", "", "" },
         new object[] { Debug, "escalation", "fix_rejected", "", "retry abort", "", "" },
@@ -292,6 +292,37 @@ public class AutomaticAnswersTests
         (on.Attempts[DesktopDebugPolicy.Fix], on.FixRounds, on.Rehypothesized, on.Stage).Should().Be((2, 2, true, DesktopDebugPolicy.Fix));
         var over = DesktopDebugPolicy.ApplyHumanResponse(debug, false, "retry");
         (over.Attempts.Count, over.FixRounds, over.Rehypothesized).Should().Be((0, 0, false));
+    }
+
+    /// <summary>One automatic retry per blocked stage, until a step succeeds.</summary>
+    [Test]
+    public void A_stage_that_is_blocked_again_after_an_automatic_retry_is_the_persons()
+    {
+        const string blocked = WaitForDesktopStepActivity.OutcomeBlocked, failed = WaitForDesktopStepActivity.OutcomeFailed, ok = WaitForDesktopStepActivity.OutcomeSucceeded;
+
+        var coding = DesktopCodingPolicy.Initial("""{"title":"t"}""", isChild: false, protocolVersion: "v2") with { Stage = DesktopCodingPolicy.Green };
+        DesktopCodingState AnswerCoding(DesktopCodingState s, bool person) => DesktopCodingPolicy.ApplyHumanResponse(s, false, "retry", null,
+            person ? DesktopLoopSettle.ByPerson : DesktopLoopSettle.ByOrchestrator, keepCounters: !person);
+        coding = DesktopCodingPolicy.Advance(coding, blocked, null);
+        coding.PendingWait!.AutomaticRound.Should().BeTrue();
+        coding = AnswerCoding(coding, person: false);
+        // A step that fails in between is not a success.
+        coding = DesktopCodingPolicy.Advance(DesktopCodingPolicy.Advance(coding, failed, null), blocked, null);
+        coding.PendingWait!.AutomaticRound.Should().BeFalse();
+        coding = DesktopCodingPolicy.Advance(AnswerCoding(coding, person: true), blocked, null);
+        coding.PendingWait!.AutomaticRound.Should().BeFalse("no step succeeded since");
+        coding = DesktopCodingPolicy.Advance(AnswerCoding(coding, person: true) with { Stage = DesktopCodingPolicy.Design }, blocked, null);
+        coding.PendingWait!.AutomaticRound.Should().BeTrue("another stage has its own");
+        coding = DesktopCodingPolicy.Advance(AnswerCoding(coding, person: true), ok, """{"status":"succeeded"}""");
+        DesktopCodingPolicy.Advance(coding with { Stage = DesktopCodingPolicy.Green }, blocked, null).PendingWait!.AutomaticRound.Should().BeTrue("a step succeeded");
+
+        var debug = DesktopDebugPolicy.Advance(DesktopDebugPolicy.Initial(), blocked, null);
+        debug.PendingWait!.AutomaticRound.Should().BeTrue();
+        debug = DesktopDebugPolicy.ApplyHumanResponse(debug, false, "retry", null, DesktopLoopSettle.ByOrchestrator, keepCounters: true);
+        debug = DesktopDebugPolicy.Advance(debug, blocked, null);
+        debug.PendingWait!.AutomaticRound.Should().BeFalse();
+        debug = DesktopDebugPolicy.Advance(DesktopDebugPolicy.ApplyHumanResponse(debug, false, "retry"), ok, """{"status":"succeeded"}""");
+        DesktopDebugPolicy.Advance(debug with { PendingWait = null }, blocked, null).PendingWait!.AutomaticRound.Should().BeTrue("a step succeeded");
     }
 
     /// <summary>Calls the private builder of the policy that owns <paramref name="state"/>.</summary>

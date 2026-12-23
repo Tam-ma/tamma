@@ -1041,6 +1041,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             FlowId = PropString(state!, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,
             FlowVersion = PropString(state!, DesktopStepMailbox.FlowVersionProperty) is { Length: > 0 } flowVersion ? flowVersion : null,
             Events = events,
+            HistoryIncomplete = DesktopEventLedger.IsHistoryIncomplete(state!) ? true : null,
             RunContext = RunContextOf(state!),
         });
     }
@@ -1521,11 +1522,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
         {
             AtMs = atMs, Kind = ending.EventKind, StageId = stageId, ReasonCode = ending.EventReason,
-        });
+        }, _logger, state.Id);
         DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
         {
             AtMs = atMs, Kind = DesktopRunEventKinds.RunFinished, StageId = stageId, Outcome = ending.FinishedOutcome, ReasonCode = ending.HaltCode,
-        });
+        }, _logger, state.Id);
         state.Output[DesktopStepMailbox.OutcomeOutput] = "halted";
         if (IsCatalogRun(state)) state.Properties[BrainRunEndEvent.EndProperty] = string.Empty;
         // Saved first: the event says what the run keeps, and can go out again from there.

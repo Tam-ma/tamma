@@ -122,18 +122,70 @@ public class BrainCellRunLoadTests
         (await _cell.ExportStateAsync(child.ElsaInstanceId)).Status.Should().Be(Elsa.Workflows.WorkflowStatus.Finished);
     }
 
-    [TestCase("not json")]
-    [TestCase("{}")]
-    public async Task Stored_events_that_cannot_be_read_are_an_error(string stored)
+    /// <summary>The unreadable list is kept as it was. The run goes on in a new one, and the answer says that the history is not whole.</summary>
+    [TestCase("not json", 1u)]
+    [TestCase("{}", 1u)]
+    [TestCase("[null]", 1u)]
+    [TestCase("""[{"seq":6,"at_ms":1,"kind":"a"},{"seq":7,"at_""", 8u)]
+    public async Task Stored_events_that_cannot_be_read_are_kept_and_the_history_is_called_incomplete(string stored, uint goesOnAt)
+    {
+        (await EventsAsync()).HistoryIncomplete.Should().BeNull();
+        await StoreAsync(stored);
+        (await Calls(Caller(Pool), _at.ElsaInstanceId)["events"]()).Should().Be((false, 500, "events_unreadable"));
+
+        (await Calls(Caller(Pool), _at.ElsaInstanceId)["next-step"]()).Ok.Should().BeTrue("the run itself goes on");
+        Kept("").Should().Be(stored);
+        var answer = await EventsAsync();
+        answer.HistoryIncomplete.Should().BeTrue();
+        (answer.Events[0].Seq, answer.Events[0].Kind).Should().Be((goesOnAt, DesktopRunEventKinds.HistoryIncomplete));
+        answer.Events.Should().HaveCountGreaterThan(1);
+        answer.Events.Select(e => e.Seq).Should().BeInAscendingOrder().And.OnlyHaveUniqueItems();
+        BrainCellWire.Serialize(answer).Should().Contain("\"history_incomplete\":true");
+
+        // A second one gets its own place, and a run that ends keeps both.
+        await StoreAsync("broken again");
+        (await Calls(Caller(Pool), _at.ElsaInstanceId)["cancel"]()).Ok.Should().BeTrue();
+        (Kept(""), Kept(":2")).Should().Be((stored, "broken again"));
+        (await EventsAsync()).Events.Last().Kind.Should().Be(DesktopRunEventKinds.RunFinished);
+
+        string? Kept(string suffix) => DesktopStepMailbox.ExtractString(
+            _cell.ExportStateAsync(_at.ElsaInstanceId).GetAwaiter().GetResult().Properties[DesktopStepMailbox.UnreadableEventsProperty + suffix]);
+    }
+
+    [Test]
+    public void The_log_names_the_run_and_not_what_was_stored()
+    {
+        var log = new Lines();
+        var props = new Dictionary<string, object> { [DesktopStepMailbox.EventsProperty] = "private-text" };
+        DesktopEventLedger.AppendTo(props, new DesktopRunEvent { AtMs = 5, Kind = DesktopRunEventKinds.RunFinished }, log, "run-1").Should().Be(2);
+        log.Single().Should().StartWith("Error").And.Contain("run-1").And.NotContain("private-text");
+        DesktopEventLedger.AppendTo(props, new DesktopRunEvent { AtMs = 6, Kind = DesktopRunEventKinds.RunFinished }, log, "run-1").Should().Be(3);
+        log.Should().ContainSingle("the new list can be read");
+    }
+
+    private sealed class Lines : List<string>, Microsoft.Extensions.Logging.ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter) => Add($"{logLevel} {formatter(state, exception)}");
+    }
+
+    private async Task<RunEventsResponse> EventsAsync()
+    {
+        var result = await _cell.Bridge(b => b.EventsAsync(new InternalCellEventsRequest { RunId = "run", Caller = Caller(Pool), ElsaInstanceId = _at.ElsaInstanceId }, default));
+        result.Ok.Should().BeTrue(result.Error);
+        return result.Value!;
+    }
+
+    /// <summary>Puts <paramref name="events"/> where the run keeps its events.</summary>
+    private async Task StoreAsync(string events)
     {
         using var scope = _cell.Services.CreateScope();
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
         var instance = (await store.FindAsync(new WorkflowInstanceFilter { Id = _at.ElsaInstanceId }))!;
-        instance.WorkflowState.Properties[DesktopStepMailbox.EventsProperty] = stored;
+        instance.WorkflowState.Properties[DesktopStepMailbox.EventsProperty] = events;
         await store.SaveAsync(instance);
-
-        (await Calls(Caller(Pool), _at.ElsaInstanceId)["events"]()).Should().Be((false, 500, "events_unreadable"));
-        (await Calls(Caller(Pool), _at.ElsaInstanceId)["next-step"]()).Ok.Should().BeTrue("the run itself goes on");
     }
 
     /// <summary>Fails the next reads of one run, or of any, as a database that is away for a moment.</summary>

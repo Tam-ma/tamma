@@ -210,6 +210,11 @@ Next-step, respond, resume, events and cancel load the run first.
 
 A child that cannot be loaded gives the same `503` when its parent takes in its result or expires.
 
+An event list that cannot be read is never overwritten. When the run's next event comes, the cell sets the unreadable
+list aside as it is, logs an error without its content, and goes on in a new list. From then on `/workflows/events`
+answers `200` with `"history_incomplete": true`, and the new list starts with the event `run.history_incomplete`. The
+event numbers go on from the last one that can still be seen.
+
 ### `POST /workflows/cancel`
 
 ```json
@@ -338,13 +343,14 @@ Then an `auto` answer for any other option, or an answer without `answered_by`, 
 | Flow | Options the Orchestrator may pick |
 |---|---|
 | `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow has question rounds (3 by default); `approve` only when no assumption may change existing behaviour |
-| `desktop-coding` | `retry` at `needs_debug`, at `blocked`, and in a stuck self-review whose one extra round is not used up |
-| `desktop-debug` | `answer`, `proceed`, `no_repro`, and `retry` at `blocked` and in a stuck fix review whose one extra round is not used up |
+| `desktop-coding` | `retry` at `needs_debug`, once at a `blocked` stage, and in a stuck self-review whose one extra round is not used up |
+| `desktop-debug` | `answer`, `proceed`, `no_repro`, and `retry` once at a `blocked` stage and in a stuck fix review whose one extra round is not used up |
 | `desktop-issue-cycle`, `desktop-subtask`, `desktop-triage` | none |
 
 Everywhere else `retry` and `more_info` start the attempts or rounds over, so they are the person's: `retries_exhausted`,
 `same_result_after_answer`, `step_failed`, `evidence_missing`, `fix_rejected`, `fix_masks_symptom`, `round_cap_reached`,
 `not_reproduced` and `no_root_cause`. At `blocked`, an automatic `retry` keeps every counter as it is.
+When the same stage is blocked again and no step succeeded since, `retry` there is the person's.
 
 So no automatic answer gets a run past its limits, stops it, approves or declines an action, or finishes work as done with open findings.
 A deadline changes none of this: when it passes, the wait takes its own expiry path.

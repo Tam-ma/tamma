@@ -63,6 +63,9 @@ public sealed record DesktopDebugState
     /// spending a new round of attempts on it (port of tamma-desktop #538).</summary>
     public string? AnsweredResultCode { get; init; }
 
+    /// <summary>Stages where an answer that was not the person's went past "blocked", since the last step that succeeded. There the next one is the person's.</summary>
+    public IReadOnlyList<string> AutoRetriedStages { get; init; } = Array.Empty<string>();
+
     /// <summary>What Tamma chose where nobody stated a preference. Never the person's answers.</summary>
     public IReadOnlyList<Assumption>? Assumptions { get; init; }
 
@@ -859,7 +862,11 @@ public static partial class DesktopDebugPolicy
     public static DesktopDebugState Advance(DesktopDebugState s, string outcome, string? receiptJson)
     {
         if (s.IsTerminal) return s;
-        var next = s with { Steps = s.Steps + 1, PendingWait = null, IsRevision = false };
+        var next = s with
+        {
+            Steps = s.Steps + 1, PendingWait = null, IsRevision = false,
+            AutoRetriedStages = outcome == WaitForDesktopStepActivity.OutcomeSucceeded ? Array.Empty<string>() : s.AutoRetriedStages,
+        };
         if (DesktopAssumptions.Of(receiptJson) is { Count: > 0 } assumed)
             next = next with { Assumptions = DesktopAssumptions.Merge(s.Assumptions, assumed) };
 
@@ -1220,7 +1227,7 @@ public static partial class DesktopDebugPolicy
             },
         };
         if (keepCounters && c == ChoiceRetry)
-            return cleared with { IsRevision = true };
+            return cleared with { IsRevision = true, AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList() };
         if (c == ChoiceRetry)
             // The person answered a "not done" question: the counters start over and the flow carries on.
             // The answered result is kept, so the same result straight after it asks again at once.
@@ -1385,6 +1392,7 @@ public static partial class DesktopDebugPolicy
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = reason,
+                AutomaticRound = reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null,
             },
         };
     }
