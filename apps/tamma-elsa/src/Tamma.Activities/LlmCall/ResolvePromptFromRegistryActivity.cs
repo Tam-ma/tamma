@@ -19,23 +19,14 @@ namespace Tamma.Activities.LlmCall;
 /// Calls: POST /api/prompts/{role}/{action}/render with variables.
 ///
 /// <para>
-/// <b>Story 27-18 — fail-loud resolution.</b> When an <see cref="Action"/> is
-/// specified, the <c>(role, action)</c> pair is validated against the taxonomy
+/// <b>Story 27-18 — fail-loud resolution.</b> Role and action are both required: the <c>(role, action)</c> pair is validated against the taxonomy
 /// via <see cref="AgentRoleExtensions.Parse"/> / <see cref="AgentActionExtensions.Parse"/>
 /// at the boundary (an unknown role/action throws). A registry miss (404 /
 /// error / empty rendered body) now PROPAGATES a <see cref="TammaError"/> — it
-/// does NOT silently fall back to the plain <see cref="FallbackPrompt"/>. A
+/// does NOT fall back to other text. A
 /// taxonomy-valid pair always ships a system default, so a miss is a real
 /// fault worth failing loud on.
 /// </para>
-/// <para>
-/// The <see cref="FallbackPrompt"/> is retained ONLY for the empty-action legacy
-/// path: dispatch sites that send a raw prompt with no registry action (e.g.
-/// BlockerDiagnosis-style dict inputs) still use it. That legacy path is a
-/// separate concern from registry-miss fallback and is left intact pending the
-/// dispatch-site specialisation work (SPEC §6 initiative 2 / Story 27-19).
-/// </para>
-///
 /// <para>
 /// <b>Intentional two-exception-type boundary.</b> This activity surfaces exactly
 /// two exception types from the resolve path:
@@ -79,14 +70,11 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
     [Input(Description = "LLM role (developer, tester, architect, etc.)")]
     public Input<string> Role { get; set; } = default!;
 
-    [Input(Description = "Action (context-scan, plan-implementation, implement-feature, etc.) — empty to skip registry")]
+    [Input(Description = "Action (context-scan, plan-implementation, implement-feature, etc.)")]
     public Input<string> Action { get; set; } = new("");
 
     [Input(Description = "Variables JSON for template interpolation")]
     public Input<string> VariablesJson { get; set; } = new("{}");
-
-    [Input(Description = "Fallback prompt if registry unavailable or no action specified")]
-    public Input<string> FallbackPrompt { get; set; } = new("");
 
     [Input(Description = "Tenant ID for tenant-scoped prompt resolution (empty = system defaults)")]
     public Input<string> TenantId { get; set; } = new("");
@@ -139,28 +127,7 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
         var role = Role.Get(context);
         var action = Action.Get(context);
         var variablesJson = VariablesJson.Get(context);
-        var fallback = FallbackPrompt.Get(context);
         var tenantId = TenantId.Get(context);
-
-        // Empty-action legacy path: a dispatch site that supplies a raw prompt
-        // with no registry action (e.g. BlockerDiagnosis dict inputs) keeps
-        // using the fallback. This is NOT a registry-miss fallback — it's a
-        // distinct "no action requested" mode (SPEC §3.5 / §6 transitional).
-        // See activity XML doc + Story 27-18 report (remaining blast radius).
-        // TODO(27-19): dispatch specialisation — every site should emit a specific action; remove this opt-out when no raw-prompt dispatch sites remain.
-        if (string.IsNullOrEmpty(action))
-        {
-            // A raw prompt carries no builder feedback: mark any heading-like line as input (#726).
-            ResolvedPrompt.Set(context, fallback is null ? null : PromptFeedbackHeading.Neutralise(fallback, PromptFeedbackHeading.NoTrustedIds));
-            ResolvedSystemPrompt.Set(context, "");
-            SystemPromptSha256?.Set(context, "");
-            EnableTools.Set(context, false);
-            MaxTokens.Set(context, 4096);
-            context.TransientProperties["resolvedPromptLength"] = fallback?.Length ?? 0;
-            context.TransientProperties["hasSystemPrompt"] = false;
-            Logger?.LogInformation("No action specified, using fallback prompt for role {Role}", role);
-            return;
-        }
 
         // Boundary validation (Story 27-18): a taxonomy-invalid role/action is a
         // hard fail-fast, never a silent mismatch. Throws on unknown; the base

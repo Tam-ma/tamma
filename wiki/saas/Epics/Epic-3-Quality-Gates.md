@@ -70,7 +70,6 @@ Intelligence gates (ambiguity detection, clarifying questions, complexity assess
       ClassifyDebugContextActivity
       AIDiagnosisActivity           --> LLM with context
       SelectHypothesisActivity
-      RefineHypothesisActivity      (loop while insufficient)
       CompileDebugReportActivity
       WriteRegressionTestActivity
       RecordResolutionActivity

@@ -154,14 +154,15 @@ public class DebugDiagnosisWorkflow : WorkflowBase
                     // Pinned in ProducerToolsOptInTests.
                     ["producerEnableTools"] = true,
                     // Fold the debug context into the debug-rootcause cell's DECLARED variables
-                    // (errorContext / stackTrace / relevantCode / recentChanges / conventions) —
+                    // (errorContext / stackTrace / relevantCode / recentChanges / previousAttempts / conventions) —
                     // an undeclared key is silently dropped at render (the render-drop lesson).
                     ["producerVariablesJson"] = JsonSerializer.Serialize(new Dictionary<string, object>
                     {
                         ["errorContext"]  = errorContext.Get(ctx) ?? "",
                         ["stackTrace"]    = FoldStackTrace(testContext.Get(ctx), reproContext.Get(ctx)),
                         ["relevantCode"]  = codeContext.Get(ctx) ?? "",
-                        ["recentChanges"] = FoldRecentChanges(gitContext.Get(ctx), previousContext.Get(ctx), supersedesDocId.Get(ctx)),
+                        ["recentChanges"] = FoldRecentChanges(gitContext.Get(ctx), supersedesDocId.Get(ctx)),
+                        ["previousAttempts"] = previousContext.Get(ctx) ?? "",
                         ["conventions"]   = "",
                     }),
                     // Repair/revise notes land in the DECLARED errorContext carrier (39-6 D11).
@@ -266,17 +267,12 @@ public class DebugDiagnosisWorkflow : WorkflowBase
         return sb.ToString();
     }
 
-    /// <summary>Fold the git history + previous failed attempts (+ any superseded-diagnosis
+    /// <summary>Fold the git history (+ any superseded-diagnosis
     /// pointer) into the declared <c>recentChanges</c> carrier.</summary>
-    internal static string FoldRecentChanges(string? gitContext, string? previousContext, string? supersedesDocId)
+    internal static string FoldRecentChanges(string? gitContext, string? supersedesDocId)
     {
         var sb = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(gitContext)) sb.Append(gitContext);
-        if (!string.IsNullOrWhiteSpace(previousContext))
-        {
-            if (sb.Length > 0) sb.AppendLine().AppendLine("## Previous Failed Attempts (do NOT repeat)");
-            sb.Append(previousContext);
-        }
         if (!string.IsNullOrWhiteSpace(supersedesDocId))
         {
             if (sb.Length > 0) sb.AppendLine();

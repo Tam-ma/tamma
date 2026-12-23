@@ -6,7 +6,6 @@ using Elsa.Extensions;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
 using Serilog.Sinks.OpenSearch;
-using Tamma.Activities.AI;
 using Tamma.Activities.Core;
 using Tamma.Activities.LlmCall.Credentials;
 using Tamma.Activities.Security;
@@ -183,7 +182,7 @@ builder.Services.AddElsa(elsa =>
     // Register all custom Tamma activities from both the Activities and ElsaServer assemblies
     // so Desktop cycle activities and WaitForHumanResponseActivity appear in Studio's palette
     // and materialize cleanly from DB-stored JSON definitions.
-    elsa.AddActivitiesFrom<ClaudeAnalysisActivity>();
+    elsa.AddActivitiesFrom<Tamma.Activities.AgentDispatch.WaitForAgentRunActivity>();
     elsa.AddActivitiesFrom<Tamma.ElsaServer.BrainCell.DesktopCycleInitActivity>();
 
     // Durable DCB-event persistence — drain the in-process tamma:events

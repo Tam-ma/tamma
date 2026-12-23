@@ -135,36 +135,16 @@ public static class HostingFlows
             ["kind"] = "hosting-plan",
             ["request"] = DebugFlows.Cap(request, 8_000),
             ["environments"] = new JsonArray(Order.Select(e => (JsonNode)e).ToArray()),
-            ["instructions"] =
-                "Plan where and how this project is hosted. Read the repository: the host, infrastructure code, " +
-                "deploy scripts, CI and secret store it already uses come first, and an existing .tamma/config.json " +
-                "\"hosting\" record is the current state. If a request is given, plan only that change. Pick the " +
-                "environments the project needs from local, dev, qa, staging and prod (usually dev, staging and prod). " +
-                "Per environment give its domain (or empty) and the NAMES of the secrets it needs; never read, print or " +
-                "copy a secret value. Estimate the monthly cost. Check whether the project has backups of its data " +
-                "stores, logging, and CI that runs on pull requests, and list the missing ones; do not build a substitute. " +
-                "Change no files. Write .tamma/report.json as {\"host\":\"the host you chose\",\"secretStore\":\"where the " +
-                "secrets live\",\"environments\":[{\"name\":\"dev\",\"domain\":\"dev.example.com\",\"secrets\":[\"DATABASE_URL\"]}]," +
-                "\"monthlyCost\":\"an estimate, e.g. 'about $25 per month'\",\"missing\":[\"backup|logging|ci\"]," +
-                "\"summary\":\"why this host and setup, in a few lines, without secret values\"}.",
         }.ToJsonString();
 
     /// <summary>The plan of the run that writes the infrastructure code and the deploy-target
-    /// record (devops / implement-infrastructure, commits on the hosting branch).</summary>
+    /// record (devops / implement-hosting, commits on the hosting branch).</summary>
     public static string WriteRunJson(HostingPlan plan, string? request)
         => new JsonObject
         {
             ["kind"] = "hosting-write",
             ["request"] = string.IsNullOrWhiteSpace(request) ? null : request.Trim(),
-            ["plan"] = JsonNode.Parse(plan.ToJson()),
-            ["instructions"] =
-                "Make the hosting plan above (and the request, when there is one) real as code in this repository, with the infrastructure and deploy tools " +
-                "the project already uses (or the ones the plan names). Write or update the \"hosting\" record in " +
-                ".tamma/config.json: {\"host\":\"…\",\"secretStore\":\"…\",\"environments\":[{\"name\":\"dev\",\"domain\":\"…\"," +
-                "\"deployCommand\":\"…\",\"healthUrl\":\"…\",\"secrets\":[\"NAME\"]}]} with the environments in order " +
-                "(dev, qa, staging, prod). Reference every secret by name only; never write a secret value, a key or a " +
-                "token into any file. Do not apply anything to a live environment: a person merges this first. Do not add a " +
-                "deploy that runs on merge for staging or prod; those deploys wait for a person in Tamma's pipeline.",
+            ["hostingPlan"] = JsonNode.Parse(plan.ToJson()),
         }.ToJsonString();
 
     /// <summary>The plan of the secret check (devops / check-hosting, read-only), run on the
@@ -173,11 +153,6 @@ public static class HostingFlows
         => new JsonObject
         {
             ["kind"] = "hosting-secrets-check",
-            ["instructions"] =
-                "Read the \"hosting\" record in .tamma/config.json. For every environment it lists, check that each named " +
-                "secret exists in the secret store the record names, by NAME only: list or look up names, never read, " +
-                "print or copy a value. Change nothing. Write .tamma/report.json as {\"secretStore\":\"…\",\"environments\":[{\"name\":\"dev\",\"missingSecrets\":[\"NAME\"]}]} " +
-                "with every environment in the record, in order. No hosting record: write {\"environments\":[]}.",
         }.ToJsonString();
 
     /// <summary>The plan of the check after the first deploy (devops / check-hosting,
@@ -187,12 +162,6 @@ public static class HostingFlows
         {
             ["kind"] = "hosting-verify",
             ["environments"] = new JsonArray(environments.Select(e => (JsonNode)DebugEnvironment.Normalize(e)).ToArray()),
-            ["instructions"] =
-                "Read the \"hosting\" record in .tamma/config.json. For each environment above: check that its domain " +
-                "resolves to the host, that it serves a valid TLS certificate, and that its health URL answers. An " +
-                "environment with no domain is checked by its health URL only. Change nothing. Write .tamma/report.json as " +
-                "{\"environments\":[{\"name\":\"dev\",\"dns\":\"ok|failed|none\",\"tls\":\"ok|failed|none\",\"health\":\"ok|failed\"," +
-                "\"note\":\"what a person must fix, without secret values\"}]}.",
         }.ToJsonString();
 
     // ── Reports ──

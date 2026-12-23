@@ -1451,6 +1451,30 @@ public class AgentDispatchMediationServiceTests
     }
 
     [Test]
+    public void ThePlansValues_ArePromptVariables_AndNeverReplaceTheRunsOwn()
+    {
+        var variables = AgentRunRolePrompt.Variables("developer", "the issue", new Dictionary<string, string>
+        {
+            ["plan_json"] = """{"task":"revert","change":{"sha":"abc"},"runs":3,"none":null,"role":"admin","workItemJson":"other"}""",
+        });
+
+        variables["task"].Should().Be("revert");
+        variables["change"].Should().Be("""{"sha":"abc"}""");
+        variables["runs"].Should().Be("3");
+        variables.Should().NotContainKey("none", "a prompt that needs it must fail before the run");
+        variables["role"].Should().Be("developer");
+        variables["workItemJson"].Should().Be("the issue");
+    }
+
+    [TestCase("")]
+    [TestCase("not json")]
+    [TestCase("[1]")]
+    [TestCase("""{"a":1,"a":2}""")]
+    public void APlanThatIsNotAnObject_AddsNoVariables(string plan)
+        => AgentRunRolePrompt.Variables("developer", null, new Dictionary<string, string> { ["plan_json"] = plan })
+            .Should().HaveCount(6).And.Contain("codeContext", "", "a value is data; the stored prompt has the instructions");
+
+    [Test]
     public void TheEngineKnowsEveryFailureCodeOfTheApi() =>
         Tamma.Activities.AgentDispatch.AgentRunFailure.ApiCodes.Should().BeEquivalentTo(
             typeof(AgentDispatchFailureCodes).GetFields().Select(f => (string)f.GetRawConstantValue()!));

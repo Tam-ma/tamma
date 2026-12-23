@@ -55,34 +55,6 @@ public class CallLlmInlineActivitySanitizationTests
     }
 
     // =====================================================================
-    // CallLlmActivity constructor tests
-    // =====================================================================
-
-    [Test]
-    public void CallLlmActivity_Constructor_WithSanitizer_DoesNotThrow()
-    {
-        var sanitizer = new ContentSanitizer();
-        var action = () => new CallLlmActivity(
-            null!, null!, null!, sanitizer);
-        action.Should().NotThrow();
-    }
-
-    [Test]
-    public void CallLlmActivity_Constructor_WithNullSanitizer_DoesNotThrow()
-    {
-        var action = () => new CallLlmActivity(
-            null!, null!, null!, null);
-        action.Should().NotThrow();
-    }
-
-    [Test]
-    public void CallLlmActivity_ParameterlessConstructor_DoesNotThrow()
-    {
-        var action = () => new CallLlmActivity();
-        action.Should().NotThrow();
-    }
-
-    // =====================================================================
     // ContentSanitizer integration verification
     // =====================================================================
 

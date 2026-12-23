@@ -64,10 +64,10 @@ public class DiagnosticsRedactionTests
     {
         var error = @"System.HttpRequestException: Connection refused
    at System.Net.Http.HttpClient.SendAsync() in /src/Http.cs:line 42
-   at Tamma.Activities.LlmCall.CallLlmActivity.ExecuteAsync() in /app/src/CallLlm.cs:line 100";
+   at Tamma.Activities.LlmCall.CallLlmInlineActivity.ExecuteAsync() in /app/src/CallLlm.cs:line 100";
         var result = _redactor.Redact(error);
         result.Should().Contain("[STACK TRACE REDACTED]");
-        result.Should().NotContain("CallLlmActivity.ExecuteAsync");
+        result.Should().NotContain("CallLlmInlineActivity.ExecuteAsync");
     }
 
     [Test]

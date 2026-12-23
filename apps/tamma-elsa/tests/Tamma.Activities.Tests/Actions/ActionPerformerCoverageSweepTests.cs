@@ -49,7 +49,7 @@ namespace Tamma.Activities.Tests.Actions;
 ///     <c>Tamma.Api</c>, <c>Tamma.ElsaServer</c>).</item>
 ///   <item><b>Dispatch plane</b> — compiled Elsa workflow dispatches from
 ///     <see cref="TaxonomyDriftBuildTests.EnumerateAllDispatchPairs"/> (shared
-///     source, no re-grep), direct <c>MediatedLlmText.CompleteAsync</c> activity
+///     source, no re-grep), activity
 ///     call sites in <c>src/Tamma.Activities/</c> (settling AC6 for
 ///     <c>agent-action:implement-feature</c>), document-type producers derived
 ///     from <see cref="ContractBindingTests.DocumentTypeValidatedCells"/> +
@@ -117,8 +117,7 @@ public class ActionPerformerCoverageSweepTests
             // ── Agent actions owned by drafted Epic 41 stories (31; audit-secrets and monitor-health are now performed by the logging flows) ──
             // Note: 41-2 (define-acceptance-criteria), 41-3 (prioritize-backlog),
             // 41-9 (write-adr) already shipped; write-regression-test is live via
-            // MediatedLlmText.CompleteAsync and implement-feature via tdd-cycle's agent run.
-            ["agent-action:address-review-comments"] = new("No dispatch site: pr-review-feedback fixes review threads through the coding-agent run (task review-fix).", "pr-review-feedback"),
+            // debugging's agent run and implement-feature via tdd-cycle's agent run.
             ["agent-action:analyze-security-incident"] = new("Awaiting security incident response workflow.", "41-21"),
             ["agent-action:assess-capacity"] = new("Awaiting capacity/SLO monitoring workflow.", "41-23"),
             ["agent-action:assess-technical-risk"] = new("Awaiting tech-debt/risk triage workflow.", "41-11"),
@@ -389,28 +388,6 @@ public class ActionPerformerCoverageSweepTests
                 $"workflow {pair.Workflow}.{pair.DispatchId} (role={pair.Role})"));
         }
 
-        // 4b. Direct MediatedLlmText.CompleteAsync(..., action: "<wire>") call sites
-        //     in Tamma.Activities.
-        var activitiesDir = Path.Combine(root, "src", "Tamma.Activities");
-        var mediatedRegex = new Regex(
-            @"MediatedLlmText\.CompleteAsync\s*\([^;]*?action\s*:\s*""([^""]+)""",
-            RegexOptions.Compiled | RegexOptions.Singleline);
-        foreach (var file in Directory.EnumerateFiles(activitiesDir, "*.cs", SearchOption.AllDirectories))
-        {
-            var text = File.ReadAllText(file);
-            foreach (Match match in mediatedRegex.Matches(text))
-            {
-                var rawAction = match.Groups[1].Value;
-                var normalized = RolePhaseMap.NormalizePhase(rawAction);
-                dispatchedActionWires.Add(normalized);
-                var rel = Path.GetRelativePath(root, file);
-                performers.Add(new DerivedPerformer(
-                    PlaneDispatch,
-                    $"agent-action:{normalized}",
-                    $"MediatedLlmText.CompleteAsync in {rel}"));
-            }
-        }
-
         // 4b-i. Runner runs (WaitForAgentRunActivity with a literal role and action): the
         //       customer's runner performs the action, e.g. debugging's and testing-pipeline's
         //       developer/implement-fix and debugging's tester/write-regression-test.
@@ -504,6 +481,22 @@ public class ActionPerformerCoverageSweepTests
                 PlaneDispatch,
                 $"agent-action:{wire}",
                 "DependencyUpdatesWorkflow -> runner task deps-scan (dependency-updates)"));
+        }
+
+        //        - runner runs whose role and action are arguments or lambdas: dependency-updates'
+        //          apply run, ci-health's revert and quarantine, the cycle's rework.
+        foreach (var (file, action) in new[]
+        {
+            ("DependencyUpdatesWorkflow.cs", AgentAction.UpdateDependencies),
+            ("CiHealthWorkflow.cs", AgentAction.RevertChange),
+            ("CiHealthWorkflow.cs", AgentAction.QuarantineTest),
+            ("SingleIssueCycleWorkflow.cs", AgentAction.AddressReviewComments),
+        })
+        {
+            var source = File.ReadAllText(Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", file));
+            if (!source.Contains($"AgentAction.{action}", StringComparison.Ordinal)) continue;
+            dispatchedActionWires.Add(action.ToWire());
+            performers.Add(new DerivedPerformer(PlaneDispatch, $"agent-action:{action.ToWire()}", $"{file} agent run (WaitForAgentRunActivity)"));
         }
 
         //        - the debug flows' runner runs (debug-by-environment / debug-without-data):
@@ -614,9 +607,9 @@ public class ActionPerformerCoverageSweepTests
         }
 
         //        - the hosting flow's runner runs: devops plan-deployment and check-hosting
-        //          (task investigate), implement-infrastructure (task implement).
+        //          (task investigate), implement-hosting (task implement).
         var hostingSource = File.ReadAllText(Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "HostingWorkflow.cs"));
-        foreach (var action in new[] { AgentAction.PlanDeployment, AgentAction.ImplementInfrastructure, AgentAction.CheckHosting })
+        foreach (var action in new[] { AgentAction.PlanDeployment, AgentAction.ImplementHosting, AgentAction.CheckHosting })
         {
             if (!hostingSource.Contains($"AgentAction.{action},", StringComparison.Ordinal)) continue;
             var wire = action.ToWire();

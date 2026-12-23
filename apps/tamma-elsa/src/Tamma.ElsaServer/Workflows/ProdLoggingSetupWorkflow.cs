@@ -248,7 +248,7 @@ public class ProdLoggingSetupWorkflow : WorkflowBase
         // ── Check ──
         var checkPrompt = Prompt("ResolveObsCheckPrompt", "Resolve Check Prompt",
             AgentRole.Devops.ToWire(), AgentAction.MonitorHealth.ToWire(),
-            ctx => new { title = "Check production logging", observability = observabilityConfigJson.Get(ctx), dataRules = LoggingFlow.DataRules });
+            ctx => new { title = "Check production logging", observability = observabilityConfigJson.Get(ctx) });
         var checkRun = ReviewRun("ObsCheck", "Check Production Logging (read-only run)", "c", ctx => baseBranch.Get(ctx));
         var readCheck = ReadReview("ReadObsCheck", "Read Check", verdict, writes, reviews, reviewOk, reviewDecision,
             reviewSummary, reviewComments, reviewError, notes, detail, nextStep, LoggingFlow.Step.Ship, "logging check");
@@ -383,7 +383,7 @@ public class ProdLoggingSetupWorkflow : WorkflowBase
 
         var dataPrompt = Prompt("ResolveObsDataCheckPrompt", "Resolve Data Check Prompt",
             AgentRole.Security.ToWire(), AgentAction.AuditSecrets.ToWire(),
-            ctx => new { title = ProdLogging.SetupIssueTitle, plan = Plan(ctx), dataRules = LoggingFlow.DataRules });
+            ctx => new { title = ProdLogging.SetupIssueTitle, plan = Plan(ctx) });
         var dataRun = ReviewRun("ObsDataCheck", "Data Check (read-only run)", "d", ctx => branchName.Get(ctx));
         var readData = ReadReview("ReadObsDataCheck", "Read Data Check", verdict, writes, reviews, reviewOk, reviewDecision,
             reviewSummary, reviewComments, reviewError, notes, detail, nextStep, LoggingFlow.Step.Ship, "data check");

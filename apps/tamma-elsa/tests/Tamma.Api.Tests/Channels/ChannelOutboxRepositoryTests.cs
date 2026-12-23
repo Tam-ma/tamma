@@ -104,7 +104,7 @@ public class ChannelOutboxRepositoryTests
     public async Task Ack_IsIdempotent_SecondAckFalse_RowUnchanged()
     {
         var (repo, tenant) = await NewRepoAsync();
-        var row = await repo.EnqueueAsync(Row(tenant, null, "guidance-query", "{}"));
+        var row = await repo.EnqueueAsync(Row(tenant, null, "escalation-raised", "{}"));
 
         (await repo.AckAsync(tenant, row.Id, null)).Should().BeTrue("first ack transitions the row");
         (await repo.AckAsync(tenant, row.Id, null)).Should().BeFalse("acking an acked row is a no-op");
@@ -134,7 +134,7 @@ public class ChannelOutboxRepositoryTests
     {
         var (repo, tenant) = await NewRepoAsync();
         const string payload = """{"messageId":"x","nested":{"b":2,"a":1},"list":[3,2,1]}""";
-        var row = await repo.EnqueueAsync(Row(tenant, null, "guidance-query", payload));
+        var row = await repo.EnqueueAsync(Row(tenant, null, "escalation-raised", payload));
 
         var back = (await repo.ListUnackedAsync(tenant, "orchestrator", null, 100)).Single(r => r.Id == row.Id);
 

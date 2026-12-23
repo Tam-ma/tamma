@@ -34,10 +34,8 @@ namespace Tamma.Activities.Tests.Workflows;
 ///     sites (<c>DocumentLifecycleWorkflow</c>'s variable-backed reviewer/delivery ids,
 ///     39-7 D10), with staleness checks in both directions;
 /// (3) anti-no-op floors so a silently-broken extractor/walk cannot pass;
-/// (4) the out-of-directory second instance (<c>MentorshipController.cs</c>'s
-///     <c>"tamma-autonomous-mentorship"</c> vs the real <c>"mentorship"</c>) pinned by
-///     CAPTURE against the same declared set — allowlisted, not source-scanned, per the
-///     story's "out-of-directory; do not silently widen scope" instruction.</para>
+/// (4) the one dispatch outside that directory, <c>MentorshipController</c>, pinned by
+///     CAPTURE against the same declared set.</para>
 /// </summary>
 [TestFixture]
 public class DispatchTargetStructuralTests
@@ -58,25 +56,6 @@ public class DispatchTargetStructuralTests
                 "39-7 D10 — reviewer producer definition id is variable-backed (reviewDefId), resolved per document type at runtime.",
             [("DocumentLifecycleWorkflow", "DispatchDelivery")] =
                 "39-7 D10 — delivery producer definition id is variable-backed (deliveryDefId), resolved per document type at runtime.",
-        };
-
-    /// <summary>
-    /// Out-of-directory dispatch sites pinned by CAPTURE whose id is KNOWN not to
-    /// resolve — each entry is a live bug awaiting its owner's fix. Shrink-only: the
-    /// day the site dispatches a declared id, its entry here goes stale and fails
-    /// until deleted (see <see cref="KnownMismatchAllowlist_HasNoStaleEntries"/>).
-    /// </summary>
-    private static readonly IReadOnlyDictionary<string, string> KnownControllerDispatchMismatches =
-        new Dictionary<string, string>
-        {
-            ["tamma-autonomous-mentorship"] =
-                "MentorshipController.StartMentorship dispatches \"tamma-autonomous-mentorship\" but " +
-                "MentorshipWorkflow declares \"mentorship\" — the second live instance of the dangling-dispatch " +
-                "bug (epic-41 README :592-597). It fails LOUD at runtime (ElsaWorkflowService.StartWorkflowAsync " +
-                "throws on the 404) rather than silently suspending, and the one-word fix lives in Tamma.Api — " +
-                "owned by the Api/Actions lane, out of Story 40-8's file fence (story AC4 explicitly allows " +
-                "allowlist-with-reason for this out-of-directory site). Delete this entry when the controller " +
-                "passes \"mentorship\".",
         };
 
     // Anti-no-op floors (D8). Read from the tree on 2026-08-03: the sweep saw
@@ -275,47 +254,16 @@ public class DispatchTargetStructuralTests
         mentorship.Setup(s => s.UpdateSessionWorkflowAsync(It.IsAny<Guid>(), It.IsAny<string>()))
             .Returns(Task.CompletedTask);
 
+        var tenant = new Mock<Tamma.Data.ITenantContext>();
+        tenant.SetupGet(t => t.TenantId).Returns(Guid.NewGuid());
         var controller = new MentorshipController(
-            mentorship.Object, elsa.Object, NullLogger<MentorshipController>.Instance);
+            mentorship.Object, elsa.Object, tenant.Object, NullLogger<MentorshipController>.Instance);
 
         await controller.StartMentorship(new StartMentorshipRequest { StoryId = "story-1", JuniorId = "junior-1" });
         return captured;
     }
 
     [Test]
-    public async Task MentorshipController_DispatchesADeclaredDefinitionId_OrIsKnownMismatch()
-    {
-        var captured = await CaptureMentorshipDispatchIdAsync();
-        captured.Should().NotBeNullOrEmpty("StartMentorship must reach the workflow dispatch");
-
-        var declared = DeclaredDefinitionIds();
-        (declared.Contains(captured!) || KnownControllerDispatchMismatches.ContainsKey(captured!))
-            .Should().BeTrue(
-                $"MentorshipController dispatches \"{captured}\", which neither matches a declared workflow " +
-                "DefinitionId nor is a documented known mismatch — the dangling-dispatch bug, out-of-directory " +
-                "flavour. Fix the controller literal or record the mismatch with its owner.");
-    }
-
-    [Test]
-    public async Task KnownMismatchAllowlist_HasNoStaleEntries()
-    {
-        // Shrink-only ratchet: every recorded mismatch must still BE the captured,
-        // unresolvable id. The day the controller fix lands ("mentorship"), the entry
-        // is stale and fails here until deleted — and may never mask a declared id.
-        var captured = await CaptureMentorshipDispatchIdAsync();
-        var declared = DeclaredDefinitionIds();
-
-        var stale = KnownControllerDispatchMismatches.Keys
-            .Where(id => id != captured || declared.Contains(id))
-            .Select(id => $"  \"{id}\": no capture-pinned site dispatches this unresolvable id any more — " +
-                          "delete the entry (shrink-only ratchet).")
-            .ToList();
-
-        stale.Should().BeEmpty(
-            "KnownControllerDispatchMismatches entries may only be REMOVED (each one is a live bug " +
-            "awaiting its owner's fix):" + Environment.NewLine + string.Join(Environment.NewLine, stale));
-
-        foreach (var (_, reason) in KnownControllerDispatchMismatches)
-            reason.Should().NotBeNullOrWhiteSpace("every known-mismatch entry must carry a justification");
-    }
+    public async Task MentorshipController_DispatchesADeclaredDefinitionId()
+        => DeclaredDefinitionIds().Should().Contain(await CaptureMentorshipDispatchIdAsync());
 }

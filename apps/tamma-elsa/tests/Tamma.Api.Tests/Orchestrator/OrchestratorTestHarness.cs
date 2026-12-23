@@ -99,7 +99,6 @@ internal static class OrchestratorTestHarness
 
         /// <summary>The revision round each resume named (null = none named). Review of #758 round 3.</summary>
         public List<int?> ResumeRounds { get; } = new();
-        public List<(Guid TenantId, GuidanceReply Reply)> GuidanceReplies { get; } = new();
         public List<(Guid TenantId, AgentConversationMessage Message)> SentToUsers { get; } = new();
 
         public Mock<IEventRepository> Events { get; } = new();
@@ -197,11 +196,6 @@ internal static class OrchestratorTestHarness
                 Prompts.Reader,
                 NullLogger<OrchestratorAgentInstance>.Instance,
                 timeProvider: null,
-                onGuidanceReply: (tid, reply, _) =>
-                {
-                    GuidanceReplies.Add((tid, reply));
-                    return Task.CompletedTask;
-                },
                 sendToUser: (tid, message, _) =>
                 {
                     SentToUsers.Add((tid, message));

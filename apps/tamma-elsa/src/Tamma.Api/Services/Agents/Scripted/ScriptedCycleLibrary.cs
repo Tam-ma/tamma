@@ -62,9 +62,9 @@ public static class ScriptedCycleLibrary
     public const string PoSummary =
         """{"summary":"Scripted PO summary: implement the seeded issue exactly as titled; scope is a single small change with tests.","links":[]}""";
 
-    /// <summary>senior_developer/debug-rootcause — RefineHypothesisActivity.ParseRefinementResponse.</summary>
+    /// <summary>senior_developer/debug-rootcause — a diagnosis document.</summary>
     public const string DebugHypotheses =
-        """{"analysis_summary":"Scripted diagnosis: the failure is the not-yet-implemented scripted feature.","hypotheses":[{"rank":1,"description":"Implementation missing for the scripted feature","confidence":0.9,"suggested_fix":"Implement scriptedFeature() to satisfy the failing tests","affected_files":["src/scripted/scripted-feature.js"]}]}""";
+        """{"analysisSummary":"Scripted diagnosis: the failure is the not-yet-implemented scripted feature.","hypotheses":[{"rank":1,"description":"Implementation missing for the scripted feature","confidence":0.9,"suggestedFix":"Implement scriptedFeature() to satisfy the failing tests","affectedFiles":["src/scripted/scripted-feature.js"]}]}""";
 
     /// <summary>tester/write-regression-test — a scripted regression-test response.</summary>
     public const string DebugRegressionTest =

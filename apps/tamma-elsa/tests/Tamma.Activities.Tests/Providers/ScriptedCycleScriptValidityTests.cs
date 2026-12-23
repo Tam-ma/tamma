@@ -205,7 +205,7 @@ public class ScriptedCycleScriptValidityTests
     }
 
     // ── TDD single-shot cells: each payload satisfies ITS caller's parser ──
-    // (2026-08-13, engine-driven E2E run 34 — MediatedLlmText threads the
+    // (2026-08-13, engine-driven E2E run 34 — the calls carry the
     // taxonomy action, so these role/action cells now serve the TDD/debug
     // activities' single-shot calls.)
 
@@ -213,8 +213,8 @@ public class ScriptedCycleScriptValidityTests
     public void DebugCells_ParseAsTheirConsumersExpect()
     {
         using var hyp = JsonDocument.Parse(ScriptedCycleLibrary.DebugHypotheses);
-        hyp.RootElement.GetProperty("hypotheses").GetArrayLength().Should().BeGreaterThan(0,
-            "RefineHypothesis with zero hypotheses strands the debug loop");
+        Tamma.Core.Documents.DocumentTypeRegistry.Resolve("diagnosis").Validate(hyp.RootElement).IsValid.Should().BeTrue(
+            "debug-diagnosis writes the reply as a diagnosis document");
 
         using var reg = JsonDocument.Parse(ScriptedCycleLibrary.DebugRegressionTest);
         reg.RootElement.GetProperty("fails_as_expected").GetBoolean().Should().BeTrue(

@@ -23,9 +23,6 @@ public class LlmCallWorkflowInput
     /// </summary>
     public string Role { get; set; } = "developer";
 
-    /// <summary>User-supplied prompt content (the "user message").</summary>
-    public string UserPrompt { get; set; } = string.Empty;
-
     /// <summary>Ordered list of provider keys to try (e.g. ["anthropic", "openai", "openrouter"]).</summary>
     public List<string> ProviderChain { get; set; } = new();
 
@@ -442,19 +439,6 @@ public class LlmProviderConfig
 // ============================================================
 // LLM API Request / Response (normalized)
 // ============================================================
-
-/// <summary>
-/// Normalized LLM API request payload, adapted per provider in CallLlmActivity.
-/// </summary>
-public class NormalizedLlmRequest
-{
-    public string Model { get; set; } = string.Empty;
-    public string SystemPrompt { get; set; } = string.Empty;
-    public string UserPrompt { get; set; } = string.Empty;
-    public int MaxTokens { get; set; } = 4096;
-    public double Temperature { get; set; } = 0.7;
-    public List<ResolvedTool>? Tools { get; set; }
-}
 
 /// <summary>
 /// Normalized LLM API response, extracted from provider-specific formats.

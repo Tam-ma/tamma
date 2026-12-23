@@ -16,7 +16,7 @@ namespace Tamma.Activities.LlmCall;
 /// <c>POST /api/v1/notifications/slack</c>, where the API writes a
 /// <c>slack_outbox</c> row and the out-of-band <c>OutboxSlackSender</c> (the sole
 /// webhook-credential holder) performs the transport. The engine holds NO Slack
-/// token; this seam mirrors <see cref="MediatedLlmText"/> for the LLM path.</para>
+/// token.</para>
 ///
 /// <para><b>Fire-and-forget + fail-soft (a deliberate, correct semantics change).</b>
 /// No legacy caller branched on the Slack return value, but the old composite
@@ -115,7 +115,7 @@ internal static class MediatedSlack
 
     /// <summary>
     /// Resolve the tenant scope (X-Tenant-Id) from the workflow's ambient tenant
-    /// variable — identical convention to <see cref="MediatedLlmText"/> /
+    /// variable — identical convention to
     /// <c>EventPersistenceMiddleware</c>: read <c>TenantId</c> (legacy fallback
     /// <c>AccountId</c>) as an <c>object</c> (it may be a <see cref="Guid"/> or a
     /// string) and coerce to a canonical Guid string. An empty / unset / non-Guid

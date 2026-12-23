@@ -54,7 +54,7 @@ Read repo config (.tamma/config.json)
        needs-work or no readable verdict -> issue, label tamma:deps-major
        critical run: security fixes only
        nothing at all -> DEPS.UPDATE.NOTHING_TO_DO, done
-  -> APPLY: agent run, developer / implement-fix, task deps-apply
+  -> APPLY: agent run, developer / update-dependencies, task deps-apply
        each group in order; build + test after each; a failing group is reverted
        writes .tamma/report.json (applied true/false per group)
        no readable report -> failed
@@ -98,7 +98,7 @@ Runner 1.6.0 or later is needed. The `deps-scan` run only reads: its checkout ke
 | Step | Role / action | Runner task |
 |---|---|---|
 | Scan and major review | `security` / `audit-dependencies` (prompt `Prompts/security/audit-dependencies.md`) | `deps-scan` |
-| Apply and test | `developer` / `implement-fix` | `deps-apply` |
+| Apply and test | `developer` / `update-dependencies` | `deps-apply` |
 | Pull request body | `tech_writer` / `summarize-changes` (inside [Pull Request](Workflow-Pull-Request)) | — |
 
 ## Events

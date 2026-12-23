@@ -19,7 +19,7 @@ public static class OrchestratorEvents
     /// <summary>Emitted by <c>AuditedToolRegistry</c> around every orchestrator tool execution (with SHA-256 args digest, never raw args).</summary>
     public const string ToolInvoked = "ORCHESTRATOR.TOOL.INVOKED";
 
-    /// <summary>Emitted after every orchestrator decision, role assignment, escalation disposition, guidance reply, or conversation reply.</summary>
+    /// <summary>Emitted after every orchestrator decision, role assignment, escalation disposition, or conversation reply.</summary>
     public const string DecisionMade = "ORCHESTRATOR.DECISION.MADE";
 
     /// <summary>Emitted when a per-tenant orchestrator agent instance starts fresh.</summary>
@@ -55,4 +55,36 @@ public static class OrchestratorEvents
     /// without it, and the next turn tries again.
     /// </summary>
     public const string SessionHandoffFailed = "ORCHESTRATOR.SESSION.HANDOFF_FAILED";
+}
+
+/// <summary>
+/// The <c>reason</c> of an <see cref="OrchestratorEvents.DecisionMade"/> event: a closed set of codes. What the model
+/// wrote is never in the event; it is in the turn's kept transcript, which the event names in <c>transcript</c>. A decision
+/// the server took by a rule has that rule's own code (<see cref="Tamma.Core.Documents.Policy.AcceptanceEscalationReason"/>).
+/// </summary>
+public static class OrchestratorDecisionReasons
+{
+    /// <summary>The model decided, in a complete reply.</summary>
+    public const string ModelDecision = "model-decision";
+
+    /// <summary>The model's reply was not in the published shape, so it was not used.</summary>
+    public const string ReplyRefused = "reply-refused";
+
+    /// <summary>The model's turn failed or was not allowed to run.</summary>
+    public const string TurnFailed = "turn-failed";
+
+    /// <summary>Nobody could take the task under any role the model named.</summary>
+    public const string AssignmentRefused = "assignment-refused";
+
+    /// <summary>The tenant's daily spend cap was reached, so the model was not asked.</summary>
+    public const string SpendCapReached = "spend-cap-reached";
+
+    /// <summary>The model answered a person's chat message.</summary>
+    public const string ChatReply = "chat-reply";
+
+    /// <summary>Tamma answered a status question from its live sources.</summary>
+    public const string StatusAnswer = "status-answer";
+
+    /// <summary>True when the model's own words led to it, so a transcript of the turn can exist.</summary>
+    public static bool HasTranscript(string reason) => reason is ModelDecision or ReplyRefused or AssignmentRefused or ChatReply;
 }

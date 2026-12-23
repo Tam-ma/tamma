@@ -192,8 +192,8 @@ public sealed class ToolLoopTurnRunner : IOrchestratorTurnRunner
         if (!loopResult.Response.Success)
         {
             _logger.LogWarning(
-                "Orchestrator turn failed for tenant={TenantId} correlation={CorrelationId}: {Error}",
-                request.TenantId, request.CorrelationId, loopResult.Response.ErrorMessage);
+                "Orchestrator turn failed for tenant={TenantId} correlation={CorrelationId}: {Code} (HTTP {Status})",
+                request.TenantId, request.CorrelationId, "PROVIDER_ERROR", loopResult.Response.HttpStatusCode);
             return new OrchestratorTurnResult(
                 false,
                 loopResult.Response.ResponseText ?? string.Empty,

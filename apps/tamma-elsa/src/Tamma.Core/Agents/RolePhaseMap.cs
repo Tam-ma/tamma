@@ -127,7 +127,10 @@ public static class RolePhaseMap
                 AgentAction.QueryData,
                 AgentAction.WriteMigration,
                 // add-logging — add the missing log, span or metric.
-                AgentAction.AddObservability),
+                AgentAction.AddObservability,
+                // dependency-updates and ci-health — apply updates, undo one change.
+                AgentAction.UpdateDependencies,
+                AgentAction.RevertChange),
 
             // tester — QA, test engineering
             [AgentRole.Tester] = FreezeSet(
@@ -146,7 +149,9 @@ public static class RolePhaseMap
                 // Story 41-1a — 41-16's regression/flaky-test management cell.
                 AgentAction.ManageRegression,
                 // debug-without-data — fake data from a data shape.
-                AgentAction.GenerateTestData),
+                AgentAction.GenerateTestData,
+                // ci-health — skip one flaky test.
+                AgentAction.QuarantineTest),
 
             // security — security review, threat modelling
             [AgentRole.Security] = FreezeSet(
@@ -186,7 +191,11 @@ public static class RolePhaseMap
                 // hosting — read-only secret-name and DNS/TLS/health checks.
                 AgentAction.CheckHosting,
                 // project-setup — read-only CI and .gitignore check.
-                AgentAction.CheckProjectSetup),
+                AgentAction.CheckProjectSetup,
+                // hosting — write the approved hosting plan as code.
+                AgentAction.ImplementHosting,
+                // ci-health — why CI failed on the default branch.
+                AgentAction.DiagnoseCiFailure),
 
             // tech_writer — documentation
             [AgentRole.TechWriter] = FreezeSet(

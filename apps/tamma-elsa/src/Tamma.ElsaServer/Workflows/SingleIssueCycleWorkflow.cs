@@ -1,3 +1,4 @@
+using Tamma.Api.Services.Agents;
 using System.Text.Json;
 using Elsa.Extensions;
 using Elsa.Workflows;
@@ -1761,6 +1762,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             IssueTitle = new Input<string>(ctx => workItemJson.Get(ctx)),
             Task = new Input<string>("fix"),
+            Role = new Input<string?>(AgentRole.Developer.ToWire()),
+            Action = new Input<string?>(ctx => prReviewDecision.Get(ctx) == Tamma.Core.CodeReview.CodeReviewPanel.RequestChanges
+                ? AgentAction.AddressReviewComments.ToWire()
+                : AgentAction.ImplementFix.ToWire()),
             PlanJson = new Input<string>(ctx => prReviewDecision.Get(ctx) == Tamma.Core.CodeReview.CodeReviewPanel.RequestChanges
                 ? ReviewReworkPlanJson(reviewMembersJson.Get(ctx), codeRevisionCount.Get(ctx))
                 : AcceptanceReworkPlanJson(acceptanceGapsJson.Get(ctx), codeRevisionCount.Get(ctx))),
@@ -3220,7 +3225,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             id = $"review-findings-{round}",
             kind = "code",
             title = "Address the code review findings",
-            description = "Fix the findings from reviewers who requested changes. Add or update tests where needed.",
             reviewFindings = ReviewReworkFindings(membersJson),
         });
 
@@ -3235,8 +3239,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             ["id"] = $"acceptance-gaps-{round}",
             ["kind"] = "code",
             ["title"] = "Close the acceptance gaps",
-            ["description"] = "Final acceptance found acceptance criteria that are not done. Fix each gap below "
-                + "and add or update the tests that prove it. Change nothing else.",
             ["acceptanceGaps"] = gaps,
         }.ToJsonString();
     }

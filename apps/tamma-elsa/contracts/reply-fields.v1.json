@@ -140,6 +140,20 @@
         "status"
       ]
     },
+    "devops/diagnose-ci-failure": {
+      "shapes": [
+        "ci-diagnosis"
+      ],
+      "text": false,
+      "askFor": [
+        "summary",
+        "data",
+        "class",
+        "suspect_change",
+        "ref",
+        "intermittent"
+      ]
+    },
     "devops/diagnose-incident": {
       "shapes": [
         "review",
@@ -219,6 +233,21 @@
         "notes",
         "reason",
         "detail",
+        "roleWire",
+        "basis",
+        "reasoningSummary"
+      ]
+    },
+    "orchestrator/decide-escalation": {
+      "shapes": [
+        "escalation-disposition",
+        "escalation-handover"
+      ],
+      "text": false,
+      "askFor": [
+        "routing",
+        "disposition",
+        "note",
         "roleWire",
         "basis",
         "reasoningSummary"
@@ -1062,6 +1091,51 @@
         }
       }
     },
+    "ci-diagnosis": {
+      "reader": "CiHealthPlan.ParseDiagnosis",
+      "fields": {
+        "data": {
+          "type": "object",
+          "required": true
+        },
+        "data.class": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "code",
+            "environment",
+            "service",
+            "test"
+          ],
+          "ignoresCase": true,
+          "otherwise": "cannot_classify"
+        },
+        "data.intermittent": {
+          "type": "boolean",
+          "required": false
+        },
+        "data.suspect_change": {
+          "type": "object",
+          "required": false
+        },
+        "data.suspect_change.ref": {
+          "type": "string",
+          "required": false
+        },
+        "status": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "succeeded"
+          ],
+          "ignoresCase": false
+        },
+        "summary": {
+          "type": "string",
+          "required": false
+        }
+      }
+    },
     "clarification-questions": {
       "reader": "ClarificationDocumentType.Validate",
       "fields": {
@@ -1319,6 +1393,75 @@
         "hypotheses[].suggestedFix": {
           "type": "string",
           "required": false
+        }
+      }
+    },
+    "escalation-disposition": {
+      "reader": "OrchestratorOutcomeParser.ParseEscalationOutcome",
+      "extraFields": "refused",
+      "fields": {
+        "disposition": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "abandoned",
+            "overridden",
+            "resolved"
+          ],
+          "ignoresCase": false
+        },
+        "note": {
+          "type": "string",
+          "required": false
+        },
+        "reasoningSummary": {
+          "type": "string",
+          "required": true
+        },
+        "routing": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "disposition"
+          ],
+          "ignoresCase": false
+        }
+      }
+    },
+    "escalation-handover": {
+      "reader": "OrchestratorOutcomeParser.ParseEscalationOutcome",
+      "extraFields": "refused",
+      "fields": {
+        "basis": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "initiator",
+            "repo-access"
+          ],
+          "ignoresCase": false
+        },
+        "reasoningSummary": {
+          "type": "string",
+          "required": true
+        },
+        "roleWire": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "admin",
+            "member",
+            "owner"
+          ],
+          "ignoresCase": false
+        },
+        "routing": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "assign-to-role"
+          ],
+          "ignoresCase": false
         }
       }
     },

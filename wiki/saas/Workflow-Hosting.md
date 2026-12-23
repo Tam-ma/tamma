@@ -38,7 +38,7 @@ Start -> inputs usable? (repository, issue number, mode) else failed
        plan (devops / plan-deployment, read-only run)
          |-- no usable plan -> HOSTING.PLAN.FAILED -> failed
        tamma/hosting-<run> branch
-       write (devops / implement-infrastructure): infrastructure code + the hosting record
+       write (devops / implement-hosting): infrastructure code + the hosting record
          |-- nothing committed -> failed
        open the hosting PR -> HOSTING.PLAN.PROPOSED -> CI once (failed -> needs-human)
        wait for a person to merge
@@ -67,7 +67,7 @@ Start -> inputs usable? (repository, issue number, mode) else failed
 |---|---|---|
 | Gate | — | `effect:hosting.change`. Only a denial stops the run. |
 | Plan | `devops` / `plan-deployment` | Read-only runner run (task `investigate`). The agent reads the repo, picks the host and the environments (usually dev, staging, prod), and gives each environment's domain and secret names, the monthly cost, and the missing practices (backups, logging, CI). It writes `.tamma/report.json`. A secret-looking value, a bad secret name or domain, or a repeated environment makes the plan unusable. |
-| Write | `devops` / `implement-infrastructure` | Runner run (task `implement`) on `tamma/hosting-…`, given the plan and the request. Commits the infrastructure code and the `hosting` record in `.tamma/config.json`. It applies nothing and adds no deploy-on-merge for staging or prod. |
+| Write | `devops` / `implement-hosting` | Runner run (task `implement`) on `tamma/hosting-…`, given the plan and the request. Commits the infrastructure code and the `hosting` record in `.tamma/config.json`. It applies nothing and adds no deploy-on-merge for staging or prod. |
 | Approve | — | The pull request lists the host, the cost, each environment with its domain, the secret names to add and who approves it. CI runs once. A person merges it. |
 | Secrets | `devops` / `check-hosting` | Read-only run on the base branch. Checks that every secret the record names exists in the project's secret store, by name only. Every environment must report its list; one without it fails the check. The commit the runner checked out is the commit that gets deployed. |
 | Apply | child [Deployment Pipeline](Workflow-Deployment-Pipeline) | The first deploy of the checked commit, with a person at each stage. It cuts no release. |

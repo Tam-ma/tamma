@@ -94,23 +94,13 @@ public class HostingFlowsTests
     }
 
     [Test]
-    public void WriteRunJson_CarriesThePlan_AndForbidsSecretValuesAndLiveChanges()
+    public void TheRunPlans_CarryDataOnly()
     {
-        var json = HostingFlows.WriteRunJson(HostingFlows.ParsePlan(GoodPlan)!, "resize the worker");
-        using var doc = JsonDocument.Parse(json);
-        doc.RootElement.GetProperty("plan").GetProperty("environments").GetArrayLength().Should().Be(3);
+        using var doc = JsonDocument.Parse(HostingFlows.WriteRunJson(HostingFlows.ParsePlan(GoodPlan)!, "resize the worker"));
+        doc.RootElement.GetProperty("hostingPlan").GetProperty("environments").GetArrayLength().Should().Be(3);
         doc.RootElement.GetProperty("request").GetString().Should().Be("resize the worker");
-        var instructions = doc.RootElement.GetProperty("instructions").GetString()!;
-        instructions.Should().Contain(".tamma/config.json").And.Contain("never write a secret value");
-        instructions.Should().Contain("Do not apply anything to a live environment");
-    }
-
-    [Test]
-    public void PlanRunJson_LetsTheAgentPickTheHost()
-    {
-        var instructions = JsonDocument.Parse(HostingFlows.PlanRunJson(null)).RootElement.GetProperty("instructions").GetString()!;
-        instructions.Should().Contain("already uses").And.Contain("never read, print or copy a secret value");
-        instructions.Should().Contain("do not build a substitute");
+        foreach (var plan in new[] { doc.RootElement.GetRawText(), HostingFlows.PlanRunJson(null) })
+            plan.Should().NotContain("\"instructions\"");
     }
 
     // ── Secret check ──

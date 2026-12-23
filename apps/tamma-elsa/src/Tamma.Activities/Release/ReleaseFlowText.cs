@@ -96,18 +96,6 @@ public static class ReleaseFlowText
             previousTag = lastTag,
             releaseNotes = notes,
             releaseConfig = config,
-            tasks = new[]
-            {
-                new
-                {
-                    id = "release",
-                    title = $"Prepare release {version}",
-                    description =
-                        $"Set the project's version to {version} wherever this project keeps it, and add a {version} entry " +
-                        "to the changelog this project keeps (create CHANGELOG.md if it has none), using the release notes. " +
-                        "Use the project's own release tooling if it has some. Do not create the tag or the release: Tamma does that after the pull request merges.",
-                },
-            },
         });
     }
 

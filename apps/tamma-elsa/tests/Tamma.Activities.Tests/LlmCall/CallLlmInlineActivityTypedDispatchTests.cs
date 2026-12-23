@@ -45,7 +45,7 @@ public class CallLlmInlineActivityTypedDispatchTests
         "## Task\nPlan the implementation for issue #42.\n\n## Conventions\nuse tabs";
 
     /// <summary>A typed dispatch carries NO legacy InputJson — the parsed input
-    /// is the all-defaults instance (UserPrompt="", Role="developer", MaxTokens=4096).</summary>
+    /// is the all-defaults instance (Role="developer", MaxTokens=4096).</summary>
     private static LlmCallWorkflowInput EmptyTypedDispatchInput() => new();
 
     // =====================================================================
@@ -102,122 +102,6 @@ public class CallLlmInlineActivityTypedDispatchTests
             "registryMaxTokens=0 means 'unset' — the legacy input default (4096) applies");
     }
 
-    [Test]
-    public void BuildLlmCallRequest_TypedPromptWhitespace_FallsBackToInputUserPrompt()
-    {
-        var input = new LlmCallWorkflowInput { Role = "tester", UserPrompt = "legacy user prompt" };
-
-        var req = CallLlmInlineActivity.BuildLlmCallRequest(
-            input,
-            providerName: "anthropic", systemPrompt: null, toolsJson: null, model: null,
-            enableToolLoop: false, toolLoopConfig: new ToolLoopConfig(),
-            tenantIdRaw: null, correlationId: "wf-typed-3",
-            agentRole: null, action: null, renderedPrompt: "   ",
-            variablesJson: null, registryMaxTokens: 0);
-
-        req.Prompt.Should().Be("legacy user prompt",
-            "a blank rendered prompt must not clobber the legacy UserPrompt");
-    }
-
-    // =====================================================================
-    // Registry-path gating — empty typed action keeps the legacy
-    // variables/MaxTokens (the empty-action fallback path writes a
-    // hard-coded 4096 + a placeholder variables bag)
-    // =====================================================================
-
-    [Test]
-    public void BuildLlmCallRequest_EmptyTypedAction_GatesVariablesAndRegistryMaxTokens()
-    {
-        // Legacy caller with an explicit MaxTokens; the workflow's empty-action
-        // fallback path still writes registryMaxTokens=4096 and
-        // variablesJson={"conventions":""} — neither may leak onto the wire.
-        var input = new LlmCallWorkflowInput
-        {
-            Role = "tester",
-            UserPrompt = "legacy user prompt",
-            MaxTokens = 2048,
-        };
-
-        var req = CallLlmInlineActivity.BuildLlmCallRequest(
-            input,
-            providerName: "anthropic", systemPrompt: null, toolsJson: null, model: null,
-            enableToolLoop: false, toolLoopConfig: new ToolLoopConfig(),
-            tenantIdRaw: null, correlationId: "wf-legacy-1",
-            agentRole: "tester",
-            action: "",
-            renderedPrompt: "legacy user prompt", // ResolvedPrompt echoes the fallback on this path
-            variablesJson: "{\"conventions\":\"\"}",
-            registryMaxTokens: 4096);
-
-        req.Params.MaxTokens.Should().Be(2048,
-            "the empty-action hard-coded 4096 must NOT override the caller's explicit input.MaxTokens");
-        req.Variables.Should().BeEmpty(
-            "the placeholder variables bag is only meaningful on the registry path (non-empty action)");
-        req.Prompt.Should().Be("legacy user prompt");
-        req.Role.Should().Be("tester");
-        req.Action.Should().BeNull("empty typed action + empty OperationName ⇒ null on the wire");
-    }
-
-    // =====================================================================
-    // Typed values absent → byte-identical legacy behavior
-    // =====================================================================
-
-    [Test]
-    public void BuildLlmCallRequest_TypedValuesAbsent_KeepsLegacyMapping_ByteIdentical()
-    {
-        var input = new LlmCallWorkflowInput
-        {
-            Role = "tester",
-            OperationName = "code_review",
-            UserPrompt = "legacy prompt",
-            MaxTokens = 2048,
-            Temperature = 0.3,
-            BudgetCapUsd = 1.5m,
-        };
-
-        // Old-signature call (no typed args) — the compatibility surface every
-        // pre-existing caller uses.
-        var legacyShaped = CallLlmInlineActivity.BuildLlmCallRequest(
-            input, providerName: "anthropic", systemPrompt: "ignored", toolsJson: null,
-            model: "claude-sonnet-4", enableToolLoop: false,
-            toolLoopConfig: new ToolLoopConfig(), tenantIdRaw: null, correlationId: "wf-1");
-
-        // The exact legacy mapping, field by field.
-        legacyShaped.Role.Should().Be("tester");
-        legacyShaped.Action.Should().Be("code_review");
-        legacyShaped.Prompt.Should().Be("legacy prompt");
-        legacyShaped.Variables.Should().BeEmpty();
-        legacyShaped.Params.MaxTokens.Should().Be(2048);
-        legacyShaped.Params.Temperature.Should().Be(0.3);
-        legacyShaped.Params.BudgetCapUsd.Should().Be(1.5m);
-
-        // And explicit "absent" typed values (null / "" / 0) produce the exact
-        // same wire bytes as omitting them.
-        var explicitAbsent = CallLlmInlineActivity.BuildLlmCallRequest(
-            input, providerName: "anthropic", systemPrompt: "ignored", toolsJson: null,
-            model: "claude-sonnet-4", enableToolLoop: false,
-            toolLoopConfig: new ToolLoopConfig(), tenantIdRaw: null, correlationId: "wf-1",
-            agentRole: null, action: "", renderedPrompt: null,
-            variablesJson: null, registryMaxTokens: 0);
-
-        JsonSerializer.Serialize(explicitAbsent)
-            .Should().Be(JsonSerializer.Serialize(legacyShaped),
-                "absent typed values must leave the legacy InputJson mapping byte-identical");
-    }
-
-    [Test]
-    public void BuildLlmCallRequest_TypedValuesAbsent_EmptyRole_StillDefaultsToDeveloper()
-    {
-        var req = CallLlmInlineActivity.BuildLlmCallRequest(
-            new LlmCallWorkflowInput { Role = "", UserPrompt = "x" },
-            providerName: "anthropic", systemPrompt: null, toolsJson: null, model: null,
-            enableToolLoop: false, toolLoopConfig: new ToolLoopConfig(),
-            tenantIdRaw: null, correlationId: "wf-1");
-
-        req.Role.Should().Be("developer",
-            "the canonical wire default is preserved when no role is available anywhere");
-    }
-
     // =====================================================================
     // Wire capture — the rendered prompt appears in the outgoing
     // POST /api/v1/llm/call body on the typed path
@@ -249,8 +133,6 @@ public class CallLlmInlineActivityTypedDispatchTests
         body.Should().Contain(
             "\"prompt\":\"THE RENDERED REGISTRY PROMPT with {{conventions}} already interpolated\"",
             "THE BUG — the registry-rendered prompt must be the outgoing user message");
-        body.Should().NotContain("\"prompt\":\"\"",
-            "the typed path must never send the empty legacy UserPrompt");
         body.Should().Contain("\"role\":\"architect\"");
         body.Should().Contain("\"action\":\"plan-implementation\"");
         body.Should().Contain("\"maxTokens\":8192");

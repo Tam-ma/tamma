@@ -645,8 +645,8 @@ export class ScrumMasterService implements IScrumMaster {
     }
 
     try {
-      // Build implementation prompt
-      const prompt = this.buildImplementationPrompt();
+      // The task and its approved plan
+      const prompt = this.buildImplementationInput();
 
       // Execute
       const result = await engine.execute(
@@ -834,22 +834,20 @@ export class ScrumMasterService implements IScrumMaster {
     };
   }
 
-  private buildImplementationPrompt(): string {
+  private buildImplementationInput(): string {
     const plan = this.context!.plan!;
     const task = this.context!.task;
 
-    return `
-Task: ${task.title}
-Description: ${task.description}
-
-Plan Summary: ${plan.summary}
-Approach: ${plan.approach}
-
-Files to modify:
-${plan.fileChanges.map((f) => `- ${f.path} (${f.action}): ${f.description}`).join('\n')}
-
-Testing Strategy: ${plan.testingStrategy}
-`.trim();
+    // Data only: how to do the work belongs to the caller's stored prompt.
+    return JSON.stringify({
+      task: { title: task.title, description: task.description },
+      plan: {
+        summary: plan.summary,
+        approach: plan.approach,
+        fileChanges: plan.fileChanges,
+        testingStrategy: plan.testingStrategy,
+      },
+    });
   }
 
   private async runQualityChecks(

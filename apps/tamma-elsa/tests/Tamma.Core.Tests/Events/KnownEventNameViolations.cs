@@ -15,7 +15,7 @@ internal static class KnownEventNameViolations
 {
     internal sealed record Entry(string FilePath, int Line, string ConstantName, string Value);
 
-    public const int PinnedCount = 86;
+    public const int PinnedCount = 84;
 
     public static readonly IReadOnlyList<Entry> All =
     [
@@ -64,8 +64,6 @@ internal static class KnownEventNameViolations
         new("apps/tamma-elsa/src/Tamma.Activities/Documents/ApprovalEvents.cs", 52, "Provided", "APPROVAL.PROVIDED"),
         new("apps/tamma-elsa/src/Tamma.Activities/Documents/ApprovalEvents.cs", 55, "EscalationTriggered", "ESCALATION.TRIGGERED"),
         new("apps/tamma-elsa/src/Tamma.Activities/Documents/ApprovalEvents.cs", 56, "EscalationResolved", "ESCALATION.RESOLVED"),
-        new("apps/tamma-elsa/src/Tamma.Activities/Documents/ChannelEvents.cs", 19, "GuidanceRequested", "GUIDANCE.REQUESTED"),
-        new("apps/tamma-elsa/src/Tamma.Activities/Documents/ChannelEvents.cs", 22, "GuidanceProvided", "GUIDANCE.PROVIDED"),
         new("apps/tamma-elsa/src/Tamma.Activities/Documents/DocumentEvents.cs", 32, "ReviewRequested", "DOCUMENT.REVIEW_REQUESTED"),
         new("apps/tamma-elsa/src/Tamma.Activities/Documents/DocumentEvents.cs", 33, "Reviewed", "DOCUMENT.REVIEWED"),
         new("apps/tamma-elsa/src/Tamma.Activities/Documents/DocumentEvents.cs", 34, "RevisionStarted", "DOCUMENT.REVISION_STARTED"),

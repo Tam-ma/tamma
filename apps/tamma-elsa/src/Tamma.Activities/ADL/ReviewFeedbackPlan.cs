@@ -133,7 +133,6 @@ public static class ReviewFeedbackPlan
         {
             task = "review-fix",
             prNumber,
-            instructions = "Address every review thread below. Change only what the comments ask for. Run the tests.",
             files,
         });
     }

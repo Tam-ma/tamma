@@ -683,7 +683,7 @@ public class AcceptanceRequestDeliveryTests
             var tenantContext = new TenantContext();
             if (Guid.TryParse(header, out var tenant)) tenantContext.SetTenantId(tenant);
             var service = new ChannelOutboxService(
-                Store, new NoEvents(), Mock.Of<ITaskAudienceResolver>(),
+                Store, Mock.Of<ITaskAudienceResolver>(),
                 new Mock<IHubContext<OrchestratorChannelHub, IOrchestratorChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
                 new Mock<IHubContext<UserChannelHub, IUserChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
                 NullLogger<ChannelOutboxService>.Instance, Notifier);

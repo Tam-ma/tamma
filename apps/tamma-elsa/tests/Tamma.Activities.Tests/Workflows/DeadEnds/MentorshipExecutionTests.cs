@@ -79,6 +79,29 @@ public class MentorshipExecutionTests
         Script.LoggedEvents.Should().NotContain(EventTypes.MergeCompleted);
     }
 
+    [Test]
+    public async Task The_code_review_gets_the_storys_repository_and_branch()
+    {
+        await RunAsync();
+
+        var review = Script.Inputs["code-review"];
+        review["RepositoryUrl"].Should().Be("acme/shop");
+        review["BranchName"].Should().Be("feature/S-1");
+    }
+
+    [Test]
+    public async Task A_bug_is_debugged_on_the_storys_branch()
+    {
+        Script.StoryTitle = "Bug: login fails";
+        await RunAsync();
+
+        var debugging = Script.Inputs["debugging"];
+        debugging["repositoryUrl"].Should().Be("acme/shop");
+        debugging["branchName"].Should().Be("feature/S-1");
+        debugging["issueDescription"].ToString().Should().Contain("login fails");
+        Script.Inputs.Should().NotContainKey("tdd-cycle");
+    }
+
     // ── harness ──────────────────────────────────────────────────────
 
     private static async Task<List<MentorshipState>> RunAsync()
@@ -90,7 +113,7 @@ public class MentorshipExecutionTests
         repo.Setup(r => r.LogEventAsync(It.IsAny<MentorshipEvent>()))
             .ReturnsAsync((MentorshipEvent e) => { Script.LoggedEvents.Enqueue(e.EventType); return e; });
         repo.Setup(r => r.GetStoryByIdAsync(It.IsAny<string>()))
-            .ReturnsAsync(new Story { Id = "S-1", Title = "Add login", Description = "Users can sign in", Complexity = 2 });
+            .ReturnsAsync(() => new Story { Id = "S-1", Title = Script.StoryTitle, RepositoryUrl = "https://github.com/acme/shop", Description = "Users can sign in", Complexity = 2 });
         repo.Setup(r => r.GetJuniorByIdAsync(It.IsAny<string>()))
             .ReturnsAsync(new JuniorDeveloper { Id = "J-1", Name = "Junior", SkillLevel = 3 });
         repo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>()))
@@ -147,14 +170,18 @@ public class MentorshipExecutionTests
         public static string PlanStatus = "accepted";
         public static CodeReviewWorkflowResult Review = Approved();
         public static SessionStatus SessionStatus = SessionStatus.Active;
+        public static string StoryTitle = "Add login";
         public static readonly ConcurrentQueue<string> LoggedEvents = new();
+        public static readonly ConcurrentDictionary<string, IDictionary<string, object>> Inputs = new();
 
         public static void Reset()
         {
             PlanStatus = "accepted";
             Review = Approved();
             SessionStatus = SessionStatus.Active;
+            StoryTitle = "Add login";
             LoggedEvents.Clear();
+            Inputs.Clear();
         }
 
         private static CodeReviewWorkflowResult Approved()
@@ -169,6 +196,7 @@ public class MentorshipExecutionTests
             {
                 builder.DefinitionId = Id;
                 var seq = new Sequence();
+                seq.Activities.Add(new Inline(ctx => { Inputs[Id] = new Dictionary<string, object>(ctx.WorkflowInput); }));
                 foreach (var (key, value) in Outputs)
                 {
                     var v = value;

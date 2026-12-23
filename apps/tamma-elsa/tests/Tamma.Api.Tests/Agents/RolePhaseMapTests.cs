@@ -82,7 +82,9 @@ public class RolePhaseMapTests
         // desktop-coding — 108 → 109: tester verify-change.
         // prompt audit 2026-12 — 109 → 110: tech_writer review-prose.
         // Story 41-17A — 110 → 111: senior_developer review-diff (the diff review, Review wire).
-        RolePhaseMap.ValidActions.Should().HaveCount(111);
+        // prompts from the store — 111 → 116: developer update-dependencies and revert-change,
+        // tester quarantine-test, devops implement-hosting and diagnose-ci-failure.
+        RolePhaseMap.ValidActions.Should().HaveCount(116);
     }
 
     [Test]

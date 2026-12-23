@@ -49,6 +49,9 @@ internal sealed record ReplyShape
             || (Node(reply, When)?.ToString() is { Length: > 0 } value && (Is is null || Is.Contains(value, StringComparer.OrdinalIgnoreCase)));
     }
 
+    /// <summary>The reader refuses a reply with a field that is not listed; the others ignore it.</summary>
+    public bool RefusesOtherFields { get; init; }
+
     /// <summary>The reader takes a reply without any of its fields.</summary>
     public bool Lenient { get; init; }
 
@@ -142,7 +145,10 @@ internal sealed record ReplyShape
             if (Otherwise.TryGetValue(path, out var otherwise)) field["otherwise"] = otherwise;
             fields[path] = field;
         }
-        return new JsonObject { ["reader"] = Reader, ["fields"] = fields };
+        var shape = new JsonObject { ["reader"] = Reader };
+        if (RefusesOtherFields) shape["extraFields"] = "refused"; // Where it is not said, the file's own word holds: ignored.
+        shape["fields"] = fields;
+        return shape;
     }
 
     /// <summary>Every good reply its rule applies to has it, or one of the fields it may have instead, and is refused without them.</summary>

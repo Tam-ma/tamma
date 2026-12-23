@@ -1,13 +1,19 @@
 # Orchestrator Agent
 
-Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/OrchestratorAgentInstance.cs`). It reads one inbox and answers six kinds of message: acceptance requests, escalations, guidance questions from workflows, runner agents' questions for a person, provider problems, and chat from tenant users. Every answer and every tool call is an event on the tenant's stream.
+Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/OrchestratorAgentInstance.cs`). It reads one inbox and answers five kinds of message: acceptance requests, escalations, runner agents' questions for a person, provider problems, and chat from tenant users. Every answer and every tool call is an event on the tenant's stream.
 
 ## The inbox
 
-- Escalations, guidance questions and chat run one at a time, in order.
-- Acceptance turns run on one worker beside the inbox loop, in the order they arrive, so a long acceptance never holds an escalation or a guidance question behind it. An acceptance item is acknowledged when its turn finishes; one that fails stays unacknowledged and is delivered again.
+- Escalations and chat run one at a time, in order.
+- Acceptance turns run on one worker beside the inbox loop, in the order they arrive, so a long acceptance never holds an escalation behind it. An acceptance item is acknowledged when its turn finishes; one that fails stays unacknowledged and is delivered again.
 - The acceptance turn works on a copy of the conversation. Its new messages are added to the conversation when it ends. It reads the config again under the turn lock, so it runs on the current model.
 - When the agent stops (idle eviction or shutdown), it waits for a running acceptance turn to finish. While a turn runs, the agent does not count as idle.
+
+## Escalations
+
+An escalation is decided with the stored prompt `orchestrator/decide-escalation` (a tenant can override it). It gets the escalation's id, issue, outcome and lineage. If the prompt cannot be read, nothing is decided and the escalation is delivered again.
+
+The reply is one flat JSON object: `routing` `disposition` (`disposition` is `resolved`, `overridden` or `abandoned`, `note` optional) or `routing` `assign-to-role` (`roleWire`, `basis`), each with a `reasoningSummary`. Each field appears once, is text, and belongs to that shape. Any other reply, and any reply of a turn that failed, closes nothing: the escalation goes to the admins, and the reason is in a log warning and in `refusedReply` on the `ORCHESTRATOR.DECISION.MADE` event.
 
 ## An agent's question for a person
 
@@ -80,9 +86,12 @@ Not on the list: `triage-item-cycle` (it trusts the item it is given), `emergenc
 |---|---|---|
 | `ORCHESTRATOR.TOOL.INVOKED` | Each tool call | Tags gain `workflowInstanceId` and `documentId` when a successful call names one (plain ids of up to 64 characters) |
 | `ORCHESTRATOR.WORKFLOW.DISPATCHED` | `workflow_control` started a workflow; recorded before `TOOL.INVOKED` | Tag `workflowInstanceId`; data `workflowName`, `repository`, `initialTask` (the dispatch input, or the whole arguments when there is none, credentials redacted, up to 4000 characters), `correlationId` |
+| `ORCHESTRATOR.DECISION.MADE` (kinds `acceptance`, `escalation`, `chat`) | The Orchestrator decided, assigned or answered | `reason`, one fixed code: `model-decision`, `reply-refused`, `turn-failed`, `assignment-refused`, `spend-cap-reached`, `chat-reply`, `status-answer`, or the rule that decided (such as `human-required`). `transcript`: the id the turn's transcript is kept under. The model's own words are never in the event |
 | `ORCHESTRATOR.DECISION.MADE` (kind `agent_question`) | A runner agent's question was routed | Routing `person` (sent to the main chat) or `unrouted` (nobody can be asked); tag `correlationId` = the agent session |
 | `ORCHESTRATOR.SESSION.HANDED_OFF` | First turn on a new provider or model | See above |
 | `ORCHESTRATOR.SESSION.HANDOFF_FAILED` | The handoff could not be built | See above |
+
+The model's reasoning and note are only in the transcript, which is kept when the organization turned transcripts on (`PUT /api/v1/compliance/transcripts/policy`) and is part of the account export (`llmTranscripts`, by `correlationId`). `ESCALATION.RESOLVED` and `APPROVAL.PROVIDED` follow the same rule: a person's note or feedback is in the event, the Orchestrator's is not.
 
 A new model finds everything about one dispatched workflow by its `workflowInstanceId` tag.
 
