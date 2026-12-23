@@ -523,11 +523,20 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
             .ConfigureAwait(false);
         return mergeResult switch
         {
-            // The merge response is {merged, sha, message} — re-fetch
-            // the PR so callers get the full updated record (state =
-            // Merged, merge SHA reachable via GetPullRequest).
-            PlatformResult<GitHubMergeResultDto>.Ok => await GetPullRequestAsync(
-                request.Owner, request.RepoName, request.PrNumber, ct).ConfigureAwait(false),
+            // Only {merged: true} is a merge. Reading the PR back would not show the difference:
+            // an open PR also has a merge_commit_sha, GitHub's trial merge.
+            PlatformResult<GitHubMergeResultDto>.Ok { Value.Merged: false } => PlatformResult<PullRequest>.FromError(
+                new PlatformError.InvalidRequest("not_mergeable", "GitHub answered without merging the pull request")),
+            // Re-fetch the PR for the full record. The merge answer decides the state and the SHA:
+            // the read can be a moment behind it.
+            PlatformResult<GitHubMergeResultDto>.Ok merged => (await GetPullRequestAsync(
+                request.Owner, request.RepoName, request.PrNumber, ct).ConfigureAwait(false))
+                .Map(pr => pr with
+                {
+                    State = PullRequestState.Merged,
+                    MergeCommitSha = !string.IsNullOrWhiteSpace(merged.Value.Sha) ? merged.Value.Sha
+                        : pr.State == PullRequestState.Merged ? pr.MergeCommitSha : null,
+                }),
             PlatformResult<GitHubMergeResultDto>.Failed failed =>
                 PlatformResult<PullRequest>.FromError(failed.Error),
             PlatformResult<GitHubMergeResultDto>.ServiceUnavailable =>
