@@ -1,4 +1,6 @@
+using Tamma.Api.Authorization;
 using Tamma.Api.Services.Access;
+using Tamma.Core;
 using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -61,6 +63,35 @@ public sealed class WorkItemVisibility(
         || item.CreatedByUserId == viewer
         || item.AssigneeUserId == viewer
         || (await ForAsync(viewer, item.ProjectId))?.Allows(item) != false;
+
+    /// <summary>
+    /// The people who may be given work in a project: the members who can read its repository, or every
+    /// member when it has none. Null means no limit. The assignee picker and every write that sets an
+    /// assignee use this one list. It throws when access cannot be checked.
+    /// </summary>
+    public async Task<IReadOnlySet<Guid>?> AssignableAsync(Guid projectId)
+    {
+#pragma warning disable CS0618 // As in ForAsync: old tests only.
+        if (audience is InitiatorOnlyTaskAudienceResolver)
+            return null;
+#pragma warning restore CS0618
+        if (tenantContext.TenantId is not Guid tenantId || await projects.GetAsync(projectId) is not { } project)
+            return new HashSet<Guid>();
+
+        var people = await audience.EligibleAudienceAsync(
+            new TaskRef(tenantId, null, null, null, RepositoryId: project.RepositoryId), TenantRoleHierarchy.Member);
+        // The resolver answers "everyone" for a repository that is not in the catalogue. The rule for one
+        // person knows that case, so ask it about the first one (the people with the most access come first).
+        if (project.RepositoryId is not null && people.Count > 0
+            && !await CanSeeProjectAsync(people[0].UserId, projectId, project))
+        {
+            if (_failed)
+                throw new TammaError("TRACKER.ACCESS_CHECK_FAILED",
+                    "Could not check who can read this item's repository. Try again.", retryable: true);
+            return new HashSet<Guid>();
+        }
+        return people.Select(p => p.UserId).ToHashSet();
+    }
 
     private async Task<bool> CanSeeProjectAsync(Guid viewer, Guid projectId, ProjectEntity? project)
     {

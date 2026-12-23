@@ -769,7 +769,8 @@ public class TrackerEndpointsTests
         var memberB = Guid.NewGuid();
         var resolver = new TrackerAssigneeResolver(
             new InitiatorOnlyTaskAudienceResolver(),
-            new FakeMemberships([(memberA, "owner"), (memberB, "member")]));
+            new FakeMemberships([(memberA, "owner"), (memberB, "member")]),
+            WorkItemVisibilityTests.Unlimited(_projects, _tenantContext));
 
         var result = await resolver.ResolveAsync(tenant, Guid.NewGuid());
 
@@ -785,7 +786,8 @@ public class TrackerEndpointsTests
         var eligible = Guid.NewGuid();
         var resolver = new TrackerAssigneeResolver(
             new FakeAudienceResolver(audience: [new AudienceMember(eligible, "member")]),
-            new FakeMemberships([(Guid.NewGuid(), "owner")]));
+            new FakeMemberships([(Guid.NewGuid(), "owner")]),
+            WorkItemVisibilityTests.Unlimited(_projects, _tenantContext));
 
         var result = await resolver.ResolveAsync(tenant, Guid.NewGuid());
 

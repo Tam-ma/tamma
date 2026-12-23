@@ -278,6 +278,7 @@ public sealed class TrackerService(
         RequireEstimateCoherence(project, request.Estimate);
         if (request.ParentId is Guid parentId && await GetWorkItemAsync(parentId, viewerUserId) is null)
             throw TrackerHierarchyService.ParentNotFound(parentId);
+        await RequireAssignableAsync(request.AssigneeUserId, current: null, projectId);
 
         var created = await workItems.CreateAsync(new WorkItemEntity
         {
@@ -350,7 +351,10 @@ public sealed class TrackerService(
         if (request.IterationId.TryGet(out var iterationId))
             existing.IterationId = iterationId;
         if (request.AssigneeUserId.TryGet(out var assigneeUserId))
+        {
+            await RequireAssignableAsync(assigneeUserId, existing.AssigneeUserId, existing.ProjectId);
             existing.AssigneeUserId = assigneeUserId;
+        }
         if (request.Estimate.TryGet(out var estimate))
         {
             var project = await projects.GetAsync(existing.ProjectId)
@@ -416,6 +420,23 @@ public sealed class TrackerService(
                     nextSnapshot, fromStatus, toStatus, transactionDb: db, actor: actor));
     }
 
+    /// <summary>
+    /// Refuses an assignee who is not a member or cannot read the project's repository. An assignee sees
+    /// the item, so this also keeps an assignment from giving that away. No assignee, or the one the item
+    /// already has, is always fine.
+    /// </summary>
+    private async Task RequireAssignableAsync(Guid? assignee, Guid? current, Guid projectId)
+    {
+        if (assignee is not Guid person || assignee == current)
+            return;
+        if (await visibility.AssignableAsync(projectId) is { } allowed && !allowed.Contains(person))
+            throw new TammaError(
+                "TRACKER.ASSIGNEE_NOT_ALLOWED",
+                "This person can't be assigned: they are not a member of the organization, or they can't read this item's repository.",
+                retryable: false,
+                severity: TammaErrorSeverity.Low);
+    }
+
     /// <inheritdoc />
     public async Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? viewerUserId, Guid? assigneeUserId, int? ifMatchVersion)
     {
@@ -426,6 +447,7 @@ public sealed class TrackerService(
         RequireVersion(existing.Version, ifMatchVersion, "work item", id);
 
         var fromAssignee = existing.AssigneeUserId;
+        await RequireAssignableAsync(assigneeUserId, fromAssignee, existing.ProjectId);
         existing.AssigneeUserId = assigneeUserId;
         var nextSnapshot = new WorkItemEntity
         {

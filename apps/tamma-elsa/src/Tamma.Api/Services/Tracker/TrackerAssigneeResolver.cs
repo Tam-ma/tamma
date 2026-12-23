@@ -3,6 +3,7 @@ using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Actions;
 using Tamma.Api.Services.PromptStore;
 using Tamma.Core;
+using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Services.Tracker;
@@ -34,7 +35,8 @@ namespace Tamma.Api.Services.Tracker;
 /// </summary>
 public sealed class TrackerAssigneeResolver(
     ITaskAudienceResolver audienceResolver,
-    ITenantMembershipRepository memberships)
+    ITenantMembershipRepository memberships,
+    WorkItemVisibility visibility)
 {
     /// <summary>The resolver answered — Story 39-20's real implementation is live.</summary>
     public const string SourceAudienceResolver = "audience-resolver";
@@ -75,6 +77,24 @@ public sealed class TrackerAssigneeResolver(
         var members = await memberships.ListAllByTenantAsync(tenant);
         return new AssignableResponse(
             WithNames(members.Select(m => (m.UserId, m.Role)).ToList(), names), SourceTenantMembership);
+    }
+
+    /// <summary>
+    /// The people one item can be given to, with the names the whole organization's list shows. Its current
+    /// assignee is in the list too when they can no longer read the repository, marked as not assignable.
+    /// </summary>
+    public async Task<AssignableResponse> ResolveForItemAsync(Guid? tenantId, Guid? callerUserId, WorkItemEntity item)
+    {
+        var everyone = await ResolveAsync(tenantId, callerUserId);
+        if (await visibility.AssignableAsync(item.ProjectId) is not { } allowed)
+            return everyone;
+        return everyone with
+        {
+            Members = everyone.Members
+                .Where(m => allowed.Contains(m.UserId) || m.UserId == item.AssigneeUserId)
+                .Select(m => m with { CanBeAssigned = allowed.Contains(m.UserId) })
+                .ToList(),
+        };
     }
 
     /// <summary>Each person's name. People whose names are the same also get their GitHub login or, without one, the end of

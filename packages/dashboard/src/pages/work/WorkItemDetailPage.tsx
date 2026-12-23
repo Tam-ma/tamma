@@ -484,6 +484,7 @@ export function WorkItemDetailPage(): JSX.Element {
           </div>
 
           <AssigneePicker
+            workItemId={item.id}
             value={item.assigneeUserId}
             disabled={savingField === 'assignee'}
             onChange={(userId) => void handleAssign(userId)}

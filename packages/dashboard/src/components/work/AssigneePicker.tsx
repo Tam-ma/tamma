@@ -1,22 +1,17 @@
 /**
- * AssigneePicker — assignee selector wired to GET /api/work-items/assignable
- * with honest degradation rendering (Story 44-6 AC7 / D10).
- *
- * When `source === 'tenant-membership'`, the list is not
- * narrowed to the repository, and a one-line note says so. When `source === 'audience-resolver'`
- * (post-39-20), renders no note.
+ * AssigneePicker — the people one work item can be given to (GET /api/work-items/assignable
+ * with the item's id): the members who can read its repository, or every member when its project
+ * has none. The current assignee stays in the list even when they can no longer be assigned.
  */
 
-import { useEffect, type JSX } from 'react';
-import type { AssignableResponse } from '../../services/tracker/tracker-api-client.js';
+import { useEffect, useState, type JSX } from 'react';
+import { trackerApi, type AssignableResponse } from '../../services/tracker/tracker-api-client.js';
 import { formatAssigneeName, formatMemberName } from './work-format.js';
-import { useTrackerStore } from '../../stores/tracker/store.js';
 
 export interface AssigneePickerProps {
+  workItemId: string;
   value: string | null;
   onChange: (userId: string | null) => void;
-  /** Optional externally supplied assignable payload (useful in isolated tests/forms). */
-  assignable?: AssignableResponse | null;
   disabled?: boolean;
   label?: string;
   id?: string;
@@ -24,28 +19,39 @@ export interface AssigneePickerProps {
 }
 
 export function AssigneePicker({
+  workItemId,
   value,
   onChange,
-  assignable: externalAssignable,
   disabled = false,
   label = 'Assignee',
   id = 'assignee-picker',
   className = '',
 }: AssigneePickerProps): JSX.Element {
-  const storeAssignable = useTrackerStore((s) => s.assignable);
-  const storeLoading = useTrackerStore((s) => s.assignableLoading);
-  const loadAssignable = useTrackerStore((s) => s.loadAssignable);
-
-  const resolved = externalAssignable !== undefined ? externalAssignable : storeAssignable;
+  const [assignable, setAssignable] = useState<AssignableResponse | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (externalAssignable === undefined && !storeAssignable && !storeLoading) {
-      void loadAssignable();
-    }
-  }, [externalAssignable, storeAssignable, storeLoading, loadAssignable]);
+    let current = true;
+    const load = async (): Promise<void> => {
+      setAssignable(null);
+      setFailed(false);
+      try {
+        const people = await trackerApi.getAssignable(workItemId);
+        if (current) setAssignable(people);
+      } catch {
+        if (current) setFailed(true);
+      }
+    };
+    void load();
+    return () => {
+      current = false;
+    };
+  }, [workItemId]);
 
-  const members = resolved?.members ?? [];
-  const source = resolved?.source;
+  const members = (assignable?.members ?? []).filter(
+    (m) => m.canBeAssigned !== false || m.userId === value,
+  );
+  const withoutAccess = members.some((m) => m.userId === value && m.canBeAssigned === false);
 
   return (
     <div className={className} data-testid="assignee-picker">
@@ -66,7 +72,7 @@ export function AssigneePicker({
         <option value="">Unassigned</option>
         {/* Without this, an assignee who is not in the list would read as "Unassigned". */}
         {value && !members.some((m) => m.userId === value) && (
-          <option value={value}>{formatAssigneeName(value, resolved, storeLoading)}</option>
+          <option value={value}>{formatAssigneeName(value, assignable, !failed)}</option>
         )}
         {members.map((m) => (
           <option key={m.userId} value={m.userId}>
@@ -75,13 +81,14 @@ export function AssigneePicker({
         ))}
       </select>
 
-      {source === 'tenant-membership' && (
+      {(failed || withoutAccess) && (
         <p
-          data-testid="assignee-source-note"
+          data-testid="assignee-note"
           className="mt-1 text-xs text-amber-700 dark:text-amber-300"
         >
-          This list is everyone in your organization, including people who may not have access to this
-          repository.
+          {failed
+            ? 'The list of people could not be loaded. Reload the page to try again.'
+            : 'This person can no longer read the repository.'}
         </p>
       )}
     </div>

@@ -494,7 +494,9 @@ public sealed record WorkItemListResponse(
 public sealed record AssignableMemberResponse(
     [property: JsonPropertyName("userId")] Guid UserId,
     [property: JsonPropertyName("role")] string Role,
-    [property: JsonPropertyName("name")] string? Name);
+    [property: JsonPropertyName("name")] string? Name,
+    // False only for an item's current assignee who can no longer read its repository.
+    [property: JsonPropertyName("canBeAssigned")] bool CanBeAssigned = true);
 
 /// <summary>
 /// GET /api/work-items/assignable envelope. <see cref="Source"/> is AC6's
