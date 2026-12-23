@@ -157,7 +157,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var deliveryDefId = builder.WithVariable<string>("DeliveryWorkflowDefinitionId", "").Persisted();
         var deliveryRepository = builder.WithVariable<string>("DeliveryRepository", "").Persisted();
         // The repository the document is about, saved with it: who may read it follows from this name.
-        var documentRepository = builder.WithVariable<string>("DocumentRepository", "").Persisted();
+        var documentRepository = builder.WithVariable<string?>("DocumentRepository", null).Persisted();
         var deliveryIssueNumber = builder.WithVariable<int>("DeliveryIssueNumber", 0).Persisted();
         var deliveryResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
 
@@ -225,7 +225,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             EventType = new(DocumentEvents.RulesFallback),
             DocumentType = new(ctx => ReadResolved(resolvedRulesJson.Get(ctx))?.DocumentTypeKey ?? ""),
             IssueId = new(ctx => ctx.GetInput<string>("issueId") ?? ""),
-            Repository = new(ctx => FirstNonEmpty(ctx.GetInput<string>("documentRepository"), ctx.GetInput<string>("repository"))),
+            Repository = new(ctx => ReadRepository(ctx.GetInput<string>("documentRepository"), ctx.GetInput<string>("repository"))),
             CorrelationId = new(ctx => ctx.GetInput<string>("correlationId") ?? ""),
             TenantId = new(ctx => ctx.GetInput<string>("tenantId") ?? ""),
             Detail = new(ctx => ReadResolved(resolvedRulesJson.Get(ctx))?.FallbackReason ?? ""),
@@ -300,7 +300,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 // Story 39-13 (D5) — optional pre-ACCEPT delivery spec (default "" = skip).
                 deliveryDefId.Set(ctx, ctx.GetInput<string>("deliveryWorkflowDefinitionId") ?? "");
                 deliveryRepository.Set(ctx, ctx.GetInput<string>("repository") ?? "");
-                documentRepository.Set(ctx, FirstNonEmpty(ctx.GetInput<string>("documentRepository"), ctx.GetInput<string>("repository")));
+                documentRepository.Set(ctx, ReadRepository(ctx.GetInput<string>("documentRepository"), ctx.GetInput<string>("repository")));
                 deliveryIssueNumber.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 sessionId.Set(ctx, sid.ToString());
                 currentRound.Set(ctx, 0);
@@ -1265,7 +1265,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
     private static EmitDocumentEventActivity DocEvent(
         string id, string name, string eventType,
         Variable<string> docId, Variable<string> docType, Variable<int> round,
-        Variable<string> issueId, Variable<string> documentRepository, Variable<string> corr, Variable<string> session, Variable<string> tenant,
+        Variable<string> issueId, Variable<string?> documentRepository, Variable<string> corr, Variable<string> session, Variable<string> tenant,
         string detail)
     {
         var e = new EmitDocumentEventActivity
@@ -1289,7 +1289,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
     private static EmitDocumentEventActivity TerminalEmit(
         string id, string name, string eventType,
         Variable<string> docId, Variable<string> docType, Variable<int> round,
-        Variable<string> issueId, Variable<string> documentRepository, Variable<string> corr, Variable<string> session, Variable<string> tenant,
+        Variable<string> issueId, Variable<string?> documentRepository, Variable<string> corr, Variable<string> session, Variable<string> tenant,
         Variable<string> outcome, string detail)
     {
         var e = new EmitDocumentEventActivity
@@ -1366,7 +1366,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
     /// </summary>
     private static PersistDocumentInstanceActivity PersistDoc(
         string id, string name,
-        Variable<string> envelopeJson, Variable<string>? eventId, Variable<string> tenantId, Variable<string> documentRepository)
+        Variable<string> envelopeJson, Variable<string>? eventId, Variable<string> tenantId, Variable<string?> documentRepository)
     {
         var p = new PersistDocumentInstanceActivity
         {
@@ -1592,6 +1592,14 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             return null;
         }
     }
+
+    /// <summary>
+    /// The repository the document is about: empty when the caller says it has none, null when the caller
+    /// passed neither input. Then nobody can tell, and only admins and owners read the document.
+    /// </summary>
+    internal static string? ReadRepository(string? documentRepository, string? repository) =>
+        FirstNonEmpty(documentRepository, repository) is { Length: > 0 } name ? name
+            : documentRepository is null && repository is null ? null : "";
 
     private static string FirstNonEmpty(params string?[] values)
         => values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? "";

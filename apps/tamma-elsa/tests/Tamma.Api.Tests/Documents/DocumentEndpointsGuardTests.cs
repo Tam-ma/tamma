@@ -2,6 +2,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
 using NUnit.Framework;
 using Tamma.Api.Endpoints;
 using Tamma.Core.Documents;
@@ -196,6 +197,23 @@ public class DocumentEndpointsGuardTests
         root.GetProperty("id").GetGuid().Should().Be(docId);
         root.GetProperty("revision").GetInt32().Should().Be(2);
         root.GetProperty("status").GetString().Should().Be("accepted");
+    }
+
+    [Test]
+    public async Task PersistFromEngine_ADocumentAlreadyDecided_Returns409()
+    {
+        var envelope = DocumentTestData.DecompositionEnvelope("acme/web#7", DocumentState.Rejected);
+        var repo = new Mock<IDocumentInstanceRepository>();
+        repo.Setup(r => r.InsertAsync(It.IsAny<Guid>(), It.IsAny<DocumentEnvelope>(), It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+            .ThrowsAsync(new Tamma.Core.TammaError(DocumentInstanceRepository.AlreadyDecided, "already 'accepted'"));
+
+        var result = await DocumentEndpoints.PersistFromEngine(
+            new PersistDocumentRequest(DocumentJson.Serialize(envelope), null, "acme/web"), repo.Object,
+            new DocumentTestData.FakeTenantContext(Guid.NewGuid()), CancellationToken.None);
+
+        StatusOf(result).Should().Be(StatusCodes.Status409Conflict);
+        ErrorOf(result).Should().Be("DOCUMENT.STORE.ALREADY_DECIDED");
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────

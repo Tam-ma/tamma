@@ -51,9 +51,9 @@ In a person's chat, everything the agent reads is checked against that person's 
 
 - **Its repository is known** (saved with the document, or named by its issue id or its event): people who may read that repository. If several are named, the person must be able to read all of them.
 - **It has no repository**: every member of the organization.
-- **It can't be told** (the event is missing or unreadable, or the id was made from a repository name that can't be read back): admins and owners.
+- **It can't be told** (nothing recorded says which one, or that there is none; or the id was made from a repository name that can't be read back): admins and owners.
 
-A run belongs to the repository in its own start record (`CHAT.WORKFLOW.INITIATED` or `ORCHESTRATOR.WORKFLOW.DISPATCHED`, by run id). A run with no start record, an event with no repository, and provider diagnostics are for admins and owners. A decision needs a stored document. If access cannot be checked, nothing is read.
+A run belongs to the repository in its own start record (`CHAT.WORKFLOW.INITIATED` or `ORCHESTRATOR.WORKFLOW.DISPATCHED`, by run id). A run started by a GitHub event, a schedule or the main loop has no such record: then the person must be able to read every repository its own events name, and when they name none, or one can't be told, it is for admins and owners. So are events with no repository and provider diagnostics. A decision needs a stored document. If access cannot be checked, nothing is read.
 
 When a person's repository access changes, their chat session starts afresh on the next message: the recent events, the handoff and the tool results are read again. The messages they see in the chat stay. Credentials in events and logs are masked before the model reads them, and a tool that fails says so in fixed words.
 

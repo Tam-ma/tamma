@@ -206,6 +206,20 @@ public class AcceptanceRequestDeliveryTests
         data.GetProperty("detail").GetString().Should().Contain("no tenant");
     }
 
+    [TestCase(null, null)]
+    [TestCase("", "")]
+    [TestCase("acme/shop", "acme/shop")]
+    public async Task TheDocumentIsSavedWithTheRepositoryTheCallerPassed_AndWithNoneWhenTheKeyIsMissing(string? passed, string? saved)
+    {
+        var api = new FakeApi();
+        await using var provider = await BuildHostAsync(api);
+
+        await StartAsync(provider, Tenant, passed);
+        await ElsaRuntimeHarness.UntilAsync(() => api.Store.Rows.Any(), "the stored acceptance request", TimeSpan.FromSeconds(30));
+
+        api.SavedRepositories().Should().NotBeEmpty("the document is saved before anyone is asked").And.OnlyContain(r => r == saved);
+    }
+
     [Test]
     public async Task ADocumentThatCannotBeSaved_IsNotSentForADecision()
     {
@@ -507,23 +521,25 @@ public class AcceptanceRequestDeliveryTests
             "the outbox replays in id order, and a later run's request sorts after an earlier run's");
     }
 
-    private static async Task<string> StartAsync(IServiceProvider provider, string tenantId)
+    private static async Task<string> StartAsync(IServiceProvider provider, string tenantId, string? documentRepository = null)
     {
+        var input = new Dictionary<string, object>
+        {
+            ["producerRole"] = "senior_developer",
+            ["producerAction"] = "decompose-issue",
+            ["producerVariablesJson"] = "{\"workItemJson\":\"x\"}",
+            ["documentType"] = "decomposition",
+            ["issueId"] = "acme/shop#7",
+            ["correlationId"] = "acme/shop#7",
+            ["acceptanceRulesJson"] = "",
+            ["tenantId"] = tenantId,
+        };
+        if (documentRepository is not null) input["documentRepository"] = documentRepository;
         var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync();
         await client.CreateAndRunInstanceAsync(new Elsa.Workflows.Runtime.Messages.CreateAndRunWorkflowInstanceRequest
         {
             WorkflowDefinitionHandle = Elsa.Workflows.Models.WorkflowDefinitionHandle.ByDefinitionId("document-lifecycle"),
-            Input = new Dictionary<string, object>
-            {
-                ["producerRole"] = "senior_developer",
-                ["producerAction"] = "decompose-issue",
-                ["producerVariablesJson"] = "{\"workItemJson\":\"x\"}",
-                ["documentType"] = "decomposition",
-                ["issueId"] = "acme/shop#7",
-                ["correlationId"] = "acme/shop#7",
-                ["acceptanceRulesJson"] = "",
-                ["tenantId"] = tenantId,
-            },
+            Input = input,
         });
         return client.WorkflowInstanceId;
     }
@@ -651,6 +667,12 @@ public class AcceptanceRequestDeliveryTests
             lock (_bodies) return ElsaRuntimeHarness.EventsIn(_bodies).ToList();
         }
 
+        private readonly ConcurrentQueue<string> _documents = new();
+
+        /// <summary>The repository of each document sent to the store; null when it was not said.</summary>
+        public List<string?> SavedRepositories() => _documents
+            .Select(d => JsonDocument.Parse(d).RootElement.TryGetProperty("repository", out var r) ? r.GetString() : null).ToList();
+
         public List<string?> EventTypes() => Events().Select(e => e.GetProperty("eventType").GetString()).ToList();
 
         public JsonElement Event(string type) => Events().Single(e => e.GetProperty("eventType").GetString() == type);
@@ -662,6 +684,7 @@ public class AcceptanceRequestDeliveryTests
             var path = request.RequestUri?.AbsolutePath ?? "";
             if (path == "/api/engine/channel/outbox/acceptance-request")
                 return await OutboxAsync(request, body);
+            if (path == "/api/engine/documents") _documents.Enqueue(body);
             if (path == "/api/engine/documents" && DocumentsStatus != HttpStatusCode.OK)
                 return Json(DocumentsStatus, "{\"error\":\"forbidden\"}");
             if (path.StartsWith("/api/documents/issues/", StringComparison.Ordinal))

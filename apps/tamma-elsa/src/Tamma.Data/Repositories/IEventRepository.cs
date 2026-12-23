@@ -229,6 +229,14 @@ public interface IEventRepository
             .ConfigureAwait(false)).Events;
 
     /// <summary>
+    /// What all the events of one workflow run say in the given fields, each distinct answer once, with no
+    /// row limit. An event is the run's own when its tag <c>workflowInstanceId</c> or <c>correlationId</c>
+    /// is the run's id. A side that is not a JSON object comes back as it is.
+    /// </summary>
+    Task<IReadOnlyList<EventFields>> ListRunFieldsAsync(Guid tenantId, string runId, string[] fields, CancellationToken ct = default) =>
+        throw new NotSupportedException("ListRunFieldsAsync reads only through the tenant-scoped EventRepository.");
+
+    /// <summary>
     /// Every event of one organization and one type whose tag <paramref name="tag"/> is
     /// <paramref name="value"/>, newest first. The default implementation pages through
     /// <see cref="QueryEventsAsync"/>; <c>EventRepository</c> asks the database for exactly these rows.
@@ -322,12 +330,15 @@ public interface IEventRepository
         => Task.FromResult(0);
 }
 
+/// <summary>The asked-for fields of an event's tags and data, as JSON.</summary>
+public sealed record EventFields(string Tags, string Data);
+
 /// <summary>Which events to look for.</summary>
 public sealed record EventSearch(
     string? Type = null, bool TypeIsPrefix = false, string? CorrelationId = null, string? Actor = null, DateTimeOffset? From = null);
 
 /// <summary>
-/// Who reads: events of another person, and those that name a hidden repository (lower case), are not
-/// theirs. Without <paramref name="ReadsUnnamed"/>, nor are those that name none.
+/// Who reads: events tagged as another person's, and those tagged with a hidden repository (lower case),
+/// are not theirs.
 /// </summary>
-public sealed record EventReader(Guid UserId, bool ReadsUnnamed, IReadOnlyList<string> HiddenRepositories);
+public sealed record EventReader(Guid UserId, IReadOnlyList<string> HiddenRepositories);

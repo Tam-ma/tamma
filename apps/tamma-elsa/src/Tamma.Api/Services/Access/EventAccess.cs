@@ -36,10 +36,12 @@ public sealed class EventAccess(IRepoAccessEvaluator access, IEventRepository ev
     }
 
     /// <summary>What the event says: the repositories it names, none, or that it can't be told.</summary>
-    public static RepositoryScope ScopeOf(DomainEvent evt)
+    public static RepositoryScope ScopeOf(DomainEvent evt) => ScopeOf(evt.Tags, evt.Data);
+
+    private static RepositoryScope ScopeOf(string? tagsJson, string? dataJson)
     {
-        if (!IsObject(evt.Tags) || !IsObject(evt.Data)) return RepositoryScope.Unknown;
-        var (tags, data) = (ChatHistoryProjection.ParseObject(evt.Tags), ChatHistoryProjection.ParseObject(evt.Data));
+        if (!IsObject(tagsJson) || !IsObject(dataJson)) return RepositoryScope.Unknown;
+        var (tags, data) = (ChatHistoryProjection.ParseObject(tagsJson), ChatHistoryProjection.ParseObject(dataJson));
         if (RepositoriesOf(tags, data) is { Count: > 0 } names) return new RepositoryScope(names);
         foreach (var map in new[] { tags, data })
         {
@@ -66,6 +68,7 @@ public sealed class EventAccess(IRepoAccessEvaluator access, IEventRepository ev
     }
 
     private static readonly string[] RepositoryKeys = ["repository", "repo", "repoKey", "repoFullName"];
+    private static readonly string[] ScopeKeys = [.. RepositoryKeys, "issueId"];
 
     /// <summary>Whether the person is an admin or owner: what names no repository is theirs to read.</summary>
     public Task<bool> CanReadUnnamedAsync(Guid viewer, Guid tenantId, CancellationToken ct) =>
@@ -91,7 +94,7 @@ public sealed class EventAccess(IRepoAccessEvaluator access, IEventRepository ev
         Guid viewer, Guid tenantId, EventSearch search, long? cursor, int limit, CancellationToken ct)
     {
         var scope = await DocumentAccess.CheckedAsync(() => access.GetReadScopeAsync(viewer, tenantId, ct)).ConfigureAwait(false);
-        var reader = new EventReader(viewer, scope?.ReadsUnnamed ?? true, scope?.HiddenRepositories ?? []);
+        var reader = new EventReader(viewer, scope?.HiddenRepositories ?? []);
         var readable = new List<DomainEvent>();
         while (true)
         {
@@ -112,16 +115,26 @@ public sealed class EventAccess(IRepoAccessEvaluator access, IEventRepository ev
     /// Whether the person may read a workflow run, for every place that shows one. The engine's own read
     /// knows no organization or person, so the repository is the one in the run's own start record, looked
     /// up by the run's id in this organization. A start without a repository is for the person who started
-    /// it, admins and owners. Without a start record, only admins and owners read it, and only when this
-    /// organization's events name the run.
+    /// it, admins and owners.
+    /// <para>A run started by a GitHub event, a schedule or the main loop has no start record. Then all of
+    /// its own events count: the person needs access to every repository they name. When they name none, or
+    /// one of them can't be told, it is for admins and owners. A run no event of this organization names is
+    /// nobody's to read.</para>
     /// </summary>
     public Task<bool> CanReadRunAsync(Guid viewer, Guid tenantId, string instanceId, CancellationToken ct) =>
         DocumentAccess.CheckedAsync(async () =>
         {
             var starts = await StartsOfAsync(events, tenantId, instanceId).ConfigureAwait(false);
             if (starts.Count == 0)
-                return await CanReadUnnamedAsync(viewer, tenantId, ct).ConfigureAwait(false)
-                    && (await events.QueryEventsAsync(tenantId, null, false, instanceId, null, null, null, null, 1, false).ConfigureAwait(false)).Events is { Count: > 0 };
+            {
+                var said = await events.ListRunFieldsAsync(tenantId, instanceId, ScopeKeys, ct).ConfigureAwait(false) ?? [];
+                if (said.Count == 0) return false;
+                var scopes = said.Select(e => ScopeOf(e.Tags, e.Data)).ToList();
+                var names = scopes.SelectMany(s => s.Names).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                return names.Count == 0 || scopes.Any(s => s.CannotTell)
+                    ? await CanReadUnnamedAsync(viewer, tenantId, ct).ConfigureAwait(false)
+                    : await CanReadAllAsync(viewer, tenantId, names, ct).ConfigureAwait(false);
+            }
 
             var repositories = starts.SelectMany(RepositoriesOf).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (repositories.Count > 0)

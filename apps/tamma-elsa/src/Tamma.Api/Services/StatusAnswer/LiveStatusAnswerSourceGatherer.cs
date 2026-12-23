@@ -939,7 +939,8 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             var (rows, _) = await _events.QueryEventsAsync(
                 request.TenantId, type: null, typeIsPrefix: false, correlationId: workflowInstanceId, actor: null, from: null,
                 to: null, cursor: null, limit: StatusAnswerPolicy.TargetedEventRows, includeTotal: false).ConfigureAwait(false);
-            var named = false;
+            // A person who may read the run got that from its own records above.
+            var named = Viewer(request) is not null;
             foreach (var evt in (rows ?? []).Concat(await EventAccess.StartsOfAsync(_events, request.TenantId, workflowInstanceId).ConfigureAwait(false)))
             {
                 named = true;

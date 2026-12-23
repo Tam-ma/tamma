@@ -99,6 +99,7 @@ public sealed partial class DocumentAccessTests
 
         _document = Document(Restricted);
         _unnamed = Document(NoRepository);
+        _unnamed.Repository = "";
         _documents = [_document, _unnamed, Document($"{Restricted}#task-creation", $$"""{"tasks":[{"id":"A","title":"{{Secret}}"}]}""")];
         _rig.Documents.Setup(d => d.GetByIdAsync(Tenant, It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid _, Guid id, CancellationToken _) => _documents.FirstOrDefault(d => d.Id == id));
@@ -128,6 +129,11 @@ public sealed partial class DocumentAccessTests
                         && (correlation is null || e.Tags.Contains($"\"correlationId\":\"{correlation}\""))
                         && (before is null || e.SequenceNumber < before))
                     .OrderByDescending(e => e.SequenceNumber).Take(limit).ToList(), (int?)null));
+        // What the database query answers: the asked-for fields of every event of the run.
+        _rig.Events.Setup(e => e.ListRunFieldsAsync(Tenant, It.IsAny<string>(), It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, string run, string[] fields, CancellationToken _) => _events
+                .Where(e => e.Tags.Contains($"\"correlationId\":\"{run}\"") || e.Tags.Contains($"\"workflowInstanceId\":\"{run}\""))
+                .Select(e => new EventFields(Only(e.Tags, fields), Only(e.Data, fields))).Distinct().ToList());
         _rig.Events.Setup(e => e.QueryAsync(It.IsAny<Guid?>(), It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<int>()))
             .ReturnsAsync((Guid? _, string? type, int? _, int _) => _events.Where(e => e.Type == type).ToList());
 
@@ -137,6 +143,9 @@ public sealed partial class DocumentAccessTests
         _diagnostics.Setup(d => d.QueryAsync(It.IsAny<DiagnosticsFilter>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(([new ProviderDiagnostic { ProviderKey = "made-up", ErrorMessage = "provider text" }], 1));
     }
+
+    private static string Only(string json, string[] fields) => JsonSerializer.Serialize(
+        JsonDocument.Parse(json).RootElement.EnumerateObject().Where(p => fields.Contains(p.Name)).ToDictionary(p => p.Name, p => p.Value));
 
     private DomainEvent Event(string type, object tags, object data) => new()
     {
@@ -272,6 +281,7 @@ public sealed partial class DocumentAccessTests
         var evt = Event("DOCUMENT.PRODUCED.SUCCESS", new { repository = "ACME/vault" }, new { });
         _rig.Events.Setup(e => e.GetByIdAsync(evt.Id)).ReturnsAsync(evt);
         _unnamed.CorrelatingEventId = evt.Id;
+        _unnamed.Repository = null;
         (await Get(Outsider)).Status.Should().Be(404);
         (await Get(Granted)).Status.Should().Be(200);
     }

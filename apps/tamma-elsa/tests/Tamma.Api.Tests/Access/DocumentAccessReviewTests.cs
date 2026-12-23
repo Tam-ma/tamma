@@ -85,7 +85,8 @@ public sealed partial class DocumentAccessTests
     [TestCase("roadmap:acme-vault:q1", "https://github.com/acme/vault.git", false, true)]
     [TestCase("backlog:acme-vault:q1", null, false, false)]
     [TestCase("sprint:acme-vault:q1", "vault", false, false)]
-    [TestCase("backlog:_:q1", null, true, true)]
+    [TestCase("backlog:_:q1", "", true, true)]
+    [TestCase("TAM-90", null, false, false)]
     [TestCase("TAM-90", "", true, true)]
     public async Task A_document_of_a_generated_id_follows_the_repository_saved_with_it(
         string issueId, string? repository, bool outsiderReads, bool grantedReads)
@@ -188,16 +189,44 @@ public sealed partial class DocumentAccessTests
         (await Page("wf-vault", Granted)).Status.Should().Be(200);
     }
 
-    [Test]
-    public async Task A_run_without_a_start_record_is_for_admins_only()
+    /// <summary>A run started by a GitHub event, a schedule or the main loop has no start record.</summary>
+    [TestCase("loop", false, true)]
+    [TestCase("open", true, true)]
+    [TestCase("oldest names the vault", false, true)]
+    [TestCase("names none", false, false)]
+    [TestCase("one can't be told", false, false)]
+    public async Task A_run_without_a_start_record_follows_every_repository_its_events_name(string which, bool outsiderReads, bool grantedReads)
     {
-        _events.Add(Event("DOCUMENT.ACCEPTED", new { issueId = "acme/open#2", correlationId = "wf-unknown" }, new { }));
-
-        foreach (var (person, allowed) in new[] { (Outsider, false), (Granted, false), (Admin, true) })
+        void Add(object tags, object data) => _events.Add(Event("AGENT.STEP.SUCCESS", tags, data));
+        const string Run = "wf-loop";
+        switch (which)
         {
-            (await ToolAsync("workflow_control", new { verb = "inspect", instanceId = "wf-unknown" }, person)).Success.Should().Be(allowed);
-            (await SendAsync(ChatEndpoints.GetSource, Signed(person), new() { ["kind"] = "run", ["id"] = "wf-unknown" })).Status.Should().Be(allowed ? 200 : 404);
+            case "loop":
+                Add(new { workflowInstanceId = Run, issueId = "Acme/Vault#7" }, new { });
+                Add(new { workflowInstanceId = Run }, new { step = 1 });
+                break;
+            case "open":
+                Add(new { workflowInstanceId = Run }, new { repository = "acme/open" });
+                break;
+            case "oldest names the vault":
+                Add(new { correlationId = Run }, new { repository = "acme/vault" });
+                for (var i = 0; i < 250; i++) Add(new { workflowInstanceId = Run, repository = "acme/open" }, new { });
+                break;
+            case "names none":
+                Add(new { workflowInstanceId = Run }, new { });
+                break;
+            default:
+                Add(new { workflowInstanceId = Run, repository = "acme/open" }, new { });
+                Add(new { workflowInstanceId = Run, issueId = "backlog:acme-vault:q1" }, new { });
+                break;
         }
+
+        foreach (var (person, allowed) in new[] { (Outsider, outsiderReads), (Granted, grantedReads), (Admin, true) })
+        {
+            (await ToolAsync("workflow_control", new { verb = "inspect", instanceId = Run }, person)).Success.Should().Be(allowed);
+            (await SendAsync(ChatEndpoints.GetSource, Signed(person), new() { ["kind"] = "run", ["id"] = Run })).Status.Should().Be(allowed ? 200 : 404);
+        }
+        (await ToolAsync("workflow_control", new { verb = "inspect", instanceId = "wf-nobody-knows" }, Admin)).Success.Should().BeFalse();
     }
 
     [Test]

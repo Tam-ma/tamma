@@ -19,6 +19,9 @@ public class DocumentInstanceRepository(
     ITenantDbContextFactory tenantDbFactory,
     ITenantContext tenantContext) : IDocumentInstanceRepository
 {
+    /// <summary>The error code for writing a document that was already decided or superseded.</summary>
+    public const string AlreadyDecided = "DOCUMENT.STORE.ALREADY_DECIDED";
+
     private static readonly string[] Undecided =
         [DocumentInstanceStatus.Draft.ToWire(), DocumentInstanceStatus.Validated.ToWire(), DocumentInstanceStatus.InReview.ToWire()];
 
@@ -109,11 +112,18 @@ public class DocumentInstanceRepository(
 
         // The lifecycle saves a document before it asks for a decision, and again when it is decided.
         // The second write moves the row's status and event; its body and lineage are the first one's.
-        // A document that was already decided or superseded is never rewritten: the insert below fails.
+        // A document that was already decided or superseded is never rewritten.
         if (await db.Documents.IgnoreQueryFilters()
-                .FirstOrDefaultAsync(d => d.Id == envelope.Id && d.TenantId == tenantId, ct) is { } saved
-            && Undecided.Contains(saved.Status))
+                .FirstOrDefaultAsync(d => d.Id == envelope.Id && d.TenantId == tenantId, ct) is { } saved)
         {
+            if (!Undecided.Contains(saved.Status))
+                throw new TammaError(
+                    AlreadyDecided,
+                    $"Document '{envelope.Id}' is already '{saved.Status}' and is not written again.",
+                    new Dictionary<string, object?> { ["documentId"] = envelope.Id, ["status"] = saved.Status },
+                    retryable: false,
+                    severity: TammaErrorSeverity.High);
+
             saved.Status = DocumentInstanceStatusExtensions.FromState(envelope.State).ToWire();
             saved.CorrelatingEventId = correlatingEventId ?? saved.CorrelatingEventId;
             saved.Repository ??= repository;

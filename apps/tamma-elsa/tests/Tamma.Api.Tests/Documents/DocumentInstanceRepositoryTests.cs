@@ -134,7 +134,9 @@ public class DocumentInstanceRepositoryTests
         DocumentTestData.SameJson(row.BodyJson, saved.BodyJson).Should().BeTrue();
 
         var act = async () => await repo.InsertAsync(tenant, waiting with { State = DocumentState.Rejected }, null, CancellationToken.None);
-        await act.Should().ThrowAsync<DbUpdateException>("a decided document is never rewritten");
+        (await act.Should().ThrowAsync<TammaError>("a decided document is never rewritten")).Which.Code
+            .Should().Be(DocumentInstanceRepository.AlreadyDecided);
+        (await repo.GetByIdAsync(tenant, waiting.Id, CancellationToken.None))!.Status.Should().Be("accepted");
     }
 
     [Test]

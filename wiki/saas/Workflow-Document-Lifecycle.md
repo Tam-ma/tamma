@@ -87,7 +87,7 @@ A review never goes back to the provider that produced the work when another one
 | `validationContextJson` | string | Optional context for cross-document checks |
 | `reviewWorkflowDefinitionId` | string | Optional; default `document-review` |
 | `deliveryWorkflowDefinitionId`, `repository`, `issueNumber` | | Optional pre-accept delivery |
-| `documentRepository` | string | Optional. Full name (`owner/repo`) of the repository the document is about, saved with the document and its events; empty when it has none |
+| `documentRepository` | string | Optional. Full name (`owner/repo`) of the repository the document is about, saved with the document and its events; empty when it has none. Without it, `repository` counts. A caller that passes neither key leaves it unknown, and only admins and owners read the document |
 | `sessionId`, `parentDocumentId` | | Optional |
 
 ## Outputs

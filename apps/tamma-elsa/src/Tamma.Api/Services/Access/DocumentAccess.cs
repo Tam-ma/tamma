@@ -177,12 +177,13 @@ public sealed class DocumentAccess(ITaskAudienceResolver audience, IEventReposit
     private async Task<RepositoryScope> ScopeOfAsync(DocumentInstance document)
     {
         var own = RepositoryNames.Scope(document.Repository, document.IssueId);
-        // An empty name says the run that wrote it had no repository; no name says it was not recorded.
+        // An empty name says the run that wrote it had no repository. No name says that was not recorded:
+        // then the event must name one, or nobody can tell.
         if (own.Names.Count > 0 || document.Repository is not null) return own;
-        if (document.CorrelatingEventId is not Guid eventId) return own;
+        if (document.CorrelatingEventId is not Guid eventId) return RepositoryScope.Unknown;
         if (!_eventScopes.TryGetValue(eventId, out var said))
             _eventScopes[eventId] = said = await events.GetByIdAsync(eventId).ConfigureAwait(false) is { } evt
                 ? EventAccess.ScopeOf(evt) : RepositoryScope.Unknown;
-        return said.Names.Count > 0 || said.CannotTell ? said : own;
+        return said.Names.Count > 0 ? said : RepositoryScope.Unknown;
     }
 }

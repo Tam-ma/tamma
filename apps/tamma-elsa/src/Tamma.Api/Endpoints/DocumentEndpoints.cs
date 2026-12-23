@@ -179,6 +179,10 @@ public static class DocumentEndpoints
                 $"/api/documents/{row.Id}",
                 new { id = row.Id, revision = row.Revision, status = row.Status });
         }
+        catch (TammaError err) when (err.Code == DocumentInstanceRepository.AlreadyDecided)
+        {
+            return Results.Conflict(new { error = err.Code, detail = err.Message });
+        }
         catch (TammaError err)
         {
             return Results.BadRequest(new { error = err.Code, detail = err.Message });
