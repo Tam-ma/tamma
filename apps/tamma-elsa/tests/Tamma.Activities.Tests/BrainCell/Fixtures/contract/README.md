@@ -7,6 +7,8 @@ engine 18 ones (`merge_pull_request`, `forge.pr.checks.wait`, `preview.teardown`
 engine 19 ones (`local_flow.run`, `local_flows`), which tamma-brain still has to take over. It lists what a cell may send the gateway and the gateway passes to the
 client unchanged, and the receipts and answers that come back. The gateway, Elsa and Desktop each check it in their own CI.
 
+A `read_only` step's `allowed_tools` has only `read`, `grep`, `glob`, `bash`, `git_read`, `forge_read` and `tracker_read`.
+
 For `read_only`, update the gateway first: it holds back such a step from a client that did not declare `read_only_steps`, since
 on `/workflows/next-step`, `/workflows/respond` and `/workflows/active` the cell does not know the client's capabilities.
 The same goes for the engine 18 and 19 calls: it holds back a step with `merge_pull_request` or `forge.pr.checks.wait` from a client
