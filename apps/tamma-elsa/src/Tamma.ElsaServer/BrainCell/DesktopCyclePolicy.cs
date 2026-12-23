@@ -221,6 +221,8 @@ public sealed record DesktopCycleState
 ///   step not done (needs_revision / failed) → the stage that can fix it, with what failed
 ///   same stage out of attempts (<see cref="MaxRetriesFor(DesktopCycleState, string)"/>) → back to plan with the failure history
 ///     (a plan step or a delivery action that keeps failing asks the person directly)
+///   a delivery whose change is no longer the verified one (needs_revision) → verify, on the verify
+///     budget, then sync, review and delivery again; out of that budget → ask the person
 ///   out of attempts again after that re-plan → ask the person (await_human); the answer goes
 ///     into the next brief, the counters start over, and the cycle carries on
 ///   blocked → ask the person, carry on from the answer
@@ -250,6 +252,16 @@ public static class DesktopCyclePolicy
     /// answer was the same as the one they answered.</summary>
     public const string SameResultAfterAnswer = "same_result_after_answer";
     public const string ChildWorkflowId = "desktop-subtask";
+
+    /// <summary>The reason code of the question asked when the change to deliver keeps being another one than was verified.</summary>
+    public const string UnverifiedChange = "unverified_change";
+
+    /// <summary>
+    /// An answer to these two questions starts the budgets over, so without a person a run could go on for ever.
+    /// Only for this flow: the Orchestrator answers the coding and debug questions of the same name.
+    /// </summary>
+    public static bool NeverAnsweredAutomatically(string workflowId, string? reasonCode)
+        => workflowId is RootWorkflowId or ChildWorkflowId && reasonCode is UnverifiedChange or SameResultAfterAnswer;
 
     public const string Plan = "plan";
     public const string Implement = "implement";
@@ -799,6 +811,10 @@ public static class DesktopCyclePolicy
                 when s.Stage == Review && ReviewIssuesOf(receiptJson) is { } reviewIssues:
                 return ReviewRejected(s, next, reviewIssues, TestsPassedOf(receiptJson) != false);
 
+            case WaitForDesktopStepActivity.OutcomeNeedsRevision
+                when s.Stage is Push or OpenPr or Merge && s.IsAtLeastV2 && !s.IsChild:
+                return DeliveryNotVerified(s, next);
+
             default: // NeedsRevision, Failed (and anything unknown, fail-closed)
                 return NotDone(s, next,
                     outcome == WaitForDesktopStepActivity.OutcomeFailed ? "step_failed" : "retries_exhausted",
@@ -844,6 +860,38 @@ public static class DesktopCyclePolicy
                 _ => s.Stage,
             },
         };
+    }
+
+    /// <summary>
+    /// The change to deliver is gone or is not the one that was verified, so approving or repeating the delivery
+    /// cannot help: verify it, then sync, review and deliver as usual. Nothing said about the earlier change carries over.
+    /// It counts on the verify budget, like a base that moved.
+    /// </summary>
+    private static DesktopCycleState DeliveryNotVerified(DesktopCycleState s, DesktopCycleState next)
+    {
+        var result = $"{s.Stage}|{UnverifiedChange}";
+        var used = s.Attempts.GetValueOrDefault(Verify) + 1;
+        var sameAgain = s.AnsweredResultCode == result;
+        next = next with
+        {
+            Attempts = new Dictionary<string, int>(s.Attempts) { [Verify] = used },
+            LastResultCode = result,
+            AnsweredResultCode = sameAgain ? result : null,
+            DeliveredViaPr = false,
+            Acceptance = null,
+        };
+        if (!sameAgain && used <= MaxRetriesFor(s, Verify))
+            return next with { Stage = Verify, IsRevision = false };
+        return PauseForDecision(
+            next,
+            kind: "escalation",
+            reasonCode: sameAgain ? SameResultAfterAnswer : UnverifiedChange,
+            actionKey: null,
+            question: $"The {s.Stage} stage stopped{(sameAgain ? " again right after your answer" : string.Empty)}: "
+                      + "the change on this computer is no longer the one that was verified."
+                      + LastResult(next.LastNotes) + " What should Tamma do before it verifies the change again?",
+            options: EscalationOptionsFor(s.Stage),
+            originalReason: UnverifiedChange);
     }
 
     /// <summary>
@@ -1205,7 +1253,7 @@ public static class DesktopCyclePolicy
                     HumanEscalations = s.HumanEscalations + 1,
                     IsRevision = true,
                     // The answered result is kept, so the same result straight after it asks again at once.
-                    AnsweredResultCode = wait.ReasonCode is "retries_exhausted" or "step_failed" or "child_not_completed" or SameResultAfterAnswer
+                    AnsweredResultCode = wait.ReasonCode is "retries_exhausted" or "step_failed" or "child_not_completed" or UnverifiedChange or SameResultAfterAnswer
                         ? s.LastResultCode : null,
                 };
                 if (s.Stage == Accept && normalized == "revise")
@@ -1218,6 +1266,7 @@ public static class DesktopCyclePolicy
                             Verify => Repair,
                             // The base moved since the last verify: verify before sync and review.
                             Sync => Verify,
+                            _ when wait.OriginalReasonCode == UnverifiedChange => Verify,
                             _ => s.Stage,
                         },
                     };

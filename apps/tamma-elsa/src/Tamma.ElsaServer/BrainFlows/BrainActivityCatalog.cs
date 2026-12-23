@@ -108,7 +108,7 @@ public static class BrainActivityCatalog
                 .Where(x => BrainEngine.Since(x.TypeName) < e && BrainEngine.Since(x.TypeName, x.Name) == e)
                 .Select(x => (JsonNode)$"{x.TypeName}.{x.Name}")
                 .ToArray();
-            table.Add(new JsonObject
+            var row = new JsonObject
             {
                 ["engine"] = e,
                 ["protocol_versions"] = new JsonArray(BrainEngine.ProtocolsFor(e).Select(p => (JsonNode)p).ToArray()),
@@ -116,7 +116,10 @@ public static class BrainActivityCatalog
                 ["inputs_added"] = new JsonArray(inputs),
                 ["spec_fields_added"] = new JsonArray(BrainEngine.SpecFieldsIntroduced
                     .Where(f => f.Value == e).Select(f => (JsonNode)f.Key).ToArray()),
-            });
+            };
+            var rules = BrainEngine.CodedRulesIntroduced.Where(r => r.Value == e).Select(r => (JsonNode)r.Key).ToArray();
+            if (rules.Length > 0) row["coded_rules_added"] = new JsonArray(rules);
+            table.Add(row);
         }
         return table;
     }

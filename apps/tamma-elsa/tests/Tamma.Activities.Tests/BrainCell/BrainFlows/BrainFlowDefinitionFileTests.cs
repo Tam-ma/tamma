@@ -77,6 +77,8 @@ public class BrainFlowDefinitionFileTests
         maxSteps["safety_bounds"]!["max"]!.GetValue<int>().Should().Be(DesktopCyclePolicy.MaxStepBudget);
 
         catalog["engines"]!.AsArray().Should().HaveCount(BrainEngine.ApiVersion);
+        catalog["engines"]!.AsArray().SelectMany(e => e!["coded_rules_added"]?.AsArray().Select(r => (r!.GetValue<string>(), e["engine"]!.GetValue<int>())) ?? [])
+            .Should().BeEquivalentTo(BrainEngine.CodedRulesIntroduced.Select(r => (r.Key, r.Value)));
     }
 
     [Test]
