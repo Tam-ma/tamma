@@ -85,6 +85,32 @@ When the refusals are used up:
 
 A run from before engine 21 had one count for both. What it counted stays with the refusals, so it starts no debug run.
 
+### A refusal can be disputed
+
+From engine 22, when the flow version has routes for it and the client declares `refusal_dispute`. The agent can say a refusal is wrong, or that
+the real problem is somewhere else. What counts is what the computer measures again, not what the agent says.
+
+1. The step names the refusal. The agent disputes it on its receipt, and the computer checks it without a model. If the check is missing, the run asks for it once (`verify_refusal`).
+2. The cell works out which outcomes the measurements allow. It uses only those the client also allows.
+3. A refusal that was wrong is lifted without a question. Its attempt comes back once, and the refused result still has to pass every other check.
+4. Otherwise the run asks (`refusal_disputed`). The Orchestrator may pick an outcome the flow has a route for. The person decides the rest. A child run asks this question too.
+
+| Outcome | What happens |
+|---|---|
+| The refusal was wrong | The work goes on. |
+| The refusal is right | The agent fixes it at the same stage. |
+| It is a bug | Debugging starts with the measured failure. Only when the latest measured run failed. |
+| The tests have to change | An edit with a stated reason goes to `red_review`. |
+| The design has to change | Back to `design`. The red tests stay. |
+| The requirement is unclear, a tool is missing, or none of these | The person decides. |
+
+- A dispute costs no attempt. The same thing can be disputed again only with new evidence and a newer measurement.
+- Once the person is asked `red_tests_edited`, that change can no longer be disputed.
+- The claim stays on the computer. Events hold ids, codes, counts and hashes.
+- If the client stops supporting disputes in the middle of one, the refusal stands and the run asks what it asked before.
+
+Every code and rule: [the bridge document](https://github.com/Tam-ma/tamma/blob/main/docs/architecture/brain-cell-bridge.md#a-refusal-can-be-disputed-engine-22).
+
 ### Failures and the debug hand-off
 
 The Desktop version of `tdd-with-debug-retry`:
@@ -92,7 +118,7 @@ The Desktop version of `tdd-with-debug-retry`:
 - Measured failures at green and verify (which goes back to green) share one budget: `MaxGreenAttempts`, default 3 (the third failure ends it), set by the flow definition. Refusals have [their own](#a-refusal-is-not-debugged). After a verify failure, green goes straight back to verify, because the refactor already ran.
 - When the measured failures use it up:
   - **Root run, with `desktop-debug` registered as a child workflow in the cell:** a `desktop-debug` child runs. When it completes, green runs again with the root cause, and both counts start over. A debug child that does not complete spends a debug round and runs again (v1: the run escalates with `debug_failed`). Today [Desktop Debug](Workflow-Desktop-Debug) runs only as a root, so this path is off.
-  - **Root run on v2, without `desktop-debug`:** the run pauses with `await_human`, kind `escalation`, reason `needs_debug`, and the options `retry` and `abort`. Desktop can run [Desktop Debug](Workflow-Desktop-Debug) as a root for the failing task. A `retry` answer carries the root cause, which goes into the next green brief. A `retry` with an empty answer asks again.
+  - **Root run on v2, without `desktop-debug`:** the run pauses with `await_human`, kind `escalation`, reason `needs_debug`, and the options `retry` and `abort`. Desktop can run [Desktop Debug](Workflow-Desktop-Debug) as a root for the failing task. With `refusal_dispute`, the question carries `measured_failure` to start it with. A `retry` answer carries the root cause, which goes into the next green brief. A `retry` with an empty answer asks again.
   - **A child run, or v1:** the run escalates with `needs_debug`.
 - At most 2 debug rounds. After that see [When a run is stuck](#when-a-run-is-stuck).
 - `self_review` changes go back to green with no round limit while each round makes progress. See [Self-review: keep going while it improves](#self-review-keep-going-while-it-improves). A self-review receipt that is not an answer (no `review_approved`, or a failed step) still has a count of 3. Every other stage also gets 3 tries.
@@ -152,7 +178,7 @@ In `desktop-coding` the settled reviews are `self_review` (stuck or at its guard
 
 ## Who may answer
 
-With a client that declares `marked_answers`, the Orchestrator may pick only `retry`: at `needs_debug`, once at a blocked step, and as a direction in a stuck self-review whose one extra round is not used up. At a blocked step its `retry` keeps every counter as it is; when the same stage is blocked again and no step succeeded since, the person answers. Where a `retry` starts the attempts or rounds over it is the person's: `retries_exhausted`, `same_result_after_answer` and `round_cap_reached`. The person alone may also decide about a test change that was refused twice, pick `abort`, approve a commit, go with a settle's choice, or finish with the findings left open (`known_issue`, `tech_debt` and their "fix next" forms), and answers whether to file the issue. When a debug run finds no root cause, the `needs_debug` question stays open for the person. Any other automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user`. A deadline changes nothing: when it passes, the run halts with `wait_expired`, except that an unanswered filing question leaves the issue not filed.
+At `refusal_disputed` the Orchestrator may pick the outcomes the flow has a route for. With a client that declares `marked_answers`, it may otherwise pick only `retry`: at `needs_debug`, once at a blocked step, and as a direction in a stuck self-review whose one extra round is not used up. At a blocked step its `retry` keeps every counter as it is; when the same stage is blocked again and no step succeeded since, the person answers. Where a `retry` starts the attempts or rounds over it is the person's: `retries_exhausted`, `same_result_after_answer` and `round_cap_reached`. The person alone may also decide about a test change that was refused twice, pick `abort`, approve a commit, go with a settle's choice, or finish with the findings left open (`known_issue`, `tech_debt` and their "fix next" forms), and answers whether to file the issue. When a debug run finds no root cause, the `needs_debug` question stays open for the person. Any other automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user`. A deadline changes nothing: when it passes, the run halts with `wait_expired`, except that an unanswered filing question leaves the issue not filed.
 
 ## Complete
 

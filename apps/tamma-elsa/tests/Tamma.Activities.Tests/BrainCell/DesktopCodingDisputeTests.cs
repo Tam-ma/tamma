@@ -24,6 +24,49 @@ public class DesktopCodingDisputeTests
         {"refusal_wrong":"continue","refusal_agreed":"same_stage","real_bug":"flow:desktop-debug","tests_change":"stage:red_review","design_change":"stage:design"}
         """;
 
+    // ── what Desktop names itself (tamma-desktop #1146) ─────────────────
+
+    [TestCase("existing_tests_edited", D.BlobEqual)]
+    [TestCase("new_tests_pass_on_base", D.TestFailed)]
+    public void The_clients_two_newest_refusals_can_be_disputed_and_lifted(string code, string fact)
+    {
+        var s = Send(AtGreen(), Result(status: ReceiptStatus.NeedsRevision, refusal: code));
+        P.StepFor(s).Refusal!.DisputeAllowed.Should().BeTrue();
+        s = DisputeWith(s, Check(D.Lifted, new[] { Fact(fact) }, D.RefusalWrong));
+        (s.Stage, s.PendingWait).Should().Be((P.Refactor, null));
+    }
+
+    [TestCase("existing_tests_edited")]
+    [TestCase("tracked_test_weakened")]
+    [TestCase("guarded_diff_too_large")]
+    public void Lifting_a_refusal_about_other_tests_does_not_hide_an_edit_of_the_red_tests(string code)
+    {
+        var s = Send(AtGreen(), Result(status: ReceiptStatus.NeedsRevision, refusal: code, sha: EditedSha, reason: "the tests were wrong"));
+        P.StepFor(s).Refusal!.Code.Should().Be(code);
+        s = DisputeWith(s, Lift());
+        (s.Stage, s.RedTestsSha256, s.RedTestsChanged).Should().Be((P.Green, RedSha, false));
+    }
+
+    [TestCase(D.CheckUnavailable, D.StateAbsent, true)]
+    [TestCase(D.CommandNotFound, D.StateAbsent, true)]
+    [TestCase(D.CheckDenied, D.StateDenied, false)]
+    [TestCase(D.CheckFailed, D.StateFailing, false)]
+    public void Only_a_tool_that_is_absent_is_missing(string fact, string state, bool missing)
+        => Offered(Check(D.Upheld, new[] { new RefusalFact { Code = fact, ToolState = state } }, All)).Contains(D.ToolMissing).Should().Be(missing);
+
+    [Test]
+    public void A_tool_state_that_does_not_fit_its_fact_is_refused()
+    {
+        bool Valid(string fact, string? state) => D.IsValidWire(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, Verification = Check(D.Upheld, new[] { new RefusalFact { Code = fact, ToolState = state } }, D.Unsettled),
+        });
+        Valid(D.CheckUnavailable, null).Should().BeTrue();
+        Valid(D.CheckUnavailable, D.StateDenied).Should().BeFalse();
+        Valid(D.CheckDenied, D.StateAbsent).Should().BeFalse();
+        Valid(D.TestFailed, D.StateFailing).Should().BeFalse();
+    }
+
     // ── the refusal on the next step ────────────────────────────────────
 
     [Test]
@@ -590,13 +633,13 @@ public class DesktopCodingDisputeTests
         => P.RequiredChecks(stage).Select(id => new CodingCheck { Id = id, Status = P.StatusDone, Evidence = evidence }).ToList();
 
     private static StepReceipt Result(ReceiptStatus status = ReceiptStatus.Succeeded, bool? passed = true, string? sha = "same", bool checks = true, uint seq = 10,
-        string? refusal = null, string? notes = null, string evidence = "ran the suite: ok") => new()
+        string? refusal = null, string? notes = null, string evidence = "ran the suite: ok", string? reason = null) => new()
     {
         Status = status, TestsPassed = passed, Notes = notes,
         Refusal = refusal is null ? null : new RefusalReport { Code = refusal, SubjectSha256 = EditedSha, MeasuredSeq = seq },
         Coding = new CodingReceipt
         {
-            Checks = checks ? Checks(P.Green, evidence) : null, RedTestsSha256 = sha == "same" ? RedSha : sha, ChangeSha256 = ChangeSha,
+            Checks = checks ? Checks(P.Green, evidence) : null, RedTestsSha256 = sha == "same" ? RedSha : sha, ChangeSha256 = ChangeSha, RedChangeReason = reason,
             TestsTotal = 9, TestsFailed = passed == false ? 2 : 0, MeasuredSeq = passed is null ? null : seq,
         },
     };

@@ -27,11 +27,13 @@ public static partial class DesktopRefusals
     {
         [RedTestsEdited] = LiftedBy.UnchangedFiles,
         [RedHashMissing] = LiftedBy.UnchangedFiles,
+        ["existing_tests_edited"] = LiftedBy.UnchangedFiles,
         ["tracked_test_weakened"] = LiftedBy.UnchangedFiles,
         ["guarded_diff_too_large"] = LiftedBy.UnchangedFiles,
         [TestsAlreadyPass] = LiftedBy.FailingTests,
         [WrongFailReason] = LiftedBy.FailingTests,
         ["test_error"] = LiftedBy.FailingTests,
+        ["new_tests_pass_on_base"] = LiftedBy.FailingTests,
         ["no_new_tests"] = LiftedBy.FailingTests,
         ["no_tests_to_keep"] = LiftedBy.FailingTests,
         ["old_test_broke"] = LiftedBy.PassingTests,
@@ -74,11 +76,25 @@ public static partial class DesktopRefusals
     public const string DocMismatch = "doc_hash_mismatch";
     public const string CommandNotFound = "command_not_found";
     public const string CheckUnavailable = "check_unavailable";
+    public const string CheckDenied = "check_denied";
+    public const string CheckFailed = "check_failed";
     public const string RefUnresolved = "ref_unresolved";
 
     public static readonly IReadOnlySet<string> FactCodes = new HashSet<string>(StringComparer.Ordinal)
     {
-        BlobEqual, BlobDiffers, TestFailed, TestPassed, TestAbsent, DocMatch, DocMismatch, CommandNotFound, CheckUnavailable, RefUnresolved,
+        BlobEqual, BlobDiffers, TestFailed, TestPassed, TestAbsent, DocMatch, DocMismatch, CommandNotFound, CheckUnavailable, CheckDenied, CheckFailed, RefUnresolved,
+    };
+
+    public const string StateAbsent = "absent";
+    public const string StateDenied = "denied";
+    public const string StateFailing = "failing";
+
+    private static string? ToolStateOf(string fact) => fact switch
+    {
+        CommandNotFound or CheckUnavailable => StateAbsent,
+        CheckDenied => StateDenied,
+        CheckFailed => StateFailing,
+        _ => null,
     };
 
     public const string KindRequirement = "requirement";
@@ -161,6 +177,7 @@ public static partial class DesktopRefusals
                && v.Verdict is Lifted or Upheld or Inconclusive && IsSha256(v.EvidenceSha256)
                && v.Facts is { Count: <= 16 } && v.Facts.All(f => f is not null && FactCodes.Contains(f.Code ?? string.Empty)
                    && (f.Code is DocMatch or DocMismatch ? f.Kind is KindRequirement or KindDesign : f.Kind is null)
+                   && (f.ToolState is null || f.ToolState == ToolStateOf(f.Code))
                    && IsShaOrNone(f.ExpectedSha256) && IsShaOrNone(f.ObservedSha256) && IsCount(f.Count ?? 0))
                && v.AllowedOutcomes is { Count: <= 8 } && v.AllowedOutcomes.All(IsOutcome)
                && (v.Measured is not { } m || (IsCount(m.TestsTotal) && IsCount(m.TestsFailed) && AreChecks(m.FailedChecks)

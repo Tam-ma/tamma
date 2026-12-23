@@ -291,6 +291,12 @@ public class DesktopCodingDisputeBridgeTests
         var id = Execute(c, P.Green).Refusal!.RefusalId;
         c = await NextAsync(c, P.Green, Dispute(id, Verification(id, D.Upheld, D.BlobDiffers, D.RefusalAgreed)));
         Wait(c).ReasonCode.Should().Be(P.RefusalDisputed);
+        // A client that restarts finds the waiting child, with what it needs to answer it, under its parent.
+        var parent = (await ActiveAsync()).Runs.Should().ContainSingle().Subject;
+        parent.ChildStates!.Single().State.Should().Be(ChildRunState.WaitingForPerson);
+        var listed = parent.Children!.Single();
+        (listed.ElsaInstanceId, listed.BookmarkToken, listed.WaitingFor).Should().Be((c.ElsaInstanceId, c.BookmarkToken, "human"));
+        listed.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.Should().BeEquivalentTo(Wait(c));
         c = Value(await AnswerAsync(c, D.RefusalAgreed, AnsweredBy.Auto));
         c = await NextAsync(c, P.Green, Edited(30));
         c = await NextAsync(c, P.Green, Edited(31));

@@ -91,6 +91,11 @@ public sealed record RefusalFact
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Kind { get; init; }
 
+    /// <summary>Of a command: <c>absent</c> | <c>denied</c> | <c>failing</c>. Only an absent one is a missing tool.</summary>
+    [JsonPropertyName("tool_state")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ToolState { get; init; }
+
     [JsonPropertyName("expected_sha256")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ExpectedSha256 { get; init; }

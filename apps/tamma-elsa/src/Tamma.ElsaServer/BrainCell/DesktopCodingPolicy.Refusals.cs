@@ -287,7 +287,7 @@ public static partial class DesktopCodingPolicy
                 ? Has(DesktopRefusals.BlobDiffers) && r.Dispute!.ReasonSha256 is not null
                 : requirement,
             DesktopRefusals.DesignChange => Document(DesktopRefusals.KindDesign, s.Documents.FirstOrDefault(d => d.Kind == "plan")?.Sha256)
-                && (failing || Has(DesktopRefusals.TestFailed, DesktopRefusals.CheckUnavailable)),
+                && (failing || Has(DesktopRefusals.TestFailed, DesktopRefusals.CheckFailed, DesktopRefusals.CheckUnavailable)),
             DesktopRefusals.RequirementUnclear => requirement && Has(DesktopRefusals.TestFailed, DesktopRefusals.TestPassed),
             DesktopRefusals.ToolMissing => Has(DesktopRefusals.CommandNotFound, DesktopRefusals.CheckUnavailable),
             _ => true,
@@ -457,7 +457,8 @@ public static partial class DesktopCodingPolicy
                 Checks = c.Checks, TestsWritten = c.TestsWritten,
                 TestsFailed = r.Code == DesktopRefusals.TestsAlreadyPass ? c.TestsWritten : c.TestsFailed,
                 FailReason = r.Stage == Red && rule == DesktopRefusals.LiftedBy.FailingTests ? FailAssertion : c.FailReason,
-                RedTestsSha256 = r.Stage != Red && rule == DesktopRefusals.LiftedBy.UnchangedFiles ? s.RedTestsSha256 : c.RedTestsSha256,
+                // Only a refusal about the red tests says that these are unchanged; one about other tests does not.
+                RedTestsSha256 = r.Stage != Red && r.Code is DesktopRefusals.RedTestsEdited or DesktopRefusals.RedHashMissing ? s.RedTestsSha256 : c.RedTestsSha256,
                 TestsTotal = c.TestsTotal, ChangeSha256 = c.ChangeSha256, MeasuredSeq = c.MeasuredSeq,
             },
         });

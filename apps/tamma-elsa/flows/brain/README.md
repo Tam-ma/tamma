@@ -139,7 +139,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 21) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 22) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -159,6 +159,26 @@ newer cell picks them up where they stopped.
 
 `GET /internal/brain/v1/manifest` on a running cell lists the cell version, engine version, protocol
 versions and every flow version it has, with its hash. It is generated on request.
+
+## Where a disputed refusal goes (`refusalRoutes`, engine 22)
+
+`DesktopCodingInitActivity` has an input `refusalRoutes`: a literal text with one JSON object, from an outcome to the place the
+work goes on. Without it, or for a client without `refusal_dispute`, a refusal cannot be disputed.
+
+| Outcome | Target besides `person` |
+|---|---|
+| `refusal_wrong` | `continue` |
+| `refusal_agreed` | `same_stage` |
+| `real_bug` | `flow:desktop-debug` |
+| `tests_change` | `stage:red_review` |
+| `design_change` | `stage:design` |
+| `requirement_unclear`, `tool_missing`, `unsettled` | none yet |
+
+- An outcome that is left out goes to the person. The code decides which outcomes the measurements allow; a route cannot add one.
+- A version with an unknown outcome or target, an empty object, or a variable or expression instead of a literal is refused
+  (`invalid_refusal_routes`).
+
+The rules of a dispute are in [the bridge document](../../../../docs/architecture/brain-cell-bridge.md#a-refusal-can-be-disputed-engine-22).
 
 ## Reading earlier steps (`reads_stages`, engine 3)
 
