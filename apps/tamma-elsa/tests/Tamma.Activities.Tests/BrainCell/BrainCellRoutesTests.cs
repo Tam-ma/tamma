@@ -35,7 +35,7 @@ public class BrainCellRoutesTests
         return read;
     }
 
-    private static CatalogFlowState Send(CatalogFlowState s, string outcome, ReceiptStatus status, string? result = null, ActionOutcome? action = null)
+    internal static CatalogFlowState Send(CatalogFlowState s, string outcome, ReceiptStatus status, string? result = null, ActionOutcome? action = null)
         => Stored(CatalogFlowPolicy.Advance(s, outcome, BrainCellWire.Serialize(new StepReceipt
         {
             Status = status, ExecutedRole = BrainRole.Developer, Result = result, ActionOutcome = action,
