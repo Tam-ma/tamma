@@ -20,7 +20,7 @@ public class BrainCellDataCallTests
     private static readonly string[] ItemKeys =
     {
         "tracker.issue.create", "tracker.issue.comment", "tracker.issue.label", "tracker.doc.publish",
-        "forge.pr.comment", "forge.pr.review.comment", "git.branch.delete.local",
+        "forge.pr.comment", "forge.pr.review.comment", "git.branch.delete.local", "git.release.publish",
     };
     private static readonly string[] PlainKeys = { "worktree.create", "worktree.remove.clean" };
 
@@ -153,7 +153,7 @@ public class BrainCellDataCallTests
     public void Only_a_flow_with_these_keys_needs_engine_14()
     {
         foreach (var key in ItemKeys.Concat(PlainKeys))
-            CatalogFlowPolicy.RequiredEngine(Flow("", S("draft"), For(key))).Should().Be(14, key);
+            CatalogFlowPolicy.RequiredEngine(Flow("", S("draft"), For(key))).Should().Be(key == "git.release.publish" ? 16 : 14, key);
         CatalogFlowPolicy.RequiredEngine(Flow("", S("a"), After("b", $"{{{Entry("worktree.create", null)}}}"))).Should().Be(14);
         ProblemsAt(14, S("draft"), Data("b")).Should().BeEmpty();
         ProblemsAt(13, S("draft"), Data("b")).Should().ContainSingle(p => p.Rule == BrainFlowValidator.EngineTooLow);
@@ -193,7 +193,7 @@ public class BrainCellDataCallTests
         foreach (var key in ItemKeys.Concat(PlainKeys))
         {
             (keys[key]["since_engine"]!.GetValue<int>(), keys[key]["changes_something"]!.GetValue<bool>(), keys[key]["delivers"]!.GetValue<bool>())
-                .Should().Be((14, true, false), key);
+                .Should().Be((key == "git.release.publish" ? 16 : 14, true, false), key);
         }
         foreach (var key in PlainKeys) keys[key]["params"]!.AsObject().Should().BeEmpty();
 
@@ -208,6 +208,7 @@ public class BrainCellDataCallTests
         Fields("forge.pr.comment").Should().Be("body, pr?, reply_to?");
         Fields("forge.pr.review.comment").Should().Be("body, comments?, pr?, verdict");
         Fields("git.branch.delete.local").Should().Be("branch");
+        Fields("git.release.publish").Should().Be("commit, notes?, tag, title?");
         var review = keys["forge.pr.review.comment"]["params"]!["items"]!["item"]!;
         review["verdict"]!["values"]!.AsArray().Select(v => v!.GetValue<string>()).Should().Equal("approve", "request_changes", "comment");
         Names(review["comments"]!["item"]!.AsObject()).Should().Be("body, line, path");
@@ -263,6 +264,22 @@ public class BrainCellDataCallTests
         NeedsUpdate(await StartAsync("run-1", "calls_and_fill"));
         (await StartAsync("run-1", "calls_and_fill", "data_calls")).Ok.Should().BeTrue();
         NeedsUpdate(await StartAsync("run-1", "calls_and_fill"));
+    }
+
+    [Test]
+    public async Task A_client_that_cannot_publish_a_release_starts_no_run_that_does_also_in_a_child([Values] bool inChild)
+    {
+        var release = Flow("", S("draft"), Data("b", key: "git.release.publish"));
+        CatalogFlowPolicy.RequiredEngine(release).Should().Be(16);
+        _cell = await BuildCellAsync(CellPool.Saas, inChild
+            ? new[] { SampleSubFlows.File("plan", Flow("", S("first"), SampleSubFlows.Sub("run", "sample-child"))), SampleSubFlows.File("sample-child", release) }
+            : new[] { SampleSubFlows.File("plan", release) });
+
+        static void NeedsUpdate(BrainCellResult<InternalCellDirectiveResponse> res) => (res.StatusCode, res.Error).Should().Be((422, "client_update_required"));
+        NeedsUpdate(await StartAsync("run-1", "calls_and_fill", "data_calls"));
+        NeedsUpdate(await StartAsync("run-1", "calls_and_fill", "release_publish"));
+        (await StartAsync("run-1", "calls_and_fill", "data_calls", "release_publish")).Ok.Should().BeTrue();
+        NeedsUpdate(await StartAsync("run-1", "calls_and_fill", "data_calls"));
     }
 
     [Test]

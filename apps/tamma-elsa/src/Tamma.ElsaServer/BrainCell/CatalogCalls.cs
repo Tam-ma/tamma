@@ -82,6 +82,13 @@ public static partial class CatalogCalls
     /// <summary>Files an issue for work the flow defers, so that it is not lost.</summary>
     public const string FileIssue = "file_issue";
 
+    /// <summary>Makes the tag at the commit and publishes the release on the code host.</summary>
+    public const string ReleasePublish = "git.release.publish";
+
+    /// <summary>The longest tag, and the length of a full commit id.</summary>
+    public const int MaxTag = 200;
+    public const int CommitLength = 40;
+
     public const string GitAction = "git_action";
     public const string TrackerAction = "tracker_action";
     public const string HygieneAction = "hygiene_action";
@@ -149,6 +156,9 @@ public static partial class CatalogCalls
             OnItems("forge.pr.review.comment", ("pr", new("id")), ("verdict", new("text", true, Values: new[] { "approve", "request_changes", "comment" })), ("body", Body),
                 ("comments", new("list", Item: Fields(("path", new("text", true)), ("line", new("number", true)), ("body", Body))))),
             OnItems("git.branch.delete.local", ("branch", new("text", true))),
+            // The exact commit is named, so a release never follows a branch that moved after the approval.
+            OnItems(ReleasePublish, ("tag", new("text", true, MaxTag)), ("commit", new("text", true, CommitLength)), ("title", new("text", MaxChars: MaxIssueTitle)),
+                ("notes", new("text", MaxChars: MaxItemBody))) with { SinceEngine = ReleasePublishEngine },
             new("worktree.create", SinceEngine: DataCallsEngine),
             new("worktree.remove.clean", SinceEngine: DataCallsEngine),
         },
@@ -157,6 +167,8 @@ public static partial class CatalogCalls
     };
 
     private static int DataCallsEngine => BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecDataCalls];
+
+    private static int ReleasePublishEngine => BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecReleasePublish];
 
     private static ItemField Body => new("text", true, MaxItemBody);
 

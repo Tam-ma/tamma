@@ -2367,6 +2367,12 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string DataCalls = "data_calls";
 
+    /// <summary>
+    /// The client makes the call <c>git.release.publish</c>. One without it cannot, so the cell does not
+    /// start a flow that publishes a release for it.
+    /// </summary>
+    public const string ReleasePublish = "release_publish";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }
