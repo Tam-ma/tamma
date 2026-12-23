@@ -503,6 +503,124 @@ public class DesktopReviewSettleTests
         s.ReasonCode.Should().Be("needs_debug");
     }
 
+    // ── a red-test change refused twice (coding.red_change_repeat) ──────
+
+    [TestCase(0)]
+    [TestCase(C.DefaultMaxGreenAttempts - 1)] // before a settle
+    public void A_test_change_refused_twice_asks_the_person_at_once(int failGreenFirst)
+    {
+        foreach (var (outcome, status) in new[] { (Ok, ReceiptStatus.Succeeded), (W.OutcomeNeedsRevision, ReceiptStatus.NeedsRevision) })
+        {
+            var s = C.Advance(WalkToRedReview(failGreenFirst), outcome, RefusedAgain(status));
+            s.Stage.Should().Be(C.Green);
+            s.ProposedRedTestsSha256.Should().Be(OtherSha, "the question is about this change");
+            s.RedTestsSha256.Should().Be(RedSha);
+            var wait = s.PendingWait!;
+            (wait.Kind, wait.ReasonCode).Should().Be(("escalation", "red_tests_edited"));
+            wait.Options.Select(o => (o.Id, o.Label)).Should().Equal(
+                ("restore_red_tests", "Restore the tests and try again"),
+                ("approve_red_edit", "Approve the change to the tests"),
+                ("abort", "Stop the run"));
+            wait.Question.Should().NotContain("wrong status", "no words of the agent");
+        }
+    }
+
+    [Test]
+    public void The_approved_test_change_goes_on_without_a_second_review_and_holds_for_that_hash_only()
+    {
+        var asked = C.Advance(WalkToRedReview(1), Ok, RefusedAgain());
+        var s = C.ApplyHumanResponse(asked, false, "approve_red_edit", "The spec changed.");
+        (s.Stage, s.RedTestsSha256, s.RedTestsChanged).Should().Be((C.Refactor, OtherSha, true));
+        s.PendingWait.Should().BeNull();
+        s.ProposedRedTestsSha256.Should().BeNull();
+        s.LastNotes.Should().BeNull("the refusal is not for the next steps");
+
+        // After the refactor it goes on to verify, held to the approved hash.
+        C.ApplyHumanResponse(asked with { RefactorDone = true }, false, "approve_red_edit", null).Stage.Should().Be(C.Verify);
+        C.Advance(s, Ok, TestsAt(C.Refactor, RedSha)).Stage.Should().Be(C.Refactor, "the tests are not the approved ones");
+        C.Advance(s, Ok, TestsAt(C.Refactor, OtherSha)).Stage.Should().Be(C.Verify);
+
+        // The approved change passes green as it is; another one is reviewed again.
+        var green = s with { Stage = C.Green };
+        C.Advance(green, Ok, TestsAt(C.Green, OtherSha)).Stage.Should().Be(C.Refactor);
+        var third = C.Advance(green, Ok, TestsAt(C.Green, new string('3', 64), "another reason"));
+        (third.Stage, third.RedTestsSha256).Should().Be((C.RedReview, OtherSha));
+    }
+
+    [Test]
+    public void Keeping_the_tests_runs_green_again_with_all_its_attempts()
+    {
+        var asked = C.Advance(WalkToRedReview(C.DefaultMaxGreenAttempts - 1), Ok, RefusedAgain()) with { DebugRounds = 1, Redesigned = true };
+        var s = C.ApplyHumanResponse(asked, false, "restore_red_tests", null);
+        (s.Stage, s.RedTestsSha256, s.RedTestsChanged).Should().Be((C.Green, RedSha, false));
+        s.PendingWait.Should().BeNull();
+        (s.Attempts.Count, s.DebugRounds, s.Redesigned).Should().Be((0, 0, false));
+        s.ProposedRedTestsSha256.Should().BeNull();
+        s.LastNotes.Should().Contain("Restore them");
+        C.StepFor(s).Brief.Should().Contain("The person kept the red tests");
+    }
+
+    [Test]
+    public void Stopping_at_a_refused_test_change_ends_the_run_with_its_reason()
+    {
+        var s = C.ApplyHumanResponse(C.Advance(WalkToRedReview(0), Ok, RefusedAgain()), false, "abort", null);
+        (s.Stage, s.ReasonCode).Should().Be((C.Escalate, "red_tests_edited"));
+    }
+
+    [TestCase("approve_red_edit")]
+    [TestCase("restore_red_tests")]
+    [TestCase("abort")]
+    public void Nobody_but_the_person_answers_for_a_refused_test_change(string choice)
+    {
+        var asked = C.Advance(WalkToRedReview(0), Ok, RefusedAgain());
+        foreach (var by in new[] { DesktopLoopSettle.ByOrchestrator, "unknown" })
+        {
+            var s = C.ApplyHumanResponse(asked, false, choice, null, by);
+            s.PendingWait!.ReasonCode.Should().Be("red_tests_edited");
+            s.PendingWait.WaitId.Should().NotBe(asked.PendingWait!.WaitId);
+            (s.RedTestsSha256, s.ProposedRedTestsSha256).Should().Be((RedSha, OtherSha));
+        }
+    }
+
+    [Test]
+    public void A_child_a_v1_run_a_failed_review_and_an_approval_ignore_the_repeated_change()
+    {
+        foreach (var at in new[] { WalkToRedReview(0) with { IsChild = true }, WalkToRedReview(0, "v1") })
+        {
+            var s = C.Advance(at, Ok, RefusedAgain());
+            s.Stage.Should().Be(C.Green);
+            s.PendingWait.Should().BeNull();
+            s.Attempts[C.Green].Should().Be(1);
+        }
+        C.Advance(WalkToRedReview(0), W.OutcomeFailed, RefusedAgain(ReceiptStatus.Failed)).PendingWait.Should().BeNull();
+        C.Advance(WalkToRedReview(0), Ok, RefusedAgain(approved: true)).Stage.Should().Be(C.Refactor);
+    }
+
+    [Test]
+    public void Only_the_known_value_is_taken_and_only_at_red_review()
+    {
+        C.ReceiptJsonFor(C.RedReview, new StepReceipt { Status = ReceiptStatus.Succeeded, Coding = new CodingReceipt { RedChangeRepeat = "the test is wrong" } }).Should().BeNull();
+        C.ReceiptJsonFor(C.RedReview, new StepReceipt { Status = ReceiptStatus.Succeeded, Coding = new CodingReceipt { RedChangeRepeat = "criterion_backed" } }).Should().Contain("red_change_repeat");
+        C.ReceiptJsonFor(C.Green, new StepReceipt { Status = ReceiptStatus.Succeeded, Coding = new CodingReceipt { RedChangeRepeat = "criterion_backed" } }).Should().NotContain("red_change_repeat");
+    }
+
+    private static string RefusedAgain(ReceiptStatus status = ReceiptStatus.Succeeded, bool approved = false)
+        => C.ReceiptJsonFor(C.RedReview, new StepReceipt
+        {
+            Status = status, ReviewApproved = approved, Notes = "Refused.", Coding = new CodingReceipt { RedChangeRepeat = C.RedChangeCriterionBacked },
+        }) ?? throw new AssertionException("the receipt was refused");
+
+    private static string TestsAt(string stage, string sha, string? reason = null)
+        => C.ReceiptJsonFor(stage, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, TestsPassed = true,
+            Coding = new CodingReceipt
+            {
+                Checks = C.RequiredChecks(stage).Select(id => new CodingCheck { Id = id, Status = C.StatusDone, Evidence = "ran the suite: ok" }).ToList(),
+                RedTestsSha256 = sha, RedChangeReason = reason,
+            },
+        }) ?? throw new AssertionException("the receipt was refused");
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private const string RedSha = "1111111111111111111111111111111111111111111111111111111111111111";

@@ -217,6 +217,37 @@ public class DesktopCodingBridgeTests
         Task<InternalCellDirectiveResponse> BlockAsync(InternalCellDirectiveResponse at) => NextAsync(at, P.Design, new StepReceipt { Status = ReceiptStatus.Blocked });
     }
 
+    /// <summary>With and without <c>marked_answers</c>, only the person decides about a test change that was refused twice.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task A_test_change_refused_twice_is_the_persons_to_approve(bool marked)
+    {
+        var changed = new string('b', 64);
+        var r = await NextAsync((await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(), marked: marked), default))).Value!, P.Design, Ok(P.Design));
+        r = await NextAsync(r, P.Red, Red());
+        r = await NextAsync(r, P.Green, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, TestsPassed = true,
+            Coding = new CodingReceipt { Checks = AllDone(P.Green), RedTestsSha256 = changed, RedChangeReason = "the criterion says otherwise" },
+        });
+        Execute(r, P.RedReview);
+        r = await NextAsync(r, P.RedReview, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, ReviewApproved = false, Coding = new CodingReceipt { RedChangeRepeat = P.RedChangeCriterionBacked },
+        });
+
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        (wait.Kind, wait.ReasonCode, wait.StageId).Should().Be((HumanWaitKind.Escalation, P.RedTestsEdited, P.Green));
+        wait.Options.Should().HaveCount(3).And.NotContain(o => o.Orchestrator);
+        (await ActiveAsync()).Runs.Single().StageLabel.Should().Be("A test change was refused: waiting for you");
+        foreach (var choice in wait.Options.Select(o => o.Id))
+            (await AnswerAsync(r, choice, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+
+        r = (await AnswerAsync(r, P.ChoiceApproveRedEdit, AnsweredBy.User)).Value!;
+        Execute(r, P.Refactor);
+        (await EventsAsync(r.ElsaInstanceId)).Should().ContainSingle(e => e.Choice == P.ChoiceApproveRedEdit).Which.AnsweredBy.Should().Be(AnsweredBy.User);
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task A_coding_child_has_the_rule_of_its_parent(bool marked)

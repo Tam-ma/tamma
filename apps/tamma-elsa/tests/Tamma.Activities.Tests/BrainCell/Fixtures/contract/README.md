@@ -4,7 +4,8 @@
 [tamma-brain](https://github.com/Tam-ma/tamma-brain/blob/27a923d9da230491e8a532ec3dcda9a952d72a8e/schemas/contract/brain-protocol-contract.v1.json)
 at commit `27a923d` (tamma-brain #111), plus the engine 17 examples (`read_only`, `read_only_steps`), the
 engine 18 ones (`merge_pull_request`, `forge.pr.checks.wait`, `preview.teardown`, `pr_delivery`, `preview_teardown`) the
-engine 19 ones (`local_flow.run`, `local_flows`) and the engine 20 one (`output.repair_turns`), which tamma-brain still has to take over. It lists what a cell may send the gateway and the gateway passes to the
+engine 19 ones (`local_flow.run`, `local_flows`) the engine 20 one (`output.repair_turns`) and the
+engine 21 one (`coding.red_change_repeat` on a receipt, and the wait it leads to), which tamma-brain still has to take over. It lists what a cell may send the gateway and the gateway passes to the
 client unchanged, and the receipts and answers that come back. The gateway, Elsa and Desktop each check it in their own CI.
 
 A `read_only` step's `allowed_tools` has only `read`, `grep`, `glob`, `bash`, `git_read`, `forge_read` and `tracker_read`.

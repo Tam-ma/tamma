@@ -6,7 +6,7 @@
 | **Definition** | The signed flow store, one file per version (see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
 | **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopCodingPolicy.cs` |
 | **Started by** | [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle) as a child, once per code task. Desktop can also start it as a root with `POST /internal/brain/v1/workflows/start`, `workflow_id = desktop-coding`, protocol v2 and a `run_context` (Desktop pool only; a SaaS cell answers `404`). |
-| **Waits** | Durable bookmarks for step receipts, the debug child, and the `needs_debug` decision. |
+| **Waits** | Durable bookmarks for step receipts, the debug child, the `needs_debug` decision, and the other questions to the person. |
 
 ## Purpose
 
@@ -54,7 +54,20 @@ At `red` the cell drops the top-level `tests_passed`, because failing red tests 
 
 - A different hash with no `red_change_reason`: sent back to restore the tests.
 - A different hash with a reason: goes to `red_review`. The reviewer's brief carries the reason and both hashes. If the reviewer accepts, the new hash becomes the red tests and `red_tests_changed` is set. If the reviewer rejects, it goes back to green to restore them.
+- A rejected change the client had already refused and put back, now offered again with a reason that names an acceptance criterion: the client says so with `coding.red_change_repeat: criterion_backed`, and a v2 root run asks the person at once (engine 21). See [A test change that was refused twice](#a-test-change-that-was-refused-twice).
 - `refactor` may never change them.
+
+### A test change that was refused twice
+
+The run pauses with `await_human`, kind `escalation`, reason `red_tests_edited`, stage `green`. Only the person may answer, whatever the client declares; an answer from anyone else is refused with `400 approval_requires_user`. The question names no test and no criterion.
+
+| Option | What happens |
+|---|---|
+| `restore_red_tests` | The tests go back to how red wrote them, and green runs again with its attempts started over. |
+| `approve_red_edit` | The change is accepted without a second review: its hash becomes the red tests and `red_tests_changed` is set. The run goes on to refactor, or to verify when the refactor is done. Any other hash is treated as a new change and is reviewed again. |
+| `abort` | The run stops (`red_tests_edited`). |
+
+A child run, a v1 run and a client that does not send the value keep the usual path: back to green, and a settle on the last attempt.
 
 ### Failures and the debug hand-off
 
@@ -119,11 +132,11 @@ When a review runs out of rounds and the reviewer still asks for changes, the st
 - **Event:** `DOCUMENT.REVIEW.SETTLED` with ids, counts, votes by slot, red-flag slots and `decidedBy`, and no free text. The run ledger gets `review.settled`.
 - Review stages may report `review_issues` (`{id, severity, category}`) for this.
 
-In `desktop-coding` the settled reviews are `self_review` (stuck or at its guard, above; settled by the Orchestrator) and `red_review`. For `red_review`: its rejections spend the green budget, and a rejection on the last green attempt (v2 runs) is settled. Accept keeps the red-test change; revise grants one more green attempt. A green that fails its own tests is not a review and still goes to debugging.
+In `desktop-coding` the settled reviews are `self_review` (stuck or at its guard, above; settled by the Orchestrator) and `red_review`. For `red_review`: its rejections spend the green budget, and a rejection on the last green attempt (v2 runs) is settled. Accept keeps the red-test change; revise grants one more green attempt. A green that fails its own tests is not a review and still goes to debugging. A change that was refused twice goes to the person before any settle.
 
 ## Who may answer
 
-With a client that declares `marked_answers`, the Orchestrator may pick only `retry`: at `needs_debug`, once at a blocked step, and as a direction in a stuck self-review whose one extra round is not used up. At a blocked step its `retry` keeps every counter as it is; when the same stage is blocked again and no step succeeded since, the person answers. Where a `retry` starts the attempts or rounds over it is the person's: `retries_exhausted`, `same_result_after_answer` and `round_cap_reached`. The person alone may also pick `abort`, approve a commit, go with a settle's choice, or finish with the findings left open (`known_issue`, `tech_debt` and their "fix next" forms), and answers whether to file the issue. When a debug run finds no root cause, the `needs_debug` question stays open for the person. Any other automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user`. A deadline changes nothing: when it passes, the run halts with `wait_expired`, except that an unanswered filing question leaves the issue not filed.
+With a client that declares `marked_answers`, the Orchestrator may pick only `retry`: at `needs_debug`, once at a blocked step, and as a direction in a stuck self-review whose one extra round is not used up. At a blocked step its `retry` keeps every counter as it is; when the same stage is blocked again and no step succeeded since, the person answers. Where a `retry` starts the attempts or rounds over it is the person's: `retries_exhausted`, `same_result_after_answer` and `round_cap_reached`. The person alone may also decide about a test change that was refused twice, pick `abort`, approve a commit, go with a settle's choice, or finish with the findings left open (`known_issue`, `tech_debt` and their "fix next" forms), and answers whether to file the issue. When a debug run finds no root cause, the `needs_debug` question stays open for the person. Any other automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user`. A deadline changes nothing: when it passes, the run halts with `wait_expired`, except that an unanswered filing question leaves the issue not filed.
 
 ## Complete
 

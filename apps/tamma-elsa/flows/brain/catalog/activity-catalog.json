@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 20,
+  "engine_version": 21,
   "engines": [
     {
       "engine": 1,
@@ -324,6 +324,20 @@
         "desktop-issue-cycle unverified_change",
         "desktop cycles assumptions",
         "automatic answers only for marked options"
+      ]
+    },
+    {
+      "engine": 21,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [],
+      "coded_rules_added": [
+        "desktop-coding red_change_repeat"
       ]
     }
   ],

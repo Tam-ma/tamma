@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 20;
+    public const int ApiVersion = 21;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -185,6 +185,9 @@ public static class BrainEngine
     /// <summary>An automatic answer picks only an option marked for the Orchestrator, with or without a deadline (<c>AutomaticAnswers</c>).</summary>
     public const string RuleMarkedAnswers = "automatic answers only for marked options";
 
+    /// <summary>A test change that was refused twice is the person's to decide (<c>coding.red_change_repeat</c>).</summary>
+    public const string RuleRedChangeRepeat = "desktop-coding red_change_repeat";
+
     /// <summary>
     /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
     /// a version of the flow that counts on the rule declares the engine.
@@ -194,6 +197,7 @@ public static class BrainEngine
         [RuleUnverifiedDelivery] = 20,
         [RuleAssumptions] = 20,
         [RuleMarkedAnswers] = 20,
+        [RuleRedChangeRepeat] = 21,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>
