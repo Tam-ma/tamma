@@ -230,6 +230,10 @@ public class TenantMigrationSweepRunnerTests
         sweeper.Release.TrySetResult();
         await WaitForCompletionAsync(podA, start.Run!.RunId);
 
+        // The run is recorded as completed just before its lock is released.
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (await podB.IsSweepRunningAsync() && DateTime.UtcNow < until)
+            await Task.Delay(50);
         (await podB.IsSweepRunningAsync()).Should().BeFalse(
             "the session-scoped lock is released when the run ends");
     }

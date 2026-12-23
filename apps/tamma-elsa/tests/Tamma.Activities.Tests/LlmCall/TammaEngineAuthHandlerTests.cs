@@ -39,6 +39,7 @@ public class TammaEngineAuthHandlerTests
         var cfg = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["Tamma:ApiUrl"] = "http://test",
                 ["Tamma:ApiToken"] = "test-token-abc",
             })
             .Build();
@@ -78,6 +79,7 @@ public class TammaEngineAuthHandlerTests
         var cfg = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["Tamma:ApiUrl"] = "http://test",
                 ["Tamma:ApiToken"] = "handler-token",
             })
             .Build();
@@ -120,6 +122,7 @@ public class TammaEngineAuthHandlerTests
         var cfg = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["Tamma:ApiUrl"] = "http://test",
                 ["Tamma:ApiToken"] = "prod-token-xyz",
             })
             .Build();
@@ -153,6 +156,7 @@ public class TammaEngineAuthHandlerTests
         var cfg = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["Tamma:ApiUrl"] = "http://test",
                 ["Tamma:ApiToken"] = "prod-token-xyz",
             })
             .Build();

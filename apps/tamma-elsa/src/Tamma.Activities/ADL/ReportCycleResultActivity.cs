@@ -74,16 +74,19 @@ public class ReportCycleResultActivity : TammaAsyncActivity
         {
             try
             {
-                var httpClient = httpClientFactory.CreateClient();
+                var httpClient = EngineApiClient.ForRun(httpClientFactory, context);
                 var payload = new
                 {
                     exitReason = reason,
                     issueNumber,
+                    repository = EngineApiClient.RepositoryOf(context),
                     error,
                     timestamp = DateTime.UtcNow,
                 };
-                await httpClient.PostAsJsonAsync(
+                using var response = await httpClient.PostAsJsonAsync(
                     $"{callbackUrl.TrimEnd('/')}/api/engine/cycle-result", payload);
+                if (!response.IsSuccessStatusCode)
+                    Logger?.LogWarning("Reporting the cycle result returned {Status}", (int)response.StatusCode);
             }
             catch (Exception ex)
             {

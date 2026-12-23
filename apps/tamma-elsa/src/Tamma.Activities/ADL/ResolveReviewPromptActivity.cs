@@ -85,7 +85,7 @@ public class ResolveReviewPromptActivity : Activity
         var callbackUrl = configuration?["Engine:CallbackUrl"];
         if (string.IsNullOrEmpty(callbackUrl))
             callbackUrl = configuration?["PromptRegistry:BaseUrl"] ?? "http://localhost:3100";
-        var httpClient = context.GetService<IHttpClientFactory>()?.CreateClient("tamma-engine") ?? new HttpClient();
+        var httpClient = context.GetRequiredService<IHttpClientFactory>().CreateClient("tamma-engine");
 
         var prUrl = PrUrl.GetOrDefault(context);
         var role = Role.GetOrDefault(context);

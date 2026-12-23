@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Tamma.Activities.Core;
 using Tamma.Core.Tracking;
 
 namespace Tamma.Activities.ADL;
@@ -56,7 +57,7 @@ public sealed class TrackerIntakeSource : IWorkIntakeSource
 
         try
         {
-            var httpClient = _httpClientFactory.CreateClient();
+            var httpClient = EngineApiClient.ForTenant(_httpClientFactory, query.TenantId);
             var baseUrl = apiUrl.TrimEnd('/');
 
             var projects = await LoadOptedInProjectsAsync(httpClient, baseUrl, query.ProjectId, ct);
