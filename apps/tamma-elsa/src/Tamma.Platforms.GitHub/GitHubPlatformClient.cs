@@ -531,7 +531,12 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
             // the read can be a moment behind it.
             PlatformResult<GitHubMergeResultDto>.Ok merged => (await GetPullRequestAsync(
                 request.Owner, request.RepoName, request.PrNumber, ct).ConfigureAwait(false))
-                .Map(pr => pr with { State = PullRequestState.Merged, MergeCommitSha = merged.Value.Sha ?? pr.MergeCommitSha }),
+                .Map(pr => pr with
+                {
+                    State = PullRequestState.Merged,
+                    MergeCommitSha = !string.IsNullOrWhiteSpace(merged.Value.Sha) ? merged.Value.Sha
+                        : pr.State == PullRequestState.Merged ? pr.MergeCommitSha : null,
+                }),
             PlatformResult<GitHubMergeResultDto>.Failed failed =>
                 PlatformResult<PullRequest>.FromError(failed.Error),
             PlatformResult<GitHubMergeResultDto>.ServiceUnavailable =>

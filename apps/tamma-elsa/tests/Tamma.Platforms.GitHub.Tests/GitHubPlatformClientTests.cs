@@ -513,6 +513,20 @@ public sealed class GitHubPlatformClientTests
         (pr.State, pr.MergeCommitSha).Should().Be((PullRequestState.Merged, "mergesha"));
     }
 
+    [TestCase("open", false, null)]
+    [TestCase("closed", true, "readsha")]
+    public async Task MergePullRequest_without_a_sha_in_the_answer_takes_only_a_merged_pull_requests_sha(string state, bool merged, string? expected)
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/merge", HttpStatusCode.OK, """{ "merged": true, "sha": "" }""");
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7", HttpStatusCode.OK,
+            PrJson(state: state, merged: merged).Replace("\"title\"", "\"merge_commit_sha\": \"readsha\", \"title\""));
+
+        var pr = (await client.MergePullRequestAsync(new MergePullRequestRequest("o", "r", "7", MergeMethod.Squash))).GetValueOrDefault()!;
+
+        pr.MergeCommitSha.Should().Be(expected);
+    }
+
     [Test]
     public async Task UpdateBranchFromBase_puts_update_branch_with_the_expected_head()
     {
