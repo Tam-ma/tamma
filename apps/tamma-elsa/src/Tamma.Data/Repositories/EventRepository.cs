@@ -435,6 +435,24 @@ public class EventRepository(
     }
 
     /// <inheritdoc />
+    public async Task<bool> ExistsForRepoAsync(
+        Guid tenantId, string type, string repository, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(type) || string.IsNullOrEmpty(repository)) return false;
+
+        await using var db = await tenantDbFactory.CreateAsync(tenantId, ct);
+
+        // The (Type, CreatedAt) index narrows this to one event type; the tag is bound as a
+        // parameter, and AnyAsync stops at the first match.
+        return await db.DomainEvents
+            .FromSqlInterpolated($@"
+                SELECT * FROM domain_events
+                WHERE lower(""Tags""->>'repo') = lower({repository})")
+            .Where(e => e.TenantId == tenantId && e.Type == type)
+            .AnyAsync(ct);
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<DomainEvent>> ListByCorrelationIdAsync(
         Guid tenantId, string correlationId)
     {

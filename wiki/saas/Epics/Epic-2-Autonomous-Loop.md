@@ -58,6 +58,7 @@ The TypeScript mirror (`packages/orchestrator/src/engine.ts` — `TammaEngine`) 
     +---- InitAdlConfigActivity ----+
     |                               |
     |   loops:                      |
+    |   CheckStopSwitchActivity     ---> 2 outcomes: Continue | Stop (nothing starts)
     |   SelectWorkItemActivity      ---> 3 outcomes: Selected | NothingFound | NeedsTriage
     |        |                      |
     |        +--> CheckLimitsActivity ---> 2 outcomes: Continue | Stop

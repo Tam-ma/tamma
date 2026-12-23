@@ -33,6 +33,7 @@ namespace Tamma.Api.Auth;
 ///   <item>Treats future-dated <c>RevokedAt</c> as a 24h rotation grace
 ///         period — logs WARN but allows through.</item>
 ///   <item>Validates <c>X-Tenant-Id</c> for service-scope keys.</item>
+///   <item>Accepts the engine's configured key (<see cref="EngineApiKey"/>) as a service key.</item>
 ///   <item>Checks <c>github_installations.SuspendedAt</c> for
 ///         installation-scope keys.</item>
 ///   <item>Populates a typed <see cref="AuthPrincipal"/> on
@@ -92,6 +93,12 @@ public class ApiKeyAuthHandler(
         // with the JWT bearer handler (which runs as the default scheme).
         if (!ApiKeyPrefixParser.TryParse(rawKey, out var parsed))
             return AuthenticateResult.NoResult();
+
+        if (EngineApiKey.Matches(configuration, rawKey))
+        {
+            using var engineScope = serviceProvider.CreateScope();
+            return await BuildSuccessTicket(EngineApiKey.Create(), engineScope, prefixedTenantId: null);
+        }
 
         // ── Story 28-7: route by parsed scope ─────────────────────────
         switch (parsed.Scope)
@@ -543,9 +550,11 @@ public class ApiKeyAuthHandler(
         // Per-key RPM gate. Resolved from the CP shadow column via the EF
         // model; null means "no operator-set limit" — preserves back-compat
         // with keys minted before Story 28-7's shadow column landed.
-        var rateLimitRpm = TryReadRateLimitRpm(scope, apiKey.Id);
-        var rpmLimiter = scope.ServiceProvider
-            .GetService<Tamma.Api.Services.RateLimit.IApiKeyRateLimiter>();
+        // The engine's configured key has no row, so no limit and no last-used time.
+        var stored = apiKey.Id != EngineApiKey.Id;
+        var rateLimitRpm = stored ? TryReadRateLimitRpm(scope, apiKey.Id) : null;
+        var rpmLimiter = stored ? scope.ServiceProvider
+            .GetService<Tamma.Api.Services.RateLimit.IApiKeyRateLimiter>() : null;
         if (rpmLimiter is not null && rpmLimiter.IsLimited(apiKey.Id, rateLimitRpm))
         {
             Logger.LogWarning(
@@ -685,7 +694,7 @@ public class ApiKeyAuthHandler(
         }
 
         // Last-used update is fire-and-forget so it never blocks the request.
-        _ = Task.Run(async () =>
+        if (stored) _ = Task.Run(async () =>
         {
             try
             {

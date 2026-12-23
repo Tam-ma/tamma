@@ -115,6 +115,36 @@ public class OrphanedCycleRecoveryTests
     }
 
     [Test]
+    public async Task TheOrphanEvent_GoesToTheCyclesOrganization()
+    {
+        const string tenant = "8c8c8c8c-4040-4040-4040-8c8c8c8c8c8c";
+        var orphan = Instance("cycle-1", updatedAt: Now.AddMinutes(-200));
+        orphan.WorkflowState = new Elsa.Workflows.State.WorkflowState { Id = "cycle-1" };
+        Tamma.Activities.ADL.CycleEndedNotificationHandler.RememberCycle(orphan.WorkflowState.Properties, 42, "acme/widgets", tenant);
+        var h = new Harness(orphan);
+
+        await h.SweepAsync();
+
+        h.SentEvents.Should().ContainSingle(e =>
+            e.GetProperty("eventType").GetString() == Tamma.Activities.ADL.AdlLoopEvents.CycleOrphaned);
+        h.Tenants.Should().NotBeEmpty().And.OnlyContain(t => t == tenant);
+        h.PlatformEvents.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task TheOrphanEvent_GoesToThePlatform_WhenTheInstanceNamesNoOrganization()
+    {
+        var h = new Harness(Instance("cycle-1", updatedAt: Now.AddMinutes(-200)));
+
+        await h.SweepAsync();
+
+        var evt = h.PlatformEvents.Should().ContainSingle().Subject;
+        evt.GetProperty("type").GetString().Should().Be(Tamma.Activities.ADL.AdlLoopEvents.CycleOrphaned);
+        evt.GetProperty("data").GetProperty("workflowInstanceId").GetString().Should().Be("cycle-1");
+        h.SentEvents.Should().BeEmpty();
+    }
+
+    [Test]
     public void TheDefaultWindowExceedsTheLongestLegitimateAgentWait()
     {
         // ExecuteAgentActivity's TimeoutMinutes defaults to 30, plus discovery and the
@@ -141,6 +171,8 @@ public class OrphanedCycleRecoveryTests
         public List<WorkflowInstanceFilter> Filters { get; } = new();
         public List<string> Cancelled { get; } = new();
         public List<System.Text.Json.JsonElement> SentEvents { get; } = new();
+        public List<System.Text.Json.JsonElement> PlatformEvents { get; } = new();
+        public List<string?> Tenants { get; } = new();
         public string[] DefinitionIds { get; set; } = new[] { "single-issue-cycle" };
 
         public Harness(params WorkflowInstance[] instances) => _instances = instances;
@@ -165,7 +197,7 @@ public class OrphanedCycleRecoveryTests
             var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?> { ["Tamma:ApiUrl"] = "http://tamma.test" }).Build();
             services.AddSingleton(_ => new Tamma.Activities.LlmCall.TammaApiClient(
-                new HttpClient(new Recorder(SentEvents)), NullLogger<Tamma.Activities.LlmCall.TammaApiClient>.Instance, config));
+                new HttpClient(new Recorder(SentEvents, PlatformEvents, Tenants)), NullLogger<Tamma.Activities.LlmCall.TammaApiClient>.Instance, config));
             await using var provider = services.BuildServiceProvider();
 
             var service = new OrphanedCycleRecoveryService(
@@ -182,14 +214,24 @@ public class OrphanedCycleRecoveryTests
         }
     }
 
-    private sealed class Recorder(List<System.Text.Json.JsonElement> sink) : HttpMessageHandler
+    private sealed class Recorder(
+        List<System.Text.Json.JsonElement> sink, List<System.Text.Json.JsonElement> platform, List<string?> tenants) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.Content is not null && request.RequestUri!.AbsolutePath.EndsWith("/api/engine/events", StringComparison.Ordinal))
             {
                 using var doc = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));
-                lock (sink) sink.AddRange(doc.RootElement.GetProperty("events").EnumerateArray().Select(e => e.Clone()));
+                lock (sink)
+                {
+                    sink.AddRange(doc.RootElement.GetProperty("events").EnumerateArray().Select(e => e.Clone()));
+                    tenants.Add(request.Headers.TryGetValues("X-Tenant-Id", out var tenant) ? tenant.Single() : null);
+                }
+            }
+            else if (request.Content is not null && request.RequestUri!.AbsolutePath.EndsWith("/api/engine/platform-events", StringComparison.Ordinal))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));
+                lock (sink) platform.AddRange(doc.RootElement.GetProperty("events").EnumerateArray().Select(e => e.Clone()));
             }
             return new HttpResponseMessage(System.Net.HttpStatusCode.Created) { Content = new StringContent("{\"ok\":true}") };
         }

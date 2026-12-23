@@ -36,7 +36,8 @@ internal sealed class SaasTestFactory(bool authenticatedClient = false, string? 
             ["ConnectionStrings:ControlPlane"] = controlPlane ?? ApiTestFixture.Postgres.GetConnectionString(),
             ["Jwt:Secret"] = _jwtSecret,
             ["Cranl:EncryptionKey"] = Environment.GetEnvironmentVariable("Cranl__EncryptionKey") ?? TestEncryptionKey,
-            ["TAMMA_SECRET_STORE_KEK_PRIMARY"] = "1:" + CabinetKey
+            ["TAMMA_SECRET_STORE_KEK_PRIMARY"] = "1:" + CabinetKey,
+            ["Tamma:EngineApiKey"] = EngineKey
         }));
         // Test hosts have no prompt store; they start with a made-up set in use.
         builder.ConfigureServices(services => services.AddSingleton(_ => MadeUpPrompts.State()));
@@ -44,5 +45,6 @@ internal sealed class SaasTestFactory(bool authenticatedClient = false, string? 
     }
 
     internal static readonly string TestEncryptionKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    internal static readonly string EngineKey = "tamma_sk_" + Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
     private static readonly string CabinetKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 }
