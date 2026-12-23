@@ -214,6 +214,7 @@ public class WaitForDesktopStepActivity : Activity
                 StringComparison.OrdinalIgnoreCase))
             return false;
 
+        context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RanOutProperty] = "true";
         Outcome.Set(context, OutcomeExpired);
         // Only there when the cell found a refusal in a flow this step started.
         ReceiptJson.Set(context, ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt));
@@ -237,6 +238,7 @@ public class WaitForDesktopStepActivity : Activity
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         context.SetProperty(StepWaitStartedAtMsProperty, time.GetUtcNow().ToUnixTimeMilliseconds());
+        context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RanOutProperty);
         var data = new Dictionary<string, object?> { ["stageId"] = stage, ["mode"] = mode };
         if (children is not null) data["children"] = children;
         DesktopEventLedger.EmitToEventStream(context, BrainWaitEvents.StepWaiting, stage, data);
