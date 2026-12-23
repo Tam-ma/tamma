@@ -22,7 +22,7 @@ public static partial class CatalogFlowPolicy
     /// <summary>True for a version whose client must know the calls of <see cref="BrainFlows.BrainEngine.SpecDataCalls"/>, or a later one on such a list.</summary>
     public static bool NeedsDataCalls(CatalogFlowSpec spec)
         => spec.Stages.SelectMany(CallsOf).Any(c => c.Known?.SinceEngine >= BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecDataCalls]
-            && !IsPrDelivery(c) && c.Key != CatalogCalls.PreviewTeardown);
+            && !IsPrDelivery(c) && c.Key is not (CatalogCalls.PreviewTeardown or CatalogCalls.LocalFlowRun));
 
     /// <summary>True for a version that publishes a release.</summary>
     public static bool PublishesRelease(CatalogFlowSpec spec)
@@ -33,6 +33,18 @@ public static partial class CatalogFlowPolicy
 
     /// <summary>True for a version that takes a preview environment down.</summary>
     public static bool TearsDownPreview(CatalogFlowSpec spec) => spec.Stages.SelectMany(CallsOf).Any(c => c.Key == CatalogCalls.PreviewTeardown);
+
+    /// <summary>The capability of each shared flow of the client that a version runs.</summary>
+    public static IReadOnlyList<string> LocalFlowCapabilities(CatalogFlowSpec spec)
+        => spec.Stages.SelectMany(CallsOf).Select(c => c.RunsLocalFlow?.Capability).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>What is wrong when this flow runs without a target: a call leaves out a param that then has no value.</summary>
+    internal static IEnumerable<string> ProblemsWithoutTarget(CatalogFlowSpec spec)
+        => from stage in spec.Stages
+           from call in CallsOf(stage)
+           from param in call.RunsLocalFlow?.Params ?? new Dictionary<string, CallParam>()
+           where param.Value.FromTarget && call.Params?.ContainsKey(param.Key) != true
+           select $"stage '{stage.StageId}' leaves out '{param.Key}', which only a flow that is run once per target may do";
 
     private static bool IsPrDelivery(CatalogCall call) => call.Key is CatalogCalls.PrMerge or CatalogCalls.PrChecksWait;
 
@@ -231,11 +243,33 @@ public static partial class CatalogFlowPolicy
 
         var schema = known.Params ?? new Dictionary<string, CallParam>();
         var given = call.Params ?? new();
-        if (given.Keys.Any(name => !schema.ContainsKey(name))) error($"{known.Key} has no param of a name that is given");
-        foreach (var (name, param) in schema)
+        var name = known.Key;
+        if (known.Flows is { } flows)
         {
-            if (given.TryGetValue(name, out var value)) ValidateParam(spec, stage, value, param, $"param '{name}' of {known.Key}", error);
-            else if (param.Required) error($"{known.Key} needs param '{name}'");
+            if (call.RunsLocalFlow is not { } local)
+            {
+                error($"param '{CatalogCalls.LocalFlow}' of {known.Key} is one of {string.Join(", ", flows.Select(f => f.Id))}");
+                return;
+            }
+            (schema, given, name) = (local.Params, given.Where(p => p.Key != CatalogCalls.LocalFlow).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal), local.Id);
+            // What it hands back is the output of its stage, and after reports only whether a call is done.
+            if (stage.Call is null) error($"{known.Key} hands back a result, so it cannot be in after");
+            if (stage.Output is { } output)
+            {
+                if (output is not { Local: not null, Report: null, Rules: null, ResultFrom: null }) error($"with {known.Key}, output has only local");
+                foreach (var field in output.Local?.Keys.Where(f => !local.Result.ContainsKey(f)) ?? Enumerable.Empty<string>())
+                    error($"output.local: {local.Id} does not hand back '{field}', only {string.Join(", ", local.Result.Keys)}");
+                // Every field is one text, so there is nothing to count.
+                foreach (var (field, caps) in output.Local ?? new())
+                    if (local.Result.ContainsKey(field) && caps.ValueKind == JsonValueKind.Object && caps.EnumerateObject().Any(c => c.Name != "max_chars"))
+                        error($"output.local: with {known.Key}, '{field}' has only max_chars");
+            }
+        }
+        if (given.Keys.Any(p => !schema.ContainsKey(p))) error($"{name} has no param of a name that is given");
+        foreach (var (key, param) in schema)
+        {
+            if (given.TryGetValue(key, out var value)) ValidateParam(spec, stage, value, param, $"param '{key}' of {name}", error);
+            else if (param.Required) error($"{name} needs param '{key}'");
         }
 
         if (known.Results is not { } results) return;
