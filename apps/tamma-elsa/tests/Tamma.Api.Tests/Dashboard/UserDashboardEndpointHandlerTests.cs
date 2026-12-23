@@ -4,6 +4,7 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using Tamma.Api.Tests.Access;
 using Tamma.Api.Authorization;
 using Tamma.Api.Endpoints;
 using Tamma.Data;
@@ -90,7 +91,7 @@ public class UserDashboardEndpointHandlerTests
 
         BindTenant(tenantA);
         var result = await UserDashboardEndpoints.GetOrgSummary(
-            tenantA, _tenantDbFactory, _events, _workflowRepo);
+            tenantA, _tenantDbFactory, _events, _workflowRepo, TestCallerAccess.Engine);
         var (status, payload) = (await ExecuteAndCapture(result));
         status.Should().Be(StatusCodes.Status200OK);
 
@@ -110,7 +111,7 @@ public class UserDashboardEndpointHandlerTests
 
         BindTenant(tenantA);
         var result = await UserDashboardEndpoints.GetOrgSummary(
-            tenantA, _tenantDbFactory, _events, _workflowRepo);
+            tenantA, _tenantDbFactory, _events, _workflowRepo, TestCallerAccess.Engine);
         var (status, payload) = (await ExecuteAndCapture(result));
         status.Should().Be(StatusCodes.Status200OK);
 
@@ -138,7 +139,7 @@ public class UserDashboardEndpointHandlerTests
 
         BindTenant(tenantA);
         var result = await UserDashboardEndpoints.GetOrgSummary(
-            tenantA, _tenantDbFactory, _events, _workflowRepo);
+            tenantA, _tenantDbFactory, _events, _workflowRepo, TestCallerAccess.Engine);
         var (status, payload) = (await ExecuteAndCapture(result));
         status.Should().Be(StatusCodes.Status200OK);
 
@@ -169,7 +170,7 @@ public class UserDashboardEndpointHandlerTests
         await SeedInstances(defB.Id, tenantB, 5);
 
         var result = await UserDashboardEndpoints.GetRecentRuns(
-            tenantA, _workflowRepo, limit: null);
+            tenantA, _workflowRepo, limit: null, access: TestCallerAccess.Engine);
         var (status, payload) = (await ExecuteAndCapture(result));
         status.Should().Be(StatusCodes.Status200OK);
 
@@ -189,12 +190,12 @@ public class UserDashboardEndpointHandlerTests
         });
         await SeedInstances(defA.Id, tenantA, 30);
 
-        var result5 = await UserDashboardEndpoints.GetRecentRuns(tenantA, _workflowRepo, limit: 5);
+        var result5 = await UserDashboardEndpoints.GetRecentRuns(tenantA, _workflowRepo, limit: 5, access: TestCallerAccess.Engine);
         var (_, payload5) = await ExecuteAndCapture(result5);
         JsonDocument.Parse(payload5).RootElement.GetProperty("runs").GetArrayLength().Should().Be(5);
 
         // Clamp: 500 → 100 max.
-        var result500 = await UserDashboardEndpoints.GetRecentRuns(tenantA, _workflowRepo, limit: 500);
+        var result500 = await UserDashboardEndpoints.GetRecentRuns(tenantA, _workflowRepo, limit: 500, access: TestCallerAccess.Engine);
         var (_, payload500) = await ExecuteAndCapture(result500);
         JsonDocument.Parse(payload500).RootElement.GetProperty("runs").GetArrayLength().Should().Be(30);
     }
@@ -209,7 +210,7 @@ public class UserDashboardEndpointHandlerTests
         });
         await SeedInstances(defA.Id, tenantA, 25);
 
-        var result = await UserDashboardEndpoints.GetRecentRuns(tenantA, _workflowRepo, limit: null);
+        var result = await UserDashboardEndpoints.GetRecentRuns(tenantA, _workflowRepo, limit: null, access: TestCallerAccess.Engine);
         var (_, payload) = await ExecuteAndCapture(result);
         JsonDocument.Parse(payload).RootElement.GetProperty("runs").GetArrayLength().Should().Be(10);
     }

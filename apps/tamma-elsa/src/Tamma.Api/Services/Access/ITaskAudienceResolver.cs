@@ -59,6 +59,9 @@ public interface IRepoAccessEvaluator
 /// </summary>
 public sealed record RepositoryReadScope(string? Role, bool ReadsUnnamed, IReadOnlyList<string> HiddenRepositories)
 {
+    /// <summary>The repositories registered in the organization that the user may read, by every name they have.</summary>
+    public IReadOnlyCollection<string> ReadableRepositories { get; init; } = [];
+
     /// <summary>The same text as long as the user may read the same things.</summary>
     public string Fingerprint => $"{Role}\n{string.Join('\n', HiddenRepositories)}";
 }

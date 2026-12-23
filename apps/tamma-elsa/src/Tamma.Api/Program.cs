@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using Serilog;
 using Serilog.Sinks.OpenSearch;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Auth;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Extensions;
@@ -493,6 +494,12 @@ builder.Services.AddScoped<Tamma.Api.Services.Access.ITaskAudienceResolver>(sp =
 builder.Services.AddScoped<Tamma.Api.Services.Access.IRepoAccessEvaluator>(sp =>
     sp.GetRequiredService<Tamma.Api.Services.Access.TaskAudienceResolver>());
 builder.Services.AddScoped<Tamma.Api.Services.Access.DocumentAccess>();
+builder.Services.AddScoped<Tamma.Api.Services.Access.EventAccess>();
+builder.Services.AddScoped(sp => new Tamma.Api.Services.Access.CallerAccess(
+    sp.GetRequiredService<Tamma.Api.Services.Access.EventAccess>(),
+    sp.GetRequiredService<Tamma.Api.Services.Access.IRepoAccessEvaluator>(),
+    sp.GetRequiredService<IEventRepository>(),
+    () => sp.GetRequiredService<IHttpContextAccessor>().HttpContext?.User));
 builder.Services.AddScoped<Tamma.Api.Services.Access.TeamService>();
 builder.Services.AddScoped<Tamma.Api.Services.Access.RepoAccessService>();
 builder.Services.AddScoped<Tamma.Api.Services.Access.IWorkflowInitiationAuthorizer,
@@ -3557,10 +3564,11 @@ engine.MapGet("/events/query", EngineEndpoints.QueryEvents);
 // re-run). Inherits WorkflowsView (read-only, tenant-scoped) from the group;
 // null-tenant fails closed (404). ?upTo={seq|timestamp} = as-of point; ?from={seq}
 // adds a diff (AC6).
-engine.MapGet("/runs/{correlationId}/replay", EngineEndpoints.ReplayRun);
+engine.MapGet("/runs/{correlationId}/replay", EngineEndpoints.ReplayRun)
+    .RequireRunRead("correlationId", correlationId => Results.NotFound(new { error = "run not found", correlationId }));
 // Story 40-4 — where a restarted cycle's task loop resumes (git + AGENT_RUN.* events +
 // the accepted task list). Read-only; inherits WorkflowsView; tenant-scoped.
-engine.MapGet("/issues/{issueNumber:int}/task-resume", TaskResumeEndpoints.GetTaskResume);
+engine.MapGet("/issues/{issueNumber:int}/task-resume", TaskResumeEndpoints.GetTaskResume).RequireRepositoryRead("repository");
 // Story D15-26 — the engine's StatusAnswerWorkflow reads live sources through the same gatherer as
 // chat. Read-only. Engine-only: the caller names the acting user, so a person's token must never
 // reach it (one member could read another's threads and approvals).
@@ -3571,14 +3579,14 @@ engine.MapGet("/events/logs", EngineEndpoints.GetEventsLogs);
 engine.MapPost("/store-context", EngineEndpoints.StoreContext).RequireAuthorization("WorkflowsManage");
 engine.MapGet("/context/{issueNumber}", EngineEndpoints.GetContext);
 engine.MapPost("/query-context", EngineEndpoints.QueryContext);
-engine.MapGet("/repo-config", EngineEndpoints.GetRepoConfig);
-engine.MapGet("/issues", EngineEndpoints.GetIssues);
+engine.MapGet("/repo-config", EngineEndpoints.GetRepoConfig).RequireRepositoryRead("repo");
+engine.MapGet("/issues", EngineEndpoints.GetIssues).RequireRepositoryRead("repo");
 // One issue by number — a single-issue run started with only a number (onboarding first run).
-engine.MapGet("/issues/{issueNumber:int}", EngineEndpoints.GetIssue);
+engine.MapGet("/issues/{issueNumber:int}", EngineEndpoints.GetIssue).RequireRepositoryRead("repo");
 // Story 18-4 AC5 — the installation settings the ADL loop applies (auto-run, trigger labels,
 // default branch). Read-only; defaults when the repo has no installation of the tenant.
-engine.MapGet("/installation-settings", InstallationSettingsEndpoints.GetForEngine);
-engine.MapGet("/security-alerts", EngineEndpoints.GetSecurityAlerts);
+engine.MapGet("/installation-settings", InstallationSettingsEndpoints.GetForEngine).RequireRepositoryRead("repo");
+engine.MapGet("/security-alerts", EngineEndpoints.GetSecurityAlerts).RequireRepositoryRead("repo");
 // Story 31-13 — the four formerly-ungoverned issue callbacks gain catalog keys
 // + enforcement (D9, D15). Auth is UNCHANGED (WorkflowsManage) — governance keys
 // on the action, not the caller's badge. Behaviour-preserving at the shipped dial
@@ -3701,6 +3709,7 @@ app.MapGet("/api/v1/repos", ReposRunsEndpoints.ListRepos).RequireAuthorization("
 // never dial-gated; an LLM/engine caller is. The install writes a
 // branch + PR in the tenant's repo, never the default branch.
 app.MapGet("/api/v1/repos/{owner}/{repo}/runner", RunnerScaffoldEndpoints.GetStatus)
+    .RequireRouteRepositoryRead()
     .RequireAuthorization("MemberAccess")
     .WithName("RunnerScaffoldStatus");
 app.MapPost("/api/v1/repos/{owner}/{repo}/runner/install", RunnerScaffoldEndpoints.Install)
@@ -3713,7 +3722,8 @@ app.MapGet("/api/v1/runs", ReposRunsEndpoints.ListRuns).RequireAuthorization("Me
 // (literal segment — never collides with the {runId:guid} route below). Counts
 // only; same fail-closed tenant scoping, no economics.
 app.MapGet("/api/v1/runs/summary", ReposRunsEndpoints.GetRunsSummary).RequireAuthorization("MemberAccess");
-app.MapGet("/api/v1/runs/{runId:guid}", ReposRunsEndpoints.GetRunDetail).RequireAuthorization("MemberAccess");
+app.MapGet("/api/v1/runs/{runId:guid}", ReposRunsEndpoints.GetRunDetail).RequireAuthorization("MemberAccess")
+    .RequireRunRead("runId", _ => Results.NotFound(new { error = "run_not_found" }));
 
 // ── Story 2-15 (#138): task dependency graph of an issue's accepted task list (tenant-scoped read) ──
 app.MapGet("/api/v1/task-graph", TaskGraphEndpoints.GetForIssue).RequireAuthorization("MemberAccess");
@@ -3749,7 +3759,8 @@ workflows.MapPost("/instances/{id}/cancel", WorkflowEndpoints.CancelInstance).Re
 // Story 16-5 AC 7: workflow instance deletion is owner-only via WorkflowsDelete
 // (workflows:delete -> ["owner"]). Cancel stays admin/owner via WorkflowsManage.
 workflows.MapDelete("/instances/{id}", WorkflowEndpoints.DeleteInstance).RequireAuthorization("WorkflowsDelete");
-workflows.MapGet("/instances/{id}/events", WorkflowEndpoints.GetInstanceEvents);
+workflows.MapGet("/instances/{id}/events", WorkflowEndpoints.GetInstanceEvents)
+    .RequireRunRead("id", _ => Results.NotFound(new { error = "Instance not found" }));
 // Tenant-scoped Elsa workflow start: closed allowlist, caller's tenant forced
 // into the input. Tenants start workflows here; the raw Elsa proxy
 // (elsa.tamma.dev) is platform-admin only.
@@ -3955,6 +3966,7 @@ app.MapPost("/api/v1/governance/evaluate", GovernanceEvaluateEndpoints.Evaluate)
 // single-user the sole user taps any local run. Decoupled from the buffered call:
 // it can never break RetryCheck/SkipIfSucceeded/the circuit breaker.
 app.MapGet("/api/v1/llm/runs/{correlationId}/stream", LlmRunStreamEndpoints.StreamRun)
+    .RequireRunRead("correlationId", _ => Results.StatusCode(StatusCodes.Status404NotFound))
     .RequireAuthorization("AuthenticatedAny")
     .WithName("StreamRunTap");
 

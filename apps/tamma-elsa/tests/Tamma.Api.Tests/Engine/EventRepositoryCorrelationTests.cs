@@ -91,7 +91,9 @@ public class EventRepositoryCorrelationTests
             });
             Add("X.OPEN", new { repository = "acme/open" }, new { });
             Add("X.ISSUE", new { issueId = "acme/open#1" }, new { });
-            Add("X.MINE", new { userId = person }, new { repository = "acme/vault" });
+            Add("X.MINE", new { userId = person, repository = "acme/unregistered" }, new { });
+            Add("X.MINE_IN_DATA", new { userId = person }, new { repository = "acme/vault" });
+            Add("X.MINE_HIDDEN", new { userId = person, repository = "Acme/Vault" }, new { });
             Add("X.THEIRS", new { userId = Guid.NewGuid() }, new { repository = "acme/open" });
             Add("X.HIDDEN", new { repository = "Acme/Vault" }, new { });
             Add("X.HIDDEN_ISSUE", new { repoKey = " ACME/vault ", issueId = "acme/vault#1" }, new { });
@@ -104,11 +106,24 @@ public class EventRepositoryCorrelationTests
         var search = new EventSearch("X.", TypeIsPrefix: true);
 
         var all = await _events.ListForReaderAsync(tenantId, search, reader, null, 50);
-        all.Select(e => e.Type).Should().BeEquivalentTo("X.OPEN", "X.ISSUE", "X.MINE", "X.IN_DATA");
+        all.Select(e => e.Type).Should().BeEquivalentTo("X.OPEN", "X.ISSUE", "X.MINE", "X.MINE_IN_DATA", "X.IN_DATA");
         all.Single(e => e.Type == "X.IN_DATA").Data.Should().Contain("acme/open", "the caller sees the plain text");
         var first = (await _events.ListForReaderAsync(tenantId, search, reader, null, 1)).Single();
-        (await _events.ListForReaderAsync(tenantId, search, reader, first.SequenceNumber, 50)).Should().HaveCount(3)
+        (await _events.ListForReaderAsync(tenantId, search, reader, first.SequenceNumber, 50)).Should().HaveCount(4)
             .And.NotContain(e => e.Type == first.Type);
+
+        await using (var db = await _factory.CreateAsync(tenantId))
+        {
+            db.DomainEvents.Add(new DomainEvent
+            {
+                Id = Guid.NewGuid(), Type = "X.LATER", TenantId = tenantId, IssueNumber = 7, Metadata = "{}", Tags = """{"repository":"acme/open"}""", Data = "{}",
+                CreatedAt = Base.AddHours(1),
+            });
+            await db.SaveChangesAsync();
+        }
+        (await _events.ListForReaderAsync(tenantId, search with { IssueNumber = 7 }, reader, null, 50)).Select(e => e.Type).Should().Equal("X.LATER");
+        (await _events.ListForReaderAsync(tenantId, search with { From = Base, To = Base.AddHours(1) }, reader, null, 50)).Should().HaveCount(5)
+            .And.NotContain(e => e.Type == "X.LATER");
     }
 
     [Test]
@@ -129,14 +144,40 @@ public class EventRepositoryCorrelationTests
             await db.SaveChangesAsync();
         }
 
-        var said = await _events.ListRunFieldsAsync(tenantId, "run-1", ["repository", "repo"]);
+        var byRun = await _events.ListRunFieldsAsync(tenantId, ["run-1", "run-2", "run-none"], ["repository", "repo"]);
 
-        said.Select(e => (e.Tags.Replace(" ", ""), e.Data.Replace(" ", ""))).Should().BeEquivalentTo(new[]
+        byRun.Keys.Should().BeEquivalentTo("run-1", "run-2");
+        byRun["run-2"].Should().ContainSingle().Which.Tags.Should().Contain("acme/other");
+        byRun["run-1"].Select(e => (e.Tags.Replace(" ", ""), e.Data.Replace(" ", ""))).Should().BeEquivalentTo(new[]
         {
             ("""{"repository":"acme/vault"}""", "{}"),
             ("{}", """{"repo":"acme/open"}"""),
             ("{}", "[]"),
         });
+    }
+
+    [Test]
+    public async Task ListByRuns_FindsTheEventsOfEachRun_OfTheTypes()
+    {
+        var tenantId = Guid.NewGuid();
+        await EnsureTenantProvisionedAsync(tenantId);
+        await using (var db = await _factory.CreateAsync(tenantId))
+        {
+            foreach (var (type, run) in new[] { ("X.START", "run-1"), ("Y.START", "run-1"), ("X.STEP", "run-1"), ("X.START", "run-2"), ("X.STEP", "run-3"), ("X.START", "run-4") })
+                db.DomainEvents.Add(new DomainEvent
+                {
+                    Id = Guid.NewGuid(), Type = type, TenantId = tenantId, Metadata = "{}", CreatedAt = Base, Data = "{}",
+                    Tags = JsonSerializer.Serialize(new { workflowInstanceId = run }),
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var starts = await _events.ListByRunsAsync(tenantId, ["run-1", "run-2", "run-3", "run-none"], ["X.START", "Y.START"]);
+
+        starts.Keys.Should().BeEquivalentTo("run-1", "run-2");
+        starts["run-1"].Select(e => e.Type).Should().BeEquivalentTo("X.START", "Y.START");
+        starts["run-2"].Should().ContainSingle();
+        (await _events.ListByRunsAsync(tenantId, [], ["X.START"])).Should().BeEmpty();
     }
 
     [TestCase("workflowInstanceId")]

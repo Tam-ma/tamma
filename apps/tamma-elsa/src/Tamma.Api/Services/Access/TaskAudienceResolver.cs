@@ -180,7 +180,10 @@ public sealed class TaskAudienceResolver(
         var scope = await GetOrLoadScopeAsync(tenantId, userId, ct);
         return new RepositoryReadScope(scope.TenantRole, ReadsUnnamed(scope.TenantRole),
             scope.RepoIdsByName.Keys.Where(name => scope.GetEffectiveLevel(null, name) is null)
-                .Select(name => name.ToLowerInvariant()).Order(StringComparer.Ordinal).ToList());
+                .Select(name => name.ToLowerInvariant()).Order(StringComparer.Ordinal).ToList())
+        {
+            ReadableRepositories = scope.RepoIdsByName.Keys.Where(name => scope.GetEffectiveLevel(null, name) is not null).ToList(),
+        };
     }
 
     public async Task<string?> GetEffectiveAccessLevelAsync(

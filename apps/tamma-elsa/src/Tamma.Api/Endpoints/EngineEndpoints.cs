@@ -5,10 +5,12 @@ using Microsoft.Extensions.Options;
 using System.Globalization;
 using Tamma.Api.Auth;
 using Tamma.Api.Dtos.Engine;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Engine;
 using Tamma.Api.Services.Providers;
 using Tamma.Api.Services.Engine.Lifecycle;
 using Tamma.Api.Services.Engine.Replay;
+using Tamma.Core;
 using Tamma.Data;
 using Tamma.Data.Abstractions;
 using Tamma.Data.Entities;
@@ -70,7 +72,8 @@ public static class EngineEndpoints
     /// nextOffset? }</c>. <c>hasMore</c> is the canonical signal a UI uses
     /// to render a "next page" control; <c>nextOffset</c> is included only
     /// when <c>hasMore</c> is true so callers don't accidentally page off
-    /// the end.</para>
+    /// the end. <c>truncated</c> says a member's search stopped before the
+    /// end of the history.</para>
     /// </summary>
     public static async Task<IResult> GetHistory(
         IEventRepository eventRepo,
@@ -78,7 +81,9 @@ public static class EngineEndpoints
         int? limit,
         int? offset,
         string? eventType,
-        int? issueNumber)
+        int? issueNumber,
+        CallerAccess access,
+        CancellationToken ct = default)
     {
         var clampedLimit = Math.Clamp(limit ?? 50, 1, 200);
         var clampedOffset = Math.Max(offset ?? 0, 0);
@@ -96,34 +101,52 @@ public static class EngineEndpoints
                 limit = clampedLimit,
                 offset = clampedOffset,
                 hasMore = false,
-                nextOffset = (int?)null,
+                nextOffset = (long?)null,
+                truncated = false,
             });
         }
 
-        var (rows, total) = await eventRepo.QueryWithPaginationAsync(
-            tenantId,
-            string.IsNullOrWhiteSpace(eventType) ? null : eventType,
-            issueNumber,
-            clampedLimit,
-            clampedOffset);
-
-        var hasMore = clampedOffset + rows.Count < total;
-        return Results.Ok(new
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            events = rows.Select(e => new
+            var type = string.IsNullOrWhiteSpace(eventType) ? null : eventType;
+            IReadOnlyList<DomainEvent> rows;
+            int? total = null;
+            bool hasMore;
+            var truncated = false;
+            var end = (long)clampedOffset + clampedLimit;
+            // A member's page holds the events they may read. How many there are is not counted.
+            if (await access.EventsAsync(tenantId, new EventSearch(type, IssueNumber: issueNumber),
+                    null, (int)Math.Min(end + 1, int.MaxValue), ct) is { } readable)
             {
-                e.Id,
-                e.Type,
-                e.Data,
-                e.CreatedAt,
-                e.IssueNumber,
-                e.SequenceNumber,
-            }),
-            total,
-            limit = clampedLimit,
-            offset = clampedOffset,
-            hasMore,
-            nextOffset = hasMore ? (int?)(clampedOffset + rows.Count) : null,
+                hasMore = readable.Rows.Count > end;
+                truncated = !hasMore && readable.NextCursor is not null;
+                rows = readable.Rows.Skip(clampedOffset).Take(clampedLimit).ToList();
+            }
+            else
+            {
+                (rows, var count) = await eventRepo.QueryWithPaginationAsync(tenantId, type, issueNumber, clampedLimit, clampedOffset);
+                total = count;
+                hasMore = (long)clampedOffset + rows.Count < count;
+            }
+
+            return Results.Ok(new
+            {
+                events = rows.Select(e => new
+                {
+                    e.Id,
+                    e.Type,
+                    e.Data,
+                    e.CreatedAt,
+                    e.IssueNumber,
+                    e.SequenceNumber,
+                }),
+                total,
+                limit = clampedLimit,
+                offset = clampedOffset,
+                hasMore,
+                nextOffset = hasMore ? (long?)((long)clampedOffset + rows.Count) : null,
+                truncated,
+            });
         });
     }
 
@@ -179,7 +202,9 @@ public static class EngineEndpoints
         DateTimeOffset? to,
         long? cursor,
         int? limit,
-        bool? includeTotal)
+        bool? includeTotal,
+        CallerAccess access,
+        CancellationToken ct = default)
     {
         // Fail-loud on bad input rather than a silent full-scan.
         if (from is { } f && to is { } t && f > t)
@@ -215,40 +240,48 @@ public static class EngineEndpoints
             });
         }
 
-        var (rows, total) = await eventRepo.QueryEventsAsync(
-            tenantId,
-            type: string.IsNullOrWhiteSpace(type) ? null : type,
-            typeIsPrefix: prefix ?? false,
-            correlationId: string.IsNullOrWhiteSpace(correlationId) ? null : correlationId,
-            actor: string.IsNullOrWhiteSpace(actor) ? null : actor,
-            from: from,
-            to: to,
-            cursor: cursor,
-            limit: take,
-            includeTotal: includeTotal ?? false);
-
-        // A full page implies there may be more; the cursor is the last (oldest)
-        // sequence number on this page. A short page is the end of the stream.
-        var nextCursor = rows.Count == take && rows.Count > 0
-            ? rows[^1].SequenceNumber
-            : (long?)null;
-
-        return Results.Ok(new
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            events = rows.Select(e => new
+            var search = new EventSearch(
+                string.IsNullOrWhiteSpace(type) ? null : type, prefix ?? false,
+                string.IsNullOrWhiteSpace(correlationId) ? null : correlationId,
+                string.IsNullOrWhiteSpace(actor) ? null : actor, from, to);
+            IReadOnlyList<DomainEvent> rows;
+            int? total = null;
+            long? nextCursor;
+            // A member gets the events they may read. How many there are is not counted, and a page can be
+            // short and still have a cursor to go on from.
+            if (await access.EventsAsync(tenantId, search, cursor, take, ct) is { } readable)
             {
-                e.Id,
-                e.Type,
-                tags = SafeParseJson(e.Tags),
-                data = SafeParseJson(e.Data),
-                e.CreatedAt,
-                e.IssueNumber,
-                e.SequenceNumber,
-            }),
-            total,
-            limit = take,
-            nextCursor,
-            hasMore = nextCursor is not null,
+                (rows, nextCursor) = readable;
+            }
+            else
+            {
+                (rows, total) = await eventRepo.QueryEventsAsync(
+                    tenantId, search.Type, search.TypeIsPrefix, search.CorrelationId, search.Actor, from, to,
+                    cursor, take, includeTotal ?? false);
+                // A full page implies there may be more; the cursor is the last (oldest)
+                // sequence number on this page. A short page is the end of the stream.
+                nextCursor = rows.Count == take && rows.Count > 0 ? rows[^1].SequenceNumber : null;
+            }
+
+            return Results.Ok(new
+            {
+                events = rows.Select(e => new
+                {
+                    e.Id,
+                    e.Type,
+                    tags = SafeParseJson(e.Tags),
+                    data = SafeParseJson(e.Data),
+                    e.CreatedAt,
+                    e.IssueNumber,
+                    e.SequenceNumber,
+                }),
+                total,
+                limit = take,
+                nextCursor,
+                hasMore = nextCursor is not null,
+            });
         });
     }
 
@@ -406,9 +439,22 @@ public static class EngineEndpoints
         ITenantContext tc,
         IOptions<EngineLifecycleOptions> opts,
         CancellationToken ct,
-        int? limit)
+        int? limit,
+        CallerAccess access)
     {
         var tenantId = tc.TenantId ?? Guid.Empty;
+
+        // Read before the headers go out, so a check that can't be made is still answered with 503.
+        ReadableEvents? readable = null;
+        try
+        {
+            if (tenantId != Guid.Empty)
+                readable = await access.EventsAsync(tenantId, new EventSearch(), null, Math.Clamp(limit ?? 20, 1, 200), ct);
+        }
+        catch (TammaError error) when (DocumentAccess.CheckFailed(error) is { } failed)
+        {
+            return failed;
+        }
 
         SseWriter.WriteHeaders(response);
 
@@ -420,13 +466,13 @@ public static class EngineEndpoints
 
         // Initial snapshot — recent events give the client an instant paint
         // even when no live events have fired since connect.
-        var seed = await eventRepo.QueryAsync(tc.TenantId, null, null, limit ?? 20);
+        var seed = readable?.Rows ?? await eventRepo.QueryAsync(tc.TenantId, null, null, limit ?? 20);
         await SseWriter.WriteEventAsync(response, "state",
             new { events = seed.Select(e => new { e.Id, e.Type, e.CreatedAt }) },
             ct).ConfigureAwait(false);
 
         await StreamLifecycleAsync(
-            ctx, response, bus, tenantId,
+            ctx, response, bus, access, tenantId,
             filter: null, // state stream surfaces every frame
             opts.Value.HeartbeatInterval, ct).ConfigureAwait(false);
 
@@ -447,9 +493,22 @@ public static class EngineEndpoints
         ITenantContext tc,
         IOptions<EngineLifecycleOptions> opts,
         CancellationToken ct,
-        int? limit)
+        int? limit,
+        CallerAccess access)
     {
         var tenantId = tc.TenantId ?? Guid.Empty;
+
+        // Read before the headers go out, so a check that can't be made is still answered with 503.
+        ReadableEvents? readable = null;
+        try
+        {
+            if (tenantId != Guid.Empty)
+                readable = await access.EventsAsync(tenantId, new EventSearch(), null, Math.Clamp(limit ?? 50, 1, 200), ct);
+        }
+        catch (TammaError error) when (DocumentAccess.CheckFailed(error) is { } failed)
+        {
+            return failed;
+        }
 
         SseWriter.WriteHeaders(response);
 
@@ -457,7 +516,7 @@ public static class EngineEndpoints
         await SseWriter.WriteCommentAsync(response, "open", ct).ConfigureAwait(false);
 
         // Initial backlog so the logs panel is not blank on connect.
-        var seed = await eventRepo.QueryAsync(tc.TenantId, null, null, limit ?? 50);
+        var seed = readable?.Rows ?? await eventRepo.QueryAsync(tc.TenantId, null, null, limit ?? 50);
         foreach (var e in seed)
         {
             await SseWriter.WriteEventAsync(response, "log",
@@ -466,7 +525,7 @@ public static class EngineEndpoints
         }
 
         await StreamLifecycleAsync(
-            ctx, response, bus, tenantId,
+            ctx, response, bus, access, tenantId,
             // The logs stream only surfaces workflow / task events (not
             // engine registry heartbeats), so the log tile isn't flooded
             // with heartbeat noise.
@@ -486,6 +545,7 @@ public static class EngineEndpoints
         HttpContext ctx,
         HttpResponse response,
         IEngineLifecycleBus bus,
+        CallerAccess access,
         Guid tenantId,
         Func<EngineLifecycleEvent, bool>? filter,
         TimeSpan heartbeatInterval,
@@ -500,7 +560,7 @@ public static class EngineEndpoints
         var heartbeatTask = HeartbeatLoopAsync(response, heartbeatInterval, linked);
 
         // Event pump loop — drains the bus subscription into the response.
-        var eventsTask = EventLoopAsync(bus, tenantId, response, filter, linked);
+        var eventsTask = EventLoopAsync(bus, access, tenantId, response, filter, linked);
 
         // First one to finish (either because the socket closed, the loop
         // threw, or cancellation fired) cancels the other.
@@ -536,6 +596,7 @@ public static class EngineEndpoints
 
     private static async Task EventLoopAsync(
         IEngineLifecycleBus bus,
+        CallerAccess access,
         Guid tenantId,
         HttpResponse response,
         Func<EngineLifecycleEvent, bool>? filter,
@@ -546,6 +607,7 @@ public static class EngineEndpoints
             await foreach (var evt in bus.SubscribeAsync(tenantId, ct).ConfigureAwait(false))
             {
                 if (filter is not null && !filter(evt)) continue;
+                if (!await CanShowAsync(access, tenantId, evt, ct).ConfigureAwait(false)) continue;
 
                 await SseWriter.WriteEventAsync(response, evt.Type,
                     new
@@ -558,6 +620,24 @@ public static class EngineEndpoints
             }
         }
         catch (OperationCanceledException) { /* expected on disconnect */ }
+        catch (TammaError error) when (DocumentAccess.CheckFailed(error) is not null)
+        {
+            // Access can't be checked any more: the stream ends, and the client connects again.
+        }
+    }
+
+    /// <summary>
+    /// Whether the caller may see a frame, checked for each one: a stream can outlive the caller's access.
+    /// A run's frames follow the run. A queued task names no repository, so it is for admins and owners.
+    /// </summary>
+    private static async Task<bool> CanShowAsync(CallerAccess access, Guid tenantId, EngineLifecycleEvent evt, CancellationToken ct)
+    {
+        if (evt.Type.StartsWith("engine.", StringComparison.Ordinal)
+            || await access.LimitedToAsync(tenantId, ct).ConfigureAwait(false) is null) return true;
+        return evt.Type.StartsWith("workflow.", StringComparison.Ordinal)
+            && JsonSerializer.SerializeToElement(evt.Payload) is { ValueKind: JsonValueKind.Object } payload
+            && payload.TryGetProperty("instanceId", out var instance) && instance.ToString() is { Length: > 0 } runId
+            && await access.CanReadRunAsync(tenantId, runId, ct).ConfigureAwait(false);
     }
 
     // ─── Context endpoints (store / get / query) — finding 004 ────────────────
@@ -599,7 +679,7 @@ public static class EngineEndpoints
             return Results.BadRequest(new { error = "findings or {role, finding} required" });
         }
 
-        await contextStore.StoreAsync(req.Repository, req.IssueNumber, findingsToStore);
+        await contextStore.StoreAsync(tc.TenantId, req.Repository, req.IssueNumber, findingsToStore);
 
         await eventRepo.AppendAsync(new DomainEvent
         {
@@ -624,40 +704,64 @@ public static class EngineEndpoints
         });
     }
 
-    public static async Task<IResult> GetContext(
+    public static Task<IResult> GetContext(
         int issueNumber,
         IContextStore contextStore,
-        [FromQuery] string? repository = null)
-    {
-        var entry = await contextStore.GetAsync(repository, issueNumber);
-        if (entry is null)
-            return Results.NotFound(new { error = "No context found" });
-
-        return Results.Ok(new
+        ITenantContext tc,
+        CallerAccess access,
+        [FromQuery] string? repository = null,
+        CancellationToken ct = default) =>
+        DocumentAccess.AnswerAsync(async () =>
         {
-            repository = entry.Repository,
-            issueNumber = entry.IssueNumber,
-            findings = entry.Findings,
-            storedAt = entry.StoredAt
+            var readable = await ReadableContextAsync(contextStore, access, tc.TenantId, ct);
+            var entry = await contextStore.GetAsync(tc.TenantId, repository, issueNumber, readable, ct);
+            if (entry is null)
+                return Results.NotFound(new { error = "No context found" });
+
+            return Results.Ok(new
+            {
+                repository = entry.Repository,
+                issueNumber = entry.IssueNumber,
+                findings = entry.Findings,
+                storedAt = entry.StoredAt
+            });
         });
-    }
 
     public static async Task<IResult> QueryContext(
         QueryContextRequest req,
-        IContextStore contextStore)
+        IContextStore contextStore,
+        ITenantContext tc,
+        CallerAccess access,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(req.Query))
             return Results.BadRequest(new { error = "query is required" });
 
-        var (chunks, totalTokens) = await contextStore.QueryAsync(
-            req.Repository, req.IssueNumber, req.Query, req.Role, req.MaxTokens);
-
-        return Results.Ok(new
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            query = req.Query,
-            chunks = chunks.Select(c => new { content = c.Content, role = c.Role, score = c.Score }),
-            totalTokens
+            var readable = await ReadableContextAsync(contextStore, access, tc.TenantId, ct);
+            var (chunks, totalTokens) = await contextStore.QueryAsync(
+                tc.TenantId, req.Repository, req.IssueNumber, req.Query, req.Role, req.MaxTokens, readable, ct);
+
+            return Results.Ok(new
+            {
+                query = req.Query,
+                chunks = chunks.Select(c => new { content = c.Content, role = c.Role, score = c.Score }),
+                totalTokens
+            });
         });
+    }
+
+    /// <summary>The repositories whose stored context the caller may read, or null for all of them.</summary>
+    private static async Task<IReadOnlySet<string>?> ReadableContextAsync(
+        IContextStore store, CallerAccess access, Guid? tenant, CancellationToken ct)
+    {
+        var tenantId = tenant ?? Guid.Empty;
+        if (await access.LimitedToAsync(tenantId, ct) is null) return null;
+        var readable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var repository in await store.RepositoriesAsync(tenant, ct))
+            if (await access.CanReadStoredRepositoryAsync(tenantId, repository, ct)) readable.Add(repository);
+        return readable;
     }
 
     // ─── Platform-proxy endpoints (findings 005-011; Epic 31 P3 seam 5) ──────
@@ -1046,17 +1150,22 @@ public static class EngineEndpoints
             new { ok = true, storedAt = DateTime.UtcNow });
     }
 
-    public static async Task<IResult> GetCycleResults(IEventRepository eventRepo, ITenantContext tc, int? limit)
-    {
-        var events = await eventRepo.QueryAsync(tc.TenantId, "CYCLE.RESULT", null, limit ?? 20);
-        return Results.Ok(events.Select(e => new
+    public static Task<IResult> GetCycleResults(
+        IEventRepository eventRepo, ITenantContext tc, int? limit, CallerAccess access, CancellationToken ct = default) =>
+        DocumentAccess.AnswerAsync(async () =>
         {
-            e.Id,
-            e.IssueNumber,
-            data = SafeParseJson(e.Data),
-            createdAt = e.CreatedAt
-        }));
-    }
+            const string type = "CYCLE.RESULT";
+            var readable = tc.TenantId is not Guid tenantId ? null
+                : await access.EventsAsync(tenantId, new EventSearch(type), null, Math.Clamp(limit ?? 20, 1, 200), ct);
+            var events = readable?.Rows ?? await eventRepo.QueryAsync(tc.TenantId, type, null, limit ?? 20);
+            return Results.Ok(events.Select(e => new
+            {
+                e.Id,
+                e.IssueNumber,
+                data = SafeParseJson(e.Data),
+                createdAt = e.CreatedAt
+            }));
+        });
 
     // ─── Generic DCB event append — durable engine→domain_events bridge ───────
 

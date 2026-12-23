@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Engine;
 using Tamma.Data;
 using Tamma.Data.Abstractions;
@@ -18,51 +19,58 @@ public static class DashboardEndpoints
         IEngineRegistry engineRegistry,
         ITenantDbContextFactory tenantDbFactory,
         IDbContextFactory<ControlPlaneDbContext> cpDbFactory,
-        ITenantContext tc)
+        ITenantContext tc,
+        CallerAccess access,
+        CancellationToken ct = default)
     {
-        long totalEvents = 0;
-        var defs = await workflowRepo.ListDefinitionsAsync();
-        var (instances, totalWorkflows) = await workflowRepo.ListInstancesAsync(null, tc.TenantId, 1, 1);
-
-        // Activity feed — 20 most recent events scoped to the ambient tenant.
-        var recent = await eventRepo.QueryAsync(tc.TenantId, null, null, 20);
-
-        // Total events count — scoped to the current tenant via the factory.
-        if (tc.TenantId is Guid tid)
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            await using var db = await tenantDbFactory.CreateAsync(tid);
-            totalEvents = await db.DomainEvents.LongCountAsync(e => e.TenantId == tid);
-        }
-        else
-        {
-            // PR #329 review: restore the prior null-tenant behaviour.
-            // Story 28-1 PR C / Decision #2: cross-tenant admin queries route
-            // to platform_events on the control plane (tenant DBs aren't
-            // reachable without a tenant id). The DashboardView policy admits
-            // the platform-admin user when no per-tenant role is bound, so
-            // returning the platform-wide event count for the global summary
-            // matches the prior `tc.TenantId == null || ...` aggregate count.
-            await using var cp = await cpDbFactory.CreateDbContextAsync();
-            totalEvents = await cp.PlatformEvents.LongCountAsync();
-        }
+            long totalEvents = 0;
+            var defs = await workflowRepo.ListDefinitionsAsync();
+            var (instances, totalWorkflows) = await workflowRepo.ListInstancesAsync(null, tc.TenantId, 1, 1);
 
-        var engines = await engineRegistry.ListAsync(tc.TenantId);
+            // Activity feed — 20 most recent events scoped to the ambient tenant.
+            var readable = tc.TenantId is Guid tenantId
+                ? await access.EventsAsync(tenantId, new EventSearch(), null, 20, ct) : null;
+            var recent = readable?.Rows ?? await eventRepo.QueryAsync(tc.TenantId, null, null, 20);
 
-        return Results.Ok(new
-        {
-            engineCount = engines.Count,
-            workflowDefinitions = defs.Count,
-            totalWorkflows,
-            totalEvents,
-            recentEvents = recent.Select(e => new
+            // Total events count — scoped to the current tenant via the factory.
+            if (tc.TenantId is Guid tid)
             {
-                id = e.Id,
-                type = e.Type,
-                createdAt = e.CreatedAt,
-                issueNumber = e.IssueNumber,
-                tenantId = e.TenantId
-            }),
-            timestamp = DateTime.UtcNow
+                await using var db = await tenantDbFactory.CreateAsync(tid);
+                totalEvents = await db.DomainEvents.LongCountAsync(e => e.TenantId == tid);
+            }
+            else
+            {
+                // PR #329 review: restore the prior null-tenant behaviour.
+                // Story 28-1 PR C / Decision #2: cross-tenant admin queries route
+                // to platform_events on the control plane (tenant DBs aren't
+                // reachable without a tenant id). The DashboardView policy admits
+                // the platform-admin user when no per-tenant role is bound, so
+                // returning the platform-wide event count for the global summary
+                // matches the prior `tc.TenantId == null || ...` aggregate count.
+                await using var cp = await cpDbFactory.CreateDbContextAsync();
+                totalEvents = await cp.PlatformEvents.LongCountAsync();
+            }
+
+            var engines = await engineRegistry.ListAsync(tc.TenantId);
+
+            return Results.Ok(new
+            {
+                engineCount = engines.Count,
+                workflowDefinitions = defs.Count,
+                totalWorkflows,
+                totalEvents,
+                recentEvents = recent.Select(e => new
+                {
+                    id = e.Id,
+                    type = e.Type,
+                    createdAt = e.CreatedAt,
+                    issueNumber = e.IssueNumber,
+                    tenantId = e.TenantId
+                }),
+                timestamp = DateTime.UtcNow
+            });
         });
     }
 

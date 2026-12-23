@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Tamma.Api.Dtos.Agents;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Agents;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -33,6 +34,7 @@ public static class AgentTrailEndpoints
     public static async Task<IResult> ListRuns(
         HttpContext http,
         IEventRepository events,
+        CallerAccess access,
         Guid tenantId,
         Guid agentId,
         DateTimeOffset? from = null,
@@ -51,19 +53,19 @@ public static class AgentTrailEndpoints
 
         var take = Math.Min(limit is > 0 ? limit.Value : DefaultPageSize, MaxPageSize);
 
-        var (rows, total) = await events.QueryAgentTrailAsync(
-            tenantId, agentId,
-            typePrefix: AgentTrailEventTypes.TaskPrefix,
-            from, to, role, provider, outcome,
-            cursor, take, includeTotal).ConfigureAwait(false);
+        return await DocumentAccess.AnswerAsync(async () =>
+        {
+            var (rows, total, nextCursor) = await ReadAsync(
+                events, access, tenantId, agentId,
+                typePrefix: AgentTrailEventTypes.TaskPrefix,
+                from, to, role, provider, outcome,
+                cursor, take, includeTotal, http.RequestAborted).ConfigureAwait(false);
 
-        var items = rows.Select(ToRunDto).ToList();
-        var nextCursor = rows.Count == take && rows.Count > 0
-            ? rows[^1].SequenceNumber
-            : (long?)null;
+            var items = rows.Select(ToRunDto).ToList();
 
-        return Results.Ok(new AgentTrailPage<AgentRunDto>(
-            items, total, nextCursor, nextCursor is not null));
+            return Results.Ok(new AgentTrailPage<AgentRunDto>(
+                items, total, nextCursor, nextCursor is not null));
+        });
     }
 
     /// <summary>
@@ -77,6 +79,7 @@ public static class AgentTrailEndpoints
     public static async Task<IResult> ListTrail(
         HttpContext http,
         IEventRepository events,
+        CallerAccess access,
         Guid tenantId,
         Guid agentId,
         string? type = null,
@@ -96,19 +99,34 @@ public static class AgentTrailEndpoints
 
         var take = Math.Min(limit is > 0 ? limit.Value : DefaultPageSize, MaxPageSize);
 
+        return await DocumentAccess.AnswerAsync(async () =>
+        {
+            var (rows, total, nextCursor) = await ReadAsync(
+                events, access, tenantId, agentId,
+                typePrefix: string.IsNullOrWhiteSpace(type) ? null : type,
+                from, to, role, provider, outcome,
+                cursor, take, includeTotal, http.RequestAborted).ConfigureAwait(false);
+
+            var items = rows.Select(ToTrailDto).ToList();
+
+            return Results.Ok(new AgentTrailPage<AgentTrailEventDto>(
+                items, total, nextCursor, nextCursor is not null));
+        });
+    }
+
+    /// <summary>A page of the trail. A member gets the events they may read; those are not counted.</summary>
+    private static async Task<(IReadOnlyList<DomainEvent> Rows, int? Total, long? NextCursor)> ReadAsync(
+        IEventRepository events, CallerAccess access, Guid tenantId, Guid agentId, string? typePrefix,
+        DateTimeOffset? from, DateTimeOffset? to, string? role, string? provider, string? outcome,
+        long? cursor, int take, bool includeTotal, CancellationToken ct)
+    {
+        if (await access.AgentTrailAsync(tenantId, agentId, typePrefix, from, to, role, provider, outcome, cursor, take, ct)
+                .ConfigureAwait(false) is { } readable)
+            return (readable.Rows, null, readable.NextCursor);
+
         var (rows, total) = await events.QueryAgentTrailAsync(
-            tenantId, agentId,
-            typePrefix: string.IsNullOrWhiteSpace(type) ? null : type,
-            from, to, role, provider, outcome,
-            cursor, take, includeTotal).ConfigureAwait(false);
-
-        var items = rows.Select(ToTrailDto).ToList();
-        var nextCursor = rows.Count == take && rows.Count > 0
-            ? rows[^1].SequenceNumber
-            : (long?)null;
-
-        return Results.Ok(new AgentTrailPage<AgentTrailEventDto>(
-            items, total, nextCursor, nextCursor is not null));
+            tenantId, agentId, typePrefix, from, to, role, provider, outcome, cursor, take, includeTotal, ct).ConfigureAwait(false);
+        return (rows, total, rows.Count == take && rows.Count > 0 ? rows[^1].SequenceNumber : null);
     }
 
     // -----------------------------------------------------------------------

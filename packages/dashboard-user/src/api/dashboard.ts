@@ -34,7 +34,10 @@ export interface DashboardRun {
 
 export interface DashboardRuns {
   tenantId: string;
-  total: number;
+  /** Null for a member: they get the runs they may read, which are not counted. */
+  total: number | null;
+  /** The search stopped before the last run. */
+  truncated?: boolean;
   runs: DashboardRun[];
 }
 
