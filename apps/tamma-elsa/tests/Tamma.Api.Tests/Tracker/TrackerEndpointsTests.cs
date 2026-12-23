@@ -1258,6 +1258,37 @@ public class TrackerEndpointsTests
         stored.Version.Should().Be(3);
     }
 
+    [Test]
+    public async Task Without_if_match_a_project_edit_based_on_an_older_read_does_not_put_back_the_repository_link()
+    {
+        var project = await NewProjectAsync();
+        static PatchProjectRequest Patch(string json) => JsonSerializer.Deserialize<PatchProjectRequest>(json, Json)!;
+        await Service().PatchProjectAsync(project.Id, null, Patch($$"""{"repositoryId":"{{Guid.NewGuid()}}"}"""), null);
+
+        // The first writer removes the link right after the second writer has read the project.
+        var projects = new Mock<IProjectRepository>();
+        projects.Setup(p => p.GetAsync(project.Id)).Returns(async () =>
+        {
+            var read = await _projects.GetAsync(project.Id);
+            (await Service().PatchProjectAsync(project.Id, null, Patch("""{"repositoryId":null}"""), null))!.Version.Should().Be(3);
+            return read;
+        });
+        projects.Setup(p => p.UpdateAsync(It.IsAny<ProjectEntity>(), It.IsAny<int?>()))
+            .Returns((ProjectEntity row, int? version) => _projects.UpdateAsync(row, version));
+        var second = new TrackerService(projects.Object, _workItems, _preferences,
+            WorkItemVisibilityTests.Unlimited(projects.Object, _tenantContext), _tenantContext);
+
+        var http = Context();
+        var answer = await Exec(await TrackerEndpoints.PatchProject(project.Id, Patch("""{"name":"second writer"}"""), second, http), http);
+
+        answer.Status.Should().Be(StatusCodes.Status409Conflict);
+        answer.Body.GetProperty("code").GetString().Should().Be("TRACKER.CONCURRENCY_CONFLICT");
+        var stored = await _projects.GetAsync(project.Id);
+        stored!.RepositoryId.Should().BeNull("the first writer removed the link");
+        stored.Name.Should().NotBe("second writer");
+        stored.Version.Should().Be(3);
+    }
+
     // ══════════════ MODERATE-4 — the racy delete pre-checks ═════════════════
 
     [Test]

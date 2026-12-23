@@ -154,8 +154,10 @@ public sealed class TrackerService(
 
         // The precondition rides INTO the repository (44-2 review 2026-07-29):
         // RequireVersion above checks OUR read, but the repository re-reads in a
-        // fresh context, so the check alone is not atomic with the write.
-        var updated = await projects.UpdateAsync(existing, ifMatchVersion);
+        // fresh context, so the check alone is not atomic with the write. Without If-Match the version
+        // that was read must still be current, or this would undo a change made in between, such as
+        // putting back an old repository link.
+        var updated = await projects.UpdateAsync(existing, ifMatchVersion ?? existing.Version);
         if (updated is not null)
         {
             if (!wasArchived && updated.ArchivedAt is not null)
