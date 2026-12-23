@@ -70,14 +70,18 @@ public static class WebhookServiceCollectionExtensions
         // (a) GitHub installation / install-linking — ports the legacy
         //     /api/github/webhooks installation handling (created/deleted/
         //     suspend/unsuspend + repo add/remove) onto the neutral receiver.
-        services.AddSingleton<IWebhookHandler>(sp => new GitHubInstallationWebhookHandler(
-            sp.GetRequiredService<IServiceScopeFactory>(),
-            "installation.*",
-            sp.GetRequiredService<ILogger<GitHubInstallationWebhookHandler>>()));
-        services.AddSingleton<IWebhookHandler>(sp => new GitHubInstallationWebhookHandler(
-            sp.GetRequiredService<IServiceScopeFactory>(),
-            "installation_repositories.*",
-            sp.GetRequiredService<ILogger<GitHubInstallationWebhookHandler>>()));
+        //     A repository's or its owner's new name goes the same way.
+        foreach (var pattern in new[]
+                 {
+                     "installation.*", "installation_repositories.*",
+                     "repository.renamed", "repository.transferred", "installation_target.renamed",
+                 })
+        {
+            services.AddSingleton<IWebhookHandler>(sp => new GitHubInstallationWebhookHandler(
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                pattern,
+                sp.GetRequiredService<ILogger<GitHubInstallationWebhookHandler>>()));
+        }
 
         // (b) CI-run completion → wake the suspended CI wait early (DG-5
         //     accelerator; the P3 poller stays as the fallback). One instance

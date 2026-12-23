@@ -319,6 +319,45 @@ public class WebhookEndpointsTests
 
     // ─── Cross-tenant isolation ─────────────────────────────────────────────
 
+    [TestCase("/api/webhooks/github")]
+    [TestCase("/api/github/webhooks")]
+    public async Task A_delivery_sent_again_registers_a_repository_that_is_missing(string route)
+    {
+        using var factory = ConfigureFactory(extraConfig: new() { ["GitHub:WebhookSecret"] = GlobalSecret });
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
+        var tenantId = Guid.NewGuid();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        db.Tenants.Add(new Tenant { Id = tenantId, Name = "Acme", Slug = $"acme-{tenantId:N}"[..24], Type = "org" });
+        db.GitHubInstallations.Add(new GitHubInstallation
+        {
+            Id = Guid.NewGuid(), InstallationId = 4321, AccountLogin = "acme", AccountType = "Organization", TenantId = tenantId,
+        });
+        await db.SaveChangesAsync();
+        var repos = db.RegisteredRepos.Where(r => r.TenantId == tenantId);
+
+        var body = Encoding.UTF8.GetBytes(
+            """{"action":"labeled","installation":{"id":4321},"issue":{"number":5},"repository":{"id":88,"full_name":"acme/web"}}""");
+        var delivery = Guid.NewGuid().ToString();
+        async Task SendAsync()
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, route) { Content = new ByteArrayContent(body) };
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            request.Headers.Add("X-GitHub-Event", "issues");
+            request.Headers.Add("X-GitHub-Delivery", delivery);
+            request.Headers.Add("X-Hub-Signature-256", SignHmac(body, GlobalSecret));
+            (await client.SendAsync(request)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        await SendAsync();
+        await repos.ExecuteDeleteAsync();
+        await SendAsync();
+
+        var repo = await repos.AsNoTracking().SingleAsync();
+        (repo.ExternalId, repo.RepoFullName, repo.Visibility).Should().Be(("88", "acme/web", "tenant"));
+    }
+
     [Test]
     public async Task CrossTenantIsolation_TenantBHandlerNeverSeesTenantAsEvent()
     {

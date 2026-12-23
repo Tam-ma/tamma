@@ -15,7 +15,15 @@ public class RegisteredRepo
     public Guid TenantId { get; set; }
     public string PlatformKind { get; set; } = "github";
     public string RepoFullName { get; set; } = null!;
+
+    /// <summary>The platform's own id of the repository. It stays the same through a rename or a transfer.</summary>
     public string? ExternalId { get; set; }
+
+    /// <summary>
+    /// Other names of this repository, lower case: those it had before a rename. Saved records keep the
+    /// name they were written with, so these names follow the same access rules as the current one.
+    /// </summary>
+    public string[] OtherNames { get; set; } = [];
 
     /// <summary>Closed visibility posture: <c>tenant</c> | <c>restricted</c>.</summary>
     public string Visibility { get; set; } = "tenant";

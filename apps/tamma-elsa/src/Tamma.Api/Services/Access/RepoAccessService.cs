@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Tamma.Core.Logging;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
@@ -43,6 +44,63 @@ public sealed class RepoAccessService(
             ["visibility"] = saved.Visibility,
         });
         return saved;
+    }
+
+    /// <summary>
+    /// Registers the repositories a tenant connected through its platform and follows their renames
+    /// (<see cref="IRepoAccessRepository.ConnectRepoAsync"/>). Nobody is asked, so the events name no person.
+    /// One that fails does not stop the others: the next webhook about it registers it.
+    /// </summary>
+    /// <returns>The platform ids of the repositories whose given name was not taken.</returns>
+    public async Task<IReadOnlySet<string>> ConnectReposAsync(
+        Guid tenantId, string platformKind, IEnumerable<ConnectedRepo> connected, CancellationToken ct = default)
+    {
+        var notTaken = new HashSet<string>(StringComparer.Ordinal);
+        var changed = false;
+        try
+        {
+            foreach (var repo in connected)
+            {
+                RepoConnection connection;
+                try
+                {
+                    connection = await repos.ConnectRepoAsync(
+                        tenantId, platformKind, repo.ExternalId, repo.FullName, repo.FormerName, repo.Source, ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "Could not register repository {ExternalId} of tenant {TenantId}; the next webhook about it tries again",
+                        LogSanitizer.Clean(repo.ExternalId), tenantId);
+                    notTaken.Add(repo.ExternalId);
+                    changed = true; // It may have been saved before the failure.
+                    await EmitBestEffortAsync(AccessEvents.RepoRegistrationFailed, tenantId, null, new Dictionary<string, object?>
+                    {
+                        ["platformKind"] = platformKind,
+                        ["externalId"] = repo.ExternalId,
+                        ["repoFullName"] = repo.FullName,
+                        ["cause"] = ex.GetType().Name,
+                    });
+                    continue;
+                }
+
+                changed |= connection.Changed;
+                if (connection.NameIgnored) notTaken.Add(repo.ExternalId);
+                if (!connection.Added && connection.RenamedFrom is null) continue;
+                await EmitBestEffortAsync(connection.Added ? AccessEvents.RepoRegistered : AccessEvents.RepoRenamed, tenantId, null, new Dictionary<string, object?>
+                {
+                    ["repositoryId"] = connection.Repo.Id.ToString(),
+                    ["platformKind"] = connection.Repo.PlatformKind,
+                    ["repoFullName"] = connection.Repo.RepoFullName,
+                    ["formerName"] = connection.RenamedFrom,
+                    ["visibility"] = connection.Repo.Visibility,
+                });
+            }
+        }
+        finally
+        {
+            if (changed) scopeCache.InvalidateTenant(tenantId);
+        }
+        return notTaken;
     }
 
     public async Task<RegisteredRepo?> UpdateVisibilityAsync(
@@ -130,7 +188,7 @@ public sealed class RepoAccessService(
     private async Task EmitBestEffortAsync(
         string eventType,
         Guid tenantId,
-        Guid actorUserId,
+        Guid? actorUserId,
         Dictionary<string, object?> data)
     {
         try
@@ -140,11 +198,9 @@ public sealed class RepoAccessService(
                 Id = Guid.NewGuid(),
                 Type = eventType,
                 TenantId = tenantId,
-                Tags = JsonSerializer.Serialize(new Dictionary<string, object?>
-                {
-                    ["tenantId"] = tenantId.ToString(),
-                    ["userId"] = actorUserId.ToString(),
-                }),
+                Tags = JsonSerializer.Serialize(actorUserId is Guid actor
+                    ? new Dictionary<string, object?> { ["tenantId"] = tenantId.ToString(), ["userId"] = actor.ToString() }
+                    : new Dictionary<string, object?> { ["tenantId"] = tenantId.ToString() }),
                 Metadata = """{"source":"RepoAccessService"}""",
                 Data = JsonSerializer.Serialize(data),
                 CreatedAt = DateTime.UtcNow,
@@ -156,3 +212,7 @@ public sealed class RepoAccessService(
         }
     }
 }
+
+/// <summary>A repository as its platform names it. <paramref name="FormerName"/>: the name it had when we last heard of it.</summary>
+public sealed record ConnectedRepo(
+    string ExternalId, string FullName, string? FormerName = null, RepoNameSource Source = RepoNameSource.Webhook);

@@ -1,10 +1,12 @@
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Moq;
 using NUnit.Framework;
 using Tamma.Api.Services.GitHub;
+using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
@@ -79,6 +81,249 @@ public class InstallationRouterServiceTests
             _provisioner.Object,
             _apiKeyRepo.Object,
             _logger.Object);
+    }
+
+    // ─── Registered repositories ──────────────────────────────────────────────
+
+    private (InstallationRouterService Service, List<(string Id, string Name, string? Former)> Connected, List<string> Order) WithRegistry(
+        GitHubInstallation install, HashSet<string>? failing = null)
+    {
+        List<(string, string, string?)> connected = [];
+        List<string> order = [];
+        var repos = new Mock<IRepoAccessRepository>();
+        repos.Setup(r => r.ConnectRepoAsync(install.TenantId ?? Guid.Empty, "github", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<RepoNameSource>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, string _, string id, string name, string? former, RepoNameSource _, CancellationToken _) =>
+            {
+                if (failing?.Contains(id) == true) throw new InvalidOperationException("the database is away");
+                connected.Add((id, name, former));
+                order.Add("register");
+                return new RepoConnection(new RegisteredRepo { RepoFullName = name }, true, null);
+            });
+        _installRepo.Setup(r => r.GetByInstallationIdAsync(install.InstallationId)).ReturnsAsync(install);
+        _installRepo.Setup(r => r.UpsertAsync(It.IsAny<GitHubInstallation>())).ReturnsAsync(install);
+        _installRepo.Setup(r => r.ListReposAsync(install.Id)).ReturnsAsync(install.Repos.ToList());
+        _installRepo.Setup(r => r.AddRepoAsync(install.Id, It.IsAny<long>(), It.IsAny<string>())).Callback(() => order.Add("list")).Returns(Task.CompletedTask);
+        _installRepo.Setup(r => r.RenameRepoAsync(install.Id, It.IsAny<long>(), It.IsAny<string>())).Callback(() => order.Add("list")).Returns(Task.CompletedTask);
+        var access = new Tamma.Api.Services.Access.RepoAccessService(
+            repos.Object, new Tamma.Api.Services.Access.UserRepoScopeCache(TimeProvider.System), _eventRepo.Object,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Tamma.Api.Services.Access.RepoAccessService>.Instance);
+        return (new InstallationRouterService(
+            _installRepo.Object, _eventRepo.Object, _tenantRepo.Object, _userRepo.Object, new MemoryCache(new MemoryCacheOptions()),
+            _gitHubApp.Object, _provisioner.Object, _apiKeyRepo.Object, _logger.Object, repoAccess: access), connected, order);
+    }
+
+    private static GitHubInstallation Linked(Guid? tenantId, params (long Id, string Name)[] repos) => new()
+    {
+        Id = Guid.NewGuid(), InstallationId = 77, TenantId = tenantId, AccountLogin = "acme",
+        Repos = repos.Select(r => new GitHubInstallationRepo { RepoId = r.Id, RepoFullName = r.Name, IsActive = true }).ToList(),
+    };
+
+    [TestCase("installation", "created", "repositories")]
+    [TestCase("installation_repositories", "added", "repositories_added")]
+    public async Task Connected_repositories_are_registered_before_the_installation_lists_them(string type, string action, string property)
+    {
+        var (service, connected, order) = WithRegistry(Linked(Guid.NewGuid(), (1, "acme/old")));
+
+        await service.HandleWebhookAsync(type, JsonDocument.Parse($$"""
+            {"action":"{{action}}","installation":{"id":77},"{{property}}":[{"id":1,"full_name":"acme/new"},{"id":2,"full_name":"acme/api"}]}
+            """).RootElement);
+
+        connected.Should().Equal(("1", "acme/new", "acme/old"), ("2", "acme/api", null));
+        order.Should().Equal("register", "register", "list", "list");
+        _eventRepo.Verify(e => e.AppendAsync(It.Is<DomainEvent>(d => d.Type == "REPO.REGISTERED.SUCCESS" && !d.Tags.Contains("userId"))), Times.Exactly(2));
+    }
+
+    [Test]
+    public async Task A_failed_registration_leaves_the_rest_connected_and_a_redelivery_registers_it()
+    {
+        var install = Linked(Guid.NewGuid());
+        HashSet<string> failing = ["1"];
+        var (service, connected, _) = WithRegistry(install, failing);
+        var payload = JsonDocument.Parse("""
+            {"action":"added","installation":{"id":77},"repositories_added":[{"id":1,"full_name":"acme/web"},{"id":2,"full_name":"acme/api"}]}
+            """).RootElement;
+
+        await service.HandleWebhookAsync("installation_repositories", payload);
+
+        connected.Should().Equal(("2", "acme/api", null));
+        _installRepo.Verify(r => r.AddRepoAsync(install.Id, 1, "acme/web"), Times.Once);
+        _installRepo.Verify(r => r.AddRepoAsync(install.Id, 2, "acme/api"), Times.Once);
+        _eventRepo.Verify(e => e.AppendAsync(It.Is<DomainEvent>(d => d.Type == "INSTALLATION_REPOSITORIES.ADDED.SUCCESS")), Times.Once);
+
+        failing.Clear();
+        await service.HandleWebhookAsync("installation_repositories", payload);
+
+        connected.Should().Contain(("1", "acme/web", null));
+    }
+
+    [Test]
+    public async Task A_failed_registration_does_not_stop_the_callback()
+    {
+        var (tenantId, userId) = (Guid.NewGuid(), Guid.NewGuid());
+        var install = Linked(tenantId, (1, "acme/web"), (2, "acme/api"));
+        _userRepo.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync(new User { Id = userId, Email = "a@example.com", TenantId = tenantId });
+        _tenantRepo.Setup(r => r.GetByIdAsync(tenantId)).ReturnsAsync(new Tenant { Id = tenantId, Name = "Acme", Slug = "acme" });
+        var (service, connected, _) = WithRegistry(install, ["1"]);
+
+        (await service.HandleCallbackAsync(77, null, userId)).Success.Should().BeTrue();
+
+        connected.Select(c => c.Id).Should().Equal("2");
+        _apiKeyRepo.Verify(r => r.CreateAsync(It.IsAny<ApiKey>()), Times.Once);
+        _eventRepo.Verify(e => e.AppendAsync(It.Is<DomainEvent>(d => d.Type == "INSTALLATION.LINKED.SUCCESS")), Times.Once);
+    }
+
+    [Test]
+    public async Task An_installation_without_an_organization_registers_when_the_callback_links_it()
+    {
+        var install = Linked(null, (1, "acme/api"));
+        var (service, connected, _) = WithRegistry(install);
+        await service.HandleWebhookAsync("installation_repositories", JsonDocument.Parse("""
+            {"action":"added","installation":{"id":77},"repositories_added":[{"id":1,"full_name":"acme/api"}]}
+            """).RootElement);
+        connected.Should().BeEmpty();
+
+        var tenantId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        install.TenantId = tenantId;
+        _userRepo.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync(new User { Id = userId, Email = "a@example.com", TenantId = tenantId });
+        _tenantRepo.Setup(r => r.GetByIdAsync(tenantId)).ReturnsAsync(new Tenant { Id = tenantId, Name = "Acme", Slug = "acme" });
+        (service, connected, _) = WithRegistry(install);
+
+        (await service.HandleCallbackAsync(77, null, userId)).Success.Should().BeTrue();
+
+        connected.Should().Equal(("1", "acme/api", "acme/api"));
+    }
+
+    [TestCase("renamed", """{"repository":{"name":{"from":"old"}}}""", "acme/new", "acme/old")]
+    [TestCase("transferred", """{"owner":{"from":{"organization":{"login":"before"}}}}""", "acme/new", "before/new")]
+    [TestCase("transferred", """{"owner":{"from":{"user":{"login":"someone"}}}}""", "acme/new", "someone/new")]
+    public async Task A_renamed_or_transferred_repository_is_followed_by_its_id(string action, string changes, string name, string former)
+    {
+        var install = Linked(Guid.NewGuid(), (1, "acme/listed"));
+        var (service, connected, order) = WithRegistry(install);
+
+        var result = await service.HandleWebhookAsync("repository", JsonDocument.Parse(
+            $$"""{"action":"{{action}}","installation":{"id":77},"changes":{{changes}},"repository":{"id":1,"full_name":"{{name}}"} }""").RootElement);
+
+        result.Skipped.Should().BeFalse();
+        connected.Should().Equal(("1", name, former));
+        order.Should().Equal("register", "list");
+        _installRepo.Verify(r => r.RenameRepoAsync(install.Id, 1, name), Times.Once);
+        (await service.HandleWebhookAsync("repository", JsonDocument.Parse(
+            """{"action":"edited","installation":{"id":77},"repository":{"id":1,"full_name":"acme/new"}}""").RootElement)).Skipped.Should().BeTrue();
+    }
+
+    private static JsonElement IssuesWebhook(string fullName) => JsonDocument.Parse(
+        $$$"""{"action":"opened","installation":{"id":77},"issue":{"number":5},"repository":{"id":1,"full_name":"{{{fullName}}}"}}""").RootElement;
+
+    /// <summary>The router over the real registry, with a restricted repository that one person may read.</summary>
+    private async Task<(InstallationRouterService Service, ControlPlaneDbContext Db, GitHubInstallation Install, Guid RepoId)> WithRestrictedRepoAsync()
+    {
+        var install = Linked(Guid.NewGuid(), (1, "acme/old"));
+        var db = new ControlPlaneDbContext(new DbContextOptionsBuilder<ControlPlaneDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var repo = new RegisteredRepo
+        {
+            Id = Guid.NewGuid(), TenantId = install.TenantId!.Value, PlatformKind = "github", RepoFullName = "acme/old", ExternalId = "1", Visibility = "restricted",
+        };
+        db.RegisteredRepos.Add(repo);
+        db.RepoAccessGrants.Add(new RepoAccessGrant { Id = Guid.NewGuid(), RepositoryId = repo.Id, UserId = Guid.NewGuid(), AccessLevel = "read" });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        _installRepo.Setup(r => r.GetByInstallationIdAsync(77)).ReturnsAsync(install);
+        _installRepo.Setup(r => r.RenameRepoAsync(install.Id, 1, It.IsAny<string>()))
+            .Callback((Guid _, long _, string name) => install.Repos.Single().RepoFullName = name).Returns(Task.CompletedTask);
+        var access = new Tamma.Api.Services.Access.RepoAccessService(
+            new RepoAccessRepository(db), new Tamma.Api.Services.Access.UserRepoScopeCache(TimeProvider.System), _eventRepo.Object,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Tamma.Api.Services.Access.RepoAccessService>.Instance);
+        return (new InstallationRouterService(
+            _installRepo.Object, _eventRepo.Object, _tenantRepo.Object, _userRepo.Object, new MemoryCache(new MemoryCacheOptions()),
+            _gitHubApp.Object, _provisioner.Object, _apiKeyRepo.Object, _logger.Object, repoAccess: access), db, install, repo.Id);
+    }
+
+    [Test]
+    public async Task A_rename_noticed_through_an_issues_webhook_keeps_visibility_and_grants()
+    {
+        var (service, db, install, repoId) = await WithRestrictedRepoAsync();
+
+        await service.FollowRepositoriesAsync("issues", IssuesWebhook("acme/new"));
+
+        var row = await db.RegisteredRepos.AsNoTracking().Include(r => r.Grants).SingleAsync();
+        (row.Id, row.RepoFullName, row.Visibility).Should().Be((repoId, "acme/new", "restricted"));
+        row.OtherNames.Should().Equal("acme/old");
+        row.Grants.Should().ContainSingle().Which.AccessLevel.Should().Be("read");
+        install.Repos.Single().RepoFullName.Should().Be("acme/new");
+        _eventRepo.Verify(e => e.AppendAsync(It.Is<DomainEvent>(d => d.Type == "REPO.RENAMED.SUCCESS")), Times.Once);
+    }
+
+    [Test]
+    public async Task A_late_webhook_with_the_old_name_changes_nothing()
+    {
+        var (service, db, install, _) = await WithRestrictedRepoAsync();
+        await service.FollowRepositoriesAsync("issues", IssuesWebhook("acme/new"));
+
+        await service.FollowRepositoriesAsync("issues", IssuesWebhook("acme/old"));
+        await service.FollowRepositoriesAsync("issues", IssuesWebhook("Acme/New"));
+        await service.FollowRepositoriesAsync("issues", IssuesWebhook("acme/old"));
+
+        var row = await db.RegisteredRepos.AsNoTracking().SingleAsync();
+        row.RepoFullName.Should().BeEquivalentTo("acme/new");
+        row.OtherNames.Should().Equal("acme/old");
+        install.Repos.Single().RepoFullName.Should().BeEquivalentTo("acme/new");
+        _eventRepo.Verify(e => e.AppendAsync(It.Is<DomainEvent>(d => d.Type == "REPO.RENAMED.SUCCESS")), Times.Once);
+    }
+
+    [Test]
+    public async Task GitHubs_own_rename_event_can_bring_a_former_name_back()
+    {
+        var (service, db, _, _) = await WithRestrictedRepoAsync();
+        await service.FollowRepositoriesAsync("issues", IssuesWebhook("acme/new"));
+
+        await service.HandleWebhookAsync("repository", JsonDocument.Parse(
+            """{"action":"renamed","installation":{"id":77},"changes":{"repository":{"name":{"from":"new"}}},"repository":{"id":1,"full_name":"acme/old"}}""").RootElement);
+
+        var row = await db.RegisteredRepos.AsNoTracking().SingleAsync();
+        (row.RepoFullName, row.Visibility).Should().Be(("acme/old", "restricted"));
+        row.OtherNames.Should().Equal("acme/new");
+    }
+
+    [Test]
+    public async Task A_webhook_verified_for_another_organization_changes_nothing()
+    {
+        var (service, db, install, _) = await WithRestrictedRepoAsync();
+
+        await service.FollowRepositoriesAsync("issues", IssuesWebhook("acme/new"), Guid.NewGuid());
+        (await db.RegisteredRepos.AsNoTracking().SingleAsync()).RepoFullName.Should().Be("acme/old");
+
+        await service.FollowRepositoriesAsync("issues", IssuesWebhook("acme/new"), install.TenantId);
+        (await db.RegisteredRepos.AsNoTracking().SingleAsync()).RepoFullName.Should().Be("acme/new");
+    }
+
+    [Test]
+    public async Task A_rename_that_could_not_be_saved_is_tried_again_from_the_same_name()
+    {
+        var install = Linked(Guid.NewGuid(), (1, "acme/old"));
+        HashSet<string> failing = ["1"];
+        var (service, connected, _) = WithRegistry(install, failing);
+
+        await service.FollowRepositoriesAsync("issues", IssuesWebhook("acme/new"));
+        _installRepo.Verify(r => r.RenameRepoAsync(It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<string>()), Times.Never);
+
+        failing.Clear();
+        await service.FollowRepositoriesAsync("issues", IssuesWebhook("acme/new"));
+
+        connected.Should().Equal(("1", "acme/new", "acme/old"));
+        _installRepo.Verify(r => r.RenameRepoAsync(install.Id, 1, "acme/new"), Times.Once);
+    }
+
+    [Test]
+    public async Task A_renamed_account_renames_all_its_repositories()
+    {
+        var (service, connected, _) = WithRegistry(Linked(Guid.NewGuid(), (1, "acme/api"), (2, "acme/web")));
+
+        await service.HandleWebhookAsync("installation_target", JsonDocument.Parse(
+            """{"action":"renamed","installation":{"id":77},"account":{"login":"acme-inc"},"changes":{"login":{"from":"acme"}}}""").RootElement);
+
+        connected.Should().Equal(("1", "acme-inc/api", "acme/api"), ("2", "acme-inc/web", "acme/web"));
     }
 
     // ─── HandleCallbackAsync ──────────────────────────────────────────────────

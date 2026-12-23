@@ -394,12 +394,16 @@ internal static class TammaModelConfiguration
             entity.Property(e => e.PlatformKind).IsRequired().HasMaxLength(32).HasDefaultValue("github");
             entity.Property(e => e.RepoFullName).IsRequired().HasMaxLength(255);
             entity.Property(e => e.ExternalId).HasMaxLength(128);
+            entity.Property(e => e.OtherNames).HasColumnType("text[]").HasDefaultValueSql("'{}'::text[]");
             entity.Property(e => e.Visibility).IsRequired().HasMaxLength(20).HasDefaultValue("tenant");
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("now()");
             entity.Property(e => e.UpdatedAt).HasDefaultValueSql("now()");
 
             entity.HasIndex(e => new { e.TenantId, e.PlatformKind, e.RepoFullName }).IsUnique();
             entity.HasIndex(e => new { e.TenantId, e.RepoFullName });
+            entity.HasIndex(e => new { e.TenantId, e.PlatformKind, e.ExternalId })
+                .IsUnique()
+                .HasFilter("\"ExternalId\" IS NOT NULL AND \"ExternalId\" <> ''");
 
             entity.HasOne(e => e.Tenant)
                 .WithMany()

@@ -79,7 +79,7 @@ public class TeamAndRepoAccessEndpointsTests
 
         var cache = new UserRepoScopeCache(TimeProvider.System);
         cache.Set(new UserRepoScope(tenantId, newMemberId, "member",
-            new Dictionary<Guid, string>(), new Dictionary<string, Guid>(), new Dictionary<Guid, string>()));
+            new Dictionary<Guid, string>(), new Dictionary<string, IReadOnlyList<Guid>>(), new Dictionary<Guid, string>()));
 
         var events = new Mock<IEventRepository>();
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
@@ -120,7 +120,7 @@ public class TeamAndRepoAccessEndpointsTests
 
         var cache = new UserRepoScopeCache(TimeProvider.System);
         cache.Set(new UserRepoScope(tenantId, granteeId, "member",
-            new Dictionary<Guid, string>(), new Dictionary<string, Guid>(), new Dictionary<Guid, string>()));
+            new Dictionary<Guid, string>(), new Dictionary<string, IReadOnlyList<Guid>>(), new Dictionary<Guid, string>()));
 
         var events = new Mock<IEventRepository>();
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))

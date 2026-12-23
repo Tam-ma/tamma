@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Tamma.Core.Logging;
+using Tamma.Api.Services.GitHub;
 using Tamma.Api.Services.Webhooks;
 using Tamma.Data.Repositories;
 using Tamma.Platforms.Abstractions;
@@ -264,6 +265,10 @@ public static class WebhookEndpoints
 
         var deliveryId = ExtractDeliveryId(context, kind);
         var repoFullName = TryExtractRepoFullName(parsed);
+
+        // Before the check for repeats, so sending a delivery again repairs a registration that failed.
+        if (kind == PlatformKind.GitHub && services.GetService<IInstallationRouterService>() is { } router)
+            await router.FollowRepositoriesAsync(eventType, parsed, tenantId).ConfigureAwait(false);
 
         // ── 8. Idempotency ──────────────────────────────────────────────────
         if (!string.IsNullOrEmpty(deliveryId))
