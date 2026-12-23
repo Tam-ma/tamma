@@ -112,7 +112,9 @@ A run counts as a success only when its conclusion and its result both say so. O
 
 The agent's report can make a run fail. It can never make one pass: `success` also needs the agent's step and job to have succeeded, the patch to apply, the checks to pass and the push to go through. Tamma then counts the run as passed only when `result.json` says so **and** the Actions run ended as `success`. CI on the pushed commit is still checked separately.
 
-**Every run needs runner 1.26.0**, on the dispatched branch and on the default branch. Tamma reads the version before it dispatches; an older runner, or one it cannot read, is refused with `RUNNER_OUTDATED`. See [upgrading](GitHub-Integration#upgrading-to-runner-1260).
+**The provider key.** From runner 1.27.0 the agent runs as a user of its own on the job's machine, without `sudo` and without Docker. The model provider's key is held by a small proxy that another user runs. The agent gets the proxy's address, not the key. The proxy passes on only calls to the model, only to the address set in the workflow file on the default branch, and stops when the agent's step ends. Only the key of the provider in use is given to the run.
+
+**Every run needs runner 1.27.0**, on the dispatched branch and on the default branch. Tamma reads the version before it dispatches; an older runner, or one it cannot read, is refused with `RUNNER_OUTDATED`. See [upgrading](GitHub-Integration#upgrading-to-runner-1270).
 
 ## A structured report from a run
 

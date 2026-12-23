@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.26.1
+# tamma-runner-version: 1.27.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -1842,7 +1842,9 @@ fi
 
 # D7 — fail LOUD on a missing key, never silently degrade into a no-op run that
 # looks like "the agent had nothing to do".
-[ -n "${ANTHROPIC_API_KEY:-}" ] || fail 78 \
+# The key itself is never here: the workflow gave it to the key proxy (agent-user.sh)
+# and set TAMMA_PROVIDER_ADDRESS to the proxy's address. No key, no proxy.
+[ -n "${TAMMA_PROVIDER_ADDRESS:-}" ] || fail 78 \
   "ANTHROPIC_API_KEY secret is not set in this repository. Add it under Settings → Secrets and variables → Actions."
 
 # Every run gets its own agent home. The CLI keeps its settings and its session
@@ -1884,9 +1886,11 @@ CLI_VERSION="${TAMMA_CLAUDE_CODE_VERSION:-latest}"
 echo "Installing @anthropic-ai/claude-code@${CLI_VERSION}" >> "$LOG"
 # Pinning is the caller's choice (repo variable TAMMA_CLAUDE_CODE_VERSION);
 # 'latest' keeps a fresh install working, a pin keeps a run reproducible.
-npm install -g "@anthropic-ai/claude-code@${CLI_VERSION}" >> "$LOG" 2>&1 \
+# Into the run's own folder: the agent's user may not write the machine's.
+npm install -g --prefix "$AGENT_HOME/cli" "@anthropic-ai/claude-code@${CLI_VERSION}" >> "$LOG" 2>&1 \
   || fail 70 "Failed to install the claude-code CLI (see the run log)."
 
+export PATH="$AGENT_HOME/cli/bin:$PATH"
 command -v claude >/dev/null 2>&1 || fail 70 "claude-code CLI is not on PATH after install."
 claude --version > "${TAMMA_DIR}/agent-version" 2>/dev/null || echo "unknown" > "${TAMMA_DIR}/agent-version"
 # The model the run used is written after the agent runs; a copy already in the
@@ -2062,7 +2066,10 @@ run_turn() {
   set +e
   # The prompt arrives on stdin: INSTRUCTIONS.md carries an untrusted plan slice
   # and can exceed the OS argument limit.
-  claude --print --output-format json "${CLAUDE_ARGS[@]}" ${resume[@]+"${resume[@]}"} \
+  # The CLI wants some key; the proxy drops this one and adds the real one.
+  ANTHROPIC_BASE_URL="$TAMMA_PROVIDER_ADDRESS" ANTHROPIC_API_KEY=held-by-the-key-proxy \
+    NO_PROXY="127.0.0.1${NO_PROXY:+,${NO_PROXY}}" no_proxy="127.0.0.1${no_proxy:+,${no_proxy}}" \
+    claude --print --output-format json "${CLAUDE_ARGS[@]}" ${resume[@]+"${resume[@]}"} \
     < "$1" > "$OUTPUT_JSON" 2> "$AGENT_STDERR"
   AGENT_EXIT=$?
   cat "$AGENT_STDERR" >> "$LOG" 2>/dev/null

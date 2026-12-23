@@ -66,7 +66,7 @@ EOS
 
 run_agent() { # $1 = task, then FAKE_RESULT / FAKE_RED / FAKE_GREEN
   (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
-    ANTHROPIC_API_KEY=test-key TAMMA_TASK="$1" FAKE_RESULT="${2:-done}" FAKE_RED="${3:-done}" FAKE_GREEN="${4:-done}" \
+    TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:9 TAMMA_TASK="$1" FAKE_RESULT="${2:-done}" FAKE_RED="${3:-done}" FAKE_GREEN="${4:-done}" \
     FAKE_LOG="${WORK}/turns" bash "$RUN" >/dev/null 2>&1)
 }
 error_text() { cat "${WORK}/p/.tamma/agent-error.txt" 2>/dev/null || true; }

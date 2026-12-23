@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.26.1
+# tamma-runner-version: 1.27.0
 #
 # Tamma runner — delivery (the tamma-deliver job).
 #
@@ -47,6 +47,7 @@ BRANCH="${TAMMA_BRANCH_NAME:-}"
 SESSION="${TAMMA_SESSION_ID:-}"
 PROVIDER="${TAMMA_AGENT_PROVIDER:-}"
 JOB_RESULT="${TAMMA_JOB_RESULT:-}"          # needs.tamma-agent.result
+JOB_PROBLEM="${TAMMA_JOB_PROBLEM:-}"        # why the agent's user could not be made
 AGENT_OUTCOME="${TAMMA_AGENT_OUTCOME:-}"    # the agent (or scan) step's outcome
 BASE_SHA="$(printf '%s' "${TAMMA_BASE_SHA:-}" | tr -dc '0-9a-f')"
 ISSUE_NUMBER="${TAMMA_ISSUE_NUMBER:-0}"
@@ -174,7 +175,7 @@ REPORT_ERROR="$(said '.error_message')"
 if [ "$JOB_RESULT" = "cancelled" ] || [ "$AGENT_OUTCOME" = "cancelled" ]; then
   ERROR="${REPORT_ERROR:-The agent job was cancelled or ran out of time.}"
 elif [ -z "$AGENT_OUTCOME" ] || [ "$AGENT_OUTCOME" = "skipped" ]; then
-  ERROR="${REPORT_ERROR:-The agent did not run: an earlier step of its job failed. See the run log.}"
+  ERROR="${REPORT_ERROR:-${JOB_PROBLEM:-The agent did not run: an earlier step of its job failed. See the run log.}}"
 elif [ "$AGENT_OUTCOME" != "success" ]; then
   ERROR="${REPORT_ERROR:-Agent step outcome: ${AGENT_OUTCOME}.}"
 elif [ "$JOB_RESULT" != "success" ]; then

@@ -133,7 +133,7 @@ A missing `dataLoss` counts as data loss. An approval that lists concerns is not
 
 ## Runner
 
-Runner **1.26.0** or later is needed on GitHub; other platforms are refused (`capability_unsupported`). An older runner is refused with `RUNNER_OUTDATED`.
+Runner **1.27.0** or later is needed on GitHub; other platforms are refused (`capability_unsupported`). An older runner is refused with `RUNNER_OUTDATED`.
 
 - `db-read`, `db-dry-run`, `db-write`, `db-apply` and `review-migration` run in the agent's job, whose token can only read and whose checkout keeps no credentials. They hand over no changes, nothing is pushed and no issue comment is posted by the runner.
 - `TAMMA_DB_CREDENTIAL` is set only for `db-*` tasks, and only from one of those ten secrets. The workflow lists their names one by one, so the job gets no other repository secret this way.

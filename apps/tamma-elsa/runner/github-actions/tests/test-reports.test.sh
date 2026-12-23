@@ -373,7 +373,7 @@ new_repo
 )
 rm -f "$T"
 (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
-  ANTHROPIC_API_KEY=test-key TAMMA_TASK=implement bash "$RUN" >/dev/null 2>&1) || fail "a run with no test command should pass"
+  TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:9 TAMMA_TASK=implement bash "$RUN" >/dev/null 2>&1) || fail "a run with no test command should pass"
 check "not measured" "$(sed -n 1p "$T")" '.phase == "red" and .source == "none" and .reason == "no_test_command" and .format == null'
 
 if [ "$failures" -ne 0 ]; then

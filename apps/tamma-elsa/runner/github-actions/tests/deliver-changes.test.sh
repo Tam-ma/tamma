@@ -117,6 +117,8 @@ deliver_run cancelled cancelled
 refused "The agent job was cancelled or ran out of time."
 deliver_run "" failure
 refused "The agent did not run"
+TAMMA_JOB_PROBLEM="The runner's user needs passwordless sudo" deliver_run "" failure
+refused "needs passwordless sudo"
 deliver_run success success
 refused "no readable report"
 handover '{"success":true}'

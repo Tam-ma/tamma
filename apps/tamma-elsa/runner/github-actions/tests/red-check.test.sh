@@ -123,7 +123,7 @@ EOS
 
 run_agent() { # FAKE_RED FAKE_RED2 FAKE_GREEN
   (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
-    ANTHROPIC_API_KEY=test-key TAMMA_TASK=implement FAKE_RED="$1" FAKE_RED2="${2:-none}" FAKE_GREEN="${3:-code}" \
+    TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:9 TAMMA_TASK=implement FAKE_RED="$1" FAKE_RED2="${2:-none}" FAKE_GREEN="${3:-code}" \
     FAKE_LOG="${WORK}/turns" STOP_LOG="${WORK}/stop-log" bash "$RUN" >/dev/null 2>&1)
 }
 check() { # $1 = name, $2 = jq expression over the test check

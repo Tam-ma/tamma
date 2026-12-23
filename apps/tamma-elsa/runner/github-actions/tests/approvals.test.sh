@@ -213,7 +213,7 @@ chmod +x "${WORK}/bin/npm" "${WORK}/bin/claude"
   && echo "Do the task." > .tamma/INSTRUCTIONS.md && echo '{}' > .tamma/plan.json)
 run_agent() { # $1 = task
   rm -f "${WORK}/args"
-  (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma ANTHROPIC_API_KEY=test-key \
+  (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:9 \
     TAMMA_TASK="$1" FAKE_ARGS="${WORK}/args" bash "${SCRIPTS}/run-claude-code.sh" >/dev/null 2>&1)
 }
 arg_after() { awk -v k="$1" 'found { print; exit } $0 == k { found = 1 }' "${WORK}/args"; }

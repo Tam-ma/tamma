@@ -65,7 +65,7 @@ artifacts, so there the pipeline's conclusion decides.
 The delivery job runs even when the agent's job failed, was cancelled or ran
 out of time, so such a run still reports a result.
 
-**Upgrade.** Every installation must move to 1.26.0: Tamma refuses to dispatch
+**Upgrade.** Every installation must move to 1.27.0: Tamma refuses to dispatch
 any task to an older runner (`RUNNER_OUTDATED`). Install it with
 `POST /api/v1/repos/{owner}/{repo}/runner/install` (`upgrade: true`) or
 `install-runner.sh --upgrade`, merge it into the default branch, and merge the
@@ -74,6 +74,40 @@ has the same version as the work branch, the delivery job delivers nothing and
 says so. **A person has to merge the default branch into each open work branch**
 to get the new workflow file there: Tamma starts no run on a branch with the old
 runner, and its token may not push workflow files. On self-hosted runners read "Self-hosted runners" below first.
+
+## The provider key stays outside the agent's reach (runner 1.27.0+)
+
+The agent's job uses three users on its machine:
+
+| User | Runs | Can read the key |
+|---|---|---|
+| the runner's | the steps that prepare the run and upload its output; no code of the branch | yes, in one step |
+| `tamma-proxy-<id>` | the key proxy, a small program in `agent-user.sh` | yes, in its memory |
+| `tamma-agent-<id>` | the agent, the project's tests, the scan, saving the changes, the report | no |
+
+The step "Give the agent its own user" makes the last two, hands the checkout to
+the agent's user and starts the proxy. The proxy listens on `127.0.0.1` and the
+agent gets that address (`TAMMA_PROVIDER_ADDRESS`), never the key. The proxy
+
+- passes on only calls to the model: `POST /v1/messages`,
+  `POST /v1/messages/count_tokens` and `GET /v1/models`. Everything else is refused;
+- drops any key or `Authorization` the caller sends and adds the real key;
+- sends to one address only, `TAMMA_ANTHROPIC_ADDRESS` in `tamma-agent.yml` **on the
+  default branch**. The value on a working branch is not used. It must be `https`,
+  or a server on the runner itself (`http://127.0.0.1:PORT`), for tests;
+- logs nothing, and stops as soon as the agent's step ends.
+
+Only the key of the provider in use is given to the run: a scan and a `mock` run
+get none. While the agent runs it can use the model through the proxy, so its use
+still counts on your key.
+
+The agent's user has its own home and temp folder, no `sudo` and no Docker. The
+job's last step ends whatever it left running, removes both users and gives the
+checkout back. **What changes for your project:** tests and setup that need
+`sudo`, `apt` or Docker (Testcontainers, for example) do not work in the agent's
+job. They still run in your CI on the pushed commit.
+
+`tests/agent-user.test.sh` checks this with a made-up provider and key.
 
 ## Secret files are never committed
 
@@ -142,8 +176,7 @@ dead end this template removes.
 
 | Name | Kind | Required | Meaning |
 |---|---|---|---|
-| `ANTHROPIC_API_KEY` | secret | yes, for `claude-code` | The agent's key. Lives only on your runner — Tamma never sends, receives, or logs it |
-| `OPENAI_API_KEY` | secret | no | Passed through for providers that need it |
+| `ANTHROPIC_API_KEY` | secret | yes, for `claude-code` | The provider's key. Only the key proxy on your runner holds it: the agent cannot read it, and Tamma never sends, receives, or logs it |
 | `TAMMA_RUNNER_LABEL` | variable | no | `runs-on` label of the agent's job, for self-hosted runners (default `ubuntu-latest`) |
 | `TAMMA_PUSH_RUNNER_LABEL` | variable | no | `runs-on` label of the delivery job (default `ubuntu-latest`, whatever `TAMMA_RUNNER_LABEL` says). See below |
 | `TAMMA_RUNNER_TIMEOUT_MINUTES` | variable | no | Budget of the agent's job (default `30`). The delivery job has its own 15 minutes |
@@ -171,6 +204,13 @@ beyond GitHub. If your organization cannot use GitHub's runners, set
 `TAMMA_PUSH_RUNNER_LABEL` to a label that only the delivery job's machines have,
 or to ephemeral runners, which take one job and are then thrown away.
 
+**The agent's machine needs Linux, `python3` and passwordless `sudo` for the
+runner's user** (runner 1.27.0+), to make the agent's own user. Without them the
+run stops before the agent starts and says so. Docker's socket must not be open
+to every user. Tools the project needs must be installed for every user of the
+machine, not in the runner user's home. The proxy connects to the provider
+directly; it does not use `HTTPS_PROXY`.
+
 Set `TAMMA_RUNNER_LABEL`, and make sure the runner images have `git` (2.38 or
 newer for the delivery job), `jq`, `node` (22+, agent's job only), and ideally `gh`. Without `jq` the run still produces a schema-complete
 `result.json`, but it reports failure with "jq is not installed on this runner".
@@ -187,8 +227,7 @@ the cleanup; the runner wipes its temp directory at the next job.
   `~/.claude` and `~/.claude.json`: remove them once, or use ephemeral runners.
 - The runner user's own `~/.claude` settings, `CLAUDE.md` and MCP servers no
   longer apply to Tamma runs. Use repo variables (`TAMMA_CLAUDE_EXTRA_ARGS`) instead.
-- Use a runner (or runner user) dedicated to Tamma: anything else that user can
-  read, the agent can read too.
+- Files that every user of the machine can read, the agent can read too.
 
 ## What a run does
 
@@ -235,7 +274,7 @@ tools, and they read only the checkout.
   request only. The hash check stops a changed script from running; branch
   protection stops the push in the first place.
 - **Reads stay inside the checkout.** The reviewed branch is text an attacker
-  can write, and it can ask the model to read the agent key from outside the
+  can write, and it can ask the model to read files outside the
   checkout. The review turns on claude-code's
   `blockReadsOutsideWorkingDirectories` (claude-code 2.1.257 or newer; an older
   CLI fails the review), gives no blanket read approval, and denies `/proc`,
@@ -329,9 +368,9 @@ also names the commit that was scanned. The runner and Tamma both check that the
 branch is still at that commit; a report for another commit is not used, and the
 scan is unavailable.
 
-**When the base branch's runner is older than 1.26.0** Tamma cannot scan or
+**When the base branch's runner is older than 1.27.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.26.1 to enable code review and security scan" with the upgrade
+runner to 1.27.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 

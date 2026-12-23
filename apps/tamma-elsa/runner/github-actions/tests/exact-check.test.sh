@@ -123,7 +123,7 @@ EOS
 run_review() { # $1 = plan.json
   printf '%s' "$1" > "${WORK}/p/.tamma/plan.json"
   (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
-    ANTHROPIC_API_KEY=test-key TAMMA_TASK=review FAKE_PROMPT="${WORK}/prompt" bash "$RUN" >/dev/null 2>&1) || return 1
+    TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:9 TAMMA_TASK=review FAKE_PROMPT="${WORK}/prompt" bash "$RUN" >/dev/null 2>&1) || return 1
   # tamma-agent.yml "Check exact strings": the same script, after the result, no secret in the environment.
   (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
     bash "$RUN" --exact-check >/dev/null 2>&1)

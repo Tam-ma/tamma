@@ -76,7 +76,7 @@ public class RunnerAgentHomeTests
             psi.Environment["TAMMA_TASK"] = "implement";
             psi.Environment["RUNNER_TEMP"] = temp;
             psi.Environment["FAKE_RECORD"] = record;
-            psi.Environment["ANTHROPIC_API_KEY"] = "test-key-not-real";
+            psi.Environment["TAMMA_PROVIDER_ADDRESS"] = "http://127.0.0.1:9";
             psi.Environment.Remove("CLAUDE_CONFIG_DIR");
             if (extraArgs is null) psi.Environment.Remove("TAMMA_CLAUDE_EXTRA_ARGS");
             else psi.Environment["TAMMA_CLAUDE_EXTRA_ARGS"] = extraArgs;
