@@ -563,6 +563,8 @@ public class BrainCellCatalogFlowTests
         again.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("sort");
 
         var second = await saas.NextAsync(again, "sort", Devops(status: ReceiptStatus.Failed));
+        WaitOf(second).Options!.Should().NotContain(o => o.Orchestrator == true, "its one try is used");
+        (await WireRespondAsync(saas, second, "again", "\"auto\"")).Error.Should().Be("approval_requires_user");
         (await WireRespondAsync(saas, second, "stop", "\"user\"")).Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
     }
 

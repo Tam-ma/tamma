@@ -555,7 +555,11 @@ pause before the person is asked.
 - After a person declined an approval, the ask on the `denied` (or a gate's `failed`) route is the person's alone.
 - When a person stopped or cancelled the child flow, such an ask on `halted` is not asked: the run ends as `cancelled`.
 - A `retry` of a step whose locked hash has no approval is the person's too.
-- Otherwise its answer counts as a person's choice does: it may use a loop without `max` and `reset`.
+- Its answer never starts a limit over. These are the person's too, also behind an `else`: `retry` with `attempts`, a `goto` with `reset`, and a `goto`
+  with a `loop` that has no `max`.
+- Its `retry` keeps the stage's attempts and is one of them. It is marked only while the stage has one left, whichever route led to the question.
+  A stage with `max_retries: 0` has one automatic `retry` per question, until a step succeeds and the run goes on to another stage.
+- A person's `retry` starts the attempts over, as before.
   `max_steps` caps how often it can send the run round.
 
 ## Calls, filled text and local questions (engine 9)

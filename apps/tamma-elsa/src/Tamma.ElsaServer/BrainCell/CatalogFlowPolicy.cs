@@ -328,6 +328,13 @@ public sealed record CatalogFlowState
 
     public Dictionary<string, int> Attempts { get; init; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The questions (<c>stage:key</c>) the Orchestrator went past with <c>retry</c> at a stage without retries: once each, until
+    /// a step succeeds and the run goes on. Null while there is none.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? AutomaticRetries { get; init; }
+
     /// <summary>What the <c>for_each</c> stages reported. Null while none has.</summary>
     public CatalogTargetState? Targets { get; init; }
 
@@ -1067,17 +1074,20 @@ public static partial class CatalogFlowPolicy
         }
     }
 
-    public static CatalogFlowState ApplyHumanResponse(CatalogFlowState state, bool timedOut, string? choice)
-        => Settled(ApplyAnswer(state, timedOut, choice));
+    /// <param name="by">Who answered (<see cref="DesktopAuthors"/>). Only <see cref="DesktopLoopSettle.ByPerson"/> is a person.</param>
+    public static CatalogFlowState ApplyHumanResponse(CatalogFlowState state, bool timedOut, string? choice, string by = DesktopLoopSettle.ByPerson)
+        => Settled(ApplyAnswer(state, timedOut, choice, by));
 
-    private static CatalogFlowState ApplyAnswer(CatalogFlowState state, bool timedOut, string? choice)
+    private static CatalogFlowState ApplyAnswer(CatalogFlowState state, bool timedOut, string? choice, string by)
     {
         if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
 
         var bumped = state with { WaitSeq = state.WaitSeq + 1 };
-        if (state.Spec.UsesRoutes) return RouteBudget(RouteHumanResponse(bumped, stage, timedOut, choice?.Trim()),
+        if (state.Spec.UsesRoutes) return RouteBudget(RouteHumanResponse(bumped, stage, timedOut, choice?.Trim(), by == DesktopLoopSettle.ByPerson, by == DesktopLoopSettle.ByOrchestrator),
             (state.PendingAsk is { } ask ? ask.CanUndo || ask.NeverStarted : stage.IsGate) ? stage : null, state.PendingAsk?.NeverStarted == true);
 
+        // Nobody else approves or declines: the person is asked again.
+        if (!timedOut && by != DesktopLoopSettle.ByPerson) return bumped;
         var approved = !timedOut && string.Equals(choice?.Trim(), ChoiceApprove, StringComparison.OrdinalIgnoreCase);
         if (!approved && (state.FailedStageId is not null || (stage.IsGate && stage.OnFail is not null)))
         {
