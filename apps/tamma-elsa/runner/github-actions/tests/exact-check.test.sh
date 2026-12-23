@@ -202,8 +202,10 @@ upload="$(grep -n -- '- name: Hand over to the delivery job' "$YML" | cut -d: -f
 [ -n "$at" ] && [ "$at" -gt "$last_secret" ] && [ "$at" -gt "$upload" ] \
   || fail "the exact-string step must come after every secret and after the handover (step ${at}, secret ${last_secret}, handover ${upload})"
 after="$(awk -v at="$at" 'NR > at && /^  tamma-deliver:/ {exit} NR > at && /^      - name:/ {print}' "$YML")"
-[ "$after" = "      - name: Upload exact-string check" ] \
-  || fail "only the exact-string upload may follow the check, got: ${after}"
+[ "$after" = "      - name: Take the exact-string check
+      - name: Upload exact-string check
+      - name: Remove the agent's user" ] \
+  || fail "only the exact-string upload and the clean-up may follow the check, got: ${after}"
 
 # 9. The branch adds no commit of its own (a split's parent): the code as it is.
 new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}"

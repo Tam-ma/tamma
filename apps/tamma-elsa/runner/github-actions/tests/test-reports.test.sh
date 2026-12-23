@@ -350,7 +350,7 @@ EOF
   echo '{}' > .tamma/plan.json
 )
 (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
-  ANTHROPIC_API_KEY=sk-test-secret-value TAMMA_DB_CREDENTIAL=postgres://u:pw@h/db TAMMA_TASK=implement \
+  ANTHROPIC_API_KEY=sk-test-secret-value TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:9 TAMMA_DB_CREDENTIAL=postgres://u:pw@h/db TAMMA_TASK=implement \
   bash "$RUN" >/dev/null 2>&1) || fail "the red/green run should pass, got: $(cat "${WORK}/p/.tamma/agent-error.txt" 2>/dev/null)"
 T="${WORK}/tmp/tamma-tests.jsonl"
 [ "$(cut -c1-20 "$T" | sed 's/.*"phase":"\([a-z]*\)".*/\1/' | tr '\n' ' ')" = "red baseline green " ] \

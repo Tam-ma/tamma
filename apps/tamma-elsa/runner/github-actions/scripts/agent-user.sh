@@ -257,6 +257,21 @@ LAUNCH
   printf 'unset pair\nexec /bin/bash --noprofile --norc -eo pipefail "$1" < /dev/null\n'
 }
 
+# What every new user of the machine gets. GitHub's machines keep over 1 GB of tools
+# (rustup's) in /etc/skel, so files are linked where they can be, not copied: the agent
+# reads root's files and owns the folders, and rustup's one settings file is its own.
+fill_home() {
+  local settings="${AGENT_DIR}/.rustup/settings.toml"
+  [ -d /etc/skel ] || return 0
+  as_root cp -al /etc/skel/. "${AGENT_DIR}/" 2>/dev/null || as_root cp -a /etc/skel/. "${AGENT_DIR}/"
+  if as_root test -f "$settings"; then
+    as_root rm -f "$settings"
+    as_root install -m 644 -o "$AGENT_USER" -g "$AGENT_USER" /etc/skel/.rustup/settings.toml "$settings"
+  fi
+  as_root find "$AGENT_DIR" -type d -exec chown "${AGENT_USER}:${AGENT_USER}" {} +
+  as_root chmod 700 "$AGENT_DIR"
+}
+
 start() {
   local bin address="" port dir tool
   [ "$(uname -s)" = Linux ] || problem "The agent's job needs a Linux runner."
@@ -274,10 +289,11 @@ start() {
 
   remove_user "$AGENT_USER"
   remove_user "$PROXY_USER"
-  # A real home: GitHub's machines keep some tools' settings (rustup's) in /etc/skel.
-  as_root useradd --user-group --create-home --home-dir "$AGENT_DIR" --shell /bin/bash --comment "$MARK" "$AGENT_USER"
+  as_root useradd --user-group --no-create-home --home-dir "$AGENT_DIR" --shell /bin/bash --comment "$MARK" "$AGENT_USER"
   as_root useradd --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin --comment "$MARK" "$PROXY_USER"
-  as_root install -d -m 700 -o "$AGENT_USER" -g "$AGENT_USER" "$AGENT_DIR" "${AGENT_DIR}/temp"
+  as_root install -d -m 700 -o "$AGENT_USER" -g "$AGENT_USER" "$AGENT_DIR"
+  fill_home
+  as_root install -d -m 700 -o "$AGENT_USER" -g "$AGENT_USER" "${AGENT_DIR}/temp"
   if [ "$(id -Gn "$AGENT_USER")" != "$AGENT_USER" ] || as_user "$AGENT_USER" sudo -n true >/dev/null 2>&1; then
     problem "The agent's user has more rights than it may have on this machine."
   fi
