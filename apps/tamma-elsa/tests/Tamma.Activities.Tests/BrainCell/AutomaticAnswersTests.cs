@@ -280,8 +280,9 @@ public class AutomaticAnswersTests
         { Attempts = new Dictionary<string, int> { [DesktopCodingPolicy.Green] = 2 }, DebugRounds = 1, Redesigned = true };
         coding = Build(coding, "AskPerson", coding, DesktopCodingPolicy.Green, "blocked", "?");
         var kept = DesktopCodingPolicy.ApplyHumanResponse(coding, false, "retry", "Use the mirror.", DesktopLoopSettle.ByOrchestrator, keepCounters: true);
-        (kept.Attempts[DesktopCodingPolicy.Green], kept.DebugRounds, kept.Redesigned, kept.Stage, kept.LastNotes, kept.PendingWait)
-            .Should().Be((2, 1, true, DesktopCodingPolicy.Green, "Use the mirror.", null));
+        (kept.Attempts[DesktopCodingPolicy.Green], kept.DebugRounds, kept.Redesigned, kept.Stage, kept.LastNotes)
+            .Should().Be((2, 1, true, DesktopCodingPolicy.Green, "Use the mirror."));
+        kept.PendingWait.Should().BeNull();
         var fresh = DesktopCodingPolicy.ApplyHumanResponse(coding, false, "retry", null);
         (fresh.Attempts.Count, fresh.DebugRounds, fresh.Redesigned).Should().Be((0, 0, false));
 
