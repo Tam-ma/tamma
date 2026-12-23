@@ -847,6 +847,12 @@ public sealed class CodingReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RedChangeReason { get; init; }
 
+    /// <summary><c>red_review</c> only: the refused change is one the client had already refused and put back,
+    /// offered again with a reason that names an acceptance criterion. The one value is <c>criterion_backed</c>.</summary>
+    [JsonPropertyName("red_change_repeat")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RedChangeRepeat { get; init; }
+
     /// <summary>Optional: how many tests passed in the full run this step made. Lets a review→fix
     /// round see whether the tests shrank. Not checked when it is missing.</summary>
     [JsonPropertyName("tests_total")]

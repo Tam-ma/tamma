@@ -338,6 +338,9 @@
       "spec_fields_added": [
         "git_action git.branch.delete.local",
         "forge_action"
+      ],
+      "coded_rules_added": [
+        "desktop-coding red_change_repeat"
       ]
     }
   ],

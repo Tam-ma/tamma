@@ -1185,7 +1185,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             WorkflowVersion = WorkflowVersionOf(state),
             StageId = directive.StageId,
             // A catalog version has its own stages, so the coded labels of its id do not apply.
-            StageLabel = StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, directive.StageId, waitingFor == "human"),
+            StageLabel = StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, directive.StageId, waitingFor == "human", directive.WaitReasonCode),
             WaitingFor = waitingFor,
             Decision = decision,
             ChildInstanceIds = waitingFor == "children" ? directive.ChildInstanceIds?.ToList() : null,
@@ -1231,12 +1231,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     /// <summary>A short, plain label for a stage, for the client's thread view.</summary>
-    public static string StageLabelOf(string workflowId, string stageId, bool waitingForHuman)
+    public static string StageLabelOf(string workflowId, string stageId, bool waitingForHuman, string? waitReason = null)
     {
         if (workflowId == DesktopRequirementsPolicy.WorkflowId)
             return DesktopRequirementsPolicy.StageLabel(stageId, waitingForHuman);
         if (workflowId == DesktopCodingPolicy.WorkflowId)
-            return DesktopCodingPolicy.StageLabel(stageId, waitingForHuman);
+            return DesktopCodingPolicy.StageLabel(stageId, waitingForHuman, waitReason);
         if (workflowId == DesktopDebugPolicy.WorkflowId)
             return DesktopDebugPolicy.StageLabel(stageId, waitingForHuman);
         if (waitingForHuman) return "Waiting for you";

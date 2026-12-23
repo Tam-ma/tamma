@@ -269,11 +269,17 @@ public static class DesktopCyclePolicy
     public const string UnverifiedChange = "unverified_change";
 
     /// <summary>
-    /// An answer to these two questions starts the budgets over, so without a person a run could go on for ever.
-    /// Only for this flow: the Orchestrator answers the coding and debug questions of the same name.
+    /// The questions only a person answers, also for a client without <c>marked_answers</c>. In the issue cycle an answer to
+    /// these two starts the budgets over, so without a person a run could go on for ever; the Orchestrator answers the
+    /// coding and debug questions of the same name. In <c>desktop-coding</c> it is the test change that was refused twice.
     /// </summary>
     public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode)
-        => workflowId is RootWorkflowId or ChildWorkflowId && reasonCode is UnverifiedChange or SameResultAfterAnswer;
+        => workflowId switch
+        {
+            RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or SameResultAfterAnswer,
+            DesktopCodingPolicy.WorkflowId => reasonCode == DesktopCodingPolicy.RedTestsEdited,
+            _ => false,
+        };
 
     public const string Plan = "plan";
     public const string Implement = "implement";

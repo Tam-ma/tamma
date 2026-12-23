@@ -355,8 +355,8 @@ So no automatic answer gets a run past its limits, stops it, approves or decline
 A deadline changes none of this: when it passes, the wait takes its own expiry path.
 
 A client without `marked_answers` gets no marks, and these waits take the answers they always took. One rule
-holds for every client: the `desktop-issue-cycle` questions `unverified_change` and `same_result_after_answer`
-take only `answered_by: user`.
+holds for every client: the `desktop-issue-cycle` questions `unverified_change` and `same_result_after_answer`, and the
+`desktop-coding` question `red_tests_edited`, take only `answered_by: user`.
 
 ### The `debug` receipt (`desktop-debug`)
 
@@ -432,6 +432,11 @@ status, evidence over 1000 chars, an unknown `fail_reason`, or a malformed sha25
 | `coding.fail_reason` | `red` | `assertion` or `missing_code` (accepted); `test_error` or `environment` (sent back) |
 | `coding.red_tests_sha256` | `red`, `green`, `refactor` | sha256 over the red test files, sorted by path, path then content |
 | `coding.red_change_reason` | `green` | Why the red tests had to change (≤ 500 chars). Without it, a changed hash is rejected; with it, a reviewer decides |
+| `coding.red_change_repeat` | `red_review` | Only `criterion_backed`: the client had already refused and put back this change, and it came again with a reason that names an acceptance criterion. Left out otherwise. Any other value is `400 invalid_receipt`; at other stages it is dropped |
+
+With `review_approved: false` and `red_change_repeat` a v2 root pauses with `await_human` reason `red_tests_edited` (engine 21).
+The options are `restore_red_tests`, `approve_red_edit` and `abort`, for the person only. An approval holds for the
+`red_tests_sha256` that was reviewed; a different change is reviewed again. A child or v1 run goes back to green as before.
 
 `red` also needs a non-empty `test_report` document (the run output). Desktop should take the
 counts and the hash from the test process and the files on disk, not from the model's text. At

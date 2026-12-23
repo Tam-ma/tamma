@@ -203,6 +203,9 @@ public sealed record DesktopCodingState
 /// red_review rejects the red-test change on the last green attempt (v2) → settle (<see cref="SettleBy"/>,
 ///   <see cref="DesktopReviewSettle"/>): accept → keep the change and go on | revise → one more green
 ///   attempt | person → WAIT. A green that fails its own tests still goes to debugging: that is not a review.
+/// red_review rejects a change the client says was refused before, with a reason that names a criterion
+///   (coding.red_change_repeat, root v2) → ask the person at once (red_tests_edited): approve exactly that
+///   change (its hash) → go on without a second review | put the tests back → green, attempts start over | stop.
 /// Every succeeded receipt needs evidence for each checklist item of its stage, or it is sent back.
 /// </code>
 /// </summary>
@@ -213,6 +216,14 @@ public static partial class DesktopCodingPolicy
     /// <summary>The reason code of a question asked because the result right after the person's
     /// answer was the same as the one they answered.</summary>
     public const string SameResultAfterAnswer = "same_result_after_answer";
+
+    /// <summary>The one value of <c>coding.red_change_repeat</c>.</summary>
+    public const string RedChangeCriterionBacked = "criterion_backed";
+
+    /// <summary>The reason code of the question about a red-test change that was refused again, and its two answers besides <c>abort</c>.</summary>
+    public const string RedTestsEdited = "red_tests_edited";
+    public const string ChoiceRestoreRedTests = "restore_red_tests";
+    public const string ChoiceApproveRedEdit = "approve_red_edit";
 
     /// <summary>The debug child. Used only when the cell registers it as a child workflow.</summary>
     public const string DebugWorkflowId = "desktop-debug";
@@ -452,6 +463,7 @@ public static partial class DesktopCodingPolicy
             if (c.FailReason is { } r && r is not (FailAssertion or FailMissingCode or FailTestError or FailEnvironment)) return null;
             if (c.RedTestsSha256 is { } h && !IsSha256(h)) return null;
             if ((c.RedChangeReason?.Length ?? 0) > MaxReasonChars) return null;
+            if (c.RedChangeRepeat is not (null or RedChangeCriterionBacked)) return null;
             if (c.TestsTotal is < 0 or > MaxCount) return null;
             if (c.ChangeSha256 is { } ch && !IsSha256(ch)) return null;
         }
@@ -482,6 +494,7 @@ public static partial class DesktopCodingPolicy
                 FailReason = c.FailReason,
                 RedTestsSha256 = c.RedTestsSha256?.ToLowerInvariant(),
                 RedChangeReason = c.RedChangeReason?.Trim(),
+                RedChangeRepeat = stageId == RedReview ? c.RedChangeRepeat : null,
                 TestsTotal = c.TestsTotal,
                 ChangeSha256 = c.ChangeSha256?.ToLowerInvariant(),
             },
@@ -934,6 +947,8 @@ public static partial class DesktopCodingPolicy
             && DesktopLoopSettle.IsLoopWait(loopSettle, s.PendingWait))
             return AfterLoopSettleAnswer(cleared, loopSettle, s.PendingWait, c, answer, by);
         cleared = cleared with { Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer) };
+        if (s.PendingWait.ReasonCode == RedTestsEdited)
+            return AfterRedChangeAnswer(cleared, c, by);
         if (keepCounters && c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             return cleared with
             {
@@ -1027,8 +1042,9 @@ public static partial class DesktopCodingPolicy
     public static string RunOutcomeOf(DesktopCodingState s) => ChildOutcomeOf(s);
 
     /// <summary>A short label for the stage, for the client's thread view.</summary>
-    public static string StageLabel(string stageId, bool waitingForHuman) => stageId switch
+    public static string StageLabel(string stageId, bool waitingForHuman, string? waitReason = null) => stageId switch
     {
+        _ when waitingForHuman && waitReason == RedTestsEdited => "A test change was refused: waiting for you",
         FileIssue when waitingForHuman => "Filing the deferred issue: waiting for you",
         FileIssue => "Filing the deferred issue",
         Settle or SettleOrchestrator when waitingForHuman => "Settling the review: waiting for you",
@@ -1066,6 +1082,9 @@ public static partial class DesktopCodingPolicy
     private const string RedChangeRejectedNote =
         "The reviewer did not accept the change to the red tests. Restore them and make them pass by changing the code.";
 
+    private const string RedTestsKeptNote =
+        "The person kept the red tests. Restore them as they were and make them pass by changing the code.";
+
     // ── Settle ──────────────────────────────────────────────────────────
 
     private const string RedReviewLabel = "review of the red-test change";
@@ -1085,6 +1104,9 @@ public static partial class DesktopCodingPolicy
     /// </summary>
     private static DesktopCodingState RejectRedChange(DesktopCodingState s, StepReceipt? receipt)
     {
+        if (receipt is { Status: not ReceiptStatus.Failed, ReviewApproved: false, Coding.RedChangeRepeat: RedChangeCriterionBacked }
+            && CanAsk(s) && s.ProposedRedTestsSha256 is not null)
+            return RedChangeWait(s);
         var reviewerAsked = receipt is { Status: ReceiptStatus.Succeeded, ReviewApproved: false };
         var used = (s.Attempts.TryGetValue(Green, out var a) ? a : 0) + 1;
         if (!reviewerAsked || !s.IsAtLeastV2 || used < MaxRetriesFor(s, RedReview))
@@ -1096,6 +1118,61 @@ public static partial class DesktopCodingPolicy
             reviewers: 1, extra, s.ProposedRedTestsSha256);
         var next = s with { Attempts = new Dictionary<string, int>(s.Attempts) { [Green] = used }, Settle = settle };
         return Go(next, DesktopReviewSettle.NextStage(settle));
+    }
+
+    /// <summary>Pause for the person: they decide about the exact change that was reviewed (<see cref="DesktopCodingState.ProposedRedTestsSha256"/>).</summary>
+    private static DesktopCodingState RedChangeWait(DesktopCodingState s)
+    {
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Stage = Green,
+            WaitSeq = seq,
+            LastResultCode = $"{RedReview}|{Green}|{RedTestsEdited}",
+            AnsweredResultCode = null,
+            PendingWait = new PendingHumanWait
+            {
+                WaitId = $"wait-{Green}-{seq}",
+                Kind = "escalation",
+                ReasonCode = RedTestsEdited,
+                Question = "The same change to the tests was refused again, although its reason names an acceptance criterion. "
+                           + "Restore the tests and try again, approve the change, or stop?",
+                Options = new[]
+                {
+                    new DesktopWaitOption(ChoiceRestoreRedTests, "Restore the tests and try again"),
+                    new DesktopWaitOption(ChoiceApproveRedEdit, "Approve the change to the tests"),
+                    new DesktopWaitOption("abort", "Stop the run"),
+                },
+                TimeoutSeconds = s.WaitTimeoutSeconds,
+                OriginalReasonCode = RedTestsEdited,
+            },
+        };
+    }
+
+    /// <summary>
+    /// The person's answer to <see cref="RedChangeWait"/>. Anyone else's asks again. An approved change becomes the red
+    /// tests with no second review, and every later step is held to its hash. Restored tests start the attempts over.
+    /// </summary>
+    private static DesktopCodingState AfterRedChangeAnswer(DesktopCodingState s, string choice, string by)
+    {
+        if (by != DesktopLoopSettle.ByPerson) return RedChangeWait(s);
+        return choice switch
+        {
+            // The last notes are the refusal: not for the steps that go on with the approved change.
+            ChoiceApproveRedEdit => AcceptRedChange(s with { LastNotes = null, LastNotesBy = null }),
+            ChoiceRestoreRedTests => s with
+            {
+                IsRevision = true,
+                Redesigned = false,
+                DebugRounds = 0,
+                Attempts = new Dictionary<string, int>(),
+                ProposedRedTestsSha256 = null,
+                ProposedRedChangeReason = null,
+                LastNotes = RedTestsKeptNote,
+                LastNotesBy = null,
+            },
+            _ => Terminal(s, Escalate, RedTestsEdited, "The person stopped this work."),
+        };
     }
 
     private static DesktopCodingState AfterTally(DesktopCodingState s, ReviewSettle settle)
