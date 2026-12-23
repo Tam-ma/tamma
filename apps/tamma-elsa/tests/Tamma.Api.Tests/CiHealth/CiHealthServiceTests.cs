@@ -114,17 +114,32 @@ public sealed class CiHealthServiceTests
         _client.VerifyNoOtherCalls();
     }
 
-    [TestCase("o/r", true)]
-    [TestCase("O/R", true)]
-    [TestCase("o/other", false)]
-    public async Task A_Tamma_run_is_an_agent_run_dispatched_on_that_repository(string repository, bool expected)
+    [Test]
+    public async Task Without_a_Tamma_run_a_green_run_changes_nothing_either()
+    {
+        _store.HasTammaRun = false;
+        _store.Records.Add(new CiHealthRecord(CiHealthEvents.MainBroken, DateTime.UtcNow.AddHours(-2), "99", "old"));
+        _store.Records.Add(new CiHealthRecord(CiHealthEvents.IssueFiled, DateTime.UtcNow.AddHours(-1), "99", "old",
+            IssueNumber: 42, Kind: CiHealthEvents.KindCiBroken));
+
+        await Handle(1, "success");
+
+        _store.Appended.Should().BeEmpty();
+        _starter.Started.Should().BeEmpty();
+        _actions.VerifyNoOtherCalls();
+        _client.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task A_Tamma_run_is_an_agent_run_dispatched_on_that_repository()
     {
         var events = new Mock<Tamma.Data.Repositories.IEventRepository>();
-        events.Setup(e => e.QueryEventsAsync(Tenant, "AGENT_DISPATCH.RUN_TRIGGERED.SUCCESS", false,
-                null, null, null, null, null, It.IsAny<int>(), It.IsAny<bool>()))
-            .ReturnsAsync((new[] { new DomainEvent { Tags = "{\"repo\":\"o/r\"}" } }, (int?)null));
+        events.Setup(e => e.ExistsForRepoAsync(
+            Tenant, "AGENT_DISPATCH.RUN_TRIGGERED.SUCCESS", "o/r", It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var store = new CiHealthStore(events.Object);
 
-        (await new CiHealthStore(events.Object).HasTammaRunAsync(Tenant, repository)).Should().Be(expected);
+        (await store.HasTammaRunAsync(Tenant, "o/r")).Should().BeTrue();
+        (await store.HasTammaRunAsync(Tenant, "o/other")).Should().BeFalse();
     }
 
     [Test]

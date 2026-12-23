@@ -263,7 +263,10 @@ fi
 if [ "${TARGET}" = "localhost" ]; then
   ENGINE_ID=$(docker ps -q --filter label=com.docker.compose.service=elsa-server 2>/dev/null | head -1)
   ENGINE_STATUS="000"
-  [ -n "${ENGINE_ID}" ] && ENGINE_STATUS=$(bash "$(dirname "$0")/docker/engine-api-check.sh" "${ENGINE_ID}")
+  # Next to this script in the repository; under docker/ on the server.
+  ENGINE_CHECK="$(dirname "$0")/engine-api-check.sh"
+  [ -f "${ENGINE_CHECK}" ] || ENGINE_CHECK="$(dirname "$0")/docker/engine-api-check.sh"
+  [ -n "${ENGINE_ID}" ] && ENGINE_STATUS=$(bash "${ENGINE_CHECK}" "${ENGINE_ID}")
   if [ "${ENGINE_STATUS}" = "204" ]; then
     PASS=$((PASS + 1))
     printf "  ${GREEN}PASS${RESET}  %-55s  HTTP %s\n" "engine → API with its key" "${ENGINE_STATUS}"

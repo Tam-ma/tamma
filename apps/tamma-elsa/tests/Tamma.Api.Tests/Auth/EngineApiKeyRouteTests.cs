@@ -39,14 +39,29 @@ public sealed class EngineApiKeyRouteTests
 
         foreach (var path in new[] { "/api/projects", "/api/providers/health", "/api/engine/state" })
             (await Send(HttpMethod.Get, path, key, tenant)).Should().Be(HttpStatusCode.OK, path);
-        (await Send(HttpMethod.Post, "/api/providers/health/providers/openai/success", key, tenant, new { }))
-            .Should().Be(HttpStatusCode.OK);
+        foreach (var report in new[] { "success", "failure" })
+            (await Send(HttpMethod.Post, $"/api/providers/health/providers/made-up-provider/{report}", key, tenant, new { }))
+                .Should().Be(HttpStatusCode.OK, report);
+        (await Send(HttpMethod.Post, "/api/providers/diagnostics", key, tenant, Call)).Should().Be(HttpStatusCode.Created);
 
         (await Send(HttpMethod.Post, "/api/providers/health/providers/openai/reset", key, tenant, new { }))
             .Should().Be(HttpStatusCode.Forbidden);
         (await Send(HttpMethod.Put, "/api/prompts/developer/implement-feature", key, tenant, new { body = "x" }))
             .Should().Be(HttpStatusCode.Forbidden);
         (await Send(HttpMethod.Get, "/api/engine/service-check", owner)).Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    private static readonly object Call = new
+        { providerKey = "made-up-provider", durationMs = 1.0, tokensUsed = 1, cost = 0m, success = true };
+
+    [Test]
+    public async Task Without_an_organization_it_reaches_no_organization_route()
+    {
+        var key = SaasTestFactory.EngineKey;
+        foreach (var path in new[] { "/api/projects", "/api/providers/health", "/api/engine/state" })
+            (await Send(HttpMethod.Get, path, key)).Should().Be(HttpStatusCode.Forbidden, path);
+        foreach (var path in new[] { "/api/providers/health/providers/made-up-provider/failure", "/api/providers/diagnostics" })
+            (await Send(HttpMethod.Post, path, key, body: Call)).Should().Be(HttpStatusCode.Forbidden, path);
     }
 
     [TestCase("/api/admin/users")]

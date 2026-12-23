@@ -145,8 +145,10 @@ if [ "${#errors[@]}" -gt 0 ]; then
 fi
 
 # derive LABEL: HMAC-SHA256 of the label under JWT_SECRET, as 64 hex characters.
+# The secret goes through the environment, never an argument list.
 derive() {
-  printf '%s' "$1" | openssl dgst -sha256 -hmac "$JWT_SECRET" -r | cut -d' ' -f1
+  JWT_SECRET="$JWT_SECRET" python3 -I -c 'import hashlib, hmac, os, sys
+print(hmac.new(os.environb[b"JWT_SECRET"], sys.argv[1].encode(), hashlib.sha256).hexdigest())' "$1"
 }
 INTELLIGENCE_SERVICE_TOKEN=$(derive 'tamma-intelligence-server-v1')
 if ! [[ "$INTELLIGENCE_SERVICE_TOKEN" =~ ^[0-9a-f]{64}$ ]]; then

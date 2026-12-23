@@ -111,22 +111,8 @@ public sealed class CiHealthStore : ICiHealthStore, ICiMergeHold
         return merges;
     }
 
-    public async Task<bool> HasTammaRunAsync(Guid tenantId, string repository, CancellationToken ct = default)
-    {
-        long? cursor = null;
-        for (var read = 0; read < MaxEvents; read += PageSize)
-        {
-            ct.ThrowIfCancellationRequested();
-            var (page, _) = await _events.QueryEventsAsync(
-                tenantId, AgentDispatchEventTypes.RunTriggeredSuccess, typeIsPrefix: false,
-                correlationId: null, actor: null, from: null, to: null,
-                cursor: cursor, limit: PageSize).ConfigureAwait(false);
-            if (page.Any(e => RepoMatches(ReadString(e.Tags, "repo"), repository))) return true;
-            if (page.Count < PageSize) return false;
-            cursor = page.Min(e => e.SequenceNumber);
-        }
-        return false;
-    }
+    public Task<bool> HasTammaRunAsync(Guid tenantId, string repository, CancellationToken ct = default)
+        => _events.ExistsForRepoAsync(tenantId, AgentDispatchEventTypes.RunTriggeredSuccess, repository, ct);
 
     public async Task<bool> IsHeldAsync(Guid? tenantId, string repository, int issueNumber, CancellationToken ct = default)
     {
