@@ -374,6 +374,58 @@ public class BrainCellSubFlowBridgeTests
         ChildOf(resumed.Value!).ElsaInstanceId.Should().Be(ChildOf(parent).ElsaInstanceId, "the same child, not a second one");
     }
 
+    // ── a run that has ended is still its owner's only ──────────────────
+
+    [TestCase("finished")]
+    [TestCase("cancelled")]
+    [TestCase("cancelled child")]
+    public async Task A_run_that_has_ended_is_unknown_to_everybody_but_its_owner(string kind)
+    {
+        InternalCellDirectiveResponse at;
+        if (kind == "cancelled child")
+        {
+            await CellAsync(Parent(), Child());
+            var parent = await StartAsync();
+            at = ChildOf(parent);
+            (await CancelAsync(parent.ElsaInstanceId)).Ok.Should().BeTrue();
+        }
+        else
+        {
+            await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), S("last"))));
+            at = await StartAsync();
+            if (kind == "finished") (await _cell.NextAsync(at, "last", Step())).Decision.Should().BeOfType<InternalCellDecision.Complete>();
+            else (await CancelAsync(at.ElsaInstanceId)).Ok.Should().BeTrue();
+        }
+        (await LiveAsync()).Should().Be(0);
+
+        foreach (var caller in new[] { Other(seat: "seat-other"), Other(tenant: "tenant-other") })
+            await UnknownAsync(caller, $"{caller.TenantId}/{caller.SeatId} does not own it");
+        foreach (var resume in new[] { true, false })
+            (await AskAsync(Caller(Pool), resume)).StatusCode.Should().NotBe(404, "its owner may ask");
+
+        // The same tenant and seat, but the run belongs to another pool than this cell's.
+        await SetPropertyAsync(at.ElsaInstanceId, ElsaBrainCellBridgeService.PropPool, CellPool.Desktop.ToWire());
+        await UnknownAsync(Caller(Pool), "it is another pool's");
+
+        async Task UnknownAsync(InternalCaller caller, string because)
+        {
+            foreach (var resume in new[] { true, false })
+            {
+                var res = await AskAsync(caller, resume);
+                (res.StatusCode, res.Error).Should().Be((404, "unknown_instance"), because);
+                res.Value.Should().BeNull();
+            }
+        }
+
+        Task<BrainCellResult<InternalCellDirectiveResponse>> AskAsync(InternalCaller caller, bool resume)
+            => BridgeAsync(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run", Caller = caller, ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+                ResumeState = resume ? ResumeState.Interrupted : null,
+                WaitId = resume ? null : "wait-1", Choice = resume ? null : "approve", AnsweredBy = resume ? null : AnsweredBy.User,
+            }, default));
+    }
+
     // ── three levels ────────────────────────────────────────────────────
 
     /// <summary>plan → sample-mid → sample-child.</summary>
