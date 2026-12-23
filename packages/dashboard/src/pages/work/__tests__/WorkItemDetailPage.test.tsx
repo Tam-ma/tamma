@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { WorkItemDetailPage } from '../WorkItemDetailPage.js';
 import {
   trackerApi,
+  TrackerApiError,
   type WorkItemResponse,
 } from '../../../services/tracker/tracker-api-client.js';
 import { useTrackerStore } from '../../../stores/tracker/store.js';
@@ -97,5 +98,48 @@ describe('WorkItemDetailPage (Story 44-6 Test 13 / AC5 / 44-2 AC3)', () => {
     expect(Object.keys(patchBody)).toEqual(['priority']);
     expect(patchBody).toEqual({ priority: 'urgent' });
     expect(ifMatch).toBe(7);
+  });
+
+  it('shows the latest version after a conflict, so the next try can succeed', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(trackerApi, 'getByKey').mockResolvedValue(ITEM);
+    vi.spyOn(trackerApi, 'getSubtree').mockRejectedValue(new Error('not needed'));
+    vi.spyOn(trackerApi, 'getTimeline').mockRejectedValue(new Error('not needed'));
+    vi.spyOn(trackerApi, 'listIterations').mockResolvedValue([]);
+    vi.spyOn(trackerApi, 'getAssignable').mockResolvedValue({
+      members: [{ userId: 'u-1', role: 'member', name: 'Alice Example' }],
+      source: 'audience-resolver',
+    });
+    vi.spyOn(trackerApi, 'getWorkItem').mockResolvedValue({
+      ...ITEM,
+      title: 'Changed by someone else',
+      version: 8,
+    });
+    const assign = vi
+      .spyOn(trackerApi, 'assign')
+      .mockRejectedValueOnce(
+        new TrackerApiError(409, 'raw text', {
+          error: 'raw text',
+          code: 'TRACKER.CONCURRENCY_CONFLICT',
+        }),
+      )
+      .mockResolvedValue({ ...ITEM, assigneeUserId: 'u-1', version: 9 });
+
+    render(
+      <MemoryRouter initialEntries={['/work/TAM-42']}>
+        <Routes>
+          <Route path="/work/:key" element={<WorkItemDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByRole('option', { name: 'Alice Example (member)' });
+    await user.selectOptions(screen.getByLabelText('Assignee'), 'u-1');
+
+    expect(await screen.findByText('Changed by someone else')).toBeInTheDocument();
+    expect(screen.getByText(/The latest version is shown now/)).toBeInTheDocument();
+    expect(screen.queryByText('raw text')).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Assignee'), 'u-1');
+    await waitFor(() => expect(assign).toHaveBeenLastCalledWith('wi-1', 'u-1', 8));
   });
 });

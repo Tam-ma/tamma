@@ -427,15 +427,23 @@ public static class TrackerEndpoints
     /// <summary>
     /// AC6 — the assignee picker source, with its <c>source</c> discriminator.
     /// See <see cref="TrackerAssigneeResolver"/> for why it must never render
-    /// an empty picker.
+    /// an empty picker. With <paramref name="workItemId"/>: only the people that item can be given to.
     /// </summary>
     public static async Task<IResult> ListAssignable(
+        Guid? workItemId,
         TrackerAssigneeResolver assignees,
+        ITrackerService tracker,
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
         try
         {
+            if (workItemId is Guid id)
+            {
+                return await tracker.GetWorkItemToAssignAsync(id, Viewer(principal)) is { } item
+                    ? Results.Ok(await assignees.ResolveForItemAsync(tenantContext.TenantId, principal.GetUserId(), item))
+                    : NotFound("work item", id);
+            }
             return Results.Ok(await assignees.ResolveAsync(
                 tenantContext.TenantId, principal.GetUserId()));
         }
@@ -1119,6 +1127,7 @@ public static class TrackerEndpoints
             "TRACKER.PARENT_NOT_FOUND" => Results.NotFound(body),
             "TRACKER.NOT_FOUND" => Results.NotFound(body),
             "TRACKER.PRINCIPAL_UNRESOLVED" => Results.Conflict(body),
+            "TRACKER.ACCESS_CHECK_FAILED" => Results.Json(body, statusCode: StatusCodes.Status503ServiceUnavailable),
             // Authenticated and well-formed, but there is no tenant to answer
             // for — 409, never an unhandled 500 out of a repository.
             "TRACKER.TENANT_UNRESOLVED" => Results.Conflict(body),

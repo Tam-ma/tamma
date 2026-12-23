@@ -25,6 +25,12 @@ public interface ITaskAudienceResolver
     /// <see cref="TaskRef.RequiredPermission"/> when set.
     /// </summary>
     Task<IReadOnlyList<AudienceMember>> EligibleAudienceAsync(TaskRef task, string roleWire);
+
+    /// <summary>
+    /// The members who can read one repository. Null when it is not registered in the organization:
+    /// unlike <see cref="EligibleAudienceAsync"/>, an unknown repository is never open to everyone.
+    /// </summary>
+    Task<IReadOnlyList<AudienceMember>?> RepositoryReadersAsync(Guid tenantId, Guid repositoryId);
 }
 
 /// <summary>
@@ -88,4 +94,7 @@ public sealed class InitiatorOnlyTaskAudienceResolver : ITaskAudienceResolver
             : Array.Empty<AudienceMember>();
         return Task.FromResult(audience);
     }
+
+    public Task<IReadOnlyList<AudienceMember>?> RepositoryReadersAsync(Guid tenantId, Guid repositoryId)
+        => Task.FromResult<IReadOnlyList<AudienceMember>?>(null);
 }

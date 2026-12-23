@@ -340,9 +340,13 @@ export interface AssignableMemberResponse {
   role: string;
   /** Display name, else GitHub login; null when the person has neither. */
   name: string | null;
+  /** False only for an item's current assignee who can no longer read its repository. */
+  canBeAssigned?: boolean;
 }
 
 export interface AssignableResponse {
+  /** Nobody can be assigned to this item, because its project's repository is not registered. */
+  repositoryNotRegistered?: boolean;
   members: AssignableMemberResponse[];
   source: AssignableSource;
 }
@@ -538,7 +542,11 @@ export const trackerApi = {
     ),
 
   // Assignable
-  getAssignable: () => fetchJSON<AssignableResponse>('/work-items/assignable'),
+  /** Everyone in the organization or, for one work item, only the people it can be given to. */
+  getAssignable: (workItemId?: string) =>
+    fetchJSON<AssignableResponse>(
+      `/work-items/assignable${workItemId ? `?workItemId=${encodeURIComponent(workItemId)}` : ''}`,
+    ),
 
   // Preferences
   getPreferences: () => fetchJSON<TrackerPreferencesResponse>('/tracker/preferences'),

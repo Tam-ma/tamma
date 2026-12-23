@@ -39,6 +39,7 @@ public class WorkItemVisibilityTests
         public Guid Unrelated { get; } = Guid.NewGuid();
         public Guid Repository { get; } = Guid.NewGuid();
         public Mock<IRepoAccessRepository> Repositories { get; } = new();
+        public Mock<ITenantMembershipRepository> Members { get; } = new();
         public Mock<ITenantContext> TenantContext { get; } = new();
         /// <summary>Shared by all requests, as in the running API.</summary>
         public UserRepoScopeCache Scopes { get; } = new(TimeProvider.System);
@@ -52,16 +53,26 @@ public class WorkItemVisibilityTests
             Repositories.Setup(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((Guid _, Guid user, CancellationToken _) => new UserRepoScopeSnapshotData(
                     Catalogue(), user == Reader ? [new RepoGrantEntry(Repository, "read")] : []));
+            Repositories.Setup(r => r.GetRepoByIdAsync(Tenant, It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((Guid _, Guid id, CancellationToken _) => Catalogue().SingleOrDefault(r => r.Id == id));
+            Repositories.Setup(r => r.GetRepoAudienceAsync(Tenant, Repository, It.IsAny<CancellationToken>()))
+                .ReturnsAsync([new UserGrantEntry(Reader, "read")]);
+            Members.Setup(m => m.GetRoleAsync(It.IsAny<Guid>(), It.IsAny<Guid>())).ReturnsAsync((Guid _, Guid user) => Role(user));
+            Guid[] people = [Owner, Admin, Reader, Creator, Assignee, Unrelated];
+            Members.Setup(m => m.ListAllByTenantAsync(It.IsAny<Guid>())).ReturnsAsync(() =>
+                people.Select(p => new TenantMembership { TenantId = Tenant, UserId = p, Role = Role(p) }).ToList());
+            Members.Setup(m => m.ListMemberNamesAsync(It.IsAny<Guid>())).ReturnsAsync(() =>
+                people.ToDictionary(p => p, p => new MemberName(p == Reader || p == Unrelated ? "Alex Example" : null, $"login-{Array.IndexOf(people, p)}")));
         }
+
+        private string Role(Guid user) => user == Owner ? "owner" : user == Admin ? "admin" : "member";
 
         public WorkItemVisibility Visibility(IProjectRepository projects, ITenantContext? tenant = null)
         {
-            var members = new Mock<ITenantMembershipRepository>();
-            members.Setup(m => m.GetRoleAsync(It.IsAny<Guid>(), It.IsAny<Guid>())).ReturnsAsync((Guid _, Guid user) =>
-                user == Owner ? "owner" : user == Admin ? "admin" : "member");
-            var resolver = new TaskAudienceResolver(Repositories.Object, members.Object, Scopes);
-            return new WorkItemVisibility(projects, resolver, Scopes, tenant ?? TenantContext.Object);
+            return new WorkItemVisibility(projects, Audience(), Scopes, tenant ?? TenantContext.Object);
         }
+
+        public TaskAudienceResolver Audience() => new(Repositories.Object, Members.Object, Scopes);
 
         public Guid Person(string who) => who switch
         {
@@ -163,7 +174,7 @@ public class WorkItemVisibilityTests
         outbox.Verify(o => o.GetDecisionReasonsAsync(It.IsAny<Guid>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    private async Task ExpectAsync(Guid person, bool sees)
+    private async Task ExpectAsync(Guid person, bool sees, bool checkFails = false)
     {
         foreach (var (name, call) in Calls())
         {
@@ -171,6 +182,11 @@ public class WorkItemVisibilityTests
             if (sees)
             {
                 status.Should().BeOneOf([200, 204], name);
+                continue;
+            }
+            if (checkFails && name == "assign")
+            {
+                status.Should().Be(503, name);
                 continue;
             }
             status.Should().Be(404, name);
@@ -218,7 +234,7 @@ public class WorkItemVisibilityTests
     {
         _org.Repositories.Setup(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("database unavailable"));
-        await ExpectAsync(_org.Person(who), sees);
+        await ExpectAsync(_org.Person(who), sees, checkFails: true);
     }
 
     [Test]
@@ -248,6 +264,196 @@ public class WorkItemVisibilityTests
 
         _projects.Setup(p => p.ListAsync(true)).ThrowsAsync(new InvalidOperationException("database unavailable"));
         (await _org.Visibility(_projects.Object).ForAsync(_org.Owner, null))!.ProjectIds.Should().BeEmpty();
+    }
+
+    // ── who may be given an item ──
+
+    /// <summary>The status and error code of each write that can set an assignee.</summary>
+    private async Task<List<(int? Status, string Body)>> AssignEveryWayAsync(Guid person, bool create = true)
+    {
+        // The creator always sees the item; an owner can create in any project.
+        var creator = As(_org.Creator);
+        var owner = As(_org.Owner);
+        _items.Setup(r => r.CreateAsync(It.IsAny<WorkItemEntity>())).ReturnsAsync((WorkItemEntity i) => i);
+        var answers = new List<(int? Status, string Body)>();
+        foreach (var call in new Func<Task<IResult>>[]
+                 {
+                     () => TrackerEndpoints.AssignWorkItem(_item.Id, Body<AssignRequest>($$"""{"assigneeUserId":"{{person}}"}"""), Tracker(), creator),
+                     () => TrackerEndpoints.PatchWorkItem(_item.Id, Body<PatchWorkItemRequest>($$"""{"assigneeUserId":"{{person}}"}"""), Tracker(), creator),
+                     () => TrackerEndpoints.CreateWorkItem(Body<CreateWorkItemRequest>(
+                         $$"""{"projectId":"{{_project.Id}}","title":"t","kind":"task","assigneeUserId":"{{person}}"}"""), Tracker(), owner.User, owner),
+                 }.Take(create ? 3 : 2))
+        {
+            _item.AssigneeUserId = _org.Assignee;
+            answers.Add(Answer(await call()));
+        }
+        return answers;
+    }
+
+    private async Task ExpectAssignAsync(Guid person, bool allowed)
+    {
+        var answers = await AssignEveryWayAsync(person);
+        if (allowed)
+        {
+            answers.Select(a => a.Status).Should().Equal(200, 200, 201);
+            return;
+        }
+        answers.Should().OnlyContain(a => a.Status == 400 && a.Body.Contains("TRACKER.ASSIGNEE_NOT_ALLOWED"));
+        _items.Verify(r => r.UpdateAsync(It.IsAny<WorkItemEntity>(), It.IsAny<int?>(), It.IsAny<Func<TenantDbContext, Task>>()), Times.Never);
+        _items.Verify(r => r.CreateAsync(It.IsAny<WorkItemEntity>()), Times.Never);
+    }
+
+    private async Task<Dictionary<Guid, AssignableMemberResponse>> PickerAsync() =>
+        ((AssignableResponse)((IValueHttpResult)await ListAsync(_org.Creator)).Value!).Members.ToDictionary(m => m.UserId);
+
+    private Task<IResult> ListAsync(Guid person) => TrackerEndpoints.ListAssignable(
+        _item.Id, new TrackerAssigneeResolver(_org.Audience(), _org.Members.Object, _org.Visibility(_projects.Object)),
+        Tracker(), As(person).User, _org.TenantContext.Object);
+
+    [TestCase("owner", true)]
+    [TestCase("admin", true)]
+    [TestCase("reader", true)]
+    [TestCase("creator", false)]
+    [TestCase("unrelated", false)]
+    public async Task Only_someone_who_can_read_the_repository_can_be_assigned(string who, bool allowed)
+    {
+        await ExpectAssignAsync(_org.Person(who), allowed);
+        (await PickerAsync()).ContainsKey(_org.Person(who)).Should().Be(allowed, "the picker offers who the API takes");
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task An_id_that_is_not_a_member_is_refused(bool hasRepository)
+    {
+        if (!hasRepository) _project.RepositoryId = null;
+        await ExpectAssignAsync(Guid.NewGuid(), allowed: false);
+    }
+
+    [Test]
+    public async Task Any_member_can_be_assigned_in_a_project_without_a_repository()
+    {
+        _project.RepositoryId = null;
+        await ExpectAssignAsync(_org.Unrelated, allowed: true);
+        (await PickerAsync()).Values.Should().HaveCount(6).And.OnlyContain(m => m.CanBeAssigned);
+    }
+
+    [Test]
+    public async Task Nobody_can_be_assigned_when_the_repository_is_unknown()
+    {
+        _project.RepositoryId = Guid.NewGuid();
+        await ExpectAssignAsync(_org.Owner, allowed: false);
+        (await AssignEveryWayAsync(_org.Owner)).Should().OnlyContain(a => a.Body.Contains("not registered"));
+        (await PickerAsync()).Keys.Should().Equal([_org.Assignee], "only the current assignee is shown");
+        Answer(await ListAsync(_org.Creator)).Body.Should().Contain("\"repositoryNotRegistered\":true");
+    }
+
+    [Test]
+    public async Task A_current_assignee_without_access_stays_and_is_marked()
+    {
+        var picker = await PickerAsync();
+        picker.Keys.Should().BeEquivalentTo([_org.Owner, _org.Admin, _org.Reader, _org.Assignee]);
+        picker[_org.Assignee].CanBeAssigned.Should().BeFalse();
+        picker[_org.Reader].CanBeAssigned.Should().BeTrue();
+        picker[_org.Reader].Name.Should().Be("Alex Example (login-2)", "the same name as in the organization's list");
+
+        (await TrackerAnswer($$"""{"title":"new","assigneeUserId":"{{_org.Assignee}}"}""")).Should().Be(200, "the assignee does not change");
+        (await TrackerAnswer("""{"assigneeUserId":null}""")).Should().Be(200);
+
+        async Task<int?> TrackerAnswer(string patch) =>
+            Answer(await TrackerEndpoints.PatchWorkItem(_item.Id, Body<PatchWorkItemRequest>(patch), Tracker(), As(_org.Creator))).Status;
+    }
+
+    [Test]
+    public async Task An_older_copy_of_someones_access_does_not_make_an_unregistered_repository_open()
+    {
+        // The owner's saved access still holds the repository; it was removed from the organization since.
+        (await _org.Visibility(_projects.Object).ForAsync(_org.Owner, _project.Id))!.ProjectIds.Should().NotBeEmpty("this fills the copy");
+        _org.Unregistered = true;
+        await ExpectAssignAsync(_org.Unrelated, allowed: false);
+        await ExpectAssignAsync(_org.Owner, allowed: false);
+    }
+
+    private static readonly Exception Down = new InvalidOperationException("database unavailable");
+
+    [TestCase("members")]
+    [TestCase("repository")]
+    [TestCase("grants")]
+    [TestCase("project")]
+    public async Task When_a_lookup_fails_nobody_is_assigned_and_the_answer_says_so(string lookup)
+    {
+        FailLookup(lookup, Down);
+
+        Answer(await ListAsync(_org.Creator)).Should().Match<(int? Status, string Body)>(a => a.Status == 503 && a.Body.Contains("TRACKER.ACCESS_CHECK_FAILED"));
+        // Creating reads the project itself first, before anything about access.
+        foreach (var (status, body) in (await AssignEveryWayAsync(_org.Reader, create: lookup != "project")))
+        {
+            status.Should().Be(503);
+            body.Should().Contain("TRACKER.ACCESS_CHECK_FAILED").And.NotContain("database unavailable");
+        }
+        _items.Verify(r => r.UpdateAsync(It.IsAny<WorkItemEntity>(), It.IsAny<int?>(), It.IsAny<Func<TenantDbContext, Task>>()), Times.Never);
+        _items.Verify(r => r.CreateAsync(It.IsAny<WorkItemEntity>()), Times.Never);
+    }
+
+    [TestCase("members")]
+    [TestCase("repository")]
+    [TestCase("grants")]
+    [TestCase("names")]
+    public async Task A_cancelled_lookup_stays_cancelled(string lookup)
+    {
+        FailLookup(lookup, new OperationCanceledException());
+        await FluentActions.Awaiting(() => ListAsync(_org.Creator)).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    private void FailLookup(string lookup, Exception error)
+    {
+        switch (lookup)
+        {
+            case "members": _org.Members.Setup(m => m.ListAllByTenantAsync(It.IsAny<Guid>())).ThrowsAsync(error); break;
+            case "names": _org.Members.Setup(m => m.ListMemberNamesAsync(It.IsAny<Guid>())).ThrowsAsync(error); break;
+            case "project": _projects.Setup(p => p.GetAsync(It.IsAny<Guid>())).ThrowsAsync(error); break;
+            case "repository":
+                _org.Repositories.Setup(r => r.GetRepoByIdAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ThrowsAsync(error);
+                break;
+            default:
+                _org.Repositories.Setup(r => r.GetRepoAudienceAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ThrowsAsync(error);
+                break;
+        }
+    }
+
+    [Test]
+    public async Task When_the_callers_own_access_cannot_be_checked_the_item_is_not_reported_as_missing()
+    {
+        _org.Repositories.Setup(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ThrowsAsync(Down);
+        var body = $$"""{"assigneeUserId":"{{_org.Reader}}"}""";
+
+        Answer(await ListAsync(_org.Owner)).Status.Should().Be(503);
+        Answer(await TrackerEndpoints.AssignWorkItem(_item.Id, Body<AssignRequest>(body), Tracker(), As(_org.Owner))).Status.Should().Be(503);
+        Answer(await TrackerEndpoints.PatchWorkItem(_item.Id, Body<PatchWorkItemRequest>(body), Tracker(), As(_org.Owner))).Status.Should().Be(503);
+        Answer(await TrackerEndpoints.CreateWorkItem(Body<CreateWorkItemRequest>(
+            $$"""{"projectId":"{{_project.Id}}","title":"t","kind":"task","parentId":"{{_item.Id}}","assigneeUserId":"{{_org.Reader}}"}"""),
+            Tracker(), As(_org.Owner).User, As(_org.Owner))).Status.Should().Be(503);
+    }
+
+    [Test]
+    public async Task When_only_the_names_cannot_be_read_the_people_are_still_listed()
+    {
+        FailLookup("names", Down);
+        var picker = await PickerAsync();
+        picker.Keys.Should().BeEquivalentTo([_org.Owner, _org.Admin, _org.Reader, _org.Assignee]);
+        picker[_org.Reader].Name.Should().Be($"Name not available ({_org.Reader.ToString("N")[^8..]})", "people can still be told apart");
+    }
+
+    [Test]
+    public async Task The_people_for_a_hidden_item_are_not_listed() =>
+        Answer(await ListAsync(_org.Unrelated)).Status.Should().Be(404);
+
+    [Test]
+    public async Task Without_if_match_only_the_version_that_was_read_is_written_back()
+    {
+        await TrackerEndpoints.PatchWorkItem(_item.Id, Body<PatchWorkItemRequest>("""{"title":"new"}"""), Tracker(), As(_org.Creator));
+        await TrackerEndpoints.AssignWorkItem(_item.Id, Body<AssignRequest>("""{"assigneeUserId":null}"""), Tracker(), As(_org.Creator));
+        _items.Verify(r => r.UpdateAsync(_item, 3, It.IsAny<Func<TenantDbContext, Task>>()), Times.Exactly(2));
+        _items.Verify(r => r.UpdateAsync(It.IsAny<WorkItemEntity>(), It.IsAny<int?>(), It.IsAny<Func<TenantDbContext, Task>>()), Times.Exactly(2));
     }
 
     [TestCase("service", true)]

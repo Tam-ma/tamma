@@ -65,6 +65,21 @@ public sealed class TaskAudienceResolver(
             repo = await repoAccess.GetByFullNameAsync(task.TenantId, repoName);
         }
 
+        return await AudienceAsync(task, roleWire, tenantMembers, repo);
+    }
+
+    public async Task<IReadOnlyList<AudienceMember>?> RepositoryReadersAsync(Guid tenantId, Guid repositoryId)
+    {
+        if (await repoAccess.GetRepoByIdAsync(tenantId, repositoryId) is not { } repo)
+            return null;
+        return await AudienceAsync(
+            new TaskRef(tenantId, null, null, null, RepositoryId: repositoryId), TenantRoleHierarchy.Member,
+            await memberships.ListAllByTenantAsync(tenantId), repo);
+    }
+
+    private async Task<IReadOnlyList<AudienceMember>> AudienceAsync(
+        TaskRef task, string roleWire, IReadOnlyList<TenantMembership> tenantMembers, RegisteredRepo? repo)
+    {
         // Inverse query for repo-specific grants (direct + team-transitive) when repo is catalogued.
         Dictionary<Guid, string>? maxGrantByUser = null;
         if (repo is not null)

@@ -154,5 +154,6 @@ public class ChannelOutboxServiceTests
         public IReadOnlyList<AudienceMember> Members { get; set; } = Array.Empty<AudienceMember>();
         public Task<bool> CanSeeAsync(Guid userId, TaskRef task) => Task.FromResult(Members.Any(m => m.UserId == userId));
         public Task<IReadOnlyList<AudienceMember>> EligibleAudienceAsync(TaskRef task, string roleWire) => Task.FromResult(Members);
+        public Task<IReadOnlyList<AudienceMember>?> RepositoryReadersAsync(Guid tenantId, Guid repositoryId) => Task.FromResult<IReadOnlyList<AudienceMember>?>(Members);
     }
 }
