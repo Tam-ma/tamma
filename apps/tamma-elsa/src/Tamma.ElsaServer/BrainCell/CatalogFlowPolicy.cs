@@ -413,26 +413,20 @@ public sealed record CatalogApprovalWait(
 /// <summary>Whose answer a wait takes. Saved with the wait, so nothing has to guess it from the choices.</summary>
 public static class CatalogAnswerRules
 {
-    /// <summary>Only an explicit person: asks, a gate's own choices, and any wait without a rule.</summary>
+    /// <summary>
+    /// Only an explicit person: approvals, asks, a gate's own choices, and any wait without a rule. A wait saved before
+    /// engine 20 may have another rule for an approval (<c>plain_approval</c>, <c>unrouted</c>); it counts as this one.
+    /// </summary>
     public const string PersonOnly = "person_only";
-    /// <summary>A plain approve/decline in a version with routes: also an explicit automatic decline.</summary>
-    public const string PlainApproval = "plain_approval";
-    /// <summary>An approval in a version without routes, in a run a client started itself: anything but an automatic approve.</summary>
-    public const string Unrouted = "unrouted";
     /// <summary>An ask the client's Orchestrator may answer too, but only with an option marked for it.</summary>
     public const string Orchestrator = "orchestrator";
 
     /// <summary>Workflow property holding the <see cref="CatalogAnswerRule"/> of the current wait.</summary>
     public const string Property = "Tamma:BrainCell:CatalogAnswerRule";
 
-    /// <summary>Who may give this answer. A missing <paramref name="by"/> is not a person.</summary>
-    public static bool Allows(string? rule, AnsweredBy? by, string choice, bool marked = false) => by == AnsweredBy.User || rule switch
-    {
-        PlainApproval => by == AnsweredBy.Auto && choice == CatalogFlowPolicy.ChoiceDecline,
-        Orchestrator => by == AnsweredBy.Auto && marked,
-        Unrouted => by != AnsweredBy.Auto || choice != CatalogFlowPolicy.ChoiceApprove,
-        _ => false,
-    };
+    /// <summary>Who may give this answer, with or without a deadline. A missing <paramref name="by"/> is not a person, and <c>abort</c> is always the person's.</summary>
+    public static bool Allows(string? rule, AnsweredBy? by, string choice, bool marked = false)
+        => by == AnsweredBy.User || (rule == Orchestrator && by == AnsweredBy.Auto && marked && !AutomaticAnswers.IsAbort(choice));
 
     /// <summary>The rule saved for this wait. One saved for another wait does not count.</summary>
     public static string? For(string? savedJson, string? waitId) => Read(savedJson, waitId)?.Rule;
@@ -963,9 +957,6 @@ public static partial class CatalogFlowPolicy
         return new CatalogApprovalWait(waitId, stage.StageId, actionKey, question,
             stage.Choices is { } choices ? OptionsJsonOf(choices) : ApprovalOptionsJson,
             stage.Timeout == NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
-            // Only a run a client started itself keeps the old rule: a child's approval needs an explicit person.
-            Answers: !state.Spec.UsesRoutes && state.Depth <= 1 ? CatalogAnswerRules.Unrouted
-                : stage.Choices is null && stage.Timeout != NoTimeout ? CatalogAnswerRules.PlainApproval : CatalogAnswerRules.PersonOnly,
             Binds: stage.Binds is { } name && KeptHash(state, name) is { } sha256 ? new HashBinding { Name = name, Sha256 = sha256 } : null,
             Text: WaitTextOf(state, stage));
     }

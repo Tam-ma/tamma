@@ -2434,6 +2434,12 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string LocalFlows = "local_flows";
 
+    /// <summary>
+    /// The client's Orchestrator answers only options marked <c>orchestrator: true</c> in the coded Desktop flows too, and
+    /// asks the person for the rest. Without it those waits have no marks and take the answers they always took.
+    /// </summary>
+    public const string MarkedAnswers = "marked_answers";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }

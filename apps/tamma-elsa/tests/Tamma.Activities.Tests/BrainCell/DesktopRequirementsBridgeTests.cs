@@ -203,6 +203,33 @@ public class DesktopRequirementsBridgeTests
         resumed.AnsweredBy.Should().Be(AnsweredBy.Auto);
     }
 
+    [TestCase(true, "auto")]
+    [TestCase(false, null)]
+    public async Task A_client_with_marked_answers_leaves_a_risky_approval_to_the_person(bool keepsExisting, string? approves)
+    {
+        var started = await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(thread: "thread-m"), marked: true), default));
+        var r = await NextAsync(started.Value!, P.Assess, Verdict(P.VerdictProceed));
+        r = await NextAsync(r, P.Write, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 42 } },
+            Assumptions = new() { new Assumption { Description = "Sorts by date", KeepsExisting = keepsExisting } },
+        });
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.Options.Select(o => (o.Id, o.Orchestrator)).Should().Equal((P.ChoiceApprove, keepsExisting), (P.ChoiceChange, true));
+        (await ActiveAsync(Caller(), threadId: "thread-m")).Runs.Single().Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>()
+            .Which.Wait.Options.Should().BeEquivalentTo(wait.Options);
+
+        Task<BrainCellResult<InternalCellDirectiveResponse>> Try(AnsweredBy? by) => Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+            WaitId = wait.WaitId, Choice = P.ChoiceApprove, AnsweredBy = by,
+        }, default));
+        (await Try(null)).Error.Should().Be("approval_requires_user", "nobody said who answered");
+        if (approves is null) (await Try(AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        (await Try(approves is null ? AnsweredBy.User : AnsweredBy.Auto)).Value!.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
     [Test]
     public async Task Escalate_with_no_rounds_left_marks_approve_wait_as_assumed_on_wire_and_active()
     {
@@ -489,7 +516,7 @@ public class DesktopRequirementsBridgeTests
     private static InternalCaller Caller(string tenant = Tenant, string seat = Seat)
         => new() { TenantId = tenant, SeatId = seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
 
-    private static InternalCellStartRequest Start(string workflowId, RunContext? context, string protocol = "v2") => new()
+    private static InternalCellStartRequest Start(string workflowId, RunContext? context, string protocol = "v2", bool marked = false) => new()
     {
         RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(),
@@ -497,6 +524,7 @@ public class DesktopRequirementsBridgeTests
         Issue = new IssueContext { Title = "private-request: add CSV export" },
         ProtocolVersion = protocol,
         RunContext = context,
+        Capabilities = marked ? new() { BrainCellCapabilities.MarkedAnswers } : null,
     };
 
     private static InternalCellCancelRequest Cancel(InternalCellDirectiveResponse r, InternalCaller caller)

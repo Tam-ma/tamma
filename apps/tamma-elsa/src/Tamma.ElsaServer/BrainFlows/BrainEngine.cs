@@ -170,6 +170,7 @@ public static class BrainEngine
 
     /// <summary>The Desktop cycles carry what Tamma assumed and who gave each answer (<c>DesktopAssumptions</c>).</summary>
     public const string RuleAssumptions = "desktop cycles assumptions";
+    public const string RuleMarkedAnswers = "automatic answers only for marked options";
 
     /// <summary>
     /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
@@ -178,6 +179,7 @@ public static class BrainEngine
     public static readonly IReadOnlyDictionary<string, int> CodedRulesIntroduced = new Dictionary<string, int>(StringComparer.Ordinal)
     {
         [RuleAssumptions] = 20,
+        [RuleMarkedAnswers] = 20,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>
