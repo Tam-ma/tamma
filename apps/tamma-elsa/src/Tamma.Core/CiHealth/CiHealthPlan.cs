@@ -1,16 +1,21 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Tamma.Core.Text;
 
 namespace Tamma.Core.CiHealth;
 
 /// <summary>The devops diagnosis of a broken main.</summary>
-/// <param name="Cause"><c>code</c>, <c>infra</c>, <c>flaky</c> or <c>unknown</c>.</param>
+/// <param name="Cause"><c>code</c>, <c>infra</c>, <c>flaky</c>, <c>unknown</c> or <c>not-diagnosed</c>.</param>
 /// <param name="CulpritSha">The commit that broke main, when the diagnosis names one.</param>
 /// <param name="Summary">What broke, in plain words.</param>
 public sealed record CiDiagnosis(string Cause, string? CulpritSha, string Summary)
 {
-    public static readonly CiDiagnosis Unknown = new("unknown", null, "The diagnosis could not be read.");
+    /// <summary>No diagnosis: it did not finish, or its reply could not be read. A person looks at the issue.</summary>
+    public static readonly CiDiagnosis NotDiagnosed = new("not-diagnosed", null, "The diagnosis did not finish or could not be read.");
+
+    /// <summary>False when there is no diagnosis to act on.</summary>
+    public bool IsMade => Cause != NotDiagnosed.Cause;
 }
 
 /// <summary>A pull request Tamma merged, with the commit it landed as.</summary>
@@ -39,20 +44,21 @@ public static class CiHealthPlan
         ["runner"] = "",
     };
 
-    /// <summary>Read the diagnosis reply. Anything unreadable is <see cref="CiDiagnosis.Unknown"/>.</summary>
+    /// <summary>Read the diagnosis reply. Only a reply whose <c>status</c> is <c>succeeded</c> is a diagnosis; any other is <see cref="CiDiagnosis.NotDiagnosed"/>.</summary>
     public static CiDiagnosis ParseDiagnosis(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return CiDiagnosis.Unknown;
+        if (string.IsNullOrWhiteSpace(text)) return CiDiagnosis.NotDiagnosed;
         var start = text.IndexOf('{');
         var end = text.LastIndexOf('}');
-        if (start < 0 || end <= start) return CiDiagnosis.Unknown;
+        if (start < 0 || end <= start) return CiDiagnosis.NotDiagnosed;
         try
         {
             using var doc = JsonDocument.Parse(text[start..(end + 1)]);
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object
-                || !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
-                return CiDiagnosis.Unknown;
+            if (root.ValueKind != JsonValueKind.Object || ReplyJson.RepeatsAField(root) || Str(root, "status") != "succeeded"
+                || !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object
+                || ReplyJson.RepeatsAField(data))
+                return CiDiagnosis.NotDiagnosed;
             var cause = data.TryGetProperty("intermittent", out var i) && i.ValueKind == JsonValueKind.True
                 ? "flaky"
                 : Str(data, "class")?.Trim().ToLowerInvariant() switch
@@ -70,7 +76,7 @@ public static class CiHealthPlan
         }
         catch (JsonException)
         {
-            return CiDiagnosis.Unknown;
+            return CiDiagnosis.NotDiagnosed;
         }
     }
 
@@ -121,10 +127,12 @@ public static class CiHealthPlan
         body.AppendLine($"\n{diagnosis.Summary}");
         body.AppendLine(revert is not null
             ? $"\nThe likely commit is #{revert.PrNumber}, which Tamma merged. Tamma is opening a pull request that reverts it. A person merges it."
-            : "\nTamma holds its own merges into this repository until main is green again. People can still merge.");
+            : (!diagnosis.IsMade ? "\nA person needs to look at this: Tamma does not know the cause." : "")
+              + "\nTamma holds its own merges into this repository until main is green again. People can still merge.");
         var labels = new List<string> { CiHealthLabels.CiBroken };
-        // With a revert coming, the issue only tracks it; otherwise it is ready work at top priority.
-        if (revert is null) labels.AddRange(CiHealthLabels.Ready);
+        // With a revert coming, the issue only tracks it. Without a diagnosis it waits for a person.
+        // Otherwise it is ready work at top priority.
+        if (revert is null && diagnosis.IsMade) labels.AddRange(CiHealthLabels.Ready);
         return JsonSerializer.Serialize(new[]
         {
             new { title = BrokenIssueTitle(failingSha), body = body.ToString(), labels },

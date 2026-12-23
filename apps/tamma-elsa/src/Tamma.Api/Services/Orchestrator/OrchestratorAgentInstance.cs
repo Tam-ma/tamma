@@ -333,7 +333,7 @@ public sealed class OrchestratorAgentInstance
                         kind: "acceptance",
                         routing: "decide-self",
                         decisionKind: "escalate",
-                        reasoningSummary: preGateEsc.Detail,
+                        reason: preGateEsc.Reason.ToWire(),
                         rulesVersion: request.Rules.Version,
                         decisionSessionId: request.DecisionSessionId,
                         issueId: request.IssueId,
@@ -374,7 +374,7 @@ public sealed class OrchestratorAgentInstance
                 if (!spendResume.GateNotFound)
                 {
                     await EmitDecisionMadeAsync(
-                        "acceptance", "decide-self", "escalate", spendEsc.Detail,
+                        "acceptance", "decide-self", "escalate", OrchestratorDecisionReasons.SpendCapReached,
                         request.Rules.Version, request.DecisionSessionId, request.IssueId,
                         request.DecisionSessionId.ToString("D"), null, false, false).ConfigureAwait(false);
                 }
@@ -436,7 +436,7 @@ public sealed class OrchestratorAgentInstance
                     new AcceptanceDecision.Escalate(
                         AcceptanceEscalationReason.AcceptorJudgment,
                         $"Orchestrator LLM turn failed ({turnResult.ErrorCode}): {turnResult.ErrorMessage}"),
-                    turnResult.ErrorMessage ?? "LLM turn failed.");
+                    turnResult.ErrorMessage ?? "LLM turn failed.") { Reason = OrchestratorDecisionReasons.TurnFailed };
 
             // 5. Handle role assignment with bounded server-validated re-routing.
             var rerouteAttempt = 0;
@@ -463,7 +463,7 @@ public sealed class OrchestratorAgentInstance
                         kind: "acceptance",
                         routing: "assign-to-role",
                         decisionKind: null,
-                        reasoningSummary: assign.ReasoningSummary,
+                        reason: assign.Reason,
                         rulesVersion: request.Rules.Version,
                         decisionSessionId: request.DecisionSessionId,
                         issueId: request.IssueId,
@@ -490,7 +490,7 @@ public sealed class OrchestratorAgentInstance
                     var fallbackEsc = new AcceptanceDecision.Escalate(
                         AcceptanceEscalationReason.AcceptorJudgment,
                         $"Role assignment refused after {MaxAssignmentRerouteAttempts} attempts: {assignResult.RefusalReason}");
-                    outcome = new OrchestratorTurnOutcome.DecideSelf(fallbackEsc, fallbackEsc.Detail);
+                    outcome = new OrchestratorTurnOutcome.DecideSelf(fallbackEsc, fallbackEsc.Detail) { Reason = OrchestratorDecisionReasons.AssignmentRefused };
                     break;
                 }
 
@@ -507,7 +507,7 @@ public sealed class OrchestratorAgentInstance
                         new AcceptanceDecision.Escalate(
                             AcceptanceEscalationReason.AcceptorJudgment,
                             $"Re-route turn failed: {retryTurn.ErrorMessage}"),
-                        retryTurn.ErrorMessage ?? "Re-route turn failed.");
+                        retryTurn.ErrorMessage ?? "Re-route turn failed.") { Reason = OrchestratorDecisionReasons.TurnFailed };
             }
 
             // 6. Self-decision path: ALWAYS clamp via AcceptanceGuardrails BEFORE resume (AC3 / AC7).
@@ -516,7 +516,7 @@ public sealed class OrchestratorAgentInstance
                     new AcceptanceDecision.Escalate(
                         AcceptanceEscalationReason.AcceptorJudgment,
                         "Unexpected non-acceptance turn outcome; failing closed to escalate."),
-                    "Unexpected turn outcome.");
+                    "Unexpected turn outcome.") { Reason = OrchestratorDecisionReasons.ReplyRefused };
 
             var clampedDecision = AcceptanceGuardrails.Clamp(decideSelf.Decision, gateCtx);
             var wasClamped = !ReferenceEquals(clampedDecision, decideSelf.Decision);
@@ -532,7 +532,7 @@ public sealed class OrchestratorAgentInstance
                     kind: "acceptance",
                     routing: "decide-self",
                     decisionKind: DecisionKindWire(clampedDecision),
-                    reasoningSummary: decideSelf.ReasoningSummary,
+                    reason: decideSelf.Reason,
                     rulesVersion: request.Rules.Version,
                     decisionSessionId: request.DecisionSessionId,
                     issueId: request.IssueId,
@@ -589,7 +589,7 @@ public sealed class OrchestratorAgentInstance
             var config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
             await HandOffIfModelChangedAsync(config, ct).ConfigureAwait(false);
             Session.UseSystemPrompt(await SystemPromptAsync().ConfigureAwait(false));
-            var correlationId = $"escalation:{escalation.EscalationId}";
+            var correlationId = EscalationDispositionService.TranscriptOf(escalation.EscalationId);
 
             var toolCtx = new OrchestratorToolContext(
                 TenantId: _tenantId,
@@ -625,7 +625,9 @@ public sealed class OrchestratorAgentInstance
                 new ConversationMessage { Role = "user", Content = PromptStoreService.Render(EscalationRecord, values).Rendered },
                 .. turn.NewMessages,
             ]);
-            var parsed = OrchestratorOutcomeParser.ParseEscalationOutcome(turn.ResponseText);
+            var parsed = turn.Success
+                ? OrchestratorOutcomeParser.ParseEscalationOutcome(turn.ResponseText)
+                : OrchestratorOutcomeParser.RefuseEscalation("the turn failed", OrchestratorDecisionReasons.TurnFailed);
 
             if (parsed is OrchestratorTurnOutcome.DispositionEscalation disp)
             {
@@ -641,7 +643,7 @@ public sealed class OrchestratorAgentInstance
                     kind: "escalation",
                     routing: "disposition",
                     decisionKind: disp.Disposition.ToWire(),
-                    reasoningSummary: disp.ReasoningSummary,
+                    reason: disp.Reason,
                     rulesVersion: null,
                     decisionSessionId: null,
                     issueId: escalation.IssueId,
@@ -677,7 +679,7 @@ public sealed class OrchestratorAgentInstance
                 kind: "escalation",
                 routing: "assign-to-role",
                 decisionKind: null,
-                reasoningSummary: roleAssign.ReasoningSummary,
+                reason: roleAssign.Reason,
                 rulesVersion: null,
                 decisionSessionId: null,
                 issueId: escalation.IssueId,
@@ -765,7 +767,7 @@ public sealed class OrchestratorAgentInstance
                     kind: "chat",
                     routing: StatusAnswerPolicy.WorkflowDefinitionId,
                     decisionKind: StatusAnswerPolicy.WorkflowDefinitionId,
-                    reasoningSummary: Bounded(statusReply.Text, 512),
+                    reason: OrchestratorDecisionReasons.StatusAnswer,
                     rulesVersion: null,
                     decisionSessionId: null,
                     issueId: statusIssueId,
@@ -849,7 +851,7 @@ public sealed class OrchestratorAgentInstance
                 kind: "chat",
                 routing: "reply",
                 decisionKind: "chat-reply",
-                reasoningSummary: Bounded(replyText, 512),
+                reason: turn.Success ? OrchestratorDecisionReasons.ChatReply : OrchestratorDecisionReasons.TurnFailed,
                 rulesVersion: null,
                 decisionSessionId: null,
                 issueId: null,
@@ -1401,7 +1403,7 @@ public sealed class OrchestratorAgentInstance
         {
             await EmitDecisionMadeAsync(
                 kind: "acceptance", routing: "assign-to-role", decisionKind: null,
-                reasoningSummary: verdict.Reason, rulesVersion: request.Rules.Version,
+                reason: AcceptanceEscalationReason.HumanRequired.ToWire(), rulesVersion: request.Rules.Version,
                 decisionSessionId: request.DecisionSessionId, issueId: request.IssueId,
                 correlationId: correlationId, assignedRole: assignResult.RoleWire,
                 preGated: true, clamped: false).ConfigureAwait(false);
@@ -1420,7 +1422,7 @@ public sealed class OrchestratorAgentInstance
         {
             await EmitDecisionMadeAsync(
                 kind: "acceptance", routing: "decide-self", decisionKind: "escalate",
-                reasoningSummary: escalation.Detail, rulesVersion: request.Rules.Version,
+                reason: AcceptanceEscalationReason.HumanRequired.ToWire(), rulesVersion: request.Rules.Version,
                 decisionSessionId: request.DecisionSessionId, issueId: request.IssueId,
                 correlationId: correlationId, assignedRole: null,
                 preGated: true, clamped: false).ConfigureAwait(false);
@@ -1435,7 +1437,7 @@ public sealed class OrchestratorAgentInstance
         string kind,
         string routing,
         string? decisionKind,
-        string reasoningSummary,
+        string reason,
         int? rulesVersion,
         Guid? decisionSessionId,
         string? issueId,
@@ -1462,7 +1464,9 @@ public sealed class OrchestratorAgentInstance
             ["routing"] = routing,
             ["decisionKind"] = decisionKind,
             ["assignedRole"] = assignedRole,
-            ["reasoningSummary"] = Bounded(reasoningSummary, 1024),
+            // A code only: what the model wrote is in the turn's transcript, kept under this id.
+            ["reason"] = reason,
+            ["transcript"] = OrchestratorDecisionReasons.HasTranscript(reason) ? correlationId : null,
             ["rulesVersion"] = rulesVersion,
             ["preGated"] = preGated,
             ["clamped"] = clamped,

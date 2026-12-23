@@ -1472,7 +1472,7 @@ public class AgentDispatchMediationServiceTests
     [TestCase("""{"a":1,"a":2}""")]
     public void APlanThatIsNotAnObject_AddsNoVariables(string plan)
         => AgentRunRolePrompt.Variables("developer", null, new Dictionary<string, string> { ["plan_json"] = plan })
-            .Should().HaveCount(6);
+            .Should().HaveCount(6).And.Contain("codeContext", "", "a value is data; the stored prompt has the instructions");
 
     [Test]
     public void TheEngineKnowsEveryFailureCodeOfTheApi() =>

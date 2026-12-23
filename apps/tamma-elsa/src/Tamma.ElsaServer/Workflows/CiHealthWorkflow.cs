@@ -12,6 +12,7 @@ using Tamma.Activities.AgentDispatch;
 using Tamma.Activities.CiHealth;
 using Tamma.Api.Services.Agents;
 using Tamma.Core.CiHealth;
+using Tamma.Core.Debugging;
 using Tamma.Core.Documents.Resume;
 using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
 using FlowConnection = Elsa.Workflows.Activities.Flowchart.Models.Connection;
@@ -77,6 +78,11 @@ public class CiHealthWorkflow : WorkflowBase
         var agentSuccess = builder.WithVariable<bool>("AgentSuccess", false).Persisted();
         var agentCommit = builder.WithVariable<string>("AgentCommit", "").Persisted();
         var agentError = builder.WithVariable<string>("AgentError", "").Persisted();
+        var agentCommitIsItsOwn = builder.WithVariable<bool>("AgentCommitIsItsOwn", false).Persisted();
+        var headBefore = builder.WithVariable<string>("HeadBefore", "").Persisted();
+        var headAfter = builder.WithVariable<string>("HeadAfter", "").Persisted();
+        // Why the agent run's commit does not count (a TddTaskRun reason), or empty.
+        var commitProblem = builder.WithVariable<string>("CommitProblem", "").Persisted();
         var prNumber = builder.WithVariable<int>("PrNumber", 0).Persisted();
 
         var init = new SetVariable
@@ -106,6 +112,51 @@ public class CiHealthWorkflow : WorkflowBase
         var isQuarantine = new FlowDecision(ctx => mode.Get(ctx) == CiHealthPlan.ModeQuarantine)
         { Id = "IsQuarantine", Name = "Quarantine?" };
         isQuarantine.SetDisplayText("Quarantine?");
+
+        // ── the agent run's commit ─────────────────────────────────────
+        // As in tdd-cycle: a pull request is opened only for a commit this run made. The branch's
+        // head is read before and after, and the run's own result must name the new head.
+        ReadBranchHeadActivity ReadHead(string id, string name, Variable<string> into)
+        {
+            var read = new ReadBranchHeadActivity
+            {
+                Id = id,
+                Name = name,
+                Repository = new(ctx => repository.Get(ctx) ?? ""),
+                BranchName = new(ctx => branchName.Get(ctx) ?? ""),
+                TenantId = new(ctx => tenantId.Get(ctx)),
+                Sha = new Output<string>(into),
+            };
+            read.SetDisplayText(name);
+            return read;
+        }
+
+        // Without a starting commit a new one could not be proved: no agent run is spent.
+        SetVariable<string> CheckStart(string id)
+        {
+            var check = new SetVariable<string>(commitProblem, ctx =>
+                string.IsNullOrWhiteSpace(headBefore.Get(ctx)) ? TddTaskRun.Reason.BranchUnreadable : "") { Id = id, Name = "Check Starting Commit" };
+            check.SetDisplayText("Check Starting Commit");
+            return check;
+        }
+
+        SetVariable<string> CheckCommit(string id)
+        {
+            var check = new SetVariable<string>(commitProblem, ctx => !agentSuccess.Get(ctx) ? "" : TddTaskRun.JudgePush(
+                headBefore.Get(ctx), headAfter.Get(ctx), agentCommitIsItsOwn.Get(ctx) ? agentCommit.Get(ctx) : null) ?? "") { Id = id, Name = "Check The Commit" };
+            check.SetDisplayText("Check The Commit");
+            return check;
+        }
+
+        FlowDecision StartKnown(string id)
+        {
+            var known = new FlowDecision(ctx => string.IsNullOrEmpty(commitProblem.Get(ctx))) { Id = id, Name = "Starting Commit Known?" };
+            known.SetDisplayText("Starting Commit Known?");
+            return known;
+        }
+
+        string WhyNoCommit(ExpressionExecutionContext ctx) => commitProblem.Get(ctx) is { Length: > 0 } problem
+            ? TddTaskRun.Describe(problem) : agentError.Get(ctx) ?? "";
 
         // ── broken: diagnose ───────────────────────────────────────────
         var diagnose = new DispatchWorkflow
@@ -177,8 +228,13 @@ public class CiHealthWorkflow : WorkflowBase
         var revertRun = AgentRun("RevertRun", "Revert (agent run)", AgentRole.Developer, AgentAction.RevertChange, repository, branchName, issueNumber, tenantId,
             ctx => CiHealthPlan.RevertPlanJson(new TammaMerge(revertSha.Get(ctx) ?? "", revertPr.Get(ctx)), headSha.Get(ctx) ?? ""),
             ctx => $"ci-health-revert-{CiHealthPlan.ShortSha(revertSha.Get(ctx))}",
-            agentSuccess, agentCommit, agentError);
-        var revertOk = new FlowDecision(ctx => agentSuccess.Get(ctx) && !string.IsNullOrWhiteSpace(agentCommit.Get(ctx)))
+            agentSuccess, agentCommit, agentCommitIsItsOwn, agentError);
+        var revertHeadBefore = ReadHead("ReadRevertHeadBefore", "Read Branch Head (before)", headBefore);
+        var revertCheckStart = CheckStart("CheckRevertStart");
+        var revertStartKnown = StartKnown("RevertStartKnown");
+        var revertHeadAfter = ReadHead("ReadRevertHeadAfter", "Read Branch Head (after)", headAfter);
+        var revertCheckCommit = CheckCommit("CheckRevertCommit");
+        var revertOk = new FlowDecision(ctx => agentSuccess.Get(ctx) && string.IsNullOrEmpty(commitProblem.Get(ctx)))
         { Id = "RevertChanged", Name = "Revert Committed?" };
         revertOk.SetDisplayText("Revert Committed?");
         var revertPrNode = PullRequest("OpenRevertPr", "Open Revert PR", repository, branchName, defaultBranch, tenantId, issueNumber,
@@ -203,7 +259,7 @@ public class CiHealthWorkflow : WorkflowBase
         };
         makeReady.SetDisplayText("Make Issue Ready");
         var emitRevertFailed = Emit("EmitRevertFailed", CiHealthEvents.Failed, repository, tenantId, runId, headSha,
-            issue: issueNumber, detail: ctx => $"revert not opened: {agentError.Get(ctx)}");
+            issue: issueNumber, detail: ctx => $"revert not opened: {WhyNoCommit(ctx)}");
 
         // ── quarantine ─────────────────────────────────────────────────
         var fileFlaky = new CreateIssuesActivity
@@ -226,8 +282,13 @@ public class CiHealthWorkflow : WorkflowBase
         var quarantineRun = AgentRun("QuarantineRun", "Quarantine Test (agent run)", AgentRole.Tester, AgentAction.QuarantineTest, repository, branchName, issueNumber, tenantId,
             ctx => CiHealthPlan.QuarantinePlanJson(job.Get(ctx) ?? "", issueNumber.Get(ctx), logTail.Get(ctx)),
             ctx => $"ci-health-quarantine-{issueNumber.Get(ctx)}",
-            agentSuccess, agentCommit, agentError);
-        var quarantineOk = new FlowDecision(ctx => agentSuccess.Get(ctx) && !string.IsNullOrWhiteSpace(agentCommit.Get(ctx)))
+            agentSuccess, agentCommit, agentCommitIsItsOwn, agentError);
+        var quarantineHeadBefore = ReadHead("ReadQuarantineHeadBefore", "Read Branch Head (before)", headBefore);
+        var quarantineCheckStart = CheckStart("CheckQuarantineStart");
+        var quarantineStartKnown = StartKnown("QuarantineStartKnown");
+        var quarantineHeadAfter = ReadHead("ReadQuarantineHeadAfter", "Read Branch Head (after)", headAfter);
+        var quarantineCheckCommit = CheckCommit("CheckQuarantineCommit");
+        var quarantineOk = new FlowDecision(ctx => agentSuccess.Get(ctx) && string.IsNullOrEmpty(commitProblem.Get(ctx)))
         { Id = "QuarantineChanged", Name = "Quarantine Committed?" };
         quarantineOk.SetDisplayText("Quarantine Committed?");
         var quarantinePr = PullRequest("OpenQuarantinePr", "Open Quarantine PR", repository, branchName, defaultBranch, tenantId, issueNumber,
@@ -237,7 +298,7 @@ public class CiHealthWorkflow : WorkflowBase
         var emitQuarantined = Emit("EmitTestQuarantined", CiHealthEvents.TestQuarantined, repository, tenantId, runId, null,
             issue: issueNumber, pr: prNumber, job: job);
         var emitQuarantineFailed = Emit("EmitQuarantineFailed", CiHealthEvents.Failed, repository, tenantId, runId, null,
-            issue: issueNumber, job: job, detail: ctx => $"quarantine pull request not opened; the flaky issue stays. {agentError.Get(ctx)}");
+            issue: issueNumber, job: job, detail: ctx => $"quarantine pull request not opened; the flaky issue stays. {WhyNoCommit(ctx)}");
 
         var flowchart = new Flowchart
         {
@@ -247,9 +308,11 @@ public class CiHealthWorkflow : WorkflowBase
             {
                 init, isQuarantine,
                 diagnose, parseDiagnosis, emitDiagnosed, fileBroken, readBrokenNumber, hasBrokenIssue, emitBrokenIssue,
-                emitBrokenIssueFailed, willRevert, revertBranch, revertRun, revertOk, revertPrNode, emitRevert, makeReady,
+                emitBrokenIssueFailed, willRevert, revertBranch, revertHeadBefore, revertCheckStart,
+                revertStartKnown, revertRun, revertHeadAfter, revertCheckCommit, revertOk, revertPrNode, emitRevert, makeReady,
                 emitRevertFailed,
-                fileFlaky, readFlakyNumber, hasFlakyIssue, emitFlakyIssue, quarantineBranch, quarantineRun, quarantineOk,
+                fileFlaky, readFlakyNumber, hasFlakyIssue, emitFlakyIssue, quarantineBranch, quarantineHeadBefore,
+                quarantineCheckStart, quarantineStartKnown, quarantineRun, quarantineHeadAfter, quarantineCheckCommit, quarantineOk,
                 quarantinePr, emitQuarantined, emitQuarantineFailed,
             },
             Connections =
@@ -269,9 +332,15 @@ public class CiHealthWorkflow : WorkflowBase
                 ConnectOutcome(hasBrokenIssue, "False", emitBrokenIssueFailed),
                 Connect(emitBrokenIssue, willRevert),
                 ConnectOutcome(willRevert, "True", revertBranch),
-                ConnectOutcome(revertBranch, "Created", revertRun),
+                ConnectOutcome(revertBranch, "Created", revertHeadBefore),
+                Connect(revertHeadBefore, revertCheckStart),
+                Connect(revertCheckStart, revertStartKnown),
+                ConnectOutcome(revertStartKnown, "True", revertRun),
+                ConnectOutcome(revertStartKnown, "False", makeReady),
                 ConnectOutcome(revertBranch, "Error", makeReady),
-                ConnectOutcome(revertRun, WaitForAgentRunActivity.OutcomeReceived, revertOk),
+                ConnectOutcome(revertRun, WaitForAgentRunActivity.OutcomeReceived, revertHeadAfter),
+                Connect(revertHeadAfter, revertCheckCommit),
+                Connect(revertCheckCommit, revertOk),
                 ConnectOutcome(revertRun, WaitForAgentRunActivity.OutcomeTimeout, makeReady),
                 ConnectOutcome(revertRun, WaitForAgentRunActivity.OutcomeFailed, makeReady),
                 ConnectOutcome(revertOk, "True", revertPrNode),
@@ -289,9 +358,15 @@ public class CiHealthWorkflow : WorkflowBase
                 ConnectOutcome(hasFlakyIssue, "True", emitFlakyIssue),
                 ConnectOutcome(hasFlakyIssue, "False", emitQuarantineFailed),
                 Connect(emitFlakyIssue, quarantineBranch),
-                ConnectOutcome(quarantineBranch, "Created", quarantineRun),
+                ConnectOutcome(quarantineBranch, "Created", quarantineHeadBefore),
+                Connect(quarantineHeadBefore, quarantineCheckStart),
+                Connect(quarantineCheckStart, quarantineStartKnown),
+                ConnectOutcome(quarantineStartKnown, "True", quarantineRun),
+                ConnectOutcome(quarantineStartKnown, "False", emitQuarantineFailed),
                 ConnectOutcome(quarantineBranch, "Error", emitQuarantineFailed),
-                ConnectOutcome(quarantineRun, WaitForAgentRunActivity.OutcomeReceived, quarantineOk),
+                ConnectOutcome(quarantineRun, WaitForAgentRunActivity.OutcomeReceived, quarantineHeadAfter),
+                Connect(quarantineHeadAfter, quarantineCheckCommit),
+                Connect(quarantineCheckCommit, quarantineOk),
                 ConnectOutcome(quarantineRun, WaitForAgentRunActivity.OutcomeTimeout, emitQuarantineFailed),
                 ConnectOutcome(quarantineRun, WaitForAgentRunActivity.OutcomeFailed, emitQuarantineFailed),
                 ConnectOutcome(quarantineOk, "True", quarantinePr),
@@ -307,10 +382,10 @@ public class CiHealthWorkflow : WorkflowBase
         builder.Root = flowchart;
     }
 
-    /// <summary>The diagnosis from the llm-call result. A failed or unreadable call is <see cref="CiDiagnosis.Unknown"/>.</summary>
+    /// <summary>The diagnosis from the llm-call result. A failed or unreadable call is <see cref="CiDiagnosis.NotDiagnosed"/>.</summary>
     public static CiDiagnosis ReadDiagnosis(IDictionary<string, object>? result)
     {
-        if (result is null || !result.TryGetValue("success", out var s) || !ResumeInput.AsBool(s)) return CiDiagnosis.Unknown;
+        if (result is null || !result.TryGetValue("success", out var s) || !ResumeInput.AsBool(s)) return CiDiagnosis.NotDiagnosed;
         var text = result.TryGetValue("llmResponse", out var r) ? r?.ToString() : null;
         return CiHealthPlan.ParseDiagnosis(text);
     }
@@ -390,7 +465,7 @@ public class CiHealthWorkflow : WorkflowBase
         string id, string name, AgentRole role, AgentAction action,
         Variable<string> repository, Variable<string> branchName, Variable<int> issueNumber,
         Variable<string> tenantId, Func<ExpressionExecutionContext, string> planJson, Func<ExpressionExecutionContext, string> sessionId,
-        Variable<bool> success, Variable<string> commitSha, Variable<string> error)
+        Variable<bool> success, Variable<string> commitSha, Variable<bool> commitIsItsOwn, Variable<string> error)
     {
         var node = new WaitForAgentRunActivity
         {
@@ -410,6 +485,7 @@ public class CiHealthWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(success),
             CommitSha = new Output<string>(commitSha),
+            CommitShaFromResult = new Output<bool>(commitIsItsOwn),
             ErrorMessage = new Output<string?>(error),
         };
         node.SetDisplayText(name);

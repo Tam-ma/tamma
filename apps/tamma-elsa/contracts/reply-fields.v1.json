@@ -1122,6 +1122,14 @@
           "type": "string",
           "required": false
         },
+        "status": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "succeeded"
+          ],
+          "ignoresCase": false
+        },
         "summary": {
           "type": "string",
           "required": false
@@ -1390,6 +1398,7 @@
     },
     "escalation-disposition": {
       "reader": "OrchestratorOutcomeParser.ParseEscalationOutcome",
+      "extraFields": "refused",
       "fields": {
         "disposition": {
           "type": "string",
@@ -1421,6 +1430,7 @@
     },
     "escalation-handover": {
       "reader": "OrchestratorOutcomeParser.ParseEscalationOutcome",
+      "extraFields": "refused",
       "fields": {
         "basis": {
           "type": "string",

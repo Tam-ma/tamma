@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using Tamma.Api.Authorization;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Policy;
+using Tamma.Core.Text;
 
 namespace Tamma.Api.Services.Orchestrator;
 
@@ -14,6 +15,9 @@ namespace Tamma.Api.Services.Orchestrator;
 /// </summary>
 public abstract record OrchestratorTurnOutcome
 {
+    /// <summary>Where the outcome came from, as one of <see cref="OrchestratorDecisionReasons"/>: what the decision's event says.</summary>
+    public string Reason { get; init; } = OrchestratorDecisionReasons.ModelDecision;
+
     public sealed record DecideSelf(
         AcceptanceDecision Decision,
         string ReasoningSummary) : OrchestratorTurnOutcome;
@@ -101,27 +105,29 @@ public static class OrchestratorOutcomeParser
 
     /// <summary>
     /// Reads the reply of <c>orchestrator/decide-escalation</c>: one flat object that is a disposition or a handover, in the
-    /// exact published shape. Any other reply closes nothing: it goes to the admins with
-    /// <see cref="OrchestratorTurnOutcome.AssignToRole.RefusedReply"/> set.
+    /// exact published shape: each field once, only the fields of that shape, all of them text. Any other reply closes
+    /// nothing: it goes to the admins with <see cref="OrchestratorTurnOutcome.AssignToRole.RefusedReply"/> set.
     /// </summary>
     public static OrchestratorTurnOutcome ParseEscalationOutcome(string? rawResponse)
     {
         var cleaned = StripFences(rawResponse);
-        if (string.IsNullOrWhiteSpace(cleaned)) return Refused("the reply is empty");
+        if (string.IsNullOrWhiteSpace(cleaned)) return RefuseEscalation("the reply is empty");
 
         try
         {
             using var doc = JsonDocument.Parse(cleaned);
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return Refused("the reply is not a JSON object");
+            if (root.ValueKind != JsonValueKind.Object) return RefuseEscalation("the reply is not a JSON object");
+            if (ReplyJson.RepeatsAField(root)) return RefuseEscalation("the reply names a field twice");
+            if (root.EnumerateObject().Any(f => f.Value.ValueKind != JsonValueKind.String)) return RefuseEscalation("a field of the reply is not text");
 
             var reasoning = GetString(root, "reasoningSummary");
-            if (string.IsNullOrWhiteSpace(reasoning)) return Refused("the reply has no reasoningSummary");
+            if (string.IsNullOrWhiteSpace(reasoning)) return RefuseEscalation("the reply has no reasoningSummary");
 
             switch (GetString(root, "routing"))
             {
                 case "disposition":
-                    if (IsSet(root, "roleWire") || IsSet(root, "basis")) return Refused("the disposition also names a role or a basis");
+                    if (HasOther(root, "routing", "disposition", "note", "reasoningSummary")) return RefuseEscalation("the disposition has a field that is not part of one");
                     EscalationDisposition? disposition = GetString(root, "disposition") switch
                     {
                         "resolved" => EscalationDisposition.Resolved,
@@ -129,30 +135,33 @@ public static class OrchestratorOutcomeParser
                         "abandoned" => EscalationDisposition.Abandoned,
                         _ => null,
                     };
-                    if (disposition is not { } known) return Refused("the disposition is missing or unknown");
+                    if (disposition is not { } known) return RefuseEscalation("the disposition is missing or unknown");
                     var note = GetString(root, "note");
                     return new OrchestratorTurnOutcome.DispositionEscalation(known, string.IsNullOrWhiteSpace(note) ? reasoning : note, reasoning);
 
                 case "assign-to-role":
-                    if (IsSet(root, "disposition") || IsSet(root, "note")) return Refused("the handover also carries a disposition or a note");
+                    if (HasOther(root, "routing", "roleWire", "basis", "reasoningSummary")) return RefuseEscalation("the handover has a field that is not part of one");
                     var roleWire = GetString(root, "roleWire");
                     return TenantRoleHierarchy.IsValid(roleWire) && ReadBasis(GetString(root, "basis")) is { } basis
                         ? new OrchestratorTurnOutcome.AssignToRole(roleWire!, basis, reasoning)
-                        : Refused("the handover names no known role or basis");
+                        : RefuseEscalation("the handover names no known role or basis");
 
                 default:
-                    return Refused("the routing is missing or unknown");
+                    return RefuseEscalation("the routing is missing or unknown");
             }
         }
         catch (JsonException)
         {
-            return Refused("the reply is not JSON");
+            return RefuseEscalation("the reply is not JSON");
         }
 
-        static OrchestratorTurnOutcome.AssignToRole Refused(string why) =>
-            new(DefaultPersonRole, AssignmentBasis.RepoAccess, $"The orchestrator's escalation reply was refused: {why}. It goes to the admins.")
-            { RefusedReply = why };
+        static bool HasOther(JsonElement root, params string[] allowed) => root.EnumerateObject().Any(f => !allowed.Contains(f.Name));
     }
+
+    /// <summary>The escalation of a turn that decided nothing: it stays open and goes to the admins. <paramref name="why"/> is fixed words.</summary>
+    internal static OrchestratorTurnOutcome.AssignToRole RefuseEscalation(string why, string reason = OrchestratorDecisionReasons.ReplyRefused) =>
+        new(DefaultPersonRole, AssignmentBasis.RepoAccess, $"The orchestrator's escalation reply was refused: {why}. It goes to the admins.")
+        { RefusedReply = why, Reason = reason };
 
     private static AssignmentBasis? ReadBasis(string? basis) => basis switch
     {
@@ -188,7 +197,8 @@ public static class OrchestratorOutcomeParser
     }
 
     private static OrchestratorTurnOutcome.DecideSelf FailClosedEscalate(string detail) =>
-        new(new AcceptanceDecision.Escalate(AcceptanceEscalationReason.AcceptorJudgment, detail), detail);
+        new(new AcceptanceDecision.Escalate(AcceptanceEscalationReason.AcceptorJudgment, detail), detail)
+        { Reason = OrchestratorDecisionReasons.ReplyRefused };
 
     private static string? GetString(JsonElement root, string name) =>
         root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
