@@ -1,7 +1,9 @@
 using System.Security.Claims;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Actions;
 using Tamma.Api.Services.Actions.ShellReader;
 using Tamma.Api.Services.RunnerChannel;
+using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Endpoints;
@@ -11,6 +13,8 @@ namespace Tamma.Api.Endpoints;
 /// caller's tenant (port of Desktop's <c>unread-shell.py</c>, #584). Names only: the records hold
 /// no command text. It reads the window's most recent <see cref="MaxEvents"/> runner messages
 /// (the window is applied in the query); <c>truncated</c> says when the window held more.
+/// A shape holds program names, so a member's list is built from the events they may read only, and
+/// <c>truncated</c> says their search (<see cref="CallerAccess.MaxEvents"/>) stopped before the window ended.
 /// </summary>
 public static class UnreadShellEndpoints
 {
@@ -23,6 +27,7 @@ public static class UnreadShellEndpoints
         IGovernancePrincipalResolver principals,
         IEventRepository events,
         ClaimsPrincipal caller,
+        CallerAccess access,
         TimeProvider? time = null,
         CancellationToken ct = default)
     {
@@ -34,22 +39,36 @@ public static class UnreadShellEndpoints
             return Results.BadRequest(new { code = "UNREAD_SHELL.NO_TENANT", error = "The list is per tenant, and this caller has none." });
 
         var since = (time ?? TimeProvider.System).GetUtcNow().AddDays(-window);
-        // One past the cap tells a full window from one that held more.
-        var (rows, _) = await events.QueryEventsAsync(
-            tenantId, RunnerChannelEventTypes.MessageReceived, typeIsPrefix: false, correlationId: null, actor: null,
-            from: since, to: null, cursor: null, limit: MaxEvents + 1).ConfigureAwait(false);
-        var truncated = rows.Count > MaxEvents;
-        var inWindow = rows.Where(e => e.TenantId == tenantId).Take(MaxEvents).ToList();
-        var report = UnreadShellReport.Build(inWindow);
-        return Results.Ok(new
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            since = since.UtcDateTime,
-            days = window,
-            shellDecisions = report.ShellDecisions,
-            watched = report.Watched,
-            shapes = report.Shapes.Select(s => new { action = s.Action, shape = s.Shape, count = s.Count, lastSeenUtc = s.LastSeenUtc }),
-            scanned = inWindow.Count,
-            truncated,
+            List<DomainEvent> inWindow;
+            bool truncated;
+            var search = new EventSearch(RunnerChannelEventTypes.MessageReceived, From: since);
+            if (await access.EventsAsync(tenantId, search, null, int.MaxValue, ct).ConfigureAwait(false) is { } readable)
+            {
+                inWindow = readable.Rows.ToList();
+                truncated = readable.NextCursor is not null;
+            }
+            else
+            {
+                // One past the cap tells a full window from one that held more.
+                var (rows, _) = await events.QueryEventsAsync(
+                    tenantId, RunnerChannelEventTypes.MessageReceived, typeIsPrefix: false, correlationId: null, actor: null,
+                    from: since, to: null, cursor: null, limit: MaxEvents + 1).ConfigureAwait(false);
+                truncated = rows.Count > MaxEvents;
+                inWindow = rows.Where(e => e.TenantId == tenantId).Take(MaxEvents).ToList();
+            }
+            var report = UnreadShellReport.Build(inWindow);
+            return Results.Ok(new
+            {
+                since = since.UtcDateTime,
+                days = window,
+                shellDecisions = report.ShellDecisions,
+                watched = report.Watched,
+                shapes = report.Shapes.Select(s => new { action = s.Action, shape = s.Shape, count = s.Count, lastSeenUtc = s.LastSeenUtc }),
+                scanned = inWindow.Count,
+                truncated,
+            });
         });
     }
 }

@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using Tamma.Api.Tests.Access;
 using Tamma.Api.Endpoints;
 using Tamma.Data;
 using Tamma.Data.Entities;
@@ -171,7 +172,7 @@ public class EngineHistoryEndpointTests
         tc.SetTenantId(tenantId);
 
         var result = await EngineEndpoints.GetHistory(
-            _events, tc, limit, offset, eventType, issueNumber);
+            _events, tc, limit, offset, eventType, issueNumber, TestCallerAccess.Engine);
 
         var ctx = new DefaultHttpContext
         {

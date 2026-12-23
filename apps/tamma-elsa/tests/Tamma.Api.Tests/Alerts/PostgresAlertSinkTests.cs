@@ -233,9 +233,11 @@ public class PostgresAlertSinkTests
     internal sealed class RecordingEventRepository : IEventRepository
     {
         public List<DomainEvent> Emitted { get; } = new();
+        public Exception? ThrowOnAppend { get; set; }
 
         public Task<DomainEvent> AppendAsync(DomainEvent evt)
         {
+            if (ThrowOnAppend is not null) throw ThrowOnAppend;
             Emitted.Add(evt);
             return Task.FromResult(evt);
         }

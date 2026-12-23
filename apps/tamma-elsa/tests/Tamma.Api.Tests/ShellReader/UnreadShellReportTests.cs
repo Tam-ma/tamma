@@ -12,6 +12,7 @@ using Tamma.Api.Endpoints;
 using Tamma.Api.Services.Actions;
 using Tamma.Api.Services.Actions.ShellReader;
 using Tamma.Api.Services.RunnerChannel;
+using Tamma.Api.Tests.Access;
 using Tamma.Core.Actions;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -185,7 +186,7 @@ public sealed class UnreadShellReportTests
         var theirs = Approval("shell.opaque", new[] { Part("theirs", "shell.opaque", 101) }, tenant: Guid.NewGuid());
         var (principals, repo) = Seams(Tenant, new[] { mine, old, theirs });
 
-        var body = await OkBody(await UnreadShellEndpoints.List(7, principals.Object, repo.Object, new ClaimsPrincipal(), new FixedTime(Now)));
+        var body = await OkBody(await UnreadShellEndpoints.List(7, principals.Object, repo.Object, new ClaimsPrincipal(), TestCallerAccess.Engine, new FixedTime(Now)));
 
         body.GetProperty("shellDecisions").GetInt32().Should().Be(1);
         body.GetProperty("shapes")[0].GetProperty("shape").GetString().Should().Be("eval=shell.opaque()");
@@ -202,7 +203,7 @@ public sealed class UnreadShellReportTests
     {
         var (principals, repo) = Seams(Tenant, Array.Empty<DomainEvent>());
 
-        var result = await UnreadShellEndpoints.List(days, principals.Object, repo.Object, new ClaimsPrincipal());
+        var result = await UnreadShellEndpoints.List(days, principals.Object, repo.Object, new ClaimsPrincipal(), TestCallerAccess.Engine);
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         repo.VerifyNoOtherCalls();
@@ -217,7 +218,7 @@ public sealed class UnreadShellReportTests
             .ToList();
         var (principals, repo) = Seams(Tenant, events);
 
-        var body = await OkBody(await UnreadShellEndpoints.List(null, principals.Object, repo.Object, new ClaimsPrincipal(), new FixedTime(Now)));
+        var body = await OkBody(await UnreadShellEndpoints.List(null, principals.Object, repo.Object, new ClaimsPrincipal(), TestCallerAccess.Engine, new FixedTime(Now)));
 
         body.GetProperty("truncated").GetBoolean().Should().Be(truncated);
         body.GetProperty("scanned").GetInt32().Should().Be(UnreadShellEndpoints.MaxEvents);
@@ -230,7 +231,7 @@ public sealed class UnreadShellReportTests
     {
         var (principals, repo) = Seams(tenant is null ? null : Guid.Parse(tenant), Array.Empty<DomainEvent>());
 
-        var result = await UnreadShellEndpoints.List(null, principals.Object, repo.Object, new ClaimsPrincipal());
+        var result = await UnreadShellEndpoints.List(null, principals.Object, repo.Object, new ClaimsPrincipal(), TestCallerAccess.Engine);
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         repo.VerifyNoOtherCalls();

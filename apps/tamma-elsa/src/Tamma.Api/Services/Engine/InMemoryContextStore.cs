@@ -12,15 +12,24 @@ namespace Tamma.Api.Services.Engine;
 /// </summary>
 public sealed class InMemoryContextStore : IContextStore
 {
-    private readonly ConcurrentDictionary<string, ContextEntry> _entries = new();
+    private readonly ConcurrentDictionary<(Guid Tenant, string Repository, int Issue), ContextEntry> _entries = new();
 
-    private static string MakeKey(string repository, int issueNumber)
-        => $"{repository.ToLowerInvariant()}:{issueNumber}";
+    private static (Guid, string, int) MakeKey(Guid? tenantId, string repository, int issueNumber)
+        => (tenantId ?? Guid.Empty, repository.ToLowerInvariant(), issueNumber);
+
+    /// <summary>One organization's entries, only from <paramref name="readable"/> repositories when that is given.</summary>
+    private IEnumerable<ContextEntry> EntriesOf(Guid? tenantId, IReadOnlySet<string>? readable) =>
+        _entries.Where(e => e.Key.Tenant == (tenantId ?? Guid.Empty) && (readable is null || readable.Contains(e.Value.Repository)))
+            .Select(e => e.Value);
+
+    public Task<IReadOnlyList<string>> RepositoriesAsync(Guid? tenantId, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<string>>(
+            EntriesOf(tenantId, null).Select(e => e.Repository).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
 
     public Task StoreAsync(
-        string repository, int issueNumber, JsonElement findings, CancellationToken ct = default)
+        Guid? tenantId, string repository, int issueNumber, JsonElement findings, CancellationToken ct = default)
     {
-        var key = MakeKey(repository, issueNumber);
+        var key = MakeKey(tenantId, repository, issueNumber);
         // Clone the JsonElement so the caller can dispose its source.
         var clonedFindings = findings.Clone();
         var entry = new ContextEntry(repository, issueNumber, clonedFindings, DateTime.UtcNow);
@@ -28,17 +37,17 @@ public sealed class InMemoryContextStore : IContextStore
         return Task.CompletedTask;
     }
 
-    public Task<ContextEntry?> GetAsync(string? repository, int issueNumber, CancellationToken ct = default)
+    public Task<ContextEntry?> GetAsync(
+        Guid? tenantId, string? repository, int issueNumber, IReadOnlySet<string>? readable = null, CancellationToken ct = default)
     {
         if (!string.IsNullOrEmpty(repository))
         {
-            var key = MakeKey(repository, issueNumber);
-            _entries.TryGetValue(key, out var exact);
-            return Task.FromResult<ContextEntry?>(exact);
+            _entries.TryGetValue(MakeKey(tenantId, repository, issueNumber), out var exact);
+            return Task.FromResult(exact is null || readable?.Contains(exact.Repository) == false ? null : exact);
         }
 
         // Fallback scan: most recent entry for the issue across any repo.
-        var match = _entries.Values
+        var match = EntriesOf(tenantId, readable)
             .Where(e => e.IssueNumber == issueNumber)
             .OrderByDescending(e => e.StoredAt)
             .FirstOrDefault();
@@ -46,33 +55,22 @@ public sealed class InMemoryContextStore : IContextStore
     }
 
     public Task<(IReadOnlyList<ContextChunk> Chunks, int TotalTokens)> QueryAsync(
+        Guid? tenantId,
         string? repository,
         int? issueNumber,
         string query,
         string? role,
         int? maxTokens,
+        IReadOnlySet<string>? readable = null,
         CancellationToken ct = default)
     {
         var queryLower = (query ?? string.Empty).ToLowerInvariant();
         var queryTerms = queryLower
             .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        // Source pool: when both repo + issue specified, look up the exact
-        // entry; otherwise scan all matching entries.
-        IEnumerable<ContextEntry> candidates;
-        if (!string.IsNullOrEmpty(repository) && issueNumber.HasValue)
-        {
-            _entries.TryGetValue(MakeKey(repository, issueNumber.Value), out var exact);
-            candidates = exact is null ? Array.Empty<ContextEntry>() : new[] { exact };
-        }
-        else if (issueNumber.HasValue)
-        {
-            candidates = _entries.Values.Where(e => e.IssueNumber == issueNumber.Value);
-        }
-        else
-        {
-            candidates = _entries.Values;
-        }
+        var candidates = EntriesOf(tenantId, readable)
+            .Where(e => string.IsNullOrEmpty(repository) || string.Equals(e.Repository, repository, StringComparison.OrdinalIgnoreCase))
+            .Where(e => issueNumber is null || e.IssueNumber == issueNumber.Value);
 
         var scored = new List<ContextChunk>();
         foreach (var entry in candidates)

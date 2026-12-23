@@ -502,13 +502,10 @@ builder.Services.AddHttpClient<Tamma.Activities.LlmCall.TammaApiClient>();
 //
 // The DelegatingHandler reads Tamma:ApiToken (env: TAMMA_API_TOKEN) — the
 // same key TammaApiClient already uses — and stamps Authorization: Bearer
-// <token> on every outgoing request. Token absent → no-op (dev-friendly).
+// <token> on every request to a configured API address. Token absent → no-op (dev-friendly).
 //
 // Activities resolve this client via IHttpClientFactory.CreateClient("tamma-engine").
-builder.Services.AddTransient<Tamma.Activities.LlmCall.TammaEngineAuthHandler>();
-builder.Services
-    .AddHttpClient("tamma-engine")
-    .AddHttpMessageHandler<Tamma.Activities.LlmCall.TammaEngineAuthHandler>();
+Tamma.Activities.Core.EngineApiClient.AddEngineApiClient(builder.Services);
 
 // Story 44-7 AC3 / D4 — fail-loud keyed work-intake source registry
 // (platform-issue + native tracker). Validated at startup so an unknown

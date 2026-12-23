@@ -154,7 +154,7 @@ A person deciding a tool-loop ask can answer **always allow** or **always refuse
 - **The shape.** It is the action, the tool and, for each piped part, the program, subcommand, option names, argument count and any script or target name. `npm test | tail -n 20` and `npm test | tail -n 5` share a shape; `tail -c 20`, another argument count or `npm run deploy` instead of `npm run build` does not. The person sees the shape, for example `npm test · tail -n <1 arg>`.
 - **Never remembered tools:** tools that write (`file_write`, `git_operations`, whose reads can also write, `workflow_control`) and effects (secret reads, MCP tools).
 - **One shape per ask.** The shape is taken from the first call that raised the ask; if that call cannot be remembered, later calls joining the same ask cannot make it rememberable.
-- **Listing and removing:** `GET /api/actions/approval-memory` lists the team's active answers; `DELETE /api/actions/approval-memory/{id}` (tenant owner or admin) stops one from answering. Rows are kept (removed, replaced, by whom, when).
+- **Listing and removing:** `GET /api/actions/approval-memory` lists the team's active answers for a tenant owner or admin (other members get an empty list); `DELETE /api/actions/approval-memory/{id}` (tenant owner or admin) stops one from answering. Rows are kept (removed, replaced, by whom, when).
 - **Events:** `ACTION.GATE.ANSWERED_FROM_MEMORY` when memory answers a call (written on the non-swallowing path when it allows one), `APPROVAL.MEMORY.REMEMBERED` (non-swallowing for an allow, with the id of any answer it replaced; if it cannot be written the answer is taken back) and `APPROVAL.MEMORY.REMOVED`.
 
 ## A known action is answered at once

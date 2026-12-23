@@ -58,6 +58,7 @@ public sealed class StatusSourceLinksTests
                 DateTimeOffset? _, long? _, int _, bool _) =>
                 ((IReadOnlyList<DomainEvent>)_rows.Where(r => (type is null || r.Type == type)
                     && (correlationId is null || r.Tags.Contains($"\"correlationId\":\"{correlationId}\""))).ToList(), (int?)null));
+        _events.Setup(e => e.ListByRunsAsync(It.IsAny<Guid>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<string[]>(), It.IsAny<CancellationToken>())).CallBase();
         _events.Setup(e => e.ListByTagAsync(TenantId, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
             .ReturnsAsync((Guid _, string type, string tag, string value) =>
                 _rows.Where(r => r.Type == type && r.Tags.Contains($"\"{tag}\":\"{value}\"")).ToList());

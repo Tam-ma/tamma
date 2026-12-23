@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Tamma.Api.Auth;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Actions;
 using Tamma.Core.Actions;
 using Tamma.Data;
@@ -83,6 +84,7 @@ public static class ActionAuthorizationEndpoints
         IGovernancePrincipalResolver principals,
         ClaimsPrincipal caller,
         IDbContextFactory<ControlPlaneDbContext> factory,
+        CallerAccess access,
         CancellationToken ct)
     {
         var wanted = string.IsNullOrWhiteSpace(state) ? "pending" : state.Trim();
@@ -114,39 +116,46 @@ public static class ActionAuthorizationEndpoints
             query = query.Where(a => a.CorrelationId == wire);
         }
 
-        var rows = await query
-            .OrderByDescending(a => a.RequestedAtUtc)
-            .Take(take)
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
-
-        var now = DateTime.UtcNow;
-        return Results.Ok(new
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            state = wanted,
-            count = rows.Count,
-            authorizations = rows.Select(a => new
+            // An action of a run is for the people who may read the run. One without a run is for admins and
+            // owners: its target, reason and shape can say something about a repository it does not name.
+            var newest = query.OrderByDescending(a => a.RequestedAtUtc).ThenByDescending(a => a.Id);
+            var tenantId = gp.TenantId ?? Guid.Empty;
+            var (rows, truncated) = await access.KeepAsync<ActionAuthorization>(tenantId,
+                    async (page, size, token) => await newest.Skip((page - 1) * size).Take(size).ToListAsync(token).ConfigureAwait(false),
+                    row => row.CorrelationId, withoutRun: false, skip: 0, take, ct).ConfigureAwait(false)
+                ?? (await newest.Take(take).ToListAsync(ct).ConfigureAwait(false), false);
+
+            var now = DateTime.UtcNow;
+            return Results.Ok(new
             {
-                id = a.Id,
-                correlationId = a.CorrelationId,
-                targetKind = a.TargetKind,
-                targetKey = a.TargetKey,
-                state = a.State,
-                requestedAtUtc = a.RequestedAtUtc,
-                decidedAtUtc = a.DecidedAtUtc,
-                decidedByUserId = a.DecidedByUserId,
-                expiresAtUtc = a.ExpiresAtUtc,
-                consumedAtUtc = a.ConsumedAtUtc,
-                autonomyLevelAtRequest = a.AutonomyLevelAtRequest,
-                reason = a.Reason,
-                // What "always approve / always deny" would remember; null = cannot be.
-                shape = string.IsNullOrEmpty(a.ShapeDisplay) ? null : a.ShapeDisplay,
-                // A row can be past its expiry while still saying `pending` —
-                // expiry is enforced by the transition predicates, not by a
-                // sweeper — so the surface says so rather than showing a decision
-                // button that will 409.
-                expired = a.ExpiresAtUtc is DateTime e && e <= now,
-            }),
+                state = wanted,
+                count = rows.Count,
+                truncated,
+                authorizations = rows.Select(a => new
+                {
+                    id = a.Id,
+                    correlationId = a.CorrelationId,
+                    targetKind = a.TargetKind,
+                    targetKey = a.TargetKey,
+                    state = a.State,
+                    requestedAtUtc = a.RequestedAtUtc,
+                    decidedAtUtc = a.DecidedAtUtc,
+                    decidedByUserId = a.DecidedByUserId,
+                    expiresAtUtc = a.ExpiresAtUtc,
+                    consumedAtUtc = a.ConsumedAtUtc,
+                    autonomyLevelAtRequest = a.AutonomyLevelAtRequest,
+                    reason = a.Reason,
+                    // What "always approve / always deny" would remember; null = cannot be.
+                    shape = string.IsNullOrEmpty(a.ShapeDisplay) ? null : a.ShapeDisplay,
+                    // A row can be past its expiry while still saying `pending` —
+                    // expiry is enforced by the transition predicates, not by a
+                    // sweeper — so the surface says so rather than showing a decision
+                    // button that will 409.
+                    expired = a.ExpiresAtUtc is DateTime e && e <= now,
+                }),
+            });
         });
     }
 
@@ -314,29 +323,36 @@ public static class ActionAuthorizationEndpoints
 
     /// <summary>
     /// <c>GET /api/actions/approval-memory</c> — the caller's principal's remembered answers
-    /// (port of tamma-desktop #581), newest first.
+    /// (port of tamma-desktop #581), newest first. An answer names no run, so only admins and owners see
+    /// it, as with an authorization without a run: its shape can say something about a repository.
     /// </summary>
     public static async Task<IResult> ListApprovalMemory(
         IGovernancePrincipalResolver principals,
         ClaimsPrincipal caller,
+        CallerAccess access,
         CancellationToken ct,
         [FromServices] IApprovalMemoryStore? memory = null)
     {
-        if (memory is null) return Results.Ok(new { entries = Array.Empty<object>() });
+        var none = Results.Ok(new { entries = Array.Empty<object>() });
+        if (memory is null) return none;
         var gp = await principals.ResolveAsync(caller, ct).ConfigureAwait(false);
-        var entries = await memory.ListAsync(gp.TenantId, gp.UserId, ct).ConfigureAwait(false);
-        return Results.Ok(new
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            entries = entries.Select(e => new
+            if (await access.LimitedToAsync(gp.TenantId ?? Guid.Empty, ct).ConfigureAwait(false) is not null) return none;
+            var entries = await memory.ListAsync(gp.TenantId, gp.UserId, ct).ConfigureAwait(false);
+            return Results.Ok(new
             {
-                id = e.Id,
-                shape = e.ShapeDisplay,
-                actionKey = e.ActionKey,
-                decision = e.Decision,
-                decidedByUserId = e.DecidedByUserId,
-                createdAtUtc = e.CreatedAtUtc,
-                fromAuthorizationId = e.FromAuthorizationId,
-            }),
+                entries = entries.Select(e => new
+                {
+                    id = e.Id,
+                    shape = e.ShapeDisplay,
+                    actionKey = e.ActionKey,
+                    decision = e.Decision,
+                    decidedByUserId = e.DecidedByUserId,
+                    createdAtUtc = e.CreatedAtUtc,
+                    fromAuthorizationId = e.FromAuthorizationId,
+                }),
+            });
         });
     }
 

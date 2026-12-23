@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
+using Tamma.Api.Tests.Access;
 using Tamma.Api.Authorization;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services.Analytics;
@@ -47,7 +48,7 @@ public class TenantAnalyticsEndpointsTests
     {
         var svc = new Mock<ITenantAnalyticsService>(MockBehavior.Strict);
         var result = await TenantAnalyticsEndpoints.GetUsage(
-            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(Guid.NewGuid()), From, To, "day", "team", svc.Object, NullLoggerFactory.Instance, default);
+            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(Guid.NewGuid()), From, To, "day", "team", svc.Object, NullLoggerFactory.Instance, TestCallerAccess.Engine, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
         svc.Verify(s => s.GetUsageAsync(It.IsAny<Guid>(), It.IsAny<AnalyticsWindow>(),
@@ -59,7 +60,7 @@ public class TenantAnalyticsEndpointsTests
     {
         var svc = new Mock<ITenantAnalyticsService>(MockBehavior.Strict);
         var result = await TenantAnalyticsEndpoints.GetUsage(
-            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(Guid.NewGuid()), From, To, "weekly", null, svc.Object, NullLoggerFactory.Instance, default);
+            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(Guid.NewGuid()), From, To, "weekly", null, svc.Object, NullLoggerFactory.Instance, TestCallerAccess.Engine, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
     }
@@ -69,7 +70,7 @@ public class TenantAnalyticsEndpointsTests
     {
         var svc = new Mock<ITenantAnalyticsService>(MockBehavior.Strict);
         var result = await TenantAnalyticsEndpoints.GetUsage(
-            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(Guid.NewGuid()), To.AddDays(-90), To, "hour", null, svc.Object, NullLoggerFactory.Instance, default);
+            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(Guid.NewGuid()), To.AddDays(-90), To, "hour", null, svc.Object, NullLoggerFactory.Instance, TestCallerAccess.Engine, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
     }
@@ -87,7 +88,7 @@ public class TenantAnalyticsEndpointsTests
         // read reaches the service (the only RBAC is MemberAccess + the
         // membership filter at the wiring site; NO owner/admin gate — AC5).
         var result = await TenantAnalyticsEndpoints.GetUsage(
-            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(tenantId), From, To, "day", "provider", svc.Object, NullLoggerFactory.Instance, default);
+            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(tenantId), From, To, "day", "provider", svc.Object, NullLoggerFactory.Instance, TestCallerAccess.Engine, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status200OK);
     }
@@ -100,7 +101,7 @@ public class TenantAnalyticsEndpointsTests
         var svc = new Mock<ITenantAnalyticsService>(MockBehavior.Strict);
         var result = await TenantAnalyticsEndpoints.GetBreakdown(
             new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(Guid.NewGuid()), From, To, dimension: null, metric: "tokens", limit: 10,
-            svc.Object, NullLoggerFactory.Instance, default);
+            svc.Object, NullLoggerFactory.Instance, TestCallerAccess.Engine, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
     }
@@ -111,7 +112,7 @@ public class TenantAnalyticsEndpointsTests
         var svc = new Mock<ITenantAnalyticsService>(MockBehavior.Strict);
         var result = await TenantAnalyticsEndpoints.GetBreakdown(
             new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(Guid.NewGuid()), From, To, dimension: "agent", metric: "latency", limit: 10,
-            svc.Object, NullLoggerFactory.Instance, default);
+            svc.Object, NullLoggerFactory.Instance, TestCallerAccess.Engine, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
     }
@@ -130,7 +131,7 @@ public class TenantAnalyticsEndpointsTests
 
         var result = await TenantAnalyticsEndpoints.GetBreakdown(
             new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(tenantId), From, To, dimension: "agent", metric: "tokens", limit: 9999,
-            svc.Object, NullLoggerFactory.Instance, default);
+            svc.Object, NullLoggerFactory.Instance, TestCallerAccess.Engine, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status200OK);
         capturedLimit.Should().Be(100, "limit is clamped to 1..100");
