@@ -197,7 +197,6 @@ public class DesktopCodingDisputeTests
         s.Attempts[P.Green].Should().Be(1, "given back once");
     }
 
-    [TestCase(D.Inconclusive, D.BlobEqual)]
     [TestCase(D.Upheld, D.BlobEqual)]
     [TestCase(D.Lifted, D.BlobDiffers)]
     [TestCase(D.Lifted, D.TestPassed)]
@@ -298,11 +297,170 @@ public class DesktopCodingDisputeTests
         Send(s, new StepReceipt { Status = ReceiptStatus.Succeeded, Verification = For(s, Lift()) }).Stage.Should().Be(P.Refactor);
         foreach (var useless in new[] { null, For(s, Lift(seq: 10)), For(s, Lift()) with { DisputeId = "dp-00000000000000ff" }, For(s, Lift()) with { EvidenceSha256 = Evidence2 } })
         {
-            var stands = Send(s, new StepReceipt { Status = ReceiptStatus.Failed, Verification = useless });
-            stands.Stage.Should().Be(P.Green);
-            stands.PendingWait!.ReasonCode.Should().Be("red_tests_edited", "today's question");
+            var stands = Send(s, new StepReceipt { Status = ReceiptStatus.Succeeded, Verification = useless });
+            (stands.Stage, stands.PendingWait, stands.IsRevision).Should().Be((P.Green, null, true), "nobody is asked while attempts are left");
             stands.Attempts[P.Green].Should().Be(1);
+            P.StepFor(stands).Refusal!.DisputeAllowed.Should().BeFalse();
         }
+        // The step itself failed, so what it says does not count.
+        var failed = Send(s, new StepReceipt { Status = ReceiptStatus.Failed, Verification = For(s, Lift()) });
+        (failed.Stage, failed.PendingWait, failed.Attempts[P.Green]).Should().Be((P.Green, null, 1));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void A_refusal_that_stands_is_a_normal_retry_until_the_attempts_run_out(bool child)
+    {
+        var s = Send(DisputeWith(Edited(AtGreen(child: child)), null), new StepReceipt { Status = ReceiptStatus.Failed });
+        // The same thing again: only with evidence not seen before.
+        s = Edited(s, seq: 30);
+        s.PendingWait.Should().BeNull();
+        Refused(DisputeWith(s, Lift(seq: 31))).Should().Be("no_new_evidence");
+        s = Edited(s, seq: 32);
+        if (child) (s.Stage, s.ReasonCode).Should().Be((P.Escalate, "red_tests_edited"));
+        else s.PendingWait!.ReasonCode.Should().Be("red_tests_edited");
+    }
+
+    [Test]
+    public void An_inconclusive_check_leaves_the_refusal_standing_unless_it_found_something()
+    {
+        var s = DisputeWith(Edited(AtGreen()), Check(D.Inconclusive, new[] { Fact(D.RefUnresolved) }, All));
+        (s.Stage, s.PendingWait, s.Attempts[P.Green]).Should().Be((P.Green, null, 1));
+        Offered(Check(D.Inconclusive, new[] { Fact(D.CheckUnavailable) }, All)).Should().Contain(D.ToolMissing);
+    }
+
+    // ── a dispute the client makes itself, before any model turn (tamma-desktop #1146) ──
+
+    [Test]
+    public void A_dispute_with_a_lifted_check_in_the_same_receipt_needs_no_other_step()
+    {
+        var s = Edited(AtGreen());
+        var receipt = Dispute(P.StepFor(s).Refusal!.RefusalId, Lift() with
+        {
+            Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 0, FailedChecks = new(), RedTestsSha256 = RedSha, ChangeSha256 = ChangeSha },
+        }, change: ChangeSha);
+        s = Send(s, receipt);
+        (s.Stage, s.PendingWait, s.Attempts[P.Green]).Should().Be((P.Refactor, null, 0));
+        s.RefusalEvents.Select(e => e.Kind).Should().Equal("disputed", "verified", "fault", "settled", "routed");
+    }
+
+    // ── a result that needs no dispute ──────────────────────────────────
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void A_complete_good_result_with_a_dispute_is_accepted(bool verified)
+    {
+        var s = Edited(AtGreen());
+        var receipt = Result(seq: 12);
+        var dispute = Dispute(P.StepFor(s).Refusal!.RefusalId, verified ? Uphold() : null);
+        s = Send(s, new StepReceipt { Status = receipt.Status, TestsPassed = receipt.TestsPassed, Coding = receipt.Coding, Dispute = dispute.Dispute, Verification = dispute.Verification });
+        (s.Stage, s.PendingWait, s.Refusal).Should().Be((P.Refactor, null, null));
+        Refused(s).Should().Be("not_needed");
+        s.Checks.Select(c => c.Id).Should().Equal(P.RequiredChecks(P.Green));
+    }
+
+    [Test]
+    public void Of_a_receipt_with_a_dispute_no_text_is_kept()
+    {
+        var receipt = Result(sha: EditedSha, evidence: "secret evidence of the run", reason: "secret reason");
+        var json = P.ReceiptJsonFor(P.Green, new StepReceipt
+        {
+            Status = receipt.Status, TestsPassed = true, Coding = receipt.Coding, Notes = "secret notes", Dispute = Dispute("rf-0000000000000001", null).Dispute,
+        });
+        json.Should().NotContain("secret").And.Contain(Dispute1);
+    }
+
+    // ── only what this check measured, and only when it is the newest ───
+
+    [TestCase("tests_not_run")]
+    [TestCase("tests_not_passing")]
+    [TestCase("no_evidence")]
+    public void Whether_the_tests_pass_comes_only_from_this_check(string code)
+    {
+        // An older run passed.
+        var s = Send(Edited(AtGreen(), seq: 5), code == "tests_not_run" ? Result(passed: null) : Result(ReceiptStatus.NeedsRevision, passed: null, refusal: code));
+        P.StepFor(s).Refusal!.Code.Should().Be(code);
+        RefusalMeasurement Ran(int failed, string? change = null, int total = 9)
+            => new() { TestsTotal = total, TestsFailed = failed, FailedChecks = new(), RedTestsSha256 = RedSha, ChangeSha256 = change ?? ChangeSha };
+        DesktopCodingState After(RefusalMeasurement? measured, params string[] facts)
+            => DisputeWith(s, Check(D.Lifted, facts.Select(Fact), D.RefusalWrong) with { Measured = measured });
+
+        After(Ran(0), D.TestPassed).Stage.Should().Be(P.Refactor);
+        After(null, D.TestPassed).Stage.Should().Be(P.Green, "the check has no run of its own");
+        After(Ran(0), D.TestPassed, D.TestFailed).Stage.Should().Be(P.Green);
+        After(Ran(2), D.TestPassed).Stage.Should().Be(P.Green);
+        After(Ran(0, total: 0), D.TestPassed).Stage.Should().Be(P.Green, "nothing ran");
+        After(Ran(0, change: EditedSha), D.TestPassed).Stage.Should().Be(P.Green, "it ran on other code");
+    }
+
+    [TestCase("wrong_fail_reason")]
+    [TestCase("test_error")]
+    public void Why_the_red_tests_fail_is_not_contradicted_by_their_failing(string code)
+        => D.LiftRule(code).Should().Be(D.LiftedBy.Never);
+
+    [Test]
+    public void Equal_files_need_both_hashes()
+    {
+        foreach (var (expected, observed) in new (string?, string?)[] { (null, null), (RedSha, null), (null, RedSha) })
+        {
+            var s = DisputeWith(Edited(AtGreen()), Lift() with { Facts = new() { new RefusalFact { Code = D.BlobEqual, ExpectedSha256 = expected, ObservedSha256 = observed } } });
+            s.RefusalEvents.Should().NotContain(e => e.Kind == "fault");
+        }
+    }
+
+    [Test]
+    public void A_check_older_than_the_newest_run_is_not_used()
+    {
+        // The refusal has no number of its own; the run before it was number 30 and failed nothing.
+        var s = Send(Failing(AtGreen(), seq: 30), Result(checks: false, passed: true, sha: EditedSha, seq: 40));
+        var old = Uphold(seq: 35) with { AllowedOutcomes = All.ToList(), Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 2, FailedChecks = new(), RedTestsSha256 = RedSha } };
+        var asked = DisputeWith(s, old);
+        (asked.Stage, asked.LastMeasured!.Seq).Should().Be((P.VerifyRefusal, 40u));
+
+        var unnumbered = Send(Failing(AtGreen(), seq: 30), Result(passed: null));
+        P.StepFor(unnumbered).Refusal!.MeasuredSeq.Should().BeNull();
+        DisputeWith(unnumbered, old with { MeasuredSeq = 30 }).Stage.Should().Be(P.VerifyRefusal);
+        DisputeWith(unnumbered, old with { MeasuredSeq = 29 }).LastMeasured!.Seq.Should().Be(30);
+
+        // A receipt that reports the check's own run is not older than it.
+        var same = Send(Edited(AtGreen()), new StepReceipt
+        {
+            Status = ReceiptStatus.NeedsRevision, TestsPassed = true, Coding = new CodingReceipt { ChangeSha256 = ChangeSha, MeasuredSeq = 20, TestsTotal = 9, TestsFailed = 0 },
+            Dispute = Dispute(P.StepFor(Edited(AtGreen())).Refusal!.RefusalId, null).Dispute,
+            Verification = Lift() with { RefusalId = P.StepFor(Edited(AtGreen())).Refusal!.RefusalId },
+        });
+        same.Stage.Should().Be(P.Refactor);
+    }
+
+    // ── the refund has a limit ──────────────────────────────────────────
+
+    [TestCase(P.Green)]
+    [TestCase(P.Refactor)]
+    public void A_new_subject_every_round_does_not_go_on_for_ever(string stage)
+    {
+        var s = AtGreen() with { Stage = stage };
+        uint seq = 100;
+        var rounds = 0;
+        for (; rounds < 200 && s.Stage == stage && s.PendingWait is null; rounds++)
+        {
+            seq += 2;
+            s = Send(s, new StepReceipt
+            {
+                Status = ReceiptStatus.NeedsRevision, TestsPassed = true,
+                Refusal = new RefusalReport { Code = "tracked_test_weakened", SubjectSha256 = D.HashOf(seq.ToString()), MeasuredSeq = seq },
+                Coding = new CodingReceipt { RedTestsSha256 = RedSha, ChangeSha256 = ChangeSha, MeasuredSeq = seq },
+            });
+            if (s.Refusal is not null) s = DisputeWith(s, Lift(seq: seq + 1), id: $"dp-{seq:x16}");
+        }
+        rounds.Should().BeLessThanOrEqualTo(2 * P.MaxRetriesFor(AtGreen(), stage) + 1);
+    }
+
+    [Test]
+    public void After_the_limit_a_lift_still_corrects_the_result()
+    {
+        var spent = Enumerable.Range(0, 3).Select(i => new DisputedSubject($"{P.Verify}|x|{i}", Array.Empty<string>(), Refunded: true)).ToList();
+        var s = DisputeWith(Edited(AtGreen()) with { Disputed = spent }, Lift());
+        (s.Stage, s.Attempts[P.Green]).Should().Be((P.Refactor, 1), "verify and green share their attempts");
     }
 
     [Test]
@@ -503,10 +661,9 @@ public class DesktopCodingDisputeTests
         var s = DisputeWith(Edited(AtGreen(child: child)), atWait ? Uphold() : null) with { RefusalDisputeSupported = false };
         s = atWait ? P.ApplyHumanResponse(s, false, P.ChoiceUnsupported, null, "auto") : Send(s, new StepReceipt { Status = ReceiptStatus.Failed });
         s.Stage.Should().Be(P.Green);
-        if (child) s.PendingWait.Should().BeNull();
-        else s.PendingWait!.ReasonCode.Should().Be("red_tests_edited");
+        s.PendingWait.Should().BeNull("it is a normal retry");
+        s.Attempts[P.Green].Should().Be(1);
         s.RefusalEvents.Should().Contain(e => e.Kind == "settled" && e.Outcome == "unsettled");
-        s = child ? s : P.ApplyHumanResponse(s, false, "restore_red_tests", null);
         P.StepFor(s).Refusal.Should().BeNull();
     }
 
@@ -649,7 +806,8 @@ public class DesktopCodingDisputeTests
     private static DesktopCodingState NoEvidence(DesktopCodingState s) => Send(s, Result(checks: false));
     private static DesktopCodingState Good(DesktopCodingState s) => Send(s, Result());
 
-    private static RefusalFact Fact(string code) => new() { Code = code };
+    /// <summary>A fact as the client sends it: the same file has the same hash twice.</summary>
+    private static RefusalFact Fact(string code) => new() { Code = code, ExpectedSha256 = code == D.BlobEqual ? RedSha : null, ObservedSha256 = code == D.BlobEqual ? RedSha : null };
 
     private static RefusalVerification Check(string verdict, IEnumerable<RefusalFact> facts, params string[] allowed) => new()
     {

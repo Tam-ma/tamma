@@ -24,6 +24,9 @@ public sealed record CodingRefusal
     /// <summary>The hash of the whole change when the refusal was disputed.</summary>
     public string? ChangeSha256 { get; init; }
 
+    /// <summary>What the last check itself measured about the whole suite; null when it did not, or not on this code.</summary>
+    public bool? CheckPassed { get; init; }
+
     /// <summary>What the last check allows, when the run asks.</summary>
     public IReadOnlyList<string>? Allowed { get; init; }
 }
@@ -65,6 +68,8 @@ public static partial class DesktopCodingPolicy
     public const string ChoiceUnsupported = "unsupported";
 
     private const string DisputedChangeReason = "The refusal of this change is disputed. The stated reason is on the computer.";
+    /// <summary>In place of an evidence text that is not kept. As long as the shortest one that counts.</summary>
+    private const string EvidenceRecorded = "recorded";
     private const string NotComplete = "the refused result was not complete otherwise. Report it again in full.";
 
     private static DesktopCodingState AdvanceWithDisputes(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson)
@@ -80,12 +85,24 @@ public static partial class DesktopCodingPolicy
             return AdvanceResult(s with { Refusal = null }, outcome, receiptJson, childResultsJson);
         }
 
+        var newest = s.NewestSeq;
         s = Measure(s, receipt);
+        s = s with { NewestSeq = Math.Max(newest, Math.Max(receipt?.Coding?.MeasuredSeq ?? 0, receipt?.Refusal?.MeasuredSeq ?? 0)) };
         var isAnswer = outcome is not (WaitForDesktopStepActivity.OutcomeExpired or WaitForDesktopStepActivity.OutcomeNeedsApproval or WaitForDesktopStepActivity.OutcomeDenied);
         if (isAnswer && receipt?.Dispute is { } dispute)
         {
             if (WhyNotDisputable(s, dispute, receipt.Verification) is not { } reason)
-                return Judge(Take(s, dispute, receipt.Coding?.ChangeSha256), receipt.Verification, mayAskAgain: true);
+            {
+                // A complete good result counts as it is; there is nothing left to dispute.
+                if (outcome == WaitForDesktopStepActivity.OutcomeSucceeded && AdvanceResult(s, outcome, receiptJson, childResultsJson) is var good && Counted(s, good))
+                {
+                    s = Say(s, RefusalEvent.DisputeRefused, s.Stage, null, "not_needed", ("refusalId", dispute.RefusalId), ("disputeId", dispute.DisputeId));
+                    return good with { Refusal = null, RefusalEvents = s.RefusalEvents };
+                }
+                // The check may be the run the receipt reports, but not an older one.
+                var check = receipt.Verification is { } v && v.MeasuredSeq > newest && v.MeasuredSeq >= s.NewestSeq ? receipt.Verification : null;
+                return Judge(Take(s, dispute, receipt.Coding?.ChangeSha256), check, mayAskAgain: true);
+            }
             // It is then a reply like any other, so it costs what that reply costs.
             s = Say(s, RefusalEvent.DisputeRefused, s.Stage, null, reason, ("refusalId", dispute.RefusalId), ("disputeId", dispute.DisputeId));
         }
@@ -167,7 +184,7 @@ public static partial class DesktopCodingPolicy
         Coding = r.Coding is not { } c ? null : new CodingReceipt
         {
             // Only that there was evidence: it was checked as it came, and its text is not kept.
-            Checks = c.Checks?.Select(x => new CodingCheck { Id = x.Id, Status = x.Status, Evidence = (x.Evidence ?? string.Empty).Trim().Length < MinEvidenceChars ? string.Empty : "recorded" }).ToList(),
+            Checks = c.Checks?.Select(x => new CodingCheck { Id = x.Id, Status = x.Status, Evidence = (x.Evidence ?? string.Empty).Trim().Length < MinEvidenceChars ? string.Empty : EvidenceRecorded }).ToList(),
             TestsWritten = c.TestsWritten, TestsFailed = c.TestsFailed, FailReason = c.FailReason, RedTestsSha256 = c.RedTestsSha256,
             TestsTotal = c.TestsTotal, ChangeSha256 = c.ChangeSha256, MeasuredSeq = c.MeasuredSeq,
         },
@@ -242,10 +259,10 @@ public static partial class DesktopCodingPolicy
         s = s with { Steps = s.Steps + 1 };
         return outcome == WaitForDesktopStepActivity.OutcomeExpired ? Terminal(s, Halt, "wait_expired", "The step was not finished in time.")
             : s.Refusal?.Dispute is null ? Terminal(s, Escalate, "unknown_stage", "No refusal is disputed.")
-            : Judge(s, s.DisputesOn ? receipt?.Verification : null, mayAskAgain: false);
+            : Judge(s, s.DisputesOn && receipt is { Status: ReceiptStatus.Succeeded, Verification: { } v } && v.MeasuredSeq > s.NewestSeq ? v : null, mayAskAgain: false);
     }
 
-    /// <summary>Decides on what was measured. Without a check that is newer than the refusal the client is asked once; then the refusal stands.</summary>
+    /// <summary>Decides on what was measured. Without a check that is newer than every run before it the client is asked once; then the refusal stands.</summary>
     private static DesktopCodingState Judge(DesktopCodingState s, RefusalVerification? v, bool mayAskAgain)
     {
         var (r, d) = (s.Refusal!, s.Refusal!.Dispute!);
@@ -253,12 +270,12 @@ public static partial class DesktopCodingPolicy
             || !string.Equals(v.EvidenceSha256, d.EvidenceSha256, StringComparison.OrdinalIgnoreCase))
             return mayAskAgain ? s with { Stage = VerifyRefusal, IsRevision = false } : Stands(s);
 
-        s = Put(s, Find(s, KeyOf(r))! with { MeasuredSeq = v.MeasuredSeq });
+        s = Put(s, Find(s, KeyOf(r))! with { MeasuredSeq = v.MeasuredSeq }) with { NewestSeq = v.MeasuredSeq };
         if (v.Measured is { } m && r.Stage != Red)
             s = s with { LastMeasured = new CodingMeasurement(v.MeasuredSeq, r.Stage, m.TestsTotal, m.TestsFailed, m.FailedChecks, m.RedTestsSha256?.ToLowerInvariant(), m.ChangeSha256?.ToLowerInvariant()) };
         var own = AllowedBy(s, r, v);
         var allowed = own.Where(v.AllowedOutcomes.Contains).Append(DesktopRefusals.Unsettled).Distinct().ToList();
-        s = Say(s with { Refusal = r with { Allowed = allowed } }, RefusalEvent.Verified, r.Stage, v.Verdict, r.Code,
+        s = Say(s with { Refusal = r with { Allowed = allowed, CheckPassed = PassedIn(v, s, r) } }, RefusalEvent.Verified, r.Stage, v.Verdict, r.Code,
             ("verdict", v.Verdict), ("factCodes", v.Facts.Select(f => f.Code).Distinct().ToArray()), ("measuredSeq", v.MeasuredSeq), ("allowedOutcomes", allowed.ToArray()),
             ("onlyCell", own.Except(v.AllowedOutcomes).ToArray()), ("onlyClient", v.AllowedOutcomes.Except(own).Distinct().ToArray()));
         if (allowed.Contains(DesktopRefusals.RefusalWrong))
@@ -267,8 +284,17 @@ public static partial class DesktopCodingPolicy
             if (TargetOf(s, DesktopRefusals.RefusalWrong) == DesktopRefusals.Continue)
                 return Follow(s, DesktopRefusals.RefusalWrong, DesktopRefusals.Continue, "tamma", null);
         }
-        return RefusalWait(s);
+        // Nothing was found out, so there is nothing to decide.
+        return v.Verdict == DesktopRefusals.Inconclusive && allowed.All(o => o is DesktopRefusals.RefusalAgreed or DesktopRefusals.Unsettled) ? Stands(s) : RefusalWait(s);
     }
+
+    /// <summary>Whether the check's own run passed, on the refused code and with the accepted red tests.</summary>
+    private static bool? PassedIn(RefusalVerification v, DesktopCodingState s, CodingRefusal r)
+        => v.Facts.Any(f => f.Code == DesktopRefusals.TestFailed) ? false
+            : v.Measured is not { TestsTotal: > 0 } m || Differs(m.RedTestsSha256, s.RedTestsSha256) || Differs(m.ChangeSha256, Read(r.ReceiptJson)?.Coding?.ChangeSha256) ? null
+            : m.TestsFailed == 0 && m.FailedChecks.Count == 0;
+
+    private static bool Differs(string? reported, string? known) => reported is not null && !string.Equals(reported, known, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The outcomes the facts allow, in the order they are offered. The refused result is only ever accepted by the first.</summary>
     private static List<string> AllowedBy(DesktopCodingState s, CodingRefusal r, RefusalVerification v)
@@ -351,17 +377,15 @@ public static partial class DesktopCodingPolicy
         return Follow(cleared with { Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer) }, choice, target, by, answer);
     }
 
-    /// <summary>The refusal stands and today's question is asked. A child goes back to the step.</summary>
+    /// <summary>
+    /// The refusal stands: a normal retry of the stage, on the attempt the refusal already spent. A refusal only exists while
+    /// attempts are left, so nobody is asked here; that comes when they run out.
+    /// </summary>
     private static DesktopCodingState Stands(DesktopCodingState s)
     {
         if (s.Refusal is not { } r) return s with { Stage = Green, IsRevision = true };
         s = Say(s, RefusalEvent.Settled, r.Stage, DesktopRefusals.Unsettled, "tamma", ("outcome", DesktopRefusals.Unsettled), ("decidedBy", "tamma"));
-        var back = s with { Stage = r.BackTo, IsRevision = true, Refusal = r with { DisputeAllowed = false } };
-        if (!CanAsk(s)) return back;
-        return r is { Code: DesktopRefusals.RedTestsEdited, Stage: Green }
-            ? AskAboutRedEdit(back with { Refusal = null }, r.Subject, "retries_exhausted", Rejudged(s, r) is null ? NotComplete : null)
-            : AskPerson(back with { Refusal = null }, r.BackTo, "retries_exhausted",
-                $"The {r.Stage} result was refused ({r.Code}), and what was said against that could not be checked. What should Tamma do differently?");
+        return s with { Stage = r.BackTo, IsRevision = true, Refusal = r with { DisputeAllowed = false } };
     }
 
     private static DesktopCodingState Follow(DesktopCodingState s, string outcome, string target, string by, string? answer)
@@ -416,14 +440,16 @@ public static partial class DesktopCodingPolicy
     // ── a refusal that was wrong ────────────────────────────────────────
 
     /// <summary>
-    /// The refusal's own attempt is given back, once, and the refused result is judged again with the one fact corrected.
+    /// The refusal's own attempt is given back, once per thing and at most as often as the stage has attempts, and the refused result is judged again with the one fact corrected.
     /// When it still does not count, or the code changed since, the stage runs again.
     /// </summary>
     private static DesktopCodingState Lifted(DesktopCodingState s, CodingRefusal r)
     {
         var known = Find(s, KeyOf(r))!;
         var key = BudgetKey(r.Stage);
-        if (!known.Refunded && s.Attempts.TryGetValue(key, out var used) && used > 0)
+        // The client names the thing, so a new one each time would otherwise go on for ever.
+        var refunds = s.Disputed.Count(d => d.Refunded && BudgetKey(d.Key.Split('|')[0]) == key);
+        if (!known.Refunded && refunds < MaxRetriesFor(s, r.Stage) && s.Attempts.TryGetValue(key, out var used) && used > 0)
             s = Put(s, known with { Refunded = true }) with
             {
                 Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used - 1 },
@@ -446,7 +472,7 @@ public static partial class DesktopCodingPolicy
         var kept = Read(r.ReceiptJson)!;
         var c = kept.Coding ?? new CodingReceipt();
         var rule = DesktopRefusals.LiftRule(r.Code);
-        var passed = r.Stage != Red && r.Code is DesktopRefusals.TestsNotRun or "tests_not_passing" or "no_evidence" ? s.LastMeasured is { Failed: false } : kept.TestsPassed;
+        var passed = r.Stage != Red && r.Code is DesktopRefusals.TestsNotRun or "tests_not_passing" or "no_evidence" ? r.CheckPassed : kept.TestsPassed;
         var json = BrainCellWire.Serialize(new StepReceipt
         {
             // The client marks a result it refuses itself as not succeeded.
@@ -456,7 +482,8 @@ public static partial class DesktopCodingPolicy
             {
                 Checks = c.Checks, TestsWritten = c.TestsWritten,
                 TestsFailed = r.Code == DesktopRefusals.TestsAlreadyPass ? c.TestsWritten : c.TestsFailed,
-                FailReason = r.Stage == Red && rule == DesktopRefusals.LiftedBy.FailingTests ? FailAssertion : c.FailReason,
+                // Tests that were said to pass had no reason to give.
+                FailReason = c.FailReason ?? (r.Stage == Red && rule == DesktopRefusals.LiftedBy.FailingTests ? FailAssertion : null),
                 // Only a refusal about the red tests says that these are unchanged; one about other tests does not.
                 RedTestsSha256 = r.Stage != Red && r.Code is DesktopRefusals.RedTestsEdited or DesktopRefusals.RedHashMissing ? s.RedTestsSha256 : c.RedTestsSha256,
                 TestsTotal = c.TestsTotal, ChangeSha256 = c.ChangeSha256, MeasuredSeq = c.MeasuredSeq,
@@ -465,9 +492,11 @@ public static partial class DesktopCodingPolicy
         var at = s with { Stage = r.Stage, PendingWait = null, AnsweredResultCode = null };
         var outcome = WaitForDesktopStepActivity.OutcomeForReceipt(json, WaitForDesktopStepActivity.RequiredFlagsFor(StepJsonFor(at), WorkflowId));
         var next = AdvanceResult(at, outcome, json);
-        var counted = !next.IsTerminal && next.PendingWait is null && next.Attempts.SequenceEqual(at.Attempts);
-        return counted ? next : null;
+        return Counted(at, next) ? next : null;
     }
+
+    private static bool Counted(DesktopCodingState before, DesktopCodingState after)
+        => !after.IsTerminal && after.PendingWait is null && after.Attempts.SequenceEqual(before.Attempts);
 
     // ── what was measured ───────────────────────────────────────────────
 
@@ -479,6 +508,7 @@ public static partial class DesktopCodingPolicy
         var checks = s.Stage == Verify
             ? c?.Checks?.Where(x => x.Status == StatusFailed && x.Id != "lint").Select(x => x.Id).Distinct().ToList() ?? new() : new();
         if (receipt.TestsPassed is null && checks.Count == 0) return s;
+        if (c?.MeasuredSeq < s.LastMeasured?.Seq) return s;
         return s with
         {
             LastMeasured = c?.MeasuredSeq is { } seq

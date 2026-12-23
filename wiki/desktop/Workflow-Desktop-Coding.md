@@ -90,9 +90,9 @@ A run from before engine 21 had one count for both. What it counted stays with t
 From engine 22, when the flow version has routes for it and the client declares `refusal_dispute`. The agent can say a refusal is wrong, or that
 the real problem is somewhere else. What counts is what the computer measures again, not what the agent says.
 
-1. The step names the refusal. The agent disputes it on its receipt, and the computer checks it without a model. If the check is missing, the run asks for it once (`verify_refusal`).
+1. The step names the refusal. The agent disputes it on its receipt, and the computer checks it without a model. If the check is missing, the run asks for it once (`verify_refusal`). When it cannot be made or finds nothing out, the refusal stands and the stage runs again as a normal retry.
 2. The cell works out which outcomes the measurements allow. It uses only those the client also allows.
-3. A refusal that was wrong is lifted without a question. Its attempt comes back once, and the refused result still has to pass every other check.
+3. A refusal that was wrong is lifted without a question. Its attempt comes back, at most as often as the stage has attempts, and the refused result still has to pass every other check.
 4. Otherwise the run asks (`refusal_disputed`). The Orchestrator may pick an outcome the flow has a route for. The person decides the rest. A child run asks this question too.
 
 | Outcome | What happens |
@@ -107,7 +107,7 @@ the real problem is somewhere else. What counts is what the computer measures ag
 - A dispute costs no attempt. The same thing can be disputed again only with new evidence and a newer measurement.
 - Once the person is asked `red_tests_edited`, that change can no longer be disputed.
 - The claim stays on the computer. Events hold ids, codes, counts and hashes.
-- If the client stops supporting disputes in the middle of one, the refusal stands and the run asks what it asked before.
+- If the client stops supporting disputes in the middle of one, the refusal stands and the stage runs again. The person is asked when the attempts run out, as before.
 
 Every code and rule: [the bridge document](https://github.com/Tam-ma/tamma/blob/main/docs/architecture/brain-cell-bridge.md#a-refusal-can-be-disputed-engine-22).
 

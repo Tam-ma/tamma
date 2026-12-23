@@ -181,6 +181,9 @@ public sealed record DesktopCodingState
     /// <summary>The client's latest test run after the red tests, when it numbered it.</summary>
     public CodingMeasurement? LastMeasured { get; init; }
 
+    /// <summary>The highest number of a test run or check the client reported. An older check is not used.</summary>
+    public uint NewestSeq { get; init; }
+
     /// <summary>Set when debugging starts from a disputed refusal: what was measured, in place of the count of failures.</summary>
     public string? DebugFact { get; init; }
 
@@ -253,7 +256,7 @@ public sealed record DesktopCodingState
 /// Every other result of green, verify or red_review that is not accepted is a refusal: it has its own count of
 ///   MaxGreenAttempts and never leads to debug. Out of it → ask the person, or @escalate, retries_exhausted.
 /// With refusalRoutes on the flow and refusal_dispute from the client, a refusal can be disputed once, at no attempt: the client
-///   measures again (verify_refusal when that is missing or old), code says which outcomes that allows, and the flow says where
+///   measures again (verify_refusal when that is missing or old; without an answer the refusal stands, a normal retry), code says which outcomes that allows, and the flow says where
 ///   each goes: refusal_wrong → the result counts | the Orchestrator or the person decides (refusal_disputed): refusal_agreed → the
 ///   same stage | real_bug → debugging | tests_change → red_review | design_change → design | the rest → the person.
 /// Every succeeded receipt needs evidence for each checklist item of its stage, or it is sent back.
@@ -525,6 +528,9 @@ public static partial class DesktopCodingPolicy
             if (c.TestsTotal is < 0 or > MaxCount) return null;
             if (c.ChangeSha256 is { } ch && !IsSha256(ch)) return null;
         }
+        // With a dispute any text could carry the claim, which stays on the computer.
+        var disputed = receipt.Dispute is not null;
+        string EvidenceOf(CodingCheck x) => (x.Evidence ?? string.Empty).Trim() is var text && !disputed ? text : text.Length < MinEvidenceChars ? string.Empty : EvidenceRecorded;
         var documents = receipt.Documents ?? new();
         if (documents.Any(d => d is null || !IsSha256(d.Sha256))) return null;
         if (!DesktopReviewSettle.IsValidWire(receipt) || !DesktopRefusals.IsValidWire(receipt)) return null;
@@ -536,7 +542,7 @@ public static partial class DesktopCodingPolicy
         {
             Status = receipt.Status,
             ReviewIssues = DesktopReviewSettle.FilterIssues(receipt.ReviewIssues),
-            Settle = DesktopReviewSettle.Filter(receipt.Settle),
+            Settle = disputed ? null : DesktopReviewSettle.Filter(receipt.Settle),
             ActionOutcome = receipt.ActionOutcome,
             Documents = documents
                 .Select(d => new DocumentSummary { Kind = d.Kind, Sha256 = d.Sha256.ToLowerInvariant(), ByteLen = d.ByteLen })
@@ -544,21 +550,20 @@ public static partial class DesktopCodingPolicy
             TestsPassed = stageId == Red ? null : receipt.TestsPassed,
             LintPassed = receipt.LintPassed,
             ReviewApproved = receipt.ReviewApproved,
-            // With a dispute these would carry the claim, which stays on the computer.
-            Notes = receipt.Notes is { } n && receipt.Dispute is null ? Truncate(n, 2_000) : null,
-            Assumptions = receipt.Dispute is null ? receipt.Assumptions : null,
+            Notes = receipt.Notes is { } n && !disputed ? Truncate(n, 2_000) : null,
+            Assumptions = disputed ? null : receipt.Assumptions,
             Refusal = receipt.Refusal,
             Dispute = receipt.Dispute,
             Verification = receipt.Verification,
             FiledIssue = stageId == FileIssue ? receipt.FiledIssue : null,
             Coding = c is null ? null : new CodingReceipt
             {
-                Checks = c.Checks?.Select(x => new CodingCheck { Id = x.Id, Status = x.Status, Evidence = (x.Evidence ?? string.Empty).Trim() }).ToList(),
+                Checks = c.Checks?.Select(x => new CodingCheck { Id = x.Id, Status = x.Status, Evidence = EvidenceOf(x) }).ToList(),
                 TestsWritten = c.TestsWritten,
                 TestsFailed = c.TestsFailed,
                 FailReason = c.FailReason,
                 RedTestsSha256 = c.RedTestsSha256?.ToLowerInvariant(),
-                RedChangeReason = c.RedChangeReason?.Trim(),
+                RedChangeReason = disputed ? null : c.RedChangeReason?.Trim(),
                 RedChangeRepeat = stageId == RedReview ? c.RedChangeRepeat : null,
                 TestsTotal = c.TestsTotal,
                 ChangeSha256 = c.ChangeSha256?.ToLowerInvariant(),

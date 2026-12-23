@@ -712,8 +712,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             or { Kind: DesktopDirectiveKinds.Execute, StageId: DesktopCodingPolicy.VerifyRefusal };
 
     /// <summary>
-    /// Switches disputes off for the rest of the run and the runs below it. An open one ends: the refusal stands and the run
-    /// asks what it asked before disputes existed. The caller holds the run's lock.
+    /// Switches disputes off for the rest of the run and the runs below it. An open one ends: the refusal stands, and the
+    /// stage runs again as a normal retry. The caller holds the run's lock.
     /// </summary>
     /// <returns>The run as it is now, and whether it moved on from the step or question it was at.</returns>
     private async Task<(WorkflowState State, bool Moved)> EndDisputesAsync(string instanceId, CancellationToken ct)

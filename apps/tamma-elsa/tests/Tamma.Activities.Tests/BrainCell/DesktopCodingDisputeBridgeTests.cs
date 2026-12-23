@@ -228,7 +228,7 @@ public class DesktopCodingDisputeBridgeTests
     [TestCase(Lost.StartAgain, false)]
     [TestCase(Lost.NextStep, false)]
     [TestCase(Lost.Respond, true)]
-    public async Task An_open_dispute_ends_with_todays_question_when_the_client_loses_the_capability(Lost how, bool asked)
+    public async Task An_open_dispute_ends_as_a_normal_retry_when_the_client_loses_the_capability(Lost how, bool asked)
     {
         var start = Start(P.WorkflowId, Capable);
         var r = asked ? await AskedAsync(start) : await DisputedAsync(start);
@@ -240,13 +240,11 @@ public class DesktopCodingDisputeBridgeTests
         };
         next.Ok.Should().BeTrue(next.Error);
         next.Value!.ElsaInstanceId.Should().Be(r.ElsaInstanceId);
-        var wait = Wait(next.Value!);
-        wait.ReasonCode.Should().Be("red_tests_edited");
+        Execute(next.Value!, P.Green);
         JsonSerializer.Serialize(next.Value).Should().NotContain("refusal_");
 
         // It stays off, and the run goes on.
-        var on = Value(await AnswerAsync(next.Value!, P.ChoiceRestoreRedTests, AnsweredBy.User));
-        on = await NextAsync(on, P.Green, Edited(40));
+        var on = await NextAsync(next.Value!, P.Green, Edited(40));
         Execute(on, P.Green).Refusal.Should().BeNull();
         Execute(await NextAsync(on, P.Green, Passing(P.Green, 41)), P.Refactor);
     }
@@ -328,6 +326,44 @@ public class DesktopCodingDisputeBridgeTests
         on = await NextAsync(on, P.Green, Edited(30));
         Execute(on, P.Green).Refusal.Should().BeNull();
         Execute(await NextAsync(on, P.Green, Passing(P.Green, 30)), P.Refactor);
+    }
+
+    [TestCase("tenant-a", "seat-2")]
+    [TestCase("tenant-b", Seat)]
+    public async Task Nobody_else_sees_or_answers_a_childs_disputed_refusal(string tenant, string seat)
+    {
+        var (_, c) = await ChildAtGreenAsync(Capable);
+        c = await NextAsync(c, P.Green, Edited(10));
+        var id = Execute(c, P.Green).Refusal!.RefusalId;
+        c = await NextAsync(c, P.Green, Dispute(id, Verification(id, D.Upheld, D.BlobDiffers, D.RefusalAgreed)));
+
+        var other = new InternalCaller { TenantId = tenant, SeatId = seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+        Value(await Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = other }, default))).Runs.Should().BeEmpty();
+        // Also with a list of capabilities, which could otherwise end the dispute.
+        foreach (var capabilities in new[] { null, Older })
+        {
+            (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run", Caller = other, ElsaInstanceId = c.ElsaInstanceId, BookmarkToken = c.BookmarkToken,
+                WaitId = Wait(c).WaitId, Choice = D.RefusalAgreed, AnsweredBy = AnsweredBy.User, Capabilities = capabilities,
+            }, default))).StatusCode.Should().Be(404);
+            (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run", Caller = other, ElsaInstanceId = c.ElsaInstanceId, BookmarkToken = c.BookmarkToken,
+                StepSeq = 1, StageId = P.Green, Receipt = Edited(11), Capabilities = capabilities,
+            }, default))).StatusCode.Should().Be(404);
+        }
+        (await Bridge(b => b.EventsAsync(new InternalCellEventsRequest { RunId = "run", Caller = other, ElsaInstanceId = c.ElsaInstanceId }, default))).StatusCode.Should().Be(404);
+        // The question is still open for its owner.
+        Execute(Value(await AnswerAsync(c, D.RefusalAgreed, AnsweredBy.User)), P.Green);
+    }
+
+    [Test]
+    public async Task A_dispute_the_client_makes_itself_goes_through_in_one_receipt()
+    {
+        var r = await RefusedAsync();
+        var id = Execute(r, P.Green).Refusal!.RefusalId;
+        Execute(await NextAsync(r, P.Green, Dispute(id, Verification(id, D.Lifted, D.BlobEqual, D.RefusalWrong))), P.Refactor);
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
@@ -444,7 +480,8 @@ public class DesktopCodingDisputeBridgeTests
 
     private static RefusalVerification Verification(string refusalId, string verdict, string fact, params string[] allowed) => new()
     {
-        RefusalId = refusalId, DisputeId = DisputeId, Verdict = verdict, Facts = new() { new RefusalFact { Code = fact } },
+        RefusalId = refusalId, DisputeId = DisputeId, Verdict = verdict, 
+        Facts = new() { new RefusalFact { Code = fact, ExpectedSha256 = fact == D.BlobEqual ? RedSha : null, ObservedSha256 = fact == D.BlobEqual ? RedSha : null } },
         MeasuredSeq = 20, EvidenceSha256 = Evidence, AllowedOutcomes = allowed.Append(D.Unsettled).ToList(),
     };
 

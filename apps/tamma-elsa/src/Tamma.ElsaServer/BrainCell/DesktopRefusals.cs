@@ -31,9 +31,7 @@ public static partial class DesktopRefusals
         ["tracked_test_weakened"] = LiftedBy.UnchangedFiles,
         ["guarded_diff_too_large"] = LiftedBy.UnchangedFiles,
         [TestsAlreadyPass] = LiftedBy.FailingTests,
-        [WrongFailReason] = LiftedBy.FailingTests,
-        ["test_error"] = LiftedBy.FailingTests,
-        ["new_tests_pass_on_base"] = LiftedBy.FailingTests,
+                ["new_tests_pass_on_base"] = LiftedBy.FailingTests,
         ["no_new_tests"] = LiftedBy.FailingTests,
         ["no_tests_to_keep"] = LiftedBy.FailingTests,
         ["old_test_broke"] = LiftedBy.PassingTests,
@@ -43,6 +41,9 @@ public static partial class DesktopRefusals
         [NoRunEvidence] = LiftedBy.AnyTestRun,
         ["no_evidence"] = LiftedBy.AnyTestRun,
         ["unnamed"] = LiftedBy.AnyTestRun,
+        // That the tests fail does not say why.
+        [WrongFailReason] = LiftedBy.Never,
+        ["test_error"] = LiftedBy.Never,
         // Nothing to measure: the agent sends the evidence.
         [EvidenceMissing] = LiftedBy.Never,
     };
@@ -204,7 +205,7 @@ public static partial class DesktopRefusals
         return LiftRule(code) switch
         {
             LiftedBy.UnchangedFiles => Has(BlobEqual) && !Has(BlobDiffers)
-                && v.Facts.Where(f => f.Code == BlobEqual).All(f => string.Equals(f.ExpectedSha256, f.ObservedSha256, StringComparison.OrdinalIgnoreCase))
+                && v.Facts.Where(f => f.Code == BlobEqual).All(f => f.ExpectedSha256 is not null && string.Equals(f.ExpectedSha256, f.ObservedSha256, StringComparison.OrdinalIgnoreCase))
                 && (v.Measured?.RedTestsSha256 is not { } red || string.Equals(red, redTestsSha256, StringComparison.OrdinalIgnoreCase)),
             LiftedBy.FailingTests => Has(TestFailed) && !Has(TestPassed) && !Has(TestAbsent)
                 && (code != TestsAlreadyPass || (testsWritten is { } written && v.Facts.Where(f => f.Code == TestFailed).Sum(f => f.Count ?? 0) == written)),
