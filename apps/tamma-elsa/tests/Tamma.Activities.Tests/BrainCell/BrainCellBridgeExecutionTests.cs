@@ -659,6 +659,7 @@ public class BrainCellBridgeExecutionTests
         // A late /respond after the timer already fired returns WaitExpired cleanly with no duplicate ledger events.
         var late = await bridge.RespondAsync(RespondRequest(paused, wait.WaitId, "approve", answeredBy: AnsweredBy.User), default);
         late.Ok.Should().BeTrue();
+        late.Value!.EndedByCell.Should().BeTrue("the timer ended the run");
         late.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
             .Which.Reason.Code.Should().Be(HaltCode.WaitExpired);
 

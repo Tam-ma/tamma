@@ -19,7 +19,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class BrainProtocolContractTests
 {
     /// <summary>SHA-256 of the file at the tamma-brain commit named in the README.</summary>
-    private const string PinnedSha256 = "9fa2f0f0d435169c48138b1a978203d71057e23890ae3a24eccfe19b556560aa";
+    private const string PinnedSha256 = "cf6c505554869ac46e4b848023ae674053821e84b9e7b41c52ef7d08d5997f50";
 
     private static readonly string FilePath = Path.Combine(
         AppContext.BaseDirectory, "BrainCell", "Fixtures", "contract", "brain-protocol-contract.v1.json");
@@ -93,6 +93,7 @@ public class BrainProtocolContractTests
     [TestCase("cell_catalog_request", typeof(InternalCellCatalogRequest))]
     [TestCase("cell_catalog_response", typeof(WorkflowCatalogResponse))]
     [TestCase("cell_start_response", typeof(InternalCellDirectiveResponse))]
+    [TestCase("cell_ended_response", typeof(InternalCellDirectiveResponse))]
     public void The_catalog_and_the_start_answer_round_trip_unchanged(string name, Type type)
         => Example_round_trips_unchanged(Contract()["full"]![name]!.ToJsonString(), type);
 

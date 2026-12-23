@@ -109,7 +109,7 @@ public class BrainCellFlowPoolTests
         var parent = In("desktop+saas", spec: Flow("", S("first"), Sub("run", "sample-child", Plain)));
         await using var cell = await BuildCellAsync(CellPool.Desktop, new[] { parent, In("saas", "sample-child", contract: NoInputs) });
         var start = await StartAsync(cell, CellPool.Desktop);
-        (start.StatusCode, start.Error).Should().Be((503, "subflow_unavailable"));
+        (start.StatusCode, start.Error, start.Reason).Should().Be((503, "subflow_unavailable", BrainFlowReasons.NoValidVersion));
         (await ListedAsync(cell, CellPool.Desktop)).Should().BeEmpty();
     }
 

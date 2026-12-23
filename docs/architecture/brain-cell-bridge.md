@@ -214,6 +214,21 @@ An event list that cannot be read is never overwritten. `/workflows/events` then
 unreadable list aside as it is, logs an error without its content, and goes on in a new list. The answer keeps
 `"history_incomplete": true`, and the new list starts with the event `run.history_incomplete`. The event numbers go on from the last one that can still be seen.
 
+### When a run has already ended (engine 21)
+
+| Call | Answer |
+|---|---|
+| `respond` with `resume_state` | `200` with how the run ended: `complete`, `not_delivered`, `escalate` or `halt`. It changes nothing and can be asked again. |
+| `respond` with an answer to a wait | `200` with the ending when the cell ended the run, or when the flow uses routes. Otherwise `409 instance_finished`. |
+| `next-step` | `409 instance_finished`. Ask with a resume. |
+
+A run that faulted, or whose cancel stopped half way, has no ending to tell and stays `409 instance_finished`.
+
+With an ending, `"ended_by_cell": true` beside `decision` says that the cell ended the run: a cancel of the run or its
+parent, a question or step that ran out of time, or the cell's deadline. Then no receipt or answer with that ending is
+on its way. It is left out when a receipt or an answer ended the run. It is also left out when a timer ended the run
+before engine 21, because that was not recorded.
+
 ### `POST /workflows/cancel`
 
 ```json

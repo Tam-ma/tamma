@@ -127,6 +127,7 @@ public class WaitForHumanResponseActivity : Activity
         context.SetProperty(ExpiresAtMsProperty, expiresAtMs);
         context.SetProperty(WaitIdProperty, waitId);
         context.SetProperty(WaitStartedAtMsProperty, time.GetUtcNow().ToUnixTimeMilliseconds());
+        context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RanOutProperty);
 
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
         {
@@ -252,6 +253,7 @@ public class WaitForHumanResponseActivity : Activity
         Choice.Set(context, (string?)null);
         Answer.Set(context, (string?)null);
         TimedOut.Set(context, true);
+        context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RanOutProperty] = "true";
 
         DesktopEventLedger.Append(
             context,

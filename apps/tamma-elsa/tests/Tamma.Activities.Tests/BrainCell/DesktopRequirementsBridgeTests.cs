@@ -319,7 +319,7 @@ public class DesktopRequirementsBridgeTests
         cancelled.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
         cancelled.Value.BookmarkToken.Should().Be("done:" + r.ElsaInstanceId);
 
-        // Idempotent, gone from /active, and the old wait can no longer be answered.
+        // Idempotent, gone from /active, and a late answer to the old wait only hears how the run ended.
         (await Bridge(b => b.CancelAsync(Cancel(r, Caller()), default))).Value!.Decision
             .Should().BeOfType<InternalCellDecision.Halt>();
         (await ActiveAsync(Caller())).Runs.Should().BeEmpty();
@@ -329,7 +329,9 @@ public class DesktopRequirementsBridgeTests
             RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
             WaitId = wait.WaitId, Choice = P.ChoiceAnswer,
         }, default));
-        late.StatusCode.Should().Be(409);
+        late.Ok.Should().BeTrue(late.Error);
+        late.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        late.Value.EndedByCell.Should().BeTrue();
 
         var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
         {
@@ -337,6 +339,7 @@ public class DesktopRequirementsBridgeTests
         }, default));
         events.Value!.Events.Select(e => e.Kind).Should().ContainInOrder(DesktopRunEventKinds.Cancelled, DesktopRunEventKinds.RunFinished);
         events.Value.Events.Last().Outcome.Should().Be("cancelled");
+        events.Value.Events.Should().NotContain(e => e.Choice == P.ChoiceAnswer, "the late answer changes nothing");
     }
 
     [TestCase("/Users/me/code/app")]

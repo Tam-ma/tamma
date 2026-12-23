@@ -41,6 +41,12 @@ public static class DesktopStepMailbox
     /// <summary>Workflow-instance property: the run's clarifying round (shown by <c>/workflows/active</c>).</summary>
     public const string RoundProperty = "Tamma:BrainCell:Round";
 
+    /// <summary>
+    /// Workflow-instance property: <c>"true"</c> while no wait opened since the last one ran out of time. A run that
+    /// ends with it was ended by the cell, not by a receipt or an answer.
+    /// </summary>
+    public const string RanOutProperty = "Tamma:BrainCell:RanOut";
+
     /// <summary>Workflow input: the validated wire <c>run_context</c> JSON (absent when the start named none).</summary>
     public const string InputRunContext = "runContextJson";
 

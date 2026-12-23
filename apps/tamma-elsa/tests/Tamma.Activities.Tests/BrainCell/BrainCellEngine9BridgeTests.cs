@@ -302,6 +302,27 @@ public class BrainCellEngine9BridgeTests
         (events.Value!.Events.Last().Outcome, events.Value.Events.Last().ReasonCode).Should().Be(("not_delivered", "undo_failed"));
     }
 
+    /// <summary>The same kind of ending, once from a receipt and once because no client came back.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task An_ending_says_whether_the_cell_made_it(bool expires)
+    {
+        await PlanAsync(S("look"), Git("send", "push", """ "routes": {"denied": {"goto": "u"}} """), S("u", """ "only_on_fail": true """));
+        var undo = await _cell.NextAsync(await _cell.NextAsync(await StartAsync(), "look", Receipt()), "send", No);
+        Task<BrainCellResult<InternalCellDirectiveResponse>> Resume(bool expired) => _cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(Pool), ElsaInstanceId = undo.ElsaInstanceId, BookmarkToken = undo.BookmarkToken,
+            ResumeState = ResumeState.Suspended, Expired = expired,
+        }, default));
+
+        var ended = expires ? (await Resume(true)).Value! : await _cell.NextAsync(undo, "u", Receipt(status: ReceiptStatus.Failed));
+        foreach (var at in new[] { ended, (await Resume(false)).Value! })
+        {
+            at.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
+            at.EndedByCell.Should().Be(expires ? true : null);
+        }
+    }
+
     [Test]
     public async Task A_child_that_gave_up_without_a_refusal_still_takes_its_route()
     {

@@ -34,6 +34,9 @@ public sealed record BrainCellResult<T>(T? Value, int StatusCode, string? Error,
 
     /// <summary>503 <c>flow_unavailable</c>: this cell has no valid version of the flow (<see cref="BrainFlowReasons"/> says why).</summary>
     public static BrainCellResult<T> FlowUnavailable(string reason) => new(default, 503, "flow_unavailable", Reason: reason);
+
+    /// <summary>503 <c>subflow_unavailable</c>: the same, for a flow that the flow runs.</summary>
+    public static BrainCellResult<T> SubFlowUnavailable(string reason) => new(default, 503, "subflow_unavailable", Reason: reason);
 }
 
 /// <summary>The operations a tamma-brain cell serves (<c>/internal/brain/v1/*</c>).</summary>
@@ -859,7 +862,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (state!.Status == WorkflowStatus.Finished)
                 {
                     await ResendEndEventsAsync(state, ct).ConfigureAwait(false);
-                    if (IsReplayableEnding(directive))
+                    // A resume asks where the run stands and brings nothing new, so it always hears how the run ended.
+                    if (IsReplayableEnding(directive) || HasEnding(state))
                         return await RespondAsync(client!, state, ct).ConfigureAwait(false);
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
                 }
@@ -919,7 +923,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (state!.Status == WorkflowStatus.Finished)
             {
                 await ResendEndEventsAsync(state, ct).ConfigureAwait(false);
-                if (IsReplayableEnding(directive))
+                if (IsReplayableEnding(directive) || EndedByCell(state))
                     return await RespondAsync(client!, state, ct).ConfigureAwait(false);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
             }
@@ -998,6 +1002,17 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         => directive is { ReplayEnding: true }
             or { Kind: DesktopDirectiveKinds.Halt, ReasonCode: "wait_expired" or "run_expired" }
             or { Kind: DesktopDirectiveKinds.Escalate, ReasonCode: CatalogFlowPolicy.ReasonUndoFailed };
+
+    /// <summary>The run is finished and says how. A faulted run does not, nor does one whose cancel stopped half way.</summary>
+    private static bool HasEnding(WorkflowState state)
+        => IsCancelledRun(state) || IsParkedExpiredRun(state)
+           || (state is { Status: WorkflowStatus.Finished, SubStatus: WorkflowSubStatus.Finished, Incidents.Count: 0 }
+               && DesktopDirectiveKinds.IsTerminal(DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))?.Kind));
+
+    /// <summary>The cell ended the run, so no receipt or answer with this ending is on its way to the client.</summary>
+    private static bool EndedByCell(WorkflowState state)
+        => IsCancelledRun(state) || IsParkedExpiredRun(state)
+           || (HasEnding(state) && PropString(state, DesktopStepMailbox.RanOutProperty) == "true");
 
     // ── run / stage events (owning seat only) ───────────────────────────
 
@@ -2487,7 +2502,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 _logger.LogError("Brain cell cannot start {Flow}: no runnable {Sub} version in {Range}", flow.Row!.DefinitionId, subId, range);
                 return (pins, sub is { Row: null }
                     ? BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(sub.RequiresEngine)
-                    : BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "subflow_unavailable"));
+                    : BrainCellResult<InternalCellDirectiveResponse>.SubFlowUnavailable(_flowStore.ReasonFor(subId)));
             }
             var (below, unavailable) = exact is null
                 ? (new Dictionary<string, PinnedSubflow>(), null)
@@ -2705,6 +2720,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             WorkflowVersion = WorkflowVersionOf(state),
             PackVersion = PackVersionOf(state),
             Decision = decision,
+            EndedByCell = EndedByCell(state) ? true : null,
             RunContext = RunContextOf(state),
             WorkflowId = PropString(state, PropWorkflowId) is { Length: > 0 } wfId ? wfId : null,
             FlowId = PropString(state, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,

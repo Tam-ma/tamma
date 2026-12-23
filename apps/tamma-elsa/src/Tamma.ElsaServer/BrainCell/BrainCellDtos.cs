@@ -2311,6 +2311,14 @@ public sealed class InternalCellDirectiveResponse
     [JsonPropertyName("pack_version")] public required string PackVersion { get; init; }
     [JsonPropertyName("decision")] public required InternalCellDecision Decision { get; init; }
 
+    /// <summary>
+    /// With an ending only, and only ever true: the cell ended the run (a cancel of it or its parent, a wait or step that
+    /// ran out of time, the cell's deadline). Left out, a receipt or an answer ended it, or the cell does not know.
+    /// </summary>
+    [JsonPropertyName("ended_by_cell")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? EndedByCell { get; init; }
+
     /// <summary>On the answer to a start only: whether the run can change something outside its own worktree (<see cref="BrainFlowFacts"/>).</summary>
     [JsonPropertyName("delivers_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

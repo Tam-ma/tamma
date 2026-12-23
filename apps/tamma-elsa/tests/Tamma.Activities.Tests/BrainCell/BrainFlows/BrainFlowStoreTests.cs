@@ -691,7 +691,8 @@ public class BrainFlowStoreTests
     {
         Publish(1, Entry(Loop("1.0.0", calls: "^1.0.0")));
         await BootAsync();
-        (await StartAsync()).Error.Should().Be("subflow_unavailable");
+        var refused = await StartAsync();
+        (refused.StatusCode, refused.Error, refused.Reason).Should().Be((503, "subflow_unavailable", BrainFlowReasons.NotInStore));
 
         Publish(2, Entry(Loop("1.0.0", calls: "^1.0.0")), Entry(Sample("sample-limits", "1.0.0")), Entry(Sample("sample-limits", "1.1.0")));
         await CheckAsync();
