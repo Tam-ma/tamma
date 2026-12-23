@@ -61,6 +61,28 @@ public class BrainCellReviseDeliveryTests
     }
 
     [Test]
+    public void An_approval_the_first_delivery_needed_is_asked_for_again()
+    {
+        static string[] Between(string first, string[] rest) => new[] { S("fix"), first }.Concat(rest.Skip(1)).ToArray();
+        var gate = Gate("ok");
+        Refused(OnlyAPerson, Loops, Between(gate, Delivery()));
+        Refused(OnlyAPerson, Loops, Between(gate, Delivery(before: Gate("sure"))));
+        Refused(OnlyAPerson, Loops, Between(S("note", """ "human_approval_action": "ship" """), Delivery()));
+        const string inputs = Loops + """, "inputs": {"size": ["small", "large"]} """;
+        Refused(OnlyAPerson, inputs, Between(Gate("ok", """ "when": [{"input": "size", "in": ["large"]}] """), Delivery()));
+
+        Accepted(Loops, Delivery(before: gate));
+        Accepted(Loops, Between(gate, Delivery(back: Back.Replace("\"verify\"", "\"ok\""))));
+        Accepted(Loops, Delivery(back: Back + """, "human_approval_action": "ship" """));
+        // Questions are no approval.
+        var asking = Between(Gate("ask", """ "questions_from": {"stage": "fix", "field": "questions"}, "reads_stages": ["fix"] """), Delivery());
+        asking[0] = S("fix", """ "output": {"local": {"questions": {"max_items": 5}}} """);
+        Accepted(Loops, asking);
+        // Only the merge needed this one, and it needs it again.
+        Accepted(Loops, S("fix"), Verify, Review, Git("push", "push"), gate, Git("merge", "merge_pull_request", Back));
+    }
+
+    [Test]
     public void Nothing_else_that_changes_something_may_be_on_the_way()
     {
         var tell = Call("tell", """ "type": "tracker_action", "key": "tracker.issue.comment", "params": {"items": {"from": "fix.items"}} """, """ "reads_stages": ["fix"] """);

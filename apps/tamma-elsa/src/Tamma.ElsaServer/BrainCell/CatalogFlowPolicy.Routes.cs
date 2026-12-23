@@ -949,14 +949,28 @@ public static partial class CatalogFlowPolicy
         /// <summary>
         /// <c>revise</c> on a push, a pull request or a merge means: the change is no longer the verified one, so
         /// nothing was done outside. The run may go back on its own (the loop has a max) when it cannot come to a
-        /// push, a pull request or a merge again before a verification and a review have passed.
+        /// push, a pull request or a merge again before a verification and a review have passed, and every approval
+        /// the first one needed is asked for again.
         /// </summary>
         private bool MayReviseDelivery(int index)
             => _split[index].OnlyRevise is { Count: > 0 } back && _changes[index] == StageChange.Delivery
-               && back.All(to => PassesFirst(to, Verifies) && PassesFirst(to, Reviews));
+               && back.All(to => PassesFirst(to, Verifies) && PassesFirst(to, Reviews) && AsksAgain(to));
 
         private bool PassesFirst(int start, Func<CatalogStageSpec, bool> check)
             => !Walk(start, at => check(_stages[at]) ? _split[at].Unasked.Intersect(_split[at].NotPassed) : _split[at].Unasked).Any(at => at != TheEnd && _changes[at] == StageChange.Delivery);
+
+        /// <summary>
+        /// A push, pull request or merge that no run comes to without an approval cannot be reached without it from
+        /// <paramref name="start"/> either. A <c>when</c> that leaves the approval out does so both times.
+        /// </summary>
+        private bool AsksAgain(int start)
+            => Enumerable.Range(0, _stages.Count).Where(i => _stages[i] is { RequiresApproval: true, QuestionsFrom: null }).All(approval =>
+            {
+                var unapproved = _stages[approval].IsGate ? _split[approval].NotApproved : _split[approval].NotRan;
+                var first = Walk(Entry, at => at == approval ? unapproved : Edges[at], skips: at => at != approval);
+                var again = Walk(start, at => at == approval ? _split[at].Unasked.Intersect(unapproved) : _split[at].Unasked, skips: at => at != approval);
+                return !again.Any(at => at != TheEnd && at != approval && _changes[at] == StageChange.Delivery && !first.Contains(at));
+            });
 
         /// <summary>Doing it again on that way does no harm.</summary>
         private bool IsRedoable(int index) => _changes[index] is StageChange.Commit or StageChange.Delivery;

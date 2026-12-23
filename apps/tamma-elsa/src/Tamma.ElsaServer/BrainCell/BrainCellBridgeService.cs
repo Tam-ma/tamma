@@ -1003,14 +1003,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
             .ConfigureAwait(false);
         if (error is not null) return BrainCellResult<RunEventsResponse>.Fail(error.Value.Status, error.Value.Code);
-        if (DesktopEventLedger.TryReadEvents(state!, request.AfterSeq) is not { } stored)
-        {
-            _logger.LogError("Brain cell cannot read the stored events of instance {InstanceId}", state!.Id);
-            return BrainCellResult<RunEventsResponse>.Fail(500, "events_unreadable");
-        }
+        // The run may never have another event, so this is an answer and not an error. What is stored stays as it is.
+        var stored = DesktopEventLedger.TryReadEvents(state!, request.AfterSeq);
+        if (stored is null) _logger.LogError("Brain cell cannot read the stored events of instance {InstanceId}", state!.Id);
         await ResendEndEventsAsync(state!, ct).ConfigureAwait(false);
 
-        var events = stored
+        var events = (stored ?? new())
             .Select(e => new RunEventDto
             {
                 Seq = e.Seq,
@@ -1041,7 +1039,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             FlowId = PropString(state!, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,
             FlowVersion = PropString(state!, DesktopStepMailbox.FlowVersionProperty) is { Length: > 0 } flowVersion ? flowVersion : null,
             Events = events,
-            HistoryIncomplete = DesktopEventLedger.IsHistoryIncomplete(state!) ? true : null,
+            HistoryIncomplete = stored is null || DesktopEventLedger.IsHistoryIncomplete(state!) ? true : null,
             RunContext = RunContextOf(state!),
         });
     }

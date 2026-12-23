@@ -131,7 +131,7 @@ public class BrainCellRunLoadTests
     {
         (await EventsAsync()).HistoryIncomplete.Should().BeNull();
         await StoreAsync(stored);
-        (await Calls(Caller(Pool), _at.ElsaInstanceId)["events"]()).Should().Be((false, 500, "events_unreadable"));
+        await NothingToShowAsync(stored);
 
         (await Calls(Caller(Pool), _at.ElsaInstanceId)["next-step"]()).Ok.Should().BeTrue("the run itself goes on");
         Kept("").Should().Be(stored);
@@ -147,6 +147,19 @@ public class BrainCellRunLoadTests
         (await Calls(Caller(Pool), _at.ElsaInstanceId)["cancel"]()).Ok.Should().BeTrue();
         (Kept(""), Kept(":2")).Should().Be((stored, "broken again"));
         (await EventsAsync()).Events.Last().Kind.Should().Be(DesktopRunEventKinds.RunFinished);
+
+        // A finished run has no next event: it gives the same answer each time.
+        await StoreAsync(stored);
+        await NothingToShowAsync(stored);
+        await NothingToShowAsync(stored);
+
+        async Task NothingToShowAsync(string text)
+        {
+            var nothing = await EventsAsync();
+            nothing.Events.Should().BeEmpty();
+            nothing.HistoryIncomplete.Should().BeTrue();
+            DesktopStepMailbox.ExtractString((await _cell.ExportStateAsync(_at.ElsaInstanceId)).Properties[DesktopStepMailbox.EventsProperty]).Should().Be(text);
+        }
 
         string? Kept(string suffix) => DesktopStepMailbox.ExtractString(
             _cell.ExportStateAsync(_at.ElsaInstanceId).GetAwaiter().GetResult().Properties[DesktopStepMailbox.UnreadableEventsProperty + suffix]);

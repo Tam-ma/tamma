@@ -206,14 +206,13 @@ Next-step, respond, resume, events and cancel load the run first.
 |---|---|
 | `404 unknown_instance` | The run does not exist, or it is another tenant's, seat's or pool's. The client may let it go. |
 | `503 instance_unavailable` | The run could not be loaded right now, for example because the database did not answer. Nothing was changed; ask again. The cell logs why. |
-| `500 events_unreadable` | `/workflows/events` only: the stored events cannot be read. The run itself goes on. |
 
 A child that cannot be loaded gives the same `503` when its parent takes in its result or expires.
 
-An event list that cannot be read is never overwritten. When the run's next event comes, the cell sets the unreadable
-list aside as it is, logs an error without its content, and goes on in a new list. From then on `/workflows/events`
-answers `200` with `"history_incomplete": true`, and the new list starts with the event `run.history_incomplete`. The
-event numbers go on from the last one that can still be seen.
+An event list that cannot be read is never overwritten. `/workflows/events` then answers `200` with no events and
+`"history_incomplete": true`, also for a run that has ended. When the run's next event comes, the cell sets the
+unreadable list aside as it is, logs an error without its content, and goes on in a new list. The answer keeps
+`"history_incomplete": true`, and the new list starts with the event `run.history_incomplete`. The event numbers go on from the last one that can still be seen.
 
 ### `POST /workflows/cancel`
 
