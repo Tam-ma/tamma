@@ -91,6 +91,22 @@ public sealed class StatusSourceLinksTests
         (await Read("event", hidden.Id.ToString())).Should().BeNull("the person may not see that repository");
     }
 
+    [Test]
+    public async Task An_answer_has_the_reason_only_for_a_person_who_may_see_the_decision()
+    {
+        _outbox.Setup(o => o.GetDecisionReasonsAsync(TenantId, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, string> { ["d-1"] = "The plan covers it." });
+        Add("APPROVAL.PROVIDED", """{"repository":"acme/shop","issueId":"acme/shop#7"}""", """{"reason":"model-decision","transcript":"d-1"}""");
+        const string question = "what is the status of everything?";
+        async Task<string> Texts(Guid person) => string.Join("\n", (await Gatherer().GatherAsync(
+            Guid.NewGuid(), new StatusAnswerRequest(TenantId, person, Guid.NewGuid(), question), StatusAnswerFlowSelector.Classify(question),
+            Enum.GetValues<StatusSourceKind>(), attempt: 1)).Sources.Select(s => s.Summary));
+
+        (await Texts(UserId)).Should().Contain("Decided by the Orchestrator: The plan covers it.");
+        (await Texts(Guid.NewGuid())).Should().NotContain("Orchestrator", "this person may not read the repository");
+        (await Texts(Guid.Empty)).Should().Contain("Decided by the Orchestrator.").And.NotContain("The plan covers it.");
+    }
+
     private LiveStatusAnswerSourceGatherer Gatherer()
     {
         var access = new Mock<IRepoAccessEvaluator>();
