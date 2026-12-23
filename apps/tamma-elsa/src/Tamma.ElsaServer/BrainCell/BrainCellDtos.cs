@@ -1209,7 +1209,7 @@ public sealed class ActiveRunDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ActiveRunDto>? Children { get; init; }
 
-    /// <summary>While a <c>sub_flow</c> stage runs its child: where that child stands, until it ends. With <c>for_each</c>: every child of the round, ended ones too.</summary>
+    /// <summary>While waiting for children, whatever kind of stage started them: what each unfinished one is doing. With <c>for_each</c>: every child of the round, ended ones too.</summary>
     [JsonPropertyName("child_states")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ChildStateDto>? ChildStates { get; init; }
@@ -1861,7 +1861,7 @@ public sealed class InternalChildSpawn
     public string? Target { get; init; }
 }
 
-/// <summary>What a child of a <c>sub_flow</c> stage is doing. <c>ended</c> only in a stage with <c>for_each</c>.</summary>
+/// <summary>What a child is doing. <c>ended</c> only in a stage with <c>for_each</c>.</summary>
 [JsonConverter(typeof(SnakeCaseEnumConverter<ChildRunState>))]
 public enum ChildRunState { Running, WaitingForPerson, Ended }
 

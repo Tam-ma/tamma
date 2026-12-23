@@ -1084,7 +1084,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             Decision = decision,
             ChildInstanceIds = waitingFor == "children" ? directive.ChildInstanceIds?.ToList() : null,
             Children = children,
-            ChildStates = directive.SubFlow ? childStates : null,
+            ChildStates = childStates,
             Round = (uint)Math.Max(0, round),
             BookmarkToken = directive.BookmarkId,
             RunContext = context,
