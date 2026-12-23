@@ -209,7 +209,7 @@ public class OnboardingWriteEndpointsTests
         var installs = new RecordingInstallationRepo();
         installs.Installs.Add(Install(tenant, InstallationId, (RepoIdWeb, "acme/web", false)));
         var repos = new Mock<IRepoAccessRepository>();
-        repos.Setup(r => r.ConnectRepoAsync(tenant, "github", RepoIdWeb.ToString(), "acme/web", null, It.IsAny<CancellationToken>()))
+        repos.Setup(r => r.ConnectRepoAsync(tenant, "github", RepoIdWeb.ToString(), "acme/web", null, RepoNameSource.Webhook, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new RepoConnection(new RegisteredRepo { RepoFullName = "acme/web" }, false, null));
         var access = new Tamma.Api.Services.Access.RepoAccessService(
             repos.Object, new Tamma.Api.Services.Access.UserRepoScopeCache(TimeProvider.System), new RecordingEventRepo(),

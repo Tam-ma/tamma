@@ -8,7 +8,9 @@ A repository is registered for access rules when it is connected through the Git
 
 Tamma knows a repository by GitHub's id. After a rename or a transfer within the same organization's installations it keeps its visibility and its grants. Documents, tasks and runs saved under an earlier name follow the same rules. If another repository takes that earlier name, records that hold only the name are shown to people who may read both.
 
-**One-time setting:** in the GitHub App's settings, under "Subscribe to events", tick **Repository**. Without it, a new name arrives only when the repository is connected again.
+Every webhook GitHub sends about a repository (an issue, a pull request, a push, a workflow run) carries that id and the current name, so Tamma follows a new name from the first one that arrives. It also registers a repository whose registration failed. A name the repository had before is never put back by an old or repeated webhook.
+
+**Optional setting:** in the GitHub App's settings, under "Subscribe to events", tick **Repository**. A new name then arrives right away instead of with the next webhook, and a repository that takes back a name it had before is shown under it.
 
 ## Issue comments
 

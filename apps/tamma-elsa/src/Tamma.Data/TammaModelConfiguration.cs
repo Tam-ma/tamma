@@ -401,7 +401,9 @@ internal static class TammaModelConfiguration
 
             entity.HasIndex(e => new { e.TenantId, e.PlatformKind, e.RepoFullName }).IsUnique();
             entity.HasIndex(e => new { e.TenantId, e.RepoFullName });
-            entity.HasIndex(e => new { e.TenantId, e.PlatformKind, e.ExternalId });
+            entity.HasIndex(e => new { e.TenantId, e.PlatformKind, e.ExternalId })
+                .IsUnique()
+                .HasFilter("\"ExternalId\" IS NOT NULL AND \"ExternalId\" <> ''");
 
             entity.HasOne(e => e.Tenant)
                 .WithMany()

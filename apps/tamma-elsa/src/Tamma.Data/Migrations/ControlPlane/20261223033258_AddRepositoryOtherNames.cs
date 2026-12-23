@@ -5,61 +5,106 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Tamma.Data.Migrations.ControlPlane
 {
     /// <summary>
-    /// The names a repository had before, and a row for every repository already connected through GitHub.
-    /// IF NOT EXISTS for the reason in <see cref="AddKeptPrompts"/>.
+    /// The names a repository had before, one row for each of the platform's ids, and a row for every
+    /// repository already connected through GitHub. IF NOT EXISTS for the reason in <see cref="AddKeptPrompts"/>.
     /// </summary>
     public partial class AddRepositoryOtherNames : Migration
     {
         /// <summary>
-        /// Registers the connected repositories that have no row. Existing rows keep their visibility: one
-        /// without GitHub's id gets it by name (the restricted one, when names differ only in case), and one
-        /// connected under another name keeps both names. Changes nothing the second time.
+        /// Rows with the same id become one: the restricted one when they differ, with all their names. Rows
+        /// that are equally visible keep the grants that both have, at the lower level.
         /// </summary>
-        public const string RegisterConnectedSql = """
-            WITH connected AS (
-                SELECT DISTINCT ON (i."TenantId", r."RepoId")
-                    i."TenantId", r."RepoId"::text AS external_id, r."RepoFullName" AS name
-                FROM github_installation_repos r
-                JOIN github_installations i ON i."Id" = r."InstallationEntityId"
-                WHERE i."TenantId" IS NOT NULL AND r."IsActive"
-                ORDER BY i."TenantId", r."RepoId", r."UpdatedAt" DESC
-            ), matched AS (
-                SELECT DISTINCT ON (c."TenantId", c.external_id) p."Id", c.external_id
-                FROM connected c
-                JOIN repositories p ON p."TenantId" = c."TenantId" AND p."PlatformKind" = 'github'
-                    AND lower(p."RepoFullName") = lower(c.name) AND coalesce(p."ExternalId", '') = ''
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM repositories o
-                    WHERE o."TenantId" = c."TenantId" AND o."PlatformKind" = 'github' AND o."ExternalId" = c.external_id)
-                ORDER BY c."TenantId", c.external_id, (p."Visibility" = 'restricted') DESC, p."Id"
-            )
-            UPDATE repositories p SET "ExternalId" = m.external_id, "UpdatedAt" = now()
-            FROM matched m WHERE p."Id" = m."Id";
+        private const string MergeSql = """
+            DO $$
+            DECLARE
+                kept repositories%ROWTYPE;
+                twin repositories%ROWTYPE;
+            BEGIN
+                LOOP
+                    SELECT r.* INTO kept FROM repositories r
+                    WHERE coalesce(r."ExternalId", '') <> '' AND EXISTS (
+                        SELECT 1 FROM repositories o
+                        WHERE o."TenantId" = r."TenantId" AND o."PlatformKind" = r."PlatformKind" AND o."ExternalId" = r."ExternalId" AND o."Id" <> r."Id")
+                    ORDER BY (r."Visibility" = 'restricted') DESC, r."UpdatedAt" DESC, r."Id"
+                    LIMIT 1;
+                    EXIT WHEN NOT FOUND;
 
-            UPDATE repositories p SET "OtherNames" = p."OtherNames" || c.names, "UpdatedAt" = now()
-            FROM (
-                SELECT p2."Id", array_agg(DISTINCT lower(r."RepoFullName")) AS names
-                FROM github_installation_repos r
-                JOIN github_installations i ON i."Id" = r."InstallationEntityId"
-                JOIN repositories p2 ON p2."TenantId" = i."TenantId" AND p2."PlatformKind" = 'github' AND p2."ExternalId" = r."RepoId"::text
-                WHERE r."IsActive" AND lower(r."RepoFullName") <> lower(p2."RepoFullName")
-                    AND NOT lower(r."RepoFullName") = ANY (p2."OtherNames")
-                GROUP BY p2."Id"
-            ) c
-            WHERE p."Id" = c."Id";
+                    FOR twin IN SELECT o.* FROM repositories o
+                        WHERE o."TenantId" = kept."TenantId" AND o."PlatformKind" = kept."PlatformKind" AND o."ExternalId" = kept."ExternalId" AND o."Id" <> kept."Id"
+                    LOOP
+                        IF twin."Visibility" = kept."Visibility" THEN
+                            DELETE FROM repo_access_grants g WHERE g."RepositoryId" = kept."Id" AND NOT EXISTS (
+                                SELECT 1 FROM repo_access_grants t WHERE t."RepositoryId" = twin."Id"
+                                    AND t."UserId" IS NOT DISTINCT FROM g."UserId" AND t."TeamId" IS NOT DISTINCT FROM g."TeamId");
+                            UPDATE repo_access_grants g SET "AccessLevel" = t."AccessLevel", "UpdatedAt" = now()
+                            FROM repo_access_grants t
+                            WHERE g."RepositoryId" = kept."Id" AND t."RepositoryId" = twin."Id"
+                                AND t."UserId" IS NOT DISTINCT FROM g."UserId" AND t."TeamId" IS NOT DISTINCT FROM g."TeamId"
+                                AND array_position(ARRAY['read','contribute','admin'], t."AccessLevel"::text)
+                                    < array_position(ARRAY['read','contribute','admin'], g."AccessLevel"::text);
+                        END IF;
+                        UPDATE repositories r SET
+                            "OtherNames" = ARRAY(
+                                SELECT DISTINCT n FROM unnest(r."OtherNames" || twin."OtherNames" || lower(twin."RepoFullName")) n
+                                WHERE n <> lower(r."RepoFullName")),
+                            "DeletedAt" = CASE WHEN twin."DeletedAt" IS NULL THEN NULL ELSE r."DeletedAt" END,
+                            "UpdatedAt" = now()
+                        WHERE r."Id" = kept."Id";
+                        DELETE FROM repositories r WHERE r."Id" = twin."Id";
+                    END LOOP;
+                END LOOP;
+            END $$;
+            """;
 
-            INSERT INTO repositories ("Id", "TenantId", "PlatformKind", "RepoFullName", "ExternalId", "Visibility", "CreatedAt", "UpdatedAt")
-            SELECT DISTINCT ON (i."TenantId", r."RepoId")
-                gen_random_uuid(), i."TenantId", 'github', r."RepoFullName", r."RepoId"::text, 'tenant', now(), now()
-            FROM github_installation_repos r
-            JOIN github_installations i ON i."Id" = r."InstallationEntityId"
-            WHERE i."TenantId" IS NOT NULL AND r."IsActive"
-                AND NOT EXISTS (
-                    SELECT 1 FROM repositories p
-                    WHERE p."TenantId" = i."TenantId" AND p."PlatformKind" = 'github'
-                        AND (p."ExternalId" = r."RepoId"::text OR lower(p."RepoFullName") = lower(r."RepoFullName")))
-            ORDER BY i."TenantId", r."RepoId", r."UpdatedAt" DESC
-            ON CONFLICT DO NOTHING;
+        /// <summary>
+        /// Registers the connected repositories one by one, as <c>RepoAccessRepository.ConnectRepoAsync</c>
+        /// does: found by GitHub's id, else by name on a row without one (the restricted row first); a row of
+        /// another repository gives the name up and keeps it among its other names. No visibility changes.
+        /// </summary>
+        private const string RegisterConnectedSql = """
+            DO $$
+            DECLARE
+                c record;
+                found_id uuid;
+            BEGIN
+                FOR c IN
+                    SELECT * FROM (
+                        SELECT DISTINCT ON (i."TenantId", r."RepoId")
+                            i."TenantId" AS tenant_id, r."RepoId"::text AS external_id, r."RepoFullName" AS name, r."UpdatedAt" AS updated_at
+                        FROM github_installation_repos r
+                        JOIN github_installations i ON i."Id" = r."InstallationEntityId"
+                        WHERE i."TenantId" IS NOT NULL AND r."IsActive"
+                        ORDER BY i."TenantId", r."RepoId", r."UpdatedAt" DESC
+                    ) latest ORDER BY updated_at, external_id
+                LOOP
+                    SELECT r."Id" INTO found_id FROM repositories r
+                    WHERE r."TenantId" = c.tenant_id AND r."PlatformKind" = 'github'
+                        AND (r."ExternalId" = c.external_id OR (coalesce(r."ExternalId", '') = '' AND lower(r."RepoFullName") = lower(c.name)))
+                    ORDER BY (r."ExternalId" IS NOT DISTINCT FROM c.external_id) DESC, (r."DeletedAt" IS NULL) DESC,
+                        (r."Visibility" = 'restricted') DESC, r."Id"
+                    LIMIT 1;
+
+                    UPDATE repositories r SET
+                        "OtherNames" = CASE WHEN lower(c.name) = ANY (r."OtherNames") THEN r."OtherNames" ELSE r."OtherNames" || lower(c.name) END,
+                        "RepoFullName" = left(r."RepoFullName", 222) || '~' || replace(r."Id"::text, '-', ''),
+                        "UpdatedAt" = now()
+                    WHERE r."TenantId" = c.tenant_id AND r."PlatformKind" = 'github'
+                        AND lower(r."RepoFullName") = lower(c.name) AND r."Id" IS DISTINCT FROM found_id;
+
+                    IF found_id IS NULL THEN
+                        INSERT INTO repositories ("Id", "TenantId", "PlatformKind", "RepoFullName", "ExternalId", "Visibility", "CreatedAt", "UpdatedAt")
+                        VALUES (gen_random_uuid(), c.tenant_id, 'github', c.name, c.external_id, 'tenant', now(), now());
+                    ELSE
+                        UPDATE repositories r SET
+                            "OtherNames" = CASE
+                                WHEN lower(r."RepoFullName") = lower(c.name) THEN r."OtherNames"
+                                WHEN right(r."RepoFullName", 33) = '~' || replace(r."Id"::text, '-', '') THEN array_remove(r."OtherNames", lower(c.name))
+                                ELSE array_append(array_remove(array_remove(r."OtherNames", lower(c.name)), lower(r."RepoFullName")), lower(r."RepoFullName")) END,
+                            "RepoFullName" = c.name, "ExternalId" = c.external_id, "DeletedAt" = NULL, "UpdatedAt" = now()
+                        WHERE r."Id" = found_id;
+                    END IF;
+                END LOOP;
+            END $$;
             """;
 
         /// <inheritdoc />
@@ -67,10 +112,14 @@ namespace Tamma.Data.Migrations.ControlPlane
         {
             migrationBuilder.Sql("""
                 ALTER TABLE repositories ADD COLUMN IF NOT EXISTS "OtherNames" text[] NOT NULL DEFAULT '{}'::text[];
-                CREATE INDEX IF NOT EXISTS "IX_repositories_TenantId_PlatformKind_ExternalId"
-                    ON repositories ("TenantId", "PlatformKind", "ExternalId");
                 """);
+            migrationBuilder.Sql(MergeSql);
             migrationBuilder.Sql(RegisterConnectedSql);
+            migrationBuilder.Sql("""
+                CREATE UNIQUE INDEX IF NOT EXISTS "IX_repositories_TenantId_PlatformKind_ExternalId"
+                    ON repositories ("TenantId", "PlatformKind", "ExternalId")
+                    WHERE "ExternalId" IS NOT NULL AND "ExternalId" <> '';
+                """);
         }
 
         /// <inheritdoc />

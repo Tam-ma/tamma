@@ -26,7 +26,8 @@ public sealed record UserRepoScope(
     {
         if (!IsTenantMember) return null;
 
-        if (repositoryId is null && !string.IsNullOrWhiteSpace(repoFullName)
+        // An id that is not in the catalogue says nothing; the name still may.
+        if ((repositoryId is not Guid known || !VisibilityByRepoId.ContainsKey(known)) && !string.IsNullOrWhiteSpace(repoFullName)
             && RepoIdsByName.TryGetValue(repoFullName.Trim(), out var ids) && ids.Count > 0)
             return ids.Select(LevelOf).MinBy(RepoAccessLevels.Rank);
         return LevelOf(repositoryId);

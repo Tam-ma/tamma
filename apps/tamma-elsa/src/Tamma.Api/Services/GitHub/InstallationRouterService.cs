@@ -193,9 +193,10 @@ public sealed class InstallationRouterService : IInstallationRouterService
         }
         // A webhook may have listed repositories before the installation had an organization: register those too.
         var known = await _installations.ListReposAsync(stored.Id);
-        await RegisterAsync(stored, known, listed.Concat(known
-            .Where(k => k.IsActive && listed.All(l => l.Id != k.RepoId)).Select(k => (k.RepoId, k.RepoFullName))));
-        foreach (var (repoId, fullName) in listed)
+        var registered = await RegisterAsync(stored, known, listed, source: RepoNameSource.Current);
+        await RegisterAsync(stored, known, known
+            .Where(k => k.IsActive && listed.All(l => l.Id != k.RepoId)).Select(k => (k.RepoId, k.RepoFullName)).ToList());
+        foreach (var (repoId, fullName) in registered)
             await _installations.AddRepoAsync(stored.Id, repoId, fullName);
 
         // Audit findings 008 + 013 — generate the installation API key and
@@ -743,9 +744,7 @@ public sealed class InstallationRouterService : IInstallationRouterService
             return new WebhookResult("repository", action, Skipped: true);
         }
 
-        await RegisterAsync(install, install.Repos, [(repoId, fullName)], FormerName(payload, fullName));
-        await _installations.RenameRepoAsync(install.Id, repoId, fullName);
-        InvalidateInstallationCache(install.InstallationId);
+        await FollowNamesAsync(install, [(repoId, fullName)], RepoNameSource.Rename, FormerName(payload, fullName));
         return new WebhookResult("repository", action, Skipped: false);
     }
 
@@ -759,11 +758,51 @@ public sealed class InstallationRouterService : IInstallationRouterService
 
         var renamed = install.Repos
             .Select(r => (r.RepoId, FullName: $"{login}/{r.RepoFullName[(r.RepoFullName.IndexOf('/') + 1)..]}")).ToList();
-        await RegisterAsync(install, install.Repos, renamed);
-        foreach (var (repoId, fullName) in renamed)
-            await _installations.RenameRepoAsync(install.Id, repoId, fullName);
-        InvalidateInstallationCache(install.InstallationId);
+        await FollowNamesAsync(install, renamed, RepoNameSource.Rename);
         return new WebhookResult("installation_target", action, Skipped: false);
+    }
+
+    /// <inheritdoc />
+    public async Task FollowRepositoriesAsync(string eventType, JsonElement payload, Guid? verifiedTenantId = null)
+    {
+        try
+        {
+            var action = TryGetString(payload, "action");
+            var named = (eventType, action) switch
+            {
+                ("installation", "created") => ReadRepos(payload, "repositories"),
+                ("installation_repositories", "added") => ReadRepos(payload, "repositories_added"),
+                ("installation" or "installation_repositories" or "installation_target", _) or ("repository", "deleted") => [],
+                _ => payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("repository", out var repo)
+                    && TryGetLong(repo, "id") is long id && TryGetString(repo, "full_name") is { } name && !string.IsNullOrWhiteSpace(name)
+                    ? [(id, name)] : [],
+            };
+            if (named.Count == 0 || _repoAccess is null) return;
+            var install = await FindInstallationAsync(payload);
+            // The secret that verified the webhook belongs to one organization: only that one's repositories.
+            if (install?.TenantId is not Guid tenantId || (verifiedTenantId is Guid verified && verified != tenantId)) return;
+            await FollowNamesAsync(install, named, RepoNameSource.Webhook);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The webhook itself still has to be handled, and the next one tries this again.
+            _logger.LogError(ex, "Could not follow the repository names in a {Event} webhook", LogSanitizer.Clean(eventType));
+        }
+    }
+
+    /// <summary>Registers the repositories under these names, then gives the names to the installation's own list.</summary>
+    private async Task FollowNamesAsync(
+        GitHubInstallation install, List<(long Id, string FullName)> repos, RepoNameSource source, string? formerName = null)
+    {
+        var listed = install.Repos.GroupBy(r => r.RepoId).ToDictionary(g => g.Key, g => g.First().RepoFullName);
+        var changed = false;
+        foreach (var (repoId, fullName) in await RegisterAsync(install, install.Repos, repos, formerName, source))
+        {
+            if (!listed.TryGetValue(repoId, out var before) || before == fullName) continue;
+            await _installations.RenameRepoAsync(install.Id, repoId, fullName);
+            changed = true;
+        }
+        if (changed) InvalidateInstallationCache(install.InstallationId);
     }
 
     private async Task<GitHubInstallation?> FindInstallationAsync(JsonElement payload) =>
@@ -803,8 +842,7 @@ public sealed class InstallationRouterService : IInstallationRouterService
     private async Task AddReposAsync(GitHubInstallation install, List<(long Id, string FullName)> repos)
     {
         if (repos.Count == 0) return;
-        await RegisterAsync(install, await _installations.ListReposAsync(install.Id), repos);
-        foreach (var (repoId, fullName) in repos)
+        foreach (var (repoId, fullName) in await RegisterAsync(install, await _installations.ListReposAsync(install.Id), repos))
             await _installations.AddRepoAsync(install.Id, repoId, fullName);
     }
 
@@ -813,16 +851,19 @@ public sealed class InstallationRouterService : IInstallationRouterService
     /// changes: that list still has the name a row without GitHub's id is found by. An installation without
     /// an organization registers when the callback links one.
     /// </summary>
-    private async Task RegisterAsync(
+    /// <returns>The repositories with the name the installation's list should have. That is the one it had
+    /// when the given one was not taken, so a registration that failed is tried again from the same name.</returns>
+    private async Task<List<(long Id, string FullName)>> RegisterAsync(
         GitHubInstallation install, IEnumerable<GitHubInstallationRepo> known,
-        IEnumerable<(long Id, string FullName)> repos, string? formerName = null)
+        List<(long Id, string FullName)> repos, string? formerName = null, RepoNameSource source = RepoNameSource.Webhook)
     {
-        if (_repoAccess is null || install.TenantId is not Guid tenantId) return;
+        if (repos.Count == 0 || _repoAccess is null || install.TenantId is not Guid tenantId) return repos;
         var names = known.GroupBy(r => r.RepoId).ToDictionary(g => g.Key, g => g.First().RepoFullName);
-        var connected = repos.Select(r => new ConnectedRepo(
-            r.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), r.FullName,
-            formerName ?? names.GetValueOrDefault(r.Id))).ToList();
-        if (connected.Count > 0) await _repoAccess.ConnectReposAsync(tenantId, "github", connected);
+        var notTaken = await _repoAccess.ConnectReposAsync(tenantId, "github", repos.Select(r => new ConnectedRepo(
+            IdOf(r.Id), r.FullName, formerName ?? names.GetValueOrDefault(r.Id), source)).ToList());
+        return repos.Select(r => notTaken.Contains(IdOf(r.Id)) && names.TryGetValue(r.Id, out var had) ? (r.Id, had) : r).ToList();
+
+        static string IdOf(long id) => id.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     // ─── Helpers ────────────────────────────────────────────────────────────

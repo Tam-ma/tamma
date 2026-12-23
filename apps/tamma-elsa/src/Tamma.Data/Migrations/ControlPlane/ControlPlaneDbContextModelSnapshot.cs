@@ -3274,7 +3274,9 @@ namespace Tamma.Data.Migrations.ControlPlane
 
                     b.HasIndex("TenantId", "RepoFullName");
 
-                    b.HasIndex("TenantId", "PlatformKind", "ExternalId");
+                    b.HasIndex("TenantId", "PlatformKind", "ExternalId")
+                        .IsUnique()
+                        .HasFilter("\"ExternalId\" IS NOT NULL AND \"ExternalId\" <> ''");
 
                     b.HasIndex("TenantId", "PlatformKind", "RepoFullName")
                         .IsUnique();

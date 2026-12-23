@@ -315,6 +315,18 @@ ON CONFLICT (""TenantId"", ""PlatformKind"", ""RepoFullName"") DO NOTHING;");
     }
 
     [Test]
+    public async Task Registering_by_hand_with_a_known_id_finds_the_same_row()
+    {
+        var tenantId = await SeedTenantAsync(new RegisteredRepo { RepoFullName = "acme/vault", ExternalId = "955", Visibility = "restricted" });
+        await using var db = NewDb();
+
+        await new RepoAccessRepository(db).UpsertRepoAsync(tenantId, "github", "acme/safe", "955", "tenant");
+
+        var row = (await ReposAsync(tenantId)).Should().ContainSingle().Subject;
+        (row.RepoFullName, row.Visibility).Should().Be(("acme/safe", "restricted"));
+    }
+
+    [Test]
     public async Task One_repository_id_has_one_row_in_an_organization()
     {
         var seed = () => SeedTenantAsync(

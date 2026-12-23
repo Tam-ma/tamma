@@ -19,6 +19,10 @@ public sealed class RepoAccessRepository(ControlPlaneDbContext db) : IRepoAccess
             : platformKind.Trim().ToLowerInvariant();
         var trimmedName = repoFullName.Trim();
 
+        if (!string.IsNullOrWhiteSpace(externalId))
+            return (await ConnectAsync(
+                tenantId, normalizedPlatform, externalId.Trim(), trimmedName, null, RepoNameSource.Current, visibility, ct).ConfigureAwait(false)).Repo;
+
         // The platforms compare repository names without case. A saved row that differs only in case is the
         // same repository; of two such rows the current one counts, and a restricted one before an open one.
         var lowered = trimmedName.ToLowerInvariant();
@@ -34,8 +38,6 @@ public sealed class RepoAccessRepository(ControlPlaneDbContext db) : IRepoAccess
         if (existing is not null)
         {
             existing.DeletedAt = null;
-            if (!string.IsNullOrWhiteSpace(externalId))
-                existing.ExternalId = externalId;
             existing.UpdatedAt = now;
             await db.SaveChangesAsync(ct);
             return existing;
@@ -47,7 +49,6 @@ public sealed class RepoAccessRepository(ControlPlaneDbContext db) : IRepoAccess
             TenantId = tenantId,
             PlatformKind = normalizedPlatform,
             RepoFullName = trimmedName,
-            ExternalId = externalId,
             Visibility = visibility,
             CreatedAt = now,
             UpdatedAt = now,
@@ -80,83 +81,134 @@ public sealed class RepoAccessRepository(ControlPlaneDbContext db) : IRepoAccess
             .ToListAsync(ct);
     }
 
-    public async Task<RepoConnection> ConnectRepoAsync(
-        Guid tenantId, string platformKind, string externalId, string repoFullName, string? formerName = null, CancellationToken ct = default)
+    public Task<RepoConnection> ConnectRepoAsync(
+        Guid tenantId, string platformKind, string externalId, string repoFullName, string? formerName = null,
+        RepoNameSource source = RepoNameSource.Webhook, CancellationToken ct = default) =>
+        ConnectAsync(tenantId, platformKind, externalId, repoFullName, formerName, source, "tenant", ct);
+
+    private async Task<RepoConnection> ConnectAsync(
+        Guid tenantId, string platformKind, string externalId, string repoFullName, string? formerName,
+        RepoNameSource source, string visibility, CancellationToken ct)
     {
+        var platform = platformKind.Trim().ToLowerInvariant();
+        var name = repoFullName.Trim();
+        var lowered = name.ToLowerInvariant();
+        var former = formerName?.Trim().ToLowerInvariant() is { Length: > 0 } f && f != lowered ? f : null;
+
+        // Most webhooks bring nothing new, and then nothing is locked.
+        if (await db.RegisteredRepos.AsNoTracking()
+                .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.PlatformKind == platform && r.ExternalId == externalId, ct)
+                .ConfigureAwait(false) is { DeletedAt: null } known)
+        {
+            if (IsFormerName(known)) return new RepoConnection(known, false, null, NameIgnored: true, Changed: false);
+            if (known.RepoFullName == name && (former is null || known.OtherNames.Contains(former)))
+                return new RepoConnection(known, false, null, Changed: false);
+        }
+
         try
         {
-            return await ConnectOnceAsync().ConfigureAwait(false);
+            return await InTurnAsync().ConfigureAwait(false);
         }
         catch (DbUpdateException)
         {
-            // Two deliveries about the same repository at once: the other one's row is there now.
-            foreach (var entry in db.ChangeTracker.Entries<RegisteredRepo>().ToList())
-                entry.State = EntityState.Detached;
-            return await ConnectOnceAsync().ConfigureAwait(false);
+            // An admin registered the same name meanwhile. Its row is there now.
+            return await InTurnAsync().ConfigureAwait(false);
         }
+
+        async Task<RepoConnection> InTurnAsync()
+        {
+            if (!db.Database.IsNpgsql()) return await ConnectOnceAsync().ConfigureAwait(false);
+            return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+                await db.Database.ExecuteSqlRawAsync(
+                    "SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))", [$"repositories:{tenantId:N}"], ct).ConfigureAwait(false);
+                var connection = await ConnectOnceAsync().ConfigureAwait(false);
+                await tx.CommitAsync(ct).ConfigureAwait(false);
+                return connection;
+            }).ConfigureAwait(false);
+        }
+
+        // Rows read earlier in this request may be out of date, and a row that could not be saved must not
+        // be saved with something else later.
+        void Forget()
+        {
+            foreach (var entry in db.ChangeTracker.Entries<RegisteredRepo>().ToList()) entry.State = EntityState.Detached;
+        }
+
+        bool IsFormerName(RegisteredRepo r) =>
+            source != RepoNameSource.Current && !Named(r, lowered) && r.OtherNames.Contains(lowered)
+            && !(source == RepoNameSource.Rename && Named(r, former));
 
         async Task<RepoConnection> ConnectOnceAsync()
         {
-            var platform = platformKind.Trim().ToLowerInvariant();
-            var name = repoFullName.Trim();
-            var lowered = name.ToLowerInvariant();
-            var former = formerName?.Trim().ToLowerInvariant() is { Length: > 0 } f && f != lowered ? f : null;
-            var rows = await db.RegisteredRepos
-                .Where(r => r.TenantId == tenantId && r.PlatformKind == platform
-                            && (r.ExternalId == externalId || r.RepoFullName.ToLower() == lowered || r.RepoFullName.ToLower() == former))
-                .OrderBy(r => r.DeletedAt != null)
-                .ThenByDescending(r => r.Visibility == "restricted")
-                .ToListAsync(ct);
-            bool Named(RegisteredRepo r, string? n) => n is not null && string.Equals(r.RepoFullName, n, StringComparison.OrdinalIgnoreCase);
-
-            var row = rows.FirstOrDefault(r => r.ExternalId == externalId)
-                ?? rows.FirstOrDefault(r => string.IsNullOrEmpty(r.ExternalId) && Named(r, former))
-                ?? rows.FirstOrDefault(r => string.IsNullOrEmpty(r.ExternalId) && Named(r, lowered));
-            var now = DateTime.UtcNow;
-
-            // Another row still has the name: a repository that was renamed or deleted without our hearing of
-            // it. It keeps the name among its other names, so what was saved under it stays as restricted.
-            foreach (var other in rows.Where(r => r != row && Named(r, lowered)))
+            Forget();
+            try
             {
-                AddOtherName(other, lowered);
-                other.RepoFullName = $"{other.RepoFullName}~{other.Id:N}";
-                other.UpdatedAt = now;
-            }
+                var rows = await db.RegisteredRepos
+                    .Where(r => r.TenantId == tenantId && r.PlatformKind == platform
+                                && (r.ExternalId == externalId || r.RepoFullName.ToLower() == lowered || r.RepoFullName.ToLower() == former))
+                    .OrderBy(r => r.DeletedAt != null)
+                    .ThenByDescending(r => r.Visibility == "restricted")
+                    .ToListAsync(ct).ConfigureAwait(false);
 
-            string? renamedFrom = null;
-            var added = row is null;
-            if (row is null)
-            {
-                row = new RegisteredRepo
+                var row = rows.FirstOrDefault(r => r.ExternalId == externalId)
+                    ?? rows.FirstOrDefault(r => string.IsNullOrEmpty(r.ExternalId) && Named(r, former))
+                    ?? rows.FirstOrDefault(r => string.IsNullOrEmpty(r.ExternalId) && Named(r, lowered));
+                if (row is { DeletedAt: null } && row.ExternalId == externalId && IsFormerName(row))
+                    return new RepoConnection(row, false, null, NameIgnored: true, Changed: false);
+                var now = DateTime.UtcNow;
+
+                // Another row still has the name: a repository that was renamed or deleted without our hearing
+                // of it. It keeps the name among its other names, so what was saved under it stays as restricted.
+                foreach (var other in rows.Where(r => r != row && Named(r, lowered)))
                 {
-                    Id = Guid.NewGuid(), TenantId = tenantId, PlatformKind = platform, RepoFullName = name,
-                    ExternalId = externalId, Visibility = "tenant", CreatedAt = now, UpdatedAt = now,
-                };
-                db.RegisteredRepos.Add(row);
-            }
-            else
-            {
-                if (!Named(row, lowered))
-                {
-                    renamedFrom = row.RepoFullName;
-                    // A name set aside above was never the repository's own.
-                    if (!renamedFrom.EndsWith($"~{row.Id:N}", StringComparison.Ordinal)) AddOtherName(row, renamedFrom);
+                    other.OtherNames = With(other.OtherNames, lowered);
+                    other.RepoFullName = $"{other.RepoFullName[..Math.Min(other.RepoFullName.Length, 222)]}~{other.Id:N}";
+                    other.UpdatedAt = now;
                 }
-                if (row.RepoFullName != name || row.ExternalId != externalId || row.DeletedAt is not null) row.UpdatedAt = now;
-                row.RepoFullName = name;
-                row.ExternalId = externalId;
-                row.DeletedAt = null;
+
+                string? renamedFrom = null;
+                var added = row is null;
+                if (row is null)
+                {
+                    row = new RegisteredRepo
+                    {
+                        Id = Guid.NewGuid(), TenantId = tenantId, PlatformKind = platform, RepoFullName = name,
+                        ExternalId = externalId, Visibility = visibility, CreatedAt = now, UpdatedAt = now,
+                    };
+                    db.RegisteredRepos.Add(row);
+                }
+                else
+                {
+                    if (!Named(row, lowered))
+                    {
+                        renamedFrom = row.RepoFullName;
+                        // A name set aside above was never the repository's own.
+                        if (!renamedFrom.EndsWith($"~{row.Id:N}", StringComparison.Ordinal))
+                            row.OtherNames = With(row.OtherNames, renamedFrom);
+                        row.OtherNames = row.OtherNames.Where(n => n != lowered).ToArray();
+                    }
+                    if (row.RepoFullName != name || row.ExternalId != externalId || row.DeletedAt is not null) row.UpdatedAt = now;
+                    row.RepoFullName = name;
+                    row.ExternalId = externalId;
+                    row.DeletedAt = null;
+                }
+                if (former is not null) row.OtherNames = With(row.OtherNames, former);
+                var changed = db.ChangeTracker.Entries<RegisteredRepo>().Any(e => e.State != EntityState.Unchanged);
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                return new RepoConnection(row, added, renamedFrom, Changed: changed);
             }
-            if (former is not null) AddOtherName(row, former);
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-            return new RepoConnection(row, added, renamedFrom);
+            finally
+            {
+                Forget();
+            }
         }
 
-        static void AddOtherName(RegisteredRepo row, string other)
-        {
-            var lower = other.ToLowerInvariant();
-            if (!row.OtherNames.Contains(lower)) row.OtherNames = [.. row.OtherNames, lower];
-        }
+        static bool Named(RegisteredRepo r, string? n) => n is not null && string.Equals(r.RepoFullName, n, StringComparison.OrdinalIgnoreCase);
+
+        static string[] With(string[] names, string other) =>
+            names.Contains(other.ToLowerInvariant()) ? names : [.. names, other.ToLowerInvariant()];
     }
 
     public Task<List<RegisteredRepo>> ListReposByTenantAsync(
