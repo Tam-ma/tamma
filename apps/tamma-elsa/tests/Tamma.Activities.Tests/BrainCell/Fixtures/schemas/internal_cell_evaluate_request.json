@@ -51,6 +51,34 @@
     }
   },
   "definitions": {
+    "AcceptanceCounts": {
+      "description": "Final acceptance counts on an `accept` receipt.",
+      "type": "object",
+      "required": [
+        "criteria",
+        "met",
+        "unmet",
+        "untested"
+      ],
+      "properties": {
+        "criteria": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "met": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "unmet": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "untested": {
+          "type": "integer",
+          "format": "int32"
+        }
+      }
+    },
     "ActionOutcome": {
       "description": "Per-action outcome reported by the client after applying the user's autonomy dial against the requested action's threshold.",
       "oneOf": [
@@ -84,6 +112,17 @@
         "supervised",
         "guided",
         "autonomous"
+      ]
+    },
+    "CallStatus": {
+      "type": "string",
+      "enum": [
+        "done",
+        "needs_approval",
+        "denied",
+        "failed",
+        "skipped",
+        "unknown"
       ]
     },
     "CellPool": {
@@ -130,10 +169,18 @@
         },
         "outcome": {
           "$ref": "#/definitions/ChildOutcome"
+        },
+        "summary_id": {
+          "description": "A random id under which the client keeps what the child wrote; that text never leaves the computer.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
     "DocumentKind": {
+      "description": "Typed artifact kind reported in [`DocumentSummary`].\n\nCanonical role → kind: planner → `plan`, implementer / repairer → `patch`, tester → `test_report`, reviewer → `review`, orchestrator → `summary`.",
       "type": "string",
       "enum": [
         "plan",
@@ -196,6 +243,60 @@
           ]
         }
       ]
+    },
+    "FillReasonCode": {
+      "description": "Why the client could not fill a text or show a wait's questions (the cell's `CatalogFillReasons`), or could not use a step's prompt (Tamma engine 13): a receipt's `reason_code` with `failed`, or a respond's `reason_code` instead of a `choice`. Which codes a step or a wait takes is the cell's to judge; the Full gateway passes every one on.\n\nRead only from a JSON string: a derived reader would also take an object such as `{\"fill_too_long\": null}`.",
+      "oneOf": [
+        {
+          "description": "The filled text is over its cap. It is never cut short.",
+          "type": "string",
+          "enum": [
+            "fill_too_long"
+          ]
+        },
+        {
+          "description": "The client no longer has an output the text needs.",
+          "type": "string",
+          "enum": [
+            "missing_stage_output"
+          ]
+        },
+        {
+          "description": "Engine 13: the step's [`StepExtras::prompt`] could not be filled or used.",
+          "type": "string",
+          "enum": [
+            "prompt.template_invalid"
+          ]
+        }
+      ]
+    },
+    "HygieneCount": {
+      "description": "A non-negative count no larger than [`MAX_HYGIENE_COUNT`].",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 100000.0,
+      "minimum": 0.0
+    },
+    "HygieneCounts": {
+      "description": "Counts per category. Never paths.",
+      "type": "object",
+      "required": [
+        "generated",
+        "local",
+        "secret"
+      ],
+      "properties": {
+        "generated": {
+          "$ref": "#/definitions/HygieneCount"
+        },
+        "local": {
+          "$ref": "#/definitions/HygieneCount"
+        },
+        "secret": {
+          "$ref": "#/definitions/HygieneCount"
+        }
+      },
+      "additionalProperties": false
     },
     "InternalCaller": {
       "description": "Verified caller identity forwarded to the cell.",
@@ -260,6 +361,146 @@
         "blocked"
       ]
     },
+    "RepoOutcome": {
+      "description": "Every step outcome and workflow outcome of both workflows.",
+      "type": "string",
+      "enum": [
+        "staged",
+        "nothing-to-commit",
+        "failed",
+        "clean",
+        "gaps-found",
+        "secret-staged",
+        "secret-tracked",
+        "proposed",
+        "nothing-to-propose",
+        "not-needed",
+        "waiting-approval",
+        "approved",
+        "declined",
+        "applied",
+        "skipped",
+        "committed",
+        "pushed",
+        "not-requested",
+        "blocked-secret",
+        "reported",
+        "fixed",
+        "needs-you",
+        "secret-tracked-rotate"
+      ]
+    },
+    "ReportValue": {
+      "description": "One reported value: a closed id or a SHA-256 (text), a count or a bool. Never free text, a fraction, a list or an object.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RequirementsReceipt": {
+      "description": "`desktop-requirements` step results: `assess` reports `verdict`, `ask` reports `questions`, `incorporate` reports `new_questions`.",
+      "type": "object",
+      "properties": {
+        "cause_unknown": {
+          "description": "`assess`: a bug report whose cause is not known (the run then names `desktop-debug` as `next_workflow_id`).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "new_questions": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "questions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/WaitQuestion"
+          }
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RequirementsVerdict"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "RequirementsVerdict": {
+      "type": "string",
+      "enum": [
+        "proceed",
+        "clarify",
+        "escalate"
+      ]
+    },
+    "ReviewIssueRef": {
+      "description": "One issue a review left open. Each field is optional on the wire, as on the cell: the cell decides what a missing value means.",
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "severity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Role": {
+      "description": "Agent role a step must be executed as.\n\nCovers all 15 canonical roles (Story D15-1) plus the 3 legacy v1/v2 wire roles (`planner`, `implementer`, `repairer`) kept for backward compatibility with v1/v2 workflows and clients. `\"triager\"` and any other unknown role names are rejected on deserialization.",
+      "type": "string",
+      "enum": [
+        "orchestrator",
+        "product_owner",
+        "developer",
+        "devops",
+        "sre",
+        "tester",
+        "architect",
+        "reviewer",
+        "pentester",
+        "tech_writer",
+        "ux_designer",
+        "researcher",
+        "dba",
+        "scrum_master",
+        "support",
+        "planner",
+        "implementer",
+        "repairer"
+      ]
+    },
     "SeatTier": {
       "description": "Commercial seat tier, carried in the verified seat token.",
       "oneOf": [
@@ -287,6 +528,17 @@
         "status"
       ],
       "properties": {
+        "acceptance": {
+          "description": "The `accept` stage's counts, never criterion text (Tamma #732). Passed to the cell as sent.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AcceptanceCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "action_key": {
           "description": "Optional action key associated with `action_outcome` (e.g. `push`, `open_pull_request`, `merge`).",
           "type": [
@@ -305,6 +557,23 @@
             }
           ]
         },
+        "calls": {
+          "description": "Of a step with `after_calls`, and only there (Tamma #803): how each of those calls ended, within [`calls_ok`]. Left out means \"not reported\": any of them may have happened. Passed to the cell unchanged (`400 invalid_calls`, `400 unexpected_calls`).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/StepReceiptCall"
+          }
+        },
+        "changed": {
+          "description": "`sync` stage only: whether the sync changed the branch.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "child_summaries": {
           "description": "Fan-in: verified completion receipts of child sub-workflows spawned by the previous `spawn_sub_workflows` decision.",
           "type": "array",
@@ -312,11 +581,79 @@
             "$ref": "#/definitions/ChildRunSummary"
           }
         },
+        "coding": {
+          "description": "`desktop-coding` stages only (`checks`, `tests_written`, `tests_failed`, `fail_reason`, `red_tests_sha256`, `red_change_reason`). Passed to the cell as sent; the cell checks the values (`400 invalid_receipt`).",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        },
+        "counts": {
+          "description": "`git-commit-push` / `repo-hygiene` counts per category (never paths).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HygieneCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "debug": {
+          "description": "`desktop-debug` stages only. Passed to the cell as sent: the cell keeps only its closed values, ids and counts and refuses the rest (`400 invalid_receipt`). The gateway checks only the workflow and the size.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        },
         "documents": {
           "default": [],
           "type": "array",
           "items": {
             "$ref": "#/definitions/DocumentSummary"
+          }
+        },
+        "executed_role": {
+          "description": "Canonical role admitted on the real AI turn dispatch path (Stories D15-1, D15-2, D15-3); omitted (`None`) on deterministic/bookkeeping steps.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Role"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_untracked": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HygieneCount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hashes": {
+          "description": "Of a step with `hash` (Tamma #800): each hash's name and SHA-256 in lower-case hex, within [`hashes_ok`].",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "items": {
+          "description": "A `for_each` step's targets (Tamma #799), or the fan-in of a stage that runs a flow per target (Tamma #806), and only there. A step lists every target from `target-0` without a gap; an empty list is sent and kept as `[]`, and left out means \"not reported\", which is never a success. A fan-in has one item for each child of the answer it ends, by its `target` (a sequential round only `target-3`, a round that starts again only `target-1` and `target-4`), and only it may fail a child that completed with `merge_conflict`. Passed to the cell unchanged; the cell checks the list (`400 invalid_items`, `400 unexpected_items`).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/StepReceiptItem"
           }
         },
         "lint_passed": {
@@ -331,22 +668,367 @@
             "null"
           ]
         },
+        "outcome": {
+          "description": "`git-commit-push` / `repo-hygiene` step or workflow outcome.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RepoOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason_code": {
+          "description": "With `failed`, on a step with a text to fill (Tamma #803) or a `prompt` (engine 13): why the client did not start it. Only catalog flows take one (`400 invalid_reason_code` otherwise).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FillReasonCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "report": {
+          "description": "Of a step with `output` (Tamma #800): the values it declares, each an id, a count, a bool or a SHA-256. Passed to the cell unchanged within [`report_ok`]; the cell checks them against the step.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/definitions/ReportValue"
+          }
+        },
+        "requirements": {
+          "description": "`desktop-requirements` stages only.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RequirementsReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "description": "The step's result, a closed id the flow routes on (Elsa engine 5, R1): `^[a-z][a-z0-9_-]{0,31}$`. Passed to the cell unchanged; a malformed value is refused (see [`receipt_result_ok`]).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "review_approved": {
           "type": [
             "boolean",
             "null"
           ]
         },
+        "review_issues": {
+          "description": "Review stages: the issues the review left open, as ids and closed values, never text (Tamma #739). Passed to the cell as sent within the cell's limits ([`crate::triage::check_review_issues`]); the cell checks the values.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/ReviewIssueRef"
+          }
+        },
+        "rules_added": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HygieneCount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "status": {
           "$ref": "#/definitions/ReceiptStatus"
+        },
+        "targets": {
+          "description": "Of a step or child with `count_targets`, and only there (Tamma #806): how many targets its output lists. Passed to the cell unchanged within [`targets_ok`] (`400 invalid_targets`, `400 unexpected_targets`); zero, or more than the stage that runs a flow for each takes, fails that stage.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
         },
         "tests_passed": {
           "type": [
             "boolean",
             "null"
           ]
+        },
+        "triage": {
+          "description": "`desktop-triage` stages only: fixed label values (never issue text).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TriageReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "votes": {
+          "description": "Of a step with `seats`, and only there (Tamma #805): how many seats approved, rejected or did not decide, sent with `result`. Passed to the cell unchanged within [`votes_ok`] (`400 invalid_votes`, `400 unexpected_votes`).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StepVotes"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
+    },
+    "StepReceiptCall": {
+      "description": "How one call of a step's `after_calls` ended (Tamma #803). Only `done` counts as done.",
+      "type": "object",
+      "required": [
+        "id",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "description": "`call-0` for the first call of `after_calls`, and so on.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/CallStatus"
+        }
+      },
+      "additionalProperties": false
+    },
+    "StepReceiptItem": {
+      "description": "How one target of a `for_each` step ended, or one child flow of a stage that runs a flow per target (Tamma #806).",
+      "type": "object",
+      "required": [
+        "id",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "description": "The target: `target-0` up. A `for_each` step lists `target-0`, `target-1`, … without a gap. The fan-in of a flow per target lists exactly the children of the answer it ends, whatever their numbers: a sequential round only `target-3`, say, and a round that starts again the targets that did not finish `target-1` and `target-4`.",
+          "type": "string"
+        },
+        "reason_code": {
+          "description": "Left out on `succeeded`, required otherwise (the cell checks it).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TargetReasonCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/definitions/TargetStatus"
+        }
+      },
+      "additionalProperties": false
+    },
+    "StepVotes": {
+      "description": "How the seats of a review voted (Tamma #805): counts only, who voted what stays on the client's computer. The cell reads each as a 32-bit integer, so a value it could not read does not parse here either; nor does a list, which the cell does not read as votes.",
+      "type": "object",
+      "required": [
+        "approved",
+        "rejected",
+        "undecided"
+      ],
+      "properties": {
+        "approved": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "rejected": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "undecided": {
+          "description": "Seats that ran and gave no clear vote. A seat that never answered may be left out of every count.",
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TargetReasonCode": {
+      "description": "Why a target did not succeed: Tamma #799's closed list.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "failed",
+            "skipped_after_failure",
+            "approval_denied",
+            "plan_changed",
+            "missing_stage_output",
+            "truncated_stage_output",
+            "cancelled",
+            "interrupted",
+            "timed_out",
+            "unreachable",
+            "governance_denied",
+            "unknown_state",
+            "too_many_items"
+          ]
+        },
+        {
+          "description": "Tamma #806: of a child flow that completed, whose part the client could not bring together with the others. Only with `failed`, and only for a child of a `sub_flow` stage with `for_each`.",
+          "type": "string",
+          "enum": [
+            "merge_conflict"
+          ]
+        }
+      ]
+    },
+    "TargetStatus": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "failed",
+        "skipped",
+        "unknown"
+      ]
+    },
+    "TriageAutomation": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "assist",
+        "needs-human"
+      ]
+    },
+    "TriageClarity": {
+      "type": "string",
+      "enum": [
+        "clear",
+        "ambiguous"
+      ]
+    },
+    "TriageKind": {
+      "type": "string",
+      "enum": [
+        "ui-bug",
+        "backend-bug",
+        "security-bug",
+        "feature",
+        "docs",
+        "design",
+        "test",
+        "investigation",
+        "chore",
+        "question"
+      ]
+    },
+    "TriagePriority": {
+      "type": "string",
+      "enum": [
+        "p0",
+        "p1",
+        "p2",
+        "p3"
+      ]
+    },
+    "TriageReceipt": {
+      "description": "What a `desktop-triage` step reports. Every field is optional; each stage reads the ones it needs.",
+      "type": "object",
+      "properties": {
+        "automation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TriageAutomation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cause_unknown": {
+          "description": "`decision.draft`: a bug whose cause is not known (the run then names `desktop-debug` as `next_workflow_id`).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "child_count": {
+          "description": "Any non-negative count: the cell splits into 2–8 children and falls back to \"no split\" for any other count, so the gateway must not refuse it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "clarity": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TriageClarity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TriageKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TriagePriority"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "split": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "WaitQuestion": {
+      "description": "One question of a wait, with its suggested answers.",
+      "type": "object",
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

@@ -45,6 +45,17 @@
       "description": "True when the gateway determined the client's bounded suspension window expired; instructs the cell to terminate the parked instance cleanly (`wait_expired` / `run_expired`) and record `run.finished`.",
       "type": "boolean"
     },
+    "reason_code": {
+      "description": "The respond's `reason_code` (Tamma #803), instead of `choice`.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/FillReasonCode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "resume_state": {
       "anyOf": [
         {
@@ -67,7 +78,7 @@
   },
   "definitions": {
     "AnsweredBy": {
-      "description": "Who answered a paused decision/approval request (recorded for audit only; workflows accept both identically).",
+      "description": "Who answered a paused decision/approval request. The gateway passes it on exactly as the client sent it. Elsa engine 5 refuses an answer to an ask or a named choice unless it is `user`; other waits accept both. Engine 15: a cell may accept `auto` for an option flagged `orchestrator: true`; the cell decides.",
       "type": "string",
       "enum": [
         "auto",
@@ -89,6 +100,32 @@
           "type": "string",
           "enum": [
             "saas"
+          ]
+        }
+      ]
+    },
+    "FillReasonCode": {
+      "description": "Why the client could not fill a text or show a wait's questions (the cell's `CatalogFillReasons`), or could not use a step's prompt (Tamma engine 13): a receipt's `reason_code` with `failed`, or a respond's `reason_code` instead of a `choice`. Which codes a step or a wait takes is the cell's to judge; the Full gateway passes every one on.\n\nRead only from a JSON string: a derived reader would also take an object such as `{\"fill_too_long\": null}`.",
+      "oneOf": [
+        {
+          "description": "The filled text is over its cap. It is never cut short.",
+          "type": "string",
+          "enum": [
+            "fill_too_long"
+          ]
+        },
+        {
+          "description": "The client no longer has an output the text needs.",
+          "type": "string",
+          "enum": [
+            "missing_stage_output"
+          ]
+        },
+        {
+          "description": "Engine 13: the step's [`StepExtras::prompt`] could not be filled or used.",
+          "type": "string",
+          "enum": [
+            "prompt.template_invalid"
           ]
         }
       ]
