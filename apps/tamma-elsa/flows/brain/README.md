@@ -138,7 +138,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 20) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 21) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -904,13 +904,13 @@ On the wire: `{"type":"tracker_action","action":"tracker.issue.create","params":
 | `tracker.issue.comment` | `issue`, `body` |
 | `tracker.issue.label` | `issue`, `add?`, `remove?` |
 | `tracker.doc.publish` | `title`, `file` |
-| `forge.pr.comment` | `pr?`, `body`, `reply_to?` |
-| `forge.pr.review.comment` | `pr?`, `verdict` (`approve`, `request_changes` or `comment`), `body`, `comments?`: a list of `path`, `line`, `body` |
-| `git.branch.delete.local` | `branch` |
+| `forge.pr.comment` (from engine 21 a `forge_action`) | `pr?`, `body`, `reply_to?` |
+| `forge.pr.review.comment` (from engine 21 a `forge_action`) | `pr?`, `verdict` (`approve`, `request_changes` or `comment`), `body`, `comments?`: a list of `path`, `line`, `body` |
+| `git.branch.delete.local` (from engine 21 a `git_action`) | `branch` |
 | `git.release.publish` (engine 16) | `tag` (1 to 200 characters), `commit` (the full 40-character id), `title?`, `notes?` (1 to 20,000 characters): the client makes the tag at exactly this commit and publishes the release |
 | `worktree.create`, `worktree.remove.clean` | no params |
 
-- All have the type `tracker_action`. The same list, with each field's type and limits, is in the activity catalog. The client
+- All have the type `tracker_action`, but for the three that moved (next section). The same list, with each field's type and limits, is in the activity catalog. The client
   checks the items against it: 1 to 50 of them.
 - `items` is required, and takes no literal and no `fill`. Its stage is in `reads_stages`, is not a gate, and cannot be
   skipped on the way.
@@ -922,6 +922,21 @@ On the wire: `{"type":"tracker_action","action":"tracker.issue.create","params":
 The client must declare the capability `data_calls`, next to `calls_and_fill`, also when only a child flow has such a call.
 For `git.release.publish` it must also declare `release_publish`.
 Without them: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
+
+### Local branches and pull request comments (engine 21)
+
+Three of these keys have nothing to do with a tracker, so they got the type they belong to. Their `items` and all rules are the same:
+
+| Call | On the wire | Capability |
+|---|---|---|
+| `{"type": "git_action", "key": "git.branch.delete.local"}` | `{"type":"git_action","action_key":"git.branch.delete.local","params":{"items":{"from":"…"}}}` | `git_branch_delete_local` |
+| `{"type": "forge_action", "key": "forge.pr.comment"}` | `{"type":"forge_action","action":"forge.pr.comment","params":{"items":{"from":"…"}}}` | `forge_pr_comment` |
+| `{"type": "forge_action", "key": "forge.pr.review.comment"}` | `{"type":"forge_action","action":"forge.pr.review.comment","params":{"items":{"from":"…"}}}` | `forge_pr_review_comment` |
+
+- **A version that says it needs engine 21 may not have them as a `tracker_action`.** Older versions keep that form, and it is sent as
+  before. In the activity catalog the old form has `moved_to`, with the new type and the engine.
+- The client declares the capability of each such call, next to `calls_and_fill` and `data_calls`, also when only a child flow has it.
+  The old form asks for `data_calls` only. The gateway holds back a step as for `pr_delivery`.
 
 ## Merging a pull request and waiting for its checks (engine 18)
 
@@ -1096,7 +1111,7 @@ The request says what a start would say:
   `called_by`.
 - **Desktop shared flows** (repo discovery, worktrees, delivery) run on the Desktop. Brain flows
   call the ones in the activity catalog by id, with `local_flow.run`. For anything else a step asks the Desktop for an exact call (`git_action`,
-  `hygiene_action`, `project_probe`, `tracker_action`), and the Desktop maps that to its own code.
+  `forge_action`, `hygiene_action`, `project_probe`, `tracker_action`), and the Desktop maps that to its own code.
 
 ## Checking changes
 

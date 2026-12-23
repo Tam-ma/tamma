@@ -136,9 +136,9 @@ public static class Program
                 var readOnly = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsReadOnly(spec));
                 var prDelivery = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsPrDelivery(spec));
                 var teardown = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.TearsDownPreview(spec));
-                var localFlows = library.Prepend(flow).SelectMany(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec ? CatalogFlowPolicy.LocalFlowCapabilities(spec) : Array.Empty<string>());
+                var callCapabilities = library.Prepend(flow).SelectMany(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec ? CatalogFlowPolicy.CallCapabilities(spec) : Array.Empty<string>());
                 var capabilities = options.Capabilities
-                    .Union(localFlows)
+                    .Union(callCapabilities)
                     .Union(teardown ? new[] { BrainCellCapabilities.PreviewTeardown } : Array.Empty<string>())
                     .Union(prDelivery ? new[] { BrainCellCapabilities.PrDelivery } : Array.Empty<string>())
                     .Union(readOnly ? new[] { BrainCellCapabilities.ReadOnlySteps } : Array.Empty<string>())

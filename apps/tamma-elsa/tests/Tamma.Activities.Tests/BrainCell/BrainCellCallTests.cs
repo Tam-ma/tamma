@@ -94,8 +94,9 @@ public class BrainCellCallTests
     public void The_list_covers_every_git_action_a_coded_flow_sends()
     {
         var sent = new[] { "commit", "push", "open_pull_request", "merge", "stage", "hygiene-check", "propose", "apply", "git-commit-push.commit", "git-commit-push.push" };
-        // Only a catalog flow merges on the code host.
-        CatalogCalls.KeysOf("git_action").Should().BeEquivalentTo(sent.Append("merge_pull_request"));
+        // Only a catalog flow merges on the code host or deletes branches.
+        CatalogCalls.KeysOf("git_action").Should().BeEquivalentTo(sent.Concat(new[] { "merge_pull_request", "git.branch.delete.local" }));
+        CatalogCalls.KeysOf("forge_action").Should().BeEquivalentTo("forge.pr.comment", "forge.pr.review.comment");
         CatalogCalls.KeysOf("tracker_action").Should().BeEquivalentTo("triage.mark", "labels.write", "split.create", "triage.unmark", "file_issue",
             "tracker.issue.create", "tracker.issue.comment", "tracker.issue.label", "tracker.doc.publish", "forge.pr.comment", "forge.pr.review.comment",
             "git.branch.delete.local", "git.release.publish", "forge.pr.checks.wait", "preview.teardown", "local_flow.run", "worktree.create", "worktree.remove.clean");

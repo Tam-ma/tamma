@@ -183,6 +183,76 @@ public class BrainCellDataCallTests
         CatalogFlowPolicy.RequiredEngine(spec).Should().Be(14);
     }
 
+    // ── the keys that got their own type (engine 21) ────────────────────
+
+    /// <summary>The key, its type from engine 21 on, and how the client gets it.</summary>
+    private static readonly object[][] Moved =
+    {
+        new object[] { "git.branch.delete.local", "git_action", "action_key", "git_branch_delete_local" },
+        new object[] { "forge.pr.comment", "forge_action", "action", "forge_pr_comment" },
+        new object[] { "forge.pr.review.comment", "forge_action", "action", "forge_pr_review_comment" },
+    };
+
+    private static string As(string type, string key, string fields = Reads) => Call("b", Entry(key, FromDraft).Replace("tracker_action", type), fields);
+
+    [TestCaseSource(nameof(Moved))]
+    public void A_moved_key_has_the_same_rules_under_its_new_type(string key, string type, string field, string capability)
+    {
+        var stage = As(type, key, Reads + """, "max_retries": 3 """);
+        Accepted("", S("draft"), stage);
+        var at = AtCall(S("draft"), stage, S("next"));
+        var sent = CatalogFlowPolicy.StepFor(at).ExactCalls.Single();
+        var wire = $$$$"""{"type":"{{{{type}}}}","{{{{field}}}}":"{{{{key}}}}","params":{"items":{"from":"draft.issues"}}}""";
+        BrainCellWire.Serialize(sent).Should().Be(wire);
+        ExactCall.SameAs(BrainCellWire.Deserialize<ExactCall>(wire), sent).Should().BeTrue();
+        ExactCall.SameAs(BrainCellWire.Deserialize<ExactCall>(wire.Replace("draft.issues", "draft.others")), sent).Should().BeFalse();
+        CatalogFlowPolicy.StepFor(at).MaxRetries.Should().Be(0);
+        Report(at, ActionOutcome.Done).CurrentStageId.Should().Be("next");
+        Ended(Report(at, null), DesktopDirectiveKinds.Escalate, "missing_action_done");
+        Refused("needs param 'items'", "", S("draft"), Call("b", $"\"type\": \"{type}\", \"key\": \"{key}\"", Reads));
+        Refused("is not in the activity catalog", "", S("draft"), As(type == "git_action" ? "forge_action" : "git_action", key));
+    }
+
+    [TestCaseSource(nameof(Moved))]
+    public void The_new_type_needs_engine_21_and_the_old_one_is_for_older_versions(string key, string type, string field, string capability)
+    {
+        CatalogFlowPolicy.RequiredEngine(Flow("", S("draft"), As(type, key))).Should().Be(21);
+        ProblemsAt(21, S("draft"), As(type, key)).Should().BeEmpty();
+        ProblemsAt(20, S("draft"), As(type, key)).Should().ContainSingle(p => p.Rule == BrainFlowValidator.EngineTooLow);
+
+        ProblemsAt(20, S("draft"), Data("b", key: key)).Should().BeEmpty();
+        var why = $"stage 'b': {key} is a {type} from engine 21 on, not a tracker_action";
+        ProblemsAt(21, S("draft"), Data("b", key: key)).Should().ContainSingle().Which.Detail.Should().Be(why);
+        ProblemsAt(21, S("draft"), After("b", $"{{{Entry(key, FromDraft)}}}", Reads)).Should().ContainSingle().Which.Detail.Should().Be(why);
+    }
+
+    [TestCaseSource(nameof(Moved))]
+    public async Task Each_new_call_has_a_capability_of_its_own(string key, string type, string field, string capability)
+    {
+        _cell = await BuildCellAsync(CellPool.Saas, new[]
+        {
+            SampleSubFlows.File("plan", Flow("", S("first"), SampleSubFlows.Sub("run", "sample-child"))),
+            SampleSubFlows.File("sample-child", Flow("", S("draft"), As(type, key))),
+        });
+        static void NeedsUpdate(BrainCellResult<InternalCellDirectiveResponse> res) => (res.StatusCode, res.Error).Should().Be((422, "client_update_required"));
+        var others = Moved.Select(m => (string)m[3]).Where(c => c != capability).Concat(new[] { "calls_and_fill", "data_calls" }).ToArray();
+        NeedsUpdate(await StartAsync("run-1", others));
+        NeedsUpdate(await StartAsync("run-1", "calls_and_fill", capability));
+        (await StartAsync("run-1", "calls_and_fill", "data_calls", capability)).Ok.Should().BeTrue();
+        NeedsUpdate(await StartAsync("run-1", others));
+    }
+
+    [TestCaseSource(nameof(Moved))]
+    public void The_catalog_says_where_a_key_went(string key, string type, string field, string capability)
+    {
+        var calls = BrainActivityCatalog.Build(BrainFlowLoader.PrivateServices())["calls"]!.AsArray().ToDictionary(c => c!["type"]!.GetValue<string>(), c => c!["keys"]?.AsArray());
+        JsonObject Of(string t) => calls[t]!.Single(k => k!["key"]!.GetValue<string>() == key)!.AsObject();
+        Of("tracker_action")["moved_to"]!.ToJsonString().Should().Be($$"""{"type":"{{type}}","engine":21}""");
+        (Of(type)["since_engine"]!.GetValue<int>(), Of(type)["capability"]!.GetValue<string>()).Should().Be((21, capability));
+        JsonNode.DeepEquals(Of(type)["params"], Of("tracker_action")["params"]).Should().BeTrue();
+        Of("tracker_action").ContainsKey("capability").Should().BeFalse();
+    }
+
     // ── the activity catalog ────────────────────────────────────────────
 
     [Test]

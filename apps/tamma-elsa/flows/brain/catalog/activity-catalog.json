@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 20,
+  "engine_version": 21,
   "engines": [
     {
       "engine": 1,
@@ -324,6 +324,20 @@
         "desktop-issue-cycle unverified_change",
         "desktop cycles assumptions",
         "automatic answers only for marked options"
+      ]
+    },
+    {
+      "engine": 21,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "git_action git.branch.delete.local",
+        "forge_action"
       ]
     }
   ],
@@ -2056,6 +2070,98 @@
   ],
   "calls": [
     {
+      "type": "forge_action",
+      "since_engine": 21,
+      "keys": [
+        {
+          "key": "forge.pr.comment",
+          "since_engine": 21,
+          "capability": "forge_pr_comment",
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "items": {
+              "type": "data",
+              "required": true,
+              "fill": false,
+              "min_items": 1,
+              "max_items": 50,
+              "item": {
+                "body": {
+                  "type": "text",
+                  "required": true,
+                  "max_chars": 20000
+                },
+                "pr": {
+                  "type": "id",
+                  "required": false
+                },
+                "reply_to": {
+                  "type": "id",
+                  "required": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "key": "forge.pr.review.comment",
+          "since_engine": 21,
+          "capability": "forge_pr_review_comment",
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "items": {
+              "type": "data",
+              "required": true,
+              "fill": false,
+              "min_items": 1,
+              "max_items": 50,
+              "item": {
+                "body": {
+                  "type": "text",
+                  "required": true,
+                  "max_chars": 20000
+                },
+                "comments": {
+                  "type": "list",
+                  "required": false,
+                  "item": {
+                    "body": {
+                      "type": "text",
+                      "required": true,
+                      "max_chars": 20000
+                    },
+                    "line": {
+                      "type": "number",
+                      "required": true
+                    },
+                    "path": {
+                      "type": "text",
+                      "required": true
+                    }
+                  }
+                },
+                "pr": {
+                  "type": "id",
+                  "required": false
+                },
+                "verdict": {
+                  "type": "text",
+                  "required": true,
+                  "values": [
+                    "approve",
+                    "request_changes",
+                    "comment"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "type": "git_action",
       "since_engine": 9,
       "keys": [
@@ -2082,6 +2188,28 @@
           "changes_something": true,
           "delivers": true,
           "params": {}
+        },
+        {
+          "key": "git.branch.delete.local",
+          "since_engine": 21,
+          "capability": "git_branch_delete_local",
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "items": {
+              "type": "data",
+              "required": true,
+              "fill": false,
+              "min_items": 1,
+              "max_items": 50,
+              "item": {
+                "branch": {
+                  "type": "text",
+                  "required": true
+                }
+              }
+            }
+          }
         },
         {
           "key": "hygiene-check",
@@ -2277,6 +2405,10 @@
         {
           "key": "forge.pr.comment",
           "since_engine": 14,
+          "moved_to": {
+            "type": "forge_action",
+            "engine": 21
+          },
           "changes_something": true,
           "delivers": false,
           "params": {
@@ -2307,6 +2439,10 @@
         {
           "key": "forge.pr.review.comment",
           "since_engine": 14,
+          "moved_to": {
+            "type": "forge_action",
+            "engine": 21
+          },
           "changes_something": true,
           "delivers": false,
           "params": {
@@ -2361,6 +2497,10 @@
         {
           "key": "git.branch.delete.local",
           "since_engine": 14,
+          "moved_to": {
+            "type": "git_action",
+            "engine": 21
+          },
           "changes_something": true,
           "delivers": false,
           "params": {

@@ -1446,8 +1446,9 @@ public abstract record ExactCall
         ulong? TimeoutMs = null, string? Skill = null) : ExactCall;
     public sealed record VerifyGate(
         string GateId, IReadOnlyList<string> RequiredChecks, IReadOnlyList<CheckSpec>? Checks = null) : ExactCall;
+    /// <param name="Params">As those of <see cref="TrackerAction"/>, for a key that has some without a field of their own (engine 21).</param>
     public sealed record GitAction(
-        string ActionKey, string? BaseRef = null, bool? AllowDetached = null) : ExactCall;
+        string ActionKey, string? BaseRef = null, bool? AllowDetached = null, IReadOnlyDictionary<string, JsonElement>? Params = null) : ExactCall;
     public sealed record McpTool(string Server, string Tool, string ArgsSchemaRef) : ExactCall;
 
     /// <summary>
@@ -1467,6 +1468,10 @@ public abstract record ExactCall
     /// <param name="Params">Each value is a literal, <c>{"fill": "…"}</c>, which only the client fills, or <c>{"from": "stage.field"}</c>, a list only the client has.</param>
     public sealed record TrackerAction(string Action, IReadOnlyDictionary<string, JsonElement>? Params = null) : ExactCall;
 
+    /// <summary>An action on the code host (engine 21).</summary>
+    /// <param name="Params">As those of <see cref="TrackerAction"/>.</param>
+    public sealed record ForgeAction(string Action, IReadOnlyDictionary<string, JsonElement>? Params = null) : ExactCall;
+
     /// <summary>Structural equality over the list fields (records compare lists by reference).</summary>
     public static bool SameAs(ExactCall a, ExactCall b) => (a, b) switch
     {
@@ -1475,18 +1480,23 @@ public abstract record ExactCall
                                             && x.AllowedTools.SequenceEqual(y.AllowedTools),
         (VerifyGate x, VerifyGate y) => x.GateId == y.GateId && x.RequiredChecks.SequenceEqual(y.RequiredChecks)
                                         && (x.Checks ?? Array.Empty<CheckSpec>()).SequenceEqual(y.Checks ?? Array.Empty<CheckSpec>()),
-        (GitAction x, GitAction y) => x.ActionKey == y.ActionKey && x.BaseRef == y.BaseRef && x.AllowDetached == y.AllowDetached,
+        (GitAction x, GitAction y) => x.ActionKey == y.ActionKey && x.BaseRef == y.BaseRef && x.AllowDetached == y.AllowDetached
+                                      && SameParams(x.Params, y.Params),
         (FileIssue x, FileIssue y) => x.Kind == y.Kind && x.Title == y.Title && x.Body == y.Body && x.When == y.When
                                       && x.DocLocationHint == y.DocLocationHint && x.Labels.SequenceEqual(y.Labels)
                                       && x.FindingIds.SequenceEqual(y.FindingIds)
                                       && x.CodeComment.Prefix == y.CodeComment.Prefix && x.CodeComment.Sites.SequenceEqual(y.CodeComment.Sites),
         (ProjectProbe x, ProjectProbe y) => x.Probes.SequenceEqual(y.Probes),
         (DoneFacts x, DoneFacts y) => x.Checks.SequenceEqual(y.Checks),
-        (TrackerAction x, TrackerAction y) => x.Action == y.Action && (x.Params?.Count ?? 0) == (y.Params?.Count ?? 0)
-            && (x.Params is null || x.Params.All(p => y.Params!.TryGetValue(p.Key, out var other)
-                && JsonNode.DeepEquals(JsonNode.Parse(p.Value.GetRawText()), JsonNode.Parse(other.GetRawText())))),
+        (TrackerAction x, TrackerAction y) => x.Action == y.Action && SameParams(x.Params, y.Params),
+        (ForgeAction x, ForgeAction y) => x.Action == y.Action && SameParams(x.Params, y.Params),
         _ => a.Equals(b),
     };
+
+    private static bool SameParams(IReadOnlyDictionary<string, JsonElement>? x, IReadOnlyDictionary<string, JsonElement>? y)
+        => (x?.Count ?? 0) == (y?.Count ?? 0)
+           && (x is null || x.All(p => y!.TryGetValue(p.Key, out var other)
+               && JsonNode.DeepEquals(JsonNode.Parse(p.Value.GetRawText()), JsonNode.Parse(other.GetRawText()))));
 }
 
 /// <summary>
@@ -1535,8 +1545,8 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                 call = new ExactCall.VerifyGate(Str(o, "gate_id"), StrList(o, "required_checks"), checks);
                 break;
             case "git_action":
-                allowed = new[] { "type", "action_key", "base_ref", "allow_detached" };
-                call = new ExactCall.GitAction(Str(o, "action_key"), OptStr(o, "base_ref"), OptBool(o, "allow_detached"));
+                allowed = new[] { "type", "action_key", "base_ref", "allow_detached", "params" };
+                call = new ExactCall.GitAction(Str(o, "action_key"), OptStr(o, "base_ref"), OptBool(o, "allow_detached"), Params(o));
                 break;
             case "mcp_tool":
                 allowed = new[] { "type", "server", "tool", "args_schema_ref" };
@@ -1572,13 +1582,11 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                 break;
             case "tracker_action":
                 allowed = new[] { "type", "action", "params" };
-                IReadOnlyDictionary<string, JsonElement>? args = null;
-                if (o.TryGetProperty("params", out var given) && given.ValueKind != JsonValueKind.Null)
-                {
-                    if (given.ValueKind != JsonValueKind.Object) throw new JsonException("'params' must be an object");
-                    args = given.Clone().EnumerateObject().ToDictionary(p => p.Name, p => p.Value, StringComparer.Ordinal);
-                }
-                call = new ExactCall.TrackerAction(Str(o, "action"), args);
+                call = new ExactCall.TrackerAction(Str(o, "action"), Params(o));
+                break;
+            case "forge_action":
+                allowed = new[] { "type", "action", "params" };
+                call = new ExactCall.ForgeAction(Str(o, "action"), Params(o));
                 break;
             default:
                 throw new JsonException("unknown exact_call type");
@@ -1626,6 +1634,7 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                     writer.WriteString("base_ref", a.BaseRef);
                 if (a.AllowDetached is bool allowDetached)
                     writer.WriteBoolean("allow_detached", allowDetached);
+                WriteParams(writer, a.Params);
                 break;
             case ExactCall.McpTool m:
                 writer.WriteString("type", "mcp_tool");
@@ -1664,19 +1673,34 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
             case ExactCall.TrackerAction ta:
                 writer.WriteString("type", "tracker_action");
                 writer.WriteString("action", ta.Action);
-                if (ta.Params is { Count: > 0 } args)
-                {
-                    writer.WriteStartObject("params");
-                    foreach (var (name, value2) in args)
-                    {
-                        writer.WritePropertyName(name);
-                        value2.WriteTo(writer);
-                    }
-                    writer.WriteEndObject();
-                }
+                WriteParams(writer, ta.Params);
+                break;
+            case ExactCall.ForgeAction fa:
+                writer.WriteString("type", "forge_action");
+                writer.WriteString("action", fa.Action);
+                WriteParams(writer, fa.Params);
                 break;
             default:
                 throw new JsonException("unknown exact_call variant");
+        }
+        writer.WriteEndObject();
+    }
+
+    private static IReadOnlyDictionary<string, JsonElement>? Params(JsonElement o)
+    {
+        if (!o.TryGetProperty("params", out var given) || given.ValueKind == JsonValueKind.Null) return null;
+        if (given.ValueKind != JsonValueKind.Object) throw new JsonException("'params' must be an object");
+        return given.Clone().EnumerateObject().ToDictionary(p => p.Name, p => p.Value, StringComparer.Ordinal);
+    }
+
+    private static void WriteParams(Utf8JsonWriter writer, IReadOnlyDictionary<string, JsonElement>? args)
+    {
+        if (args is not { Count: > 0 }) return;
+        writer.WriteStartObject("params");
+        foreach (var (name, value) in args)
+        {
+            writer.WritePropertyName(name);
+            value.WriteTo(writer);
         }
         writer.WriteEndObject();
     }
@@ -2438,6 +2462,16 @@ public static class BrainCellCapabilities
     /// it cannot, so the cell does not start a flow with that call for it. A shared flow added later gets a capability of its own.
     /// </summary>
     public const string LocalFlows = "local_flows";
+
+    /// <summary>
+    /// The client makes this call in its engine 21 form. Each of these calls has a capability of its own, since a client may
+    /// get them one at a time. One without it cannot make the call, so the cell does not start such a flow for it.
+    /// </summary>
+    public const string GitBranchDeleteLocal = "git_branch_delete_local";
+    /// <inheritdoc cref="GitBranchDeleteLocal"/>
+    public const string ForgePrComment = "forge_pr_comment";
+    /// <inheritdoc cref="GitBranchDeleteLocal"/>
+    public const string ForgePrReviewComment = "forge_pr_review_comment";
 
     /// <summary>
     /// The client's Orchestrator answers only options marked <c>orchestrator: true</c> in the coded Desktop flows too, and
