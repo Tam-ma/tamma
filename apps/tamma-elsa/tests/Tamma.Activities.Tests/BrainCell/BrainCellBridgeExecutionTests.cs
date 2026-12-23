@@ -352,7 +352,7 @@ public class BrainCellBridgeExecutionTests
     }
 
     [Test]
-    public async Task An_automatic_answer_never_starts_the_budget_over_when_the_change_stays_unverified()
+    public async Task Only_a_person_starts_the_budget_over_when_the_change_stays_unverified()
     {
         var r = await DriveToAsync("Resume with a new commit", "push");
         async Task<InternalCellDirectiveResponse> UnverifiedAsync(InternalCellDirectiveResponse at)
@@ -361,11 +361,12 @@ public class BrainCellBridgeExecutionTests
         {
             var wait = at.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
             wait.ReasonCode.Should().Be(reason);
-            foreach (var choice in new[] { "retry", "abort" })
-            {
-                var refused = await Bridge(b => b.RespondAsync(RespondRequest(at, wait.WaitId, choice, answeredBy: AnsweredBy.Auto), default));
-                (refused.StatusCode, refused.Error).Should().Be((400, "approval_requires_user"));
-            }
+            foreach (var by in new AnsweredBy?[] { AnsweredBy.Auto, null })
+                foreach (var choice in new[] { "retry", "abort" })
+                {
+                    var refused = await Bridge(b => b.RespondAsync(RespondRequest(at, wait.WaitId, choice, answeredBy: by), default));
+                    (refused.StatusCode, refused.Error).Should().Be((400, "approval_requires_user"));
+                }
             return wait;
         }
 
@@ -736,7 +737,7 @@ public class BrainCellBridgeExecutionTests
         r = await NextAsync(retried, "plan", Receipt(ReceiptStatus.NeedsRevision));
         var wait2 = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         wait2.ReasonCode.Should().Be(DesktopCyclePolicy.SameResultAfterAnswer);
-        var aborted = await RespondAsync(r, wait2.WaitId, "abort");
+        var aborted = await RespondAsync(r, wait2.WaitId, "abort", answeredBy: AnsweredBy.User);
         var escalate = aborted.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Subject.Directive;
         escalate.StageId.Should().Be("plan");
         escalate.ReasonCode.Should().Be("retries_exhausted");

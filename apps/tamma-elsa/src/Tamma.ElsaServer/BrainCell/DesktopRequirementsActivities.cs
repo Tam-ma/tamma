@@ -78,6 +78,7 @@ public class DesktopRequirementsPrepareStepActivity : Activity
         var state = DesktopRequirementsPolicy.Deserialize(RequirementsStateJson.Get(context));
         StageId.Set(context, state.Stage);
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RoundProperty] = state.Rounds;
+        AutomaticAnswers.SetOnWait(context, state.PendingWait);
         DesktopAssumptions.SetOnWait(context, state.Stage == DesktopRequirementsPolicy.Approve && state.PendingWait is not null ? state.Assumptions : null);
 
         if (state.IsTerminal)

@@ -37,6 +37,9 @@ public sealed record PendingHumanWait
 
     /// <summary>Reason code to use if the user chooses <c>abort</c>.</summary>
     public string? OriginalReasonCode { get; init; }
+
+    /// <summary>True when an answer that is not the person's may start one more round here (<see cref="AutomaticAnswers"/>).</summary>
+    public bool? AutomaticRound { get; init; }
 }
 
 /// <summary>
@@ -269,7 +272,7 @@ public static class DesktopCyclePolicy
     /// An answer to these two questions starts the budgets over, so without a person a run could go on for ever.
     /// Only for this flow: the Orchestrator answers the coding and debug questions of the same name.
     /// </summary>
-    public static bool NeverAnsweredAutomatically(string workflowId, string? reasonCode)
+    public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode)
         => workflowId is RootWorkflowId or ChildWorkflowId && reasonCode is UnverifiedChange or SameResultAfterAnswer;
 
     public const string Plan = "plan";

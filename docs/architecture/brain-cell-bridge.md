@@ -316,6 +316,31 @@ in no log and no event. The gateway has to pass the field on in both directions.
 Without it the author stays unknown, in the briefs, in `coding.deferred_by` (`unknown`) and in the events
 (no `answered_by`). It is never taken for the person.
 
+### Who may answer a wait (`marked_answers`, engine 20)
+
+A client that lists `marked_answers` in `capabilities` on `start` gets the coded Desktop flows' waits with
+`"orchestrator": true` on the options its Orchestrator may pick. The run keeps this, and its child runs have it too.
+Then an `auto` answer for any other option, or an answer without `answered_by`, is refused with
+`400 approval_requires_user`; the wait stays open and the client asks the person. The person may pick every option.
+
+| Flow | Options the Orchestrator may pick |
+|---|---|
+| `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow has question rounds (3 by default); `approve` only when no assumption may change existing behaviour |
+| `desktop-coding` | `retry` at `needs_debug`, at `blocked`, and in a stuck self-review whose one extra round is not used up |
+| `desktop-debug` | `answer`, `proceed`, `no_repro`, and `retry` at `blocked` and in a stuck fix review whose one extra round is not used up |
+| `desktop-issue-cycle`, `desktop-subtask`, `desktop-triage` | none |
+
+Everywhere else `retry` and `more_info` start the attempts or rounds over, so they are the person's: `retries_exhausted`,
+`same_result_after_answer`, `step_failed`, `evidence_missing`, `fix_rejected`, `fix_masks_symptom`, `round_cap_reached`,
+`not_reproduced` and `no_root_cause`. At `blocked`, an automatic `retry` keeps every counter as it is.
+
+So no automatic answer gets a run past its limits, stops it, approves or declines an action, or finishes work as done with open findings.
+A deadline changes none of this: when it passes, the wait takes its own expiry path.
+
+A client without `marked_answers` gets no marks, and these waits take the answers they always took. One rule
+holds for every client: the `desktop-issue-cycle` questions `unverified_change` and `same_result_after_answer`
+take only `answered_by: user`.
+
 ### The `debug` receipt (`desktop-debug`)
 
 Every `desktop-debug` step receipt may carry a `debug` object. The cell keeps only these closed

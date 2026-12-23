@@ -61,7 +61,7 @@ public class BrainCellOpenWaitTests
     {
         CatalogFlowPolicy.PendingApprovalOf(Begin(null, "", Gate("g", None)))!.Answers.Should().Be(CatalogAnswerRules.PersonOnly);
         CatalogFlowPolicy.PendingApprovalOf(Begin(null, "", Gate("g", """ "routes": {"pass": "next"} """)))!.Answers
-            .Should().Be(CatalogAnswerRules.PlainApproval, "a gate with a deadline still takes an automatic decline");
+            .Should().Be(CatalogAnswerRules.PersonOnly, "a deadline does not change who may answer");
         CatalogAnswerRules.Allows(CatalogAnswerRules.PersonOnly, AnsweredBy.Auto, "decline").Should().BeFalse();
     }
 

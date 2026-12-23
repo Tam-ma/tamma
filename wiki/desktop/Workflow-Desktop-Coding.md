@@ -121,6 +121,10 @@ When a review runs out of rounds and the reviewer still asks for changes, the st
 
 In `desktop-coding` the settled reviews are `self_review` (stuck or at its guard, above; settled by the Orchestrator) and `red_review`. For `red_review`: its rejections spend the green budget, and a rejection on the last green attempt (v2 runs) is settled. Accept keeps the red-test change; revise grants one more green attempt. A green that fails its own tests is not a review and still goes to debugging.
 
+## Who may answer
+
+With a client that declares `marked_answers`, the Orchestrator may pick only `retry`: at `needs_debug`, at a blocked step, and as a direction in a stuck self-review whose one extra round is not used up. At a blocked step its `retry` keeps every counter as it is. Where a `retry` starts the attempts or rounds over it is the person's: `retries_exhausted`, `same_result_after_answer` and `round_cap_reached`. The person alone may also pick `abort`, approve a commit, go with a settle's choice, or finish with the findings left open (`known_issue`, `tech_debt` and their "fix next" forms), and answers whether to file the issue. When a debug run finds no root cause, the `needs_debug` question stays open for the person. Any other automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user`. A deadline changes nothing: when it passes, the run halts with `wait_expired`, except that an unanswered filing question leaves the issue not filed.
+
 ## Complete
 
 `complete` carries a body with the result, and `assumptions` when the run has any. The evidence stays in the receipts and the run folder.

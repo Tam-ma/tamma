@@ -130,9 +130,13 @@ A run can stop after its change was verified and reviewed, and its checkout can 
 2. counts it on the attempts that `verify`, `repair` and `sync` share;
 3. forgets what was decided about the earlier content: an approval of the action, an acceptance by a person, and a pull request that was opened with it.
 
-When those attempts run out, it asks the person with the reason `unverified_change`. `retry` verifies first; `abort` stops the work. An automatic answer (`answered_by: auto`) to this question, or to the one with the reason `same_result_after_answer`, is refused with `400 approval_requires_user`, because an answer starts the attempts over. A delivery that `failed` keeps its own attempts and is tried again.
+When those attempts run out, it asks the person with the reason `unverified_change`. `retry` verifies first; `abort` stops the work. Only a person answers this question, or the one with the reason `same_result_after_answer`, because an answer starts the attempts over: anything but `answered_by: user` is refused with `400 approval_requires_user`. A delivery that `failed` keeps its own attempts and is tried again.
 
 A denied or skipped push or pull request falls back to local merge. If the merge is denied and a pull request is already open, the cycle completes with that delivery. If no pull request was opened, it returns `not_delivered`.
+
+## Who may answer
+
+With a client that declares `marked_answers`, only the person answers this flow's questions: the plan, every approval, a stuck review and every "not done" question. An automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user` and the question stays open. A deadline changes nothing. An older client's automatic answers are taken as before, except at the two questions named above. The other flows' lists are on their pages.
 
 ## Inputs
 

@@ -75,6 +75,20 @@ When the root-cause review runs out of rounds and the reviewer still asks for ch
 
 In `desktop-debug` the capped reviews are `root_cause_review` (when the rounds are used up) and the fix `review` (after 3 sends). Accepting the root cause goes on to the fix; accepting the fix completes the run with `fixed_with_follow_ups`. Verify rejections past the cap still escalate.
 
+## Who may answer
+
+| Question | The Orchestrator may pick | Only the person |
+|---|---|---|
+| The clarifying questions | `answer`, `proceed` | `escalate` |
+| Not reproduced | `no_repro` | `more_info`, `escalate` |
+| No root cause | nothing | `more_info`, `escalate` |
+| A blocked step | `retry`, which keeps every counter as it is | `abort` |
+| A step that keeps failing, comes back without evidence or gives the same result after an answer; a fix that is rejected or hides the symptom | nothing | `retry`, `abort` |
+| A stuck fix review whose one extra round is not used up | `retry` with a direction | the rest |
+| A stuck fix review after that round, a capped review, and filing an issue | nothing | everything |
+
+This holds for a client that declares `marked_answers`. Any other automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user` and the question stays open. A deadline changes nothing: when it passes, the run halts with `wait_expired`, except that an unanswered filing question leaves the issue not filed.
+
 ## Settings
 
 Set by the flow definition, within the bounds the cell enforces:

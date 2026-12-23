@@ -228,7 +228,7 @@ public class DesktopDebugBridgeTests
     [Test]
     public async Task A_stuck_fix_review_goes_to_the_orchestrator_and_is_recorded_without_text()
     {
-        var r = await StartAsync(Context());
+        var r = await StartAsync(Context(), marked: true);
         r = await NextAsync(r, P.Intake, T.Intake(P.VerdictReady, P.EnvLocal));
         r = await NextAsync(r, P.Gather, T.Gathered(P.EvidenceEnough));
         r = await NextAsync(r, P.Reproduce, T.Repro(true));
@@ -255,6 +255,7 @@ public class DesktopDebugBridgeTests
 
         var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         wait.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+        wait.Options.Where(o => o.Orchestrator).Select(o => o.Id).Should().Equal(DesktopLoopSettle.ChoiceRetry);
         r = await RespondAsync(r, wait.WaitId, DesktopLoopSettle.ChoiceKnownIssue);
         r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
@@ -270,6 +271,24 @@ public class DesktopDebugBridgeTests
         System.Text.Json.JsonSerializer.Serialize(events.Value).Should().NotContain("private-");
         var stored = await StoredStateAsync(r.ElsaInstanceId);
         System.Text.Json.JsonSerializer.Serialize(stored).Should().NotContain("private-acct").And.NotContain("private-reason");
+    }
+
+    /// <summary>Coding hands a task to debugging as a run of its own: the cell starts no debug child.</summary>
+    [Test]
+    public async Task Only_the_person_stops_a_debug_run_with_marked_answers()
+    {
+        var r = await NextAsync(await StartAsync(Context(), marked: true), P.Intake, new StepReceipt { Status = ReceiptStatus.Blocked });
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.Options.Select(o => (o.Id, o.Orchestrator)).Should().Equal((P.ChoiceRetry, true), (P.ChoiceStop, false));
+
+        var refused = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+            WaitId = wait.WaitId, Choice = P.ChoiceStop, AnsweredBy = AnsweredBy.Auto,
+        }, default));
+        (refused.StatusCode, refused.Error).Should().Be((400, "approval_requires_user"));
+
+        (await RespondAsync(r, wait.WaitId, P.ChoiceStop)).Decision.Should().BeOfType<InternalCellDecision.Escalate>();
     }
 
     [Test]
@@ -329,7 +348,7 @@ public class DesktopDebugBridgeTests
     private static InternalCaller Caller(string tenant = Tenant, string seat = Seat)
         => new() { TenantId = tenant, SeatId = seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
 
-    private static InternalCellStartRequest Start(string workflowId, RunContext? context, string protocol = "v2") => new()
+    private static InternalCellStartRequest Start(string workflowId, RunContext? context, string protocol = "v2", bool marked = false) => new()
     {
         RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(),
@@ -337,6 +356,7 @@ public class DesktopDebugBridgeTests
         Issue = new IssueContext { Title = "private-request: works locally, 500 on Cloudflare Workers" },
         ProtocolVersion = protocol,
         RunContext = context,
+        Capabilities = marked ? new() { BrainCellCapabilities.MarkedAnswers } : null,
     };
 
     private static InternalCellCancelRequest Cancel(InternalCellDirectiveResponse r, InternalCaller caller)
@@ -348,9 +368,9 @@ public class DesktopDebugBridgeTests
         return await call(scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>());
     }
 
-    private async Task<InternalCellDirectiveResponse> StartAsync(RunContext context)
+    private async Task<InternalCellDirectiveResponse> StartAsync(RunContext context, bool marked = false)
     {
-        var result = await Bridge(b => b.StartAsync(Start(P.WorkflowId, context), default));
+        var result = await Bridge(b => b.StartAsync(Start(P.WorkflowId, context, marked: marked), default));
         result.Ok.Should().BeTrue($"start failed: {result.StatusCode} {result.Error}");
         return result.Value!;
     }

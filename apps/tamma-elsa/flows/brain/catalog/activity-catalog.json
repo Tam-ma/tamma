@@ -319,7 +319,8 @@
       "spec_fields_added": [],
       "coded_rules_added": [
         "desktop-issue-cycle unverified_change",
-        "desktop cycles assumptions"
+        "desktop cycles assumptions",
+        "automatic answers only for marked options"
       ]
     }
   ],

@@ -275,8 +275,9 @@ At run time:
   When its own `halted` route is `halt`, it ends as `cancelled` too if a person stopped or cancelled the child. With a
   child per target, that holds only when every child that did not complete was stopped by a person. The cell reads this from its own record.
 - Only a person can answer: `answered_by` must be `user`, and leaving it out is refused with
-  `400 approval_requires_user`. The exceptions, which may be `auto`, are `decline` on a plain approval and,
-  from engine 15, a marked option of an ask with `"answers": "orchestrator"` (below).
+  `400 approval_requires_user`. The one exception, which may be `auto`, is, from engine 15, a marked
+  option of an ask with `"answers": "orchestrator"` (below). From engine 20 a deadline changes nothing here: an
+  automatic `decline` is refused too, and when the deadline passes the wait takes its own expiry path.
 - Once a receipt says `action_outcome: done`, the engine does not run the stage again by itself. A result
   that was not declared, a missing proof or a needed revision then fails the stage at once. A `loop` or a
   person's `retry` still can.
@@ -497,8 +498,8 @@ never stands in for a result the step did not report. Not on a gate, and with `s
 
 ### `timeout: "none"` and loops without `max`
 
-- On a gate, or inside `{"ask": {...}}`: the run waits until the person answers or cancels. An automatic
-  `decline` is refused here. `expires_at_ms` is 0. It has no `timed_out` route, and `timeout_seconds` cannot be set with it.
+- On a gate, or inside `{"ask": {...}}`: the run waits until the person answers or cancels.
+  `expires_at_ms` is 0. It has no `timed_out` route, and `timeout_seconds` cannot be set with it.
 - **Retention**: such a run is kept until the person answers or cancels, however long that takes. It holds
   only ids, counts and hashes, never text. Its age counts again from the answer. An `expired` from the client on a parent gets `409 awaiting_human`.
 - A loop without `max` is only for routes a person picks: a gate's `choices`, or a choice of an `ask`. It
@@ -513,7 +514,7 @@ twice (a spec with one is refused too), `missing_inputs`, `invalid_inputs`, `une
 `{"ask": {"answers": "orchestrator", "timeout": "none", "choices": {...}}}` lets the client's Orchestrator answer a
 pause before the person is asked.
 
-- It may only pick a choice that keeps the run going. These stay the person's: `escalate`, `halt` and `end`; a `next`
+- It may only pick a choice that keeps the run going. These stay the person's: a choice named `abort`, `escalate`, `halt` and `end`; a `next`
   or `goto` with no stage from there on that always runs (none is left, or each has a `when`); a `goto` to an
   `only_on_fail` stage; and a `goto` whose `loop` has a `max` and no `else`, or an `else` that is one of these.
 - On the wait, each option it may pick has `"orchestrator": true`; the others do not have the field. The cell takes

@@ -52,6 +52,16 @@ When the person has no preference ("no preference", "use your judgment", a skipp
 
 The assumptions are the only text of the work the cell keeps here besides the questions. They are in no log and no event. The rules are in `DesktopAssumptions.cs`.
 
+## Who may answer
+
+| Question | The Orchestrator may pick | Only the person |
+|---|---|---|
+| The clarifying questions | `answer` | `proceed`, `escalate` |
+| The approval | `change`, until as many changes were asked for as the flow has question rounds; `approve` when no assumption may change existing behaviour | `change` and `approve` otherwise |
+| A step that keeps failing or is blocked | nothing | `retry`, `abort` |
+
+This holds for a client that declares `marked_answers`: the options the Orchestrator may pick are marked `orchestrator: true`. Any other automatic answer, or an answer that does not say who gave it, is refused with `400 approval_requires_user` and the question stays open. An assumption that does not say it keeps existing behaviour counts as one that may change it. A deadline changes nothing: when it passes, the run halts with `wait_expired`.
+
 ## Settings
 
 Set by the flow definition, within the bounds the cell enforces:
@@ -78,7 +88,7 @@ Every directive carries the run's `run_context` (device, thread, project, reques
 
 ## Known gaps
 
-- The approve choice does not require `answered_by: user`. Desktop decides whether to auto-approve.
+- A client that does not declare `marked_answers` may still approve automatically.
 - Answers to the questions stay on the computer. If Desktop loses them before `incorporate` runs, the user has to answer again.
 
 ---

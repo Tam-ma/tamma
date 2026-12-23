@@ -70,6 +70,7 @@ public static class DesktopLoopSettle
                 Options = PersonOptions(loop?.Recommended, loop?.RecommendedWhen),
                 TimeoutSeconds = timeoutSeconds,
                 OriginalReasonCode = settle.Trigger,
+                AutomaticRound = HasAutomaticRound(settle),
             };
 
         var chose = settle.Decision == DesktopReviewSettle.Revise
@@ -88,8 +89,13 @@ public static class DesktopLoopSettle
             Options = options,
             TimeoutSeconds = timeoutSeconds,
             OriginalReasonCode = settle.Trigger,
+            AutomaticRound = HasAutomaticRound(settle),
         };
     }
+
+    /// <summary>One extra round for a stuck loop goes without the person. Past the round cap, and after that round, it takes the person.</summary>
+    private static bool HasAutomaticRound(ReviewSettle settle)
+        => settle.Trigger == DesktopReviewProgress.StuckReason && settle.ReviseAllowed;
 
     /// <summary>
     /// True when <paramref name="wait"/> is this loop settle's own wait (<see cref="WaitFor"/>), not

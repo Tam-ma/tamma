@@ -177,6 +177,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropPreviewTeardown = "Tamma:BrainCell:PreviewTeardown";
     /// <summary>The capabilities of the shared flows of the client that the flow, or a pinned child flow, runs, with a space between. Not set without one.</summary>
     public const string PropLocalFlows = "Tamma:BrainCell:LocalFlows";
+    /// <summary>Set when the client declared <see cref="BrainCellCapabilities.MarkedAnswers"/>.</summary>
+    public const string PropMarkedAnswers = "Tamma:BrainCell:MarkedAnswers";
     /// <summary>The flows a run a client started may offer at its end, each with the version pinned at start: <c>{ id: version }</c>.</summary>
     public const string PropNextFlows = "Tamma:BrainCell:NextFlows";
     /// <summary><c>true</c> or <c>false</c>, fixed at start: the flow, or one it starts, can change something outside the run's worktree.</summary>
@@ -479,6 +481,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 input[DesktopFileIssue.InputSupported] = true;
                 properties[PropFileIssue] = "true";
             }
+            if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.MarkedAnswers))
+                properties[PropMarkedAnswers] = "true";
             if (request.FollowUpOf is { } of)
                 input[DesktopFileIssue.InputFollowUpOf] = BrainCellWire.Serialize(of);
             if (request.WorkflowId == RepoGitPolicy.GitCommitPushId)
@@ -908,11 +912,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_choice");
 
             var isCatalog = IsCatalogRun(state);
+            var options = OptionsOf(state, directive);
+            if (!isCatalog && PropString(state, PropMarkedAnswers) == "true" && !AutomaticAnswers.Allows(options, request.AnsweredBy, choice))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             if (!isCatalog && directive.StageId == DesktopCyclePolicy.Accept && choice == "accept" && request.AnsweredBy != AnsweredBy.User)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "accept_requires_user");
 
             var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
-            if (!isCatalog && DesktopCyclePolicy.NeverAnsweredAutomatically(workflowId, directive.WaitReasonCode) && request.AnsweredBy == AnsweredBy.Auto)
+            if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode) && request.AnsweredBy != AnsweredBy.User)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             if (!isCatalog && workflowId == DesktopRequirementsPolicy.WorkflowId
                 && choice == DesktopRequirementsPolicy.ChoiceProceed
@@ -922,7 +929,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (isCatalog && request.ReasonCode is null
                 && !CatalogAnswerRules.Allows(
                     CatalogAnswerRules.For(PropString(state, CatalogAnswerRules.Property), directive.WaitId), request.AnsweredBy, choice,
-                    directive.Options?.Any(o => o.Orchestrator && string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)) == true))
+                    options?.Any(o => o.Orchestrator && string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)) == true))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
 
             var input = new Dictionary<string, object>
@@ -1746,7 +1753,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
     }
 
-    private static InternalCellDecision.AwaitHuman AwaitHumanOf(WorkflowState state, DesktopStepDirective directive)
+    /// <summary>The wait's options as the client gets them: a catalog flow marks its own, a coded flow's are marked here.</summary>
+    private IReadOnlyList<DesktopWaitOption>? OptionsOf(WorkflowState state, DesktopStepDirective wait)
+        => IsCatalogRun(state) || PropString(state, PropMarkedAnswers) != "true" ? wait.Options
+            : AutomaticAnswers.Mark(PropString(state, PropWorkflowId), wait, DesktopAssumptions.Read(PropString(state, DesktopAssumptions.WaitProperty)),
+                PropString(state, AutomaticAnswers.RoundProperty) == "true");
+
+    private InternalCellDecision.AwaitHuman AwaitHumanOf(WorkflowState state, DesktopStepDirective directive)
     {
         var text = CatalogAnswerRules.TextFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId);
         return new(new InternalAwaitHuman
@@ -1759,7 +1772,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             Kind = ParseWaitKind(directive.WaitKind),
             ReasonCode = directive.WaitReasonCode,
             Question = directive.Question ?? string.Empty,
-            Options = directive.Options?
+            Options = OptionsOf(state, directive)?
                 .Select(o => new WaitOption { Id = o.Id, Label = o.Label, Orchestrator = o.Orchestrator })
                 .ToList() ?? new List<WaitOption>(),
             ActionKey = directive.ActionKey,
@@ -1922,6 +1935,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (pin is null && PropString(parentState, PropFlowSha256) is not null)
             throw new InvalidOperationException($"the flow starts {definitionId} but does not list it in requires.flows");
         var childFlow = new Dictionary<string, object> { [DesktopStepMailbox.FlowIdProperty] = definitionId };
+        if (PropString(parentState, PropMarkedAnswers) is { } marked) childFlow[PropMarkedAnswers] = marked;
         if (pin is not null)
         {
             if (pin.Version is { } pv) childFlow[DesktopStepMailbox.FlowVersionProperty] = pv;

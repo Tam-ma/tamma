@@ -448,7 +448,7 @@ public static partial class CatalogFlowPolicy
             approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.Call?.Key ?? stage.StageId : string.Empty,
             approval ? $"'{stage.Title}' needs your approval. Allow it?" : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
             OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf),
-                id => ask.Orchestrator && !approval && KeepsGoing(state, stage, AskRoutes(ask)[id])),
+                id => ask.Orchestrator && !approval && !AutomaticAnswers.IsAbort(id) && KeepsGoing(state, stage, AskRoutes(ask)[id])),
             ask.NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
             approval ? "action_approval" : "escalation",
             ask.ReasonCode,

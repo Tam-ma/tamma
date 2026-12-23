@@ -540,8 +540,8 @@ public class BrainCellCatalogFlowTests
 
         var plain = (await WireRespondAsync(saas, gate, "yes", "\"user\"")).Value!;
         await RefusedAsync(plain, "approve");
-        if (answeredBy != "\"auto\"") await RefusedAsync(plain, "decline");
-        else (await WireRespondAsync(saas, plain, "decline", answeredBy)).Value!.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
+        await RefusedAsync(plain, "decline");
+        (await WireRespondAsync(saas, plain, "decline", "\"user\"")).Value!.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
     }
 
     [Test]
@@ -593,12 +593,14 @@ public class BrainCellCatalogFlowTests
         (await WireRespondAsync(saas, gate, "decline", "\"user\"")).Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>();
     }
 
-    [TestCase("", "approve", true)]
-    [TestCase("null", "decline", true)]
-    [TestCase("\"auto\"", "decline", true)]
+    [TestCase("", "approve", false)]
+    [TestCase("null", "decline", false)]
+    [TestCase("\"auto\"", "decline", false)]
     [TestCase("\"auto\"", "approve", false)]
+    [TestCase("\"user\"", "approve", true)]
+    [TestCase("\"user\"", "decline", true)]
     [Category(ElsaRuntimeHarness.Category)]
-    public async Task A_flow_without_routes_takes_the_answers_it_always_took(string answeredBy, string choice, bool taken)
+    public async Task A_flow_without_routes_takes_an_approval_or_a_decline_from_a_person_only(string answeredBy, string choice, bool taken)
     {
         await using var saas = await BuildCellAsync(CellPool.Saas, new[] { UndoFlow("emergency.undo") });
         var start = (await saas.Bridge(b => b.StartAsync(StartRequest("emergency-rollback", CellPool.Saas), default))).Value!;

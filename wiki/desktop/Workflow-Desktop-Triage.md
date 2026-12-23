@@ -33,6 +33,10 @@ Triage never starts work. When the decision is a bug kind (`ui-bug`, `backend-bu
 
 What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). The fold, criteria and draft steps can report `assumptions`; the cell keeps the list, shows it in every brief and sends it on `complete` (v2 and later). The decision and split reviews compare with the original issue, which they read on the computer, and with existing behaviour. The fold step is told whether the person, the Orchestrator or an unknown author gave the answers.
 
+## Who may answer
+
+With a client that declares `marked_answers`, only the person answers triage's questions. An automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user` and the question stays open.
+
 ## Failures
 
 A step that fails 3 times asks the person (v2): `await_human`, kind `escalation`, reason `step_failed`, options `retry` (run the step again, counts start over) and `abort`. `abort`, or a v1 client that cannot be asked, ends at `labels.write` with `tamma:error`. The cleanup steps ask the same way: `abort` at `labels.write` goes on to remove the marker and escalates with `labels_not_written`; `abort` at the marker removal escalates with `marker_not_removed`. v2 triage has no step cap; v1 keeps the 30-step cap. If writing labels fails, the run still requests marker removal before it escalates. Expired runs also request marker removal when the client returns. An issue that already has a `tamma:` kind and automation label (a split child) ends at once with `already_triaged`.

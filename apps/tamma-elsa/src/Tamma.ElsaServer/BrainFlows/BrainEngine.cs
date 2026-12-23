@@ -174,6 +174,9 @@ public static class BrainEngine
     /// <summary>The Desktop cycles carry what Tamma assumed and who gave each answer (<c>DesktopAssumptions</c>).</summary>
     public const string RuleAssumptions = "desktop cycles assumptions";
 
+    /// <summary>An automatic answer picks only an option marked for the Orchestrator, with or without a deadline (<c>AutomaticAnswers</c>).</summary>
+    public const string RuleMarkedAnswers = "automatic answers only for marked options";
+
     /// <summary>
     /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
     /// a version of the flow that counts on the rule declares the engine.
@@ -182,6 +185,7 @@ public static class BrainEngine
     {
         [RuleUnverifiedDelivery] = 20,
         [RuleAssumptions] = 20,
+        [RuleMarkedAnswers] = 20,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>
