@@ -53,8 +53,7 @@ public sealed class PagerDutyAlertChannel : IAlertChannel
         {
             return new DeliveryResult(
                 Success: false,
-                Error: "PagerDuty channel missing CredentialsSecretId " +
-                       "(routing_key must live in the secret store).");
+                Error: AlertDeliveryErrors.PagerDutySecretMissing);
         }
 
         string? routingKey;
@@ -66,16 +65,17 @@ public sealed class PagerDutyAlertChannel : IAlertChannel
         }
         catch (Exception ex)
         {
+            _logger.LogWarning("Alert channel {ChannelId}: reading its secret failed with {ExceptionType}.", channel.Id, ex.GetType().Name);
             return new DeliveryResult(
                 Success: false,
-                Error: $"Secret read failed: {ex.Message}");
+                Error: AlertDeliveryErrors.SecretUnreadable);
         }
 
         if (string.IsNullOrWhiteSpace(routingKey))
         {
             return new DeliveryResult(
                 Success: false,
-                Error: "Secret store returned empty routing_key.");
+                Error: AlertDeliveryErrors.PagerDutySecretEmpty);
         }
 
         var payload = new
@@ -109,21 +109,9 @@ public sealed class PagerDutyAlertChannel : IAlertChannel
             if (response.IsSuccessStatusCode)
                 return new DeliveryResult(Success: true, Error: null);
 
-            var body = string.Empty;
-            try
-            {
-                body = await response.Content
-                    .ReadAsStringAsync(ct).ConfigureAwait(false);
-            }
-            catch
-            {
-                // PD may respond with chunked JSON describing the
-                // reject reason; body read failure is non-fatal.
-            }
             return new DeliveryResult(
                 Success: false,
-                Error: $"PagerDuty returned {(int)response.StatusCode}: " +
-                       $"{Truncate(body, 512)}");
+                Error: AlertDeliveryErrors.PagerDutyStatus(response.StatusCode));
         }
         catch (TaskCanceledException) when (ct.IsCancellationRequested)
         {
@@ -131,12 +119,10 @@ public sealed class PagerDutyAlertChannel : IAlertChannel
         }
         catch (Exception ex)
         {
+            _logger.LogWarning("Alert channel {ChannelId}: sending the request failed with {ExceptionType}.", channel.Id, ex.GetType().Name);
             return new DeliveryResult(
                 Success: false,
-                Error: $"HTTP call failed: {ex.Message}");
+                Error: AlertDeliveryErrors.ForException(ex));
         }
     }
-
-    private static string Truncate(string s, int max) =>
-        s.Length <= max ? s : s[..max];
 }

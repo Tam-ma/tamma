@@ -105,18 +105,33 @@ public class NotificationDispatcherTests
     public async Task DispatchOnceAsync_PendingRow_OnFailure_SchedulesNextAttemptAt30s()
     {
         await SeedPendingAttemptAsync();
-        _stubChannel.NextResult = new DeliveryResult(false, "upstream 502");
+        _stubChannel.NextResult = new DeliveryResult(false, "Webhook returned 502.");
 
         await NewDispatcher().DispatchOnceAsync(default);
 
         var refreshed = await ReadAttemptAsync();
         refreshed.Status.Should().Be("failed");
         refreshed.AttemptNumber.Should().Be(2);
-        refreshed.Error.Should().Contain("upstream 502");
+        refreshed.Error.Should().Be("Webhook returned 502.");
         refreshed.NextAttemptAt.Should().NotBeNull();
         refreshed.NextAttemptAt!.Value
             .Should().BeCloseTo(_time.GetUtcNow().UtcDateTime.AddSeconds(30),
                 TimeSpan.FromSeconds(1));
+    }
+
+    [TestCase("Webhook returned 502: made-up body", "Webhook returned 502.")]
+    [TestCase("made-up text", AlertDeliveryErrors.Unknown)]
+    [TestCase(null, AlertDeliveryErrors.Unknown)]
+    public async Task Only_a_known_description_is_stored_and_put_in_the_event(string? returned, string kept)
+    {
+        await SeedPendingAttemptAsync();
+        _stubChannel.NextResult = new DeliveryResult(false, returned);
+
+        await NewDispatcher().DispatchOnceAsync(default);
+
+        (await ReadAttemptAsync()).Error.Should().Be(kept);
+        var evt = _events.Emitted.Should().ContainSingle(e => e.Type == "ALERT.DELIVERY_FAILED").Subject;
+        System.Text.Json.JsonDocument.Parse(evt.Data!).RootElement.GetProperty("error").GetString().Should().Be(kept);
     }
 
     // ── Backoff schedule coverage ───────────────────────────────
@@ -268,7 +283,7 @@ public class NotificationDispatcherTests
 
         var refreshed = await ReadAttemptAsync();
         refreshed.Status.Should().Be("failed");
-        refreshed.Error.Should().Contain("telegram");
+        refreshed.Error.Should().Be(AlertDeliveryErrors.ChannelTypeUnsupported);
     }
 
     [Test]

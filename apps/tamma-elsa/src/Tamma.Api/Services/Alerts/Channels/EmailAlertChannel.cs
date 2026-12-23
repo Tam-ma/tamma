@@ -24,11 +24,13 @@ public sealed class EmailAlertChannel : IAlertChannel
     private readonly ControlPlaneDbContext _db;
     private readonly TimeProvider _timeProvider;
     private readonly IConfiguration _configuration;
+    private readonly ILogger<EmailAlertChannel>? _logger;
 
     public EmailAlertChannel(
         ControlPlaneDbContext db,
         TimeProvider timeProvider,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        ILogger<EmailAlertChannel>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(timeProvider);
@@ -36,6 +38,7 @@ public sealed class EmailAlertChannel : IAlertChannel
         _db = db;
         _timeProvider = timeProvider;
         _configuration = configuration;
+        _logger = logger;
     }
 
     public async Task<DeliveryResult> SendAsync(
@@ -54,16 +57,17 @@ public sealed class EmailAlertChannel : IAlertChannel
         }
         catch (Exception ex)
         {
+            _logger?.LogWarning("Alert channel {ChannelId}: reading its config failed with {ExceptionType}.", channel.Id, ex.GetType().Name);
             return new DeliveryResult(
                 Success: false,
-                Error: $"Channel config parse failed: {ex.Message}");
+                Error: AlertDeliveryErrors.ConfigUnreadable);
         }
 
         if (string.IsNullOrWhiteSpace(toAddress))
         {
             return new DeliveryResult(
                 Success: false,
-                Error: "Channel config missing 'toAddress'.");
+                Error: AlertDeliveryErrors.EmailAddressMissing);
         }
 
         var fromAddress = _configuration["Email:FromAddress"]
@@ -99,9 +103,10 @@ public sealed class EmailAlertChannel : IAlertChannel
         }
         catch (Exception ex)
         {
+            _logger?.LogWarning("Alert channel {ChannelId}: writing to the email outbox failed with {ExceptionType}.", channel.Id, ex.GetType().Name);
             return new DeliveryResult(
                 Success: false,
-                Error: $"Outbox enqueue failed: {ex.Message}");
+                Error: AlertDeliveryErrors.OutboxFailed);
         }
     }
 

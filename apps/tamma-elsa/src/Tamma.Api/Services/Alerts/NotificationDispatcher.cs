@@ -205,7 +205,7 @@ public sealed class NotificationDispatcher : BackgroundService
                     attempt.Id);
                 await RecordFailureAsync(
                         db, events, attempt,
-                        $"Unexpected exception: {ex.GetType().Name}: {ex.Message}",
+                        AlertDeliveryErrors.Unknown,
                         ct)
                     .ConfigureAwait(false);
                 processed++;
@@ -235,8 +235,8 @@ public sealed class NotificationDispatcher : BackgroundService
         {
             await RecordFailureAsync(db, events, attempt,
                     alert is null
-                        ? "Parent alert row missing."
-                        : "Channel row missing.",
+                        ? AlertDeliveryErrors.AlertMissing
+                        : AlertDeliveryErrors.ChannelMissing,
                     ct)
                 .ConfigureAwait(false);
             return;
@@ -248,7 +248,7 @@ public sealed class NotificationDispatcher : BackgroundService
         if (!channel.IsEnabled)
         {
             await RecordFailureAsync(db, events, attempt,
-                    "Channel disabled.", ct)
+                    AlertDeliveryErrors.ChannelDisabled, ct)
                 .ConfigureAwait(false);
             return;
         }
@@ -257,7 +257,7 @@ public sealed class NotificationDispatcher : BackgroundService
         if (impl is null)
         {
             await RecordFailureAsync(db, events, attempt,
-                    $"No IAlertChannel registered for '{channel.ChannelType}'.",
+                    AlertDeliveryErrors.ChannelTypeUnsupported,
                     ct)
                 .ConfigureAwait(false);
             return;
@@ -275,9 +275,10 @@ public sealed class NotificationDispatcher : BackgroundService
         }
         catch (Exception ex)
         {
-            result = new DeliveryResult(
-                Success: false,
-                Error: $"Channel threw: {ex.GetType().Name}: {ex.Message}");
+            _logger.LogWarning(
+                "Alert channel {ChannelId} threw {ExceptionType}.",
+                channel.Id, ex.GetType().Name);
+            result = new DeliveryResult(Success: false, Error: AlertDeliveryErrors.Unknown);
         }
 
         if (result.Success)
@@ -288,7 +289,7 @@ public sealed class NotificationDispatcher : BackgroundService
         else
         {
             await RecordFailureAsync(
-                    db, events, attempt, result.Error ?? "unspecified", ct)
+                    db, events, attempt, result.Error, ct)
                 .ConfigureAwait(false);
         }
     }
@@ -330,14 +331,16 @@ public sealed class NotificationDispatcher : BackgroundService
         ControlPlaneDbContext db,
         IEventRepository events,
         AlertDeliveryAttempt attempt,
-        string error,
+        string? error,
         CancellationToken ct)
     {
+        // Only a known description is stored and put in the event, whatever a channel returned.
+        var description = AlertDeliveryErrors.Describe(error) ?? AlertDeliveryErrors.Unknown;
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var tracked = await db.AlertDeliveryAttempts
             .FirstAsync(a => a.Id == attempt.Id, ct).ConfigureAwait(false);
         tracked.Status = AlertDeliveryStatus.Failed;
-        tracked.Error = Truncate(error, 2000);
+        tracked.Error = description;
         tracked.AttemptNumber += 1;
 
         // Schedule next attempt per the backoff envelope. When the
@@ -375,7 +378,7 @@ public sealed class NotificationDispatcher : BackgroundService
                 ["terminal"] = (tracked.AttemptNumber >= _options.MaxAttempts).ToString(),
             }),
             Metadata = """{"eventSource":"system"}""",
-            Data = JsonSerializer.Serialize(new { error = Truncate(error, 512) }),
+            Data = JsonSerializer.Serialize(new { error = description }),
         }).ConfigureAwait(false);
     }
 
@@ -416,7 +419,4 @@ public sealed class NotificationDispatcher : BackgroundService
                 evt.Type);
         }
     }
-
-    private static string Truncate(string s, int max) =>
-        s.Length <= max ? s : s[..max];
 }

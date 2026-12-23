@@ -66,24 +66,24 @@ public sealed class WebhookAlertChannel : IAlertChannel
         }
         catch (Exception ex)
         {
+            _logger.LogWarning("Alert channel {ChannelId}: reading its config failed with {ExceptionType}.", channel.Id, ex.GetType().Name);
             return new DeliveryResult(
                 Success: false,
-                Error: $"Channel config parse failed: {ex.Message}");
+                Error: AlertDeliveryErrors.ConfigUnreadable);
         }
 
         if (string.IsNullOrWhiteSpace(url))
         {
             return new DeliveryResult(
                 Success: false,
-                Error: "Webhook channel config missing 'url'.");
+                Error: AlertDeliveryErrors.WebhookUrlMissing);
         }
 
         if (channel.CredentialsSecretId is null)
         {
             return new DeliveryResult(
                 Success: false,
-                Error: "Webhook channel missing CredentialsSecretId " +
-                       "(HMAC shared secret must live in the secret store).");
+                Error: AlertDeliveryErrors.WebhookSecretMissing);
         }
 
         string? sharedSecret;
@@ -95,16 +95,17 @@ public sealed class WebhookAlertChannel : IAlertChannel
         }
         catch (Exception ex)
         {
+            _logger.LogWarning("Alert channel {ChannelId}: reading its secret failed with {ExceptionType}.", channel.Id, ex.GetType().Name);
             return new DeliveryResult(
                 Success: false,
-                Error: $"Secret read failed: {ex.Message}");
+                Error: AlertDeliveryErrors.SecretUnreadable);
         }
 
         if (string.IsNullOrWhiteSpace(sharedSecret))
         {
             return new DeliveryResult(
                 Success: false,
-                Error: "Secret store returned empty shared secret.");
+                Error: AlertDeliveryErrors.WebhookSecretEmpty);
         }
 
         var now = _timeProvider.GetUtcNow();
@@ -147,20 +148,9 @@ public sealed class WebhookAlertChannel : IAlertChannel
             if (response.IsSuccessStatusCode)
                 return new DeliveryResult(Success: true, Error: null);
 
-            var respBody = string.Empty;
-            try
-            {
-                respBody = await response.Content
-                    .ReadAsStringAsync(ct).ConfigureAwait(false);
-            }
-            catch
-            {
-                // Response body is optional for audit; ignore read failures.
-            }
             return new DeliveryResult(
                 Success: false,
-                Error: $"Webhook returned {(int)response.StatusCode}: " +
-                       $"{Truncate(respBody, 512)}");
+                Error: AlertDeliveryErrors.WebhookStatus(response.StatusCode));
         }
         catch (TaskCanceledException) when (ct.IsCancellationRequested)
         {
@@ -168,9 +158,10 @@ public sealed class WebhookAlertChannel : IAlertChannel
         }
         catch (Exception ex)
         {
+            _logger.LogWarning("Alert channel {ChannelId}: sending the request failed with {ExceptionType}.", channel.Id, ex.GetType().Name);
             return new DeliveryResult(
                 Success: false,
-                Error: $"HTTP call failed: {ex.Message}");
+                Error: AlertDeliveryErrors.ForException(ex));
         }
     }
 
@@ -206,7 +197,4 @@ public sealed class WebhookAlertChannel : IAlertChannel
             return null;
         }
     }
-
-    private static string Truncate(string s, int max) =>
-        s.Length <= max ? s : s[..max];
 }

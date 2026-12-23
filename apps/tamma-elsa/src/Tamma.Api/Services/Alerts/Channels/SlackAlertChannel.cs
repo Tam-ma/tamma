@@ -54,8 +54,7 @@ public sealed class SlackAlertChannel : IAlertChannel
         {
             return new DeliveryResult(
                 Success: false,
-                Error: "Slack channel missing CredentialsSecretId " +
-                       "(webhook URL must live in the secret store).");
+                Error: AlertDeliveryErrors.SlackSecretMissing);
         }
 
         string? webhookUrl;
@@ -67,16 +66,17 @@ public sealed class SlackAlertChannel : IAlertChannel
         }
         catch (Exception ex)
         {
+            _logger.LogWarning("Alert channel {ChannelId}: reading its secret failed with {ExceptionType}.", channel.Id, ex.GetType().Name);
             return new DeliveryResult(
                 Success: false,
-                Error: $"Secret read failed: {ex.Message}");
+                Error: AlertDeliveryErrors.SecretUnreadable);
         }
 
         if (string.IsNullOrWhiteSpace(webhookUrl))
         {
             return new DeliveryResult(
                 Success: false,
-                Error: "Secret store returned empty webhook URL.");
+                Error: AlertDeliveryErrors.SlackSecretEmpty);
         }
 
         var payload = new
@@ -110,21 +110,9 @@ public sealed class SlackAlertChannel : IAlertChannel
             if (response.IsSuccessStatusCode)
                 return new DeliveryResult(Success: true, Error: null);
 
-            var body = string.Empty;
-            try
-            {
-                body = await response.Content
-                    .ReadAsStringAsync(ct).ConfigureAwait(false);
-            }
-            catch
-            {
-                // The Slack webhook body is advisory-only; swallow
-                // any read failure and surface the status alone.
-            }
             return new DeliveryResult(
                 Success: false,
-                Error: $"Slack webhook returned {(int)response.StatusCode}: " +
-                       $"{Truncate(body, 512)}");
+                Error: AlertDeliveryErrors.SlackStatus(response.StatusCode));
         }
         catch (TaskCanceledException) when (ct.IsCancellationRequested)
         {
@@ -132,9 +120,10 @@ public sealed class SlackAlertChannel : IAlertChannel
         }
         catch (Exception ex)
         {
+            _logger.LogWarning("Alert channel {ChannelId}: sending the request failed with {ExceptionType}.", channel.Id, ex.GetType().Name);
             return new DeliveryResult(
                 Success: false,
-                Error: $"HTTP call failed: {ex.Message}");
+                Error: AlertDeliveryErrors.ForException(ex));
         }
     }
 
@@ -144,7 +133,4 @@ public sealed class SlackAlertChannel : IAlertChannel
         AlertSeverity.Warning => "#d35400",
         _ => "#2980b9",
     };
-
-    private static string Truncate(string s, int max) =>
-        s.Length <= max ? s : s[..max];
 }

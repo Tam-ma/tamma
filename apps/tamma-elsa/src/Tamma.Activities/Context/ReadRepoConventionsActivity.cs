@@ -72,14 +72,12 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
         var configuration = _configuration ?? context.GetService<IConfiguration>();
         var httpClientFactory = _httpClientFactory ?? context.GetService<IHttpClientFactory>();
 
-        // The route needs a credential (WorkflowsView): send the engine token and the tenant,
-        // the same ones TammaApiClient sends. Without them the read answered 401 and every
-        // repo looked like it had no config.
         var callbackUrl = configuration?["Engine:CallbackUrl"]
                           ?? configuration?["Tamma:ApiUrl"]
                           ?? Environment.GetEnvironmentVariable("TAMMA_API_URL");
-        var token = configuration?["Tamma:ApiToken"] ?? Environment.GetEnvironmentVariable("TAMMA_API_TOKEN");
         var tenantId = TenantId.GetOrDefault(context);
+        if (string.IsNullOrWhiteSpace(tenantId))
+            tenantId = RunTenant.Resolve(context)?.ToString("D");
 
         if (string.IsNullOrEmpty(callbackUrl) || httpClientFactory == null)
         {
@@ -94,17 +92,12 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
 
         try
         {
-            var httpClient = httpClientFactory.CreateClient();
+            var httpClient = EngineApiClient.ForTenant(httpClientFactory, tenantId);
             var url = $"{callbackUrl.TrimEnd('/')}/api/engine/repo-config?repo={Uri.EscapeDataString(repo)}";
 
             Logger?.LogInformation("Fetching repo config from {Url}", url);
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            if (!string.IsNullOrWhiteSpace(token))
-                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            if (!string.IsNullOrWhiteSpace(tenantId))
-                request.Headers.TryAddWithoutValidation("X-Tenant-Id", tenantId);
-            using var response = await httpClient.SendAsync(request, context.CancellationToken);
+            using var response = await httpClient.GetAsync(url, context.CancellationToken);
 
             if (response.IsSuccessStatusCode)
             {

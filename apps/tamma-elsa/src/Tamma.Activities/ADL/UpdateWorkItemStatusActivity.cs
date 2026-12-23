@@ -8,6 +8,7 @@ using Elsa.Workflows.Attributes;
 using Elsa.Workflows.Models;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Tamma.Activities.Core;
 using Tamma.Core.Tracking;
 
 namespace Tamma.Activities.ADL;
@@ -89,6 +90,8 @@ public class UpdateWorkItemStatusActivity : Activity
         var key = WorkItemKey.GetOrDefault(context) ?? string.Empty;
         var targetStatus = TargetStatus.GetOrDefault(context) ?? string.Empty;
         var tenantId = TenantId.GetOrDefault(context);
+        if (string.IsNullOrWhiteSpace(tenantId))
+            tenantId = RunTenant.Resolve(context)?.ToString("D");
         var actor = Actor.GetOrDefault(context);
         if (string.IsNullOrWhiteSpace(actor))
             actor = "loop";
@@ -132,10 +135,10 @@ public class UpdateWorkItemStatusActivity : Activity
 
         try
         {
-            var client = httpClientFactory.CreateClient();
+            var client = EngineApiClient.ForTenant(httpClientFactory, tenantId);
             var baseUrl = apiUrl.TrimEnd('/');
 
-            using var getItemReq = CreateRequest(HttpMethod.Get, $"{baseUrl}/api/work-items/by-key/{Uri.EscapeDataString(workItemKey)}", tenantId);
+            using var getItemReq = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/work-items/by-key/{Uri.EscapeDataString(workItemKey)}");
             using var getItemResp = await client.SendAsync(getItemReq, ct);
             if (!getItemResp.IsSuccessStatusCode)
             {
@@ -150,7 +153,7 @@ public class UpdateWorkItemStatusActivity : Activity
                 return WorkItemStatusWriteBackResult.Failure("invalid-work-item-payload", $"Work item '{workItemKey}' response missing id.");
 
             // AC8 / D7: opt-in per project (default off). Only automationMode == "auto" permits write-back.
-            using var getProjReq = CreateRequest(HttpMethod.Get, $"{baseUrl}/api/projects/{item.ProjectId:D}", tenantId);
+            using var getProjReq = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/projects/{item.ProjectId:D}");
             using var getProjResp = await client.SendAsync(getProjReq, ct);
             if (!getProjResp.IsSuccessStatusCode)
             {
@@ -179,7 +182,7 @@ public class UpdateWorkItemStatusActivity : Activity
                 return WorkItemStatusWriteBackResult.Skipped();
             }
 
-            using var postReq = CreateRequest(HttpMethod.Post, $"{baseUrl}/api/work-items/{item.Id:D}/status", tenantId);
+            using var postReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/work-items/{item.Id:D}/status");
             postReq.Headers.TryAddWithoutValidation("If-Match", $"\"{item.Version}\"");
             postReq.Content = JsonContent.Create(new { status = canonicalTarget, actor });
 
@@ -198,14 +201,6 @@ public class UpdateWorkItemStatusActivity : Activity
             logger?.LogError(ex, "Error during tracker status write-back for {Key}", workItemKey);
             return WorkItemStatusWriteBackResult.Failure("transport-error", ex.Message);
         }
-    }
-
-    private static HttpRequestMessage CreateRequest(HttpMethod method, string url, string? tenantId)
-    {
-        var req = new HttpRequestMessage(method, url);
-        if (!string.IsNullOrWhiteSpace(tenantId))
-            req.Headers.TryAddWithoutValidation("X-Tenant-Id", tenantId);
-        return req;
     }
 
     private sealed class WorkItemWire

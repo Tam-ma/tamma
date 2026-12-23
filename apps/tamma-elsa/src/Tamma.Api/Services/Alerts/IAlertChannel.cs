@@ -44,7 +44,8 @@ public interface IAlertChannel
 /// webhook endpoint / PagerDuty / Slack) cleanly; the dispatcher
 /// flips the delivery-attempt row to <c>success</c>. <c>Success =
 /// false</c> keeps the row in <c>failed</c> state until the retry
-/// ceiling is reached; <see cref="Error"/> is persisted for audit.
+/// ceiling is reached; <see cref="Error"/> is one of
+/// <see cref="AlertDeliveryErrors"/>; anything else is stored as the general description.
 /// </summary>
 public sealed record DeliveryResult(bool Success, string? Error);
 
