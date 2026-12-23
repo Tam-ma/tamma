@@ -162,19 +162,20 @@ public class AccessFlowsTests
     }
 
     [Test]
-    public void Plans_NameNoTool_AndAskForCountsOnly()
+    public void Plans_CarryTheRequestOnly()
     {
-        var server = AccessFlows.ServerPlanJson("prod", "api-1", "disk usage", AccessMode.ReadOnly, 20);
-        var data = AccessFlows.UserDataPlanJson("prod", "stuck refund", "orders, one row", AccessMode.Write, 20);
+        var server = JsonDocument.Parse(AccessFlows.ServerPlanJson("prod", "api-1", "disk usage", AccessMode.ReadOnly, 20)).RootElement;
+        var data = JsonDocument.Parse(AccessFlows.UserDataPlanJson("prod", "stuck refund", "orders, one row", AccessMode.Write, 20)).RootElement;
+
+        server.GetProperty("host").GetString().Should().Be("api-1");
+        server.GetProperty("mode").GetString().Should().Be(AccessMode.ReadOnly);
+        data.GetProperty("scope").GetString().Should().Be("orders, one row");
+        data.GetProperty("mode").GetString().Should().Be(AccessMode.Write);
         foreach (var plan in new[] { server, data })
         {
-            plan.Should().Contain("access path this project already uses");
-            foreach (var tool in new[] { "Teleport", "SSM", "Tailscale", "kubectl", "psql", "ssh " })
-                plan.Should().NotContain(tool, "the agent picks the tools");
+            plan.GetProperty("durationMinutes").GetInt32().Should().Be(20);
+            plan.TryGetProperty("instructions", out _).Should().BeFalse("how to work is the stored prompt's");
         }
-        server.Should().Contain("read-only: run only commands that change nothing");
-        data.Should().Contain("report counts only").And.Contain("recent restorable backup");
-        AccessFlows.UserDataPlanJson("prod", "r", "s", AccessMode.ReadOnly, 5).Should().NotContain("backup of the data");
     }
 
     [Test]

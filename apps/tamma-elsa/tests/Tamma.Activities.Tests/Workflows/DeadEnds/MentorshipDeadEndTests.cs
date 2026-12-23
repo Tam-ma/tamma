@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using FluentAssertions;
 using NUnit.Framework;
 using Tamma.Activities.Mentorship;
@@ -177,7 +176,7 @@ public class MentorshipDeadEndTests
 
     }
 
-    // ── Legacy JSON merge step ────────────────────────────────────────
+    // ── Merge step ────────────────────────────────────────
 
     [Test]
     public void MergeComplete_DoesNotCompleteTheSessionOnAFailedMerge()
@@ -188,51 +187,7 @@ public class MentorshipDeadEndTests
         MergeCompleteActivity.CompletionGate(true, true, null).Complete.Should().BeFalse();
     }
 
-    [Test]
-    public void LegacyJson_ChecksQualityReviewAndMergeBeforeCompleting()
-    {
-        var root = JsonNode.Parse(File.ReadAllText(Path.Combine(ElsaRoot(), "workflows", "autonomous-mentorship.json")))!;
-
-        var top = root["root"]!["activities"]!.AsArray().Select(a => a!["id"]!.GetValue<string>()).ToList();
-        top.Should().NotContain(new[] { "prepare-review", "merge-and-complete", "set-complete-state", "complete-log" },
-            "nothing after the quality gate may run unconditionally");
-
-        PathTo(root["root"]!, "merge-and-complete").Should().ContainInOrder("quality-check:then", "review-approved-check:then");
-        PathTo(root["root"]!, "set-complete-state").Should().ContainInOrder("quality-check:then", "review-approved-check:then", "merge-check:then");
-        PathTo(root["root"]!, "prepare-review").Should().Contain("quality-check:then");
-    }
-
     // ── helpers ──────────────────────────────────────────────────────
-
-    /// <summary>The chain of "id:branch" containers leading to the activity with <paramref name="id"/>.</summary>
-    private static List<string> PathTo(JsonNode node, string id)
-    {
-        var path = new List<string>();
-        return Find(node, id, path) ? path : throw new AssertionException($"'{id}' not found");
-
-        static bool Find(JsonNode? n, string id, List<string> path)
-        {
-            if (n is not JsonObject o) return false;
-            if (o["id"]?.GetValue<string>() == id) return true;
-            var self = o["id"]?.GetValue<string>() ?? "?";
-            foreach (var (key, child) in o)
-            {
-                var children = child switch
-                {
-                    JsonArray arr => arr.ToList(),
-                    JsonObject obj => new List<JsonNode?> { obj },
-                    _ => new List<JsonNode?>(),
-                };
-                foreach (var c in children)
-                {
-                    path.Add($"{self}:{key}");
-                    if (Find(c, id, path)) return true;
-                    path.RemoveAt(path.Count - 1);
-                }
-            }
-            return false;
-        }
-    }
 
     private static string ClassBody(string source, string className)
     {

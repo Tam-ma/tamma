@@ -112,26 +112,6 @@ public class OrchestratorAgentInstanceTests
     }
 
     [Test]
-    public async Task HandleGuidanceAsync_replies_invokes_callback_and_emits_audit_event()
-    {
-        var rig = new OrchestratorTestHarness.Rig();
-        var query = new GuidanceQuery(
-            QueryId: Guid.NewGuid(),
-            CorrelationId: "corr-guide-1",
-            Question: "Should we prefer Option A or Option B?",
-            ContextJson: """{"topic":"migration"}""");
-
-        rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn("Use Option A for zero-downtime rollout."));
-
-        var reply = await rig.Instance.HandleGuidanceAsync(query);
-
-        reply.QueryId.Should().Be(query.QueryId);
-        reply.Reply.Should().Contain("Option A");
-        rig.GuidanceReplies.Should().ContainSingle(r => r.TenantId == rig.TenantId && r.Reply.QueryId == query.QueryId);
-        rig.EmittedEvents.Should().ContainSingle(e => e.Type == OrchestratorEvents.DecisionMade);
-    }
-
-    [Test]
     public async Task DailySpendCap_blocks_LLM_turn_and_fails_closed_to_escalation()
     {
         var rig = new OrchestratorTestHarness.Rig(
@@ -139,7 +119,7 @@ public class OrchestratorAgentInstanceTests
 
         // First turn burns the entire $0.05 daily budget
         rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn("Guidance answer", CostUsd: 0.05m));
-        await rig.Instance.HandleGuidanceAsync(new GuidanceQuery(Guid.NewGuid(), "c1", "q1", null));
+        await rig.Instance.HandleEscalationAsync(new EscalationRaised("e1", "escalated", "[]", "c1", null));
         rig.Instance.DailySpendUsd.Should().Be(0.05m);
 
         // Second turn (acceptance request) must NOT invoke runner — fails closed to Escalate

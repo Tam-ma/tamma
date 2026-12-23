@@ -197,18 +197,6 @@ public static class AccessFlows
             ["purpose"] = DebugFlows.Cap(purpose, 4_000),
             ["mode"] = mode,
             ["durationMinutes"] = durationMinutes,
-            ["instructions"] =
-                $"Open a session on the host above through the access path this project already uses, for at most {durationMinutes} " +
-                "minutes, and do the purpose above. Before opening, check that the project has: an access path that issues " +
-                "short-lived access (no long-lived key handed to you), audit logging of the session, and an account scoped to " +
-                "this host with the least rights needed. If any is missing, do not open a session; report it. " +
-                (mode == AccessMode.ReadOnly
-                    ? "This is read-only: run only commands that change nothing. "
-                    : "Write mode: change only what the purpose needs. ") +
-                "Take credentials only from the runner's configured secrets; never print, copy or store a key, token or password. " +
-                "Keep command output on the server side and never copy user data or secrets into the report. Close the session " +
-                "when done. Write .tamma/report.json as {\"session\":\"opened|not-opened\",\"closed\":true|false,\"mode\":\"read-only|write\"," +
-                "\"commands\":0,\"failedCommands\":0,\"missing\":[\"access-path|audit-log|least-privilege\"],\"summary\":\"what you found, without user data or secrets\"}.",
         }.ToJsonString();
 
     /// <summary>The plan of the user-data session run (developer / access-user-data).</summary>
@@ -221,21 +209,6 @@ public static class AccessFlows
             ["scope"] = DebugFlows.Cap(scope, 4_000),
             ["mode"] = mode,
             ["durationMinutes"] = durationMinutes,
-            ["instructions"] =
-                $"Get scoped, short-lived access to the data in the scope above through the access path this project already uses, " +
-                $"for at most {durationMinutes} minutes, and do only what the reason needs. Before opening, check that the project " +
-                "has: an access path that issues short-lived, scoped access (no long-lived key handed to you), audit logging of " +
-                "every query, and an account limited to the scope" +
-                (mode == AccessMode.Write ? ", and a recent restorable backup of the data you will change" : "") +
-                ". If any is missing, do not open access; report it. " +
-                (mode == AccessMode.ReadOnly
-                    ? "This is read-only: run only queries that change nothing. "
-                    : "Write mode: change only rows inside the scope. ") +
-                "Stay inside the scope. Take credentials only from the runner's configured secrets; never print, copy or store a " +
-                "key, token or password. Never copy rows, values or any user data into the report, the repository or the logs: " +
-                "report counts only. Revoke the access when done. Write .tamma/report.json as {\"session\":\"opened|not-opened\"," +
-                "\"closed\":true|false,\"mode\":\"read-only|write\",\"queries\":0,\"rows\":0,\"missing\":[\"access-path|audit-log|least-privilege|backup\"]," +
-                "\"summary\":\"the outcome, without user data\"}.",
         }.ToJsonString();
 
     /// <summary>The session report, or null when missing or unreadable.</summary>

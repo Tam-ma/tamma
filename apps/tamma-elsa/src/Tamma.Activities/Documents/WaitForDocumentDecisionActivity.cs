@@ -612,7 +612,8 @@ public class WaitForDocumentDecisionActivity : Activity
         };
         if (!string.IsNullOrWhiteSpace(read.DeciderId)) data["deciderId"] = read.DeciderId;
         if (!string.IsNullOrWhiteSpace(read.DeciderDisplay)) data["deciderDisplay"] = read.DeciderDisplay;
-        if (!string.IsNullOrWhiteSpace(read.Feedback)) data["feedback"] = read.Feedback;
+        // A person's own words are kept. The Orchestrator's are the model's: they are in its transcript, under this session's id.
+        if (!string.IsNullOrWhiteSpace(read.Feedback) && read.Channel != "orchestrator") data["feedback"] = read.Feedback;
         if (!string.IsNullOrWhiteSpace(rulesReference)) data["rulesReference"] = rulesReference;
 
         return new TammaEvent

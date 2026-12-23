@@ -300,9 +300,7 @@ public class CodeReviewWorkflow : WorkflowBase
                 ["action"] = Tamma.Api.Services.Agents.AgentAction.CodeReview.ToWire(),
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
                 // Only data placeholders — the seeded (senior_developer, code-review) template
-                // is the prompt (mediated prompt-store design). A hand-written variables["prompt"]
-                // would be INERT: LlmCallWorkflow reads the top-level prompt/taskPrompt, not
-                // variables. The template renders {{prDescription}}, {{reviewCommentsJson}}, {{diff}}.
+                // is the prompt (mediated prompt-store design). It renders {{prDescription}}, {{reviewCommentsJson}}, {{diff}}.
                 ["variables"] = BuildAnalyzeVariables(
                     prNumber.Get(ctx), prUrl.Get(ctx), branchName.Get(ctx), baseBranch.Get(ctx),
                     reviewCommentsJson.Get(ctx), branchDiff.Get(ctx)),
@@ -334,9 +332,8 @@ public class CodeReviewWorkflow : WorkflowBase
                 ["action"] = Tamma.Api.Services.Agents.AgentAction.MentorFeedback.ToWire(),
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
                 // Only data placeholders — the seeded (senior_developer, mentor-feedback)
-                // template is the prompt (skill-level-aware). A hand-written variables["prompt"]
-                // would be INERT here (LlmCallWorkflow reads top-level prompt/taskPrompt). The
-                // template renders {{analysis}} / {{skillLevel}}.
+                // template is the prompt (skill-level-aware). It
+                // renders {{analysis}} / {{skillLevel}}.
                 ["variables"] = new Dictionary<string, object>
                 {
                     ["analysis"] = analysisText.Get(ctx) ?? "",

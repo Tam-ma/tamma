@@ -24,7 +24,6 @@ namespace Tamma.Api.Tests.Channels;
 public class ChannelOutboxServiceTests
 {
     private Mock<IChannelOutboxRepository> _outbox = null!;
-    private Mock<IEventRepository> _events = null!;
     private FakeAudienceResolver _audience = null!;
     private Mock<IHubContext<OrchestratorChannelHub, IOrchestratorChannelClient>> _orchestratorHub = null!;
     private Mock<IHubContext<UserChannelHub, IUserChannelClient>> _userHub = null!;
@@ -38,9 +37,6 @@ public class ChannelOutboxServiceTests
         // The service stores each message id once (EnqueueOnceAsync, review of #758).
         _outbox.Setup(r => r.EnqueueOnceAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((ChannelOutboxMessage m, CancellationToken _) => new ChannelOutboxEnqueueResult(m, Created: true));
-        _events = new Mock<IEventRepository>();
-        _events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
-            .ReturnsAsync((DomainEvent e) => e);
         _audience = new FakeAudienceResolver();
 
         _orchestratorClient = new Mock<IOrchestratorChannelClient>();
@@ -57,7 +53,7 @@ public class ChannelOutboxServiceTests
     }
 
     private ChannelOutboxService Build() => new(
-        _outbox.Object, _events.Object, _audience,
+        _outbox.Object, _audience,
         _orchestratorHub.Object, _userHub.Object, NullLogger<ChannelOutboxService>.Instance);
 
     private static ChannelEnvelope Envelope(ChannelMessage message, ChannelAudience audience, Guid? tenant = null) =>
@@ -78,30 +74,6 @@ public class ChannelOutboxServiceTests
         await act.Should().NotThrowAsync("a hub publish failure never throws into the caller");
         _outbox.Verify(r => r.EnqueueOnceAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()), Times.Once, "persist happens BEFORE publish");
         _outbox.Verify(r => r.MarkDeliveredAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never, "publish threw before delivered was marked — the row stays pending");
-    }
-
-    [Test]
-    public async Task Enqueue_GuidanceQuery_AppendsGuidanceRequested()
-    {
-        var svc = Build();
-        var envelope = Envelope(new GuidanceQuery(Guid.NewGuid(), "corr-1", "what?", null), ChannelAudience.Orchestrator);
-
-        await svc.EnqueueAsync(envelope);
-
-        _events.Verify(e => e.AppendAsync(It.Is<DomainEvent>(d => d.Type == "GUIDANCE.REQUESTED")), Times.Once);
-    }
-
-    [Test]
-    public async Task Enqueue_GuidanceQuery_EventAppendFailure_IsFailLoud()
-    {
-        _events.Setup(e => e.AppendAsync(It.Is<DomainEvent>(d => d.Type == "GUIDANCE.REQUESTED")))
-            .ThrowsAsync(new InvalidOperationException("event store down"));
-        var svc = Build();
-        var envelope = Envelope(new GuidanceQuery(Guid.NewGuid(), "corr-1", "what?", null), ChannelAudience.Orchestrator);
-
-        var act = async () => await svc.EnqueueAsync(envelope);
-
-        await act.Should().ThrowAsync<InvalidOperationException>("the GUIDANCE event IS part of the operation (fail-loud)");
     }
 
     [Test]
@@ -136,7 +108,7 @@ public class ChannelOutboxServiceTests
     {
         var svc = Build();
         // acceptance-request's canonical audience is orchestrator; sending it as User is a mismatch.
-        var envelope = Envelope(new GuidanceQuery(Guid.NewGuid(), "c", "q", null), ChannelAudience.User);
+        var envelope = Envelope(new EscalationRaised("c", "escalated", "q", "acme/shop#7", null), ChannelAudience.User);
 
         var act = async () => await svc.EnqueueAsync(envelope);
 

@@ -37,7 +37,7 @@ public class AcceptanceRequestRouteTests
         var store = new Mock<IChannelOutboxRepository>(MockBehavior.Strict);
         var guidance = new ChannelEnvelope(
             UuidV7.NewGuid(), Tenant, ChannelAudience.Orchestrator, null,
-            new GuidanceQuery(Guid.NewGuid(), "acme/shop#7", "Which store?", null), DateTimeOffset.UtcNow);
+            new EscalationRaised("acme/shop#7", "escalated", "Which store?", "acme/shop#7", null), DateTimeOffset.UtcNow);
 
         var (status, body) = await Post(store.Object, guidance);
 
@@ -58,9 +58,9 @@ public class AcceptanceRequestRouteTests
         var store = new Mock<IChannelOutboxRepository>(MockBehavior.Strict);
         var guidance = new ChannelEnvelope(
             UuidV7.NewGuid(), Tenant, ChannelAudience.Orchestrator, null,
-            new GuidanceQuery(Guid.NewGuid(), "acme/shop#7", "Which store?", null), DateTimeOffset.UtcNow);
+            new EscalationRaised("acme/shop#7", "escalated", "Which store?", "acme/shop#7", null), DateTimeOffset.UtcNow);
         var json = JsonSerializer.Serialize(guidance, DocumentJson.Options);
-        var relabelled = json.Replace("\"kind\":\"guidance-query\"", "\"kind\":\"acceptance-request\"");
+        var relabelled = json.Replace("\"kind\":\"escalation-raised\"", "\"kind\":\"acceptance-request\"");
         relabelled.Should().NotBe(json, "the test must really change the message kind");
 
         var (status, body) = await PostJson(store.Object, relabelled, acceptanceRoute);
@@ -78,7 +78,7 @@ public class AcceptanceRequestRouteTests
         var tenantContext = new TenantContext();
         tenantContext.SetTenantId(Tenant);
         var service = new ChannelOutboxService(
-            store, Mock.Of<IEventRepository>(), Mock.Of<ITaskAudienceResolver>(),
+            store, Mock.Of<ITaskAudienceResolver>(),
             new Mock<IHubContext<OrchestratorChannelHub, IOrchestratorChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
             new Mock<IHubContext<UserChannelHub, IUserChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
             NullLogger<ChannelOutboxService>.Instance, Mock.Of<IOrchestratorInboxNotifier>());

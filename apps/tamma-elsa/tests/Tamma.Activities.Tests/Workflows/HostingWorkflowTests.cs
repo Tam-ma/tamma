@@ -108,7 +108,7 @@ public class HostingWorkflowTests
         runs["VerifyHosting"].Task.Expression!.Value.Should().Be(HostingFlows.ReadTask);
         foreach (var r in runs.Values) r.Role.Expression!.Value.Should().Be("devops");
         runs["PlanHosting"].Action.Expression!.Value.Should().Be("plan-deployment");
-        runs["WriteHosting"].Action.Expression!.Value.Should().Be("implement-infrastructure");
+        runs["WriteHosting"].Action.Expression!.Value.Should().Be("implement-hosting");
         runs["CheckHostingSecrets"].Action.Expression!.Value.Should().Be("check-hosting");
         runs["VerifyHosting"].Action.Expression!.Value.Should().Be("check-hosting");
         Source().Should().NotContain("AgentProvider", "steps name roles, never providers");

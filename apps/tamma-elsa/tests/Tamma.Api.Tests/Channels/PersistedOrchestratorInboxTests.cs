@@ -23,7 +23,7 @@ namespace Tamma.Api.Tests.Channels;
 ///   <item>Durable persistence, UUID v7 replay order, crash/restart redelivery without loss, and idempotent ack.</item>
 ///   <item>End-to-end write-time wake: <see cref="ChannelOutboxService.EnqueueAsync"/> → <see cref="PersistedOrchestratorInbox"/> → <see cref="OrchestratorAgentInstance"/>.</item>
 ///   <item>Strict two-tenant isolation on Postgres schemas.</item>
-///   <item>Non-inbound filtering (<see cref="GuidanceReply"/> is never delivered back into the agent's inbound loop).</item>
+///   <item>Non-inbound filtering (<see cref="EscalationDisposition"/> is never delivered back into the agent's inbound loop).</item>
 /// </list>
 /// </summary>
 [TestFixture]
@@ -80,8 +80,8 @@ public class PersistedOrchestratorInboxTests
 
         var id1 = UuidV7.NewGuid(DateTimeOffset.UtcNow.AddMilliseconds(-20));
         var id2 = UuidV7.NewGuid(DateTimeOffset.UtcNow);
-        var q1 = new GuidanceQuery(Guid.NewGuid(), "corr-1", "First question", null);
-        var q2 = new GuidanceQuery(Guid.NewGuid(), "corr-2", "Second question", null);
+        var q1 = new EscalationRaised("corr-1", "escalated", "First question", "acme/shop#7", null);
+        var q2 = new EscalationRaised("corr-2", "escalated", "Second question", "acme/shop#7", null);
 
         await inboxBeforeRestart.EnqueueAsync(new OrchestratorInboxItem(id1, tenantId, q1, DateTimeOffset.UtcNow));
         await inboxBeforeRestart.EnqueueAsync(new OrchestratorInboxItem(id2, tenantId, q2, DateTimeOffset.UtcNow));
@@ -153,7 +153,7 @@ public class PersistedOrchestratorInboxTests
         // Give SubscribeAsync a moment to register live channel after empty initial scan
         await Task.Delay(150);
 
-        // Enqueue a non-inbound GuidanceReply first (must NOT be delivered to inbound agent loop)
+        // Enqueue a non-inbound EscalationDisposition first (must NOT be delivered to inbound agent loop)
         // followed by an inbound AcceptanceRequested (MUST wake subscriber immediately).
         Guid reqMsgId;
         using (var scope = ApiTestFixture.Factory.Services.CreateScope())
@@ -163,7 +163,7 @@ public class PersistedOrchestratorInboxTests
 
             await svc.EnqueueAsync(new ChannelEnvelope(
                 UuidV7.NewGuid(), tenantId, ChannelAudience.Orchestrator, null,
-                new GuidanceReply(Guid.NewGuid(), "Outbound reply"), DateTimeOffset.UtcNow));
+                new Tamma.Core.Documents.Channels.EscalationDisposition("esc-1", "resolved", "Outbound reply"), DateTimeOffset.UtcNow));
 
             reqMsgId = UuidV7.NewGuid();
             await svc.EnqueueAsync(new ChannelEnvelope(
@@ -229,8 +229,8 @@ public class PersistedOrchestratorInboxTests
 
         var idA = UuidV7.NewGuid();
         var idB = UuidV7.NewGuid();
-        await inbox.EnqueueAsync(new OrchestratorInboxItem(idA, tenantA, new GuidanceQuery(Guid.NewGuid(), "cA", "Only A", null), DateTimeOffset.UtcNow));
-        await inbox.EnqueueAsync(new OrchestratorInboxItem(idB, tenantB, new GuidanceQuery(Guid.NewGuid(), "cB", "Only B", null), DateTimeOffset.UtcNow));
+        await inbox.EnqueueAsync(new OrchestratorInboxItem(idA, tenantA, new EscalationRaised("cA", "escalated", "Only A", "acme/shop#7", null), DateTimeOffset.UtcNow));
+        await inbox.EnqueueAsync(new OrchestratorInboxItem(idB, tenantB, new EscalationRaised("cB", "escalated", "Only B", "acme/shop#7", null), DateTimeOffset.UtcNow));
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         OrchestratorInboxItem? gotA = null;
@@ -244,7 +244,7 @@ public class PersistedOrchestratorInboxTests
         gotA.Should().NotBeNull();
         gotA!.ItemId.Should().Be(idA);
         gotA.TenantId.Should().Be(tenantA);
-        ((GuidanceQuery)gotA.Message).Question.Should().Be("Only A");
+        ((EscalationRaised)gotA.Message).LineageJson.Should().Be("Only A");
 
         // Tenant B's item is still untouched and pending in Tenant B's outbox
         using var scope = scopeFactory.CreateScope();

@@ -25,31 +25,10 @@ public class AcceptanceDefaultsDriftTests
         r.MaxValidationRepairAttempts.Should().Be(2);
         r.AmbiguityEscalationThreshold.Should().Be(0.7);
         r.AlwaysEscalate.Should().BeEmpty();
-        r.DecisionGuidance.Should().NotBeNullOrWhiteSpace();
-        r.RoutingGuidance.Should().NotBeNullOrWhiteSpace();
+        r.DecisionGuidance.Should().BeEmpty("guidance is a tenant's own text; the default is in the stored prompt");
+        r.RoutingGuidance.Should().BeEmpty();
         r.AcceptorRequirement.Should().Be(AcceptorRequirement.Any,
             "the shared base row imposes no autonomy floor — the pre-39-13 behavior");
-    }
-
-    /// <summary>
-    /// Story 43-1 AC9: the routing guidance is prose a model acts on, so it must
-    /// not restate a dial level. The original said "(autonomy 70)" — a lie the
-    /// moment the baseline or the range moves, and nothing pinned its content.
-    /// </summary>
-    [Test]
-    public void RoutingGuidance_names_no_dial_number()
-    {
-        var dialNumbers = new[]
-        {
-            AutonomyDial.Min, AutonomyDial.Max, AutonomyDial.AlwaysHuman,
-            AcceptanceDefaults.DefaultAutonomyLevel,
-        };
-        var digits = System.Text.RegularExpressions.Regex.Matches(
-                AcceptanceDefaults.Rules.RoutingGuidance, @"\d+")
-            .Select(m => int.Parse(m.Value));
-
-        digits.Should().NotIntersectWith(dialNumbers,
-            "shipped agent-facing prose must reference the dial by meaning, never by number");
     }
 
     [Test]

@@ -239,6 +239,8 @@ public class PrReviewFeedbackWorkflow : WorkflowBase
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             IssueTitle = new Input<string>(ctx => $"Review comments on PR #{prNumber.Get(ctx)}"),
             Task = new Input<string>(FixTask),
+            Role = new Input<string?>(AgentRole.Developer.ToWire()),
+            Action = new Input<string?>(AgentAction.AddressReviewComments.ToWire()),
             PlanJson = new Input<string>(ctx => ReviewFeedbackPlan.BuildFixPlanJson(threadsJson.Get(ctx), decisionsJson.Get(ctx), prNumber.Get(ctx))),
             SessionId = new Input<string>(ctx => $"review-fix-{prNumber.Get(ctx)}-{round.Get(ctx)}"),
             AgentProvider = new Input<string>("claude-code"),

@@ -55,7 +55,7 @@ public class ReleaseFlowTextTests
         root.GetProperty("tag").GetString().Should().Be("v1.2.0");
         root.GetProperty("releaseNotes").GetString().Should().Contain("- x");
         root.GetProperty("releaseConfig").GetProperty("changelog").GetString().Should().Be("HISTORY.md");
-        root.GetProperty("tasks").GetArrayLength().Should().Be(1);
+        root.TryGetProperty("tasks", out _).Should().BeFalse("how to work is the stored prompt's");
 
         using var noConfig = JsonDocument.Parse(ReleaseFlowText.AgentPlanJson("0.1.0", "", "n", null));
         noConfig.RootElement.GetProperty("releaseConfig").ValueKind.Should().Be(JsonValueKind.Null);

@@ -178,8 +178,8 @@ public class OrchestratorTenantIsolationTests
 
         // Shared inbox dispatches strictly per tenant
         var inbox = new InMemoryOrchestratorInbox();
-        await inbox.EnqueueAsync(new OrchestratorInboxItem(Guid.NewGuid(), tenantA, new GuidanceQuery(Guid.NewGuid(), "cA", "Q-A", null), DateTimeOffset.UtcNow));
-        await inbox.EnqueueAsync(new OrchestratorInboxItem(Guid.NewGuid(), tenantB, new GuidanceQuery(Guid.NewGuid(), "cB", "Q-B", null), DateTimeOffset.UtcNow));
+        await inbox.EnqueueAsync(new OrchestratorInboxItem(Guid.NewGuid(), tenantA, new EscalationRaised("cA", "escalated", "Q-A", "acme/shop#7", null), DateTimeOffset.UtcNow));
+        await inbox.EnqueueAsync(new OrchestratorInboxItem(Guid.NewGuid(), tenantB, new EscalationRaised("cB", "escalated", "Q-B", "acme/shop#7", null), DateTimeOffset.UtcNow));
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         OrchestratorInboxItem? receivedA = null;
@@ -190,6 +190,6 @@ public class OrchestratorTenantIsolationTests
         }
         receivedA.Should().NotBeNull();
         receivedA!.TenantId.Should().Be(tenantA);
-        ((GuidanceQuery)receivedA.Message).Question.Should().Be("Q-A");
+        ((EscalationRaised)receivedA.Message).LineageJson.Should().Be("Q-A");
     }
 }

@@ -186,18 +186,23 @@ public class DependencyUpdatesTests
     }
 
     [Test]
-    public void Plans_NameTheReportFileAndLeaveDependabotAlone()
+    public void TheApplyPlan_CarriesWhatItsPromptNames_AndNoInstructions()
     {
-        var scan = DependencyGrouping.ScanPlanJson([], critical: false, "main");
-        var apply = DependencyGrouping.ApplyPlanJson(DependencyGrouping.Group([C("a", "patch")], false), "main");
+        var plan = JsonDocument.Parse(DependencyGrouping.ApplyPlanJson(DependencyGrouping.Group([C("a", "patch")], false), "acme/shop", "main")).RootElement;
 
-        foreach (var plan in new[] { scan, apply })
-        {
-            using var doc = JsonDocument.Parse(plan);
-            plan.Should().Contain(".tamma/report.json").And.Contain("Dependabot");
-        }
-        apply.Should().Contain("patch and minor updates").And.Contain("revert");
+        plan.TryGetProperty("task", out _).Should().BeFalse("the stored prompt says what to do");
+        plan.GetProperty("repository").GetString().Should().Be("acme/shop");
+        var group = plan.GetProperty("approvedUpdates")[0];
+        group.GetProperty("name").GetString().Should().Be("patch and minor updates");
+        group.GetProperty("packages")[0].GetProperty("package").GetString().Should().Be("a");
+        plan.TryGetProperty("instructions", out _).Should().BeFalse();
     }
+
+    [TestCase(true, "only the packages in alerts")]
+    [TestCase(false, "every dependency of the repository")]
+    public void TheScanPlan_SaysItsScope(bool critical, string scope)
+        => JsonDocument.Parse(DependencyGrouping.ScanPlanJson([], critical, "main")).RootElement
+            .GetProperty("scope").GetString().Should().Be(scope);
 
     [Test]
     public void IssueDrafts_LabelMajorsAndTheAllFailedCase()

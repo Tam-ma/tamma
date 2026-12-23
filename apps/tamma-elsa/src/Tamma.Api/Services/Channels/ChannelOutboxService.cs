@@ -17,7 +17,7 @@ namespace Tamma.Api.Services.Channels;
 /// kind→audience pairing (fail-loud), fans out role-addressed task messages to one
 /// row per resolver-approved recipient (<see cref="ITaskAudienceResolver"/>),
 /// persists BEFORE any hub send (the transport is never the source of truth — AC6),
-/// emits <c>GUIDANCE.*</c> fail-loud, refuses a direct conversation-kind enqueue (chat
+/// refuses a direct conversation-kind enqueue (chat
 /// is 39-19's, D8), THEN best-effort publishes to the hub group (never throws into the
 /// caller — the <c>ILlmRunStreamBus</c> producer invariant: a hub send to zero
 /// connections is a silent no-op, which is exactly the degraded case).
@@ -25,7 +25,6 @@ namespace Tamma.Api.Services.Channels;
 public sealed class ChannelOutboxService
 {
     private readonly IChannelOutboxRepository _outbox;
-    private readonly IEventRepository _events;
     private readonly ITaskAudienceResolver _audience;
     private readonly IHubContext<OrchestratorChannelHub, IOrchestratorChannelClient> _orchestratorHub;
     private readonly IHubContext<UserChannelHub, IUserChannelClient> _userHub;
@@ -34,7 +33,6 @@ public sealed class ChannelOutboxService
 
     public ChannelOutboxService(
         IChannelOutboxRepository outbox,
-        IEventRepository events,
         ITaskAudienceResolver audience,
         IHubContext<OrchestratorChannelHub, IOrchestratorChannelClient> orchestratorHub,
         IHubContext<UserChannelHub, IUserChannelClient> userHub,
@@ -42,7 +40,6 @@ public sealed class ChannelOutboxService
         IOrchestratorInboxNotifier? inboxNotifier = null)
     {
         _outbox = outbox;
-        _events = events;
         _audience = audience;
         _orchestratorHub = orchestratorHub;
         _userHub = userHub;
@@ -99,10 +96,6 @@ public sealed class ChannelOutboxService
                 envelope.MessageId, kind);
             return results.Select(r => r.Row).ToArray();
         }
-
-        // GUIDANCE.* is THIS story's only event family (D8) — fail-loud (the event IS
-        // part of the operation), appended AFTER the row persists, BEFORE publish.
-        await MaybeEmitGuidanceAsync(envelope, kind);
 
         // Best-effort hub publish — never throws into the caller (degraded = the row waits).
         foreach (var row in created)
@@ -200,52 +193,6 @@ public sealed class ChannelOutboxService
         return rows.ToArray();
     }
 
-    // ── guidance events (D8) ────────────────────────────────────────────────
-
-    private async Task MaybeEmitGuidanceAsync(ChannelEnvelope envelope, string kind)
-    {
-        switch (envelope.Message)
-        {
-            case GuidanceQuery q:
-                await AppendGuidanceAsync(envelope, ChannelEvents.GuidanceRequested, q.CorrelationId, new Dictionary<string, object?>
-                {
-                    ["queryId"] = q.QueryId.ToString(),
-                    ["question"] = Bounded(q.Question, 512),
-                    ["correlationId"] = q.CorrelationId,
-                });
-                break;
-            case GuidanceReply r:
-                await AppendGuidanceAsync(envelope, ChannelEvents.GuidanceProvided, correlationId: null, new Dictionary<string, object?>
-                {
-                    ["queryId"] = r.QueryId.ToString(),
-                    ["replyDigest"] = Bounded(r.Reply, 256),
-                });
-                break;
-        }
-    }
-
-    private async Task AppendGuidanceAsync(
-        ChannelEnvelope envelope, string type, string? correlationId, Dictionary<string, object?> data)
-    {
-        var tags = new Dictionary<string, string?>
-        {
-            ["tenantId"] = envelope.TenantId.ToString(),
-        };
-        if (!string.IsNullOrWhiteSpace(correlationId)) tags["correlationId"] = correlationId;
-        if (envelope.RecipientUserId is { } uid) tags["userId"] = uid.ToString();
-
-        // FAIL-LOUD — the event IS part of the operation (the 39-8 disposition posture),
-        // not a best-effort side-car; an append failure propagates.
-        await _events.AppendAsync(new DomainEvent
-        {
-            Type = type,
-            TenantId = envelope.TenantId,
-            Tags = JsonSerializer.Serialize(tags),
-            Metadata = """{"workflowVersion":"1.0.0","eventSource":"system"}""",
-            Data = JsonSerializer.Serialize(data),
-        });
-    }
-
     // ── publish ─────────────────────────────────────────────────────────────
 
     private async Task PublishBestEffortAsync(ChannelOutboxMessage row, ChannelEnvelope envelope, CancellationToken ct)
@@ -315,9 +262,6 @@ public sealed class ChannelOutboxService
             return issueId[..hashIdx];
         return null;
     }
-
-    private static string Bounded(string value, int max) =>
-        string.IsNullOrEmpty(value) || value.Length <= max ? value : value[..max];
 
     private static TammaError Invalid(string field, string message) =>
         new(

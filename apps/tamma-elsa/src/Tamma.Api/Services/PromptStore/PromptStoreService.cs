@@ -722,6 +722,7 @@ public sealed class PromptStoreService
     private static readonly Dictionary<(string Role, string Action), string> RequiredVariables = new()
     {
         [("orchestrator", "decide-acceptance")] = "request",
+        [("orchestrator", "decide-escalation")] = "lineage",
         [("orchestrator", "summarize-conversation")] = "messages",
     };
 

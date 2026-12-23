@@ -108,7 +108,20 @@ public class DocumentDecisionRoundTripTests
         Terminal(result).Should().Be("Rejected");
         var provided = CapturedEvents(capture).Single(e => Type(e) == ApprovalEvents.Provided);
         Data(provided, "decisionKind").Should().Be("reject");
-        Data(provided, "feedback").Should().Be("revise the data model");
+        Data(provided, "feedback").Should().Be("revise the data model", "a person's own words are kept");
+    }
+
+    [Test]
+    public void TheOrchestratorsReasoning_StaysOutOfTheApprovalEvent()
+    {
+        var read = WaitForDocumentDecisionActivity.ReadDecision(new Dictionary<string, object>
+        {
+            ["DecisionJson"] = """{"kind":"accept"}""", ["Feedback"] = "MARKER-5d0e", ["DeciderId"] = "orchestrator", ["Channel"] = "orchestrator",
+        });
+
+        WaitForDocumentDecisionActivity.BuildProvidedEvent(Guid.NewGuid(), null, null, null, null, null, null, read, 1)
+            .Data.Should().NotContainKey("feedback");
+        read.Feedback.Should().Be("MARKER-5d0e", "the workflow still gets it");
     }
 
     [Test]

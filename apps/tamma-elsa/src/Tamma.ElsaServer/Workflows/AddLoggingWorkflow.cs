@@ -261,7 +261,7 @@ public class AddLoggingWorkflow : WorkflowBase
                 Id = id,
                 Name = name,
                 Repository = new Input<string?>(ctx => repository.Get(ctx)),
-                WorkItemJson = new Input<string?>(ctx => JsonSerializer.Serialize(new { title = issueTitle.Get(ctx), gap = Gap(ctx), dataRules = LoggingFlow.DataRules })),
+                WorkItemJson = new Input<string?>(ctx => JsonSerializer.Serialize(new { title = issueTitle.Get(ctx), gap = Gap(ctx) })),
                 BaseBranch = new Input<string?>(ctx => baseBranch.Get(ctx)),
                 Conventions = new Input<string?>(ctx => conventions.Get(ctx)),
                 TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),

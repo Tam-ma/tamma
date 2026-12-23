@@ -147,7 +147,6 @@ public sealed class OrchestratorAgentRegistry : IOrchestratorAgentRegistry, IAsy
                 sp.GetRequiredService<Tamma.Api.Services.PromptStore.IStoredPromptReader>(),
                 _loggerFactory.CreateLogger<OrchestratorAgentInstance>(),
                 _timeProvider,
-                onGuidanceReply: null,
                 // Resolved at the call: the chat relay itself resolves this registry.
                 sendToUser: (tenant, message, token) => sp.GetRequiredService<Tamma.Api.Services.Channels.IOrchestratorChatRelay>()
                     .RelayAgentReplyAsync(tenant, message, token),

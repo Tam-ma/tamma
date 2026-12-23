@@ -2,8 +2,6 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using FluentAssertions;
 using NUnit.Framework;
-using Tamma.Activities.AI;
-using Tamma.Activities.Debug;
 using Tamma.Activities.LlmCall;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Api.Services.Agents; // RolePhaseMap (compiled into Tamma.Core)
@@ -192,59 +190,6 @@ public class NoDirectLlmCallTests
             + "wiring. Offending files: " + string.Join(", ", offenders));
     }
 
-    // ---------------------------------------------------------------------
-    // Per-caller reflection proof: the cut-over types no longer expose a direct
-    // keyed-LLM method (CallLlm / CallClaudeApi / CallAnthropicApi / the
-    // non-mediated CallEngineCallback). They route through MediatedLlmText →
-    // TammaApiClient.CallLlmAsync instead. (AC9.)
-    // ---------------------------------------------------------------------
-
-    private static readonly Type[] CutOverActivityTypes =
-    {
-        typeof(Tamma.Activities.LlmCall.CallLlmActivity),
-        // AIDiagnosisActivity retired in Story 39-15 — diagnosis production migrated onto the
-        // debug-diagnosis lifecycle binding (produces a typed Diagnosis via the mediated
-        // (senior_developer, debug-rootcause) cell), so there is no diagnosis activity to pin here.
-        // Debugging.md §Missing #9 — Refine was still on the direct /api/engine/execute-task
-        // callback; now mediated. (The regression test is a runner run since #630.)
-        typeof(RefineHypothesisActivity),
-        typeof(ClaudeAnalysisActivity),
-    };
-
-    private static readonly string[] ForbiddenDirectCallMethodNames =
-    {
-        "CallLlm", "CallClaudeApi", "CallAnthropicApi", "CallOpenAiCompatibleApi", "CallEngineCallback",
-    };
-
-    [Test]
-    [TestCaseSource(nameof(CutOverActivityTypes))]
-    public void CutOverActivity_HasNoDirectLlmCallMethod(Type activityType)
-    {
-        var offenders = activityType
-            .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static)
-            .Where(m => ForbiddenDirectCallMethodNames.Contains(m.Name))
-            .Select(m => m.Name)
-            .Distinct()
-            .ToList();
-
-        offenders.Should().BeEmpty(
-            $"{activityType.Name} must route its LLM call through the mediated call-LLM endpoint "
-            + "(MediatedLlmText → TammaApiClient.CallLlmAsync, or TammaApiClient directly), not a "
-            + "direct keyed provider call. Offending methods: " + string.Join(", ", offenders));
-    }
-
-    [Test]
-    public void MediatedLlmText_IsTheSingleSharedMediationSeam()
-    {
-        // The shared helper exists in the LlmCall namespace and is the one place
-        // the cut-over callers go through. (Type presence + the CompleteAsync seam.)
-        var type = typeof(CallLlmInlineActivity).Assembly
-            .GetType("Tamma.Activities.LlmCall.MediatedLlmText");
-        type.Should().NotBeNull("the cut-over callers share a single mediation helper");
-        type!.GetMethod("CompleteAsync", BindingFlags.Public | BindingFlags.Static)
-            .Should().NotBeNull("MediatedLlmText.CompleteAsync is the shared text-completion seam");
-    }
-
     [Test]
     public void ElsaServerProgram_RegistersNoProviderCredentialResolver()
     {
@@ -260,67 +205,41 @@ public class NoDirectLlmCallTests
     // Role-validity guard: every role string the cut-over callers send to the
     // call-LLM endpoint MUST be a canonical AgentRole wire or a RolePhaseMap
     // alias. The API's AgentResolverService runs AssertValidRole and returns
-    // AGENT_UNRESOLVED (422) on an unknown role — which MediatedLlmText then
+    // AGENT_UNRESOLVED (422) on an unknown role — which then
     // surfaces as a thrown failure. A free-text label ("debugger" / "assistant")
     // silently breaks every non-mock call; this guard makes that a red test.
     // ---------------------------------------------------------------------
 
-    // MediatedLlmText.CompleteAsync(context, "<role>", …) — the 2nd arg literal.
-    private static readonly Regex MediatedCallRole =
-        new(@"CompleteAsync\(\s*[A-Za-z_]\w*\s*,\s*""([^""]+)""", RegexOptions.Compiled);
-
     // A blank-role default: IsNullOrWhiteSpace(<role-var>) ? "<role>" : … — matches
-    // MediatedLlmText's `role` param AND CallLlmInlineActivity's `input.Role` (and
+    // CallLlmInlineActivity's `input.Role` (and
     // LlmCallWorkflow's). Scoped to role-named variables so it can't match an
     // unrelated string default (e.g. IsNullOrWhiteSpace(name) ? "x").
     private static readonly Regex BlankRoleDefault =
         new(@"IsNullOrWhiteSpace\(\s*(?:role|[\w.]*Role)\s*\)\s*\?\s*""([^""]+)""", RegexOptions.Compiled);
-
-    // LlmCallApiRequest.Role = "<role>" — scanned ONLY in CallLlmActivity.cs,
-    // which contains no chat-message Role literals (system/user/assistant/tool).
-    private static readonly Regex RequestRoleAssignment =
-        new(@"\bRole\s*=\s*""([^""]+)""", RegexOptions.Compiled);
 
     [Test]
     public void CutOverCallers_PassOnlyResolvableAgentRoles()
     {
         var roles = new HashSet<string>(StringComparer.Ordinal);
 
-        // (1) every MediatedLlmText.CompleteAsync(context, "<role>", …) call site
-        //     AND every blank-role default (IsNullOrWhiteSpace(<role>) ? "<role>")
-        //     across Tamma.Activities — covers MediatedLlmText + CallLlmInlineActivity.
+        // (1) every blank-role default (IsNullOrWhiteSpace(<role>) ? "<role>") in Tamma.Activities.
         foreach (var (_, text) in ActivitiesSourceFiles())
-        {
-            foreach (Match m in MediatedCallRole.Matches(text))
-                roles.Add(m.Groups[1].Value);
             foreach (Match m in BlankRoleDefault.Matches(text))
                 roles.Add(m.Groups[1].Value);
-        }
 
-        // (2) CallLlmActivity's LlmCallApiRequest.Role (file has no chat-message roles).
-        var callLlm = ReadFile(Path.Combine(ActivitiesSrcDir(), "LlmCall", "CallLlmActivity.cs"));
-        foreach (Match m in RequestRoleAssignment.Matches(callLlm))
-            roles.Add(m.Groups[1].Value);
-
-        // (3) the engine's LlmCallWorkflow role default (lives in Tamma.ElsaServer,
+        // (2) the engine's LlmCallWorkflow role default (lives in Tamma.ElsaServer,
         //     sends its request to the same endpoint via CallLlmInlineActivity).
         var workflow = ReadFile(Path.Combine(ElsaServerSrcDir(), "Workflows", "LlmCallWorkflow.cs"));
         foreach (Match m in BlankRoleDefault.Matches(workflow))
             roles.Add(m.Groups[1].Value);
 
-        // (4) the LlmCallWorkflowInput.Role default value, read reflectively — robust
+        // (3) the LlmCallWorkflowInput.Role default value, read reflectively — robust
         //     against the literal moving (this is the documented public default).
         roles.Add(new LlmCallWorkflowInput().Role);
 
         roles.Should().NotBeEmpty(
             "the scan must discover the cut-over role literals; an empty set means a regex broke");
-        // 2026-08-13 (engine-driven E2E run 34): the MediatedLlmText call sites now
-        // pass CANONICAL wire roles (implementer→developer, reviewer→senior_developer)
-        // alongside their taxonomy action — the aliases dropped out of the source, so
-        // the sanity literals are canonical. "tester" left with the TDD cycle's own LLM steps.
-        roles.Should().Contain(
-            new[] { "senior_developer", "developer" },
-            "sanity: the known cut-over role literals must be discovered by the scan");
+        roles.Should().Contain("developer", "sanity: the scan must find the engine's known default role");
 
         foreach (var role in roles)
         {

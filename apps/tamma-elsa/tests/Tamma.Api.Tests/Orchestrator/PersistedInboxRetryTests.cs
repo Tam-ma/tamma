@@ -68,7 +68,7 @@ public class PersistedInboxRetryTests
     }
 
     private static OrchestratorInboxItem Item(Guid tenant)
-        => new(Guid.NewGuid(), tenant, new GuidanceQuery(Guid.NewGuid(), "corr", "What next?", null), DateTimeOffset.UnixEpoch);
+        => new(Guid.NewGuid(), tenant, new EscalationRaised("corr", "escalated", "What next?", "acme/shop#7", null), DateTimeOffset.UnixEpoch);
 
     private static ChannelOutboxMessage Row(OrchestratorInboxItem item) => new()
     {

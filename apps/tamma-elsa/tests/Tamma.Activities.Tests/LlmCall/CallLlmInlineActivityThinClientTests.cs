@@ -153,7 +153,6 @@ public class CallLlmInlineActivityThinClientTests
         {
             Role = "developer",
             OperationName = "implement-feature",
-            UserPrompt = "fix the bug",
             MaxTokens = 2048,
             Temperature = 0.3,
             BudgetCapUsd = 1.5m,
@@ -169,7 +168,8 @@ public class CallLlmInlineActivityThinClientTests
             toolsJson: toolsJson, model: "claude-opus-4",
             enableToolLoop: true, toolLoopConfig: new ToolLoopConfig { MaxSteps = 7 },
             tenantIdRaw: "22222222-2222-2222-2222-222222222222",
-            correlationId: "wf-instance-123");
+            correlationId: "wf-instance-123",
+            renderedPrompt: "fix the bug");
 
         req.Role.Should().Be("developer");
         req.Provider.Should().Be("anthropic",
@@ -194,7 +194,7 @@ public class CallLlmInlineActivityThinClientTests
     public void BuildLlmCallRequest_OmitsToolLoopConfig_WhenLoopDisabled()
     {
         var req = CallLlmInlineActivity.BuildLlmCallRequest(
-            new LlmCallWorkflowInput { Role = "developer", UserPrompt = "x" },
+            new LlmCallWorkflowInput { Role = "developer" },
             providerName: "anthropic", systemPrompt: null, toolsJson: null, model: null,
             enableToolLoop: false, toolLoopConfig: new ToolLoopConfig { MaxSteps = 7 },
             tenantIdRaw: null, correlationId: "wf-1");

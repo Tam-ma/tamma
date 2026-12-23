@@ -393,48 +393,21 @@ public static class DependencyGrouping
             ["baseBranch"] = baseBranch,
             ["scope"] = critical ? "only the packages in alerts" : "every dependency of the repository",
             ["alerts"] = alerts.Select(a => new { package = a.Package, currentVersion = a.CurrentVersion, fixVersion = a.FixVersion, cve = a.Cve, severity = a.Severity }),
-            ["instructions"] = new[]
-            {
-                "Do not change any file in the repository. This step only reads.",
-                "Find the dependencies that have a newer version, and the open security advisories, using the package tooling the project already uses. Respect `deps.ignore` in .tamma/config.json when it exists.",
-                "List every update as a candidate. Give a cve and severity when the update fixes an advisory.",
-                "For every major version, read its release notes and changelog, count where the project uses the package, and give a verdict: include (safe to take now), skip (not worth taking now), or needs-work (it needs code changes). Explain the verdict in reason and list the breaking changes.",
-                "Leave Dependabot's pull requests and branches alone.",
-                "Write the result to .tamma/report.json and nothing else.",
-            },
-            ["reportFormat"] = new
-            {
-                candidates = new[]
-                {
-                    new { package = "name", ecosystem = "npm|nuget|pip|...", from = "1.2.3", to = "1.4.0", kind = "patch|minor|major", cve = "CVE-... or null", severity = "critical|high|medium|low or null", verdict = "include|skip|needs-work (majors only)", reason = "why", breakingChanges = new[] { "..." } },
-                },
-            },
         });
 
-    /// <summary>The plan slice of the apply run (developer / implement-fix).</summary>
-    public static string ApplyPlanJson(DependencyPlan plan, string baseBranch)
+    /// <summary>The plan slice of the apply run (developer / update-dependencies).</summary>
+    public static string ApplyPlanJson(DependencyPlan plan, string repository, string baseBranch)
         => JsonSerializer.Serialize(new Dictionary<string, object?>
         {
             ["flow"] = "dependency-updates",
             ["step"] = "apply",
+            ["repository"] = repository,
             ["baseBranch"] = baseBranch,
-            ["groups"] = plan.Groups.Select(g => new
+            ["approvedUpdates"] = plan.Groups.Select(g => new
             {
                 name = g.Name,
                 packages = g.Packages.Select(p => new { package = p.Package, ecosystem = p.Ecosystem, from = p.From, to = p.To, cve = p.Cve }),
             }),
-            ["instructions"] = new[]
-            {
-                "Apply the groups in the order given, using the package tooling the project already uses. Update the manifests and the lock files together.",
-                "After each group, build and run the project's tests. When they fail, revert that group completely and go on with the next group. Do not retry a failed group.",
-                "Change only what each group needs. Make code changes only where a major version in a group needs them.",
-                "Leave Dependabot's pull requests and branches alone.",
-                "Write the result to .tamma/report.json: one entry per group, with applied true only when the group's build and tests passed.",
-            },
-            ["reportFormat"] = new
-            {
-                groups = new[] { new { name = "the group name, exactly as given", applied = true, reason = "why it failed, when it failed" } },
-            },
         });
 
     // ── Text Tamma writes ──────────────────────────────────────────────────

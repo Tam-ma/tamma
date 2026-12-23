@@ -457,11 +457,17 @@ public class RetryLoopExecutionTests
             "applyFix" => new("Received", ("Success", true), ("CommitSha", $"bbbbbbb{n}"),
                 ("FilesChangedJson", """["src/Pager.cs","tests/PagerTests.cs"]"""), ("ReportJson", receipt)),
             "runTests" => Answer.Child(("passed", false), ("ciConclusion", "failure")),
-            "refineHypothesis" => new(null, ("Result", new Tamma.Activities.Debug.Models.DiagnosisResult { Hypotheses = hypotheses })),
             _ => null,
         });
 
         run.Count("applyFix").Should().BeGreaterThan(1);
+        // Every round has its own diagnosis, and a later one is told what was tried.
+        var diagnoses = run.Dispatched("dispatchDiagnosis").ToList();
+        diagnoses.Should().HaveCount(run.Count("applyFix"));
+        diagnoses.Select(d => d["sessionId"]).Should().OnlyHaveUniqueItems();
+        diagnoses[0]["previousContext"].Should().Be("");
+        diagnoses[1]["previousContext"].ToString().Should().Contain("off by one").And.Contain("PreviousAttempts");
+        diagnoses[1]["supersedesDocumentId"].Should().Be("d1");
         run.Events.Last().Should().Be("DEBUG.ESCALATED.FAILED");
         run.Output["success"].Should().Be(false);
         run.Output["escalationReason"].Should().Be("max-iterations-reached");

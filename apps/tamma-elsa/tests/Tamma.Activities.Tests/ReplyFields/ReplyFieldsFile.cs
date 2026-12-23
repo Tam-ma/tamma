@@ -9,6 +9,7 @@ using Tamma.Activities.Blocker;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.Api.Services.Orchestrator;
 using Tamma.Core.Acceptance;
+using Tamma.Core.CiHealth;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Policy;
 using Tamma.Core.Documents.Types;
@@ -41,7 +42,7 @@ public class ReplyFieldsFile
     // ── the shapes ──────────────────────────────────────────────────────
 
     /// <summary>The replies in here only have to be accepted; their texts are never exported.</summary>
-    private static readonly Dictionary<string, ReplyShape> Shapes = DocumentShapes().Concat(OtherShapes()).Concat(OrchestratorShapes()).ToDictionary(s => s.Key, s => s.Value);
+    private static readonly Dictionary<string, ReplyShape> Shapes = DocumentShapes().Concat(OtherShapes()).Concat(OrchestratorShapes()).Concat(EscalationShapes()).ToDictionary(s => s.Key, s => s.Value);
 
     private static IEnumerable<KeyValuePair<string, ReplyShape>> DocumentShapes()
     {
@@ -238,6 +239,19 @@ public class ReplyFieldsFile
             Refusals = json => Refused(ReleasePlan.ParsePlan(json, "patch") is null),
             Sources = ["Tamma.Core/Release/ReleasePlan.cs"],
         });
+        yield return new("ci-diagnosis", new()
+        {
+            Reader = "CiHealthPlan.ParseDiagnosis",
+            Fields = new Dictionary<string, string>
+            {
+                ["status"] = "string", ["summary"] = "string", ["data"] = "object", ["data.class"] = "string", ["data.intermittent"] = "boolean",
+                ["data.suspect_change"] = "object", ["data.suspect_change.ref"] = "string",
+            },
+            Good = ["""{"status":"succeeded","summary":"x","data":{"class":"code","intermittent":false,"suspect_change":{"ref":"abcdef1"}}}"""],
+            Refusals = json => Refused(CiHealthPlan.ParseDiagnosis(json).Cause is "unknown" or "not-diagnosed"),
+            Sources = ["Tamma.Core/CiHealth/CiHealthPlan.cs"],
+            Otherwise = new Dictionary<string, string> { ["data.class"] = "cannot_classify" },
+        });
         yield return new("blocker", new()
         {
             Reader = "ClassifyBlockerActivity.ParseAIDiagnosis", Lenient = true,
@@ -300,6 +314,36 @@ public class ReplyFieldsFile
         });
     }
 
+    private static IEnumerable<KeyValuePair<string, ReplyShape>> EscalationShapes()
+    {
+        yield return new("escalation-disposition", new()
+        {
+            Reader = "OrchestratorOutcomeParser.ParseEscalationOutcome", RefusesOtherFields = true,
+            Fields = new Dictionary<string, string>
+            {
+                ["routing"] = "string", ["disposition"] = "string", ["note"] = "string", ["reasoningSummary"] = "string",
+            },
+            Good = ["""{"routing":"disposition","disposition":"resolved","note":"x","reasoningSummary":"x"}"""],
+            Refusals = json => EscalationNotRead<OrchestratorTurnOutcome.DispositionEscalation>(json, o => o.ReasoningSummary),
+            Sources = [OrchestratorReader],
+        });
+        yield return new("escalation-handover", new()
+        {
+            Reader = "OrchestratorOutcomeParser.ParseEscalationOutcome", RefusesOtherFields = true,
+            Fields = new Dictionary<string, string>
+            {
+                ["routing"] = "string", ["roleWire"] = "string", ["basis"] = "string", ["reasoningSummary"] = "string",
+            },
+            Good = ["""{"routing":"assign-to-role","roleWire":"admin","basis":"repo-access","reasoningSummary":"x"}"""],
+            Refusals = json => EscalationNotRead<OrchestratorTurnOutcome.AssignToRole>(json, o => o.ReasoningSummary),
+            Sources = [OrchestratorReader, "Tamma.Api/Authorization/TenantRoleHierarchy.cs"],
+        });
+    }
+
+    /// <summary>A reply that is not complete goes to the admins with the server's own reason instead of the reply's.</summary>
+    private static IReadOnlyCollection<string> EscalationNotRead<T>(string json, Func<T, string> reasoning) where T : OrchestratorTurnOutcome
+        => Refused(OrchestratorOutcomeParser.ParseEscalationOutcome(json) is not T read || reasoning(read) != JsonNode.Parse(json)!["reasoningSummary"]?.ToString());
+
     /// <summary>A reply that is not complete becomes an escalation with the server's own reason instead of the reply's.</summary>
     private static IReadOnlyCollection<string> NotRead<T>(string json, Func<T, string> reasoning) where T : OrchestratorTurnOutcome
         => Refused(OrchestratorOutcomeParser.ParseAcceptanceOutcome(json) is not T read || reasoning(read) != JsonNode.Parse(json)!["reasoningSummary"]?.ToString());
@@ -309,6 +353,8 @@ public class ReplyFieldsFile
     {
         ["orchestrator/decide-acceptance"] = (["acceptance-handover", "acceptance-self"],
             ["routing", "decision", "kind", "notes", "reason", "detail", "roleWire", "basis", "reasoningSummary"]),
+        ["orchestrator/decide-escalation"] = (["escalation-disposition", "escalation-handover"],
+            ["routing", "disposition", "note", "roleWire", "basis", "reasoningSummary"]),
     };
 
     /// <summary>What the pairs without a fail-closed reader read. An empty list: the reply is used as text.</summary>
@@ -395,8 +441,9 @@ public class ReplyFieldsFile
     }
 
     [Test]
-    public void Every_reader_ignores_fields_it_does_not_know()
-        => Shapes.SelectMany(s => s.Value.Good.Where(g => s.Value.Refusals(ReplyShape.WithExtraFields(g)).Count > 0).Select(_ => s.Key))
+    public void Every_reader_ignores_fields_it_does_not_know_unless_its_shape_says_it_refuses_them()
+        => Shapes.SelectMany(s => s.Value.Good
+                .Where(g => (s.Value.Refusals(ReplyShape.WithExtraFields(g)).Count > 0) != s.Value.RefusesOtherFields).Select(_ => s.Key))
             .Should().BeEmpty();
 
     /// <summary>These readers have no record to take the names from, so the names come from their code.</summary>
@@ -407,6 +454,7 @@ public class ReplyFieldsFile
     [TestCase("Tamma.Activities/ADL/ReviewFeedbackPlan.cs", "ReadModelDecisions(string?", "review-threads")]
     [TestCase("Tamma.Core/Release/ReleasePlan.cs", "ParsePlan(string?", "release-plan")]
     [TestCase("Tamma.Activities/Blocker/ClassifyBlockerActivity.cs", "ParseAIDiagnosis(\n        string", "blocker")]
+    [TestCase("Tamma.Core/CiHealth/CiHealthPlan.cs", "ParseDiagnosis(string?", "ci-diagnosis")]
     public void A_reader_without_a_record_reads_exactly_the_listed_names(string source, string method, string shape)
         => NamesReadBy(source, method).Distinct().Should().BeEquivalentTo(Names(Shapes[shape]));
 
@@ -427,6 +475,11 @@ public class ReplyFieldsFile
         read.Should().BeEquivalentTo(Names(Shapes["acceptance-self"]).Union(Names(Shapes["acceptance-handover"])));
         read.Should().Contain(ReadByTheServer["orchestrator/decide-acceptance"].AskFor);
     }
+
+    [Test]
+    public void The_escalation_reader_reads_exactly_the_listed_names()
+        => NamesReadBy(OrchestratorReader, "OrchestratorTurnOutcome ParseEscalationOutcome(string?").Distinct()
+            .Should().BeEquivalentTo(Names(Shapes["escalation-disposition"]).Union(Names(Shapes["escalation-handover"])));
 
     private static IEnumerable<string> NamesReadBy(string source, string method)
     {

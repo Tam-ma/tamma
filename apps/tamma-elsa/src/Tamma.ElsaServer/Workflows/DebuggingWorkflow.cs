@@ -53,7 +53,7 @@ namespace Tamma.ElsaServer.Workflows;
 ///      d. Run tests (testing-pipeline, no auto-fix) on the branch
 ///      e. Pass on exactly the fix commit -> RecordResolution -> done (DEBUG.RESOLVED.SUCCESS);
 ///         a pass on another commit escalates (ci-sha-mismatch)
-///      f. Fail -> mark hypothesis outcome + FixAttempt -> RefineHypothesis -> loop
+///      f. Fail -> mark hypothesis outcome + FixAttempt -> next diagnosis (with what was tried)
 ///   7. No repository/branch / no hypothesis / max iterations / invalid regression test / a
 ///      rejected fix -> CompileDebugReport -> serialize DebugResult -> escalate (DEBUG.ESCALATED)
 ///      with escalationReason and escalationDetail
@@ -84,7 +84,7 @@ public class DebuggingWorkflow : WorkflowBase
         var branchName = builder.WithVariable<string>().Persisted();
         var workspaceRoot = builder.WithVariable<string>().Persisted();
         var skillLevel = builder.WithVariable<int>().Persisted();
-        // Named "TenantId" so MediatedLlmText.ResolveTenantId + the event drain resolve
+        // Named "TenantId" so the event drain resolves
         // the tenant scope from this ambient variable (SaaS prompts/conventions/creds).
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
 
@@ -104,10 +104,12 @@ public class DebuggingWorkflow : WorkflowBase
 
         // Typed result variables for diagnosis/hypothesis activities
         var selectedHypothesisVar = builder.WithVariable<Hypothesis?>().Persisted();
-        var refinedDiagnosisVar = builder.WithVariable<DiagnosisResult>().Persisted();
 
         // Story 39-15 (D4) — the debug-diagnosis lifecycle binding replaces AIDiagnosisActivity.
         var priorDiagnosisId = builder.WithVariable<string>("PriorDiagnosisId", "").Persisted();
+        // Its own id per round: a diagnosis is a document of its session, and an accepted document
+        // of the same session is returned again instead of a new diagnosis.
+        var diagnosisSessionId = builder.WithVariable<string>("DiagnosisSessionId", "").Persisted();
         var diagnosisLifecycleResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         var diagnosisDocumentId = builder.WithVariable<string>("DiagnosisDocumentId", "").Persisted();
         var diagnosisFailureReason = builder.WithVariable<string>("DiagnosisFailureReason", "").Persisted();
@@ -197,6 +199,7 @@ public class DebuggingWorkflow : WorkflowBase
                 issueTitle.Set(ctx, string.IsNullOrWhiteSpace(title) ? story ?? "" : title);
                 conventions.Set(ctx, ctx.GetInput<string>("conventions") ?? "");
                 runKey.Set(ctx, sid != Guid.Empty ? sid.ToString("N") : ctx.GetWorkflowExecutionContext().Id);
+                diagnosisSessionId.Set(ctx, $"{sid}-{ctx.GetWorkflowExecutionContext().Id}-1");
                 var committedTests = DebugFixRun.ParseFiles(ctx.GetInput<string>("regressionTestFilesJson"));
                 var committedSha = ctx.GetInput<string>("regressionCommitSha");
                 if (committedTests.Count > 0 && !string.IsNullOrWhiteSpace(committedSha))
@@ -215,10 +218,10 @@ public class DebuggingWorkflow : WorkflowBase
         var computeReEntry = new ComputeReEntryPositionActivity
         {
             Id = "ComputeReEntryPosition", Name = "Compute Re-Entry Position",
-            IssueId = new(ctx => DebugDiagnosisWorkflow.DeriveIssueId(sessionId.Get(ctx).ToString(), storyId.Get(ctx))),
+            IssueId = new(ctx => DebugDiagnosisWorkflow.DeriveIssueId(diagnosisSessionId.Get(ctx), storyId.Get(ctx))),
             DocumentType = new("diagnosis"),
             TenantId = new(ctx => tenantId.Get(ctx)),
-            CorrelationId = new(ctx => DebugDiagnosisWorkflow.DeriveIssueId(sessionId.Get(ctx).ToString(), storyId.Get(ctx))),
+            CorrelationId = new(ctx => DebugDiagnosisWorkflow.DeriveIssueId(diagnosisSessionId.Get(ctx), storyId.Get(ctx))),
             PositionJson = new(reEntryPositionJson),
             ExistingDocumentJson = new(reEntryDocJson),
         };
@@ -256,7 +259,7 @@ public class DebuggingWorkflow : WorkflowBase
         initContextDone.SetDisplayText("Initialize Context Gather Flag");
 
         var initIterationContext = new SetVariable<string>(iterationContextJson,
-            _ => "{\"currentIteration\":0,\"hypotheses\":[],\"previousAttempts\":[]}")
+            _ => "") // Empty tells the diagnosis this is the first attempt.
         { Id = "initIterationContext", Name = "Initialize Iteration Context" };
         initIterationContext.SetDisplayText("Initialize Iteration Context");
 
@@ -484,7 +487,7 @@ public class DebuggingWorkflow : WorkflowBase
             WorkflowDefinitionId = new(DebugDiagnosisWorkflow.DebugDiagnosisDefinitionId),
             Input = new(ctx => new Dictionary<string, object>
             {
-                ["sessionId"] = sessionId.Get(ctx).ToString(),
+                ["sessionId"] = diagnosisSessionId.Get(ctx) ?? "",
                 ["storyId"] = storyId.Get(ctx) ?? "",
                 ["mode"] = debugContextMode.Get(ctx) ?? "RuntimeError",
                 ["errorContext"] = errorMessages.Get(ctx) ?? "",
@@ -520,6 +523,8 @@ public class DebuggingWorkflow : WorkflowBase
                 var produced = accepted && DiagnosisBindingHelper.HasUsableHypotheses(legacy);
                 diagnosisProducedFlag.Set(ctx, produced);
                 diagnosisDocumentId.Set(ctx, docId);
+                // The next round's diagnosis replaces this one.
+                if (docId.Length > 0) priorDiagnosisId.Set(ctx, docId);
                 diagnosisFailureReason.Set(ctx, string.IsNullOrEmpty(reason) ? DebugEvents.ReasonNoHypothesis : reason);
                 return produced ? legacy : "[]";
             })
@@ -1005,7 +1010,7 @@ public class DebuggingWorkflow : WorkflowBase
         };
         setResolvedOutputs.SetDisplayText("Set Resolved Outputs");
 
-        // 15. Test-fail branch: record outcome + attempt, then refine hypothesis.
+        // 15. Test-fail branch: record outcome + attempt, then diagnose again.
         // #5: mark the tried hypothesis DidNotFix/MadeWorse + append a FixAttempt.
         var recordFailedAttempt = new SetVariable<string>(attemptsJson,
             ctx => AppendFailedAttempt(
@@ -1027,38 +1032,13 @@ public class DebuggingWorkflow : WorkflowBase
         { Id = "persistOutcomeHypotheses", Name = "Persist Hypothesis Outcomes" };
         persistOutcomeHypotheses.SetDisplayText("Persist Hypothesis Outcomes");
 
-        var refineHypothesis = new RefineHypothesisActivity
-        {
-            Id = "refineHypothesis",
-            Name = "Refine Hypothesis",
-            SessionId = new Input<Guid>(ctx => sessionId.Get(ctx)),
-            TriedHypothesisJson = new Input<string>(ctx => selectedHypothesisJson.Get(ctx) ?? "{}"),
-            TestResults = new Input<string>(ctx => testResults.Get(ctx) ?? ""),
-            UpdatedErrors = new Input<string>(ctx => errorMessages.Get(ctx) ?? ""),
-            IterationContextJson = new Input<string>(ctx => iterationContextJson.Get(ctx) ?? "{}"),
-            Result = new Output<DiagnosisResult>(refinedDiagnosisVar)
-        };
-        refineHypothesis.SetDisplayText("Refine Hypothesis");
-
-        // 15a. Serialize refined diagnosis to hypothesesJson and update iterationContextJson
-        var serializeRefinedHypotheses = new SetVariable<string>(hypothesesJson,
-            ctx =>
-            {
-                var result = refinedDiagnosisVar.Get(ctx);
-                return result?.Hypotheses != null
-                    ? JsonSerializer.Serialize(result.Hypotheses)
-                    : "[]";
-            })
-        { Id = "serializeRefinedHypotheses", Name = "Serialize Refined Hypotheses" };
-        serializeRefinedHypotheses.SetDisplayText("Serialize Refined Hypotheses");
-
         var updateIterationContext = new SetVariable<string>(iterationContextJson,
             ctx =>
             {
                 var iterCtx = new DebugIterationContext
                 {
                     CurrentIteration = currentIteration.Get(ctx),
-                    Hypotheses = refinedDiagnosisVar.Get(ctx)?.Hypotheses ?? new List<Hypothesis>(),
+                    Hypotheses = DeserializeHypotheses(hypothesesJson.Get(ctx)),
                     PreviousAttempts = DeserializeAttempts(attemptsJson.Get(ctx)),
                     LatestTestResults = testResults.Get(ctx) ?? "",
                     LatestErrors = errorMessages.Get(ctx) ?? "",
@@ -1072,7 +1052,12 @@ public class DebuggingWorkflow : WorkflowBase
 
         // 16. Increment iteration
         var incrementIteration = new SetVariable<int>(currentIteration,
-            ctx => currentIteration.Get(ctx) + 1)
+            ctx =>
+            {
+                var next = currentIteration.Get(ctx) + 1;
+                diagnosisSessionId.Set(ctx, $"{sessionId.Get(ctx)}-{ctx.GetWorkflowExecutionContext().Id}-{next}");
+                return next;
+            })
         { Id = "incrementIteration", Name = "Increment Iteration" };
         incrementIteration.SetDisplayText("Increment Iteration");
 
@@ -1190,7 +1175,7 @@ public class DebuggingWorkflow : WorkflowBase
                 runTests, verifyFix, testsPass, emitTestsPassed, emitTestsFailed,
                 recordResolution, updateCodeIndex, serializeResolvedResult, setResolvedStatus, emitResolved, setResolvedOutputs,
                 recordFailedAttempt, persistOutcomeHypotheses,
-                refineHypothesis, serializeRefinedHypotheses, updateIterationContext,
+                updateIterationContext,
                 incrementIteration, iterationsExhausted,
                 setMaxIterationsReason, setNoHypothesisReason,
                 compileReport, setEscalatedStatus, serializeEscalatedResult, emitEscalated, setEscalatedOutputs,
@@ -1312,7 +1297,7 @@ public class DebuggingWorkflow : WorkflowBase
                 new(readFix, emitFixAttempted),
                 new(emitFixAttempted, fixApplied),
 
-                // Accepted -> CI on the fix commit. Run failed -> failed attempt -> refine.
+                // Accepted -> CI on the fix commit. Run failed -> failed attempt -> diagnose again.
                 // Rejected (no commit, no files, no receipt, missing evidence...) -> escalate.
                 new(new Endpoint(fixApplied, FixAccepted), new Endpoint(runTests)),
                 new(new Endpoint(fixApplied, FixRunFailed), new Endpoint(recordFailedAttempt)),
@@ -1336,21 +1321,19 @@ public class DebuggingWorkflow : WorkflowBase
                 new(new Endpoint(testsPass, DebugFixRun.Verification.ShaMismatch), new Endpoint(compileReport)),
                 new(new Endpoint(testsPass, DebugFixRun.Verification.Unsupported), new Endpoint(compileReport)),
 
-                // Tests failed -> emit failed -> record attempt -> outcomes -> refine
+                // Tests failed -> emit failed -> record attempt -> outcomes -> next round
                 new(new Endpoint(testsPass, DebugFixRun.Verification.TestsFailed), new Endpoint(emitTestsFailed)),
                 new(emitTestsFailed, recordFailedAttempt),
                 new(recordFailedAttempt, persistOutcomeHypotheses),
-                new(persistOutcomeHypotheses, refineHypothesis),
-                new(refineHypothesis, serializeRefinedHypotheses),
-                new(serializeRefinedHypotheses, updateIterationContext),
+                new(persistOutcomeHypotheses, updateIterationContext),
                 new(updateIterationContext, incrementIteration),
 
                 // #12: graph-enforced loop bound on increment.
                 new(incrementIteration, iterationsExhausted),
                 new(new Endpoint(iterationsExhausted, "True"), new Endpoint(setMaxIterationsReason)),
                 new(setMaxIterationsReason, compileReport),
-                // Within budget -> select next hypothesis (loop back)
-                new(new Endpoint(iterationsExhausted, "False"), new Endpoint(selectHypothesis)),
+                // Within budget -> diagnose again with what was tried (loop back)
+                new(new Endpoint(iterationsExhausted, "False"), new Endpoint(dispatchDiagnosis)),
 
                 // Escalation path -> status -> serialize -> emit -> outputs
                 new(compileReport, setEscalatedStatus),

@@ -527,6 +527,10 @@ public class MentorshipWorkflow : WorkflowBase
                 ["SessionId"] = sessionId.Get(context).ToString(),
                 ["StoryId"] = storyId.Get(context) ?? "",
                 ["JuniorId"] = juniorId.Get(context) ?? "",
+                ["RepositoryUrl"] = StoryRepository(repository.Get(context)),
+                ["BranchName"] = StoryBranch(storyId.Get(context)),
+                ["BaseBranch"] = baseBranch.Get(context) ?? "main",
+                ["SkillLevel"] = skillLevel.Get(context),
                 ["tenantId"] = tenantId.Get(context),
             }),
             WaitForCompletion = new(true),
@@ -645,8 +649,9 @@ public class MentorshipWorkflow : WorkflowBase
                 ["storyId"] = storyId.Get(context) ?? "",
                 ["juniorId"] = juniorId.Get(context) ?? "",
                 ["skillLevel"] = skillLevel.Get(context),
-                ["repository"] = "",
-                ["branchName"] = ""
+                ["repository"] = StoryRepository(repository.Get(context)),
+                ["branchName"] = StoryBranch(storyId.Get(context)),
+                ["tenantId"] = tenantId.Get(context) ?? "",
             }),
             WaitForCompletion = new(true)
         };
@@ -654,19 +659,26 @@ public class MentorshipWorkflow : WorkflowBase
 
         // The agent run commits to the story's branch, so it must exist; an existing one is reused.
         // When it cannot be made, the TDD cycle reports that it cannot read the branch.
-        var ensureStoryBranch = new Tamma.Activities.ADL.CreateBranchActivity
+        Tamma.Activities.ADL.CreateBranchActivity EnsureBranch(string id)
         {
-            Id = "EnsureStoryBranch",
-            Name = "Make Sure The Story Branch Exists",
-            Repository = new(ctx => StoryRepository(repository.Get(ctx))),
-            IssueNumber = new(0),
-            IssueTitle = new(""),
-            ExactName = new(ctx => (string?)StoryBranch(storyId.Get(ctx))),
-            BaseBranch = new(ctx => baseBranch.Get(ctx) ?? "main"),
-            ConflictStrategy = new("reuse"),
-            TenantId = new(ctx => tenantId.Get(ctx)),
-        };
-        ensureStoryBranch.SetDisplayText("Make Sure The Story Branch Exists");
+            var node = new Tamma.Activities.ADL.CreateBranchActivity
+            {
+                Id = id,
+                Name = "Make Sure The Story Branch Exists",
+                Repository = new(ctx => StoryRepository(repository.Get(ctx))),
+                IssueNumber = new(0),
+                IssueTitle = new(""),
+                ExactName = new(ctx => (string?)StoryBranch(storyId.Get(ctx))),
+                BaseBranch = new(ctx => baseBranch.Get(ctx) ?? "main"),
+                ConflictStrategy = new("reuse"),
+                TenantId = new(ctx => tenantId.Get(ctx)),
+            };
+            node.SetDisplayText("Make Sure The Story Branch Exists");
+            return node;
+        }
+        var ensureStoryBranch = EnsureBranch("EnsureStoryBranch");
+        // The bug path does not pass the implementation step, so it makes sure of the branch itself.
+        var ensureBugBranch = EnsureBranch("EnsureBugBranch");
 
         // 7-1H: TDD Workflow — used during implementation (invoked from START_IMPLEMENTATION)
         var tddWorkflow = new DispatchWorkflow
@@ -700,6 +712,10 @@ public class MentorshipWorkflow : WorkflowBase
                 ["sessionId"] = sessionId.Get(context),
                 ["storyId"] = storyId.Get(context) ?? "",
                 ["debugContextMode"] = "BugInvestigation",
+                ["issueDescription"] = storyTaskJson.Get(context) ?? "",
+                ["repositoryUrl"] = StoryRepository(repository.Get(context)),
+                ["branchName"] = StoryBranch(storyId.Get(context)),
+                ["tenantId"] = tenantId.Get(context) ?? "",
                 ["skillLevel"] = skillLevel.Get(context)
             }),
             WaitForCompletion = new(true)
@@ -920,6 +936,7 @@ public class MentorshipWorkflow : WorkflowBase
                 adjustSkillOnIncorrect,
                 blockerDiagnosisWorkflow,
                 ensureStoryBranch,
+                ensureBugBranch,
                 tddWorkflow,
                 debuggingWorkflow,
 
@@ -991,7 +1008,9 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 6. VALIDATE -> Debugging sub-workflow (Bug fast path)
                 new(new FlowEndpoint(validateStory, "BugIssue"),
-                    new FlowEndpoint(debuggingWorkflow)),
+                    new FlowEndpoint(ensureBugBranch)),
+                new(new FlowEndpoint(ensureBugBranch, "Created"), new FlowEndpoint(debuggingWorkflow)),
+                new(new FlowEndpoint(ensureBugBranch, "Error"), new FlowEndpoint(debuggingWorkflow)),
 
                 // 7. Debugging sub-workflow -> QUALITY_GATE_CHECK (bug fast path exit)
                 new(debuggingWorkflow, testingAfterDebug),

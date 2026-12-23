@@ -43,22 +43,6 @@ public static class AcceptanceDefaults
     /// <summary>Shared ambiguity-escalation-threshold default.</summary>
     public const double DefaultAmbiguityEscalationThreshold = 0.7;
 
-    private const string DefaultDecisionGuidance =
-        "Accept when the review approves with no blocking issues and the document satisfies its acceptance " +
-        "criteria. Request revision when the review raises addressable, non-blocking concerns within the round " +
-        "budget. Escalate when the review is undecidable, blocking issues remain after revision, the input " +
-        "ambiguity exceeds the threshold, or the decision requires a human judgment call.";
-
-    // Story 43-1 AC9: this prose is fed to the model that routes acceptance
-    // decisions, so it must name no dial number — a restated level becomes a
-    // lie told to an agent the moment the baseline or range moves. Pinned by
-    // AcceptanceDefaultsDriftTests.RoutingGuidance_names_no_dial_number.
-    private const string DefaultRoutingGuidance =
-        "At the deployment's supervised baseline autonomy level, assign nearly every acceptance decision to a human role. As " +
-        "the autonomy level rises, decide more routine, unambiguous, fully-approved documents yourself and " +
-        "assign only the contested or high-impact ones. Always assign — never reject or hard-accept — anything " +
-        "you are not confident the rules unambiguously permit.";
-
     /// <summary>
     /// The 7-role plan/review panel roster (Design Decision D2 — pinned by the
     /// drift test). Mirrors <c>PlanReviewWorkflow</c>'s roster (architect,
@@ -104,8 +88,10 @@ public static class AcceptanceDefaults
                 PanelRoles: Array.Empty<string>(),
                 Quorum: null,
                 DecisionRule: ReviewDecisionRule.Unanimous),
-            DecisionGuidance = DefaultDecisionGuidance,
-            RoutingGuidance = DefaultRoutingGuidance,
+            // Guidance is a tenant's own text. How to decide by default is in the stored
+            // orchestrator/decide-acceptance prompt.
+            DecisionGuidance = "",
+            RoutingGuidance = "",
         }.Validate();
 
         s_panelRules = (Rules with

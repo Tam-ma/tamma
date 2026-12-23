@@ -94,7 +94,8 @@ public static class AgentRunRolePrompt
     }
 
     /// <summary>The variables the coding prompts read (role, workItemJson, planJson,
-    /// currentTask, conventions, codeContext), taken from the dispatch.</summary>
+    /// currentTask, conventions, codeContext), and each top-level value of the plan under its own
+    /// name (request, task, change, ...). A plan value never replaces one of the first six.</summary>
     public static IReadOnlyDictionary<string, string> Variables(
         string role, string? workItemJson, IReadOnlyDictionary<string, string>? inputs)
     {
@@ -103,15 +104,38 @@ public static class AgentRunRolePrompt
         var workItem = workItemJson ?? string.Empty;
         if (workItem.Length > MaxWorkItemChars)
             workItem = workItem[..MaxWorkItemChars] + "\n[work item truncated]";
-        return new Dictionary<string, string>(StringComparer.Ordinal)
+        var variables = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["role"] = role,
             ["workItemJson"] = workItem,
             ["planJson"] = plan,
             ["currentTask"] = plan,
             ["conventions"] = conventions == "{}" ? string.Empty : conventions,
-            ["codeContext"] = "Read the code in the checkout.",
+            ["codeContext"] = "", // Nothing to send: the run has the checkout itself.
         };
+        foreach (var (name, value) in PlanValues(plan)) variables.TryAdd(name, value);
+        return variables;
+    }
+
+    private static IEnumerable<KeyValuePair<string, string>> PlanValues(string plan)
+    {
+        JsonObject? values;
+        try
+        {
+            values = JsonNode.Parse(plan) as JsonObject;
+            _ = values?.Count; // reads the object, so a repeated key fails here
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            // AddToPlan refuses this plan with a reason.
+            yield break;
+        }
+        foreach (var (name, value) in values ?? [])
+        {
+            // A missing value stays missing: a prompt that requires it fails before the run.
+            if (value is null) continue;
+            yield return new(name, value.GetValueKind() == JsonValueKind.String ? value.GetValue<string>() : value.ToJsonString());
+        }
     }
 
     public static (string? Plan, string? Error) AddToPlan(string? planJson, string role, string action, string prompt)

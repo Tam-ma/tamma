@@ -54,8 +54,7 @@ public class CiWithDebugRetryWorkflow : WorkflowBase
         // Epic 31 review (F-high) — the cycle passes tenantId into this gate
         // (SingleIssueCycleWorkflow / MergeApprovalWorkflow both send it) and
         // this workflow used to DROP it, so the whole CI plane below ran
-        // platform-scoped in SaaS. Named "TenantId" per the MediatedLlmText
-        // ambient convention so EventPersistenceMiddleware tags this
+        // platform-scoped in SaaS. Named "TenantId" so EventPersistenceMiddleware tags this
         // instance's events with the tenant too.
         var tenantIdVar = builder.WithVariable<string>("TenantId", "").Persisted();
         // ciRetryCount is always reset to 0 on workflow entry (see initInputs below)

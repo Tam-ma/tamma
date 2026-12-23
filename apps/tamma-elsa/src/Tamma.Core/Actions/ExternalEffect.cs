@@ -405,7 +405,7 @@ public enum ExternalEffect
     //    WHY THEY ARE CATALOGUED NOW, and why that is not "inventing a member to
     //    make a test green" (43-8 D10 forbids exactly that):
     //    POST /api/Mentorship/start does not merely write a row — it dispatches
-    //    the Elsa `tamma-autonomous-mentorship` workflow
+    //    the Elsa `mentorship` workflow
     //    (MentorshipController.cs:80 → ElsaWorkflowService.StartWorkflowAsync →
     //    POST /elsa/api/workflow-definitions/{name}/execute), i.e. it ARMS an
     //    autonomous, LLM-driven agent run across MentorshipWorkflow's 28 states.
@@ -420,7 +420,7 @@ public enum ExternalEffect
 
     /// <summary><c>POST /api/Mentorship/start</c> —
     /// <c>MentorshipController.StartMentorship</c>. Mints a mentorship session AND
-    /// dispatches the <c>tamma-autonomous-mentorship</c> Elsa workflow: after this
+    /// dispatches the <c>mentorship</c> Elsa workflow: after this
     /// completes, an autonomous agent run is under way.</summary>
     [Wire("mentorship.session.start")] MentorshipSessionStart,
 

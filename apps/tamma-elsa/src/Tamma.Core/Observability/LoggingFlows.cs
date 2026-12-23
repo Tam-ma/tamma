@@ -23,13 +23,6 @@ public static class LoggingFlow
     /// <summary>One write plus at most two rewrites after a review asks for changes.</summary>
     public const int MaxWrites = 3;
 
-    /// <summary>What every log line may and may not carry. Sent to the writer and the data check.</summary>
-    public const string DataRules =
-        "Logs may carry: event names, ids, counts, durations, status and error codes. "
-        + "Logs must never carry: secrets, tokens, passwords, keys, connection strings, "
-        + "user data (names, emails, phone numbers, addresses, IPs tied to a person, free text a user typed), "
-        + "or request and response bodies.";
-
     /// <summary>A reviewer's verdict: approve, changes or none (no usable verdict).</summary>
     public static string ReadVerdict(bool runSucceeded, string? decision)
         => DocsWork.ReadVerdict(runSucceeded, decision) switch
@@ -193,11 +186,8 @@ public static class AddLogging
         {
             ["id"] = "add-logging",
             ["kind"] = "observability",
-            ["description"] = $"Add structured logging (or a trace span or metric) at: {gap.Where}. Missing: {gap.Missing}",
+            ["description"] = $"{gap.Where}. Missing: {gap.Missing}",
             ["why"] = gap.Why,
-            ["how"] = "Use the logger, tracer and conventions this project already uses. Add a structured event at the gap "
-                      + "with a stable event name. Add a test that the log line (or span or metric) is emitted.",
-            ["dataRules"] = LoggingFlow.DataRules,
         };
         if (!string.IsNullOrWhiteSpace(reviewNotes)) plan["reviewNotes"] = reviewNotes.Trim();
         return plan.ToJsonString();
@@ -292,24 +282,12 @@ public static class ProdLogging
         + "redaction, retention, alerts and dashboards, all as code in this repo. "
         + "The plan and its cost are posted on the pull request. A person approves by merging it.";
 
-    /// <summary>The plan run's plan slice: what to plan and the report to write.</summary>
+    /// <summary>The plan run's plan slice. What to cover and report is the stored prompt's.</summary>
     public static string PlanPlanJson()
         => new JsonObject
         {
             ["id"] = "plan-observability",
             ["kind"] = "observability",
-            ["description"] = "Plan production logging, tracing and metrics for this project. Do not change code or hosting yet.",
-            ["decide"] = "Choose the backend from what this project, its host and its environments already use. "
-                         + "If it uses none, choose the simplest fit for its host and say why.",
-            ["cover"] = new JsonArray(
-                "redaction at the source (logger config) and in the pipeline",
-                "retention per environment (if the project sets none: production 30 days of logs and 7 of traces, other environments 7 days)",
-                "alerts on errors, latency and saturation",
-                "one dashboard per service",
-                "the expected running cost"),
-            ["dataRules"] = LoggingFlow.DataRules,
-            ["output"] = "Write the plan as a document where this project keeps its docs. Then write .tamma/report.json: "
-                         + "{\"backend\":\"...\",\"summary\":\"...\",\"cost\":\"...\",\"planPath\":\"...\"}.",
         }.ToJsonString();
 
     /// <summary>The implement run's plan slice: the approved plan, plus review notes on a rewrite.</summary>
@@ -319,16 +297,9 @@ public static class ProdLogging
         {
             ["id"] = "implement-observability",
             ["kind"] = "infra",
-            ["description"] = "Implement the production logging plan as code in this repo.",
             ["backend"] = plan?.Backend ?? "",
             ["plan"] = plan?.Summary ?? "",
             ["planPath"] = plan?.PlanPath ?? "",
-            ["must"] = new JsonArray(
-                "redact at the source (the logger config) and again in the pipeline",
-                "add a test that logs a fake secret and a fake email address and checks both arrive redacted",
-                "set retention, alerts and dashboards as code",
-                "record the setup in .tamma/config.json as an \"observability\" object (backend, planPath)"),
-            ["dataRules"] = LoggingFlow.DataRules,
         };
         if (!string.IsNullOrWhiteSpace(reviewNotes)) slice["reviewNotes"] = reviewNotes.Trim();
         return slice.ToJsonString();

@@ -49,7 +49,9 @@ public class AgentActionTests
         // desktop-coding — 108 → 109: tester verify-change.
         // prompt audit 2026-12 — 109 → 110: tech_writer review-prose.
         // Story 41-17A — 110 → 111: senior_developer review-diff (the diff review, Review wire).
-        Enum.GetValues<AgentAction>().Length.Should().Be(111);
+        // prompts from the store — 111 → 116: developer update-dependencies and revert-change,
+        // tester quarantine-test, devops implement-hosting and diagnose-ci-failure.
+        Enum.GetValues<AgentAction>().Length.Should().Be(116);
     }
 
     [TestCase("context-scan", AgentAction.ContextScan)]

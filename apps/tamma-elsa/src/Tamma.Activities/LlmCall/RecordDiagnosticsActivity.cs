@@ -34,11 +34,11 @@ public class RecordDiagnosticsActivity : CodeActivity<string>
     private readonly IConfiguration _configuration;
     private readonly IErrorRedactor? _errorRedactor;
 
-    /// <summary>Serialized ProviderAttemptDiagnostic JSON from CallLlmActivity.</summary>
+    /// <summary>Serialized ProviderAttemptDiagnostic JSON from CallLlmInlineActivity.</summary>
     [Input(Description = "Serialized diagnostic from the last call attempt")]
     public Input<string> LastDiagnosticJson { get; set; } = default!;
 
-    /// <summary>Serialized NormalizedLlmResponse JSON from CallLlmActivity.</summary>
+    /// <summary>Serialized NormalizedLlmResponse JSON from CallLlmInlineActivity.</summary>
     [Input(Description = "Serialized LLM response from the last call attempt")]
     public Input<string> LastResponseJson { get; set; } = default!;
 

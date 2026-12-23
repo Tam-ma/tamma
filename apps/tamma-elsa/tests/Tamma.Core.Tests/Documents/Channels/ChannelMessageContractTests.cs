@@ -30,8 +30,6 @@ public class ChannelMessageContractTests
         yield return new TestCaseData(new TaskAssigned(Guid.NewGuid(), Guid.NewGuid(), "senior_developer", "initiator", "decomposition", Guid.NewGuid(), "issue-1", 70, "sys@1"), "task-assigned");
         yield return new TestCaseData(new EscalationRaised("esc-1", "rounds-exhausted", """{"issueId":"issue-1"}""", "issue-1", "sys@1"), "escalation-raised");
         yield return new TestCaseData(new Tamma.Core.Documents.Channels.EscalationDisposition("esc-1", "resolved", "handled"), "escalation-disposition");
-        yield return new TestCaseData(new GuidanceQuery(Guid.NewGuid(), "corr-1", "what now?", null), "guidance-query");
-        yield return new TestCaseData(new GuidanceReply(Guid.NewGuid(), "do this"), "guidance-reply");
         yield return new TestCaseData(new AgentConversationMessage(Guid.NewGuid(), Guid.NewGuid(), "user->agent", "hi"), "agent-conversation");
         yield return new TestCaseData(new AgentQuestionAsked("acme/app", "tamma/issue-7", "adl-7-task-0", 7, "Redis or Postgres?"), "agent-question");
         yield return new TestCaseData(new ProviderProblem("anthropic", ProviderProblems.OutOfUsage, "openai", new DateTimeOffset(2026, 12, 18, 19, 0, 0, TimeSpan.Zero)), "provider-problem");
@@ -69,17 +67,17 @@ public class ChannelMessageContractTests
     }
 
     [Test]
-    public void DerivedSet_IsClosed_ExactlyTen()
+    public void DerivedSet_IsClosed_ExactlyEight()
     {
         var derived = typeof(ChannelMessage)
             .GetCustomAttributes<JsonDerivedTypeAttribute>()
             .ToList();
 
-        derived.Should().HaveCount(10, "the channel message set is closed at 10 kinds (AC1; agent-question from the #578 port, provider-problem from the #630 port)");
+        derived.Should().HaveCount(8, "the channel message set is closed at 8 kinds (AC1; agent-question from the #578 port, provider-problem from the #630 port)");
         derived.Select(d => (string)d.TypeDiscriminator!).Should().BeEquivalentTo(new[]
         {
             "acceptance-request", "acceptance-decision", "task-assigned", "escalation-raised",
-            "escalation-disposition", "guidance-query", "guidance-reply", "agent-conversation", "agent-question",
+            "escalation-disposition", "agent-conversation", "agent-question",
             "provider-problem",
         });
     }
@@ -139,7 +137,7 @@ public class ChannelMessageContractTests
     {
         ChannelMessageKinds.AudienceFor("acceptance-request").Should().Be(ChannelAudience.Orchestrator);
         ChannelMessageKinds.AudienceFor("task-assigned").Should().Be(ChannelAudience.User);
-        ChannelMessageKinds.AudienceFor("guidance-query").Should().Be(ChannelAudience.Orchestrator);
+        ChannelMessageKinds.AudienceFor("agent-question").Should().Be(ChannelAudience.Orchestrator);
         // The agent's question goes to the Orchestrator, which alone decides who answers it.
         ChannelMessageKinds.AudienceFor("agent-question").Should().Be(ChannelAudience.Orchestrator);
         // agent-conversation is not a direct-enqueue kind (D8) — no audience.

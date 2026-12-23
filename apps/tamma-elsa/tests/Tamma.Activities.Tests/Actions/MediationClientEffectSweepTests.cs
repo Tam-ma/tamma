@@ -279,7 +279,7 @@ public class MediationClientEffectSweepTests
             // TammaApiClient method exists (or should) to attribute.
             [ExternalEffect.MentorshipSessionStart] = new(SiteKind.RouteOnly, null,
                 "POST /api/Mentorship/start — the only [Governs]-attributed controller action family; "
-                + "it dispatches the tamma-autonomous-mentorship Elsa workflow, so an agent run is "
+                + "it dispatches the mentorship Elsa workflow, so an agent run is "
                 + "under way when it completes"),
             [ExternalEffect.MentorshipSessionPause] = new(SiteKind.RouteOnly, null,
                 "POST /api/Mentorship/sessions/{sessionId:guid}/pause — control over an in-flight "

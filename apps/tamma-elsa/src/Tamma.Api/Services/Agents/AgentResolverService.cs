@@ -411,7 +411,7 @@ public sealed class AgentResolverService : IAgentResolverService
     /// <summary>
     /// Materialise an agent's ACTIVE version config into a
     /// <see cref="ResolvedAgentConfig"/>, reusing the legacy merge + validation
-    /// so <c>CallLlmActivity</c> sees the same shape. The agent's saved-config
+    /// so <c>CallLlmInlineActivity</c> sees the same shape. The agent's saved-config
     /// JSON is treated as an override on top of the role's platform default;
     /// <see cref="ResolvedAgentConfig.AgentId"/>/<c>AgentVersion</c>/<c>Source</c>
     /// are stamped. Returns <c>null</c> if the agent has no active version (so

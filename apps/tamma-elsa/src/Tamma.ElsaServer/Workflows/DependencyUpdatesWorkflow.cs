@@ -280,8 +280,8 @@ public class DependencyUpdatesWorkflow : WorkflowBase
         hasUpdates.SetDisplayText("Any Updates?");
 
         var apply = AgentRun("DepsApply", "Apply And Test Groups (agent run)", ApplyTask,
-            AgentRole.Developer.ToWire(), AgentAction.ImplementFix.ToWire(),
-            ctx => DependencyGrouping.ApplyPlanJson(Plan(ctx), baseBranch.Get(ctx)),
+            AgentRole.Developer.ToWire(), AgentAction.UpdateDependencies.ToWire(),
+            ctx => DependencyGrouping.ApplyPlanJson(Plan(ctx), repository.Get(ctx) ?? "", baseBranch.Get(ctx)),
             applyOk, applyReport);
 
         var applyValid = new FlowDecision(ctx => applyOk.Get(ctx)
@@ -338,7 +338,7 @@ public class DependencyUpdatesWorkflow : WorkflowBase
                 ["baseBranch"] = baseBranch.Get(ctx),
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["issueTitle"] = issueTitle.Get(ctx),
-                ["planJson"] = DependencyGrouping.ApplyPlanJson(Plan(ctx), baseBranch.Get(ctx)),
+                ["planJson"] = DependencyGrouping.ApplyPlanJson(Plan(ctx), repository.Get(ctx) ?? "", baseBranch.Get(ctx)),
                 ["issueLabelsJson"] = JsonSerializer.Serialize(new[] { DependencyUpdateLabels.Deps }),
                 ["tenantId"] = tenantId.Get(ctx),
             }),

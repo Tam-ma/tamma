@@ -286,10 +286,10 @@ public class DebuggingWorkflowTests
         Find<FlowDecision>("iterationsExhausted").Should().NotBeNull(
             "the iteration cap must be an explicit graph FlowDecision, not only internal to SelectHypothesis (#12)");
         HasConnection("incrementIteration", "iterationsExhausted").Should().BeTrue();
-        // Exhausted -> escalate; within budget -> loop back to select.
+        // Exhausted -> escalate; within budget -> a new diagnosis, which knows what was tried.
         HasConnection("iterationsExhausted", "setMaxIterationsReason", "True").Should().BeTrue();
         HasConnection("setMaxIterationsReason", "compileReport").Should().BeTrue();
-        HasConnection("iterationsExhausted", "selectHypothesis", "False").Should().BeTrue();
+        HasConnection("iterationsExhausted", "dispatchDiagnosis", "False").Should().BeTrue();
     }
 
     // ── #8 — DCB events at graph boundaries ──

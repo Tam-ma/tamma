@@ -35,7 +35,6 @@ public sealed class OrchestratorChannelHub : Hub<IOrchestratorChannelClient>
     private readonly IChannelOutboxRepository _outbox;
     private readonly DocumentDecisionSubmissionService _decisions;
     private readonly EscalationDispositionService _escalations;
-    private readonly ChannelOutboxService _channels;
     private readonly IOrchestratorChatRelay _chat;
     private readonly ILogger<OrchestratorChannelHub> _logger;
 
@@ -43,14 +42,12 @@ public sealed class OrchestratorChannelHub : Hub<IOrchestratorChannelClient>
         IChannelOutboxRepository outbox,
         DocumentDecisionSubmissionService decisions,
         EscalationDispositionService escalations,
-        ChannelOutboxService channels,
         IOrchestratorChatRelay chat,
         ILogger<OrchestratorChannelHub> logger)
     {
         _outbox = outbox;
         _decisions = decisions;
         _escalations = escalations;
-        _channels = channels;
         _chat = chat;
         _logger = logger;
     }
@@ -124,27 +121,6 @@ public sealed class OrchestratorChannelHub : Hub<IOrchestratorChannelClient>
             EscalationDispositionOutcome.AlreadyResolved => new EscalationDispositionSubmitResult(false, false, true, false, 0),
             _ => new EscalationDispositionSubmitResult(true, false, false, false, result.DurationMs),
         };
-    }
-
-    /// <summary>
-    /// Answer a guidance query. Enqueues the reply outbox row + <c>GUIDANCE.PROVIDED</c>
-    /// event (via <see cref="ChannelOutboxService"/>) and publishes back to the
-    /// requesting workflow's watchers.
-    /// </summary>
-    public async Task SubmitGuidanceReply(Guid queryId, string reply)
-    {
-        var tenantId = ResolveTenantId();
-        if (tenantId == Guid.Empty) return;
-
-        var envelope = new ChannelEnvelope(
-            MessageId: UuidV7.NewGuid(),
-            TenantId: tenantId,
-            Audience: ChannelAudience.Orchestrator,
-            RecipientUserId: null,
-            Message: new GuidanceReply(queryId, reply),
-            CreatedAt: DateTimeOffset.UtcNow);
-
-        await _channels.EnqueueAsync(envelope, Context.ConnectionAborted);
     }
 
     /// <summary>

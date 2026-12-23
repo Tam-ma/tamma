@@ -757,7 +757,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     /// <summary>The fields of an event that hold text for people. Other fields are codes and ids.</summary>
     private static readonly HashSet<string> EventTextFields = new(StringComparer.Ordinal)
     {
-        "question", "answer", "comment", "deciderComment", "reason", "detail", "reasoningSummary", "summary", "note", "message", "error",
+        "question", "answer", "comment", "deciderComment", "reason", "detail", "summary", "note", "message", "error",
     };
 
     /// <summary>What happened in a run, newest first: only the events the person may read.</summary>
@@ -1109,9 +1109,12 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     }
 
     /// <summary>What an event says in words, or null when it holds only codes.</summary>
-    private static (string Field, string Text)? EventText(Dictionary<string, JsonElement> data)
+    private (string Field, string Text)? EventText(Dictionary<string, JsonElement> data)
     {
-        foreach (var field in new[] { "question", "comment", "deciderComment", "reason", "detail", "reasoningSummary", "summary", "note" })
+        // The Orchestrator's decision: the event says where the model's reasoning is kept, not what it was.
+        if (Str(data, "transcript") is { } transcript)
+            return ("reason", _arabic ? $"قرار المنسّق؛ أسبابه في السجل المحفوظ {transcript}" : $"Decided by the Orchestrator; its reasoning is in the kept transcript {transcript}");
+        foreach (var field in new[] { "question", "comment", "deciderComment", "reason", "detail", "summary", "note" })
             if (Str(data, field) is { } said)
                 // Only a reason can be a code (max-iterations-reached). The rest is what someone wrote.
                 return (field, (field == "reason" ? StatusAnswerWords.Text(CredentialRedactor.RedactKeepLines(said)!) : CredentialRedactor.RedactKeepLines(said))!);

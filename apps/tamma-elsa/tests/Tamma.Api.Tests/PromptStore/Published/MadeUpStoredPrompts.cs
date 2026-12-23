@@ -17,6 +17,7 @@ internal sealed class MadeUpStoredPrompts
     public const string System = "Made-up system prompt of the orchestrator.";
     public const string Decide = "Made-up decision.\n[request]{{request}}[/request]\n[facts]{{reviewFacts}}[/facts]\n"
         + "[lineage]{{lineage}}[/lineage]\n[rules]{{acceptanceRules}}[/rules]\n[level]{{autonomyLevel}}[/level]";
+    public const string Escalation = "Made-up escalation.\n{{escalationId}} {{issueId}} {{outcome}}\n[lineage]{{lineage}}[/lineage]";
     public const string Summarize = "Made-up summary task.\n[messages]\n{{messages}}\n[/messages]";
 
     private readonly SignedPromptStore _store = new();
@@ -38,17 +39,19 @@ internal sealed class MadeUpStoredPrompts
     /// <summary>By tenant, scope and action.</summary>
     public Dictionary<(Guid Tenant, string Scope, string? Action), PromptOverride> Overrides { get; } = [];
 
-    /// <summary>Publishes the three prompts with these changes. A null text leaves the prompt out.</summary>
+    /// <summary>Publishes the prompts with these changes. A null text leaves the prompt out.</summary>
     public void Publish(params (string Name, string? Body)[] changes)
     {
         var files = new Dictionary<string, string?>
         {
-            ["orchestrator/_system"] = System, ["orchestrator/decide-acceptance"] = Decide, ["orchestrator/summarize-conversation"] = Summarize,
+            ["orchestrator/_system"] = System, ["orchestrator/decide-acceptance"] = Decide, ["orchestrator/decide-escalation"] = Escalation,
+            ["orchestrator/summarize-conversation"] = Summarize,
         };
         foreach (var (name, body) in changes) files[name] = body;
         _store.Publish(++_seq, files.Where(f => f.Value is not null).ToDictionary(f => f.Key, f => SignedPromptStore.File(f.Value!, extra: f.Key switch
         {
             "orchestrator/decide-acceptance" => "variables: request, reviewFacts, lineage, acceptanceRules, autonomyLevel\nenableTools: true\nmaxTokens: 4096\n",
+            "orchestrator/decide-escalation" => "variables: escalationId, issueId, outcome, lineage\nenableTools: true\nmaxTokens: 4096\n",
             "orchestrator/summarize-conversation" => "variables: messages\nenableTools: false\nmaxTokens: 2048\n",
             _ => "",
         })));

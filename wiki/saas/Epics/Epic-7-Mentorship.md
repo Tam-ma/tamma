@@ -113,9 +113,7 @@ Tamma.Activities.Mentorship
   MergeCompleteActivity          : TammaActivity
 
 Tamma.Activities.AI
-  ClaudeAnalysisActivity         : TammaAsyncActivity
   ContextGatheringActivity       : TammaAsyncActivity
-  SuggestionGeneratorActivity    : TammaAsyncActivity
 
 @tamma/orchestrator
   class ElsaClient

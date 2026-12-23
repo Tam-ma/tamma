@@ -12,7 +12,7 @@ Line references without a path point into the source file above.
 
 ## Purpose
 
-Finds and fixes the cause of a failure on the PR branch. It gathers context, gets a typed diagnosis with ranked hypotheses, then tries one hypothesis per iteration: the customer's runner applies the fix on the branch and commits it, CI runs on that commit, and if it fails the hypothesis is refined. It ends `Resolved` or `Escalated`.
+Finds and fixes the cause of a failure on the PR branch. It gathers context, gets a typed diagnosis with ranked hypotheses, then tries one hypothesis per iteration: the customer's runner applies the fix on the branch and commits it, CI runs on that commit, and if it fails the diagnosis is made again with what was tried. It ends `Resolved` or `Escalated`.
 
 Code changes go the same way as every other code change in the SaaS: an agent run in the customer's runner on the branch ([Agent Dispatch](Agent-Dispatch), `WaitForAgentRunActivity`), which commits and pushes. The API's workspace is never used. A session is `Resolved` only when the fix was committed and CI passed on exactly that commit.
 
@@ -22,7 +22,7 @@ Code changes go the same way as every other code change in the SaaS: an agent ru
 2. **Repository And Branch Given?** (line 612). No → escalate `no-branch` at once: a fix cannot be committed anywhere.
 3. **Classify Debug Context** (line 263): `TddFailure` (no caller sends it now), `RuntimeError` or `BugInvestigation`. Only the log line differs. `DEBUG.SESSION.STARTED` (line 286).
 4. **Collect context in parallel** (fork, line 364): error messages, relevant code, git history, test results, reproduction steps. A timer (line 381, `Debugging:ContextCollectionTimeoutSeconds`, default 15) lets the run go on with partial context. Whichever finishes first wins (line 405).
-5. **Diagnose** (line 468): [Debug Diagnosis](Workflow-Debug-Diagnosis), passing the context, the previous iteration context and the diagnosis it supersedes. Emits `DEBUG.DIAGNOSIS.SUCCESS` or `.FAILED`. Either way it goes on to step 6.
+5. **Diagnose** (line 468): [Debug Diagnosis](Workflow-Debug-Diagnosis), passing the context, the attempts already made in this session (`previousAttempts`: each hypothesis, its fix and what failed) and the diagnosis it supersedes. Each iteration is a new diagnosis document. Emits `DEBUG.DIAGNOSIS.SUCCESS` or `.FAILED`. Either way it goes on to step 6.
 6. **Select Hypothesis** (line 551). None → escalate `no-hypothesis-selected`. Otherwise `DEBUG.HYPOTHESIS.SELECTED`.
 7. **Bug mode only** (line 619): a failing regression test must be committed on the branch.
    - If the caller already committed one (`regressionTestFilesJson` + `regressionCommitSha`, line 625), it is used.
@@ -43,7 +43,7 @@ Code changes go the same way as every other code change in the SaaS: an agent ru
     - success on another commit, or CI did not report its commit → escalate `ci-sha-mismatch`;
     - the platform cannot run CI → escalate `ci-unsupported`;
     - failed → step 12.
-12. Failed attempt → `DEBUG.TESTS.FAILED` → record the attempt → **Refine Hypothesis** (line 1014) → iteration + 1. Over the limit → escalate `max-iterations-reached`; else back to step 6. The next fix run builds on the branch as it is, including the earlier commits.
+12. Failed attempt → `DEBUG.TESTS.FAILED` → record the attempt → iteration + 1. Over the limit → escalate `max-iterations-reached`; else back to step 5. The next fix run builds on the branch as it is, including the earlier commits.
 13. **Escalate**: **Compile Debug Report** (line 1080) → `DEBUG.ESCALATED.FAILED` → escalated outputs with `escalationReason` and `escalationDetail`.
 
 Convergence points behind a suspend proceed on the first branch that arrives (`FlowJoins.WaitAny`, line 1349).
@@ -81,7 +81,7 @@ Convergence points behind a suspend proceed on the first branch that arrives (`F
 
 | Child | When |
 |-------|------|
-| [Debug Diagnosis](Workflow-Debug-Diagnosis) | Once per run. Waits. |
+| [Debug Diagnosis](Workflow-Debug-Diagnosis) | Once per iteration. Waits. |
 | Agent run `tester` / `write-regression-test` | Bug mode, when the caller committed no test. Waits. |
 | [Testing Pipeline](Workflow-Testing-Pipeline) | Regression check (bug mode) and after each fix, no auto-fix. Waits. |
 | Agent run `developer` / `implement-fix` (task `fix`) | Each fix. Waits. |
@@ -94,7 +94,6 @@ Convergence points behind a suspend proceed on the first branch that arrives (`F
 
 - A rejected fix stays on the branch: the run already pushed it. The escalation names the reason so a person can review or revert it.
 - CI checks are matched by exact commit. A platform whose CI run reports no commit (`headSha`) cannot resolve a session.
-- Mentorship sends no repository or branch, so its debugging sessions escalate `no-branch`.
 - The re-entry position (line 214) is computed but never read.
 - Callers send `sessionId` as a string or a fresh Guid.
 

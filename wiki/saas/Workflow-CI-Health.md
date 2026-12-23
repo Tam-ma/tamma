@@ -49,8 +49,10 @@ Diagnose (devops, llm-call)  -> {cause, culpritSha, summary}
     |
 File tamma:ci-broken issue (one per failing commit)
     |
+No diagnosis (it failed, was blocked, or cannot be read)? -> the issue waits for a person: no revert, no ready labels
+    |
 Culprit is one pull request Tamma merged?
-    |-- yes -> branch -> agent reverts the commit -> open revert PR (a person merges it)
+    |-- yes -> branch -> agent reverts the commit -> this run's own new commit on the branch? -> open revert PR (a person merges it)
     |          any failure -> add tamma-auto + priority-critical to the issue
     '-- no  -> the issue already has tamma-auto + priority-critical (ready, top priority)
 ```
@@ -112,7 +114,7 @@ The flake record, the `main_red` flag and the "done once" marks are the tenant's
 | Label | On |
 |-------|----|
 | `tamma:ci-broken` | The broken-main issue and the revert PR |
-| `tamma-auto`, `priority-critical` | A ci-broken issue with no revert: ready work at top priority |
+| `tamma-auto`, `priority-critical` | A ci-broken issue with a diagnosis and no revert: ready work at top priority |
 | `tamma:flaky` | The flaky issue |
 | `tamma:quarantine` | The quarantine PR |
 
@@ -127,7 +129,9 @@ Other platforms answer `capability_unsupported` for now, and the webhook starter
 
 ## Limits
 
-- The devops diagnosis is an `llm-call` with the devops role and its own prompt. The `devops/diagnose-incident` prompt in the store is the triage panel's lens, so it is not reused here.
+- The diagnosis is an `llm-call` with the stored prompt `devops/diagnose-ci-failure`. The revert is an agent run with `developer/revert-change`, and the quarantine one with `tester/quarantine-test`.
+- A diagnosis counts only when its reply says `status` `succeeded`.
+- The revert and quarantine runs follow the commit rule of [`tdd-cycle`](Workflow-TDD-Cycle): the branch head is read before and after the run, and the run's own result must name the new head. Without a result, or when someone else moved the branch, no pull request is opened.
 - A held merge fails the cycle's merge step with `MAIN_RED` rather than waiting.
 - If the ci-health workflow cannot be started, `main_red` stays set and `CI.HEALTH.FAILED` is recorded; a person files the issue.
 - Each repo's ledger is read by `Tags.correlationId = ci-health:<owner/repo>`.
