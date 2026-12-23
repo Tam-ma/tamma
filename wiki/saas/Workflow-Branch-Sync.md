@@ -59,6 +59,7 @@ The run fails, and the branch goes to a person, when:
 
 - any file is marked `unsure`;
 - any conflict markers are left;
+- both branches changed the same file in `.github/workflows` (GitHub refuses that push, and the error says so);
 - a file without a conflict is not exactly what the merge gives;
 - the conflict is in a database migration or in CI, infrastructure or deploy config (the runner stops before starting the agent, and the delivery job checks it again).
 

@@ -91,7 +91,7 @@ Apply report:
 
 A planned group that the apply report does not mark `applied: true` counts as failed.
 
-Runner 1.26.0 or later is needed. The `deps-scan` run only reads: its checkout keeps no credentials and nothing it changes is pushed. A report that contains a runner secret anywhere is dropped.
+Runner 1.27.0 or later is needed. The `deps-scan` run only reads: its checkout keeps no credentials and nothing it changes is pushed. A report that contains a runner secret anywhere is dropped.
 
 ## Roles and actions
 

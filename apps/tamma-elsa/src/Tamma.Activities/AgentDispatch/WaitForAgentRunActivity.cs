@@ -1195,6 +1195,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             ["agentModel"] = result.AgentModel,
             // A provider limit here may not end the task: AGENT_RUN.PROVIDER_LIMIT.* follows.
             ["failureKind"] = result.FailureKind,
+            // What the agent's job could not run, so the timeline says why it is not proven here.
+            ["unavailable"] = result.Unavailable,
         });
         // Each phase of the tests the runner measured (after red, after green) is its own row,
         // tagged like the run's wait events, so a refusal can be replayed from the stream.

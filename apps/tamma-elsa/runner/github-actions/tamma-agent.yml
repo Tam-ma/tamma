@@ -1,11 +1,11 @@
-# tamma-runner-version: 1.26.0
+# tamma-runner-version: 1.27.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
 #
 # INSTALL: copy this file to .github/workflows/tamma-agent.yml in YOUR repository,
 # together with .github/tamma/scripts/{run-claude-code.sh,run-security-scan.sh,collect-results.sh,
-# deliver-changes.sh,check-secret-paths.sh,secret-paths.v1.json,tamma-channel.sh}.
+# deliver-changes.sh,check-secret-paths.sh,secret-paths.v1.json,tamma-channel.sh,agent-user.sh}.
 # `apps/tamma-elsa/runner/github-actions/install-runner.sh` does that for you.
 # See apps/tamma-elsa/runner/github-actions/README.md for the required secrets.
 #
@@ -21,6 +21,10 @@
 # TWO JOBS (runner 1.26.0+)
 #   tamma-agent    runs the agent with a read-only token. It hands over its changes
 #                  as a patch and its own report.
+#                  The agent, and every step after it that touches its files, runs
+#                  as a user of its own (runner 1.27.0+, agent-user.sh). The model
+#                  provider's key is held by a proxy that another user runs; the
+#                  agent gets the proxy's address, never the key.
 #   tamma-deliver  runs no code of the branch. It applies the patch, commits, pushes,
 #                  comments and writes result.json from Git, GitHub and the outcome
 #                  of the first job.
@@ -84,20 +88,25 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.26.0'
+  TAMMA_RUNNER_VERSION: '1.27.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
+  # The only address the key proxy sends ANTHROPIC_API_KEY to. Read from this file on
+  # the DEFAULT branch, whatever a working branch says. https only, or a server on the
+  # runner itself (http://127.0.0.1:PORT, for tests).
+  TAMMA_ANTHROPIC_ADDRESS: 'https://api.anthropic.com'
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '24bcd79f5894b0856049b363283363d6524b2a18e699aaf7037669741aeb5682'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '955f57950c5bccb0eeed9a0341641cca9b9411ec5b55cec6c990329f363e4d81'
-  TAMMA_SHA256_COLLECT_RESULTS: 'c30a5d8d685f7c219d98b0470f0fc569ef47e42ab0bde4bb093bfa5c3d9ecfa1'
-  TAMMA_SHA256_DELIVER_CHANGES: 'b089735b5b75107e611061c82b026c3e1a2a115fe2e5f592601b6a8b2f63df2c'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: '73787d8290e5eb0d4e24252c2e9acb7ab708c830abd27c997b3da283664442ad'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: 'd639f3a404e7eda487e17013dd7b845ff6a3f69443dc06007bbe896e5c5d4eca'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: '74258352cf0c23fb84d1687fa93f92079fcad88444bb5f28b98efb739715b758'
+  TAMMA_SHA256_COLLECT_RESULTS: 'ebad0771d19e979aae65522271a894d2792402aee3f85eb8464e5eae5152dfa5'
+  TAMMA_SHA256_DELIVER_CHANGES: '9f22e594904f6de7df72b6c53f6957218eb67648b3e5be376c66f036c2cbbf8c'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '7978848da381ee6154c50e3c8da9739c5ac3e84bc587a8ed2bd4ba8686a67783'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
-  TAMMA_SHA256_TAMMA_CHANNEL: '1d57946c6e2d040407ce19d2de7f4814d51da74d420c77d184ab6ad8d0b783b1'
+  TAMMA_SHA256_AGENT_USER: 'b31cc993591fb0abcd9d78c292f56aa563dae7f9501e0e93014f0ed2afddbb73'
+  TAMMA_SHA256_TAMMA_CHANNEL: 'd5a52ec88d3e7306b4b675447127ba5eeafe15c9dbcd202ddff4204cf18abd32'
 
 jobs:
   # ── The run's channel session (runner 1.19.0+). ──
@@ -179,9 +188,34 @@ jobs:
       agent_outcome: ${{ inputs.task == 'security-scan' && steps.scan.outcome || steps.agent.outcome }}
       base_sha: ${{ steps.prepare.outputs.base_sha }}
       started_at: ${{ steps.prepare.outputs.started_at }}
+      problem: ${{ steps.user.outputs.problem }}
 
     steps:
-      # ── 0. Start the run clock. ──
+      # ── 0. Put a reused machine back in order. ──
+      # When an earlier job was killed before its last step, its two users and their
+      # files are still there, and the checkout could not replace them. Nothing of the
+      # repository is on the machine yet, so this is written out here. The user names and
+      # the mark are agent-user.sh's.
+      - name: Clean up after an ended run
+        run: |
+          export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
+          id="$(printf '%s' "${RUNNER_NAME:-runner} ${GITHUB_WORKSPACE}" | cksum | cut -d' ' -f1)"
+          left=""
+          for user in "tamma-agent-$id" "tamma-proxy-$id"; do
+            case "$(getent passwd "$user" 2>/dev/null)" in *":made by the Tamma runner:"*) ;; *) continue ;; esac
+            left=yes
+            for _ in 1 2 3 4 5; do root pkill -KILL -u "$user" || break; sleep 0.2; done
+            root userdel "$user" || root userdel --force "$user" || true
+            root rm -rf "/home/$user"
+          done
+          if [ -d "$GITHUB_WORKSPACE" ] && { [ -n "$left" ] || [ ! -O "$GITHUB_WORKSPACE" ]; }; then
+            echo "An earlier run on this machine did not end. Taking its files back."
+            root rm -rf "$GITHUB_WORKSPACE/.git"
+            root chown -hR "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+          fi
+
+      # ── 0a. Start the run clock. ──
       # Each step below writes "<phase> <epoch ms>" when it starts; collect-results.sh
       # turns the marks into result.json "phases". Outside the checkout, so the
       # agent's commit never carries it. A skipped step writes no mark.
@@ -212,7 +246,7 @@ jobs:
           set -euo pipefail
           echo "tamma-runner-version=${TAMMA_RUNNER_VERSION}"
           echo "tamma-runner-version \`${TAMMA_RUNNER_VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
-          files=(run-claude-code.sh run-security-scan.sh collect-results.sh tamma-channel.sh)
+          files=(run-claude-code.sh run-security-scan.sh collect-results.sh tamma-channel.sh agent-user.sh)
           if [ "$TASK" = "review" ] || [ "$TASK" = "security-scan" ]; then
             # One exception: a review of the default branch itself (final acceptance,
             # a scheduled check). The judged code is then the trusted ref.
@@ -256,6 +290,7 @@ jobs:
               check-secret-paths.sh) pinned="$TAMMA_SHA256_CHECK_SECRET_PATHS" ;;
               secret-paths.v1.json) pinned="$TAMMA_SHA256_SECRET_PATHS_SPEC" ;;
               tamma-channel.sh) pinned="$TAMMA_SHA256_TAMMA_CHANNEL" ;;
+              agent-user.sh) pinned="$TAMMA_SHA256_AGENT_USER" ;;
             esac
             actual="$(sha256 "$path")"
             if [ "$actual" != "$pinned" ]; then
@@ -575,7 +610,7 @@ jobs:
                   if [ "$TASK" = "release" ]; then
                     echo "2. Use the tools and files this project already uses for versions and changelogs."
                   elif [ "$TASK" = "write-migration" ]; then
-                    echo "2. Test it up, down, up on a throwaway database you start yourself, never a shared one."
+                    echo "2. Test it up, down, up on an empty database of your own, never a shared one. There is no Docker and no sudo here: start a database program that is on this machine as yourself, with its data in a new folder in your home (PostgreSQL: initdb and pg_ctl, often in /usr/lib/postgresql/<version>/bin). When there is none for this database, do not guess: set \"roundTrip\" to \"fail\" and say in \"detail\" that it was not tried, and why."
                   else
                     echo "2. Write or update tests first where the repo has a test suite (TDD)."
                   fi
@@ -598,6 +633,22 @@ jobs:
             } >> "$TAMMA_DIR/INSTRUCTIONS.md"
           fi
 
+      # ── 4a. Give the agent its own user, and the key to the proxy (runner 1.27.0+). ──
+      # The one step that holds the provider's key, and only the key of the provider in
+      # use. It runs no code of the branch. From here on, every step with
+      # `shell: as-tamma-agent` runs as the agent's user: no sudo, no Docker, no Git
+      # credentials, no key. It also runs when the step before failed, so that the
+      # report can say why.
+      - name: Give the agent its own user
+        id: user
+        if: ${{ !cancelled() && env.TAMMA_RUN_SCRIPTS_DIR != '' }}
+        env:
+          PROVIDER_KEY: ${{ inputs.agent_provider == 'claude-code' && inputs.task != 'security-scan' && secrets.ANTHROPIC_API_KEY || '' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          JOB_MINUTES: ${{ vars.TAMMA_RUNNER_TIMEOUT_MINUTES || '30' }}
+        run: |
+          "${TAMMA_RUN_SCRIPTS_DIR}/agent-user.sh" start
+
       # ── 4b. Open the live channel to Tamma (runner 1.19.0+). ──
       # One WebSocket from this job to the tenant's Orchestrator on Tamma's server,
       # outbound only, open in the background until the step "Close Tamma channel".
@@ -608,6 +659,7 @@ jobs:
         if: inputs.task != 'security-scan'
         env:
           TAMMA_CHANNEL_TICKET: ${{ needs.tamma-channel.outputs.ticket }}
+        shell: as-tamma-agent {0}
         run: |
           set -euo pipefail
           "${TAMMA_RUN_SCRIPTS_DIR}/tamma-channel.sh" start
@@ -623,10 +675,8 @@ jobs:
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.TAMMA_AGENT_TIMEOUT_MINUTES || '25') }}
         env:
-          # ── Agent credentials. Repo/org secrets only: they exist on this runner
-          # ── and nowhere else. Tamma never sends, receives, or logs them.
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # The provider's key is not here: TAMMA_PROVIDER_ADDRESS, set by the step
+          # above, is the key proxy's address.
           AGENT_PROVIDER: ${{ inputs.agent_provider }}
           TAMMA_TASK: ${{ inputs.task }}
           # db flow (db-* tasks only): the database connection string from the repository
@@ -651,6 +701,7 @@ jobs:
           TAMMA_CLAUDE_EXTRA_ARGS: ${{ vars.TAMMA_CLAUDE_EXTRA_ARGS }}
           # Seconds the project's tests may run each time the runner measures them (default 900).
           TAMMA_TEST_TIMEOUT_SECONDS: ${{ vars.TAMMA_TEST_TIMEOUT_SECONDS }}
+        shell: as-tamma-agent {0}
         run: |
           { d="$(date +%s%3N)"; case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac; printf 'agent %s\n' "$d"; } >> "$RUNNER_TEMP/tamma-phases" || true
           set -euo pipefail
@@ -715,6 +766,13 @@ jobs:
             fi
           fi
 
+      # ── The key proxy ends with the agent: no later step can use the key. ──
+      - name: Stop the key proxy
+        if: always()
+        run: |
+          [ -n "${TAMMA_RUN_SCRIPTS_DIR:-}" ] || exit 0
+          "${TAMMA_RUN_SCRIPTS_DIR}/agent-user.sh" stop-proxy
+
       # ── 5b. task=security-scan: the deterministic scan, in place of the agent. ──
       # No agent key is in this step's environment: the scan runs no model. The
       # token here can only read; the scan script withholds even that from
@@ -732,6 +790,7 @@ jobs:
           TAMMA_SEMGREP_CONFIG: ${{ vars.TAMMA_SEMGREP_CONFIG }}
           TAMMA_SCAN_DOTNET: ${{ vars.TAMMA_SCAN_DOTNET }}
           TAMMA_SCAN_NPM_REGISTRY: ${{ vars.TAMMA_SCAN_NPM_REGISTRY }}
+        shell: as-tamma-agent {0}
         run: |
           { d="$(date +%s%3N)"; case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac; printf 'scan %s\n' "$d"; } >> "$RUNNER_TEMP/tamma-phases" || true
           set -euo pipefail
@@ -759,6 +818,7 @@ jobs:
           AGENT_OUTCOME: ${{ steps.agent.outcome }}
           BASE_SHA: ${{ steps.prepare.outputs.base_sha }}
           TASK: ${{ inputs.task }}
+        shell: as-tamma-agent {0}
         run: |
           set -euo pipefail
           if [ "$AGENT_OUTCOME" != "success" ]; then
@@ -804,8 +864,6 @@ jobs:
           TAMMA_SAVE_OUTCOME: ${{ steps.save.outcome }}
           # Here only so collect-results.sh can remove their values from the
           # report before it is uploaded. Nothing in this step calls a model.
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GH_TOKEN: ${{ inputs.task == 'security-scan' && github.token || '' }}
           TAMMA_DB_CREDENTIAL: >-
             ${{ startsWith(inputs.task, 'db-') && (
@@ -820,6 +878,7 @@ jobs:
             fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_PROD' && secrets.TAMMA_DB_PROD ||
             fromJSON(inputs.plan_json).credentialName == 'TAMMA_DB_PROD_RO' && secrets.TAMMA_DB_PROD_RO
             ) || '' }}
+        shell: as-tamma-agent {0}
         run: |
           set -euo pipefail
           if [ -z "${TAMMA_RUN_SCRIPTS_DIR:-}" ]; then
@@ -832,13 +891,24 @@ jobs:
       # Retention is 1 day: the second job reads them within minutes. The patch holds
       # the change the agent made, which stays in your repository's own artifacts;
       # Tamma reads only tamma-result.
-      - name: Hand over to the delivery job
+      # They are first copied with the agent's rights, plain files only: a link the
+      # agent left cannot make the upload read another file.
+      - name: Take the changes and the report
+        id: take
         if: always() && steps.collect.outcome == 'success'
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/tamma-agent-output"
+          for file in changes.patch agent-report.json; do
+            "${TAMMA_RUN_SCRIPTS_DIR}/agent-user.sh" take "${TAMMA_DIR}/handover/${file}" "${RUNNER_TEMP}/tamma-agent-output/${file}"
+          done
+
+      - name: Hand over to the delivery job
+        if: always() && steps.take.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: tamma-agent-output
-          path: .tamma/handover
-          include-hidden-files: true
+          path: ${{ runner.temp }}/tamma-agent-output
           retention-days: 1
           if-no-files-found: error
 
@@ -846,6 +916,7 @@ jobs:
       # step runs the branch's code, which must not reach the channel. ──
       - name: Close Tamma channel
         if: always()
+        shell: as-tamma-agent {0}
         run: |
           channel="${TAMMA_RUN_SCRIPTS_DIR:-}/tamma-channel.sh"
           [ -n "${TAMMA_RUN_SCRIPTS_DIR:-}" ] && [ -x "$channel" ] || exit 0
@@ -857,8 +928,8 @@ jobs:
       # the program to show (plan.json "exactStrings"). The runner changes each
       # one in the added code and runs the project's tests (run-claude-code.sh,
       # "Exact strings"). That runs the branch's code, so it comes after the
-      # report is handed over and after every step that holds a secret: nothing the
-      # tests do can reach a key or change the review. It holds no
+      # report is handed over and after the key proxy has stopped: nothing the
+      # tests do can use a key or change the review. It holds no
       # secret and the token can only read. Its own artifact carries the check.
       # A review that failed, or nothing to check, ends it at once.
       - name: Check exact strings
@@ -868,10 +939,18 @@ jobs:
         timeout-minutes: ${{ fromJSON(vars.TAMMA_AGENT_TIMEOUT_MINUTES || '25') }}
         env:
           TAMMA_TEST_TIMEOUT_SECONDS: ${{ vars.TAMMA_TEST_TIMEOUT_SECONDS }}
+        shell: as-tamma-agent {0}
         run: |
           jq -e '.success == true' "$TAMMA_DIR/handover/agent-report.json" >/dev/null 2>&1 || exit 0
           jq -e '(.exactStrings // []) | length > 0' "$TAMMA_DIR/plan.json" >/dev/null 2>&1 || exit 0
           "${TAMMA_RUN_SCRIPTS_DIR}/run-claude-code.sh" --exact-check
+          cp "${RUNNER_TEMP}/tamma-exact-check.json" "${TAMMA_DIR}/exact-check.json" 2>/dev/null || true
+
+      - name: Take the exact-string check
+        if: ${{ !cancelled() && steps.exact.outcome == 'success' }}
+        run: |
+          rm -f "${RUNNER_TEMP}/tamma-exact-check.json"
+          "${TAMMA_RUN_SCRIPTS_DIR}/agent-user.sh" take "${TAMMA_DIR}/exact-check.json" "${RUNNER_TEMP}/tamma-exact-check.json"
 
       - name: Upload exact-string check
         if: ${{ !cancelled() && steps.exact.outcome == 'success' }}
@@ -881,6 +960,16 @@ jobs:
           path: ${{ runner.temp }}/tamma-exact-check.json
           retention-days: 1
           if-no-files-found: ignore
+
+      # ── 10. End what the agent left running and remove its user. ──
+      # A self-hosted machine is then as it was. If this fails, the next run on the
+      # machine removes the user before it starts.
+      - name: Remove the agent's user
+        if: always()
+        continue-on-error: true
+        run: |
+          [ -n "${TAMMA_RUN_SCRIPTS_DIR:-}" ] || exit 0
+          "${TAMMA_RUN_SCRIPTS_DIR}/agent-user.sh" finish
 
   # ── The delivery job, for every task. ──
   # It holds the write permissions and runs only deliver-changes.sh, taken from the
@@ -928,6 +1017,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAMMA_REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}
           TAMMA_JOB_RESULT: ${{ needs.tamma-agent.result }}
+          TAMMA_JOB_PROBLEM: ${{ needs.tamma-agent.outputs.problem }}
           TAMMA_AGENT_OUTCOME: ${{ needs.tamma-agent.outputs.agent_outcome }}
           TAMMA_BASE_SHA: ${{ needs.tamma-agent.outputs.base_sha }}
           TAMMA_STARTED_AT: ${{ needs.tamma-agent.outputs.started_at }}
@@ -961,7 +1051,7 @@ jobs:
               error_message: "The Tamma runner on the default branch does not match the one on this branch, so nothing was delivered. Install the same runner version on the default branch, then merge it into this branch.",
               agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
               agent_version: null, review: null, security_scan: null, report: null, hygiene: null,
-              failure_kind: null, phases: null, agent_model: null, tests: null, test_check: null
+              failure_kind: null, phases: null, agent_model: null, tests: null, test_check: null, unavailable: null
             }' > "$TAMMA_OUT_DIR/result.json"
 
       # ── Hand the result to Tamma. This is the contract. ──
@@ -999,11 +1089,18 @@ jobs:
           success="$(jq -r '.success' "$result" 2>/dev/null || echo false)"
           files="$(jq -r '.files_changed | length' "$result" 2>/dev/null || echo 0)"
           # Shown as code on one line: no Markdown, mention, link or issue number in it is live.
-          err="$(jq -r '.error_message // "" | .[0:1000]' "$result" 2>/dev/null | tr '\r\n`' "  '" || echo '')"
+          err="$(jq -r '.error_message // "" | .[0:1000]' "$result" 2>/dev/null | tr '\r\n`' "  '" | sed 's/ *$//' || echo '')"
+          elsewhere="$(jq -r '.unavailable // [] | (.[0:5][] | "- `\(.name[0:100] | gsub("[`[:cntrl:]]"; " "))` needs \(if .needs == "docker" then "Docker" else "sudo" end)"),
+            (if length > 5 then "- and \(length - 5) more" else empty end)' "$result" 2>/dev/null || echo '')"
           if [ "$success" = "true" ]; then icon='OK'; else icon='FAILED'; fi
           {
             echo "**Tamma agent ${icon}** (session \`${SESSION_ID}\`) — success: \`${success}\`, files changed: \`${files}\`."
             if [ -n "$err" ]; then echo; echo "> \`${err}\`"; fi
+            if [ -n "$elsewhere" ]; then
+              echo
+              echo "Not run in the agent's job, which has no Docker and no sudo; your CI runs it:"
+              printf '%s\n' "$elsewhere"
+            fi
             echo
             echo "[Run log](${RUN_URL}) · runner v${TAMMA_RUNNER_VERSION}"
           } > "${RUNNER_TEMP}/tamma-out/comment.md"

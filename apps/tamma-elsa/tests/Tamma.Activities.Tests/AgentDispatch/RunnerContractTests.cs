@@ -460,6 +460,18 @@ public class RunnerContractTests
     public void TestCheck_ThatIsNotReadable_IsNull(string value)
         => AgentResultArtifactParser.ParseResultJson(ExampleWith("test_check", value))!.TestCheck.Should().BeNull();
 
+    [Test]
+    public void Unavailable_IsRead_AndKeepsOnlyTheKnownShape()
+    {
+        AgentResultArtifactParser.ParseResultJson(ReadRunnerFile("result.example.json"))!.Unavailable
+            .Should().Equal(new AgentUnavailable("src/db/store.test.ts > keeps a row", "docker"));
+        AgentResultArtifactParser.ParseResultJson(ExampleWith("unavailable", """
+            [{"name":"a token=ghp_abcdefghijklmnopqrstuvwxyz0123456789","needs":"sudo"},{"name":"b","needs":"luck"},{"needs":"docker"},7]
+            """))!.Unavailable.Should().ContainSingle().Which.Name.Should().NotContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+        foreach (var value in new[] { "null", "[]", "\"docker\"", "[{}]" })
+            AgentResultArtifactParser.ParseResultJson(ExampleWith("unavailable", value))!.Unavailable.Should().BeNull();
+    }
+
     // ── Desktop #574 round 5: exact strings shown at runtime ──
 
     [Test]
@@ -918,6 +930,7 @@ public class RunnerContractTests
             RunnerPath("scripts", "deliver-changes.sh"),
             RunnerPath("scripts", "check-secret-paths.sh"),
             RunnerPath("scripts", "tamma-channel.sh"),
+            RunnerPath("scripts", "agent-user.sh"),
             RunnerPath("install-runner.sh"),
         };
 
@@ -950,6 +963,7 @@ public class RunnerContractTests
             (RunnerPath("scripts", "check-secret-paths.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "check-secret-paths.sh")),
             (RunnerPath("scripts", "secret-paths.v1.json"), Path.Combine(repo, ".github", "tamma", "scripts", "secret-paths.v1.json")),
             (RunnerPath("scripts", "tamma-channel.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "tamma-channel.sh")),
+            (RunnerPath("scripts", "agent-user.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "agent-user.sh")),
         };
 
         foreach (var (canonical, installed) in pairs)
@@ -1050,6 +1064,38 @@ public class RunnerContractTests
         var workflow = Paths(ReadRunnerFile("tamma-agent.yml"));
         workflow.Should().Contain("*/.github/workflows/*").And.Contain("*/infra/*");
         Paths(ReadRunnerFile("scripts", "deliver-changes.sh")).Should().Be(workflow);
+    }
+
+    /// <summary>The key goes to the key proxy (agent-user.sh); the agent and what follows it run as another user.</summary>
+    [Test]
+    public void TheProviderKey_IsInOneStep_AndTheAgentsStepsRunAsItsOwnUser()
+    {
+        var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
+        Regex.Matches(yaml, @"secrets\.(?!TAMMA_DB_)\w+").Select(m => m.Value).Should().Equal("secrets.ANTHROPIC_API_KEY");
+
+        var steps = Regex.Split(AgentJob(), @"(?m)^      - (?=name: )").Skip(1)
+            .ToDictionary(s => s[6..s.IndexOf('\n')], s => s);
+        var user = steps["Give the agent its own user"];
+        user.Should().Contain("PROVIDER_KEY: ${{ inputs.agent_provider == 'claude-code' && inputs.task != 'security-scan' && secrets.ANTHROPIC_API_KEY || '' }}")
+            .And.Contain("agent-user.sh\" start");
+
+        var names = steps.Keys.ToList();
+        var after = names.Skip(names.IndexOf("Give the agent its own user") + 1).ToList();
+        after.Where(n => steps[n].Contains("        shell: as-tamma-agent {0}\n")).Should().Equal(
+            "Open Tamma channel", "Run coding agent", "Run security scan", "Save changes", "Collect the agent's report",
+            "Close Tamma channel", "Check exact strings");
+        // The runner's own user only uploads, or calls agent-user.sh: nothing of the branch.
+        foreach (var name in after.Where(n => steps[n].Contains("        run: |\n") && !steps[n].Contains("shell: as-tamma-agent")))
+            steps[name].Should().MatchRegex(@"agent-user\.sh"" (stop-proxy|take|finish)", name);
+        names.IndexOf("Stop the key proxy").Should().Be(names.IndexOf("Run coding agent") + 1);
+        names[^1].Should().Be("Remove the agent's user");
+    }
+
+    [Test]
+    public void TheKeyProxy_TakesItsAddressFromTheDefaultBranch()
+    {
+        ReadRunnerFile("tamma-agent.yml").Should().Contain("\n  TAMMA_ANTHROPIC_ADDRESS: 'https://api.anthropic.com'\n");
+        ReadRunnerFile("scripts", "agent-user.sh").Should().Contain("git show \"refs/remotes/origin/${DEFAULT_BRANCH:?}:${path}\"");
     }
 
     /// <summary>A job gets only the secrets its workflow names, so no name is worked out at run time.</summary>

@@ -106,6 +106,16 @@ deliver_run failure success
 refused "stopped"
 test "$delivered" != "$old_head"
 
+# GitHub refuses the merge of two versions of a workflow file: the error says so.
+# shellcheck disable=SC2016  # GitHub's own words
+printf '#!/bin/sh\necho "refusing to allow a GitHub App to create or update workflow \`.github/workflows/ci.yml\` without \`workflows\` permission" >&2\nexit 1\n' \
+  > "$work/remote/hooks/pre-receive"
+chmod +x "$work/remote/hooks/pre-receive"
+resolve "base and branch" resolved
+finish_run success
+refused "the merge makes a new version of a file in .github/workflows"
+rm "$work/remote/hooks/pre-receive"
+
 resolve "base and branch" resolved
 finish_run success
 test "$(result .success)" = true

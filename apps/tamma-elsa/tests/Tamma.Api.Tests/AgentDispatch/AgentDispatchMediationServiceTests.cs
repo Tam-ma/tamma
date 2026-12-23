@@ -163,7 +163,7 @@ public class AgentDispatchMediationServiceTests
     }
 
     // ===================================================================
-    // Every task needs the two-job runner (1.26.0+)
+    // Every task needs the runner that keeps the key from the agent (1.27.0+)
     // ===================================================================
 
     private static readonly string Shipped = new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version;
@@ -290,7 +290,7 @@ public class AgentDispatchMediationServiceTests
 
         result.Success.Should().BeFalse();
         result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
-        result.FailureReason.Should().Contain("1.26.0").And.Contain($"Upgrade to runner {Shipped}").And.Contain("runner/install");
+        result.FailureReason.Should().Contain("1.27.0").And.Contain($"Upgrade to runner {Shipped}").And.Contain("runner/install");
         _actions.DispatchCalls.Should().BeEmpty();
         _events.Appended.Should().ContainSingle().Which.Type.Should().Be(AgentDispatchEventTypes.RunTriggeredFailed);
     }
@@ -314,7 +314,7 @@ public class AgentDispatchMediationServiceTests
     [Test]
     public async Task Trigger_OnACurrentOrNewerRunner_Dispatches(
         [Values("implement", "review", "security-scan", "resolve-conflicts", "investigate", "db-dry-run")] string task,
-        [Values("1.26.0", "1.26.3", "2.0.0")] string version)
+        [Values("1.27.0", "1.27.3", "2.0.0")] string version)
     {
         Allow();
         InstalledWorkflow($"# tamma-runner-version: {version}\nname: Tamma Agent\n");

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.26.0
+# tamma-runner-version: 1.27.0
 #
 # Tamma runner — the agent's own report (story 40-1, AC3/AC5).
 #
@@ -31,7 +31,7 @@ RESULT_PATH="${HANDOVER_DIR}/agent-report.json"
 mkdir -p "$HANDOVER_DIR"
 
 # The exact key set deliver-changes.sh reads. RunnerContractTests compares the two.
-TAMMA_REPORT_KEYS="success error_message agent_log_summary tokens_used agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check conflicts"
+TAMMA_REPORT_KEYS="success error_message agent_log_summary tokens_used agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check unavailable conflicts"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -323,6 +323,24 @@ TEST_CHECK_JSON="$(test_check_json 2>/dev/null)" || TEST_CHECK_JSON=null
 case "$TEST_CHECK_JSON" in null|'{'*'}') ;; *) TEST_CHECK_JSON=null ;; esac
 printf '%s' "$TEST_CHECK_JSON" > "${INPUT_DIR}/test_check.json"
 
+# ── What the agent's job could not run (run-claude-code.sh) ────────────────
+# $RUNNER_TEMP/tamma-unavailable.json: [{name, needs}], a test (or the test command,
+# or the agent's own words) and what it needs that this job does not have. Null when
+# there is nothing. Withheld with the workspace details. Advisory too.
+UNAVAILABLE_FILE="${TAMMA_UNAVAILABLE_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-unavailable.json}}"
+unavailable_json() {
+  [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -n "$UNAVAILABLE_FILE" ] && [ -f "$UNAVAILABLE_FILE" ] && [ ! -L "$UNAVAILABLE_FILE" ] \
+    || { printf 'null'; return; }
+  head -c 1048576 "$UNAVAILABLE_FILE" | jq -cs '
+    if length != 1 or (.[0] | type) != "array" then null else
+      [ .[0][] | select(type == "object" and (.name | type) == "string" and (.needs | IN("docker", "sudo")))
+        | {name: .name[0:200], needs} ][0:100] | if length == 0 then null else . end
+    end'
+}
+UNAVAILABLE_JSON="$(unavailable_json 2>/dev/null)" || UNAVAILABLE_JSON=null
+case "$UNAVAILABLE_JSON" in null|'['*']') ;; *) UNAVAILABLE_JSON=null ;; esac
+printf '%s' "$UNAVAILABLE_JSON" > "${INPUT_DIR}/unavailable.json"
+
 # ── Emit ───────────────────────────────────────────────────────────────────
 if command -v jq >/dev/null 2>&1; then
   # jq owns all escaping: every text value is untrusted (agent output, branch
@@ -343,6 +361,7 @@ if command -v jq >/dev/null 2>&1; then
     --argjson phases "$PHASES_JSON" \
     --slurpfile tests "${INPUT_DIR}/tests.json" \
     --slurpfile test_check "${INPUT_DIR}/test_check.json" \
+    --slurpfile unavailable "${INPUT_DIR}/unavailable.json" \
     --rawfile agent_model "${INPUT_DIR}/agent_model" \
     --slurpfile conflicts "${INPUT_DIR}/conflicts.json" \
     '{
@@ -363,6 +382,7 @@ if command -v jq >/dev/null 2>&1; then
       agent_model: (if $agent_model == "" then null else $agent_model end),
       tests: $tests[0],
       test_check: $test_check[0],
+      unavailable: $unavailable[0],
       conflicts: $conflicts[0]
     }' > "${RESULT_PATH}.raw"
 
@@ -398,7 +418,7 @@ if command -v jq >/dev/null 2>&1; then
         else . end
     ' "${RESULT_PATH}.raw" > "$RESULT_PATH" 2>/dev/null || [ ! -s "$RESULT_PATH" ]; then
     # Redaction could not run, so the free text is not sent at all.
-    jq '.success = false | .review = null | .security_scan = null | .report = null | .agent_log_summary = null | .tests = null | .test_check = null
+    jq '.success = false | .review = null | .security_scan = null | .report = null | .agent_log_summary = null | .tests = null | .test_check = null | .unavailable = null
         | .error_message = "The result could not be checked for secrets, so its verdict, report, log and test output are not sent."' \
       "${RESULT_PATH}.raw" > "$RESULT_PATH"
   fi
@@ -438,6 +458,7 @@ else
   "agent_model": ${agent_model_json},
   "tests": null,
   "test_check": null,
+  "unavailable": null,
   "conflicts": []
 }
 EOF

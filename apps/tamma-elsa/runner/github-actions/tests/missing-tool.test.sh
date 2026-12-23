@@ -66,7 +66,7 @@ EOS
 
 run_agent() { # $1 = task, then FAKE_RESULT / FAKE_RED / FAKE_GREEN
   (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
-    ANTHROPIC_API_KEY=test-key TAMMA_TASK="$1" FAKE_RESULT="${2:-done}" FAKE_RED="${3:-done}" FAKE_GREEN="${4:-done}" \
+    TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:9 TAMMA_TASK="$1" FAKE_RESULT="${2:-done}" FAKE_RED="${3:-done}" FAKE_GREEN="${4:-done}" \
     FAKE_LOG="${WORK}/turns" bash "$RUN" >/dev/null 2>&1)
 }
 error_text() { cat "${WORK}/p/.tamma/agent-error.txt" 2>/dev/null || true; }
@@ -122,6 +122,13 @@ run_agent implement ok $'MISSING_TOOL: wrangler — global installs are refused'
 [ "$(kind)" = missing_tool ] || fail "red's stop should be missing_tool, got: $(kind)"
 [ "$(tr '\n' ' ' < "${WORK}/turns")" = "red " ] || fail "green must not run, got: $(tr '\n' ' ' < "${WORK}/turns")"
 grep -q 'MISSING_TOOL: <program>' "${WORK}/turns.red" || fail "red's prompt should carry the missing-program section"
+
+# 8b. Docker and sudo cannot be had in this job, whoever is asked: the run goes on.
+new_project
+run_agent investigate $'MISSING_TOOL: Docker — permission denied' || fail "Docker should not stop the run, got: $(error_text)"
+grep -q "it needs Docker — permission denied. That is not available in the agent's job; CI runs" "${WORK}/p/.tamma/agent.log" || fail "the log should say the agent asked for Docker"
+[ "$(jq -c . "${WORK}/tmp/tamma-unavailable.json" 2>/dev/null)" = '[{"name":"the agent'"'"'s work: Docker — permission denied","needs":"docker"}]' ] \
+  || fail "the result should say what the agent asked for, got: $(cat "${WORK}/tmp/tamma-unavailable.json" 2>/dev/null)"
 
 # 9. Green stops on a missing program after red: missing_tool too.
 new_project

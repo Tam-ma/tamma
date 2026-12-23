@@ -93,6 +93,10 @@ jobs:
         # A scripted agent, a local Git server folder and a fake gh; no network.
         run: bash apps/tamma-elsa/runner/github-actions/tests/deliver-changes.test.sh
 
+      - name: Test the runner's key proxy and the agent's own user
+        # A made-up provider and key on this machine, and two throwaway users; no network.
+        run: bash apps/tamma-elsa/runner/github-actions/tests/agent-user.test.sh
+
       - name: Test the runner partial push after a provider limit
         run: bash apps/tamma-elsa/runner/github-actions/tests/partial-push.test.sh
 

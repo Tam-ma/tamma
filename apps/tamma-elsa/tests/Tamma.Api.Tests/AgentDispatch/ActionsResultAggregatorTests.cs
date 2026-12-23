@@ -315,6 +315,16 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_CarriesWhatTheJobCouldNotRun()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""unavailable"": [{ ""name"": ""A.Db"", ""needs"": ""docker"" }] }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .Should().Contain("\"unavailable\":[{\"name\":\"A.Db\",\"needs\":\"docker\"}]");
+    }
+
+    [Test]
     public async Task Aggregate_CarriesTheTestCheck()
     {
         SeedResultArtifact(@"{ ""success"": false, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
@@ -331,12 +341,13 @@ public class ActionsResultAggregatorTests
     {
         SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_other"",
             ""commit_sha"": ""abc"", ""tests"": [{ ""phase"": ""green"", ""source"": ""report"", ""counts"": { ""passed"": 1 },
-            ""passed"": [""A.B""], ""tail"": """" }],
+            ""passed"": [""A.B""], ""tail"": """" }], ""unavailable"": [{ ""name"": ""A.C"", ""needs"": ""docker"" }],
             ""test_check"": { ""red"": { ""outcome"": ""passed"", ""attempts"": 1 }, ""green"": { ""outcome"": ""passed"", ""failing"": [] } } }");
         var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
         result.AgentSuccess.Should().BeFalse();
         result.Tests.Should().BeNull("another session's measurements must not be recorded under this one");
         result.TestCheck.Should().BeNull("another session's checks must not be recorded under this one");
+        result.Unavailable.Should().BeNull();
     }
 
     private const string ProvenCheck = @"{ ""ms"": 4200, ""exact_check"": [{ ""id"": ""ASK-1.1"", ""outcome"": ""proven"", ""places"": 1, ""cap_hit"": false,

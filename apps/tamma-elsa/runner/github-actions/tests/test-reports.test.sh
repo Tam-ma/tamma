@@ -143,6 +143,40 @@ check "lines (no report)" "$(parse lines /nonexistent "$F/cargo.log")" \
   '.source == "lines" and .passed == ["app::adds"] and .failed == ["app::subtracts"]'
 check "a missing report falls back to lines" "$(parse jest-json /nonexistent "$F/cargo.log")" \
   '.source == "lines" and .counts.failed == 1'
+# Failed tests that need Docker or sudo could not run here: skipped, and named.
+D='Cannot connect to the Docker daemon at unix:///var/run/docker.sock.'
+printf '{"testResults":[{"name":"a.js","status":"failed","assertionResults":[{"fullName":"db","status":"failed","failureMessages":["%s"]},{"fullName":"x","status":"failed","failureMessages":["expected 1"]}]}]}' "$D" > "$F/need.jest"
+printf '<testsuite><testcase classname="t" name="db"><error message="docker.errors.DockerException: Error while fetching server API version"/></testcase><testcase classname="t" name="x"><failure>sudo: a password is required</failure></testcase></testsuite>' > "$F/need.xml"
+mkdir -p "$F/needtrx"
+printf '<TestRun xmlns="urn:x"><Results><UnitTestResult testName="T.db" outcome="Failed"><Output><ErrorInfo><Message>OneTimeSetUp: DotNet.Testcontainers.Builders.DockerUnavailableException : no</Message></ErrorInfo></Output></UnitTestResult><UnitTestResult testName="T.x" outcome="Failed"><Output><StdOut>docker: not found</StdOut></Output></UnitTestResult></Results></TestRun>' > "$F/needtrx/r.trx"
+printf '{"Action":"output","Package":"p","Test":"TestDb","Output":"    db_test.go:9: %s\\n"}\n{"Action":"fail","Package":"p","Test":"TestDb"}\n{"Action":"fail","Package":"p"}\n' "$D" > "$F/need.go"
+# shellcheck disable=SC2016  # the backticks are cargo's own words
+printf 'test db ... FAILED\ntest x ... FAILED\n\nfailures:\n\n---- db stdout ----\n\nthread '"'db'"' panicked at src/db.rs:4:5:\n%s\nnote: run with `RUST_BACKTRACE=1`\n\n---- x stdout ----\nassertion failed\n\nfailures:\n    db\n    x\n' "$D" > "$F/need.cargo"
+check "Docker, jest" "$(parse jest-json "$F/need.jest" /dev/null)" '.unavailable == [{"name":"a.js > db","needs":"docker"}] and .failed == ["a.js > x"] and .counts == {"passed":0,"failed":1,"skipped":1}'
+check "Docker and sudo, JUnit" "$(parse junit-xml "$F/need.xml" /dev/null)" '(.unavailable | map(.needs)) == ["docker","sudo"] and .failed == []'
+check "Docker, TRX (the error, not the output)" "$(parse trx "$F/needtrx" /dev/null)" '.unavailable == [{"name":"T.db","needs":"docker"}] and .failed == ["T.x"]'
+check "Docker, go" "$(parse go-json "$F/need.go" /dev/null)" '.skipped == ["p.TestDb"] and (.unavailable | length) == 1 and .failed == []'
+check "Docker, cargo lines" "$(parse lines /nonexistent "$F/need.cargo")" '.skipped == ["db"] and .failed == ["x"]'
+# The same text in what a test or the command printed on the way is no excuse.
+printf '{"testResults":[{"name":"a.js","status":"failed","assertionResults":[{"fullName":"x","status":"failed","failureMessages":["expected 1\\n    at Object.<anonymous> (%s)"]}]}]}' "$D" > "$F/said.jest"
+printf '<testsuite><testcase classname="t" name="x"><failure message="expected 1">trace\n%s</failure><system-out>%s</system-out></testcase></testsuite>' "$D" "$D" > "$F/said.xml"
+printf '<TestRun xmlns="urn:x"><Results><UnitTestResult testName="T.x" outcome="Failed"><Output><StdOut>%s</StdOut><ErrorInfo><Message>Expected 1</Message><StackTrace>%s</StackTrace></ErrorInfo></Output></UnitTestResult></Results></TestRun>' "$D" "$D" > "$F/said.trx"
+printf '{"Action":"output","Package":"p","Test":"TestX","Output":"%s\\n"}\n{"Action":"output","Package":"p","Test":"TestX","Output":"    x_test.go:5: %s\\n"}\n{"Action":"output","Package":"p","Test":"TestX","Output":"    x_test.go:9: got 2, want 1\\n"}\n{"Action":"fail","Package":"p","Test":"TestX"}\n' "$D" "$D" > "$F/said.go"
+printf '{"type":"test","event":"failed","name":"x","stdout":"%s\\n\\nthread x panicked at src/x.rs:1:1:\\nassertion failed\\nnote: %s"}\n' "$D" "$D" > "$F/said.rust"
+printf 'test x ... FAILED\n\n---- x stdout ----\n%s\nthread x panicked at src/x.rs:1:1:\nassertion failed\n\nfailures:\n    x\n' "$D" > "$F/said.cargo"
+for said in "jest-json said.jest" "junit-xml said.xml" "trx said.trx" "go-json said.go" "libtest-json said.rust"; do
+  check "Docker only in the output, ${said%% *}" "$(parse "${said%% *}" "$F/${said#* }" /dev/null)" '.unavailable == [] and .counts == {"passed":0,"failed":1,"skipped":0}'
+done
+check "Docker only in the output, cargo lines" "$(parse lines /nonexistent "$F/said.cargo")" '.unavailable == [] and .failed == ["x"]'
+printf 'FAILED tests/x.py::test_db - docker.errors.DockerException: Error while fetching server API version\nFAILED tests/x.py::test_x - assert 1 == 2\n' > "$F/need.pytest"
+check "Docker, pytest lines" "$(parse lines /nonexistent "$F/need.pytest")" '.skipped == ["tests/x.py::test_db"] and .failed == ["tests/x.py::test_x"]'
+printf '%s\nbuild failed\n' "$D" > "$F/said.log"
+check "Docker earlier in the command's output" "$(parse jest-json /nonexistent "$F/said.log")" '.source == "none" and .unavailable == []'
+printf 'docker: %s\n\nRun '"'docker run --help'"' for more information\nmake: *** [test] Error 125\n' "$D" > "$F/need.log"
+check "Docker, a command that did not fail" "$(bash "$RUN" --parse-tests jest-json /nonexistent "$F/need.log" 0)" '.unavailable == []'
+check "Docker, a command out of time" "$(bash "$RUN" --parse-tests jest-json /nonexistent "$F/need.log" "")" '.unavailable == []'
+check "Docker, the command itself" "$(parse jest-json /nonexistent "$F/need.log")" '.source == "none" and .unavailable == [{"name":"","needs":"docker"}]'
+
 printf 'not json' > "$F/garbage.json"
 check "nothing readable" "$(parse jest-json "$F/garbage.json" /dev/null)" \
   '.source == "none" and .reason == "nothing_readable" and .counts == {"passed":0,"failed":0,"skipped":0}'
@@ -350,7 +384,7 @@ EOF
   echo '{}' > .tamma/plan.json
 )
 (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
-  ANTHROPIC_API_KEY=sk-test-secret-value TAMMA_DB_CREDENTIAL=postgres://u:pw@h/db TAMMA_TASK=implement \
+  ANTHROPIC_API_KEY=sk-test-secret-value TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:9 TAMMA_DB_CREDENTIAL=postgres://u:pw@h/db TAMMA_TASK=implement \
   bash "$RUN" >/dev/null 2>&1) || fail "the red/green run should pass, got: $(cat "${WORK}/p/.tamma/agent-error.txt" 2>/dev/null)"
 T="${WORK}/tmp/tamma-tests.jsonl"
 [ "$(cut -c1-20 "$T" | sed 's/.*"phase":"\([a-z]*\)".*/\1/' | tr '\n' ' ')" = "red baseline green " ] \
@@ -373,7 +407,7 @@ new_repo
 )
 rm -f "$T"
 (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
-  ANTHROPIC_API_KEY=test-key TAMMA_TASK=implement bash "$RUN" >/dev/null 2>&1) || fail "a run with no test command should pass"
+  TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:9 TAMMA_TASK=implement bash "$RUN" >/dev/null 2>&1) || fail "a run with no test command should pass"
 check "not measured" "$(sed -n 1p "$T")" '.phase == "red" and .source == "none" and .reason == "no_test_command" and .format == null'
 
 if [ "$failures" -ne 0 ]; then

@@ -97,7 +97,7 @@ new_checkout() { # $1 = plan.json (optional)
 
 run_agent() { # $1 = FAKE_GREEN, $2 = FAKE_EXIT, $3 = task, $4 = FAKE_RED, $5 = FAKE_STDERR
   (cd "${WORK}/repo" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
-    ANTHROPIC_API_KEY=test-key TAMMA_TASK="${3:-implement}" FAKE_GREEN="$1" FAKE_EXIT="${2:-0}" \
+    TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:9 TAMMA_TASK="${3:-implement}" FAKE_GREEN="$1" FAKE_EXIT="${2:-0}" \
     FAKE_RED="${4:-red-test}" FAKE_STDERR="${5:-}" FAKE_LOG="${WORK}/turns" \
     bash "$RUN" >/dev/null 2>&1)
 }

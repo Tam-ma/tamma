@@ -53,7 +53,7 @@ The members run one after the other, not in parallel.
 | `unreadable` | No member requested changes, but a member is missing, its run failed, its prompt could not be resolved, or it gave anything other than an exact `approve` |
 | `approve` | Every member of the roster approved |
 | `skipped` | The platform's runner has no read-only review mode. The panel did not run |
-| `runner_outdated` | The base branch's Tamma runner is older than 1.26.0. The panel did not run |
+| `runner_outdated` | The base branch's Tamma runner is older than 1.27.0. The panel did not run |
 
 What the cycle does with each result is on the [Single Issue Cycle](Workflow-Single-Issue-Cycle) page. In short: only `approve` (or `skipped`) goes on toward the human merge gate.
 

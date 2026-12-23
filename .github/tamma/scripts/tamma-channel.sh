@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.26.0
+# tamma-runner-version: 1.27.0
 #
 # The runner's live channel to the tenant's Orchestrator on Tamma's server: one
 # WebSocket, opened from the agent's job only (outbound), kept open for the run.

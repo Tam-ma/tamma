@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.26.0
+# tamma-runner-version: 1.27.0
 #
 # Tamma runner installer — the self-serve half of story 40-1 AC7.
 #
@@ -12,6 +12,7 @@
 #   .github/tamma/scripts/check-secret-paths.sh
 #   .github/tamma/scripts/secret-paths.v1.json  (data; no version marker)
 #   .github/tamma/scripts/tamma-channel.sh
+#   .github/tamma/scripts/agent-user.sh
 #
 # It reports the same four states the App-driven scaffold path reports, and it
 # NEVER clobbers a customized copy without being told to (D5):
@@ -69,7 +70,7 @@ DST_WORKFLOW="${TARGET_REPO}/.github/workflows/tamma-agent.yml"
 SHIPPED_VERSION="$(version_of "$SRC_WORKFLOW")"
 # Installed under .github/tamma/scripts/. The JSON is data with no version
 # marker, so an edited copy reads as "drifted".
-RUNNER_SCRIPTS="run-claude-code.sh run-security-scan.sh collect-results.sh deliver-changes.sh check-secret-paths.sh secret-paths.v1.json tamma-channel.sh"
+RUNNER_SCRIPTS="run-claude-code.sh run-security-scan.sh collect-results.sh deliver-changes.sh check-secret-paths.sh secret-paths.v1.json tamma-channel.sh agent-user.sh"
 
 # ── State ──────────────────────────────────────────────────────────────────
 # Evaluated across ALL runner files, not the workflow alone. Two bugs came from
@@ -181,6 +182,7 @@ Installed:
   .github/tamma/scripts/check-secret-paths.sh
   .github/tamma/scripts/secret-paths.v1.json
   .github/tamma/scripts/tamma-channel.sh
+  .github/tamma/scripts/agent-user.sh
 
 Next: commit these files, then add the ANTHROPIC_API_KEY secret under
 Settings → Secrets and variables → Actions. Tamma dispatches the workflow;
@@ -197,5 +199,6 @@ the new workflow file.
 
 Self-hosted runners: TAMMA_RUNNER_LABEL is for the job that runs the agent. The
 job that pushes runs on ubuntu-latest unless TAMMA_PUSH_RUNNER_LABEL names other
-machines; they must not be the agent's. See the runner README.
+machines; they must not be the agent's. The agent's machine needs Linux, python3 and
+passwordless sudo for the runner's user. See the runner README.
 EOF

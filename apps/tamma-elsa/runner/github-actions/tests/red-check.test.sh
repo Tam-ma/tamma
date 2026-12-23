@@ -40,6 +40,10 @@ edit() {
     guard-only) echo '[guard] keeps one|one' > tests/two.test.js ;;
     break-old) echo 'adds two|two' > tests/two.test.js; echo 'export const nothing = 0;' > src/app.js ;;
     restore-old) echo 'export const one = 1;' > src/app.js ;;
+    docker) echo 'starts a database|DOCKER' > tests/db.test.js ;;
+    docker-and-failing) echo 'starts a database|DOCKER' > tests/db.test.js; echo 'adds two|two' > tests/two.test.js ;;
+    old-needs-docker) echo 'keeps one|DOCKER' > tests/old.test.js; echo 'adds two|two' > tests/two.test.js ;;
+    code-guard-needs-docker) echo 'export const two = 2; // GUARD-WANTS-DOCKER' >> src/app.js ;;
     code) echo 'export const two = 2;' >> src/app.js ;;
     broken-build) echo 'SYNTAX' >> src/app.js ;;
     inline) echo 'adds two|two' > src/inline.cases ;;
@@ -100,6 +104,8 @@ echo "stop: $top" >> "$STOP_LOG"
 [ -z "$top" ] || kill -TERM "$top"
 EOS
   cat > run-tests.sh <<'EOS'
+docker="Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
+if grep -qs NEEDS-DOCKER src/app.js; then echo "$docker"; exit 1; fi
 if grep -q SYNTAX src/app.js; then echo "build failed"; exit 2; fi
 rows=""
 for f in tests/*.test.js src/*.cases; do
@@ -107,11 +113,13 @@ for f in tests/*.test.js src/*.cases; do
   while IFS='|' read -r name word; do
     [ -n "$name" ] || continue
     if [ "$word" = "-" ]; then st=pending; elif grep -q -- "$word" src/app.js; then st=passed; else st=failed; fi
-    rows="${rows}${f}	${name}	${st}"$'\n'
+    case "$name" in *guard*) if grep -q GUARD-WANTS-DOCKER src/app.js; then st=failed word=DOCKER; fi ;; esac
+    said=""; [ "$word" != DOCKER ] || said="	Error: $docker"
+    rows="${rows}${f}	${name}	${st}${said}"$'\n'
   done < "$f"
 done
 printf '%s' "$rows" | jq -R -s 'split("\n") | map(select(length > 0) | split("\t"))
-  | group_by(.[0]) | {testResults: map({name: .[0][0], assertionResults: map({fullName: .[1], status: .[2]})})}' > "$TAMMA_TEST_REPORT"
+  | group_by(.[0]) | {testResults: map({name: .[0][0], assertionResults: map({fullName: .[1], status: .[2], failureMessages: (if .[3] then [.[3]] else [] end)})})}' > "$TAMMA_TEST_REPORT"
 EOS
   printf '%s\n' "${2:-$DEFAULT_CONFIG}" > .tamma/config.json
   git add -A && git commit -qm base
@@ -123,7 +131,7 @@ EOS
 
 run_agent() { # FAKE_RED FAKE_RED2 FAKE_GREEN
   (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
-    ANTHROPIC_API_KEY=test-key TAMMA_TASK=implement FAKE_RED="$1" FAKE_RED2="${2:-none}" FAKE_GREEN="${3:-code}" \
+    TAMMA_PROVIDER_ADDRESS=http://127.0.0.1:9 TAMMA_TASK=implement FAKE_RED="$1" FAKE_RED2="${2:-none}" FAKE_GREEN="${3:-code}" \
     FAKE_LOG="${WORK}/turns" STOP_LOG="${WORK}/stop-log" bash "$RUN" >/dev/null 2>&1)
 }
 check() { # $1 = name, $2 = jq expression over the test check
@@ -299,6 +307,53 @@ if command -v node >/dev/null 2>&1; then
 else
   echo "skip 19: node is not installed"
 fi
+
+# 20. Tests that need Docker cannot run in the agent's job: neither passed nor failed,
+#     named in the log, and no reason for another red turn or a failed run.
+NEEDS_DOCKER="needs Docker, which is not available in the agent's job; CI runs it"
+new_project 'keeps one|one'
+run_agent docker || fail "a new test that needs Docker should not fail the run, got: $(error_text)"
+[ "$(turns)" = "red green " ] || fail "a test that needs Docker should not repeat red, got: $(turns)"
+check "only a Docker test" '.red.outcome == "unverified" and .red.reasons == ["not_measured"] and .red.attempts == 1 and .green.outcome == "unverified"'
+grep -qF "Not run here: tests/db.test.js > starts a database: ${NEEDS_DOCKER}" "${WORK}/p/.tamma/agent.log" || fail "the log should name the test and why"
+grep -q 'Docker and .sudo. are not available in this job' "${WORK}/turns.green" || fail "the prompt should say what the job does not have"
+jq -se 'all(.[]; (.failed | index("tests/db.test.js > starts a database") | not) and (has("unavailable") | not))
+  and (.[-1].skipped == ["tests/db.test.js > starts a database"]) and (.[-1].tail | test("needs Docker"))' "${WORK}/tmp/tamma-tests.jsonl" >/dev/null \
+  || fail "the measurement should count it as not run, got: $(cat "${WORK}/tmp/tamma-tests.jsonl")"
+
+new_project 'keeps one|one'
+run_agent docker-and-failing || fail "a Docker test beside a real one should not fail the run, got: $(error_text)"
+check "a Docker test beside a real one" '.red.outcome == "passed" and .red.new_failing == ["tests/two.test.js > adds two"] and .green.outcome == "passed"'
+[ "$(cat "${WORK}/tmp/tamma-unavailable.json")" = '[{"name":"tests/db.test.js > starts a database","needs":"docker"}]' ] || fail "what could not run should be handed on, got: $(cat "${WORK}/tmp/tamma-unavailable.json")"
+new_project 'keeps one|one'
+run_agent docker-and-failing none none && fail "the test that can run here must still pass after green"
+case "$(error_text)" in "green-tests-failing: tests/two.test.js > adds two."*) ;; *) fail "only the test that can run is named, got: $(error_text)" ;; esac
+
+# 20b. A Docker test that was there before is not new: a red that wrote nothing is refused.
+UNAVAILABLE="${WORK}/tmp/tamma-unavailable.json"
+new_project $'keeps one|one\nstarts a database|DOCKER'
+run_agent none none && fail "a red that wrote no test should be refused beside an old Docker test"
+check "an old Docker test is not new" '.red.outcome == "refused" and .red.reasons == ["no_failing_test"]'
+# 20c. A test that passed before can run here: failing for want of Docker, it is broken.
+new_project 'keeps one|one'
+run_agent old-needs-docker none && fail "an old test that now needs Docker should be refused"
+check "an old test that now needs Docker is broken" '.red.outcome == "refused" and .red.broken == ["tests/old.test.js > keeps one"]'
+jq -se '[.[] | select(.phase == "red")] | length == 2 and all(.[]; .counts.skipped == 0 and (.failed | index("tests/old.test.js > keeps one")))' "${WORK}/tmp/tamma-tests.jsonl" >/dev/null \
+  || fail "the measurement should count it as failed, got: $(cat "${WORK}/tmp/tamma-tests.jsonl")"
+[ "$(cat "$UNAVAILABLE")" = "[]" ] || fail "a test that ran before is not unavailable, got: $(cat "$UNAVAILABLE")"
+# 20d. A guard passed at red, so green may not lose it to Docker.
+new_project 'keeps one|one'
+run_agent guard-and-failing none code-guard-needs-docker && fail "a guard that now needs Docker should fail green"
+check "a guard that now needs Docker" '.green.outcome == "failed" and .green.failing == ["tests/two.test.js > [guard] keeps one"]'
+
+# 21. The whole test command needs Docker: nothing is measured, nothing repeats.
+new_project 'keeps one|one'
+echo '// NEEDS-DOCKER' >> "${WORK}/p/src/app.js"; git -C "${WORK}/p" commit -qam docker
+run_agent failing || fail "a test command that needs Docker should not fail the run, got: $(error_text)"
+[ "$(turns)" = "red green " ] || fail "a test command that needs Docker should not repeat red, got: $(turns)"
+check "the command needs Docker" '.red.outcome == "unverified" and .green.outcome == "unverified"'
+grep -qF "The test command (bash run-tests.sh): ${NEEDS_DOCKER}" "${WORK}/p/.tamma/agent.log" || fail "the log should say the command needs Docker"
+[ "$(cat "$UNAVAILABLE")" = '[{"name":"the test command","needs":"docker"}]' ] || fail "the command should be handed on, got: $(cat "$UNAVAILABLE")"
 
 if [ "$failures" -ne 0 ]; then
   echo "${failures} red/green check(s) failed"

@@ -56,10 +56,10 @@ public class RunnerSecurityScanTests
 
         yaml.Should().Contain("agent_outcome: ${{ inputs.task == 'security-scan' && steps.scan.outcome || steps.agent.outcome }}",
             "the delivery job reads the scan step's outcome for a scan run");
-        yaml.Should().Contain("files=(run-claude-code.sh run-security-scan.sh collect-results.sh tamma-channel.sh)",
+        yaml.Should().Contain("files=(run-claude-code.sh run-security-scan.sh collect-results.sh tamma-channel.sh agent-user.sh)",
             "the install check covers the scan script");
         ReadRunnerFile("install-runner.sh").Should().Contain(
-            "RUNNER_SCRIPTS=\"run-claude-code.sh run-security-scan.sh collect-results.sh deliver-changes.sh check-secret-paths.sh secret-paths.v1.json tamma-channel.sh\"");
+            "RUNNER_SCRIPTS=\"run-claude-code.sh run-security-scan.sh collect-results.sh deliver-changes.sh check-secret-paths.sh secret-paths.v1.json tamma-channel.sh agent-user.sh\"");
     }
 
     [Test]
@@ -699,6 +699,7 @@ public class RunnerSecurityScanTests
         ("check-secret-paths.sh", "TAMMA_SHA256_CHECK_SECRET_PATHS"),
         ("secret-paths.v1.json", "TAMMA_SHA256_SECRET_PATHS_SPEC"),
         ("tamma-channel.sh", "TAMMA_SHA256_TAMMA_CHANNEL"),
+        ("agent-user.sh", "TAMMA_SHA256_AGENT_USER"),
     };
 
     private static string PinnedHash(string yaml, string variable) =>

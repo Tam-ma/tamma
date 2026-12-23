@@ -90,7 +90,8 @@ public static class AgentResultArtifactParser
                 Phases: ReadPhases(root),
                 AgentModel: ReadModelId(root, "agent_model"),
                 Tests: ReadTests(root),
-                TestCheck: ReadTestCheck(root));
+                TestCheck: ReadTestCheck(root),
+                Unavailable: ReadUnavailable(root));
         }
         catch (JsonException)
         {
@@ -219,6 +220,25 @@ public static class AgentResultArtifactParser
             && ReadString(g, "outcome") is { } go && AgentGreenCheck.Outcomes.Contains(go))
             green = new AgentGreenCheck(go, TestNames(g, "failing"));
         return red is null && green is null ? null : new AgentTestCheck(red, green);
+    }
+
+    /// <summary>
+    /// The <c>unavailable</c> list: what the agent's job could not run and why. Entries with an
+    /// unknown reason are dropped; names are capped and redacted. Null when nothing is left.
+    /// </summary>
+    internal static IReadOnlyList<AgentUnavailable>? ReadUnavailable(JsonElement root)
+    {
+        if (!root.TryGetProperty("unavailable", out var us) || us.ValueKind != JsonValueKind.Array) return null;
+        var list = new List<AgentUnavailable>();
+        foreach (var u in us.EnumerateArray())
+        {
+            if (list.Count >= AgentTestMeasurement.MaxNames) break;
+            if (u.ValueKind != JsonValueKind.Object || ReadString(u, "needs") is not { } needs
+                || !AgentUnavailable.Reasons.Contains(needs) || string.IsNullOrWhiteSpace(ReadString(u, "name"))) continue;
+            list.Add(new AgentUnavailable(
+                Clamp(Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(ReadString(u, "name")), AgentTestMeasurement.MaxNameChars)!, needs));
+        }
+        return list.Count == 0 ? null : list;
     }
 
     /// <summary>
