@@ -13,7 +13,7 @@ namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>One Desktop workflow instance as the retention rules see it.</summary>
 /// <param name="RootId">The run's root instance: itself, or the one at the top of its parents.</param>
-/// <param name="WaitsForPerson">At a wait without a deadline (<c>timeout: "none"</c>).</param>
+/// <param name="WaitsForPerson">At a wait without a deadline.</param>
 /// <param name="AnsweredAt">When a person last answered such a wait.</param>
 public sealed record RetentionInstance(
     string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated, int RequiresEngine = 1,
