@@ -30,6 +30,12 @@ The cell holds the steps, the counters, the hypothesis ids and the document hash
 | `verify` | tester / `verify-acceptance` | Runs the reproduction in the target runtime and the full suite. Checks the logs again (error gone, no new noise, no secrets), the data (no corrupted records left) and the traces (the fixed path shows). Reads the diff against the root-cause document. |
 | `review` | senior_developer / `code-review` | Reviews the fix against the root-cause document and the regression test. |
 
+### Started from a coding run
+
+When [Desktop Coding](Workflow-Desktop-Coding) asks for a root cause, the client can start this flow with `measured_failure` (engine 22): the stage, how many
+tests failed, the failed checks, and hashes. Every brief then names the counts and the checks. The test names and the output stay on the computer. A start
+without it works as before. A refusal never starts this flow.
+
 ### The bug report and the assumptions
 
 What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). `intake` and `fix` can report `assumptions`; the cell keeps the list, shows it in every brief and sends it on `complete`. `verify` and `review` compare the fix with the original report, which they read on the computer, and with existing behaviour. A run that `desktop-coding` started has the original request in every brief instead, because the cell has it already. Briefs say whether the person, the Orchestrator or an unknown author answered.

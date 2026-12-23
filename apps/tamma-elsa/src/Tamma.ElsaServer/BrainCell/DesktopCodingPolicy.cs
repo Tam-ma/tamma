@@ -163,6 +163,35 @@ public sealed record DesktopCodingState
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
 
+    /// <summary>Where the flow sends each outcome of a disputed refusal; null when the flow has no <c>refusalRoutes</c>.</summary>
+    public IReadOnlyDictionary<string, string>? RefusalRoutes { get; init; }
+
+    /// <summary>The client declared <see cref="BrainCellCapabilities.RefusalDispute"/> and has not taken it back.</summary>
+    public bool RefusalDisputeSupported { get; init; }
+
+    /// <summary>A hash of this instance's id, which its refusal ids are made from.</summary>
+    public string? InstanceKey { get; init; }
+
+    /// <summary>The refusal the current step answers, and the dispute about it.</summary>
+    public CodingRefusal? Refusal { get; init; }
+
+    /// <summary>What was disputed, or decided by the person, in this run.</summary>
+    public IReadOnlyList<DisputedSubject> Disputed { get; init; } = Array.Empty<DisputedSubject>();
+
+    /// <summary>The client's latest test run after the red tests, when it numbered it.</summary>
+    public CodingMeasurement? LastMeasured { get; init; }
+
+    /// <summary>The highest number of a test run or check the client reported. An older check is not used.</summary>
+    public uint NewestSeq { get; init; }
+
+    /// <summary>Set when debugging starts from a disputed refusal: what was measured, in place of the count of failures.</summary>
+    public string? DebugFact { get; init; }
+
+    /// <summary>What just happened to a refusal, for the activity to record. Not kept.</summary>
+    [JsonIgnore] public IReadOnlyList<RefusalEvent> RefusalEvents { get; init; } = Array.Empty<RefusalEvent>();
+
+    [JsonIgnore] public bool DisputesOn => IsAtLeastV2 && RefusalDisputeSupported && RefusalRoutes is not null;
+
     [JsonIgnore] public bool IsTerminal => DesktopCodingPolicy.IsTerminalStage(Stage);
     [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
     [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
@@ -226,6 +255,10 @@ public sealed record DesktopCodingState
 ///   Child or v1, out of attempts: @escalate red_tests_edited.
 /// Every other result of green, verify or red_review that is not accepted is a refusal: it has its own count of
 ///   MaxGreenAttempts and never leads to debug. Out of it → ask the person, or @escalate, retries_exhausted.
+/// With refusalRoutes on the flow and refusal_dispute from the client, a refusal can be disputed once, at no attempt: the client
+///   measures again (verify_refusal when that is missing or old; without an answer the refusal stands, a normal retry), code says which outcomes that allows, and the flow says where
+///   each goes: refusal_wrong → the result counts | the Orchestrator or the person decides (refusal_disputed): refusal_agreed → the
+///   same stage | real_bug → debugging | tests_change → red_review | design_change → design | the rest → the person.
 /// Every succeeded receipt needs evidence for each checklist item of its stage, or it is sent back.
 /// </code>
 /// </summary>
@@ -438,7 +471,10 @@ public static partial class DesktopCodingPolicy
         bool fileIssueSupported = false,
         int stepBudget = MaxSteps,
         int debugRoundLimit = MaxDebugRounds,
-        bool redTestsEditedSupported = false)
+        bool redTestsEditedSupported = false,
+        string? refusalRoutes = null,
+        bool refusalDisputeSupported = false,
+        string? instanceId = null)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
@@ -452,6 +488,9 @@ public static partial class DesktopCodingPolicy
             DebugAvailable = debugAvailable,
             FileIssueSupported = fileIssueSupported,
             RedTestsEditedSupported = redTestsEditedSupported,
+            RefusalRoutes = refusalDisputeSupported ? DesktopRefusals.ReadRoutes(refusalRoutes) : null,
+            RefusalDisputeSupported = refusalDisputeSupported,
+            InstanceKey = refusalDisputeSupported ? DesktopRefusals.HashOf(instanceId ?? string.Empty)[..16] : null,
             MaxGreenAttempts = Math.Clamp(maxGreenAttempts <= 0 ? DefaultMaxGreenAttempts : maxGreenAttempts, 1, 10),
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
             StepBudget = Math.Clamp(stepBudget, 1, MaxStepBudget),
@@ -489,15 +528,21 @@ public static partial class DesktopCodingPolicy
             if (c.TestsTotal is < 0 or > MaxCount) return null;
             if (c.ChangeSha256 is { } ch && !IsSha256(ch)) return null;
         }
+        // With a dispute any text could carry the claim, which stays on the computer.
+        var disputed = receipt.Dispute is not null;
+        string EvidenceOf(CodingCheck x) => (x.Evidence ?? string.Empty).Trim() is var text && !disputed ? text : text.Length < MinEvidenceChars ? string.Empty : EvidenceRecorded;
         var documents = receipt.Documents ?? new();
         if (documents.Any(d => d is null || !IsSha256(d.Sha256))) return null;
-        if (!DesktopReviewSettle.IsValidWire(receipt)) return null;
+        if (!DesktopReviewSettle.IsValidWire(receipt) || !DesktopRefusals.IsValidWire(receipt)) return null;
+        // Only the check comes back from this step, and nothing the agent said.
+        if (stageId == VerifyRefusal)
+            return BrainCellWire.Serialize(new StepReceipt { Status = receipt.Status, Verification = receipt.Verification });
 
         return BrainCellWire.Serialize(new StepReceipt
         {
             Status = receipt.Status,
             ReviewIssues = DesktopReviewSettle.FilterIssues(receipt.ReviewIssues),
-            Settle = DesktopReviewSettle.Filter(receipt.Settle),
+            Settle = disputed ? null : DesktopReviewSettle.Filter(receipt.Settle),
             ActionOutcome = receipt.ActionOutcome,
             Documents = documents
                 .Select(d => new DocumentSummary { Kind = d.Kind, Sha256 = d.Sha256.ToLowerInvariant(), ByteLen = d.ByteLen })
@@ -505,20 +550,24 @@ public static partial class DesktopCodingPolicy
             TestsPassed = stageId == Red ? null : receipt.TestsPassed,
             LintPassed = receipt.LintPassed,
             ReviewApproved = receipt.ReviewApproved,
-            Notes = receipt.Notes is { } n ? Truncate(n, 2_000) : null,
-            Assumptions = receipt.Assumptions,
+            Notes = receipt.Notes is { } n && !disputed ? Truncate(n, 2_000) : null,
+            Assumptions = disputed ? null : receipt.Assumptions,
+            Refusal = receipt.Refusal,
+            Dispute = receipt.Dispute,
+            Verification = receipt.Verification,
             FiledIssue = stageId == FileIssue ? receipt.FiledIssue : null,
             Coding = c is null ? null : new CodingReceipt
             {
-                Checks = c.Checks?.Select(x => new CodingCheck { Id = x.Id, Status = x.Status, Evidence = (x.Evidence ?? string.Empty).Trim() }).ToList(),
+                Checks = c.Checks?.Select(x => new CodingCheck { Id = x.Id, Status = x.Status, Evidence = EvidenceOf(x) }).ToList(),
                 TestsWritten = c.TestsWritten,
                 TestsFailed = c.TestsFailed,
                 FailReason = c.FailReason,
                 RedTestsSha256 = c.RedTestsSha256?.ToLowerInvariant(),
-                RedChangeReason = c.RedChangeReason?.Trim(),
+                RedChangeReason = disputed ? null : c.RedChangeReason?.Trim(),
                 RedChangeRepeat = stageId == RedReview ? c.RedChangeRepeat : null,
                 TestsTotal = c.TestsTotal,
                 ChangeSha256 = c.ChangeSha256?.ToLowerInvariant(),
+                MeasuredSeq = c.MeasuredSeq,
             },
         });
     }
@@ -622,7 +671,8 @@ public static partial class DesktopCodingPolicy
         if (!IsDebugFanOut(s)) return null;
         var issue = DesktopCyclePolicy.ParseIssue(s.IssueJson);
         var prefix =
-            $"The implementation of this task failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its red tests. "
+            (s.DebugFact is { } fact ? fact + " "
+                : $"The implementation of this task failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its red tests. ")
             + "Find the root cause from the failing runs, write it to the run folder, and do not change the red tests.\n\n"
             + (s.FailureNotes is { Length: > 0 } failure ? "Last failure notes:\n" + failure + "\n\n" : string.Empty)
             + ((s.FailureNotes is null || s.LastNotesBy is not null) && s.LastNotes is { Length: > 0 } notes ? (s.LastNotesBy is { } by ? $"Answer from the {DesktopAuthors.Name(by)}:\n" : "Last failure notes:\n") + notes + "\n\n" : string.Empty);
@@ -643,6 +693,7 @@ public static partial class DesktopCodingPolicy
     public static InternalStep StepFor(DesktopCodingState s)
     {
         if (s.Stage == FileIssue && s.Filing is { } filing) return DesktopFileIssue.StepFor(filing);
+        if (s.Stage == VerifyRefusal) return VerifyRefusalStep(s);
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
             return DesktopReviewSettle.StepFor("Coding", s.Stage, settle, LabelFor(settle), (byte)MaxRetriesFor(s, s.Stage));
         var read = new[] { "read", "grep", "glob" };
@@ -722,6 +773,7 @@ public static partial class DesktopCodingPolicy
             AcceptanceChecks = RequiredChecks(s.Stage).Select(id => $"{id}: {CheckText(s.Stage, id)}").ToList(),
             ExactCalls = calls,
             MaxRetries = (byte)Math.Min(byte.MaxValue, MaxRetriesFor(s, s.Stage)),
+            Refusal = RefusalOnStep(s),
         };
     }
 
@@ -789,7 +841,11 @@ public static partial class DesktopCodingPolicy
 
     // ── Where a receipt leads ───────────────────────────────────────────
 
+    /// <summary>A receipt, or the debug child's outcome. What is about a disputed refusal is in <c>DesktopCodingPolicy.Refusals.cs</c>.</summary>
     public static DesktopCodingState Advance(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null)
+        => AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
+
+    private static DesktopCodingState AdvanceResult(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null)
     {
         if (s.IsTerminal) return s;
         var wasDebug = IsDebugFanOut(s);
@@ -992,6 +1048,8 @@ public static partial class DesktopCodingPolicy
         if (s.PendingWait is null)
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        if (s.PendingWait.ReasonCode == RefusalDisputed)
+            return AfterRefusalAnswer(s, c, answer, by);
         // A client that cannot answer red_tests_edited was asked the general question. Going on puts the red tests back.
         if (c == "retry" && s.PendingWait.ReasonCode != RedTestsEdited && s is { Stage: Green, ProposedRedTestsSha256: not null, ProposedRedChangeReason: null })
             return ApplyHumanResponse(s with { ProposedRedTestsSha256 = null, RedEditMissing = null }, timedOut, choice, answer, by, keepCounters)
@@ -1098,6 +1156,8 @@ public static partial class DesktopCodingPolicy
     public static string StageLabel(string stageId, bool waitingForHuman, string? waitReason = null) => stageId switch
     {
         _ when waitingForHuman && waitReason == RedTestsEdited => "A test change was refused: waiting for you",
+        _ when waitingForHuman && waitReason == RefusalDisputed => "A refusal is disputed: waiting for a decision",
+        VerifyRefusal => "Checking a disputed refusal",
         FileIssue when waitingForHuman => "Filing the deferred issue: waiting for you",
         FileIssue => "Filing the deferred issue",
         Settle or SettleOrchestrator when waitingForHuman => "Settling the review: waiting for you",
@@ -1144,13 +1204,23 @@ public static partial class DesktopCodingPolicy
     private const string RedReviewLabel = "review of the red-test change";
 
     private static DesktopCodingState AcceptRedChange(DesktopCodingState s)
-        => AfterGreen(s with
+    {
+        var accepted = AfterGreen(s with
         {
             RedTestsSha256 = s.ProposedRedTestsSha256 ?? s.RedTestsSha256,
             ProposedRedTestsSha256 = null,
             ProposedRedChangeReason = null,
+            RedEditMissing = null,
             RedTestsChanged = s.ProposedRedTestsSha256 is not null || s.RedTestsChanged,
         });
+        return s.RedEditMissing is null ? accepted : accepted with
+        {
+            Stage = Green,
+            IsRevision = true,
+            LastNotes = "The change to the red tests was accepted. Keep them as they are now. Still open: " + s.RedEditMissing,
+            LastNotesBy = null,
+        };
+    }
 
     /// <summary>
     /// The reviewer rejected the red-test change. On the last green attempt of a v2 run the review
@@ -1226,6 +1296,7 @@ public static partial class DesktopCodingPolicy
     private static DesktopCodingState RedChangeWait(DesktopCodingState s)
     {
         var seq = s.WaitSeq + 1;
+        s = ClosedToDisputes(s);
         return s with
         {
             Stage = Green,
@@ -1622,6 +1693,7 @@ public static partial class DesktopCodingPolicy
                 : failure.Notes is { Length: > 0 } own ? Truncate(own, 2_000) : from == Verify ? VerifyFailedNote : "The red tests do not pass.",
             ProposedRedTestsSha256 = keepProposal ? s.ProposedRedTestsSha256 : null,
             ProposedRedChangeReason = keepProposal ? s.ProposedRedChangeReason : null,
+            RedEditMissing = keepProposal ? s.RedEditMissing : null,
             LastResultCode = result,
             AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
         };
@@ -1719,8 +1791,8 @@ public static partial class DesktopCodingPolicy
         if (s.DebugAvailable && !s.IsChild)
             return s with { Stage = Debug, IsRevision = false };
         if (!s.IsAtLeastV2 || s.IsChild)
-            return Terminal(s, Escalate, "needs_debug",
-                $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times; it needs debugging.");
+            return Terminal(s, Escalate, "needs_debug", s.DebugFact is { } fact ? fact + " It needs debugging."
+                : $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times; it needs debugging.");
         return NeedsDebugWait(s, string.Empty);
     }
 
@@ -1737,7 +1809,8 @@ public static partial class DesktopCodingPolicy
                 WaitId = $"wait-{Green}-{seq}",
                 Kind = "escalation",
                 ReasonCode = "needs_debug",
-                Question = prefix + $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its tests. "
+                Question = prefix + (s.DebugFact is { } fact ? fact + " "
+                               : $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its tests. ")
                            + "Debug it and retry with the root cause, or stop?",
                 Options = new[]
                 {
@@ -1757,6 +1830,7 @@ public static partial class DesktopCodingPolicy
             IsRevision = true,
             LastNotes = note,
             LastNotesBy = by,
+            DebugFact = null,
             DebugRounds = s.DebugRounds + 1,
             Attempts = new Dictionary<string, int>(s.Attempts) { [Green] = 0, [GreenFailures] = 0 },
         };

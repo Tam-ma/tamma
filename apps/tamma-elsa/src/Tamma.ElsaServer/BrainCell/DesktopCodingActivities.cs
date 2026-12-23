@@ -32,6 +32,9 @@ public class DesktopCodingInitActivity : CodeActivity
     [Input(Description = "Debug rounds after the green budget is spent, before the run asks the person (default 2, at most 10)")]
     public Input<int> MaxDebugRounds { get; set; } = new(DesktopCodingPolicy.MaxDebugRounds);
 
+    [Input(Description = "Where each outcome of a disputed refusal goes: a text with one JSON object, outcome to target (continue | same_stage | stage:<id> | flow:<id> | person). An outcome that is left out goes to the person. Left out altogether, no refusal can be disputed.")]
+    public Input<string?> RefusalRoutes { get; set; } = new((string?)null);
+
     [Output(Description = "Serialized DesktopCodingState JSON")]
     public Output<string> CodingStateJson { get; set; } = default!;
 
@@ -55,7 +58,10 @@ public class DesktopCodingInitActivity : CodeActivity
             DesktopFileIssue.IsSupported(context),
             MaxSteps.GetOrDefault(context),
             MaxDebugRounds.GetOrDefault(context),
-            context.TryGetWorkflowInput<bool>(DesktopStepMailbox.InputRedTestsEditedSupported, out var redEdit) && redEdit);
+            context.TryGetWorkflowInput<bool>(DesktopStepMailbox.InputRedTestsEditedSupported, out var redEdit) && redEdit,
+            RefusalRoutes.GetOrDefault(context),
+            context.TryGetWorkflowInput<bool>(DesktopStepMailbox.InputRefusalDisputeSupported, out var disputes) && disputes,
+            context.WorkflowExecutionContext.Id);
         CodingStateJson.Set(context, DesktopCodingPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopFileIssue.RecordFollowUpStart(context, DesktopCodingPolicy.WorkflowId);
@@ -94,6 +100,7 @@ public class DesktopCodingPrepareStepActivity : Activity
         var state = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
         StageId.Set(context, state.Stage);
         AutomaticAnswers.SetOnWait(context, state.PendingWait);
+        DesktopRefusalEvents.SetMeasuredFailure(context, DesktopCodingPolicy.MeasuredFailureOf(state));
 
         if (state.IsTerminal)
         {
@@ -140,12 +147,13 @@ public class DesktopCodingAdvanceActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var current = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
+        var current = DesktopRefusalEvents.WithClientSupport(context, DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context)));
         var next = DesktopCodingPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context),
             ChildResultsJson.GetOrDefault(context));
         next = next with { ChildDeferrals = DesktopFileIssue.Carry(next.ChildDeferrals, ChildResultsJson.GetOrDefault(context)) };
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, current.SelfReviewLoop, next.SelfReviewLoop);
+        DesktopRefusalEvents.Record(context, next.RefusalEvents);
         DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);
         DesktopFileIssue.Record(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.FileIssue, current.Filing, next.Filing);
         StageChanged(context, current.Stage, next);
@@ -173,11 +181,12 @@ public class DesktopCodingApplyHumanResponseActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var current = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
+        var current = DesktopRefusalEvents.WithClientSupport(context, DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context)));
         var next = DesktopCodingPolicy.ApplyHumanResponse(
             current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context), DesktopAuthors.Of(context),
             keepCounters: AutomaticAnswers.KeepsCounters(context));
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
+        DesktopRefusalEvents.Record(context, next.RefusalEvents);
         DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);
         DesktopFileIssue.Record(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.FileIssue, current.Filing, next.Filing);
         DesktopCodingAdvanceActivity.StageChanged(context, current.Stage, next);

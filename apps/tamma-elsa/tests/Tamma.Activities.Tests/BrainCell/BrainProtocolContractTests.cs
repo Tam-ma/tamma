@@ -19,7 +19,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class BrainProtocolContractTests
 {
     /// <summary>SHA-256 of the file at the tamma-brain commit named in the README.</summary>
-    private const string PinnedSha256 = "cf6c505554869ac46e4b848023ae674053821e84b9e7b41c52ef7d08d5997f50";
+    private const string PinnedSha256 = "e3248340956aaff428b4cf55c2361d273fb3d8b7a8641280252d3686c7e8d5d3";
 
     private static readonly string FilePath = Path.Combine(
         AppContext.BaseDirectory, "BrainCell", "Fixtures", "contract", "brain-protocol-contract.v1.json");
@@ -96,6 +96,20 @@ public class BrainProtocolContractTests
     [TestCase("cell_ended_response", typeof(InternalCellDirectiveResponse))]
     public void The_catalog_and_the_start_answer_round_trip_unchanged(string name, Type type)
         => Example_round_trips_unchanged(Contract()["full"]![name]!.ToJsonString(), type);
+
+    [Test]
+    public void The_start_requests_round_trip_unchanged()
+    {
+        foreach (var start in Contract()["start_requests"]!.AsArray().Select(s => s!.DeepClone()))
+        {
+            start["run_id"] = "run-sample";
+            start["caller"] = JsonSerializer.SerializeToNode(new InternalCaller
+            {
+                TenantId = "tenant-sample", SeatId = "seat-sample", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop,
+            }, BrainCellWire.Options);
+            Example_round_trips_unchanged(start.ToJsonString(), typeof(InternalCellStartRequest));
+        }
+    }
 
     [Test]
     public void A_malformed_result_is_not_an_id_and_the_agreed_ones_are()

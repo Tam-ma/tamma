@@ -23,6 +23,7 @@ public static class BrainFlowValidator
     public const string NeedsNewerEngine = "needs_newer_engine";
     public const string EngineMismatch = "requires_engine_mismatch";
     public const string InvalidCatalogSpec = "invalid_catalog_spec";
+    public const string InvalidRefusalRoutes = "invalid_refusal_routes";
     public const string InvalidSubFlow = "invalid_sub_flow";
     public const string DoesNotLoad = "does_not_load";
 
@@ -71,6 +72,7 @@ public static class BrainFlowValidator
                 needed = Math.Max(needed, BrainEngine.Since(type, name));
             }
             problems.AddRange(FloorProblems(type, activity));
+            if (type == BrainEngine.CodingInitTypeName) problems.AddRange(RefusalRouteProblems(activity));
             if (type == BrainCell.CatalogFlowActivities.InitTypeName && LiteralSpec(activity) is { } spec)
             {
                 needed = Math.Max(needed, BrainCell.CatalogFlowPolicy.RequiredEngine(spec));
@@ -140,6 +142,22 @@ public static class BrainFlowValidator
         static bool IsWrittenOut(JsonNode? input)
             => (input as JsonObject)?["expression"] is JsonObject expression && expression["type"]?.ToString() == "Literal"
                && expression["value"] is JsonValue value && value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text);
+    }
+
+    /// <summary>
+    /// A route the cell could not follow would send the outcome to the person without a word, so the version is refused.
+    /// Whatever the case of its name: Elsa may still read it.
+    /// </summary>
+    private static IEnumerable<BrainFlowProblem> RefusalRouteProblems(JsonObject activity)
+    {
+        foreach (var (name, value) in activity.Where(p => p.Value is not null && string.Equals(p.Key, "refusalRoutes", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (name != "refusalRoutes" || (value as JsonObject)?["expression"] is not JsonObject expression || expression["type"]?.ToString() != "Literal")
+                yield return new BrainFlowProblem(InvalidRefusalRoutes, "refusalRoutes is a literal text, not a variable or an expression");
+            else
+                foreach (var problem in BrainCell.DesktopRefusals.RouteProblems(expression["value"]?.ToString()))
+                    yield return new BrainFlowProblem(InvalidRefusalRoutes, problem);
+        }
     }
 
     private static readonly IReadOnlySet<string> s_catalogActivities = new HashSet<string>(StringComparer.Ordinal)

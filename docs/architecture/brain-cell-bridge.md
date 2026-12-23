@@ -358,7 +358,7 @@ Then an `auto` answer for any other option, or an answer without `answered_by`, 
 | Flow | Options the Orchestrator may pick |
 |---|---|
 | `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow has question rounds (3 by default); `approve` only when no assumption may change existing behaviour |
-| `desktop-coding` | `retry` at `needs_debug`, once at a `blocked` stage, and in a stuck self-review whose one extra round is not used up |
+| `desktop-coding` | the marked outcomes at `refusal_disputed`; `retry` at `needs_debug`, once at a `blocked` stage, and in a stuck self-review whose one extra round is not used up |
 | `desktop-debug` | `answer`, `proceed`, `no_repro`, and `retry` once at a `blocked` stage and in a stuck fix review whose one extra round is not used up |
 | `desktop-issue-cycle`, `desktop-subtask`, `desktop-triage` | none |
 
@@ -372,7 +372,8 @@ A deadline changes none of this: when it passes, the wait takes its own expiry p
 
 A client without `marked_answers` gets no marks, and these waits take the answers they always took. One rule
 holds for every client: the `desktop-issue-cycle` questions `unverified_change` and `same_result_after_answer`, and the
-`desktop-coding` question `red_tests_edited`, take only `answered_by: user`.
+`desktop-coding` question `red_tests_edited`, take only `answered_by: user`. The question `refusal_disputed` always has
+its marks, and they always hold.
 
 ### The `debug` receipt (`desktop-debug`)
 
@@ -474,6 +475,79 @@ that question in it. Another client is asked `retries_exhausted` or `blocked` (`
 changed tests, and `retry` sends `green` back to restore them; it approves nothing. A run that started before engine 21 counts as one
 without the capability. Approving accepts the change and clears the refusals, not the reply: unless that `green` succeeded with all its evidence, it runs again,
 held to the approved hash. The question after `red_change_repeat` needs no capability, since only a client that knows it sends that value.
+
+#### A refusal can be disputed (engine 22)
+
+Only for a client that lists `refusal_dispute` in `capabilities` on `start`, on a version of the flow with `refusalRoutes`.
+Otherwise everything is as in engine 21 and the fields below are left out.
+
+1. **The step says what was refused.** `refusal` on the next step has `refusal_id`, `code`, `stage`, `step_seq`, `subject_sha256`,
+   `measured_seq` and `dispute_allowed`. The client can name a refusal of its own the same way, with `refusal` on the receipt (`code`,
+   `subject_sha256`, `measured_seq`). Refusals are named at `red`, `green`, `refactor` and `verify`.
+2. **The agent disputes it.** The receipt carries `dispute`: `refusal_id`, `dispute_id`, `claim_code`, `evidence_sha256`,
+   `evidence_count` and, for a change to the tests, `reason_sha256`. The claim, the reason and the references stay on the computer.
+3. **The client measures again.** The same receipt can carry `verification`. Then no other step is needed, so a client can
+   dispute by itself, before a model turn. When it is missing, or its `measured_seq` is not higher than every number the client sent before, the cell sends
+   the stage `verify_refusal` once, with one call `verify_refusal` that no model answers. Its answer counts only with `status: succeeded`.
+   Without a usable answer, or when the verdict is `inconclusive` and only `refusal_agreed` and `unsettled` are allowed, the refusal stands: a normal retry of the stage, and nobody is asked until the attempts run out.
+4. **The cell works out what is allowed.** Only outcomes in its own list and in `allowed_outcomes` count; `unsettled` always does. A difference is logged as codes.
+5. **It is settled.** `refusal_wrong` goes on by itself. Anything else waits with reason `refusal_disputed`, also in a child run. `orchestrator` is on
+   the outcomes the flow sends somewhere; the rest is the person's.
+
+| Outcome | Allowed when | What happens |
+|---|---|---|
+| `refusal_wrong` | the verdict is `lifted` and the facts contradict this refusal | The refusal's own attempt comes back (see the limits). The refused result is judged again with every other check. |
+| `refusal_agreed` | always | Back to the stage. |
+| `real_bug` | the latest measured run failed, with the accepted red tests | `needs_debug`, with `measured_failure`; a child escalates `needs_debug`. |
+| `tests_change` | the tests were edited and `reason_sha256` is there, or a requirement document matches | An edit goes to `red_review`; otherwise back to the stage. |
+| `design_change` | the design document matches, and something failed or could not be checked | Back to `design`; the red tests stay. |
+| `requirement_unclear` | a requirement document matches and a named test ran | The person decides. |
+| `tool_missing` | `command_not_found` or `check_unavailable` was measured. `check_denied` and `check_failed` are not a missing tool. | The person decides. |
+| `unsettled` | always | The person decides. |
+
+What contradicts a refusal:
+
+- **Changed files** (`red_tests_edited`, `red_hash_missing`, `existing_tests_edited`, `tracked_test_weakened`, `guarded_diff_too_large`): `blob_equal` with an
+  expected and an observed hash that are the same, and no `blob_differs`. A `red_tests_sha256` in `measured` must be the accepted one.
+- **Red tests** (`tests_already_pass`, `no_new_tests`, `no_tests_to_keep`, `new_tests_pass_on_base`): `test_failed`, with none passed or
+  absent. For `tests_already_pass` the counts must add up to `tests_written`.
+- **Old tests** (`old_test_broke`, `old_test_missing`, `tests_not_passing`): `test_passed`, with none failed or absent.
+- **No run** (`tests_not_run`, `no_run_evidence`, `no_evidence`, `unnamed`): any test that ran.
+- For `tests_not_run`, `tests_not_passing` and `no_evidence` the result counts only when this check has its own passing run in `measured`, on the same change, and no `test_failed`.
+- `evidence_missing` is never contradicted: the agent sends the evidence. Nor are `wrong_fail_reason` and `test_error`: that the tests fail does not say why.
+- `red_change_rejected`, `cannot_run_commands`, `turn_stopped` and `receipt_unreadable` cannot be disputed.
+
+A fact is `code` with `kind` (`requirement` or `design`, required on `doc_hash_match` and `doc_hash_mismatch`), `expected_sha256`, `observed_sha256`, `count`
+and, about a command, `tool_state`: `absent` with `command_not_found` or `check_unavailable`, `denied` with `check_denied`, `failing` with `check_failed`.
+An unknown code, or a state that does not fit its code, is `400 invalid_receipt`.
+
+Limits:
+
+- A dispute spends no attempt. A wrong refusal gives its attempt back once per stage, code and subject, and at most as often as the stage has attempts
+  (`green` and `verify` share theirs). After that a wrong refusal is still corrected, but its attempt stays spent.
+- There is one per refusal, and one per stage, code and subject. The same thing again needs evidence not seen
+  before and a newer measurement. A dispute that is not accepted counts as an ordinary reply and costs what that costs. A complete good result is
+  accepted with a dispute on it (`not_needed`).
+- `red_tests_edited`, the person's question, cannot be disputed, answered or replaced by a dispute.
+- Measured failures and debug rounds are never given back.
+
+`next-step` and `respond` can carry `capabilities` too. When `refusal_dispute` is missing there, or on a `start` sent again, disputes are off for the
+rest of the run and its child runs. An open one ends: the refusal stands and the stage runs again as a normal retry. The request is answered with that step.
+
+`measured_failure` on the wait has `measured_seq`, `stage`, `tests_total`, `tests_failed`, `failed_checks`, `red_tests_sha256` and `change_sha256`.
+A start of `desktop-debug` can carry the same object. A start without it works as before.
+
+| Error (`400`) | When |
+|---|---|
+| `outcome_not_allowed` | an answer to `refusal_disputed` that is not offered |
+| `approval_requires_user` | an answer the Orchestrator may not give |
+| `unexpected_dispute` | `refusal`, `dispute` or `verification` on another workflow |
+| `unexpected_measured_failure` | `measured_failure` on a start of another workflow |
+| `no_measured_failure` | `measured_failure` in which nothing failed, or malformed |
+
+The ledger gets `refusal.disputed`, `refusal.verified`, `refusal.fault` (the refusal was wrong), `refusal.settled`, `refusal.routed` and
+`refusal.dispute_refused`; the event stream has the same as `REFUSAL.*`. They hold ids, codes, counts and hashes.
+Of a receipt with a dispute the cell keeps no text: no notes, evidence texts or `red_change_reason`.
 
 `red` also needs a non-empty `test_report` document (the run output). Desktop should take the
 counts and the hash from the test process and the files on disk, not from the model's text. At
