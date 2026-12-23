@@ -262,9 +262,7 @@ public sealed class EngineCallbackAuthTests
                     .Select(client => $"{Path.GetFileNameWithoutExtension(file)}: {client}");
             });
 
-        // The one exception. It goes when the activity does (#844).
-        unsigned.Except(["UpdateCodeIndexActivity: \"kb-index\"", "UpdateCodeIndexActivity: new HttpClient"])
-            .Should().BeEmpty("a call to the API goes through EngineApiClient");
+        unsigned.Should().BeEmpty("a call to the API goes through EngineApiClient");
     }
 
     private sealed class OneActivity(IActivity activity, bool ofTenant = true) : WorkflowBase

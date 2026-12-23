@@ -52,7 +52,6 @@ public class TddCycleExecutionTests
         run.Output["success"].Should().Be(true);
         run.Output["commitSha"].Should().Be(Pushed);
         run.Output["filesChanged"].Should().Be("""["src/total.cs"]""");
-        run.Count("UpdateCodeIndex").Should().Be(1);
     }
 
     [TestCase(Before, TestName = "The agent says done and reports the old commit")]

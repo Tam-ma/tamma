@@ -5,7 +5,7 @@
 | **Definition ID** | `debug-diagnosis` |
 | **Class** | `DebugDiagnosisWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DebugDiagnosisWorkflow.cs` |
-| **Started by** | [Debugging](Workflow-Debugging) (`DebuggingWorkflow.cs:417`), waits for completion |
+| **Started by** | [Debugging](Workflow-Debugging) (`DebuggingWorkflow.cs:482`), waits for completion |
 | **Waits** | Inside the child [Document Lifecycle](Workflow-Document-Lifecycle) (accept decision) |
 
 Line references without a path point into the source file above.

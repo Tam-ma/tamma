@@ -43,6 +43,7 @@ P1 — Not blocking the lifecycle pillar (39-2..39-6 run without retrieval), but
 ## Acceptance Criteria
 
 1. **C# indexing pipeline.** A `Tamma.Intelligence` component (project placement decided and documented) implements: source discovery (repo files honoring gitignore, git-diff incremental re-index), chunking (generic + language-aware seam; C# chunker welcome, parity with the TS generic chunker is the bar), embedding via a pluggable provider (Ollama HTTP default, mock for tests), and writes to **pgvector tables in the tenant schema** (chunks, embeddings, metadata — additive EF migration, `has-pending-model-changes` clean). Index triggers: manual (API), scheduled, and on-event (see AC5). Every index run emits `INDEX.*` DCB events (started/completed/failed, counts, tenant-tagged).
+   **Indexing after a change is added back here.** The TDD, debugging and testing workflows no longer update the index after an accepted commit, because the sidecar keeps one index for all organizations. This story adds that step back to all three: it queues the changed files of the accepted commit for the run's own organization and repository, and a failed index run never fails the workflow.
 
 2. **C# retrieval pipeline.** Query → multi-source retrieval (vector + keyword full-text as the launch set; docs/issues sources behind the same `ISource` seam) → fusion ranking (RRF/weighted + MMR + recency, config-driven) → token-budgeted context assembly (markdown/XML) with the config surface preserved (weights, topK, mmrLambda, recencyBoost, maxTokens, cache TTL). Config is per-tenant (stored with the tenant, admin-editable, prompt-store RBAC pattern). Retrieval never crosses the tenant connection — an isolation test drives two tenants with disjoint corpora and asserts zero cross-tenant hits.
 
@@ -81,3 +82,4 @@ P1 — Not blocking the lifecycle pillar (39-2..39-6 run without retrieval), but
 | Date       | Version | Changes                | Author |
 | ---------- | ------- | ---------------------- | ------ |
 | 2026-07-21 | 1.0.0   | Initial story creation — C# port of the TS RAG pipeline with per-tenant (schema/pgvector) isolation, agent knowledge tools, PRODUCE grounding, accepted-document indexing, sidecar retirement | Claude |
+| 2026-12-22 | 1.1.0   | AC1: the TDD, debugging and testing workflows index their accepted commits again, per organization (the old step was removed) | Claude |

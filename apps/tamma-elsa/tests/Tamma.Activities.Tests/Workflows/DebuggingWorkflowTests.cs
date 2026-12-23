@@ -56,7 +56,7 @@ public class DebuggingWorkflowTests
         // serializeResolvedResult must run on the resolved path before setResolvedOutputs.
         Find<SetVariable<string>>("serializeResolvedResult").Should().NotBeNull(
             "the resolved terminal must serialize a real DebugResult into debugResultJson (#1)");
-        HasConnection("UpdateCodeIndex", "serializeResolvedResult").Should().BeTrue();
+        HasConnection("recordResolution", "serializeResolvedResult").Should().BeTrue();
         // setResolvedStatus -> emitResolved -> setResolvedOutputs (status before outputs).
         HasConnection("serializeResolvedResult", "setResolvedStatus").Should().BeTrue();
         HasConnection("emitResolved", "setResolvedOutputs").Should().BeTrue();

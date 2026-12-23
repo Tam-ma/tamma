@@ -9,7 +9,6 @@ using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime.Activities;
 using Tamma.Activities.ADL;
 using Tamma.Activities.AgentDispatch;
-using Tamma.Activities.CodeIndex;
 using Tamma.Activities.Testing;
 using Tamma.Api.Services.Agents;
 using Tamma.Core.Debugging;
@@ -31,7 +30,7 @@ namespace Tamma.ElsaServer.Workflows;
 ///
 /// Flow:
 ///   Init → branch and task given? → read head → agent run → read head → new commit pushed?
-///     → testing-pipeline → passed on that commit? → update code index → success
+///     → testing-pipeline → passed on that commit? → success
 ///   Every "no" ends in the one failure terminal with its reason.
 ///
 /// Inputs:  taskDescription (the task's JSON or text), repositoryUrl, branchName, tenantId,
@@ -225,15 +224,6 @@ public class TddWorkflow : WorkflowBase
         readTests.SetDisplayText("Read Test Result");
         var testsPassed = NoProblem("TestsPassed", "Tests Passed On That Commit?");
 
-        var updateCodeIndex = new UpdateCodeIndexActivity
-        {
-            Id = "UpdateCodeIndex",
-            Name = "Update Code Index",
-            ChangedFilesJson = new Input<string?>(ctx => runFiles.Get(ctx)),
-            RepositoryPath = new Input<string?>(ctx => repository.Get(ctx)),
-        };
-        updateCodeIndex.SetDisplayText("Update Code Index");
-
         Sequence Outputs(string id, string name, bool success)
         {
             SetOutput Out(string output, Func<ExpressionExecutionContext, object> value)
@@ -271,7 +261,7 @@ public class TddWorkflow : WorkflowBase
             {
                 init, inputsGiven, readHeadBefore, checkHeadBefore, headKnown, doTask, readRun, runNotFinished,
                 runSucceeded, readHeadAfter, checkPush, commitPushed, runTests, readTests, testsPassed,
-                updateCodeIndex, succeeded, failed, finish
+                succeeded, failed, finish
             },
             Connections =
             {
@@ -298,10 +288,9 @@ public class TddWorkflow : WorkflowBase
 
                 Connect(runTests, readTests),
                 Connect(readTests, testsPassed),
-                ConnectOutcome(testsPassed, "True", updateCodeIndex),
+                ConnectOutcome(testsPassed, "True", succeeded),
                 ConnectOutcome(testsPassed, "False", failed),
 
-                Connect(updateCodeIndex, succeeded),
                 Connect(succeeded, finish),
                 Connect(failed, finish),
             }

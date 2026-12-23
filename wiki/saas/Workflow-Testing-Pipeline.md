@@ -5,7 +5,7 @@
 | **Definition ID** | `testing-pipeline` (was `testing` on the old wiki) |
 | **Class** | `TestingWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/TestingWorkflow.cs` |
-| **Started by** | [CI With Debug Retry](Workflow-CI-With-Debug-Retry) (`CiWithDebugRetryWorkflow.cs:115`), [TDD Cycle](Workflow-TDD-Cycle) (once per cycle, on the pushed commit), [Debugging](Workflow-Debugging) (`DebuggingWorkflow.cs:686`, `:839`) and [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:468`, `:486`). All wait for completion. |
+| **Started by** | [CI With Debug Retry](Workflow-CI-With-Debug-Retry) (`CiWithDebugRetryWorkflow.cs:115`), [TDD Cycle](Workflow-TDD-Cycle) (once per cycle, on the pushed commit), [Debugging](Workflow-Debugging) (`DebuggingWorkflow.cs:702`, `:839`) and [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:468`, `:486`). All wait for completion. |
 | **Waits** | `WaitForCIResultsActivity` until CI reports or 30 minutes pass; `WaitForAgentRunActivity` while the auto-fix runs in the customer's runner (30 minutes) |
 
 Line references without a path point into the source file above.
@@ -16,26 +16,26 @@ Triggers CI on a branch, waits for the result, and runs the quality gate. CI's o
 
 ## Steps
 
-1. **Init Inputs** (line 140). Reads `Repository`, `Branch`, `SessionId`, `SkillLevel`, `tenantId`, `maxRetries`, `issueNumber` and `storyId`.
-2. **Trigger CI** (line 181) → **CI Trigger Succeeded?** (line 199).
+1. **Init Inputs** (line 139). Reads `Repository`, `Branch`, `SessionId`, `SkillLevel`, `tenantId`, `maxRetries`, `issueNumber` and `storyId`.
+2. **Trigger CI** (line 180) → **CI Trigger Succeeded?** (line 198).
    - Succeeded → `TEST.CI_TRIGGERED.SUCCESS` → wait. The event is written only after the trigger succeeded.
-   - Failed and the platform cannot dispatch CI → finish with `ciUnsupported = true`, `passed = false`, `escalated = false` (line 752). Callers route this to their own fallback.
+   - Failed and the platform cannot dispatch CI → finish with `ciUnsupported = true`, `passed = false`, `escalated = false` (line 742). Callers route this to their own fallback.
    - Failed otherwise → `TEST.CI_TRIGGERED.FAILED` → escalate `ci-trigger-failed`.
-3. **Wait For CI Results** (line 217). Timeout after 30 minutes → escalate `ci-timeout`.
-4. **Evaluate Results** (line 257) with skill-level thresholds → `GATE.EVALUATED.SUCCESS` (it lists what CI did not report). Outcomes:
-   - `AllPass` or `MinorIssues` → coverage, lint and security checks → quality report → **Quality Report Passed?** (line 648). Yes → `GATE.PASSED.SUCCESS` → pass outputs. No → `GATE.FAILED.FAILED` → finish with `passed = false`, `escalated = false`, `escalationReason = quality-gate-failed`.
+3. **Wait For CI Results** (line 216). Timeout after 30 minutes → escalate `ci-timeout`.
+4. **Evaluate Results** (line 256) with skill-level thresholds → `GATE.EVALUATED.SUCCESS` (it lists what CI did not report). Outcomes:
+   - `AllPass` or `MinorIssues` → coverage, lint and security checks → quality report → **Quality Report Passed?** (line 638). Yes → `GATE.PASSED.SUCCESS` → pass outputs. No → `GATE.FAILED.FAILED` → finish with `passed = false`, `escalated = false`, `escalationReason = quality-gate-failed`.
    - `Critical` (CI failed, or a critical finding) → checks and report → escalate `critical-quality-failure`.
    - `MajorIssues` → auto-fix loop.
 5. **Auto-fix loop.**
-   - **Fix Attempts Remaining?** (line 325). No → escalate `retry-budget-exhausted`.
-   - **Repository And Branch Given?** (line 332). No → `GATE.AUTOFIX_REJECTED.FAILED` → escalate `no-branch`.
-   - **Tenant Given?** (line 337). No → `GATE.AUTOFIX_REJECTED.FAILED` → escalate `no-tenant`. The fix run needs the tenant scope.
+   - **Fix Attempts Remaining?** (line 324). No → escalate `retry-budget-exhausted`.
+   - **Repository And Branch Given?** (line 331). No → `GATE.AUTOFIX_REJECTED.FAILED` → escalate `no-branch`.
+   - **Tenant Given?** (line 336). No → `GATE.AUTOFIX_REJECTED.FAILED` → escalate `no-tenant`. The fix run needs the tenant scope.
    - Repositories given as a URL are sent to the runner as `owner/repo`.
-   - **Apply Auto-Fix** (line 352): a runner run (`developer` / `implement-fix`, task `fix`, plan kind `quality-fix`) on the PR branch. The plan lists the issues CI reported and the checklist. The runner commits and pushes; nothing is edited in the API.
-   - **Read Auto-Fix Run** (line 395) with `DebugFixRun.EvaluateQualityFix`, shared with [Debugging](Workflow-Debugging). The fix is accepted only when the run finished, committed changed files, and wrote a `.tamma/report.json` that says fixed, lists no masking (skipped or weakened tests, lint-disable comments, coverage exclusions) and has evidence for every check. `fix_issues` and `rerun_checks` must have run with a command. Anything else → `GATE.AUTOFIX_REJECTED.FAILED` → escalate with the reason (`fix-run-failed`, `fix-no-commit`, `fix-no-changed-files`, `fix-receipt-missing`, `fix-not-fixed`, `fix-masks-symptom`, `fix-evidence-missing`). An auto-fix with no commit is never a pass.
-   - Accepted → `GATE.AUTOFIX_COMMITTED.SUCCESS` (with the commit) → update code index → attempt + 1 → trigger CI again (line 446) → `TEST.CI_TRIGGERED.SUCCESS` after it succeeded → wait.
-   - **CI Ran On The Fix Commit?** (line 510). CI's `headSha` must equal the fix commit. Another or an unknown commit → escalate `ci-sha-mismatch`. Otherwise evaluate again, with the same outcomes as step 4.
-6. **Escalation.** All escalation paths emit `GATE.ESCALATED.FAILED` (line 691) and finish with `passed = false`, `escalated = true` and the reason.
+   - **Apply Auto-Fix** (line 351): a runner run (`developer` / `implement-fix`, task `fix`, plan kind `quality-fix`) on the PR branch. The plan lists the issues CI reported and the checklist. The runner commits and pushes; nothing is edited in the API.
+   - **Read Auto-Fix Run** (line 394) with `DebugFixRun.EvaluateQualityFix`, shared with [Debugging](Workflow-Debugging). The fix is accepted only when the run finished, committed changed files, and wrote a `.tamma/report.json` that says fixed, lists no masking (skipped or weakened tests, lint-disable comments, coverage exclusions) and has evidence for every check. `fix_issues` and `rerun_checks` must have run with a command. Anything else → `GATE.AUTOFIX_REJECTED.FAILED` → escalate with the reason (`fix-run-failed`, `fix-no-commit`, `fix-no-changed-files`, `fix-receipt-missing`, `fix-not-fixed`, `fix-masks-symptom`, `fix-evidence-missing`). An auto-fix with no commit is never a pass.
+   - Accepted → `GATE.AUTOFIX_COMMITTED.SUCCESS` (with the commit) → attempt + 1 → trigger CI again (line 436) → `TEST.CI_TRIGGERED.SUCCESS` after it succeeded → wait.
+   - **CI Ran On The Fix Commit?** (line 500). CI's `headSha` must equal the fix commit. Another or an unknown commit → escalate `ci-sha-mismatch`. Otherwise evaluate again, with the same outcomes as step 4.
+6. **Escalation.** All escalation paths emit `GATE.ESCALATED.FAILED` (line 681) and finish with `passed = false`, `escalated = true` and the reason.
 
 Every step with more than one way in goes through a first-branch join (`FlowJoins.WaitAny`, line 966), so an escalation or gate-failed step runs whichever path reaches it.
 
