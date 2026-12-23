@@ -80,6 +80,11 @@ public sealed record CatalogStageSpec
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? AllowedTools { get; init; }
 
+    /// <summary>The model's turn may only read. Only ever <c>true</c>; the calls of <see cref="After"/> keep their own rules.</summary>
+    [JsonPropertyName("read_only")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ReadOnly { get; init; }
+
     [JsonPropertyName("recommended_tier")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RecommendedTier { get; init; }
@@ -571,6 +576,7 @@ public static partial class CatalogFlowPolicy
         ValidateForEach(spec.Stages, errors);
         ValidateSeats(spec.Stages, errors);
         ValidatePrompts(spec.Stages, errors);
+        ValidateReadOnly(spec.Stages, specJson, errors);
         if (spec.UsesRoutes)
         {
             ValidateRoutes(spec, specJson, errors);
@@ -627,6 +633,7 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Seats is not null) Need(BrainEngine.SpecSeats);
                 if (stage?.Pass is not null) Need(BrainEngine.SpecPass);
                 if (stage?.Prompt is not null) Need(BrainEngine.SpecPrompt);
+                if (stage?.ReadOnly is not null) Need(BrainEngine.SpecReadOnly);
                 if (stage?.Routes?.Values.SelectMany(NextFlowsIn).Any() == true) Need(BrainEngine.SpecNextFlow);
             }
             return needed;
@@ -1026,6 +1033,7 @@ public static partial class CatalogFlowPolicy
             Hash = StepHashOf(state, stage),
             Seats = stage.Seats?.Select(s => BrainRoles.TryParseWire(s, out var seat) ? seat : throw new InvalidOperationException($"Stage '{stage.StageId}' has a seat with a non-canonical role.")).ToList(),
             Pass = stage.Pass,
+            ReadOnly = stage.ReadOnly,
         };
     }
 

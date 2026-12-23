@@ -69,6 +69,7 @@ public static partial class CatalogFlowPolicy
                          ("output", stage.Output is not null && stage.ForEach is null), ("hash", stage.Hash is not null),
                          ("call", stage.Call is not null), ("after", stage.After is not null), ("questions_from", stage.QuestionsFrom is not null),
                          ("seats", stage.Seats is not null), ("pass", stage.Pass is not null), ("prompt", stage.Prompt is not null),
+                         ("read_only", stage.ReadOnly is not null),
                      })
                 if (set) Error($"{field} cannot be used with sub_flow: the stage runs no step of its own");
             if (stage.ForEach is not null && stage.Output is { } output && output is not { Local: not null, Report: null, Rules: null, ResultFrom: null })

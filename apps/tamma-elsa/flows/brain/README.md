@@ -137,7 +137,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 14) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 17) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -820,6 +820,27 @@ The receipt is then `failed` with the `reason_code` `prompt.template_invalid`, s
 
 The client must declare the capability `stage_prompts`, also when only a child flow has such a stage. Without it:
 `422 client_update_required`, no run is made, and the catalog leaves the flow out.
+
+## A step that may only read (`read_only`, engine 17)
+
+Some stages look at a target, such as a server, before a person approves a change. They need a shell, so their tools do not
+tell them apart from a stage that deploys. `read_only` does:
+
+```json
+{ "stage_id": "inspect", "title": "Look at the target", "role": "devops", "kind": "work",
+  "allowed_tools": ["read", "bash"], "read_only": true, "brief": "Say what runs on the target now. Change nothing." }
+```
+
+- The step carries `"read_only": true`, and the client refuses every action above a read in the model's turn.
+- It covers the model's turn only. The calls in `after` are the flow's own and keep their rules.
+- Only `true`; leave it out otherwise. Only on `work` and `review_vote` stages, also with `prompt`, `seats`, `for_each` and
+  `after`, and not with `sub_flow`: mark the stages of the child instead.
+- Not with `write` or `edit` in `allowed_tools`.
+- A shell in such a stage does not count as a change: not for the rules on repeated stages, nor for `delivers_changes`.
+
+The client must declare the capability `read_only_steps`, also when only a child flow has such a stage. An older client would
+ignore the field and let the step change something, so without it: `422 client_update_required`, no run is made, and the
+catalog leaves the flow out.
 
 ## Calls on an earlier stage's list (`items`, engine 14)
 

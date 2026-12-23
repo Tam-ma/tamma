@@ -895,10 +895,10 @@ public static partial class CatalogFlowPolicy
         }
     }
 
-    /// <summary>True unless the stage has only tools that read. An unknown tool counts as one that changes something.</summary>
+    /// <summary>True unless the stage has only tools that read, or is <c>read_only</c>. An unknown tool counts as one that changes something.</summary>
     private static bool ChangesSomething(CatalogStageSpec stage)
         => stage.SubFlow is not null
-           || stage.AllowedTools?.Any(t => !s_defaultAiTools.Contains(t, StringComparer.Ordinal)) == true
+           || (stage.ReadOnly != true && stage.AllowedTools?.Any(t => !s_defaultAiTools.Contains(t, StringComparer.Ordinal)) == true)
            || !string.IsNullOrWhiteSpace(stage.ActionKey) || !string.IsNullOrWhiteSpace(stage.HumanApprovalAction) || CallsChange(stage);
 
     /// <summary>Where a run can go from a stage: after a step that ran, and after an approval that kept it from starting.</summary>
