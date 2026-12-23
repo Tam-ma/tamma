@@ -14,29 +14,39 @@ public class AutomaticAnswersTests
     private const string Coding = DesktopCodingPolicy.WorkflowId;
     private const string Debug = DesktopDebugPolicy.WorkflowId;
 
-    // Each wait kind: its flow, kind, reason, action key, its options, and the ones the Orchestrator may pick.
+    // Each wait kind: its flow, kind, reason, action key, its options, the ones the Orchestrator may pick while a round
+    // is left that needs no person, and the ones it may pick when none is.
     private static readonly object[][] Waits =
     {
-        new object[] { Requirements, "question", "clarifying_questions", "", "answer proceed escalate", "answer" },
-        new object[] { Requirements, "plan_decision", "requirements_review", "doc.accept.acceptance_criteria", "approve change", "approve change" },
-        new object[] { Requirements, "escalation", "step_failed", "", "retry abort", "" },
-        new object[] { Coding, "escalation", "needs_debug", "", "retry abort", "retry" },
-        new object[] { Coding, "escalation", "blocked", "", "retry abort", "retry" },
-        new object[] { Coding, "escalation", "retries_exhausted", "", "retry abort", "retry" },
-        new object[] { Coding, "escalation", "action_needs_approval", "", "retry abort", "" },
-        new object[] { Coding, "escalation", DesktopReviewProgress.StuckReason, "", "retry known_issue tech_debt abort", "retry" },
-        new object[] { Coding, "escalation", DesktopReviewProgress.RoundCapReason, "", "retry known_issue tech_debt abort", "retry" },
-        new object[] { Coding, "escalation", DesktopReviewSettle.ReasonPerson, "", "accept revise escalate", "" },
-        new object[] { Coding, "action_approval", DesktopReviewSettle.ReasonApproval, "review.settle.revise", "approve retry revise known_issue tech_debt escalate abort", "retry" },
-        new object[] { Coding, "action_approval", "action_approval_required", DesktopFileIssue.ActionKey, "approve skip", "" },
-        new object[] { Debug, "question", "clarifying_questions", "", "answer proceed escalate", "answer proceed" },
-        new object[] { Debug, "escalation", "not_reproduced", "", "more_info no_repro escalate", "more_info no_repro" },
-        new object[] { Debug, "escalation", "no_root_cause", "", "more_info escalate", "more_info" },
-        new object[] { Debug, "escalation", "step_failed", "", "retry abort", "retry" },
-        new object[] { DesktopCyclePolicy.RootWorkflowId, "action_approval", "action_approval_required", "push", "approve skip deny", "" },
-        new object[] { DesktopCyclePolicy.RootWorkflowId, "plan_decision", "plan_decision_required", "", "approve revise abort", "" },
-        new object[] { DesktopCyclePolicy.RootWorkflowId, "escalation", "blocked", "", "retry abort", "" },
-        new object[] { DesktopTriagePolicy.WorkflowId, "escalation", "step_failed", "", "retry abort", "" },
+        new object[] { Requirements, "question", "clarifying_questions", "", "answer proceed escalate", "answer", "answer" },
+        new object[] { Requirements, "plan_decision", "requirements_review", "doc.accept.acceptance_criteria", "approve change", "approve change", "approve" },
+        new object[] { Requirements, "escalation", "step_failed", "", "retry abort", "", "" },
+        new object[] { Coding, "escalation", "needs_debug", "", "retry abort", "retry", "retry" },
+        new object[] { Coding, "escalation", "blocked", "", "retry abort", "retry", "retry" },
+        new object[] { Coding, "escalation", "retries_exhausted", "", "retry abort", "", "" },
+        new object[] { Coding, "escalation", "same_result_after_answer", "", "retry abort", "", "" },
+        new object[] { Coding, "escalation", "action_needs_approval", "", "retry abort", "", "" },
+        new object[] { Coding, "escalation", DesktopReviewProgress.StuckReason, "", "retry known_issue tech_debt abort", "retry", "" },
+        new object[] { Coding, "escalation", DesktopReviewProgress.RoundCapReason, "", "retry known_issue tech_debt abort", "", "" },
+        new object[] { Coding, "escalation", DesktopReviewSettle.ReasonPerson, "", "accept revise escalate", "", "" },
+        new object[] { Coding, "action_approval", DesktopReviewSettle.ReasonApproval, "review.settle.revise", "approve retry revise known_issue tech_debt escalate abort", "retry", "" },
+        new object[] { Coding, "action_approval", "action_approval_required", DesktopFileIssue.ActionKey, "approve skip", "", "" },
+        new object[] { Debug, "question", "clarifying_questions", "", "answer proceed escalate", "answer proceed", "answer proceed" },
+        new object[] { Debug, "escalation", "not_reproduced", "", "more_info no_repro escalate", "no_repro", "no_repro" },
+        new object[] { Debug, "escalation", "no_root_cause", "", "more_info escalate", "", "" },
+        new object[] { Debug, "escalation", "blocked", "", "retry abort", "retry", "retry" },
+        new object[] { Debug, "escalation", "step_failed", "", "retry abort", "", "" },
+        new object[] { Debug, "escalation", "evidence_missing", "", "retry abort", "", "" },
+        new object[] { Debug, "escalation", "fix_rejected", "", "retry abort", "", "" },
+        new object[] { Debug, "escalation", "fix_masks_symptom", "", "retry abort", "", "" },
+        new object[] { Debug, "escalation", "same_result_after_answer", "", "retry abort", "", "" },
+        new object[] { Debug, "escalation", DesktopReviewProgress.StuckReason, "", "retry known_issue tech_debt abort", "retry", "" },
+        new object[] { Debug, "escalation", DesktopReviewProgress.RoundCapReason, "", "retry known_issue tech_debt abort", "", "" },
+        new object[] { Debug, "action_approval", DesktopReviewSettle.ReasonApproval, "review.settle.revise", "approve retry known_issue tech_debt abort", "retry", "" },
+        new object[] { DesktopCyclePolicy.RootWorkflowId, "action_approval", "action_approval_required", "push", "approve skip deny", "", "" },
+        new object[] { DesktopCyclePolicy.RootWorkflowId, "plan_decision", "plan_decision_required", "", "approve revise abort", "", "" },
+        new object[] { DesktopCyclePolicy.RootWorkflowId, "escalation", "blocked", "", "retry abort", "", "" },
+        new object[] { DesktopTriagePolicy.WorkflowId, "escalation", "step_failed", "", "retry abort", "", "" },
     };
 
     private static DesktopStepDirective Wait(string kind, string reason, string action, string options, long? expiresAtMs = null) => new()
@@ -48,14 +58,15 @@ public class AutomaticAnswersTests
 
     [TestCaseSource(nameof(Waits))]
     public void Only_the_marked_options_take_an_automatic_answer_and_a_deadline_changes_nothing(
-        string flow, string kind, string reason, string action, string options, string orchestrator)
+        string flow, string kind, string reason, string action, string options, string withRound, string withoutRound)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         // No deadline, before it and after it.
         foreach (var expires in new long?[] { null, 0, now + 60_000, now - 60_000 })
+        foreach (var (roundLeft, orchestrator) in new[] { (true, withRound), (false, withoutRound) })
         {
             var wait = Wait(kind, reason, action, options, expires);
-            var marked = AutomaticAnswers.Mark(flow, wait, null);
+            var marked = AutomaticAnswers.Mark(flow, wait, null, roundLeft);
             marked.Where(o => o.Orchestrator).Select(o => o.Id).Should().Equal(orchestrator.Split(' ', StringSplitOptions.RemoveEmptyEntries));
             foreach (var option in marked)
             {
@@ -70,10 +81,11 @@ public class AutomaticAnswersTests
 
     /// <summary>
     /// Gives every wait its real options, picks each marked one as the Orchestrator would, and fails when that ends the
-    /// run or finishes it as done. The one exception is agreed: requirements nobody has a doubt about.
+    /// run, finishes it as done, or gives it attempts or rounds back. One end is agreed: requirements nobody has a doubt
+    /// about. One counter too: a debug round, itself counted and capped, gives the implementation its attempts again.
     /// </summary>
     [Test]
-    public void No_marked_option_ends_a_run_or_finishes_it_as_done()
+    public void No_marked_option_ends_a_run_finishes_it_as_done_or_gives_it_more_attempts()
     {
         var waits = RealWaits().ToList();
         waits.Should().HaveCountGreaterThan(40);
@@ -84,13 +96,13 @@ public class AutomaticAnswersTests
                 Kind = DesktopDirectiveKinds.AwaitHuman, StageId = "s", WaitId = wait.WaitId, WaitKind = wait.Kind, WaitReasonCode = wait.ReasonCode,
                 ActionKey = wait.ActionKey, Assumed = wait.Assumed, Options = wait.Options,
             };
-            foreach (var option in AutomaticAnswers.Mark(flow, directive, null).Where(o => o.Orchestrator))
+            foreach (var option in AutomaticAnswers.Mark(flow, directive, null, wait.AutomaticRound == true).Where(o => o.Orchestrator))
             {
                 if ((flow, option.Id) == (Requirements, DesktopRequirementsPolicy.ChoiceApprove)) continue;
                 var because = $"{flow} {wait.ReasonCode} {option.Id}";
                 new[] { "abort", "deny", "accept", "skip", "escalate", "approve" }.Should().NotContain(option.Id, because);
                 option.Id.Should().NotStartWith("known_issue", because).And.NotStartWith("tech_debt", because);
-                answer(option.Id).Should().BeFalse($"{because} may not end the run");
+                answer(option.Id).Should().BeNull(because);
             }
         }
     }
@@ -108,29 +120,63 @@ public class AutomaticAnswersTests
             .Should().Be(17);
     }
 
-    /// <summary>Each wait as its own builder makes it, and whether an answer to it ends the run or defers its findings.</summary>
-    private static IEnumerable<(string Flow, PendingHumanWait Wait, Func<string, bool> Ends)> RealWaits()
+    /// <summary>Each wait as its own builder makes it, and what an answer to it does that only the person may do; null when nothing.</summary>
+    private static IEnumerable<(string Flow, PendingHumanWait Wait, Func<string, string?> Problem)> RealWaits()
     {
         const string by = DesktopLoopSettle.ByOrchestrator;
         const string direction = "Go left.";
         var reasons = new[] { "blocked", "step_failed", "retries_exhausted", "evidence_missing", "fix_rejected", "fix_masks_symptom", "action_needs_approval", "same_result_after_answer" };
         var questions = new[] { new DesktopWaitQuestion("r1q1", "Which one?", Array.Empty<string>()) };
 
-        (string, PendingHumanWait, Func<string, bool>) OfCoding(DesktopCodingState s) => (Coding, s.PendingWait!, c =>
-            DesktopCodingPolicy.ApplyHumanResponse(s, false, c, direction, by) is { IsTerminal: true } or { DeferredAs: not null });
-        (string, PendingHumanWait, Func<string, bool>) OfDebug(DesktopDebugState s) => (Debug, s.PendingWait!, c =>
-            DesktopDebugPolicy.ApplyHumanResponse(s, false, c, direction, by) is { IsTerminal: true } or { DeferredAs: not null });
-        (string, PendingHumanWait, Func<string, bool>) OfRequirements(DesktopRequirementsState s) => (Requirements, s.PendingWait!, c =>
-            DesktopRequirementsPolicy.ApplyHumanResponse(s, false, c, by).IsTerminal);
-        (string, PendingHumanWait, Func<string, bool>) OfTriage(DesktopTriageState s) => (DesktopTriagePolicy.WorkflowId, s.PendingWait!, c =>
-            DesktopTriagePolicy.ApplyHumanResponse(s, false, c, by).IsTerminal);
-        (string, PendingHumanWait, Func<string, bool>) OfCycle(DesktopCycleState s) => (DesktopCyclePolicy.RootWorkflowId, s.PendingWait!, c =>
-            DesktopCyclePolicy.ApplyHumanResponse(s, false, c, direction, by).IsTerminal);
+        (string, PendingHumanWait, Func<string, string?>) OfCoding(DesktopCodingState s) => (Coding, s.PendingWait!, c =>
+        {
+            var next = DesktopCodingPolicy.ApplyHumanResponse(s, false, c, direction, by, keepCounters: true);
+            var spent = next.DebugRounds > s.DebugRounds ? DesktopCodingPolicy.Green : null;
+            return next.IsTerminal ? "ends the run"
+                : next.DeferredAs is not null ? "defers the findings"
+                : Lowered(s.Attempts, next.Attempts, spent) ? "lowers Attempts"
+                : next.DebugRounds < s.DebugRounds ? "lowers DebugRounds"
+                : s.Redesigned && !next.Redesigned ? "clears Redesigned" : null;
+        });
+        (string, PendingHumanWait, Func<string, string?>) OfDebug(DesktopDebugState s) => (Debug, s.PendingWait!, c =>
+        {
+            var next = DesktopDebugPolicy.ApplyHumanResponse(s, false, c, direction, by, keepCounters: true);
+            return next.IsTerminal ? "ends the run"
+                : next.DeferredAs is not null ? "defers the findings"
+                : Lowered(s.Attempts, next.Attempts) ? "lowers Attempts"
+                : next.FixRounds < s.FixRounds ? "lowers FixRounds"
+                : next.ReproAttempts < s.ReproAttempts ? "lowers ReproAttempts"
+                : next.MaxRounds > s.MaxRounds ? "raises MaxRounds"
+                : s.Rehypothesized && !next.Rehypothesized ? "clears Rehypothesized" : null;
+        });
+        (string, PendingHumanWait, Func<string, string?>) OfRequirements(DesktopRequirementsState s) => (Requirements, s.PendingWait!, c =>
+        {
+            var next = DesktopRequirementsPolicy.ApplyHumanResponse(s, false, c, by);
+            return next.IsTerminal ? "ends the run"
+                : Lowered(s.Attempts, next.Attempts) ? "lowers Attempts"
+                : next.Rounds < s.Rounds ? "lowers Rounds"
+                : next.MaxRounds > s.MaxRounds ? "raises MaxRounds" : null;
+        });
+        (string, PendingHumanWait, Func<string, string?>) OfTriage(DesktopTriageState s) => (DesktopTriagePolicy.WorkflowId, s.PendingWait!, c =>
+            DesktopTriagePolicy.ApplyHumanResponse(s, false, c, by).IsTerminal ? "ends the run" : null);
+        (string, PendingHumanWait, Func<string, string?>) OfCycle(DesktopCycleState s) => (DesktopCyclePolicy.RootWorkflowId, s.PendingWait!, c =>
+            DesktopCyclePolicy.ApplyHumanResponse(s, false, c, direction, by).IsTerminal ? "ends the run" : null);
+        static bool Lowered(IReadOnlyDictionary<string, int> before, IReadOnlyDictionary<string, int> after, string? except = null)
+            => before.Any(b => b.Key != except && after.GetValueOrDefault(b.Key) < b.Value);
 
         var issue = BrainCellWire.Serialize(new IssueContext { Title = "CSV export", Summary = "Export orders", Labels = new() { "tamma:feature" } });
-        var coding = DesktopCodingPolicy.Initial(issue, isChild: false, protocolVersion: "v2");
-        var debug = DesktopDebugPolicy.Initial();
-        var requirements = DesktopRequirementsPolicy.Initial();
+        var coding = DesktopCodingPolicy.Initial(issue, isChild: false, protocolVersion: "v2") with
+        {
+            Attempts = new Dictionary<string, int> { [DesktopCodingPolicy.Green] = 2, [DesktopCodingPolicy.Design] = 1 }, DebugRounds = 1, Redesigned = true,
+        };
+        var debug = DesktopDebugPolicy.Initial() with
+        {
+            Attempts = new Dictionary<string, int> { [DesktopDebugPolicy.Fix] = 2 }, FixRounds = 2, ReproAttempts = 2, Rounds = 2, Rehypothesized = true,
+        };
+        var requirements = DesktopRequirementsPolicy.Initial() with
+        {
+            Attempts = new Dictionary<string, int> { [DesktopRequirementsPolicy.Write] = 2 }, Rounds = 2,
+        };
         var triage = DesktopTriagePolicy.Initial(DesktopTriagePolicy.SafeIssueJson(BrainCellWire.Deserialize<IssueContext>(issue)), "v2");
         var cycle = DesktopCyclePolicy.Initial(issue.Replace("tamma:feature", "tamma:docs"), isChild: false, protocolVersion: "v2");
 
@@ -173,10 +219,11 @@ public class AutomaticAnswersTests
 
         foreach (var decision in new[] { DesktopReviewSettle.Person, DesktopReviewSettle.Revise, DesktopReviewSettle.Accept })
             foreach (var trigger in new[] { null, DesktopReviewProgress.StuckReason, DesktopReviewProgress.RoundCapReason })
+            foreach (var reviseAllowed in new[] { true, false })
             {
                 var settle = new ReviewSettle
                 {
-                    Seq = 1, ReviewStage = "review", Mode = DesktopReviewSettle.Orchestrator, Trigger = trigger, Decision = decision, ReviseAllowed = true,
+                    Seq = 1, ReviewStage = "review", Mode = DesktopReviewSettle.Orchestrator, Trigger = trigger, Decision = decision, ReviseAllowed = reviseAllowed,
                     DecidedBy = DesktopReviewSettle.ByOrchestrator, ActionKey = DesktopReviewSettle.ActionFor(decision, null),
                     Loop = trigger is null ? null : new LoopDecision { DoneKind = decision == DesktopReviewSettle.Accept ? DesktopFindingRisk.TechDebt : null, Direction = direction },
                 };
@@ -188,6 +235,63 @@ public class AutomaticAnswersTests
                 if (trigger is not null)
                     yield return OfCycle(cycle with { Stage = DesktopCyclePolicy.SettleOrchestrator, Settle = settle with { ReviewStage = DesktopCyclePolicy.Review }, PendingWait = wait });
             }
+    }
+
+    /// <summary>A stuck review goes on once without the person; past the round cap and after that round it does not.</summary>
+    [TestCase(DesktopReviewProgress.StuckReason, true, true)]
+    [TestCase(DesktopReviewProgress.StuckReason, false, false)]
+    [TestCase(DesktopReviewProgress.RoundCapReason, true, false)]
+    public void Only_a_stuck_review_with_its_extra_round_left_takes_an_automatic_direction(string trigger, bool reviseAllowed, bool marked)
+    {
+        foreach (var decision in new[] { DesktopReviewSettle.Person, DesktopReviewSettle.Revise })
+        {
+            var wait = DesktopLoopSettle.WaitFor(new ReviewSettle
+            {
+                Seq = 1, ReviewStage = "review", Mode = DesktopReviewSettle.Orchestrator, Trigger = trigger, Decision = decision, ReviseAllowed = reviseAllowed,
+                ActionKey = DesktopReviewSettle.ActionFor(decision, null), Loop = new LoopDecision { Direction = "Go left." },
+            }, "settle", 1, 60, "Stopped.", null, "");
+            var directive = new DesktopStepDirective
+            { Kind = DesktopDirectiveKinds.AwaitHuman, StageId = "s", WaitId = wait.WaitId, WaitKind = wait.Kind, WaitReasonCode = wait.ReasonCode, Options = wait.Options };
+            foreach (var flow in new[] { Coding, Debug })
+                AutomaticAnswers.Mark(flow, directive, null, wait.AutomaticRound == true).Where(o => o.Orchestrator).Select(o => o.Id)
+                    .Should().Equal(marked ? new[] { "retry" } : Array.Empty<string>());
+        }
+    }
+
+    /// <summary>The person may ask for changes as often as they like. The Orchestrator stops at the flow's round limit.</summary>
+    [Test]
+    public void Automatic_changes_to_the_requirements_end_at_the_round_limit()
+    {
+        var s = DesktopRequirementsPolicy.Initial() with { Rounds = 1 };
+        for (var asked = 0; asked <= s.MaxRounds; asked++)
+        {
+            s = Build(s, "PauseForApproval", s);
+            s.PendingWait!.AutomaticRound.Should().Be(asked < s.MaxRounds, $"{asked} changes were asked for");
+            s = DesktopRequirementsPolicy.ApplyHumanResponse(s, false, DesktopRequirementsPolicy.ChoiceChange, DesktopLoopSettle.ByOrchestrator);
+            (s.IsTerminal, s.Changes, s.Rounds, s.MaxRounds).Should().Be((false, asked + 1, 1, DesktopRequirementsPolicy.DefaultMaxRounds));
+        }
+    }
+
+    /// <summary>The person's answer starts the attempts over, and so does an older client's: only a marked run keeps them.</summary>
+    [Test]
+    public void A_retry_at_a_blocked_step_starts_the_attempts_over_unless_the_run_keeps_them()
+    {
+        var coding = DesktopCodingPolicy.Initial("""{"title":"t"}""", isChild: false, protocolVersion: "v2") with
+        { Attempts = new Dictionary<string, int> { [DesktopCodingPolicy.Green] = 2 }, DebugRounds = 1, Redesigned = true };
+        coding = Build(coding, "AskPerson", coding, DesktopCodingPolicy.Green, "blocked", "?");
+        var kept = DesktopCodingPolicy.ApplyHumanResponse(coding, false, "retry", "Use the mirror.", DesktopLoopSettle.ByOrchestrator, keepCounters: true);
+        (kept.Attempts[DesktopCodingPolicy.Green], kept.DebugRounds, kept.Redesigned, kept.Stage, kept.LastNotes)
+            .Should().Be((2, 1, true, DesktopCodingPolicy.Green, "Use the mirror."));
+        kept.PendingWait.Should().BeNull();
+        var fresh = DesktopCodingPolicy.ApplyHumanResponse(coding, false, "retry", null);
+        (fresh.Attempts.Count, fresh.DebugRounds, fresh.Redesigned).Should().Be((0, 0, false));
+
+        var debug = DesktopDebugPolicy.Initial() with { Attempts = new Dictionary<string, int> { [DesktopDebugPolicy.Fix] = 2 }, FixRounds = 2, Rehypothesized = true };
+        debug = Build(debug, "AskPerson", debug, DesktopDebugPolicy.Fix, "blocked", "?");
+        var on = DesktopDebugPolicy.ApplyHumanResponse(debug, false, "retry", null, DesktopLoopSettle.ByOrchestrator, keepCounters: true);
+        (on.Attempts[DesktopDebugPolicy.Fix], on.FixRounds, on.Rehypothesized, on.Stage).Should().Be((2, 2, true, DesktopDebugPolicy.Fix));
+        var over = DesktopDebugPolicy.ApplyHumanResponse(debug, false, "retry");
+        (over.Attempts.Count, over.FixRounds, over.Rehypothesized).Should().Be((0, 0, false));
     }
 
     /// <summary>Calls the private builder of the policy that owns <paramref name="state"/>.</summary>
@@ -217,7 +321,7 @@ public class AutomaticAnswersTests
     public void The_requirements_are_the_persons_to_approve_when_an_assumption_may_change_existing_behaviour(string? assumptions, bool? assumed, bool marked)
     {
         var wait = Wait("plan_decision", "requirements_review", "doc.accept.acceptance_criteria", "approve change") with { Assumed = assumed };
-        AutomaticAnswers.Mark(Requirements, wait, DesktopAssumptions.Read(assumptions)).Select(o => (o.Id, o.Orchestrator))
+        AutomaticAnswers.Mark(Requirements, wait, DesktopAssumptions.Read(assumptions), roundLeft: true).Select(o => (o.Id, o.Orchestrator))
             .Should().Equal(("approve", marked), ("change", true));
     }
 

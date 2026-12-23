@@ -80,11 +80,12 @@ In `desktop-debug` the capped reviews are `root_cause_review` (when the rounds a
 | Question | The Orchestrator may pick | Only the person |
 |---|---|---|
 | The clarifying questions | `answer`, `proceed` | `escalate` |
-| Not reproduced | `more_info`, `no_repro` | `escalate` |
-| No root cause | `more_info` | `escalate` |
-| A step that keeps failing, comes back without evidence or is blocked | `retry` | `abort` |
-| A stuck fix review | `retry` with a direction | the rest |
-| A capped review, and filing an issue | nothing | everything |
+| Not reproduced | `no_repro` | `more_info`, `escalate` |
+| No root cause | nothing | `more_info`, `escalate` |
+| A blocked step | `retry`, which keeps every counter as it is | `abort` |
+| A step that keeps failing, comes back without evidence or gives the same result after an answer; a fix that is rejected or hides the symptom | nothing | `retry`, `abort` |
+| A stuck fix review whose one extra round is not used up | `retry` with a direction | the rest |
+| A stuck fix review after that round, a capped review, and filing an issue | nothing | everything |
 
 This holds for a client that declares `marked_answers`. Any other automatic answer, or one that does not say who gave it, is refused with `400 approval_requires_user` and the question stays open. A deadline changes nothing: when it passes, the run halts with `wait_expired`, except that an unanswered filing question leaves the issue not filed.
 

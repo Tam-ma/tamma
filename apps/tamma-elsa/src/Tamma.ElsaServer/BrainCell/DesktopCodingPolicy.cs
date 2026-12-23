@@ -902,8 +902,9 @@ public static partial class DesktopCodingPolicy
     }
 
     /// <summary>The answer to a <c>needs_debug</c> wait: retry (with the root cause) or abort, given by <paramref name="by"/>; or its expiry.</summary>
+    /// <param name="keepCounters">The answer is not the person's (<see cref="AutomaticAnswers.KeepsCounters"/>): the attempts go on where they were.</param>
     public static DesktopCodingState ApplyHumanResponse(
-        DesktopCodingState s, bool timedOut, string? choice, string? answer, string by = DesktopLoopSettle.ByPerson)
+        DesktopCodingState s, bool timedOut, string? choice, string? answer, string by = DesktopLoopSettle.ByPerson, bool keepCounters = false)
     {
         if (s.IsTerminal) return s;
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
@@ -929,6 +930,13 @@ public static partial class DesktopCodingPolicy
             && DesktopLoopSettle.IsLoopWait(loopSettle, s.PendingWait))
             return AfterLoopSettleAnswer(cleared, loopSettle, s.PendingWait, c, answer, by);
         cleared = cleared with { Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer) };
+        if (keepCounters && c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
+            return cleared with
+            {
+                IsRevision = true,
+                LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
+                LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
+            };
         if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             // The person answered a "not done" question: the counters start over and the run carries on.
             return cleared with

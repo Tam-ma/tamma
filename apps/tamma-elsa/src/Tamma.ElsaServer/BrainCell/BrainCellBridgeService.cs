@@ -1790,7 +1790,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>The wait's options as the client gets them: a catalog flow marks its own, a coded flow's are marked here.</summary>
     private IReadOnlyList<DesktopWaitOption>? OptionsOf(WorkflowState state, DesktopStepDirective wait)
         => IsCatalogRun(state) || PropString(state, PropMarkedAnswers) != "true" ? wait.Options
-            : AutomaticAnswers.Mark(PropString(state, PropWorkflowId), wait, DesktopAssumptions.Read(PropString(state, DesktopAssumptions.WaitProperty)));
+            : AutomaticAnswers.Mark(PropString(state, PropWorkflowId), wait, DesktopAssumptions.Read(PropString(state, DesktopAssumptions.WaitProperty)),
+                PropString(state, AutomaticAnswers.RoundProperty) == "true");
 
     private InternalCellDecision.AwaitHuman AwaitHumanOf(WorkflowState state, DesktopStepDirective directive)
     {

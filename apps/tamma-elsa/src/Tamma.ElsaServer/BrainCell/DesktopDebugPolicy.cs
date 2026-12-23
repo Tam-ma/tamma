@@ -1185,8 +1185,9 @@ public static partial class DesktopDebugPolicy
     }
 
     /// <summary>The user's choice at a wait, or the wait's expiry.</summary>
+    /// <param name="keepCounters">The answer is not the person's (<see cref="AutomaticAnswers.KeepsCounters"/>): the attempts go on where they were.</param>
     public static DesktopDebugState ApplyHumanResponse(
-        DesktopDebugState s, bool timedOut, string? choice, string? answer = null, string by = DesktopLoopSettle.ByPerson)
+        DesktopDebugState s, bool timedOut, string? choice, string? answer = null, string by = DesktopLoopSettle.ByPerson, bool keepCounters = false)
     {
         if (s.IsTerminal) return s;
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
@@ -1218,6 +1219,8 @@ public static partial class DesktopDebugPolicy
                 _ => s.Said,
             },
         };
+        if (keepCounters && c == ChoiceRetry)
+            return cleared with { IsRevision = true };
         if (c == ChoiceRetry)
             // The person answered a "not done" question: the counters start over and the flow carries on.
             // The answered result is kept, so the same result straight after it asks again at once.

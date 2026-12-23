@@ -92,6 +92,7 @@ public class DesktopDebugPrepareStepActivity : Activity
         var state = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
         StageId.Set(context, state.Stage);
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RoundProperty] = state.Rounds;
+        AutomaticAnswers.SetOnWait(context, state.PendingWait);
 
         if (state.IsTerminal)
         {
@@ -168,7 +169,8 @@ public class DesktopDebugApplyHumanResponseActivity : CodeActivity
     {
         var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
         var next = DesktopDebugPolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context), DesktopAuthors.Of(context));
+            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context), DesktopAuthors.Of(context),
+            keepCounters: AutomaticAnswers.KeepsCounters(context));
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
         DesktopFileIssue.Record(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.FileIssue, current.Filing, next.Filing);

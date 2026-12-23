@@ -92,6 +92,7 @@ public class DesktopCodingPrepareStepActivity : Activity
     {
         var state = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
         StageId.Set(context, state.Stage);
+        AutomaticAnswers.SetOnWait(context, state.PendingWait);
 
         if (state.IsTerminal)
         {
@@ -173,7 +174,8 @@ public class DesktopCodingApplyHumanResponseActivity : CodeActivity
     {
         var current = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
         var next = DesktopCodingPolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context), DesktopAuthors.Of(context));
+            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context), DesktopAuthors.Of(context),
+            keepCounters: AutomaticAnswers.KeepsCounters(context));
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);
         DesktopFileIssue.Record(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.FileIssue, current.Filing, next.Filing);
