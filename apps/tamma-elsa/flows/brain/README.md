@@ -967,6 +967,63 @@ They need no `data_calls`. Without it: `422 client_update_required`, no run is m
 The client must declare the capability `preview_teardown`, next to `calls_and_fill`, also when only a child flow has this call. It is
 apart from `pr_delivery`. Without it: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
 
+## Running a shared flow of the client (`local_flow.run`, engine 19)
+
+The client has a few small flows of its own, such as making a checkout. A stage runs one as its call, without a model. The
+activity catalog lists them under `flows` of this call, each with its params, the fields it hands back and its `since_engine`.
+
+To work on several repositories, list them and run a flow for each:
+
+```json
+{
+  "stages": [
+    { "stage_id": "list", "title": "List the repositories", "role": "architect", "kind": "work" },
+    { "stage_id": "each", "title": "Work on each repository", "role": "developer", "kind": "work",
+      "for_each": { "from_stage": "list", "max": 8 },
+      "sub_flow": { "workflow_id": "sample-repository", "version": "1.0.0" },
+      "routes": { "completed": "next", "escalated": "escalate", "halted": "halt" } }
+  ]
+}
+```
+
+The flow it starts, `sample-repository`, first prepares its checkout:
+
+```json
+{
+  "stages": [
+    { "stage_id": "prepare", "title": "Prepare the checkout", "role": "devops", "kind": "bookkeeping",
+      "call": { "type": "tracker_action", "key": "local_flow.run", "params": { "flow": "run.worktrees.prepare" } },
+      "output": { "local": { "branch": { "max_chars": 200 } } } },
+    { "stage_id": "change", "title": "Make the change", "role": "developer", "kind": "work", "reads_stages": ["prepare"],
+      "brief": { "fill": "Make the change on {prepare.branch}." } }
+  ]
+}
+```
+
+- `flow` is an id from the catalog, written out. The flow's own params stand next to it, so none of them is ever called `flow`.
+- The call changes nothing that counts and may be tried again. It passes only with `action_outcome: done`; a "no" takes `denied`.
+- It is only the `call` of a `bookkeeping` stage: not in `after`, and not with `for_each` on the stage itself.
+- What it hands back stays on the computer. The stage's `output` has only `local`, with fields the flow hands back; a later stage
+  then reads them as `{stage.field}`. The receipt has no place for them.
+
+### `run.worktrees.prepare`
+
+Makes the checkout of one repository. The later steps of the same run work in it. It hands back `repository`, `checkout_id` and `branch`.
+
+- `repository` is the id of a repository of the project, never a path, URL or name. The client refuses any other value.
+- **Left out**, in a flow that a `for_each` stage started for `target-N`, it is the `repository` field of that item, which only
+  the client has.
+- **Given**, it is exactly one `{stage.field}` that an earlier stage handed back, as for `environment_id` above.
+- Left out without a target, there is no value. The checker refuses that in a flow without `tamma:subflow`, which no other can
+  start, and where a `sub_flow` stage without `for_each` starts such a flow. When a person starts a flow by itself that is made to
+  be called, only the client can tell, and it fails the call.
+- Asked again for the same repository, the client gives the checkout that is there. It removes the checkouts when the run
+  that the person started ends, not when the flow that made them does.
+
+The client must declare the capability `local_flows`, next to `calls_and_fill`, also when only a child flow has this call. It means
+`run.worktrees.prepare`; a flow added later gets a capability of its own. Without it: `422 client_update_required`, no run is made, and
+the catalog leaves the flow out.
+
 ## The workflow catalog
 
 `POST /internal/brain/v1/workflows/catalog`, signed like the other routes, lists the flows this client may start.
@@ -1002,7 +1059,7 @@ The request says what a start would say:
   range. A flow it only offers (`next_flow`) is listed there too, but is not a call. The manifest lists, for every version, what it `calls` and which versions it is
   `called_by`.
 - **Desktop shared flows** (repo discovery, worktrees, delivery) run on the Desktop. Brain flows
-  do not call them by id yet. A step asks the Desktop for an exact call (`git_action`,
+  call the ones in the activity catalog by id, with `local_flow.run`. For anything else a step asks the Desktop for an exact call (`git_action`,
   `hygiene_action`, `project_probe`, `tracker_action`), and the Desktop maps that to its own code.
 
 ## Checking changes

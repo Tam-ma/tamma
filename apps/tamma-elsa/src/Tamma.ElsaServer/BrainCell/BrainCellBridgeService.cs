@@ -175,6 +175,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropPrDelivery = "Tamma:BrainCell:PrDelivery";
     /// <summary>"true" when the flow, or a pinned child flow, takes a preview environment down.</summary>
     public const string PropPreviewTeardown = "Tamma:BrainCell:PreviewTeardown";
+    /// <summary>"true" when the flow, or a pinned child flow, runs a shared flow of the client.</summary>
+    public const string PropLocalFlows = "Tamma:BrainCell:LocalFlows";
     /// <summary>The flows a run a client started may offer at its end, each with the version pinned at start: <c>{ id: version }</c>.</summary>
     public const string PropNextFlows = "Tamma:BrainCell:NextFlows";
     /// <summary><c>true</c> or <c>false</c>, fixed at start: the flow, or one it starts, can change something outside the run's worktree.</summary>
@@ -379,6 +381,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (PropString(existingState, PropPreviewTeardown) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.PreviewTeardown))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                if (PropString(existingState, PropLocalFlows) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.LocalFlows))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 await ResendEndEventsAsync(existingState, ct).ConfigureAwait(false);
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
@@ -573,6 +577,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             (HasReadOnlySteps(flow) || below.Any(s => s.ReadOnlySteps), PropReadOnlySteps, BrainCellCapabilities.ReadOnlySteps),
             (NeedsPrDelivery(flow) || below.Any(s => s.PrDelivery), PropPrDelivery, BrainCellCapabilities.PrDelivery),
             (TearsDownPreview(flow) || below.Any(s => s.PreviewTeardown), PropPreviewTeardown, BrainCellCapabilities.PreviewTeardown),
+            (RunsLocalFlows(flow) || below.Any(s => s.LocalFlows), PropLocalFlows, BrainCellCapabilities.LocalFlows),
         }.Where(n => n.Needed).ToList();
         if (needed.Any(n => !BrainCellCapabilities.Has(capabilities, n.Capability)))
             return (null, BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required"));
@@ -2362,7 +2367,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // The flow, or one below it, merges a pull request on the code host or waits for the checks of one.
         [property: JsonPropertyName("pr_delivery"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PrDelivery = false,
         // The flow, or one below it, takes a preview environment down.
-        [property: JsonPropertyName("preview_teardown"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PreviewTeardown = false);
+        [property: JsonPropertyName("preview_teardown"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PreviewTeardown = false,
+        // The flow, or one below it, runs a shared flow of the client.
+        [property: JsonPropertyName("local_flows"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool LocalFlows = false);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -2410,7 +2417,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 PublishesRelease(sub) || below.Values.Any(s => s.ReleasePublish),
                 HasReadOnlySteps(sub) || below.Values.Any(s => s.ReadOnlySteps),
                 NeedsPrDelivery(sub) || below.Values.Any(s => s.PrDelivery),
-                TearsDownPreview(sub) || below.Values.Any(s => s.PreviewTeardown));
+                TearsDownPreview(sub) || below.Values.Any(s => s.PreviewTeardown),
+                RunsLocalFlows(sub) || below.Values.Any(s => s.LocalFlows));
         }
         return (pins, null);
     }
@@ -2442,6 +2450,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private bool TearsDownPreview(ResolvedFlow flow)
         => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.TearsDownPreview(spec);
+
+    private bool RunsLocalFlows(ResolvedFlow flow)
+        => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.RunsLocalFlows(spec);
 
     private bool HasSeats(ResolvedFlow flow)
         => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.NeedsSeats(spec);

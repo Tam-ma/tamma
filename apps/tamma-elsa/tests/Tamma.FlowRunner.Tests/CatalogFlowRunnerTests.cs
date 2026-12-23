@@ -447,6 +447,20 @@ public class CatalogFlowRunnerTests
     }
 
     [Test]
+    public async Task Dry_run_runs_a_shared_flow_of_the_client()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "stages": [
+                { "stage_id": "pick", "title": "Pick", "role": "developer", "kind": "work", "output": {"local": {"repo": {"max_chars": 100}}} },
+                { "stage_id": "prepare", "title": "Prepare", "role": "developer", "kind": "bookkeeping", "reads_stages": ["pick"],
+                  "call": {"type": "tracker_action", "key": "local_flow.run", "params": {"flow": "run.worktrees.prepare", "repository": {"fill": "{pick.repo}"}}} } ] }
+            """)!;
+        var (code, output, err) = await RunAsync("dry-run", "--definition", WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec));
+        code.Should().Be(0, err + output);
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("complete");
+    }
+
+    [Test]
     public async Task Dry_run_votes_for_every_seat_and_shows_the_offered_flow()
     {
         var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""

@@ -2396,6 +2396,12 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string PreviewTeardown = "preview_teardown";
 
+    /// <summary>
+    /// The client has the shared flow <c>run.worktrees.prepare</c> and makes the call <c>local_flow.run</c>. One without
+    /// it cannot, so the cell does not start a flow with that call for it. A shared flow added later gets a capability of its own.
+    /// </summary>
+    public const string LocalFlows = "local_flows";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }
