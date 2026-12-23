@@ -295,6 +295,13 @@ public static partial class CatalogFlowPolicy
             error($"{at} is {{\"fill\": \"{{stage.field}}\"}}, and nothing else: the value comes from an earlier stage");
             return;
         }
+        // A report has only fixed values, numbers and hashes: none of them is an id that the stage handed back.
+        if (param.FillOnly && CatalogPlaceholders.Read(value.GetProperty("fill").GetString()!) is [{ Stage: { } source } field]
+            && IndexOf(spec.Stages, source) is var made and >= 0 && spec.Stages[made].Output?.Report?.ContainsKey(field.Name) == true)
+        {
+            error($"{at} takes a field of output.local, not one of output.report");
+            return;
+        }
         if (value.ValueKind == JsonValueKind.Object)
         {
             if (!param.Fill)

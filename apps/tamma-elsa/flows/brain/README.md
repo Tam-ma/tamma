@@ -920,6 +920,8 @@ Without them: `422 client_update_required`, no run is made, and the catalog leav
 - It has no params. How it is merged is the project's own setting on the code host.
 - It delivers, so the rules for a refused push, pull request or merge above hold for it too. `git_action merge` stays the merge on
   the computer.
+- **The client enforces what a merge needs**: only the run's own pull request, only at the checked head, and only with the required
+  checks green. The cell does not check that a wait that passed comes before the merge.
 
 ### `tracker_action forge.pr.checks.wait`
 
@@ -939,11 +941,16 @@ Without them: `422 client_update_required`, no run is made, and the catalog leav
   could not be done, for example because the code host did not answer.
 - A pull request without any checks is `passed`, and the receipt says so with `"notes": "no_checks"`. The cell does not keep notes.
 - It is only the `call` of a `bookkeeping` stage: not in `after`, whose receipt has no result per call, and not with `for_each`.
-- **The run stays for as long as the wait takes**, also with a deadline: neither the parked-run deadline nor retention touches it or
-  the flows above it, and a client that comes back late gets the same step again. Their time counts again from the receipt.
+- **Without a deadline the run stays for as long as the wait takes**, like a wait for a person: neither the parked-run deadline nor
+  retention touches it or the flows above it, also when the client never comes back. Only the receipt or a cancel ends it. Their time
+  counts again from the receipt.
+- **With `deadline_minutes`** they leave the run alone until that long after the step was sent. From then on the usual limits
+  count, so a run whose client never comes back is closed. A client that comes back before that gets the same step again.
 
 The client must declare the capability `pr_delivery`, next to `calls_and_fill`, also when only a child flow has one of these calls.
 They need no `data_calls`. Without it: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
+The gateway also holds back a step with one of them from a client that did not declare it, as for `read_only`: on `/workflows/next-step`,
+`/workflows/respond` and `/workflows/active` the cell does not know the client's capabilities.
 
 ## Taking a preview down (`preview.teardown`, engine 18)
 
@@ -959,13 +966,15 @@ They need no `data_calls`. Without it: `422 client_update_required`, no run is m
 ```
 
 - `environment_id` is required, and is exactly one `{stage.field}` that an earlier stage handed back: 1 to 100 characters after
-  filling. A literal id, an input and any text around the placeholder are refused.
+  filling. A literal id, an input, any text around the placeholder and a field of `output.report` are refused: it is a field of
+  `output.local`.
 - The cell never sees the id. The client checks that Tamma created this preview, and refuses any other.
 - It changes something and delivers nothing, so nothing repeats it by itself, a "no" takes `denied`, and it may be on a `finally`
   or `only_on_fail` stage.
 
 The client must declare the capability `preview_teardown`, next to `calls_and_fill`, also when only a child flow has this call. It is
-apart from `pr_delivery`. Without it: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
+apart from `pr_delivery`. Without it: `422 client_update_required`, no run is made, and the catalog leaves the flow out. The gateway
+holds back the step from a client that did not declare it, as above.
 
 ## Running a shared flow of the client (`local_flow.run`, engine 19)
 
@@ -1022,7 +1031,7 @@ Makes the checkout of one repository. The later steps of the same run work in it
 
 The client must declare the capability `local_flows`, next to `calls_and_fill`, also when only a child flow has this call. It means
 `run.worktrees.prepare`; a flow added later gets a capability of its own. Without it: `422 client_update_required`, no run is made, and
-the catalog leaves the flow out.
+the catalog leaves the flow out. The gateway holds back the step from a client that did not declare it, as for `pr_delivery`.
 
 ## The workflow catalog
 

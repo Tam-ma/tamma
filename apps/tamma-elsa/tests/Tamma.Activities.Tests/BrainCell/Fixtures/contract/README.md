@@ -9,7 +9,10 @@ client unchanged, and the receipts and answers that come back. The gateway, Elsa
 
 For `read_only`, update the gateway first: it holds back such a step from a client that did not declare `read_only_steps`, since
 on `/workflows/next-step`, `/workflows/respond` and `/workflows/active` the cell does not know the client's capabilities.
-The engine 18 and 19 calls need no new wire field: a gateway that passes engine 14 params on unchanged passes these on too.
+The same goes for the engine 18 and 19 calls: it holds back a step with `merge_pull_request` or `forge.pr.checks.wait` from a client
+without `pr_delivery`, one with `preview.teardown` from a client without `preview_teardown`, and one with `local_flow.run`
+from a client without `local_flows`. They need no new wire field: a
+gateway that passes engine 14 params on unchanged passes these on too.
 
 To add a step field, call type or enum value: change the file in tamma-brain first, copy it here, then
 update the commit above and the checksum in `BrainProtocolContractTests`.

@@ -61,6 +61,7 @@ public class BrainCellLocalFlowTests
     {
         Refused("run.worktrees.prepare has no param", "", Prepare("""{"flow": "run.worktrees.prepare", "path": "x"}"""));
         Refused("not in reads_stages", "", Pick, Prepare(Named));
+        Refused("takes a field of output.local", "", S("pick", """ "output": {"report": {"repo": {"enum": ["a", "b"]}}} """), Prepare(Named, Reads));
         Refused("cannot be in after", "", After("a", $"{{{Entry(Bare)}}}"));
         Refused("for_each is only allowed on a work stage", "", S("list"), Prepare(fields: """ "for_each": {"from_stage": "list"} """));
     }

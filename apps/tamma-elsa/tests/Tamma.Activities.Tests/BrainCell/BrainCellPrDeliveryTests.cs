@@ -81,6 +81,8 @@ public class BrainCellPrDeliveryTests
         Refused("needs param 'environment_id'", "", Deploy, Teardown(null));
         Refused("not in reads_stages", "", Deploy, Teardown(fields: ""));
         Refused("does not declare in its output", "", S("deploy"), Teardown());
+        foreach (var type in new[] { """{"enum": ["a", "b"]}""", """{"count": true}""", """{"sha256": true}""" })
+            Refused("takes a field of output.local", "", S("deploy", $"\"output\": {{\"report\": {{\"env\": {type}}}}}"), Teardown());
     }
 
     [Test]
@@ -127,6 +129,13 @@ public class BrainCellPrDeliveryTests
     [TestCase("""{"commit": "x"}""", "has no param")]
     [TestCase("""{"items": {"from": "open.list"}}""", "has no param")]
     public void Any_other_param_is_refused(string parameters, string because) => Refused(because, "", Wait(parameters), Fix);
+
+    [Test]
+    public void A_pull_request_is_at_most_100_characters_long()
+    {
+        Accepted("", Wait($"{{\"pr\": \"{new string('a', 100)}\"}}"), Fix);
+        Refused("a text of 1 to 100 characters", "", Wait($"{{\"pr\": \"{new string('a', 101)}\"}}"), Fix);
+    }
 
     [TestCase("0")]
     [TestCase("-5")]
@@ -308,11 +317,12 @@ public class BrainCellPrDeliveryTests
     }, default));
 
     [Test]
-    public async Task A_run_is_left_alone_however_long_the_checks_take([Values(CellPool.Desktop, CellPool.Saas)] CellPool pool, [Values] bool deadline)
+    public async Task Without_a_deadline_a_run_is_left_alone_however_long_the_checks_take([Values(CellPool.Desktop, CellPool.Saas)] CellPool pool)
     {
-        var at = await StartAsync(pool, deadline ? Wait(Deadline, Three) : Wait(), S("next"), Fix);
+        var at = await StartAsync(pool, Wait(), S("next"), Fix);
         _clock.Shift = TimeSpan.FromDays(60);
         (await SweepAsync()).Should().Be((0, 0));
+        (await ExpireParkedAsync(at)).Should().BeFalse("the bridge decides this itself, whoever calls it");
 
         // A client that comes back after a long sleep gets the same step again, whatever its gateway says about the time.
         var back = await ExpireAsync(at);
@@ -327,6 +337,80 @@ public class BrainCellPrDeliveryTests
         _clock.Shift += TimeSpan.FromDays(3);
         var (deleted, closed) = await SweepAsync();
         (deleted + closed).Should().Be(1, "nobody came back for the next step, which is no such wait");
+    }
+
+    private Task<bool> ExpireParkedAsync(InternalCellDirectiveResponse at) => ExpireParkedAsync(at.ElsaInstanceId);
+
+    private async Task<bool> ExpireParkedAsync(string id)
+    {
+        using var scope = _cell!.Services.CreateScope();
+        return await ((ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>())
+            .ExpireParkedRunAsync(id, BrainCellParkedRunService.IdleBefore(_clock.GetUtcNow(), BrainCellOptions.DefaultParkedRunHours), default);
+    }
+
+    [Test]
+    public async Task With_a_deadline_the_usual_limits_count_from_the_deadline([Values(CellPool.Desktop, CellPool.Saas)] CellPool pool)
+    {
+        const int days = 10;
+        var at = await StartAsync(pool, Wait($"{{\"deadline_minutes\": {days * 24 * 60}}}", Three), S("next"), Fix);
+        _clock.Shift = TimeSpan.FromDays(days) - TimeSpan.FromHours(1);
+        (await SweepAsync()).Should().Be((0, 0));
+
+        // Just over: the client may be about to say still_running.
+        _clock.Shift = TimeSpan.FromDays(days) + TimeSpan.FromHours(BrainCellOptions.DefaultParkedRunHours - 1);
+        (await SweepAsync()).Should().Be((0, 0));
+        (await ExpireParkedAsync(at)).Should().BeFalse();
+        // Sent again, the step keeps its deadline.
+        (await ExpireAsync(at)).Value!.BookmarkToken.Should().Be(at.BookmarkToken);
+
+        _clock.Shift = TimeSpan.FromDays(days) + TimeSpan.FromHours(BrainCellOptions.DefaultParkedRunHours + 1);
+        (await RetainAsync()).Should().Be(0, "retention has a longer window");
+        (await ExpireParkedAsync(at)).Should().BeTrue("nobody came back");
+    }
+
+    [Test]
+    public async Task Retention_counts_from_the_deadline_too()
+    {
+        await StartAsync(CellPool.Desktop, Wait("""{"deadline_minutes": 14400}""", Three), S("next"), Fix);
+        _clock.Shift = TimeSpan.FromDays(10) + TimeSpan.FromHours(BrainCellOptions.DefaultRunRetentionHours - 1);
+        (await RetainAsync()).Should().Be(0);
+        _clock.Shift += TimeSpan.FromHours(2);
+        (await RetainAsync()).Should().Be(1);
+    }
+
+    [Test]
+    public async Task The_ledger_names_the_steps_own_action([Values("push", null)] string? sent)
+    {
+        var at = await StartAsync(CellPool.Saas, Merge, S("next"));
+        await _cell!.NextAsync(at, "merge", new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, ActionKey = sent });
+        var state = await _cell.ExportStateAsync(at.ElsaInstanceId);
+        DesktopEventLedger.ReadEvents(state).Single(e => e.Kind == DesktopRunEventKinds.ActionOutcome).ActionKey.Should().Be("merge_pull_request");
+    }
+
+    [Test]
+    public async Task The_ledger_names_no_action_for_a_step_without_one()
+    {
+        var at = await StartAsync(CellPool.Saas, S("look"), Merge);
+        await _cell!.NextAsync(at, "look", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, ActionKey = "merge_pull_request" });
+        var state = await _cell.ExportStateAsync(at.ElsaInstanceId);
+        DesktopEventLedger.ReadEvents(state).Should().NotContain(e => e.ActionKey != null);
+    }
+
+    [TestCase("merge", "pr_delivery")]
+    [TestCase("wait", "pr_delivery")]
+    [TestCase("teardown", "preview_teardown")]
+    public async Task A_grandchild_needs_the_capability_too(string call, string capability)
+    {
+        _cell = await BuildCellAsync(_pool = CellPool.Saas, new[]
+        {
+            SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-child", Plain))),
+            SampleSubFlows.File("sample-child", Flow("", S("first"), Sub("run", "sample-grandchild", Plain))),
+            SampleSubFlows.File("sample-grandchild", call switch { "merge" => Flow("", Merge), "wait" => Flow("", Wait(), Fix), _ => Flow("", Deploy, Teardown()) }),
+        });
+        var refused = await TryStartAsync("plan", "calls_and_fill", "data_calls");
+        (refused.StatusCode, refused.Error).Should().Be((422, "client_update_required"));
+        var started = await TryStartAsync("plan", "calls_and_fill", capability);
+        started.Ok.Should().BeTrue($"{started.StatusCode} {started.Error}");
     }
 
     [Test]

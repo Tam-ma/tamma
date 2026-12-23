@@ -397,7 +397,8 @@ the run's last activity. In a Desktop-pool cell, `DesktopCellRetentionService` e
   suspended runs are included. A run that waits for a person without a deadline is kept until the
   person answers or cancels it; both limits then count from the answer. The same goes for a run whose
   step waits for a pull request's checks (`forge.pr.checks.wait`): it is kept until the client reports
-  or the run is cancelled, and the parked-run deadline leaves it alone too. A wait for a person with a deadline lasts
+  or the run is cancelled, and the parked-run deadline leaves it alone too. With `deadline_minutes` that
+  holds only until that long after the step was sent, and all limits then count from there. A wait for a person with a deadline lasts
   at most 24 hours, so it is never cut short.
 - Hard cap: a run started more than `RunMaxAgeHours` (default 166) ago is deleted even if it
   was just updated. Elsa's interrupted-workflow restarts and heartbeats can keep a stuck
