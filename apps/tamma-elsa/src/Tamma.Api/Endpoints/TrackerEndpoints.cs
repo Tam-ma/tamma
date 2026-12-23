@@ -440,7 +440,7 @@ public static class TrackerEndpoints
         {
             if (workItemId is Guid id)
             {
-                return await tracker.GetWorkItemAsync(id, Viewer(principal)) is { } item
+                return await tracker.GetWorkItemToAssignAsync(id, Viewer(principal)) is { } item
                     ? Results.Ok(await assignees.ResolveForItemAsync(tenantContext.TenantId, principal.GetUserId(), item))
                     : NotFound("work item", id);
             }

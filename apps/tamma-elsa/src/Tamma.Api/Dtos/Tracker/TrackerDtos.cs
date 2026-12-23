@@ -506,7 +506,9 @@ public sealed record AssignableMemberResponse(
 /// </summary>
 public sealed record AssignableResponse(
     [property: JsonPropertyName("members")] IReadOnlyList<AssignableMemberResponse> Members,
-    [property: JsonPropertyName("source")] string Source);
+    [property: JsonPropertyName("source")] string Source,
+    // Why nobody can be assigned to this item: its project's repository is not registered.
+    [property: JsonPropertyName("repositoryNotRegistered")] bool RepositoryNotRegistered = false);
 
 // ── Preferences ─────────────────────────────────────────────────────────────
 

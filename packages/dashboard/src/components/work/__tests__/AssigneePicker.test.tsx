@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { AssigneePicker } from '../AssigneePicker.js';
 import {
   trackerApi,
@@ -51,6 +52,23 @@ describe('AssigneePicker', () => {
     expect(await screen.findByRole('option', { name: 'Not in the member list' })).toBeInTheDocument();
     expect(screen.getByLabelText('Assignee')).toHaveDisplayValue('Not in the member list');
     expect(container).not.toHaveTextContent('u-gone');
+  });
+
+  it.each([
+    [false, 'No one in this organization can be assigned to this item.'],
+    [true, "No one can be assigned: this project's repository is not registered."],
+  ])('explains an empty list and still allows unassigning', async (repositoryNotRegistered, note) => {
+    vi.spyOn(trackerApi, 'getAssignable').mockResolvedValue({
+      source: 'audience-resolver',
+      members: [SAM],
+      repositoryNotRegistered,
+    });
+    const onChange = vi.fn();
+    render(<AssigneePicker workItemId="wi-1" value="u-2" onChange={onChange} />);
+
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Assignee'), 'Unassigned');
+    expect(onChange).toHaveBeenCalledWith(null);
   });
 
   it('says when the list could not be loaded', async () => {

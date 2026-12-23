@@ -65,33 +65,47 @@ public sealed class WorkItemVisibility(
         || (await ForAsync(viewer, item.ProjectId))?.Allows(item) != false;
 
     /// <summary>
+    /// <see cref="CanSeeAsync"/> for a request about the assignee. It throws when access could not be
+    /// checked, so that is not reported as a missing item.
+    /// </summary>
+    public async Task<bool> CanSeeOrFailAsync(WorkItemEntity item, Guid? viewerUserId)
+    {
+        if (await CanSeeAsync(item, viewerUserId))
+            return true;
+        return _failed ? throw AccessCheckFailed() : false;
+    }
+
+    /// <summary>
     /// The people who may be given work in a project: the members who can read its repository, or every
     /// member when it has none. Null means no limit. The assignee picker and every write that sets an
     /// assignee use this one list. It throws when access cannot be checked.
     /// </summary>
-    public async Task<IReadOnlySet<Guid>?> AssignableAsync(Guid projectId)
+    public async Task<AssignablePeople?> AssignableAsync(Guid projectId)
     {
 #pragma warning disable CS0618 // As in ForAsync: old tests only.
         if (audience is InitiatorOnlyTaskAudienceResolver)
             return null;
 #pragma warning restore CS0618
-        if (tenantContext.TenantId is not Guid tenantId || await projects.GetAsync(projectId) is not { } project)
-            return new HashSet<Guid>();
-
-        var people = await audience.EligibleAudienceAsync(
-            new TaskRef(tenantId, null, null, null, RepositoryId: project.RepositoryId), TenantRoleHierarchy.Member);
-        // The resolver answers "everyone" for a repository that is not in the catalogue. The rule for one
-        // person knows that case, so ask it about the first one (the people with the most access come first).
-        if (project.RepositoryId is not null && people.Count > 0
-            && !await CanSeeProjectAsync(people[0].UserId, projectId, project))
+        try
         {
-            if (_failed)
-                throw new TammaError("TRACKER.ACCESS_CHECK_FAILED",
-                    "Could not check who can read this item's repository. Try again.", retryable: true);
-            return new HashSet<Guid>();
+            if (tenantContext.TenantId is not Guid tenantId || await projects.GetAsync(projectId) is not { } project)
+                return new AssignablePeople(new HashSet<Guid>());
+            var people = project.RepositoryId is Guid repositoryId
+                ? await audience.RepositoryReadersAsync(tenantId, repositoryId)
+                : await audience.EligibleAudienceAsync(new TaskRef(tenantId, null, null, null), TenantRoleHierarchy.Member);
+            return new AssignablePeople(
+                (people ?? []).Select(p => p.UserId).ToHashSet(), RepositoryNotRegistered: people is null);
         }
-        return people.Select(p => p.UserId).ToHashSet();
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "Could not check who can be assigned in project {ProjectId}", projectId);
+            throw AccessCheckFailed();
+        }
     }
+
+    /// <summary>The one error for access that could not be checked, as opposed to access that was refused.</summary>
+    internal static TammaError AccessCheckFailed() => new(
+        "TRACKER.ACCESS_CHECK_FAILED", "Could not check who has access. Try again.", retryable: true);
 
     private async Task<bool> CanSeeProjectAsync(Guid viewer, Guid projectId, ProjectEntity? project)
     {
@@ -162,3 +176,6 @@ public sealed class WorkItemVisibility(
         logger?.LogWarning(ex, "An access check for work items failed; for this request they are hidden from everyone but their creator and assignee");
     }
 }
+
+/// <summary>The people who may be given work in a project. Nobody, when its repository is not registered.</summary>
+public sealed record AssignablePeople(IReadOnlySet<Guid> UserIds, bool RepositoryNotRegistered = false);

@@ -127,6 +127,12 @@ public interface ITrackerService
     /// <summary>One work item; null when it does not exist or the viewer may not see it.</summary>
     Task<WorkItemEntity?> GetWorkItemAsync(Guid id, Guid? viewerUserId);
 
+    /// <summary>
+    /// The same for a request about the item's assignee. Throws <c>TRACKER.ACCESS_CHECK_FAILED</c> when
+    /// the viewer's access could not be checked.
+    /// </summary>
+    Task<WorkItemEntity?> GetWorkItemToAssignAsync(Guid id, Guid? viewerUserId);
+
     /// <summary>Resolve a wire key (<c>TAM-142</c>) — current-or-previous (44-0 AC8).</summary>
     Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key, Guid? viewerUserId);
 

@@ -345,6 +345,8 @@ export interface AssignableMemberResponse {
 }
 
 export interface AssignableResponse {
+  /** Nobody can be assigned to this item, because its project's repository is not registered. */
+  repositoryNotRegistered?: boolean;
   members: AssignableMemberResponse[];
   source: AssignableSource;
 }

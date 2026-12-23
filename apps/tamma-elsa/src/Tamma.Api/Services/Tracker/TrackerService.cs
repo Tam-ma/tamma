@@ -200,6 +200,13 @@ public sealed class TrackerService(
     }
 
     /// <inheritdoc />
+    public async Task<WorkItemEntity?> GetWorkItemToAssignAsync(Guid id, Guid? viewerUserId)
+    {
+        EnsureTenant();
+        return await workItems.GetAsync(id) is { } item && await visibility.CanSeeOrFailAsync(item, viewerUserId) ? item : null;
+    }
+
+    /// <inheritdoc />
     public async Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key, Guid? viewerUserId)
     {
         EnsureTenant();
@@ -276,7 +283,10 @@ public sealed class TrackerService(
 
         var project = await projects.GetAsync(projectId) ?? throw ProjectNotFound(projectId);
         RequireEstimateCoherence(project, request.Estimate);
-        if (request.ParentId is Guid parentId && await GetWorkItemAsync(parentId, viewerUserId) is null)
+        if (request.ParentId is Guid parentId
+            && (request.AssigneeUserId is null
+                ? await GetWorkItemAsync(parentId, viewerUserId)
+                : await GetWorkItemToAssignAsync(parentId, viewerUserId)) is null)
             throw TrackerHierarchyService.ParentNotFound(parentId);
         await RequireAssignableAsync(request.AssigneeUserId, current: null, projectId);
 
@@ -308,7 +318,9 @@ public sealed class TrackerService(
     {
         ArgumentNullException.ThrowIfNull(request);
         EnsureTenant();
-        var existing = await GetWorkItemAsync(id, viewerUserId);
+        var existing = request.AssigneeUserId.IsSet
+            ? await GetWorkItemToAssignAsync(id, viewerUserId)
+            : await GetWorkItemAsync(id, viewerUserId);
         if (existing is null)
             return null;
         RequireVersion(existing.Version, ifMatchVersion, "work item", id);
@@ -366,8 +378,10 @@ public sealed class TrackerService(
             existing.ExternalRefJson = externalRef?.GetRawText();
 
         // See PatchProjectAsync — the precondition must be atomic with the
-        // write, not merely checked against this method's own read.
-        var updated = await workItems.UpdateAsync(existing, ifMatchVersion);
+        // write, not merely checked against this method's own read. The update writes back every field
+        // of that read, so without If-Match it must still be the current version: otherwise it would
+        // undo a change made in between, such as bringing back a removed assignee.
+        var updated = await workItems.UpdateAsync(existing, ifMatchVersion ?? existing.Version);
         if (updated is not null)
         {
             if (isPureExternalLinkAttach)
@@ -429,10 +443,12 @@ public sealed class TrackerService(
     {
         if (assignee is not Guid person || assignee == current)
             return;
-        if (await visibility.AssignableAsync(projectId) is { } allowed && !allowed.Contains(person))
+        if (await visibility.AssignableAsync(projectId) is { } allowed && !allowed.UserIds.Contains(person))
             throw new TammaError(
                 "TRACKER.ASSIGNEE_NOT_ALLOWED",
-                "This person can't be assigned: they are not a member of the organization, or they can't read this item's repository.",
+                allowed.RepositoryNotRegistered
+                    ? "Nobody can be assigned: this project's repository is not registered in the organization."
+                    : "This person can't be assigned: they are not a member of the organization, or they can't read this item's repository.",
                 retryable: false,
                 severity: TammaErrorSeverity.Low);
     }
@@ -441,7 +457,7 @@ public sealed class TrackerService(
     public async Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? viewerUserId, Guid? assigneeUserId, int? ifMatchVersion)
     {
         EnsureTenant();
-        var existing = await GetWorkItemAsync(id, viewerUserId);
+        var existing = await GetWorkItemToAssignAsync(id, viewerUserId);
         if (existing is null)
             return null;
         RequireVersion(existing.Version, ifMatchVersion, "work item", id);
@@ -461,9 +477,10 @@ public sealed class TrackerService(
         };
 
         // AC6 / D6: ASSIGNED emits INSIDE the write transaction; a failure rolls back the assignment write.
+        // As in PatchWorkItemAsync, only the version that was read may be written back.
         return await workItems.UpdateAsync(
             existing,
-            ifMatchVersion,
+            ifMatchVersion ?? existing.Version,
             beforeCommit: _events is NullTrackerEventsService
                 ? null
                 : db => _events.EmitWorkItemAssignedAsync(nextSnapshot, fromAssignee, assigneeUserId, transactionDb: db));

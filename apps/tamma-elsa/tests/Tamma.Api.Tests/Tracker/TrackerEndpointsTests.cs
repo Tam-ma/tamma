@@ -4,6 +4,7 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Moq;
 using NUnit.Framework;
 using Tamma.Api.Dtos.Tracker;
 using Tamma.Api.Endpoints;
@@ -1223,6 +1224,40 @@ public class TrackerEndpointsTests
         (await _workItems.GetAsync(second.Id))!.Version.Should().Be(2);
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Without_if_match_a_write_based_on_an_older_read_does_not_bring_back_the_assignee(bool patch)
+    {
+        var project = await NewProjectAsync();
+        var item = await NewItemAsync(project.Id);
+        await Service().AssignWorkItemAsync(item.Id, null, Guid.NewGuid(), null);
+
+        // The access check runs after the second writer has read the item. The first writer unassigns it there.
+        var other = Guid.NewGuid();
+        var resolver = new Mock<ITaskAudienceResolver>();
+        resolver.Setup(r => r.EligibleAudienceAsync(It.IsAny<TaskRef>(), It.IsAny<string>())).ReturnsAsync([new AudienceMember(other, "member")]);
+        resolver.Setup(r => r.CanSeeAsync(It.IsAny<Guid>(), It.IsAny<TaskRef>())).Returns(async () =>
+        {
+            (await Service().AssignWorkItemAsync(item.Id, null, null, null))!.Version.Should().Be(3);
+            return true;
+        });
+
+        var http = Context();
+        http.User = Principal(Guid.NewGuid());
+        var second = await Exec(patch
+            ? await TrackerEndpoints.PatchWorkItem(item.Id,
+                JsonSerializer.Deserialize<PatchWorkItemRequest>("""{"title":"second writer"}""", Json)!, Service(resolver.Object), http)
+            : await TrackerEndpoints.AssignWorkItem(item.Id,
+                JsonSerializer.Deserialize<AssignRequest>($$"""{"assigneeUserId":"{{other}}"}""", Json)!, Service(resolver.Object), http), http);
+
+        second.Status.Should().Be(StatusCodes.Status409Conflict);
+        second.Body.GetProperty("code").GetString().Should().Be("TRACKER.CONCURRENCY_CONFLICT");
+        var stored = await _workItems.GetAsync(item.Id);
+        stored!.AssigneeUserId.Should().BeNull("the first writer removed the assignee");
+        stored.Title.Should().NotBe("second writer");
+        stored.Version.Should().Be(3);
+    }
+
     // ══════════════ MODERATE-4 — the racy delete pre-checks ═════════════════
 
     [Test]
@@ -1392,6 +1427,7 @@ public class TrackerEndpointsTests
         public Task<WorkItemEntity> CreateWorkItemAsync(CreateWorkItemRequest request, Guid? createdByUserId, Guid? viewerUserId) => inner.CreateWorkItemAsync(request, createdByUserId, viewerUserId);
         public Task<WorkItemEntity?> PatchWorkItemAsync(Guid id, Guid? viewerUserId, PatchWorkItemRequest request, int? ifMatchVersion) => inner.PatchWorkItemAsync(id, viewerUserId, request, ifMatchVersion);
         public Task<WorkItemEntity?> SetWorkItemStatusAsync(Guid id, Guid? viewerUserId, string statusWire, int? ifMatchVersion, string? actor = null) => inner.SetWorkItemStatusAsync(id, viewerUserId, statusWire, ifMatchVersion, actor);
+        public Task<WorkItemEntity?> GetWorkItemToAssignAsync(Guid id, Guid? viewerUserId) => inner.GetWorkItemToAssignAsync(id, viewerUserId);
         public Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? viewerUserId, Guid? assigneeUserId, int? ifMatchVersion) => inner.AssignWorkItemAsync(id, viewerUserId, assigneeUserId, ifMatchVersion);
         public Task<bool> DeleteWorkItemAsync(Guid id, Guid? viewerUserId, int? ifMatchVersion) => inner.DeleteWorkItemAsync(id, viewerUserId, ifMatchVersion);
         public Task<WorkItemTimelinePage?> GetWorkItemTimelineAsync(Guid id, Guid? viewerUserId, long? cursor, int limit) => inner.GetWorkItemTimelineAsync(id, viewerUserId, cursor, limit);
@@ -1417,6 +1453,9 @@ public class TrackerEndpointsTests
 
         public Task<IReadOnlyList<AudienceMember>> EligibleAudienceAsync(TaskRef task, string roleWire) =>
             Task.FromResult(audience);
+
+        public Task<IReadOnlyList<AudienceMember>?> RepositoryReadersAsync(Guid tenantId, Guid repositoryId) =>
+            Task.FromResult<IReadOnlyList<AudienceMember>?>(audience);
     }
 
     private sealed class FakeMemberships(IReadOnlyList<(Guid UserId, string Role)> rows)

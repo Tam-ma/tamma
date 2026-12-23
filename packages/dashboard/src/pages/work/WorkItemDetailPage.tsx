@@ -25,6 +25,7 @@ import {
 } from '../../components/work/work-format.js';
 import {
   trackerApi,
+  TrackerApiError,
   type IterationResponse,
   type PatchWorkItemRequest,
   type TriageIssueType,
@@ -95,6 +96,33 @@ export function WorkItemDetailPage(): JSX.Element {
     void loadAll();
   }, [loadAll]);
 
+  // Someone else changed the item first: show their version, so the next try is based on it. Text the
+  // person typed in the refused field is kept.
+  const showSaveError = async (
+    err: unknown,
+    itemId: string,
+    field: string,
+    fallback: string,
+  ): Promise<void> => {
+    if (!(err instanceof TrackerApiError) || err.code !== 'TRACKER.CONCURRENCY_CONFLICT') {
+      setSaveError(err instanceof Error ? err.message : fallback);
+      return;
+    }
+    try {
+      const latest = await trackerApi.getWorkItem(itemId);
+      setItem(latest);
+      if (field !== 'title') setTitleDraft(latest.title);
+      if (field !== 'description') setDescDraft(latest.description ?? '');
+      setSaveError(
+        'Your change was not saved because this item was changed in the meantime. The latest version is shown now. Make your change again.',
+      );
+    } catch {
+      setSaveError(
+        'Your change was not saved because this item was changed in the meantime. Reload the page and try again.',
+      );
+    }
+  };
+
   // Single-field PATCH (Story 44-2 AC3 / Story 44-6 AC5): sends ONLY the edited key.
   const patchSingleField = async <K extends keyof PatchWorkItemRequest>(
     field: K,
@@ -112,7 +140,7 @@ export function WorkItemDetailPage(): JSX.Element {
       const tl = await trackerApi.getTimeline(updated.id).catch(() => null);
       if (tl) setTimeline(tl);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : `Failed to update ${field}`);
+      await showSaveError(err, item.id, field, `Failed to update ${field}`);
     } finally {
       setSavingField(null);
     }
@@ -128,7 +156,7 @@ export function WorkItemDetailPage(): JSX.Element {
       const tl = await trackerApi.getTimeline(updated.id).catch(() => null);
       if (tl) setTimeline(tl);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Failed to update status');
+      await showSaveError(err, item.id, 'status', 'Failed to update status');
     } finally {
       setSavingField(null);
     }
@@ -144,7 +172,7 @@ export function WorkItemDetailPage(): JSX.Element {
       const tl = await trackerApi.getTimeline(updated.id).catch(() => null);
       if (tl) setTimeline(tl);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Failed to update assignee');
+      await showSaveError(err, item.id, 'assignee', 'Failed to update assignee');
     } finally {
       setSavingField(null);
     }

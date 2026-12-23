@@ -51,7 +51,15 @@ export function AssigneePicker({
   const members = (assignable?.members ?? []).filter(
     (m) => m.canBeAssigned !== false || m.userId === value,
   );
+  const nobody = assignable !== null && !members.some((m) => m.canBeAssigned !== false);
   const withoutAccess = members.some((m) => m.userId === value && m.canBeAssigned === false);
+
+  let note: string | null = null;
+  if (failed) note = 'The list of people could not be loaded. Reload the page to try again.';
+  else if (assignable?.repositoryNotRegistered)
+    note = "No one can be assigned: this project's repository is not registered.";
+  else if (nobody) note = 'No one in this organization can be assigned to this item.';
+  else if (withoutAccess) note = 'This person can no longer read the repository.';
 
   return (
     <div className={className} data-testid="assignee-picker">
@@ -81,14 +89,12 @@ export function AssigneePicker({
         ))}
       </select>
 
-      {(failed || withoutAccess) && (
+      {note && (
         <p
           data-testid="assignee-note"
           className="mt-1 text-xs text-amber-700 dark:text-amber-300"
         >
-          {failed
-            ? 'The list of people could not be loaded. Reload the page to try again.'
-            : 'This person can no longer read the repository.'}
+          {note}
         </p>
       )}
     </div>
