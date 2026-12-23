@@ -19,6 +19,7 @@ using Tamma.Api.Services.Orchestrator.Tools;
 using Tamma.Api.Services.StatusAnswer;
 using Tamma.Api.Tests.Documents;
 using Tamma.Api.Tests.Orchestrator;
+using Tamma.Core.Documents.Channels;
 using Tamma.Core.StatusAnswer;
 using Tamma.Data;
 using Tamma.Data.Entities;
@@ -133,7 +134,7 @@ public sealed class DocumentAccessTests
     private long _sequence;
 
     private static DocumentInstance Document(string issueId, string? body = null) =>
-        DocumentTestData.Row(Guid.NewGuid(), issueId, "plan", "accepted", 1, body ?? $$"""{"summary":"{{Secret}}"}""", Tenant);
+        DocumentTestData.Row(Guid.NewGuid(), issueId, "plan", "accepted", 1, body ?? $$"""{"tasks":[{"id":"A","description":"{{Secret}}","files":["src/a.cs"],"testing":"unit tests"}]}""", Tenant);
 
     private void BreakTheCheck() => _repos.Setup(r => r.GetUserRepoScopeAsync(Tenant, It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
         .ThrowsAsync(new InvalidOperationException("made-up database error"));
@@ -400,12 +401,13 @@ public sealed class DocumentAccessTests
         foreach (var result in _rig.Runner.ExecutedToolResults) result.Output.Contains(Secret).Should().Be(readable, result.ToolName);
     }
 
-    [TestCase("outsider", 0)]
-    [TestCase("granted", 1)]
-    [TestCase("admin", 1)]
-    public async Task A_status_answer_lists_only_the_documents_the_person_may_read(string who, int count)
+    [TestCase("outsider", "acme/open", 0)]
+    [TestCase("outsider", "acme/vault", 0)]
+    [TestCase("granted", "acme/vault", 1)]
+    [TestCase("admin", "acme/vault", 1)]
+    public async Task A_status_answer_lists_only_the_documents_the_person_may_read(string who, string repository, int count)
     {
-        var classification = StatusAnswerFlowSelector.Classify("what is the status?") with { IssueId = Restricted, Repository = "acme/open" };
+        var classification = StatusAnswerFlowSelector.Classify("what is the status?") with { IssueId = Restricted, Repository = repository };
         var (sources, _) = await Gatherer().GatherAsync(
             Guid.NewGuid(), new StatusAnswerRequest(Tenant, Person(who), Guid.NewGuid(), "what is the status?"), classification,
             [StatusSourceKind.DecisionBoard], attempt: 1);

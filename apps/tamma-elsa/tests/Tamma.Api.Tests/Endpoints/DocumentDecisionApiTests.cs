@@ -94,7 +94,7 @@ public class DocumentDecisionApiTests
         var req = new DocumentDecisionEndpoints.DecisionRequest("accept", null, null, null, "ship it");
 
         var result = await DocumentDecisionEndpoints.ResumeDecision(
-            session, req, _elsa.Object, TenantContext(tenant), Human("alice@example.com"), _loggerFactory, Access(), Documents());
+            session, req, _elsa.Object, TenantContext(tenant), Human("alice@example.com"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status200OK);
         capturedTenant.Should().Be(tenant.ToString(), "the ambient tenant is folded into the bookmark name server-side");
@@ -122,7 +122,7 @@ public class DocumentDecisionApiTests
         var req = new DocumentDecisionEndpoints.DecisionRequest("request-revision", "tighten it", null, null, null);
 
         await DocumentDecisionEndpoints.ResumeDecision(
-            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("bob@x.test"), _loggerFactory, Access(), Documents());
+            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("bob@x.test"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         var decision = JsonSerializer.Deserialize<AcceptanceDecision>(capturedDecisionJson!);
         decision.Should().BeOfType<AcceptanceDecision.RequestRevision>()
@@ -139,7 +139,7 @@ public class DocumentDecisionApiTests
     {
         var req = new DocumentDecisionEndpoints.DecisionRequest(kind, null, null, null, null);
         var result = await DocumentDecisionEndpoints.ResumeDecision(
-            Guid.NewGuid(), req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory, Access(), Documents());
+            Guid.NewGuid(), req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status400BadRequest);
         _elsa.Verify(s => s.ResumeDocumentDecisionAsync(
@@ -152,7 +152,7 @@ public class DocumentDecisionApiTests
     {
         var req = new DocumentDecisionEndpoints.DecisionRequest("accept", null, null, null, null);
         var result = await DocumentDecisionEndpoints.ResumeDecision(
-            Guid.Empty, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory, Access(), Documents());
+            Guid.Empty, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status400BadRequest);
         _elsa.Verify(s => s.ResumeDocumentDecisionAsync(
@@ -172,7 +172,7 @@ public class DocumentDecisionApiTests
 
         var req = new DocumentDecisionEndpoints.DecisionRequest("accept", null, null, null, null);
         var result = await DocumentDecisionEndpoints.ResumeDecision(
-            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory, Access(), Documents());
+            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status404NotFound);
     }
@@ -192,7 +192,7 @@ public class DocumentDecisionApiTests
 
         var req = new DocumentDecisionEndpoints.DecisionRequest("accept", null, null, null, null);
         var result = await DocumentDecisionEndpoints.ResumeDecision(
-            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("member@x.test"), _loggerFactory, Access(), Documents());
+            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("member@x.test"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status200OK);
     }
@@ -226,7 +226,7 @@ public class DocumentDecisionApiTests
 
         var req = new DocumentDecisionEndpoints.DecisionRequest("accept", null, null, null, null);
         await DocumentDecisionEndpoints.ResumeDecision(
-            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Orchestrator(), _loggerFactory, Access(), Documents());
+            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Orchestrator(), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         capturedChannel.Should().Be("orchestrator");
     }

@@ -1746,7 +1746,6 @@ public sealed class OrchestratorAgentInstance
         _ => "escalate",
     };
 
-    
     private static string Bounded(string? text, int max) =>
         string.IsNullOrEmpty(text) ? string.Empty : (text.Length <= max ? text : text[..max]);
 }

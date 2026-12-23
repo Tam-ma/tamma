@@ -117,8 +117,27 @@ public sealed class StatusAnswerRecentEventsQueryTests
     }
 
     [Test]
+    public async Task Events_by_tag_are_the_exact_matches_of_one_type_in_one_organization_newest_first()
+    {
+        await SeedAsync(TenantA, "APPROVAL.REQUESTED", """{"sessionId":"s-1","issueId":"acme/web#1"}""");
+        await SeedAsync(TenantA, "APPROVAL.REQUESTED", """{"sessionId":"s-1","issueId":"acme/web#2"}""");
+        await SeedAsync(TenantA, "APPROVAL.REQUESTED", """{"sessionId":"s-10"}""");
+        await SeedAsync(TenantA, "APPROVAL.REQUESTED");
+        await SeedAsync(TenantA, "APPROVAL.PROVIDED", """{"sessionId":"s-1"}""");
+        await SeedAsync(TenantB, "APPROVAL.REQUESTED", """{"sessionId":"s-1"}""");
+
+        var rows = await _repo.ListByTagAsync(TenantA, "APPROVAL.REQUESTED", "sessionId", "s-1");
+
+        rows.Should().HaveCount(2).And.OnlyContain(r => r.TenantId == TenantA);
+        rows[0].Tags.Should().Contain("acme/web#2");
+        rows[1].Tags.Should().Contain("acme/web#1");
+    }
+
+    [Test]
     public async Task An_empty_tenant_has_no_read_path()
     {
+        await FluentActions.Awaiting(() => _repo.ListByTagAsync(Guid.Empty, "APPROVAL.REQUESTED", "sessionId", "s-1"))
+            .Should().ThrowAsync<NotSupportedException>();
         await FluentActions.Awaiting(() => _repo.QueryRecentExcludingTypePrefixesAsync(Guid.Empty, new[] { "CHAT." }, 10))
             .Should().ThrowAsync<NotSupportedException>();
     }
