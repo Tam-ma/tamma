@@ -75,21 +75,20 @@ public class DocsWorkTests
     {
         using var doc = JsonDocument.Parse(DocsWork.WritePlanJson(DocsWork.ModeTask,
             """{"id":"T4","kind":"docs","description":"Update README","docType":"user"}""", "add the new flag"));
-        var root = doc.RootElement;
+        var root = doc.RootElement.GetProperty("request");
         root.GetProperty("id").GetString().Should().Be("T4");
         root.GetProperty("kind").GetString().Should().Be("docs");
         root.GetProperty("description").GetString().Should().Be("Update README");
-        root.GetProperty("reviewNotes").GetString().Should().Be("add the new flag");
-        root.GetProperty("where").GetString().Should().Contain("where this project already keeps them");
+        doc.RootElement.GetProperty("notes").GetString().Should().Be("add the new flag");
     }
 
     [Test]
     public void WritePlanJson_ForAnImpactCheckMakesADocsTask()
     {
         using var doc = JsonDocument.Parse(DocsWork.WritePlanJson(DocsWork.ModeImpact, "", null));
-        doc.RootElement.GetProperty("id").GetString().Should().Be("docs-impact");
-        doc.RootElement.GetProperty("kind").GetString().Should().Be("docs");
-        doc.RootElement.TryGetProperty("reviewNotes", out _).Should().BeFalse();
+        doc.RootElement.GetProperty("request").GetProperty("id").GetString().Should().Be("docs-impact");
+        doc.RootElement.GetProperty("request").GetProperty("kind").GetString().Should().Be("docs");
+        doc.RootElement.TryGetProperty("notes", out _).Should().BeFalse();
     }
 
     [Test]

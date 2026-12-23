@@ -451,7 +451,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_335()
+    public void The_per_group_counts_sum_to_340()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -573,7 +573,8 @@ public class ActionGroupMembershipTests
         // 318 → 320: + fs.write.agent-permissions, agent.ask.person.
         // 335 → 336 (2026-12-22: + automation:published-prompt-refresher).
         // 336 → 335 (2026-12-22: - automation:agent-seeder).
-        counts.Values.Sum().Should().Be(335); // 334 → 335: automation:early-document-decision-sweep (review of #758 round 3). 333 → 334: engine.channel-outbox.acceptance-request (review of #758). 332 → 333: agent-action:review-diff (Story 41-17A). 331 → 332: rollback.approval.resume (emergency rollback, Story 41-31). 330 → 331: automation:brain-cell-parked-run-service. 329 → 330: onboarding.installation-settings.set. 328 → 329: compliance.transcripts.policy.set (#440). 325 → 328: account.self.{profile.update,apikey.create,apikey.revoke} (#438). 324 → 325: account.self.erase. 320 → 324: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
+        // 335 → 340: agent-action 111 → 116 (prompts from the store).
+        counts.Values.Sum().Should().Be(340); // 334 → 335: automation:early-document-decision-sweep (review of #758 round 3). 333 → 334: engine.channel-outbox.acceptance-request (review of #758). 332 → 333: agent-action:review-diff (Story 41-17A). 331 → 332: rollback.approval.resume (emergency rollback, Story 41-31). 330 → 331: automation:brain-cell-parked-run-service. 329 → 330: onboarding.installation-settings.set. 328 → 329: compliance.transcripts.policy.set (#440). 325 → 328: account.self.{profile.update,apikey.create,apikey.revoke} (#438). 324 → 325: account.self.erase. 320 → 324: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

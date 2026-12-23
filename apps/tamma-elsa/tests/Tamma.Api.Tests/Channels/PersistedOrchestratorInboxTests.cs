@@ -163,7 +163,7 @@ public class PersistedOrchestratorInboxTests
 
             await svc.EnqueueAsync(new ChannelEnvelope(
                 UuidV7.NewGuid(), tenantId, ChannelAudience.Orchestrator, null,
-                new EscalationDisposition("esc-1", "resolved", "Outbound reply"), DateTimeOffset.UtcNow));
+                new Tamma.Core.Documents.Channels.EscalationDisposition("esc-1", "resolved", "Outbound reply"), DateTimeOffset.UtcNow));
 
             reqMsgId = UuidV7.NewGuid();
             await svc.EnqueueAsync(new ChannelEnvelope(

@@ -67,13 +67,13 @@ public class ChannelMessageContractTests
     }
 
     [Test]
-    public void DerivedSet_IsClosed_ExactlyTen()
+    public void DerivedSet_IsClosed_ExactlyEight()
     {
         var derived = typeof(ChannelMessage)
             .GetCustomAttributes<JsonDerivedTypeAttribute>()
             .ToList();
 
-        derived.Should().HaveCount(10, "the channel message set is closed at 10 kinds (AC1; agent-question from the #578 port, provider-problem from the #630 port)");
+        derived.Should().HaveCount(8, "the channel message set is closed at 8 kinds (AC1; agent-question from the #578 port, provider-problem from the #630 port)");
         derived.Select(d => (string)d.TypeDiscriminator!).Should().BeEquivalentTo(new[]
         {
             "acceptance-request", "acceptance-decision", "task-assigned", "escalation-raised",

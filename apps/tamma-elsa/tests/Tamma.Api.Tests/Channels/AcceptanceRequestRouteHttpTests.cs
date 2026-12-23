@@ -129,7 +129,7 @@ public class AcceptanceRequestRouteHttpTests
             DocumentJson.Options),
     };
 
-    private static EscalationRaised Escalated() => new(Guid.NewGuid(), "acme/shop#7", "Which store?", null);
+    private static EscalationRaised Escalated() => new("esc-7", "escalated", "[]", "acme/shop#7", null);
 
     [Test]
     public async Task AnAcceptanceRequest_IsStored_AtTheDefaultPolicy()

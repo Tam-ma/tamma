@@ -259,7 +259,7 @@ public class DebuggingWorkflow : WorkflowBase
         initContextDone.SetDisplayText("Initialize Context Gather Flag");
 
         var initIterationContext = new SetVariable<string>(iterationContextJson,
-            _ => "{\"currentIteration\":0,\"hypotheses\":[],\"previousAttempts\":[]}")
+            _ => "") // Empty tells the diagnosis this is the first attempt.
         { Id = "initIterationContext", Name = "Initialize Iteration Context" };
         initIterationContext.SetDisplayText("Initialize Iteration Context");
 

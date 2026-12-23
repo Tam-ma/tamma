@@ -195,7 +195,7 @@ public class OrchestratorHandoffTests
     }
 
     [Test]
-    public async Task AnAcceptanceTurn_RunsOffTheInboxLoop_SoGuidanceIsAnsweredWhileItRuns()
+    public async Task AnAcceptanceTurn_RunsOffTheInboxLoop_SoAnEscalationIsHandledWhileItRuns()
     {
         var rig = new OrchestratorTestHarness.Rig();
         var acceptanceGate = new TaskCompletionSource();
@@ -207,24 +207,25 @@ public class OrchestratorHandoffTests
             return new ScriptedTurnRunner.ScriptedTurn(
                 "{\"routing\":\"decide-self\",\"decision\":{\"kind\":\"escalate\",\"reason\":\"acceptor_judgment\",\"detail\":\"d\"},\"reasoningSummary\":\"r\"}");
         });
-        rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn("guidance answer"));
+        rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn(
+            "{\"routing\":\"disposition\",\"disposition\":\"resolved\",\"note\":\"n\",\"reasoningSummary\":\"r\"}"));
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var loop = Task.Run(() => rig.Instance.RunAsync(cts.Token));
         await rig.Inbox.EnqueueAsync(Item(rig, new AcceptanceRequested(OrchestratorTestHarness.MakeRequest())), cts.Token);
         await acceptanceStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        await rig.Inbox.EnqueueAsync(Item(rig, Query("Can I continue?")), cts.Token);
+        await rig.Inbox.EnqueueAsync(Item(rig, Raised("[]")), cts.Token);
 
         var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (rig.GuidanceReplies.Count == 0 && DateTime.UtcNow < deadline)
+        while (rig.Runner.CallCount < 2 && DateTime.UtcNow < deadline)
             await Task.Delay(20);
-        var answeredWhileAcceptanceRan = rig.GuidanceReplies.Count == 1;
+        var handledWhileAcceptanceRan = rig.Runner.CallCount == 2;
 
         acceptanceGate.SetResult();
         cts.Cancel();
         try { await loop; } catch (OperationCanceledException) { }
 
-        answeredWhileAcceptanceRan.Should().BeTrue("guidance is not queued behind a running acceptance turn");
+        handledWhileAcceptanceRan.Should().BeTrue("an escalation is not queued behind a running acceptance turn");
     }
 
     [Test]

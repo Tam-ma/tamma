@@ -153,13 +153,12 @@ public class OrchestratorStoredPromptTests
     public async Task WithoutItsPrompt_AnEscalation_IsNotDecided()
     {
         _rig.Prompts.Publish(("orchestrator/decide-escalation", null));
-        var before = _rig.Instance.Session.Snapshot();
 
         (await FluentActions.Awaiting(() => _rig.Instance.HandleEscalationAsync(Escalated())).Should().ThrowAsync<TammaError>())
             .Which.Code.Should().Be("PROMPT.RESOLVE.NO_DEFAULT");
 
         _rig.Runner.CallCount.Should().Be(0);
-        _rig.Instance.Session.Snapshot().Should().Equal(before);
+        _rig.Instance.Session.Snapshot().Should().OnlyContain(m => m.Role == "system");
     }
 
     [Test]

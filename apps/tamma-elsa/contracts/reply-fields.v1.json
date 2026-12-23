@@ -1399,7 +1399,7 @@
             "overridden",
             "resolved"
           ],
-          "ignoresCase": true
+          "ignoresCase": false
         },
         "note": {
           "type": "string",
@@ -1411,7 +1411,11 @@
         },
         "routing": {
           "type": "string",
-          "required": false
+          "required": true,
+          "values": [
+            "disposition"
+          ],
+          "ignoresCase": false
         }
       }
     },
@@ -1420,7 +1424,12 @@
       "fields": {
         "basis": {
           "type": "string",
-          "required": false
+          "required": true,
+          "values": [
+            "initiator",
+            "repo-access"
+          ],
+          "ignoresCase": false
         },
         "reasoningSummary": {
           "type": "string",
@@ -1442,7 +1451,7 @@
           "values": [
             "assign-to-role"
           ],
-          "ignoresCase": true
+          "ignoresCase": false
         }
       }
     },
