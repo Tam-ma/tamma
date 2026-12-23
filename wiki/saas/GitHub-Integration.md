@@ -78,7 +78,7 @@ The [Code Review Panel](Workflow-Code-Review-Panel) and the [Security Scan](Work
 - Review and scan runs hold a read-only token and no longer comment on the issue. Tamma posts their results on the pull request.
 - The run title ends with the Tamma session id, so Tamma can match a finished run to the right pull request.
 
-Until the base branch has the current runner, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.26.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
+Until the base branch has the current runner, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.26.1 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
 
 Optional repository variables for the scan:
 

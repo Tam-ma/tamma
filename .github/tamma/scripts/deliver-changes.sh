@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.26.0
+# tamma-runner-version: 1.26.1
 #
 # Tamma runner — delivery (the tamma-deliver job).
 #
@@ -424,8 +424,20 @@ Tamma-Partial: ${PARTIAL}"
     commit="$(in_repo commit-tree "$tree" "${parents[@]}" -m "$subject" -m "$body")" \
       || { fail "Could not write the commit, so nothing was pushed."; return 1; }
     # Never forced: when the branch moved in the meantime, GitHub refuses it.
-    if ! remote push -q origin "${commit}:refs/heads/${BRANCH}"; then
-      fail "Agent succeeded but pushing to ${BRANCH} failed."
+    if ! remote push -q origin "${commit}:refs/heads/${BRANCH}" 2> "${WORK}/push.log"; then
+      cat "${WORK}/push.log" >&2
+      # GitHub takes a workflow file from this job's token only in a version that is
+      # already on another branch, so a merge of two versions is refused too.
+      # shellcheck disable=SC2016  # GitHub's own words, backquotes included
+      if grep -qE 'without `workflows?` (permission|scope)' "${WORK}/push.log"; then
+        if [ -n "$merge" ]; then
+          fail "GitHub refused the push to ${BRANCH}: the merge makes a new version of a file in .github/workflows, which the runner's token may not push. A person must merge the base branch into it."
+        else
+          fail "GitHub refused the push to ${BRANCH}: the changes touch a file in .github/workflows, which the runner's token may not push. A person must make that change."
+        fi
+      else
+        fail "Agent succeeded but pushing to ${BRANCH} failed."
+      fi
       return 1
     fi
   fi

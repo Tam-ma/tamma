@@ -271,6 +271,24 @@ note "$(jq -cn '{success: false, error_message: ("y" * 9000)}')"
 deliver_run failure success
 test "$(result '.error_message | length')" = 2000
 
+# A success has no error line.
+note '{"success":true}'
+: > "$RUNNER_TEMP/tamma-handover/changes.patch"
+deliver_run success success
+test "$(result .success)" = true
+RUN_URL=http://example.invalid/run PATH="$work/bin:$PATH" bash "$work/comment-step"
+test "$(grep -c '^>' "$work/comment" || true)" = 0
+
+# ── GitHub refuses a workflow file: the error says so. ──
+# shellcheck disable=SC2016  # GitHub's own words
+printf '#!/bin/sh\necho "refusing to allow a GitHub App to create or update workflow \`.github/workflows/ci.yml\` without \`workflows\` permission" >&2\nexit 1\n' \
+  > "$work/remote/hooks/pre-receive"
+chmod +x "$work/remote/hooks/pre-receive"
+note '{"success":true}'
+deliver_run success success
+refused "the changes touch a file in .github/workflows"
+rm "$work/remote/hooks/pre-receive"
+
 # ── Someone pushes at the last moment: their commit stays. ──
 real_git="$(command -v git)"
 moved="$(GIT_AUTHOR_NAME=P GIT_AUTHOR_EMAIL=p@example.invalid GIT_COMMITTER_NAME=P GIT_COMMITTER_EMAIL=p@example.invalid \

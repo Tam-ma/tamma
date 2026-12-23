@@ -437,7 +437,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     internal const string MinimumRunnerVersion = "1.26.0";
 
     /// <summary>The runner version in this repository, the one an install or upgrade commits.</summary>
-    internal const string ShippedRunnerVersion = "1.26.0";
+    internal const string ShippedRunnerVersion = "1.26.1";
 
     /// <summary>The db flow's runner tasks.</summary>
     internal static bool IsDbFlowTask(IReadOnlyDictionary<string, string>? inputs) =>

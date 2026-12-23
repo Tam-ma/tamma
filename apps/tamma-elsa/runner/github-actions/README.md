@@ -331,7 +331,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.26.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.26.0 to enable code review and security scan" with the upgrade
+runner to 1.26.1 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -401,6 +401,11 @@ base. `plan_json` carries `resolvePrompt` and `baseBranch`. The run:
    itself, checks the same things again, and pushes the merge commit. It also stops
    when a file without a conflict differs from what the merge gives, and when a
    conflict is one only a person resolves (migrations, CI, infrastructure, deployment).
+
+When both branches changed a workflow file, GitHub refuses the merge commit: the
+runner's token may not push a new version of a file in `.github/workflows`. The
+result says so, and a person merges the base branch in. A workflow file that only
+the base branch changed is accepted.
 
 ## The merge is for the commit that was judged
 
