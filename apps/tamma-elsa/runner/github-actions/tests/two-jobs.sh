@@ -77,7 +77,7 @@ finish_run() {
 
 deliver_run() { # <agent step outcome> <agent job result>: the delivery job alone
   (
-    cd "$work/delivery"
+    cd "$work/delivery" || exit 1
     unset TAMMA_RUN_SCRIPTS_DIR
     export TAMMA_SCRIPTS_DIR=.github/tamma/scripts TAMMA_REMOTE_URL="${DELIVERY_REMOTE:-$work/remote}"
     export TAMMA_AGENT_OUTCOME="$1" TAMMA_JOB_RESULT="$2" TAMMA_TASK="$TASK" TAMMA_ISSUE_NUMBER="$ISSUE_NUMBER"

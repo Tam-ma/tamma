@@ -319,6 +319,7 @@ Tamma-Partial: ${PARTIAL}"
     fail "Agent succeeded but pushing to ${BRANCH} failed."
     return 1
   fi
+  # shellcheck disable=SC2034  # read through ${!name} below
   COMMIT_SHA="$commit"
   PUSHED=true
   in_repo diff --name-only --no-renames -z "$BASE_SHA" "$commit" > "$FILES"

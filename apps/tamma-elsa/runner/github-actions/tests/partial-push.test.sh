@@ -3,7 +3,7 @@
 # provider-limit stop is committed as partial and pushed; any other failure
 # commits and pushes nothing.
 set -euo pipefail
-# shellcheck source=two-jobs.sh
+# shellcheck source-path=SCRIPTDIR source=two-jobs.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/two-jobs.sh"
 trap 'echo "partial-push failed at line $LINENO" >&2' ERR
 new_branch

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run both jobs' own steps against real merge conflicts.
 set -euo pipefail
-# shellcheck source=two-jobs.sh
+# shellcheck source-path=SCRIPTDIR source=two-jobs.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/two-jobs.sh"
 trap 'echo "resolve-conflicts failed at line $LINENO" >&2' ERR
 export TASK=resolve-conflicts
