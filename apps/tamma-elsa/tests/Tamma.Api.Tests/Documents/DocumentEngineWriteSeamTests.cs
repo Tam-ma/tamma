@@ -161,7 +161,7 @@ public class DocumentEngineWriteSeamTests
         public TammaError? ThrowOnInsert { get; set; }
         public TammaError? ThrowOnSetStatus { get; set; }
 
-        public Task<DocumentInstance> InsertAsync(Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct)
+        public Task<DocumentInstance> InsertAsync(Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct, string? repository = null)
         {
             InsertCalled = true;
             RequestedTenant = tenantId;

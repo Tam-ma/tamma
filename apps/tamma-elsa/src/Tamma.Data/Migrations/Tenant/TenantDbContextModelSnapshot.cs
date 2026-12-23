@@ -1199,6 +1199,11 @@ namespace Tamma.Data.Migrations.Tenant
                         .HasColumnType("character varying(128)")
                         .HasColumnName("produced_by_workflow");
 
+                    b.Property<string>("Repository")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("repository");
+
                     b.Property<int>("Revision")
                         .HasColumnType("integer")
                         .HasColumnName("revision");

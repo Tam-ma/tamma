@@ -2,8 +2,11 @@ using System.Diagnostics;
 using System.Text.Json;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Activities.LlmCall.Tools;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Diagnostics;
 using Tamma.Api.Services.Diagnostics.Models;
+using Tamma.Core.Redaction;
+using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Services.Orchestrator.Tools;
@@ -18,21 +21,27 @@ namespace Tamma.Api.Services.Orchestrator.Tools;
 /// (<see cref="IEventRepository.QueryEventsAsync"/>) and its
 /// <see cref="IDiagnosticsService"/> <c>ProviderDiagnostic</c> rows. Both reads
 /// are structurally hard-scoped to <see cref="OrchestratorToolContext.TenantId"/>.</para>
+///
+/// <para>In a person's chat, only the events they may read (<see cref="EventAccess"/>). Provider
+/// diagnostics name no repository, so they are for admins and owners.</para>
 /// </summary>
 public sealed class LogSearchTool : IPrincipalScopedToolExecutor
 {
     private readonly OrchestratorToolContext _ctx;
     private readonly IEventRepository _events;
     private readonly IDiagnosticsService? _diagnostics;
+    private readonly EventAccess? _access;
 
     public LogSearchTool(
         OrchestratorToolContext ctx,
         IEventRepository events,
-        IDiagnosticsService? diagnostics = null)
+        IDiagnosticsService? diagnostics = null,
+        EventAccess? access = null)
     {
         _ctx = ctx ?? throw new ArgumentNullException(nameof(ctx));
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _diagnostics = diagnostics;
+        _access = access;
     }
 
     public string ToolName => "log_search";
@@ -63,96 +72,88 @@ public sealed class LogSearchTool : IPrincipalScopedToolExecutor
         CancellationToken cancellationToken = default)
     {
         var sw = Stopwatch.StartNew();
-        try
+        if (_ctx.TenantId is null || _ctx.TenantId == Guid.Empty)
+            return Fail(toolCallId, sw, "log_search requires a non-empty tenant scope.");
+
+        string? typePrefix = null;
+        string? actor = null;
+        string? providerKey = null;
+        bool? onlyFailures = null;
+        var sinceMinutes = 60;
+        var limit = 20;
+
+        if (!string.IsNullOrWhiteSpace(argumentsJson))
         {
-            if (_ctx.TenantId is null || _ctx.TenantId == Guid.Empty)
-                return Fail(toolCallId, sw, "log_search requires a non-empty tenant scope.");
-
-            string? typePrefix = null;
-            string? actor = null;
-            string? providerKey = null;
-            bool? onlyFailures = null;
-            var sinceMinutes = 60;
-            var limit = 20;
-
-            if (!string.IsNullOrWhiteSpace(argumentsJson))
+            using var doc = JsonDocument.Parse(argumentsJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
             {
-                using var doc = JsonDocument.Parse(argumentsJson);
-                if (doc.RootElement.ValueKind == JsonValueKind.Object)
-                {
-                    var root = doc.RootElement;
-                    if (root.TryGetProperty("typePrefix", out var tp) && tp.ValueKind == JsonValueKind.String) typePrefix = tp.GetString();
-                    if (root.TryGetProperty("actor", out var ac) && ac.ValueKind == JsonValueKind.String) actor = ac.GetString();
-                    if (root.TryGetProperty("providerKey", out var pk) && pk.ValueKind == JsonValueKind.String) providerKey = pk.GetString();
-                    if (root.TryGetProperty("onlyFailures", out var of) && of.ValueKind is JsonValueKind.True or JsonValueKind.False) onlyFailures = of.GetBoolean();
-                    if (root.TryGetProperty("sinceMinutes", out var sm) && sm.TryGetInt32(out var smVal)) sinceMinutes = Math.Clamp(smVal, 1, 10_080);
-                    if (root.TryGetProperty("limit", out var lim) && lim.TryGetInt32(out var limVal)) limit = Math.Clamp(limVal, 1, 50);
-                }
+                var root = doc.RootElement;
+                if (root.TryGetProperty("typePrefix", out var tp) && tp.ValueKind == JsonValueKind.String) typePrefix = tp.GetString();
+                if (root.TryGetProperty("actor", out var ac) && ac.ValueKind == JsonValueKind.String) actor = ac.GetString();
+                if (root.TryGetProperty("providerKey", out var pk) && pk.ValueKind == JsonValueKind.String) providerKey = pk.GetString();
+                if (root.TryGetProperty("onlyFailures", out var of) && of.ValueKind is JsonValueKind.True or JsonValueKind.False) onlyFailures = of.GetBoolean();
+                if (root.TryGetProperty("sinceMinutes", out var sm) && sm.TryGetInt32(out var smVal)) sinceMinutes = Math.Clamp(smVal, 1, 10_080);
+                if (root.TryGetProperty("limit", out var lim) && lim.TryGetInt32(out var limVal)) limit = Math.Clamp(limVal, 1, 50);
             }
-
-            var from = DateTimeOffset.UtcNow.AddMinutes(-sinceMinutes);
-            var (eventRows, _) = await _events.QueryEventsAsync(
-                _ctx.TenantId.Value,
-                type: typePrefix,
-                typeIsPrefix: !string.IsNullOrWhiteSpace(typePrefix),
-                correlationId: null,
-                actor: actor,
-                from: from,
-                to: null,
-                cursor: null,
-                limit: limit,
-                includeTotal: false).ConfigureAwait(false);
-
-            var eventsSummary = eventRows.Select(e => new
-            {
-                id = e.Id,
-                type = e.Type,
-                createdAt = e.CreatedAt,
-                tags = e.Tags,
-                data = e.Data,
-            }).ToList();
-
-            var diagnosticsSummary = new List<object>();
-            if (_diagnostics is not null)
-            {
-                var (diagRows, _) = await _diagnostics.QueryAsync(new DiagnosticsFilter
-                {
-                    TenantId = _ctx.TenantId.Value,
-                    ProviderKey = providerKey,
-                    From = from.UtcDateTime,
-                    Success = onlyFailures == true ? false : null,
-                    Limit = limit,
-                }, cancellationToken).ConfigureAwait(false);
-
-                foreach (var d in diagRows)
-                {
-                    diagnosticsSummary.Add(new
-                    {
-                        id = d.Id,
-                        provider = d.ProviderKey,
-                        model = d.Model,
-                        success = d.Success,
-                        errorMessage = d.ErrorMessage,
-                        durationMs = d.RequestDurationMs,
-                        createdAt = d.CreatedAt,
-                    });
-                }
-            }
-
-            var output = JsonSerializer.Serialize(new
-            {
-                backingSources = new[] { "domain_events", "provider_diagnostics" },
-                eventCount = eventsSummary.Count,
-                events = eventsSummary,
-                diagnosticCount = diagnosticsSummary.Count,
-                diagnostics = diagnosticsSummary,
-            });
-            return new ToolExecutionResult(toolCallId, ToolName, true, output, sw.ElapsedMilliseconds);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+
+        var from = DateTimeOffset.UtcNow.AddMinutes(-sinceMinutes);
+        var typeIsPrefix = !string.IsNullOrWhiteSpace(typePrefix);
+        var eventRows = _ctx.ActingUserId is not { } person ? (await _events.QueryEventsAsync(
+                _ctx.TenantId.Value, type: typePrefix, typeIsPrefix: typeIsPrefix,
+                correlationId: null, actor: actor, from: from, to: null, cursor: null, limit: limit,
+                includeTotal: false).ConfigureAwait(false)).Events
+            : _access is null ? []
+            : await _access.NewestReadableAsync(
+                person, _ctx.TenantId.Value, new EventSearch(typePrefix, typeIsPrefix, Actor: actor, From: from), null, limit, cancellationToken).ConfigureAwait(false);
+
+        var eventsSummary = eventRows.Select(e => new
         {
-            return Fail(toolCallId, sw, $"log_search failed: {ex.Message}");
+            id = e.Id,
+            type = e.Type,
+            createdAt = e.CreatedAt,
+            tags = CredentialRedactor.RedactJsonStrings(e.Tags),
+            data = CredentialRedactor.RedactJsonStrings(e.Data),
+        }).ToList();
+
+        var diagnosticsSummary = new List<object>();
+        if (_diagnostics is not null
+            && (_ctx.ActingUserId is not { } reader
+                || _access is not null && await _access.CanReadUnnamedAsync(reader, _ctx.TenantId.Value, cancellationToken).ConfigureAwait(false)))
+        {
+            var (diagRows, _) = await _diagnostics.QueryAsync(new DiagnosticsFilter
+            {
+                TenantId = _ctx.TenantId.Value,
+                ProviderKey = providerKey,
+                From = from.UtcDateTime,
+                Success = onlyFailures == true ? false : null,
+                Limit = limit,
+            }, cancellationToken).ConfigureAwait(false);
+
+            foreach (var d in diagRows)
+            {
+                diagnosticsSummary.Add(new
+                {
+                    id = d.Id,
+                    provider = d.ProviderKey,
+                    model = d.Model,
+                    success = d.Success,
+                    errorMessage = CredentialRedactor.RedactKeepLines(d.ErrorMessage),
+                    durationMs = d.RequestDurationMs,
+                    createdAt = d.CreatedAt,
+                });
+            }
         }
+
+        var output = JsonSerializer.Serialize(new
+        {
+            backingSources = new[] { "domain_events", "provider_diagnostics" },
+            eventCount = eventsSummary.Count,
+            events = eventsSummary,
+            diagnosticCount = diagnosticsSummary.Count,
+            diagnostics = diagnosticsSummary,
+        });
+        return new ToolExecutionResult(toolCallId, ToolName, true, output, sw.ElapsedMilliseconds);
     }
 
     private ToolExecutionResult Fail(string toolCallId, Stopwatch sw, string msg) =>

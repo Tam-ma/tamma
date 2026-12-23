@@ -219,6 +219,7 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
                 // Repair and revise notes go into a variable the template declares, so the model sees them.
                 ["feedbackVariableName"] = "contextFindings",
                 ["issueId"]             = issueId.Get(ctx) ?? "",
+                ["documentRepository"] = repository.Get(ctx) ?? "",
                 ["correlationId"]       = issueId.Get(ctx) ?? "",
                 ["tenantId"]            = tenantId.Get(ctx) ?? "",
                 ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",
@@ -363,6 +364,7 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
                 // Repair and revise notes go into a variable the template declares, so the model sees them.
                 ["feedbackVariableName"] = "contextFindings",
                 ["issueId"]             = issueId.Get(ctx) ?? "",
+                ["documentRepository"] = repository.Get(ctx) ?? "",
                 ["correlationId"]       = issueId.Get(ctx) ?? "",
                 // NO cross-run supersedes edge, deliberately. `document-lifecycle` owns the
                 // supersedes field end-to-end (a REVISE mints the superseding draft) and

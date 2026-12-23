@@ -34,13 +34,17 @@ public sealed class TaskAudienceResolver(
         if (!scope.IsTenantMember)
             return false;
 
+        // Which repository it belongs to can't be told: admins and owners only, whoever started it.
+        if (IsRepositoryUnknown(task))
+            return ReadsUnnamed(scope.TenantRole);
+
         // Visibility predicate (a): user initiated the workflow.
         if (task.InitiatorUserId is Guid initiator && initiator == userId)
             return true;
 
         // Visibility predicate (b): user has any access level on the task's repo
         // (or the task is tenant-wide / uncatalogued repo grandfathered per D2).
-        var level = scope.GetEffectiveLevel(task.RepositoryId, task.RepoKey);
+        var level = scope.GetEffectiveLevel(task.RepositoryId, RepositoryOf(task));
         return level is not null;
     }
 
@@ -60,9 +64,9 @@ public sealed class TaskAudienceResolver(
         {
             repo = await repoAccess.GetRepoByIdAsync(task.TenantId, repoId);
         }
-        else if (!string.IsNullOrWhiteSpace(task.RepoKey))
+        else if (RepositoryOf(task) is { } repoName)
         {
-            repo = await repoAccess.GetByFullNameAsync(task.TenantId, task.RepoKey.Trim());
+            repo = await repoAccess.GetByFullNameAsync(task.TenantId, repoName);
         }
 
         return await AudienceAsync(task, roleWire, tenantMembers, repo);
@@ -95,8 +99,12 @@ public sealed class TaskAudienceResolver(
         }
 
         var candidates = new List<AudienceMember>();
+        var unknown = repo is null && IsRepositoryUnknown(task);
         foreach (var member in tenantMembers)
         {
+            if (unknown && !ReadsUnnamed(member.Role))
+                continue;
+
             // Addressed role check: member's tenant role must satisfy the addressed role hierarchy.
             if (!TenantRoleHierarchy.IsAtLeast(member.Role, roleWire))
                 continue;
@@ -146,6 +154,28 @@ public sealed class TaskAudienceResolver(
         return candidates;
     }
 
+    /// <summary>The task's repository: the one it names, else the one in its issue id.</summary>
+    private static string? RepositoryOf(TaskRef task) =>
+        string.IsNullOrWhiteSpace(task.RepoKey) ? RepositoryNames.InIssue(task.IssueId) : task.RepoKey.Trim();
+
+    private static bool IsRepositoryUnknown(TaskRef task) =>
+        task.RepositoryId is null
+        && (task.RepositoryUnknown
+            || string.IsNullOrWhiteSpace(task.RepoKey) && RepositoryNames.Scope(null, task.IssueId).CannotTell);
+
+    private static bool ReadsUnnamed(string? role) => role is not null && TenantRoleHierarchy.IsAtLeast(role, TenantRoleHierarchy.Admin);
+
+    public async Task<RepositoryReadScope> GetReadScopeAsync(Guid userId, Guid tenantId, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty || userId == Guid.Empty)
+            return new RepositoryReadScope(null, false, []);
+
+        var scope = await GetOrLoadScopeAsync(tenantId, userId, ct);
+        return new RepositoryReadScope(scope.TenantRole, ReadsUnnamed(scope.TenantRole),
+            scope.RepoIdByFullName.Where(r => scope.GetEffectiveLevel(r.Value, null) is null)
+                .Select(r => r.Key.ToLowerInvariant()).Order(StringComparer.Ordinal).ToList());
+    }
+
     public async Task<string?> GetEffectiveAccessLevelAsync(
         Guid userId,
         Guid tenantId,
@@ -190,7 +220,9 @@ public sealed class TaskAudienceResolver(
         foreach (var r in snapshot.TenantRepos)
         {
             visById[r.Id] = r.Visibility;
-            idByName[r.RepoFullName] = r.Id;
+            // Two rows whose names differ only in case are one repository: the restricted one decides.
+            if (!idByName.TryAdd(r.RepoFullName, r.Id) && r.Visibility == RepoVisibilities.Restricted)
+                idByName[r.RepoFullName] = r.Id;
         }
 
         var maxByRepo = new Dictionary<Guid, string>();

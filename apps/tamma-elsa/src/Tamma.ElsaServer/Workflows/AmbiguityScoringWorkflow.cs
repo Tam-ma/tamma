@@ -48,6 +48,7 @@ public class AmbiguityScoringWorkflow : WorkflowBase
         // ── Inputs (legacy `threshold` input retired — the threshold is acceptance-rules config, 39-5) ──
         var sessionId        = builder.WithVariable<Guid>().Persisted();
         var issueId          = builder.WithVariable<string>().Persisted();
+        var repository       = builder.WithVariable<string>("Repository", "").Persisted();
         var requirement      = builder.WithVariable<string>().Persisted();
         var ambiguityContext = builder.WithVariable<string>().Persisted();
         var tenantId         = builder.WithVariable<string>("TenantId", "").Persisted();
@@ -86,6 +87,7 @@ public class AmbiguityScoringWorkflow : WorkflowBase
                 if (sid == Guid.Empty) sid = Guid.NewGuid();
 
                 issueId.Set(context, context.GetInput<string>("issueId") ?? string.Empty);
+                repository.Set(context, context.GetInput<string>("repository") ?? string.Empty);
                 requirement.Set(context, context.GetInput<string>("requirement") ?? string.Empty);
                 ambiguityContext.Set(context, context.GetInput<string>("context") ?? string.Empty);
                 tenantId.Set(context, context.GetInput<string>("tenantId") ?? string.Empty);
@@ -161,6 +163,7 @@ public class AmbiguityScoringWorkflow : WorkflowBase
                 // Repair and revise notes go into a variable the template declares, so the model sees them.
                 ["feedbackVariableName"] = "contextFindings",
                 ["issueId"]             = issueId.Get(ctx) ?? "",
+                ["documentRepository"]  = repository.Get(ctx) ?? "",
                 ["correlationId"]       = issueId.Get(ctx) ?? "",
                 ["tenantId"]            = tenantId.Get(ctx) ?? "",
                 ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",

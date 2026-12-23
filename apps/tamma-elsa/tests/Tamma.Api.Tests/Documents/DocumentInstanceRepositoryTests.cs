@@ -119,6 +119,27 @@ public class DocumentInstanceRepositoryTests
     }
 
     [Test]
+    public async Task InsertAsync_TheSameUndecidedDocumentAgain_MovesOnlyItsStatusAndEvent()
+    {
+        var (repo, tenant, schema) = await NewRepoAsync();
+        var waiting = DocumentTestData.DecompositionEnvelope("backlog:acme-web:q1") with { State = DocumentState.Reviewed };
+        var saved = await repo.InsertAsync(tenant, waiting, null, CancellationToken.None, "acme/web");
+        var evt = Guid.NewGuid();
+
+        await repo.InsertAsync(tenant, waiting with { State = DocumentState.Accepted }, evt, CancellationToken.None, "acme/other");
+
+        (await CountRowsAsync(schema)).Should().Be(1);
+        var row = (await repo.GetByIdAsync(tenant, waiting.Id, CancellationToken.None))!;
+        (row.Status, row.CorrelatingEventId, row.Repository, row.Revision).Should().Be(("accepted", evt, "acme/web", saved.Revision));
+        DocumentTestData.SameJson(row.BodyJson, saved.BodyJson).Should().BeTrue();
+
+        var act = async () => await repo.InsertAsync(tenant, waiting with { State = DocumentState.Rejected }, null, CancellationToken.None);
+        (await act.Should().ThrowAsync<TammaError>("a decided document is never rewritten")).Which.Code
+            .Should().Be(DocumentInstanceRepository.AlreadyDecided);
+        (await repo.GetByIdAsync(tenant, waiting.Id, CancellationToken.None))!.Status.Should().Be("accepted");
+    }
+
+    [Test]
     public async Task SetStatusAsync_TransitionsStatusOnly_NeverBody()
     {
         var (repo, tenant, _) = await NewRepoAsync();

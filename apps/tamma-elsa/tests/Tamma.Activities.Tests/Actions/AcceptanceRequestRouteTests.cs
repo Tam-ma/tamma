@@ -78,7 +78,7 @@ public class AcceptanceRequestRouteTests
         var tenantContext = new TenantContext();
         tenantContext.SetTenantId(Tenant);
         var service = new ChannelOutboxService(
-            store, Mock.Of<ITaskAudienceResolver>(),
+            store, Mock.Of<ITaskAudienceResolver>(), new DocumentAccess(Mock.Of<ITaskAudienceResolver>(), Mock.Of<IEventRepository>()), Mock.Of<IDocumentInstanceRepository>(),
             new Mock<IHubContext<OrchestratorChannelHub, IOrchestratorChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
             new Mock<IHubContext<UserChannelHub, IUserChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
             NullLogger<ChannelOutboxService>.Instance, Mock.Of<IOrchestratorInboxNotifier>());

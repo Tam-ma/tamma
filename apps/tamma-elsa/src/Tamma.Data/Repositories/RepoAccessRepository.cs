@@ -19,11 +19,16 @@ public sealed class RepoAccessRepository(ControlPlaneDbContext db) : IRepoAccess
             : platformKind.Trim().ToLowerInvariant();
         var trimmedName = repoFullName.Trim();
 
-        var existing = await db.RegisteredRepos.FirstOrDefaultAsync(
-            r => r.TenantId == tenantId
-                 && r.PlatformKind == normalizedPlatform
-                 && r.RepoFullName == trimmedName,
-            ct);
+        // The platforms compare repository names without case. A saved row that differs only in case is the
+        // same repository; of two such rows the current one counts, and a restricted one before an open one.
+        var lowered = trimmedName.ToLowerInvariant();
+        var existing = await db.RegisteredRepos
+            .Where(r => r.TenantId == tenantId
+                        && r.PlatformKind == normalizedPlatform
+                        && r.RepoFullName.ToLower() == lowered)
+            .OrderBy(r => r.DeletedAt != null)
+            .ThenByDescending(r => r.Visibility == "restricted")
+            .FirstOrDefaultAsync(ct);
 
         var now = DateTime.UtcNow;
         if (existing is not null)
@@ -66,11 +71,14 @@ public sealed class RepoAccessRepository(ControlPlaneDbContext db) : IRepoAccess
         Guid tenantId,
         string repoFullName,
         CancellationToken ct = default)
-        => db.RegisteredRepos
+    {
+        var lowered = repoFullName.Trim().ToLowerInvariant();
+        return db.RegisteredRepos
             .AsNoTracking()
-            .FirstOrDefaultAsync(
-                r => r.TenantId == tenantId && r.RepoFullName == repoFullName && r.DeletedAt == null,
-                ct);
+            .Where(r => r.TenantId == tenantId && r.RepoFullName.ToLower() == lowered && r.DeletedAt == null)
+            .OrderByDescending(r => r.Visibility == "restricted")
+            .FirstOrDefaultAsync(ct);
+    }
 
     public Task<List<RegisteredRepo>> ListReposByTenantAsync(
         Guid tenantId,

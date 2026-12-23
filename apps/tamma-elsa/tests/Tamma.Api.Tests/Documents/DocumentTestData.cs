@@ -86,6 +86,15 @@ internal static class DocumentTestData
             System.Text.Json.Nodes.JsonNode.Parse(a),
             System.Text.Json.Nodes.JsonNode.Parse(b));
 
+    /// <summary>The engine's service key: it reads every document.</summary>
+    public static readonly System.Security.Claims.ClaimsPrincipal Engine = new(new System.Security.Claims.ClaimsIdentity(
+        [new System.Security.Claims.Claim("scope", "service")], "ApiKey"));
+
+    /// <summary>The access check for tests that call as <see cref="Engine"/>, whose reads ask nobody.</summary>
+    public static Tamma.Api.Services.Access.DocumentAccess EngineAccess() => new(
+        new Moq.Mock<Tamma.Api.Services.Access.ITaskAudienceResolver>(Moq.MockBehavior.Strict).Object,
+        new Moq.Mock<Tamma.Data.Repositories.IEventRepository>(Moq.MockBehavior.Strict).Object);
+
     /// <summary>Build a stored row (assembler/guard tests — no DB).</summary>
     public static DocumentInstance Row(
         Guid id, string issueId, string type, string status, int revision,

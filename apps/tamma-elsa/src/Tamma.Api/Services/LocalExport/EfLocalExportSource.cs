@@ -20,7 +20,7 @@ internal sealed class EfLocalExportSource(
     private static readonly string[] EventFields =
         ["Id", "SequenceNumber", "Type", "TenantId", "IssueNumber", "Tags", "Metadata", "Data", "CreatedAt"];
     private static readonly string[] DocumentFields =
-        ["Id", "DocumentType", "IssueId", "ProducedByRole", "ProducedByAction", "ProducedByWorkflow", "SchemaVersion", "CorrelationId", "Revision", "Status", "SupersedesDocumentId", "ParentDocumentId", "CorrelatingEventId", "TenantId", "Audience", "BodyJson", "CreatedAt", "UpdatedAt"];
+        ["Id", "DocumentType", "IssueId", "Repository", "ProducedByRole", "ProducedByAction", "ProducedByWorkflow", "SchemaVersion", "CorrelationId", "Revision", "Status", "SupersedesDocumentId", "ParentDocumentId", "CorrelatingEventId", "TenantId", "Audience", "BodyJson", "CreatedAt", "UpdatedAt"];
     private static readonly string[] ConventionFields =
         ["Id", "TenantId", "Role", "Action", "Body", "Version", "Enabled", "CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy"];
     private static readonly string[] BudgetFields =

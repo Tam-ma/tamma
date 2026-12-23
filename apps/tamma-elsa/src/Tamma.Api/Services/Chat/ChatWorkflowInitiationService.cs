@@ -234,6 +234,9 @@ public static class ChatWorkflowAudit
             tags["tenantId"] = tid.ToString("D");
         if (!string.IsNullOrWhiteSpace(issueId))
             tags["issueId"] = issueId.Trim();
+        // The run it started, so its start is found by the run's id.
+        if (data.GetValueOrDefault("workflowInstanceId") is string { Length: > 0 } instanceId)
+            tags["workflowInstanceId"] = instanceId;
 
         return new DomainEvent
         {

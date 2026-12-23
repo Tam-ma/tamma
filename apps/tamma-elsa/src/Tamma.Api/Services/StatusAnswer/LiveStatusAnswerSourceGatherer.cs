@@ -46,6 +46,8 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     private readonly IPlatformResolver _platforms;
     private readonly IRepoAccessEvaluator? _repoAccess;
     private readonly ITaskAudienceResolver? _audience;
+    private readonly DocumentAccess? _documentAccess;
+    private readonly EventAccess? _eventAccess;
     private readonly TaskInboxProjection? _taskInbox;
     private readonly ChatHistoryProjection? _chatHistory;
     private readonly ITrackerService? _tracker;
@@ -90,6 +92,8 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _repoAccess = repoAccess;
         _audience = audience;
+        _documentAccess = audience is null ? null : new DocumentAccess(audience, _events);
+        _eventAccess = repoAccess is null ? null : new EventAccess(repoAccess, _events);
         _taskInbox = taskInbox;
         _chatHistory = chatHistory;
         _tracker = tracker;
@@ -354,14 +358,10 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                 var docs = await _documents.ListByIssueAsync(
                     request.TenantId, classification.IssueId, audience: null, ct).ConfigureAwait(false);
 
-                foreach (var doc in docs ?? Array.Empty<DocumentInstance>())
-                {
-                    if (_audience is not null
-                        && !await CanSeeDocumentAsync(request, doc, classification.Repository).ConfigureAwait(false))
-                        continue;
-
-                    sink.Add(DocumentRecord(runId, doc, classification.Repository));
-                }
+                var readable = _documentAccess is not null ? await _documentAccess.ReadableAsync(Viewer(request), docs).ConfigureAwait(false)
+                    : Viewer(request) is null ? docs ?? [] : [];
+                foreach (var doc in readable)
+                    sink.Add(DocumentRecord(runId, doc, RepositoryNames.Scope(doc.Repository, doc.IssueId).First ?? classification.Repository));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -747,17 +747,16 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
 
             case StatusSourcePage.Document when Guid.TryParse(id, out var documentId):
                 if (await _documents.GetByIdAsync(tenantId, documentId, ct).ConfigureAwait(false) is not { } doc || doc.TenantId != tenantId) return null;
-                if (!await CanSeeDocumentAsync(request, doc, repository: null).ConfigureAwait(false)) return null;
-                var document = DocumentRecord(runId, doc, RepositoryInIssue(doc.IssueId));
+                if (_documentAccess is null || !await _documentAccess.CanReadAsync(actingUserId, doc).ConfigureAwait(false)) return null;
+                var document = DocumentRecord(runId, doc, RepositoryNames.Scope(doc.Repository, doc.IssueId).First);
                 return new StatusSourceDetails(
                     document, StatusSourceText.Document(doc.BodyJson), [], await LinksAsync(request, document, null, ct).ConfigureAwait(false));
 
             case StatusSourcePage.Run:
-                if (!await CanReadWorkflowAsync(request, id, ct).ConfigureAwait(false)
-                    && !(await DispatchedRunsAsync(request, ct).ConfigureAwait(false)).Any(r => r.Id == id)) return null;
+                if (!await CanReadWorkflowAsync(request, id, ct).ConfigureAwait(false)) return null;
                 if ((await ReadWorkflowAsync(runId, id, ct).ConfigureAwait(false)).Record is not { } run) return null;
                 run = run with { IssueId = _runIssues.GetValueOrDefault(id) };
-                run = run with { Repository = RepositoryInIssue(run.IssueId) };
+                run = run with { Repository = RepositoryNames.InIssue(run.IssueId) };
                 return new StatusSourceDetails(
                     run, [], await RunHistoryAsync(runId, request, id, ct).ConfigureAwait(false),
                     await LinksAsync(request, run, null, ct).ConfigureAwait(false));
@@ -833,7 +832,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     private async Task<IReadOnlyList<StatusSourceLink>> PlatformLinksAsync(StatusAnswerRequest request, StatusSourceRecord record, CancellationToken ct)
     {
         var number = record.IssueId is { } issue ? StatusSubjectMatcher.NumberOf(issue) : null;
-        if ((record.Repository ?? RepositoryInIssue(record.IssueId))?.Split('/') is not [{ Length: > 0 } owner, { Length: > 0 } repo]
+        if ((record.Repository ?? RepositoryNames.InIssue(record.IssueId))?.Split('/') is not [{ Length: > 0 } owner, { Length: > 0 } repo]
             || (record.PullRequestNumber ?? number) is null
             || !await CanReadRepositoryAsync(request, $"{owner}/{repo}", ct).ConfigureAwait(false)
             || await _platforms.ResolveForTenantAsync(request.TenantId, ct).ConfigureAwait(false) is not { } driver)
@@ -860,10 +859,6 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     private static string? WebUrl(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme is "https" or "http" && u.UserInfo.Length == 0 ? u.AbsoluteUri : null;
 
-    /// <summary><c>acme/shop#12</c> → <c>acme/shop</c>; null when the issue id names no repository.</summary>
-    private static string? RepositoryInIssue(string? issueId) =>
-        issueId?.LastIndexOf('#') is > 0 and var at && issueId[..at].Contains('/') ? issueId[..at].Trim() : null;
-
     /// <summary>The runs Tamma started for this tenant that the person may read, newest first.</summary>
     private async Task<List<(string Id, DomainEvent Event)>> DispatchedRunsAsync(StatusAnswerRequest request, CancellationToken ct)
     {
@@ -883,20 +878,6 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             NoteRunIssue(id, tags, data);
         }
         return runs;
-    }
-
-    /// <summary>
-    /// Whether the person may see the document. Its repository is the one in its issue id, else the
-    /// one its event names, else the one asked about; with none, it is the whole tenant's.
-    /// </summary>
-    private async Task<bool> CanSeeDocumentAsync(StatusAnswerRequest request, DocumentInstance doc, string? repository)
-    {
-        if (_audience is null) return false;
-        var own = RepositoryInIssue(doc.IssueId);
-        if (own is null && doc.CorrelatingEventId is { } eventId && await _events.GetByIdAsync(eventId).ConfigureAwait(false) is { } evt)
-            own = RepositoryOf(ChatHistoryProjection.ParseObject(evt.Tags), ChatHistoryProjection.ParseObject(evt.Data));
-        return await _audience.CanSeeAsync(
-            request.ActingUserId, new TaskRef(request.TenantId, null, own ?? repository, doc.IssueId, DocumentId: doc.Id)).ConfigureAwait(false);
     }
 
     private StatusSourceRecord DocumentRecord(Guid runId, DocumentInstance doc, string? repository)
@@ -944,26 +925,31 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     private static DateTimeOffset? Known(DateTime at) => at == default ? null : ToUtc(at);
 
     /// <summary>
-    /// Elsa's instance read knows no tenant or person, so a run named in the question is read only
-    /// when this tenant's events carry its id and the person may read one of them.
+    /// Whether the person may read the run (<see cref="EventAccess.CanReadRunAsync"/>, the check chat uses
+    /// too). For the engine, which has no person: whether this tenant's events carry its id.
     /// </summary>
     private async Task<bool> CanReadWorkflowAsync(StatusAnswerRequest request, string workflowInstanceId, CancellationToken ct)
     {
         try
         {
+            if (Viewer(request) is { } person
+                && (_eventAccess is null || !await _eventAccess.CanReadRunAsync(person, request.TenantId, workflowInstanceId, ct).ConfigureAwait(false)))
+                return false;
+
             var (rows, _) = await _events.QueryEventsAsync(
                 request.TenantId, type: null, typeIsPrefix: false, correlationId: workflowInstanceId, actor: null, from: null,
                 to: null, cursor: null, limit: StatusAnswerPolicy.TargetedEventRows, includeTotal: false).ConfigureAwait(false);
-            var readable = false;
-            foreach (var evt in rows ?? Array.Empty<DomainEvent>())
+            // A person who may read the run got that from its own records above.
+            var named = Viewer(request) is not null;
+            foreach (var evt in (rows ?? []).Concat(await EventAccess.StartsOfAsync(_events, request.TenantId, workflowInstanceId).ConfigureAwait(false)))
             {
+                named = true;
                 var (tags, data) = (ChatHistoryProjection.ParseObject(evt.Tags), ChatHistoryProjection.ParseObject(evt.Data));
                 if (!await CanUserReadEventAsync(request, tags, data, ct).ConfigureAwait(false)) continue;
-                readable = true;
                 NoteRunIssue(workflowInstanceId, tags, data);
                 if (_runIssues.ContainsKey(workflowInstanceId)) break;
             }
-            return readable;
+            return named;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

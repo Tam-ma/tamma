@@ -308,7 +308,8 @@ public record AppendEventsRequest(
 /// </summary>
 public record PersistDocumentRequest(
     [property: JsonPropertyName("envelopeJson")] string EnvelopeJson,
-    [property: JsonPropertyName("correlatingEventId")] Guid? CorrelatingEventId
+    [property: JsonPropertyName("correlatingEventId")] Guid? CorrelatingEventId,
+    [property: JsonPropertyName("repository")] string? Repository = null
 );
 
 /// <summary>

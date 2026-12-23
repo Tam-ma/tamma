@@ -8,9 +8,12 @@ using Moq;
 using NUnit.Framework;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services;
+using Tamma.Api.Services.Access;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Policy;
 using Tamma.Data;
+using Tamma.Data.Entities;
+using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Tests.Endpoints;
 
@@ -31,6 +34,26 @@ public class DocumentDecisionApiTests
 
     [SetUp]
     public void SetUp() => _elsa = new Mock<IElsaWorkflowService>();
+
+    /// <summary>A waiting request in a repository the caller may read.</summary>
+    private static DocumentAccess Access()
+    {
+        var audience = new Mock<ITaskAudienceResolver>();
+        audience.Setup(a => a.CanSeeAsync(It.IsAny<Guid>(), It.IsAny<TaskRef>())).ReturnsAsync(true);
+        var events = new Mock<IEventRepository>();
+        events.Setup(e => e.ListByTagAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync([new DomainEvent { Tags = """{"issueId":"acme/web#7","documentId":"0d6f1c52-6a55-4b3e-9a3c-0a6d3c9b7f11"}""" }]);
+        return new DocumentAccess(audience.Object, events.Object);
+    }
+
+    private static IDocumentInstanceRepository Documents()
+    {
+        var documents = new Mock<IDocumentInstanceRepository>();
+        documents.Setup(d => d.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid tenant, Guid id, CancellationToken _) =>
+                new DocumentInstance { Id = id, TenantId = tenant, IssueId = "acme/web#7", DocumentType = "plan", Status = "in_review" });
+        return documents.Object;
+    }
 
     private static ITenantContext TenantContext(Guid? tenantId)
     {
@@ -78,7 +101,7 @@ public class DocumentDecisionApiTests
         var req = new DocumentDecisionEndpoints.DecisionRequest("accept", null, null, null, "ship it");
 
         var result = await DocumentDecisionEndpoints.ResumeDecision(
-            session, req, _elsa.Object, TenantContext(tenant), Human("alice@example.com"), _loggerFactory);
+            session, req, _elsa.Object, TenantContext(tenant), Human("alice@example.com"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status200OK);
         capturedTenant.Should().Be(tenant.ToString(), "the ambient tenant is folded into the bookmark name server-side");
@@ -106,7 +129,7 @@ public class DocumentDecisionApiTests
         var req = new DocumentDecisionEndpoints.DecisionRequest("request-revision", "tighten it", null, null, null);
 
         await DocumentDecisionEndpoints.ResumeDecision(
-            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("bob@x.test"), _loggerFactory);
+            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("bob@x.test"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         var decision = JsonSerializer.Deserialize<AcceptanceDecision>(capturedDecisionJson!);
         decision.Should().BeOfType<AcceptanceDecision.RequestRevision>()
@@ -123,7 +146,7 @@ public class DocumentDecisionApiTests
     {
         var req = new DocumentDecisionEndpoints.DecisionRequest(kind, null, null, null, null);
         var result = await DocumentDecisionEndpoints.ResumeDecision(
-            Guid.NewGuid(), req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory);
+            Guid.NewGuid(), req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status400BadRequest);
         _elsa.Verify(s => s.ResumeDocumentDecisionAsync(
@@ -136,7 +159,7 @@ public class DocumentDecisionApiTests
     {
         var req = new DocumentDecisionEndpoints.DecisionRequest("accept", null, null, null, null);
         var result = await DocumentDecisionEndpoints.ResumeDecision(
-            Guid.Empty, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory);
+            Guid.Empty, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status400BadRequest);
         _elsa.Verify(s => s.ResumeDocumentDecisionAsync(
@@ -156,7 +179,7 @@ public class DocumentDecisionApiTests
 
         var req = new DocumentDecisionEndpoints.DecisionRequest("accept", null, null, null, null);
         var result = await DocumentDecisionEndpoints.ResumeDecision(
-            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory);
+            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("dev@x.test"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status404NotFound);
     }
@@ -176,7 +199,7 @@ public class DocumentDecisionApiTests
 
         var req = new DocumentDecisionEndpoints.DecisionRequest("accept", null, null, null, null);
         var result = await DocumentDecisionEndpoints.ResumeDecision(
-            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("member@x.test"), _loggerFactory);
+            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Human("member@x.test"), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status200OK);
     }
@@ -210,7 +233,7 @@ public class DocumentDecisionApiTests
 
         var req = new DocumentDecisionEndpoints.DecisionRequest("accept", null, null, null, null);
         await DocumentDecisionEndpoints.ResumeDecision(
-            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Orchestrator(), _loggerFactory);
+            session, req, _elsa.Object, TenantContext(Guid.NewGuid()), Orchestrator(), _loggerFactory, Access(), Documents(), CancellationToken.None);
 
         capturedChannel.Should().Be("orchestrator");
     }

@@ -116,7 +116,7 @@ public class ProseStoreAndLineageTests
         await repo.InsertAsync(tenant, engineering, null, CancellationToken.None);
 
         var tc = new DocumentTestData.FakeTenantContext(tenant);
-        var result = await DocumentEndpoints.GetIssueLineage(issue, repo, tc, CancellationToken.None, "stakeholder");
+        var result = await DocumentEndpoints.GetIssueLineage(issue, repo, tc, DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None, "stakeholder");
         (result as IStatusCodeHttpResult)!.StatusCode.Should().Be(200);
 
         var root = await CaptureJson(result);
@@ -128,7 +128,7 @@ public class ProseStoreAndLineageTests
             "the lineage entry surfaces the audience tag (AC3)");
 
         // Unknown audience → 400, not an empty 200.
-        var bad = await DocumentEndpoints.GetIssueLineage(issue, repo, tc, CancellationToken.None, "marketing");
+        var bad = await DocumentEndpoints.GetIssueLineage(issue, repo, tc, DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None, "marketing");
         (bad as IStatusCodeHttpResult)!.StatusCode.Should().Be(400);
     }
 
@@ -154,7 +154,7 @@ public class ProseStoreAndLineageTests
         rows.Should().ContainSingle().Which.Audience.Should().BeNull();
 
         var result = await DocumentEndpoints.GetIssueLineage(
-            issue, repo, new DocumentTestData.FakeTenantContext(tenant), CancellationToken.None);
+            issue, repo, new DocumentTestData.FakeTenantContext(tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
         var root = await CaptureJson(result);
         var entry = root.GetProperty("types")[0].GetProperty("revisions")[0];
         entry.GetProperty("id").GetGuid().Should().Be(legacyId);

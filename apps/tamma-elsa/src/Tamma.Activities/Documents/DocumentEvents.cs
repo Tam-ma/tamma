@@ -1,3 +1,5 @@
+using Tamma.Activities.Core;
+
 namespace Tamma.Activities.Documents;
 
 /// <summary>
@@ -96,4 +98,14 @@ public static class DocumentEvents
         ReviewPanelStarted => "started",
         _ => "success",
     };
+
+    /// <summary>
+    /// Names the repository on an event about a document. Its issue id does not always name one that
+    /// can be read back (<c>backlog:acme-shop:q1</c>), and who may read the event follows from it.
+    /// </summary>
+    public static TammaEvent TagRepository(TammaEvent evt, string? repository)
+    {
+        if (!string.IsNullOrWhiteSpace(repository)) evt.Tags["repository"] = repository.Trim();
+        return evt;
+    }
 }

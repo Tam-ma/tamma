@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Tamma.Data.Abstractions;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Tamma.Data.Crypto;
 using Tamma.Data.Entities;
 
 namespace Tamma.Data.Repositories;
@@ -620,6 +622,107 @@ public class EventRepository(
             .ToListAsync();
 
         return (rows, total);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<DomainEvent>> ListForReaderAsync(
+        Guid tenantId, EventSearch search, EventReader reader, long? before, int limit)
+    {
+        // Same hard tenant guard as QueryEventsAsync: no cross-tenant read path.
+        if (tenantId == Guid.Empty)
+            throw new NotSupportedException("ListForReaderAsync requires a non-empty tenant id.");
+
+        var (person, hidden) = (reader.UserId.ToString("N"), reader.HiddenRepositories.ToArray());
+        var (correlationId, actor) = (search.CorrelationId, search.Actor);
+        await using var db = await tenantDbFactory.CreateAsync(tenantId);
+        // Only the tags can be compared here: Data is encrypted (DomainEventCipherInterceptor). An event
+        // that names its repository or its person only in Data is returned, and the caller's check decides.
+        var query = db.DomainEvents
+            .FromSqlInterpolated($@"
+                SELECT * FROM domain_events
+                WHERE ({correlationId}::text IS NULL OR ""Tags""->>'correlationId' = {correlationId})
+                  AND ({actor}::text IS NULL OR ""Tags""->>'userId' = {actor})
+                  AND CASE WHEN COALESCE(""Tags""->>'userId', ""Tags""->>'actingUserId') IS NOT NULL
+                      THEN replace(lower(COALESCE(""Tags""->>'userId', ""Tags""->>'actingUserId')), '-', '') = {person}
+                      ELSE NOT (ARRAY[lower(trim(""Tags""->>'repository')), lower(trim(""Tags""->>'repo')),
+                                      lower(trim(""Tags""->>'repoKey')), lower(trim(""Tags""->>'repoFullName'))] && {hidden}::text[])
+                      END")
+            .Where(e => e.TenantId == tenantId);
+
+        if (!string.IsNullOrEmpty(search.Type))
+        {
+            var like = search.Type + "%";
+            query = search.TypeIsPrefix ? query.Where(e => EF.Functions.Like(e.Type, like)) : query.Where(e => e.Type == search.Type);
+        }
+        if (search.From is { } from)
+        {
+            var fromUtc = from.UtcDateTime;
+            query = query.Where(e => e.CreatedAt >= fromUtc);
+        }
+        if (before is { } cursor)
+            query = query.Where(e => e.SequenceNumber < cursor);
+
+        return await query.AsNoTracking().OrderByDescending(e => e.SequenceNumber).Take(limit).ToListAsync();
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<EventFields>> ListRunFieldsAsync(Guid tenantId, string runId, string[] fields, CancellationToken ct = default)
+    {
+        // Same hard tenant guard as QueryEventsAsync: no cross-tenant read path.
+        if (tenantId == Guid.Empty)
+            throw new NotSupportedException("ListRunFieldsAsync requires a non-empty tenant id.");
+
+        await using var db = await tenantDbFactory.CreateAsync(tenantId);
+        // Both tags have an index. Data is encrypted, so its fields are picked here, one row at a time.
+        var said = new HashSet<EventFields>();
+        await foreach (var row in db.DomainEvents
+            .FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>'workflowInstanceId' = {runId} OR ""Tags""->>'correlationId' = {runId}")
+            .Where(e => e.TenantId == tenantId)
+            .Select(e => new { e.Tags, e.Data })
+            .AsAsyncEnumerable().WithCancellation(ct))
+            said.Add(new EventFields(Only(row.Tags), Only(DomainEventCipherInterceptor.Open(db, row.Data))));
+        return said.ToList();
+
+        string Only(string json)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) return json;
+                var picked = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (var property in doc.RootElement.EnumerateObject())
+                    if (fields.Contains(property.Name)) picked[property.Name] = property.Value;
+                return JsonSerializer.Serialize(picked);
+            }
+            catch (JsonException)
+            {
+                return json;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<DomainEvent>> ListByTagAsync(Guid tenantId, string type, string tag, string value)
+    {
+        // Same hard tenant guard as QueryEventsAsync: no cross-tenant read path.
+        if (tenantId == Guid.Empty)
+            throw new NotSupportedException("ListByTagAsync requires a non-empty tenant id.");
+
+        await using var db = await tenantDbFactory.CreateAsync(tenantId);
+        // The tags that are looked up have an index each (AddDocumentRepository). It is used only when the
+        // tag is written in the query, not passed as a value.
+        var rows = tag switch
+        {
+            "sessionId" => db.DomainEvents.FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>'sessionId' = {value}"),
+            "escalationId" => db.DomainEvents.FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>'escalationId' = {value}"),
+            "workflowInstanceId" => db.DomainEvents.FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>'workflowInstanceId' = {value}"),
+            _ => db.DomainEvents.FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>{tag}::text = {value}"),
+        };
+        return await rows
+            .Where(e => e.TenantId == tenantId && e.Type == type)
+            .AsNoTracking()
+            .OrderByDescending(e => e.SequenceNumber)
+            .ToListAsync();
     }
 
     /// <inheritdoc />

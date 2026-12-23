@@ -79,7 +79,7 @@ public sealed class TaskInboxProjectionTests
                 new AudienceMember(bob, "member"),
             });
 
-        var projection = new TaskInboxProjection(MakeEventRepo(tenantId, events), resolver.Object);
+        var projection = Projection(MakeEventRepo(tenantId, events), resolver.Object);
 
         foreach (var viewer in new[] { alice, bob })
         {
@@ -149,7 +149,7 @@ public sealed class TaskInboxProjectionTests
         resolver.Setup(r => r.EligibleAudienceAsync(It.IsAny<TaskRef>(), "admin"))
             .ReturnsAsync(new[] { new AudienceMember(admin, "admin") });
 
-        var projection = new TaskInboxProjection(MakeEventRepo(tenantId, events), resolver.Object);
+        var projection = Projection(MakeEventRepo(tenantId, events), resolver.Object);
 
         (await projection.ListForUserAsync(tenantId, member)).Should().BeEmpty("old role holder loses reassigned task");
         var adminItems = await projection.ListForUserAsync(tenantId, admin);
@@ -201,7 +201,7 @@ public sealed class TaskInboxProjectionTests
         resolver.Setup(r => r.EligibleAudienceAsync(It.IsAny<TaskRef>(), "member"))
             .ReturnsAsync(new[] { new AudienceMember(alice, "member"), new AudienceMember(bob, "member") });
 
-        var projection = new TaskInboxProjection(MakeEventRepo(tenantId, events), resolver.Object);
+        var projection = Projection(MakeEventRepo(tenantId, events), resolver.Object);
 
         foreach (var viewer in new[] { alice, bob })
         {
@@ -229,7 +229,7 @@ public sealed class TaskInboxProjectionTests
             .ReturnsAsync(new Dictionary<string, string> { ["escalation:e1"] = "It changes what customers pay." });
         List<DomainEvent> events = [From(1, "escalation:e1"), From(2, "escalation:e2"), From(3, null)];
 
-        var tasks = await new TaskInboxProjection(MakeEventRepo(tenantId, events), resolver.Object, outbox.Object).ListForUserAsync(tenantId, user);
+        var tasks = await Projection(MakeEventRepo(tenantId, events), resolver.Object, outbox.Object).ListForUserAsync(tenantId, user);
 
         tasks.Select(t => t.OrchestratorReason).Should().Equal(
             "It changes what customers pay.", "No reason was saved for this decision.", null);
@@ -252,6 +252,9 @@ public sealed class TaskInboxProjectionTests
             }),
             CreatedAt = at,
         };
+
+    private static TaskInboxProjection Projection(IEventRepository events, ITaskAudienceResolver resolver, IChannelOutboxRepository? outbox = null) =>
+        new(events, resolver, new DocumentAccess(resolver, events), Mock.Of<IDocumentInstanceRepository>(), outbox);
 
     private static IEventRepository MakeEventRepo(Guid tenantId, List<DomainEvent> all)
     {

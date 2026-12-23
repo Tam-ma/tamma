@@ -26,6 +26,8 @@ public sealed class ChannelOutboxService
 {
     private readonly IChannelOutboxRepository _outbox;
     private readonly ITaskAudienceResolver _audience;
+    private readonly DocumentAccess _documentAccess;
+    private readonly IDocumentInstanceRepository _documents;
     private readonly IHubContext<OrchestratorChannelHub, IOrchestratorChannelClient> _orchestratorHub;
     private readonly IHubContext<UserChannelHub, IUserChannelClient> _userHub;
     private readonly ILogger<ChannelOutboxService> _logger;
@@ -34,6 +36,8 @@ public sealed class ChannelOutboxService
     public ChannelOutboxService(
         IChannelOutboxRepository outbox,
         ITaskAudienceResolver audience,
+        DocumentAccess documentAccess,
+        IDocumentInstanceRepository documents,
         IHubContext<OrchestratorChannelHub, IOrchestratorChannelClient> orchestratorHub,
         IHubContext<UserChannelHub, IUserChannelClient> userHub,
         ILogger<ChannelOutboxService> logger,
@@ -41,6 +45,8 @@ public sealed class ChannelOutboxService
     {
         _outbox = outbox;
         _audience = audience;
+        _documentAccess = documentAccess;
+        _documents = documents;
         _orchestratorHub = orchestratorHub;
         _userHub = userHub;
         _logger = logger;
@@ -154,7 +160,7 @@ public sealed class ChannelOutboxService
         if (envelope.Message is not TaskAssigned task)
             return new[] { await PersistSingleAsync(envelope, kind, envelope.RecipientUserId, ct) };
 
-        var repoKey = ExtractRepoKey(task.IssueId);
+        var repoKey = RepositoryNames.InIssue(task.IssueId);
         var taskRef = new TaskRef(
             envelope.TenantId,
             InitiatorUserId: null,
@@ -168,6 +174,9 @@ public sealed class ChannelOutboxService
         foreach (var member in members)
         {
             if (!seen.Add(member.UserId)) continue; // one row per user, even across roles.
+            // The message names the document: only for people who may read it.
+            if (!await _documentAccess.CanReadTaskDocumentAsync(
+                    member.UserId, envelope.TenantId, task.DocumentId, task.IssueId, null, _documents, ct).ConfigureAwait(false)) continue;
             // Each recipient gets its own row (per-user ack) with a distinct message id
             // so acks/dedup are per-recipient, not shared.
             var perRecipient = envelope with { MessageId = UuidV7.NewGuid(), RecipientUserId = member.UserId };
@@ -253,15 +262,6 @@ public sealed class ChannelOutboxService
         TaskAssigned t => t.DecisionSessionId,
         _ => null,
     };
-
-    private static string? ExtractRepoKey(string? issueId)
-    {
-        if (string.IsNullOrWhiteSpace(issueId)) return null;
-        var hashIdx = issueId.IndexOf('#');
-        if (hashIdx > 0 && issueId[..hashIdx].Contains('/'))
-            return issueId[..hashIdx];
-        return null;
-    }
 
     private static TammaError Invalid(string field, string message) =>
         new(

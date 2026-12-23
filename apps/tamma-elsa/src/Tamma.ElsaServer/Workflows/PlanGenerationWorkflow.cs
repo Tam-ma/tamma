@@ -67,6 +67,7 @@ public class PlanGenerationWorkflow : WorkflowBase
 
         // ── Inputs (compat set + additive) ─────────────────────────────
         var repository      = builder.WithVariable<string>("Repository", "").Persisted();
+        var documentRepository = builder.WithVariable<string>("DocumentRepository", "").Persisted();
         var issueNumber     = builder.WithVariable<int>("IssueNumber", 0).Persisted();
         var poSummary       = builder.WithVariable<string>("POSummary", "").Persisted();
         var contextIds      = builder.WithVariable<string>("ContextIds", "[]").Persisted();
@@ -113,6 +114,7 @@ public class PlanGenerationWorkflow : WorkflowBase
             Value = new(ctx =>
             {
                 var repo = ctx.GetInput<string>("repository") ?? "";
+                documentRepository.Set(ctx, ctx.GetInput<string>("documentRepository") is { Length: > 0 } named ? named : repo);
                 issueNumber.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 poSummary.Set(ctx, ctx.GetInput<string>("poSummary") ?? "");
                 contextIds.Set(ctx, ctx.GetInput<string>("contextIds") ?? "[]");
@@ -230,6 +232,7 @@ public class PlanGenerationWorkflow : WorkflowBase
                     ["tenantId"]            = tenantId.Get(ctx) ?? "",
                     // The producer opts into tools; llm-call offers its read tool only for this repository.
                     ["repository"]          = repository.Get(ctx) ?? "",
+                    ["documentRepository"]  = documentRepository.Get(ctx) ?? "",
                     // D3 — behavior-preserving default rules (rounds 3 / repair 2 / 7-role panel) unless
                     // the caller/store passes an explicit override.
                     ["acceptanceRulesJson"] = string.IsNullOrWhiteSpace(acceptanceRulesJson.Get(ctx))

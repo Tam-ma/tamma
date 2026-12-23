@@ -178,6 +178,37 @@ ON CONFLICT (""TenantId"", ""PlatformKind"", ""RepoFullName"") DO NOTHING;");
     }
 
     [Test]
+    public async Task Repository_names_are_compared_without_case_and_the_restricted_row_decides()
+    {
+        var tenantId = Guid.NewGuid();
+        var member = Guid.NewGuid();
+        await using (var db = NewDb())
+        {
+            db.Tenants.Add(new Tenant { Id = tenantId, Name = "Acme", Slug = $"acme-{tenantId:N}"[..24], Type = "org" });
+            db.Users.Add(new User { Id = member, GitHubId = Random.Shared.NextInt64(100_000, 999_999_999), DisplayName = $"u-{member:N}"[..20], Email = $"{member:N}@test.local", Role = "member" });
+            db.TenantMemberships.Add(new TenantMembership { Id = Guid.NewGuid(), TenantId = tenantId, UserId = member, Role = "member" });
+            db.RegisteredRepos.AddRange(
+                new RegisteredRepo { Id = Guid.NewGuid(), TenantId = tenantId, PlatformKind = "github", RepoFullName = "acme/vault", Visibility = "tenant" },
+                new RegisteredRepo { Id = Guid.NewGuid(), TenantId = tenantId, PlatformKind = "github", RepoFullName = "Acme/Vault", Visibility = "restricted" },
+                new RegisteredRepo { Id = Guid.NewGuid(), TenantId = tenantId, PlatformKind = "github", RepoFullName = "Acme/Web", Visibility = "tenant" });
+            await db.SaveChangesAsync();
+        }
+
+        await using var query = NewDb();
+        var repos = new RepoAccessRepository(query);
+        (await repos.GetByFullNameAsync(tenantId, "ACME/VAULT"))!.Visibility.Should().Be("restricted");
+        (await repos.GetByFullNameAsync(tenantId, "acme/web"))!.RepoFullName.Should().Be("Acme/Web");
+
+        var resolver = new TaskAudienceResolver(repos, new TenantMembershipRepository(query), new UserRepoScopeCache(TimeProvider.System));
+        foreach (var name in new[] { "acme/vault", "Acme/Vault", "ACME/VAULT" })
+        {
+            (await resolver.CanSeeAsync(member, new TaskRef(tenantId, null, name, null))).Should().BeFalse(name);
+            (await resolver.CanSeeAsync(member, new TaskRef(tenantId, null, null, $"{name}#7"))).Should().BeFalse(name);
+        }
+        (await resolver.CanSeeAsync(member, new TaskRef(tenantId, null, "ACME/web", null))).Should().BeTrue();
+    }
+
+    [Test]
     public async Task SaaS_two_teams_disjoint_restricted_repos_and_SingleUser_sole_owner_share_same_resolver()
     {
         // ── SaaS scenario: 1 tenant, 2 teams (A & B), disjoint restricted repos,

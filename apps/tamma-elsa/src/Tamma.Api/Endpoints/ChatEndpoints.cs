@@ -1,9 +1,11 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using Tamma.Api.Auth;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Chat;
 using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.StatusAnswer;
+using Tamma.Core;
 using Tamma.Core.StatusAnswer;
 using Tamma.Data;
 
@@ -94,7 +96,16 @@ public static class ChatEndpoints
 
         // Routing decodes everything in the id but a slash.
         id = id.Replace("%2F", "/", StringComparison.OrdinalIgnoreCase);
-        if (await sources.ReadSourceAsync(tenantId, userId, kind, id, ct).ConfigureAwait(false) is not { } details)
+        StatusSourceDetails? details;
+        try
+        {
+            details = await sources.ReadSourceAsync(tenantId, userId, kind, id, ct).ConfigureAwait(false);
+        }
+        catch (TammaError error) when (DocumentAccess.CheckFailed(error) is { } failed)
+        {
+            return failed;
+        }
+        if (details is null)
             return Results.NotFound(new { error = "source_not_found" });
 
         var source = details.Record;

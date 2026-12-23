@@ -220,6 +220,53 @@ public interface IEventRepository
             "tenant-scoped EventRepository, which routes via ITenantDbContextFactory.");
 
     /// <summary>
+    /// The newest events that match, from before <paramref name="before"/>, without those the reader
+    /// certainly may not read. The caller still checks each row: this only keeps the reading short.
+    /// The default implementation leaves nothing out.
+    /// </summary>
+    async Task<IReadOnlyList<DomainEvent>> ListForReaderAsync(Guid tenantId, EventSearch search, EventReader reader, long? before, int limit) =>
+        (await QueryEventsAsync(tenantId, search.Type, search.TypeIsPrefix, search.CorrelationId, search.Actor, search.From, null, before, limit, false)
+            .ConfigureAwait(false)).Events;
+
+    /// <summary>
+    /// What all the events of one workflow run say in the given fields, each distinct answer once, with no
+    /// row limit. An event is the run's own when its tag <c>workflowInstanceId</c> or <c>correlationId</c>
+    /// is the run's id. A side that is not a JSON object comes back as it is.
+    /// </summary>
+    Task<IReadOnlyList<EventFields>> ListRunFieldsAsync(Guid tenantId, string runId, string[] fields, CancellationToken ct = default) =>
+        throw new NotSupportedException("ListRunFieldsAsync reads only through the tenant-scoped EventRepository.");
+
+    /// <summary>
+    /// Every event of one organization and one type whose tag <paramref name="tag"/> is
+    /// <paramref name="value"/>, newest first. The default implementation pages through
+    /// <see cref="QueryEventsAsync"/>; <c>EventRepository</c> asks the database for exactly these rows.
+    /// </summary>
+    async Task<IReadOnlyList<DomainEvent>> ListByTagAsync(Guid tenantId, string type, string tag, string value)
+    {
+        const int pageSize = 200;
+        const int maxPages = 25;
+        var kept = new List<DomainEvent>();
+        long? cursor = null;
+        for (var page = 0; page < maxPages; page++)
+        {
+            var (rows, _) = await QueryEventsAsync(
+                tenantId, type, false, null, null, null, null, cursor, pageSize, false).ConfigureAwait(false);
+            kept.AddRange(rows.Where(r => TagIs(r.Tags, tag, value)));
+            if (rows.Count < pageSize) break;
+            cursor = rows[^1].SequenceNumber;
+        }
+        return kept;
+
+        static bool TagIs(string? tags, string tag, string value)
+        {
+            if (string.IsNullOrWhiteSpace(tags)) return false;
+            using var doc = System.Text.Json.JsonDocument.Parse(tags);
+            return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                && doc.RootElement.TryGetProperty(tag, out var found) && found.ToString() == value;
+        }
+    }
+
+    /// <summary>
     /// D15-26 — the newest <paramref name="limit"/> events of ONE tenant whose
     /// <see cref="DomainEvent.Type"/> starts with NONE of <paramref name="excludedTypePrefixes"/>,
     /// newest first (<see cref="DomainEvent.SequenceNumber"/> descending). The exclusion happens in
@@ -282,3 +329,16 @@ public interface IEventRepository
     Task<int> CountByTypePrefixSinceAsync(Guid? tenantId, string typePrefix, DateTime sinceUtc)
         => Task.FromResult(0);
 }
+
+/// <summary>The asked-for fields of an event's tags and data, as JSON.</summary>
+public sealed record EventFields(string Tags, string Data);
+
+/// <summary>Which events to look for.</summary>
+public sealed record EventSearch(
+    string? Type = null, bool TypeIsPrefix = false, string? CorrelationId = null, string? Actor = null, DateTimeOffset? From = null);
+
+/// <summary>
+/// Who reads: events tagged as another person's, and those tagged with a hidden repository (lower case),
+/// are not theirs.
+/// </summary>
+public sealed record EventReader(Guid UserId, IReadOnlyList<string> HiddenRepositories);

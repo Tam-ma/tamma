@@ -7,12 +7,33 @@ using Tamma.Api.Services.Documents;
 using Tamma.Api.Services.Orchestrator;
 using Tamma.Api.Services.Orchestrator.Tools;
 using Tamma.Api.Services.Tasks;
+using Tamma.Data.Entities;
+using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Tests.Chat;
 
 [TestFixture]
 public sealed class ChatNoBackdoorResumeTests
 {
+    /// <summary>The stored request the session answers: its issue id says which repository it belongs to.</summary>
+    private static IEventRepository Request(Guid tenantId, Guid sessionId, string issueId)
+    {
+        var events = new Mock<IEventRepository>();
+        events.Setup(e => e.ListByTagAsync(tenantId, It.IsAny<string>(), "sessionId", sessionId.ToString("D")))
+            .ReturnsAsync([new DomainEvent { TenantId = tenantId, Tags = $$"""{"sessionId":"{{sessionId:D}}","issueId":"{{issueId}}","documentId":"{{Guid.NewGuid():D}}"}""" }]);
+        return events.Object;
+    }
+
+    /// <summary>The stored document the request is about.</summary>
+    private static IDocumentInstanceRepository Documents()
+    {
+        var documents = new Mock<IDocumentInstanceRepository>();
+        documents.Setup(d => d.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid tenant, Guid id, CancellationToken _) =>
+                new DocumentInstance { Id = id, TenantId = tenant, IssueId = "acme/web#7", DocumentType = "plan", Status = "in_review" });
+        return documents.Object;
+    }
+
     [Test]
     public async Task Chat_resume_uses_DocumentDecisionSubmissionService_with_server_derived_actingUserId_and_ignores_spoofed_decider()
     {
@@ -67,7 +88,9 @@ public sealed class ChatNoBackdoorResumeTests
             chatInitiation: null,
             decisionSubmission: new DocumentDecisionSubmissionService(elsa.Object),
             audienceResolver: audience.Object,
-            taskAssignment: taskAssignment.Object);
+            taskAssignment: taskAssignment.Object,
+            documentAccess: new DocumentAccess(audience.Object, Request(tenantId, sessionId, "acme/web#7")),
+            documents: Documents());
 
         // Attempt to spoof deciderId/channel in tool arguments — MUST be ignored.
         var res = await tool.ExecuteAsync("c1", $$"""
@@ -113,7 +136,9 @@ public sealed class ChatNoBackdoorResumeTests
             chatInitiation: null,
             decisionSubmission: new DocumentDecisionSubmissionService(elsa.Object),
             audienceResolver: audience.Object,
-            taskAssignment: taskAssignment.Object);
+            taskAssignment: taskAssignment.Object,
+            documentAccess: new DocumentAccess(audience.Object, Request(tenantId, sessionId, "acme/web#7")),
+            documents: Documents());
 
         var res = await tool.ExecuteAsync("c1", $$"""
             {"verb":"resume","sessionId":"{{sessionId:D}}","decisionKind":"accept","repo":"acme/web"}
@@ -148,7 +173,9 @@ public sealed class ChatNoBackdoorResumeTests
             elsa.Object,
             chatInitiation: null,
             decisionSubmission: new DocumentDecisionSubmissionService(elsa.Object),
-            audienceResolver: audience.Object);
+            audienceResolver: audience.Object,
+            documentAccess: new DocumentAccess(audience.Object, Request(tenantId, sessionId, "acme/web#7")),
+            documents: new Mock<IDocumentInstanceRepository>().Object);
 
         // 1. Raw workflow instanceId resume without sessionId -> refused.
         var rawResume = await tool.ExecuteAsync("c1", """{"verb":"resume","instanceId":"wf-1"}""");
@@ -160,12 +187,12 @@ public sealed class ChatNoBackdoorResumeTests
         cancel.Success.Should().BeFalse();
         cancel.Output.Should().Contain("denied");
 
-        // 3. Unauthorized user for repo -> refused before touching Elsa.
+        // 3. A request in a repository the person cannot read -> the answer for one that is not waiting, before touching Elsa.
         var unauth = await tool.ExecuteAsync("c3", $$"""
             {"verb":"resume","sessionId":"{{sessionId:D}}","decisionKind":"accept","repo":"acme/secret"}
             """);
         unauth.Success.Should().BeFalse();
-        unauth.Output.Should().Contain("not authorized");
+        unauth.Output.Should().Contain("gate_not_waiting");
 
         elsa.VerifyNoOtherCalls();
     }

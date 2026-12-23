@@ -21,9 +21,13 @@ public interface IDocumentInstanceRepository
     /// with <c>revision = prior.Revision + 1</c>, and flip the prior row to
     /// <c>superseded</c> in the SAME transaction. The row carries
     /// <paramref name="correlatingEventId"/> (the AC7 store↔stream linkage).
+    /// <paramref name="repository"/> is the full name of the repository the document is about, empty when
+    /// it has none, null when the caller did not say. The same envelope id again, while its row is not yet
+    /// decided, moves only that row's status and event; once it is decided, the write is refused with
+    /// <see cref="DocumentInstanceRepository.AlreadyDecided"/>.
     /// </summary>
     Task<DocumentInstance> InsertAsync(
-        Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct);
+        Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct, string? repository = null);
 
     /// <summary>
     /// Transition an existing row's status ONLY (never body, never revision). Throws

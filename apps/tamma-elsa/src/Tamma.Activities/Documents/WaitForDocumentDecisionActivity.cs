@@ -120,6 +120,9 @@ public class WaitForDocumentDecisionActivity : Activity
     [Input(Description = "Issue / requirement id (tag threading)")]
     public Input<string?> IssueId { get; set; } = new((string?)null);
 
+    [Input(Description = "Full name of the repository the document is about (owner/repo), when there is one")]
+    public Input<string?> Repository { get; set; } = new((string?)null);
+
     [Input(Description = "Document id under decision (tag threading)")]
     public Input<string?> DocumentId { get; set; } = new((string?)null);
 
@@ -197,10 +200,10 @@ public class WaitForDocumentDecisionActivity : Activity
 
         // APPROVAL.REQUESTED — request+suspend is one atomic site (D3). channel is always
         // orchestrator (D6 — every request routes to the orchestrator).
-        TammaEventEmitter.Emit(context, this, _logger, BuildRequestedEvent(
+        TammaEventEmitter.Emit(context, this, _logger, WithRepository(context, BuildRequestedEvent(
             sessionId, tenantId,
             IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
-            CorrelationId.GetOrDefault(context), RulesReference.GetOrDefault(context), requestedAtUtc));
+            CorrelationId.GetOrDefault(context), RulesReference.GetOrDefault(context), requestedAtUtc)));
 
         _logger?.LogInformation(
             "Waiting for document decision: bookmark={BookmarkName} for session {SessionId}",
@@ -292,10 +295,10 @@ public class WaitForDocumentDecisionActivity : Activity
         await ForgetEarlyDecisionAsync(context, TenantId.GetOrDefault(context), SessionId.Get(context));
         var window = ExpireAfterMinutes.GetOrDefault(context) ?? 0;
         var sessionId = SessionId.Get(context);
-        TammaEventEmitter.Emit(context, this, _logger, BuildExpiredEvent(
+        TammaEventEmitter.Emit(context, this, _logger, WithRepository(context, BuildExpiredEvent(
             sessionId, TenantId.GetOrDefault(context),
             IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
-            CorrelationId.GetOrDefault(context), RequestedAtUtc.Get(context), window));
+            CorrelationId.GetOrDefault(context), RequestedAtUtc.Get(context), window)));
         _logger?.LogWarning("Document decision for session {SessionId} expired after {Minutes} minutes", sessionId, window);
 
         var decision = ExpiredDecision(window);
@@ -319,10 +322,10 @@ public class WaitForDocumentDecisionActivity : Activity
     {
         await ForgetEarlyDecisionAsync(context, tenantId, sessionId);
         var decision = UndeliveredDecision(DeliveryError.GetOrDefault(context));
-        TammaEventEmitter.Emit(context, this, _logger, BuildRequestFailedEvent(
+        TammaEventEmitter.Emit(context, this, _logger, WithRepository(context, BuildRequestFailedEvent(
             sessionId, tenantId,
             IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
-            CorrelationId.GetOrDefault(context), requestedAtUtc, decision.Detail, DeliveryFailure.GetOrDefault(context)));
+            CorrelationId.GetOrDefault(context), requestedAtUtc, decision.Detail, DeliveryFailure.GetOrDefault(context))));
         _logger?.LogError("Acceptance request for session {SessionId} was not delivered; escalating: {Detail}",
             sessionId, decision.Detail);
 
@@ -346,10 +349,10 @@ public class WaitForDocumentDecisionActivity : Activity
         var sessionId = SessionId.Get(context);
         var tenantId = TenantId.GetOrDefault(context);
         WaitReminders.MarkSent(context);
-        TammaEventEmitter.Emit(context, this, _logger, BuildReminderEvent(
+        TammaEventEmitter.Emit(context, this, _logger, WithRepository(context, BuildReminderEvent(
             sessionId, tenantId,
             IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
-            CorrelationId.GetOrDefault(context), RequestedAtUtc.Get(context)));
+            CorrelationId.GetOrDefault(context), RequestedAtUtc.Get(context))));
 
         _logger?.LogInformation("Document decision still pending for session {SessionId}; reminder sent", sessionId);
 
@@ -380,10 +383,10 @@ public class WaitForDocumentDecisionActivity : Activity
             "Document decision resumed: kind={Kind} channel={Channel} decider={Decider} durationMs={Duration}",
             read.DecisionKind, read.Channel, read.DeciderId ?? "<none>", durationMs);
 
-        TammaEventEmitter.Emit(context, this, _logger, BuildProvidedEvent(
+        TammaEventEmitter.Emit(context, this, _logger, WithRepository(context, BuildProvidedEvent(
             SessionId.Get(context), TenantId.GetOrDefault(context),
             IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
-            CorrelationId.GetOrDefault(context), rulesReference, read, durationMs, Round.GetOrDefault(context)));
+            CorrelationId.GetOrDefault(context), rulesReference, read, durationMs, Round.GetOrDefault(context))));
 
         context.Set(DecisionJson, read.DecisionJson);
         context.Set(Feedback, read.Feedback);
@@ -502,6 +505,10 @@ public class WaitForDocumentDecisionActivity : Activity
     // -----------------------------------------------------------------------
     // Pure event builders (exposed for unit testing the tag/data mapping)
     // -----------------------------------------------------------------------
+
+    /// <summary>Who may read the request and decide on it follows this repository.</summary>
+    private TammaEvent WithRepository(ActivityExecutionContext context, TammaEvent evt) =>
+        DocumentEvents.TagRepository(evt, Repository.GetOrDefault(context));
 
     public static TammaEvent BuildRequestedEvent(
         Guid sessionId, string? tenantId,

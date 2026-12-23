@@ -4,11 +4,14 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
 using Tamma.Api.Services;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Documents;
+using Tamma.Core;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Policy;
 using Tamma.Core.Logging;
 using Tamma.Data;
+using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Endpoints;
 
@@ -53,7 +56,10 @@ public static class DocumentDecisionEndpoints
         [FromServices] IElsaWorkflowService elsa,
         [FromServices] ITenantContext tenantContext,
         ClaimsPrincipal principal,
-        [FromServices] ILoggerFactory loggerFactory)
+        [FromServices] ILoggerFactory loggerFactory,
+        [FromServices] DocumentAccess access,
+        [FromServices] IDocumentInstanceRepository documents,
+        CancellationToken ct)
     {
         var logger = loggerFactory.CreateLogger("Tamma.Api.DocumentDecisionEndpoints");
 
@@ -75,6 +81,12 @@ public static class DocumentDecisionEndpoints
 
         try
         {
+            // A person decides only on a document they may read. Any other session is one that does not wait.
+            if (DocumentAccess.Viewer(principal) is Guid viewer
+                && (tenantId is not Guid tenant
+                    || await access.DecisionAsync(viewer, tenant, sessionId, documents, ct) is null))
+                return GateNotWaiting();
+
             var result = await submission.SubmitAsync(sessionId, req, tenantId, deciderId, channel);
 
             if (result.AnotherAnswerReceived)
@@ -87,13 +99,7 @@ public static class DocumentDecisionEndpoints
             }
 
             if (result.GateNotFound)
-            {
-                return Results.NotFound(new
-                {
-                    error = "gate_not_waiting",
-                    detail = "No document decision is currently suspended for this session.",
-                });
-            }
+                return GateNotWaiting();
 
             logger.LogInformation(
                 "Drove document-decision gate for session {SessionId} kind {Kind} channel {Channel} (decider {Decider})",
@@ -107,6 +113,10 @@ public static class DocumentDecisionEndpoints
                 channel = channel.ToWire(),
             });
         }
+        catch (TammaError error) when (DocumentAccess.CheckFailed(error) is { } failed)
+        {
+            return failed;
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to resume document-decision gate for session {SessionId}", sessionId);
@@ -115,6 +125,12 @@ public static class DocumentDecisionEndpoints
                 statusCode: StatusCodes.Status502BadGateway);
         }
     }
+
+    private static IResult GateNotWaiting() => Results.NotFound(new
+    {
+        error = "gate_not_waiting",
+        detail = "No document decision is currently suspended for this session.",
+    });
 
     // ================================================================
     // POST /api/documents/escalations/{escalationId}/resolve
@@ -126,7 +142,10 @@ public static class DocumentDecisionEndpoints
         [FromServices] EscalationDispositionService disposition,
         [FromServices] ITenantContext tenantContext,
         ClaimsPrincipal principal,
-        [FromServices] ILoggerFactory loggerFactory)
+        [FromServices] ILoggerFactory loggerFactory,
+        [FromServices] DocumentAccess access,
+        [FromServices] IDocumentInstanceRepository documents,
+        CancellationToken ct)
     {
         var logger = loggerFactory.CreateLogger("Tamma.Api.DocumentDecisionEndpoints");
 
@@ -138,7 +157,7 @@ public static class DocumentDecisionEndpoints
         {
             parsed = EscalationDispositionExtensions.Parse(req.Disposition);
         }
-        catch (Tamma.Core.TammaError)
+        catch (TammaError)
         {
             return Results.BadRequest(new { error = "disposition must be one of: resolved, overridden, abandoned" });
         }
@@ -147,17 +166,26 @@ public static class DocumentDecisionEndpoints
         var deciderId = ResolveApprover(principal);
         var channel = ApprovalChannels.Derive(principal);
 
+        // A person settles only an escalation they may read. Any other is one that does not exist.
+        try
+        {
+            if (DocumentAccess.Viewer(principal) is Guid viewer
+                && (tenantId is not Guid tenant
+                    || await access.EscalationAsync(viewer, tenant, escalationId, documents, ct) is null))
+                return EscalationNotFound();
+        }
+        catch (TammaError error) when (DocumentAccess.CheckFailed(error) is { } failed)
+        {
+            return failed;
+        }
+
         var result = await disposition.DispositionAsync(
             tenantId, escalationId, parsed, req.Note, deciderId, channel);
 
         switch (result.Outcome)
         {
             case EscalationDispositionOutcome.NotFound:
-                return Results.NotFound(new
-                {
-                    error = "escalation_not_found",
-                    detail = "No triggered escalation exists for this escalationId.",
-                });
+                return EscalationNotFound();
             case EscalationDispositionOutcome.AlreadyResolved:
                 return Results.Conflict(new
                 {
@@ -177,6 +205,12 @@ public static class DocumentDecisionEndpoints
                 });
         }
     }
+
+    private static IResult EscalationNotFound() => Results.NotFound(new
+    {
+        error = "escalation_not_found",
+        detail = "No triggered escalation exists for this escalationId.",
+    });
 
     // ================================================================
     // Server-side derivations (copied from AdlEndpoints — I2)

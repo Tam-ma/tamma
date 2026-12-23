@@ -276,6 +276,7 @@ public class AcceptanceCriteriaAuthoringWorkflow : WorkflowBase
                     ["parentDocumentId"]    = AcceptanceCriteriaBindingHelper.ChooseParentDocumentId(
                                                   clarificationDocId.Get(ctx), findingsDocId.Get(ctx)),
                     ["issueId"]             = issueId.Get(ctx) ?? "",
+                    ["documentRepository"] = repository.Get(ctx) ?? "",
                     ["correlationId"]       = issueId.Get(ctx) ?? "",
                     ["tenantId"]            = tenantId.Get(ctx) ?? "",
                     ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",

@@ -2,6 +2,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
 using NUnit.Framework;
 using Tamma.Api.Endpoints;
 using Tamma.Core.Documents;
@@ -33,7 +34,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetIssueLineage(
-            "i", repo, new DocumentTestData.FakeTenantContext(null), CancellationToken.None);
+            "i", repo, new DocumentTestData.FakeTenantContext(null), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("no_active_tenant");
@@ -45,7 +46,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetIssueLineage(
-            "i", repo, new DocumentTestData.FakeTenantContext(Guid.Empty), CancellationToken.None);
+            "i", repo, new DocumentTestData.FakeTenantContext(Guid.Empty), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("no_active_tenant");
@@ -57,7 +58,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetLatestAccepted(
-            "i", repo, new DocumentTestData.FakeTenantContext(null), CancellationToken.None);
+            "i", repo, new DocumentTestData.FakeTenantContext(null), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("no_active_tenant");
@@ -69,7 +70,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetDocument(
-            Guid.NewGuid(), repo, new DocumentTestData.FakeTenantContext(Guid.Empty), CancellationToken.None);
+            Guid.NewGuid(), repo, new DocumentTestData.FakeTenantContext(Guid.Empty), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("no_active_tenant");
@@ -92,7 +93,7 @@ public class DocumentEndpointsGuardTests
         };
 
         var result = await DocumentEndpoints.GetDocument(
-            docId, repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            docId, repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("document_not_found");
@@ -103,7 +104,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo { RowById = null };
         var result = await DocumentEndpoints.GetDocument(
-            Guid.NewGuid(), repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            Guid.NewGuid(), repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("document_not_found");
@@ -119,7 +120,7 @@ public class DocumentEndpointsGuardTests
         // "no such audience".
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetIssueLineage(
-            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None,
+            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None,
             audience: "marketing");
 
         StatusOf(result).Should().Be(400);
@@ -132,7 +133,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetIssueLineage(
-            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None,
+            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None,
             audience: "stakeholder");
 
         StatusOf(result).Should().Be(200);
@@ -145,7 +146,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         await DocumentEndpoints.GetIssueLineage(
-            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         repo.ListByIssueCalled.Should().BeTrue();
         repo.RequestedAudience.Should().BeNull("no filter means the pre-41-1c unfiltered read");
@@ -166,7 +167,7 @@ public class DocumentEndpointsGuardTests
         };
 
         var result = await DocumentEndpoints.GetIssueLineage(
-            "issue-9", repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            "issue-9", repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(200);
         repo.RequestedTenant.Should().Be(_tenant);
@@ -189,13 +190,30 @@ public class DocumentEndpointsGuardTests
         };
 
         var result = await DocumentEndpoints.GetDocument(
-            docId, repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            docId, repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(200);
         var root = await CaptureJson(result);
         root.GetProperty("id").GetGuid().Should().Be(docId);
         root.GetProperty("revision").GetInt32().Should().Be(2);
         root.GetProperty("status").GetString().Should().Be("accepted");
+    }
+
+    [Test]
+    public async Task PersistFromEngine_ADocumentAlreadyDecided_Returns409()
+    {
+        var envelope = DocumentTestData.DecompositionEnvelope("acme/web#7", DocumentState.Rejected);
+        var repo = new Mock<IDocumentInstanceRepository>();
+        repo.Setup(r => r.InsertAsync(It.IsAny<Guid>(), It.IsAny<DocumentEnvelope>(), It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+            .ThrowsAsync(new Tamma.Core.TammaError(DocumentInstanceRepository.AlreadyDecided, "already 'accepted'"));
+
+        var result = await DocumentEndpoints.PersistFromEngine(
+            new PersistDocumentRequest(DocumentJson.Serialize(envelope), null, "acme/web"), repo.Object,
+            new DocumentTestData.FakeTenantContext(Guid.NewGuid()), CancellationToken.None);
+
+        StatusOf(result).Should().Be(StatusCodes.Status409Conflict);
+        ErrorOf(result).Should().Be("DOCUMENT.STORE.ALREADY_DECIDED");
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
@@ -253,7 +271,7 @@ public class DocumentEndpointsGuardTests
             return Task.FromResult(RowById);
         }
 
-        public Task<DocumentInstance> InsertAsync(Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct)
+        public Task<DocumentInstance> InsertAsync(Guid tenantId, DocumentEnvelope envelope, Guid? correlatingEventId, CancellationToken ct, string? repository = null)
             => throw new NotSupportedException();
         public Task<DocumentInstance> SetStatusAsync(Guid tenantId, Guid documentId, DocumentInstanceStatus status, Guid? correlatingEventId, CancellationToken ct)
             => throw new NotSupportedException();

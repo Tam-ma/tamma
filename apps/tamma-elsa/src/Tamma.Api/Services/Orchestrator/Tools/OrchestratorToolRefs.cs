@@ -40,8 +40,8 @@ internal sealed record OrchestratorToolRefs(
             string? repository = null;
             if (dispatched && args is { } a)
             {
-                repository = Str(args, "repo") ?? Str(args, "repository")
-                    ?? (Get(a, "input") is { ValueKind: JsonValueKind.Object } inp ? Str(inp, "repository") ?? Str(inp, "repo") : null);
+                // Only what the tool says it used: the arguments are what the model asked for.
+                repository = Str(result, "repository");
                 var raw = Get(a, "input") is { } input ? input.GetRawText() : a.GetRawText();
                 initialTask = Clip(CredentialRedactor.RedactJsonStrings(raw) ?? "", MaxInitialTaskChars);
             }

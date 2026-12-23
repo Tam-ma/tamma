@@ -93,7 +93,15 @@ public sealed class ToolDispatchRepositoryPinTests
             .Should().BeEmpty("the lifecycle forwards repository to its producer's llm-call, which reads code only with it");
     }
 
-    // The two pins above can only check a dispatch whose input they can evaluate. A dispatch whose
+    [Test]
+    public void Every_lifecycle_dispatch_says_which_repository_the_document_is_about()
+        => TaxonomyDriftBuildTests.EnumerateLifecycleDispatches()
+            .Where(d => d.Input is not null && !d.Input.ContainsKey("documentRepository") && !d.Input.ContainsKey("repository"))
+            .Select(d => $"{d.Workflow}.{d.DispatchId}")
+            .Should().BeEmpty("without the key nobody can tell whose document it is, and only admins and owners read it; "
+                + "a document with no repository passes an empty one");
+
+    // The pins above can only check a dispatch whose input they can evaluate. A dispatch whose
     // input can't be evaluated would pass them unseen, so there must be none (or it is named here,
     // with why it is safe).
     private static readonly string[] InputNotEvaluable = Array.Empty<string>();

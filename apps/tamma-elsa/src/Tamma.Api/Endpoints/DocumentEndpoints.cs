@@ -1,4 +1,6 @@
+using System.Security.Claims;
 using System.Text.Json;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Documents;
 using Tamma.Core;
 using Tamma.Core.Documents;
@@ -15,6 +17,9 @@ namespace Tamma.Api.Endpoints;
 /// <see cref="ReposRunsEndpoints"/> posture: each opens with the verbatim
 /// fail-closed null-tenant guard, and the bare-id fetch re-checks entity-level
 /// tenant ownership after load (defence-in-depth against id guessing, AC5/AC6).
+///
+/// <para>A person reads only documents of repositories they may read (<see cref="DocumentAccess"/>);
+/// any other document is answered as one that does not exist. The engine's service key reads all.</para>
 ///
 /// <para>Responses serialize through <see cref="DocumentJson.Options"/> so the
 /// wire contract (millisecond ISO timestamps, explicit property names) is
@@ -52,6 +57,8 @@ public static class DocumentEndpoints
         string issueId,
         IDocumentInstanceRepository repo,
         ITenantContext tc,
+        DocumentAccess access,
+        ClaimsPrincipal principal,
         CancellationToken ct,
         string? audience = null)
     {
@@ -68,9 +75,13 @@ public static class DocumentEndpoints
                     string.Join(", ", Enum.GetValues<ProseAudience>().Select(a => a.ToWire())) + ".",
             });
 
-        var rows = await repo.ListByIssueAsync(tenantId, issueId, audience, ct).ConfigureAwait(false);
-        var lineage = LineageAssembler.Assemble(issueId, rows);
-        return Results.Json(lineage, DocumentJson.Options, statusCode: StatusCodes.Status200OK);
+        return await DocumentAccess.AnswerAsync(async () =>
+        {
+            var rows = await repo.ListByIssueAsync(tenantId, issueId, audience, ct).ConfigureAwait(false);
+            var readable = await access.ReadableAsync(DocumentAccess.Viewer(principal), rows).ConfigureAwait(false);
+            var nameable = await access.NameableAsync(DocumentAccess.Viewer(principal), readable, repo, ct).ConfigureAwait(false);
+            return Results.Json(LineageAssembler.Assemble(issueId, readable, nameable), DocumentJson.Options, statusCode: StatusCodes.Status200OK);
+        }).ConfigureAwait(false);
     }
 
     // ─── GET /api/documents/issues/{issueId}/latest (AC4) ─────────────────────
@@ -84,15 +95,21 @@ public static class DocumentEndpoints
         string issueId,
         IDocumentInstanceRepository repo,
         ITenantContext tc,
+        DocumentAccess access,
+        ClaimsPrincipal principal,
         CancellationToken ct)
     {
         if (tc.TenantId is not Guid tenantId || tenantId == Guid.Empty)
             return Results.NotFound(new { error = "no_active_tenant" });
 
         issueId = FoldEncodedSlashes(issueId);
-        var rows = await repo.GetLatestAcceptedAsync(tenantId, issueId, ct).ConfigureAwait(false);
-        var latest = LineageAssembler.AssembleLatest(issueId, rows);
-        return Results.Json(latest, DocumentJson.Options, statusCode: StatusCodes.Status200OK);
+        return await DocumentAccess.AnswerAsync(async () =>
+        {
+            var rows = await repo.GetLatestAcceptedAsync(tenantId, issueId, ct).ConfigureAwait(false);
+            var readable = await access.ReadableAsync(DocumentAccess.Viewer(principal), rows).ConfigureAwait(false);
+            var nameable = await access.NameableAsync(DocumentAccess.Viewer(principal), readable, repo, ct).ConfigureAwait(false);
+            return Results.Json(LineageAssembler.AssembleLatest(issueId, readable, nameable), DocumentJson.Options, statusCode: StatusCodes.Status200OK);
+        }).ConfigureAwait(false);
     }
 
     // ─── GET /api/documents/{documentId} (AC5) ────────────────────────────────
@@ -105,16 +122,23 @@ public static class DocumentEndpoints
         Guid documentId,
         IDocumentInstanceRepository repo,
         ITenantContext tc,
+        DocumentAccess access,
+        ClaimsPrincipal principal,
         CancellationToken ct)
     {
         if (tc.TenantId is not Guid tenantId || tenantId == Guid.Empty)
             return Results.NotFound(new { error = "no_active_tenant" });
 
-        var row = await repo.GetByIdAsync(tenantId, documentId, ct).ConfigureAwait(false);
-        if (row is null || row.TenantId != tenantId)
-            return Results.NotFound(new { error = "document_not_found" });
+        return await DocumentAccess.AnswerAsync(async () =>
+        {
+            var row = await repo.GetByIdAsync(tenantId, documentId, ct).ConfigureAwait(false);
+            if (row is null || row.TenantId != tenantId
+                || !await access.CanReadAsync(DocumentAccess.Viewer(principal), row).ConfigureAwait(false))
+                return Results.NotFound(new { error = "document_not_found" });
 
-        return Results.Json(LineageAssembler.AssembleDocument(row), DocumentJson.Options, statusCode: StatusCodes.Status200OK);
+            var nameable = await access.NameableAsync(DocumentAccess.Viewer(principal), [row], repo, ct).ConfigureAwait(false);
+            return Results.Json(LineageAssembler.AssembleDocument(row, nameable), DocumentJson.Options, statusCode: StatusCodes.Status200OK);
+        }).ConfigureAwait(false);
     }
 
     // ─── POST /api/engine/documents (D6) ──────────────────────────────────────
@@ -149,11 +173,15 @@ public static class DocumentEndpoints
 
         try
         {
-            var row = await repo.InsertAsync(tenantId, envelope, req.CorrelatingEventId, ct)
+            var row = await repo.InsertAsync(tenantId, envelope, req.CorrelatingEventId, ct, RepositoryNames.Read(req.Repository))
                 .ConfigureAwait(false);
             return Results.Created(
                 $"/api/documents/{row.Id}",
                 new { id = row.Id, revision = row.Revision, status = row.Status });
+        }
+        catch (TammaError err) when (err.Code == DocumentInstanceRepository.AlreadyDecided)
+        {
+            return Results.Conflict(new { error = err.Code, detail = err.Message });
         }
         catch (TammaError err)
         {
@@ -198,7 +226,7 @@ public static class DocumentEndpoints
 /// the same canonical options; the tenant is asserted by the <c>X-Tenant-Id</c>
 /// header (never the body).
 /// </summary>
-public sealed record PersistDocumentRequest(string EnvelopeJson, Guid? CorrelatingEventId);
+public sealed record PersistDocumentRequest(string EnvelopeJson, Guid? CorrelatingEventId, string? Repository = null);
 
 /// <summary>Engine→API status-transition request (D6).</summary>
 public sealed record SetDocumentStatusRequest(string Status, Guid? CorrelatingEventId);

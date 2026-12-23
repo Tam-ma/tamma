@@ -101,7 +101,8 @@ internal static class OrchestratorTestHarness
         public List<int?> ResumeRounds { get; } = new();
         public List<(Guid TenantId, AgentConversationMessage Message)> SentToUsers { get; } = new();
 
-        public Mock<IEventRepository> Events { get; } = new();
+        /// <summary>The interface's own reads run too; they go through <c>QueryEventsAsync</c>.</summary>
+        public Mock<IEventRepository> Events { get; } = new() { CallBase = true };
         public Mock<IElsaWorkflowService> Elsa { get; } = new();
         public Mock<IDocumentInstanceRepository> Documents { get; } = new();
         public Mock<IPlatformResolver> Platforms { get; } = new();

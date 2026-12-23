@@ -492,6 +492,7 @@ builder.Services.AddScoped<Tamma.Api.Services.Access.ITaskAudienceResolver>(sp =
     sp.GetRequiredService<Tamma.Api.Services.Access.TaskAudienceResolver>());
 builder.Services.AddScoped<Tamma.Api.Services.Access.IRepoAccessEvaluator>(sp =>
     sp.GetRequiredService<Tamma.Api.Services.Access.TaskAudienceResolver>());
+builder.Services.AddScoped<Tamma.Api.Services.Access.DocumentAccess>();
 builder.Services.AddScoped<Tamma.Api.Services.Access.TeamService>();
 builder.Services.AddScoped<Tamma.Api.Services.Access.RepoAccessService>();
 builder.Services.AddScoped<Tamma.Api.Services.Access.IWorkflowInitiationAuthorizer,

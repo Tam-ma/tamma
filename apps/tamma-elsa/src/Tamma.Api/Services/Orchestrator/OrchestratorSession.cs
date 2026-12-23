@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Tamma.Activities.LlmCall.Models;
+using Tamma.Api.Services.Orchestrator.Tools;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Core.Redaction;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Services.Orchestrator;
@@ -57,8 +59,8 @@ public sealed class OrchestratorSession
         => $"[{name}]\n{DataMark}\n{PromptStoreService.EscapeBlockClosers(text)}\n[/{name}]";
 
     /// <summary>The recent events as a message; null without any.</summary>
-    internal ConversationMessage? BootstrapMessage() => string.IsNullOrWhiteSpace(BootstrapContext) ? null
-        : new ConversationMessage { Role = "user", Content = DataBlock(RecentEvents, BootstrapContext) };
+    internal static ConversationMessage? RecentEventsMessage(string? context) => string.IsNullOrWhiteSpace(context) ? null
+        : new ConversationMessage { Role = "user", Content = DataBlock(RecentEvents, context) };
 
     /// <summary>The start of a transcript, which shortening keeps: the system prompt, the recent events, a handoff and earlier digests.</summary>
     private static bool IsOpening(ConversationMessage m)
@@ -91,38 +93,36 @@ public sealed class OrchestratorSession
     {
         ArgumentNullException.ThrowIfNull(events);
 
+        BootstrapContext = await RecentEventsAsync(async (prefix, limit) => (await events.QueryEventsAsync(
+            TenantId, type: prefix, typeIsPrefix: true, correlationId: null, actor: null, from: null, to: null,
+            cursor: null, limit: limit, includeTotal: false).ConfigureAwait(false)).Events, maxEvents).ConfigureAwait(false);
+        if (RecentEventsMessage(BootstrapContext) is not { } message)
+            return false;
+
+        lock (_gate)
+        {
+            _messages.Add(message);
+        }
+
+        return true;
+    }
+
+    /// <summary>The recent events a session or a person's chat starts with, as text; null without any.</summary>
+    internal static async Task<string?> RecentEventsAsync(
+        Func<string, int, Task<IReadOnlyList<Tamma.Data.Entities.DomainEvent>>> read, int maxEvents = 40)
+    {
         var recent = new List<string>();
         foreach (var prefix in new[] { "ORCHESTRATOR.", "APPROVAL.", "ESCALATION.", "DOCUMENT." })
         {
-            var (rows, _) = await events.QueryEventsAsync(
-                TenantId,
-                type: prefix,
-                typeIsPrefix: true,
-                correlationId: null,
-                actor: null,
-                from: null,
-                to: null,
-                cursor: null,
-                limit: Math.Max(5, maxEvents / 4),
-                includeTotal: false).ConfigureAwait(false);
-
-            foreach (var r in rows)
+            foreach (var r in await read(prefix, Math.Max(5, maxEvents / 4)).ConfigureAwait(false))
             {
-                var summary = r.Data is { Length: > 160 } d ? d[..160] + "..." : r.Data ?? "{}";
+                var summary = OrchestratorToolRefs.Clip(CredentialRedactor.RedactJsonStrings(r.Data) ?? "{}", 160);
                 recent.Add($"[{r.CreatedAt:O}] {r.Type} (seq={r.SequenceNumber}): {summary}");
             }
         }
 
-        if (recent.Count == 0)
-            return false;
-
-        BootstrapContext = "Re-hydrated recent tenant stream context:\n" + string.Join("\n", recent.Take(maxEvents));
-        lock (_gate)
-        {
-            _messages.Add(BootstrapMessage()!);
-        }
-
-        return true;
+        return recent.Count == 0 ? null
+            : "Re-hydrated recent tenant stream context:\n" + string.Join("\n", recent.Take(maxEvents));
     }
 
     /// <summary>Puts the handoff message after the opening messages, replacing an older one.</summary>

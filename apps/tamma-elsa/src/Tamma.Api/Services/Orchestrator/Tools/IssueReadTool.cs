@@ -54,68 +54,61 @@ public sealed class IssueReadTool : IPrincipalScopedToolExecutor
         CancellationToken cancellationToken = default)
     {
         var sw = Stopwatch.StartNew();
-        try
+        if (_ctx.TenantId is null || _ctx.TenantId == Guid.Empty)
+            return Fail(toolCallId, sw, "issue_read requires a non-empty tenant scope.");
+
+        if (string.IsNullOrWhiteSpace(argumentsJson))
+            return Fail(toolCallId, sw, "owner and repo are required.");
+
+        using var doc = JsonDocument.Parse(argumentsJson);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            return Fail(toolCallId, sw, "Arguments must be a JSON object.");
+
+        var root = doc.RootElement;
+        var owner = root.TryGetProperty("owner", out var oEl) && oEl.ValueKind == JsonValueKind.String ? oEl.GetString()?.Trim() : null;
+        var repo = root.TryGetProperty("repo", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString()?.Trim() : null;
+        if (string.IsNullOrWhiteSpace(owner) || string.IsNullOrWhiteSpace(repo))
+            return Fail(toolCallId, sw, "Both 'owner' and 'repo' are required.");
+
+        var repoFullName = $"{owner}/{repo}";
+        if (_ctx.ActingUserId is { } actingUser)
         {
-            if (_ctx.TenantId is null || _ctx.TenantId == Guid.Empty)
-                return Fail(toolCallId, sw, "issue_read requires a non-empty tenant scope.");
+            var accessLevel = _repoAccess is null ? null : await _repoAccess.GetEffectiveAccessLevelAsync(
+                actingUser, _ctx.TenantId.Value, repositoryId: null, repoFullName,
+                cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(accessLevel))
+                return Fail(toolCallId, sw, $"Access denied: acting user lacks read access to '{repoFullName}'.");
+        }
 
-            if (string.IsNullOrWhiteSpace(argumentsJson))
-                return Fail(toolCallId, sw, "owner and repo are required.");
+        var driver = await _platforms.ResolveForTenantAsync(_ctx.TenantId.Value, cancellationToken)
+            .ConfigureAwait(false);
+        if (driver is null)
+            return Fail(toolCallId, sw, "No git platform installation is configured for this tenant.");
 
-            using var doc = JsonDocument.Parse(argumentsJson);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                return Fail(toolCallId, sw, "Arguments must be a JSON object.");
-
-            var root = doc.RootElement;
-            var owner = root.TryGetProperty("owner", out var oEl) && oEl.ValueKind == JsonValueKind.String ? oEl.GetString()?.Trim() : null;
-            var repo = root.TryGetProperty("repo", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString()?.Trim() : null;
-            if (string.IsNullOrWhiteSpace(owner) || string.IsNullOrWhiteSpace(repo))
-                return Fail(toolCallId, sw, "Both 'owner' and 'repo' are required.");
-
-            var repoFullName = $"{owner}/{repo}";
-            if (_ctx.ActingUserId is { } actingUser && _repoAccess is not null)
-            {
-                var accessLevel = await _repoAccess.GetEffectiveAccessLevelAsync(
-                    actingUser, _ctx.TenantId.Value, repositoryId: null, repoFullName,
-                    cancellationToken).ConfigureAwait(false);
-                if (string.IsNullOrEmpty(accessLevel))
-                    return Fail(toolCallId, sw, $"Access denied: acting user lacks read access to '{repoFullName}'.");
-            }
-
-            var driver = await _platforms.ResolveForTenantAsync(_ctx.TenantId.Value, cancellationToken)
+        if (root.TryGetProperty("prNumber", out var prEl) && prEl.TryGetInt32(out var prNum) && prNum > 0)
+        {
+            var prRes = await driver.Client.GetPullRequestAsync(
+                owner, repo, prNum.ToString(System.Globalization.CultureInfo.InvariantCulture), cancellationToken)
                 .ConfigureAwait(false);
-            if (driver is null)
-                return Fail(toolCallId, sw, "No git platform installation is configured for this tenant.");
-
-            if (root.TryGetProperty("prNumber", out var prEl) && prEl.TryGetInt32(out var prNum) && prNum > 0)
+            return prRes switch
             {
-                var prRes = await driver.Client.GetPullRequestAsync(
-                    owner, repo, prNum.ToString(System.Globalization.CultureInfo.InvariantCulture), cancellationToken)
-                    .ConfigureAwait(false);
-                return prRes switch
-                {
-                    PlatformResult<PullRequest>.Ok(var value) =>
-                        new ToolExecutionResult(toolCallId, ToolName, true, JsonSerializer.Serialize(value), sw.ElapsedMilliseconds),
-                    PlatformResult<PullRequest>.Failed(var err) =>
-                        Fail(toolCallId, sw, $"Failed to read PR #{prNum} on '{repoFullName}': {err}"),
-                    _ => Fail(toolCallId, sw, $"Failed to read PR #{prNum} on '{repoFullName}': platform service unavailable."),
-                };
-            }
-
-            var repoRes = await driver.Client.GetRepoAsync(owner, repo, cancellationToken).ConfigureAwait(false);
-            return repoRes switch
-            {
-                PlatformResult<Repo>.Ok(var value) =>
+                PlatformResult<PullRequest>.Ok(var value) =>
                     new ToolExecutionResult(toolCallId, ToolName, true, JsonSerializer.Serialize(value), sw.ElapsedMilliseconds),
-                PlatformResult<Repo>.Failed(var err) =>
-                    Fail(toolCallId, sw, $"Failed to read repository '{repoFullName}': {err}"),
-                _ => Fail(toolCallId, sw, $"Failed to read repository '{repoFullName}': platform service unavailable."),
+                PlatformResult<PullRequest>.Failed(var err) =>
+                    Fail(toolCallId, sw, $"Failed to read PR #{prNum} on '{repoFullName}': {err}"),
+                _ => Fail(toolCallId, sw, $"Failed to read PR #{prNum} on '{repoFullName}': platform service unavailable."),
             };
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+
+        var repoRes = await driver.Client.GetRepoAsync(owner, repo, cancellationToken).ConfigureAwait(false);
+        return repoRes switch
         {
-            return Fail(toolCallId, sw, $"issue_read failed: {ex.Message}");
-        }
+            PlatformResult<Repo>.Ok(var value) =>
+                new ToolExecutionResult(toolCallId, ToolName, true, JsonSerializer.Serialize(value), sw.ElapsedMilliseconds),
+            PlatformResult<Repo>.Failed(var err) =>
+                Fail(toolCallId, sw, $"Failed to read repository '{repoFullName}': {err}"),
+            _ => Fail(toolCallId, sw, $"Failed to read repository '{repoFullName}': platform service unavailable."),
+        };
     }
 
     private ToolExecutionResult Fail(string toolCallId, Stopwatch sw, string msg) =>

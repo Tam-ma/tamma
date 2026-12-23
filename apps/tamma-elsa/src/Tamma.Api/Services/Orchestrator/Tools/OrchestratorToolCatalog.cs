@@ -71,11 +71,15 @@ public static class OrchestratorToolCatalog
 
         var rulesTool = deps.AcceptanceRulesToolFactory.Create(tenantId: context.TenantId);
 
+        // With no access service the tools read nothing for a person.
+        var documentAccess = deps.AudienceResolver is null ? null : new DocumentAccess(deps.AudienceResolver, deps.Events);
+        var eventAccess = deps.RepoAccessEvaluator is null ? null : new EventAccess(deps.RepoAccessEvaluator, deps.Events);
+
         var tools = new IToolExecutor[]
         {
             new GitReadTool(context, deps.Platforms, deps.RepoAccessEvaluator),
-            new EventStoreQueryTool(context, deps.Events),
-            new LogSearchTool(context, deps.Events, deps.Diagnostics),
+            new EventStoreQueryTool(context, deps.Events, eventAccess),
+            new LogSearchTool(context, deps.Events, deps.Diagnostics, eventAccess),
             new WorkflowControlTool(
                 context,
                 deps.Elsa,
@@ -85,9 +89,12 @@ public static class OrchestratorToolCatalog
                 deps.TaskAssignment,
                 deps.RepoAuthorizer,
                 deps.Events,
-                deps.AuditLogger),
-            new DocumentGetTool(context, deps.Documents, deps.AudienceResolver),
-            new DocumentLineageTool(context, deps.Documents, deps.AudienceResolver),
+                deps.AuditLogger,
+                eventAccess,
+                documentAccess,
+                deps.Documents),
+            new DocumentGetTool(context, deps.Documents, documentAccess),
+            new DocumentLineageTool(context, deps.Documents, documentAccess),
             new KbSearchTool(),
             new RagQueryTool(),
             rulesTool,

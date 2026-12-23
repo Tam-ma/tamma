@@ -44,6 +44,9 @@ public class PersistDocumentInstanceActivity : Activity
     [Input(Description = "Pre-minted correlating DOCUMENT.* event id (Guid string) — the AC7 linkage")]
     public Input<string?> CorrelatingEventId { get; set; } = new((string?)null);
 
+    [Input(Description = "Full name of the repository the document is about (owner/repo), when there is one")]
+    public Input<string?> Repository { get; set; } = new((string?)null);
+
     [Input(Description = "Tenant id (X-Tenant-Id) the store row is scoped to")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
 
@@ -86,7 +89,7 @@ public class PersistDocumentInstanceActivity : Activity
         {
             await client
                 .PersistDocumentAsync(
-                    new PersistDocumentRequest(envelopeJson, correlatingEventId),
+                    new PersistDocumentRequest(envelopeJson, correlatingEventId, Repository.GetOrDefault(context)),
                     tenantId,
                     context.CancellationToken)
                 .ConfigureAwait(false);

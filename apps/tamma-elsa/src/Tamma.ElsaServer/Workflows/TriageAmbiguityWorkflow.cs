@@ -83,6 +83,7 @@ public class TriageAmbiguityWorkflow : WorkflowBase
             Input = new(ctx => new Dictionary<string, object>
             {
                 ["issueId"] = issueId.Get(ctx) ?? "",
+                ["repository"] = repository.Get(ctx) ?? "",
                 ["requirement"] = itemJson.Get(ctx) ?? "",
                 ["context"] = contextJson.Get(ctx) ?? "",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",

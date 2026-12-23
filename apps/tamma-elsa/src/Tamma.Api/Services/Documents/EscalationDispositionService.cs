@@ -94,7 +94,7 @@ public sealed class EscalationDispositionService
         var tags = CopyTags(trigger, "issueId", "documentId", "documentType", "correlationId");
         tags["escalationId"] = escalationId;
         if (tenantId is not null) tags["tenantId"] = tenantId.Value.ToString("D");
-        if (TaskInboxProjection.ExtractRepoKey(TagValue(trigger, "issueId")) is { } repository) tags["repository"] = repository;
+        if (Access.RepositoryNames.InIssue(TagValue(trigger, "issueId")) is { } repository) tags["repository"] = repository;
 
         var data = new Dictionary<string, object?>
         {
