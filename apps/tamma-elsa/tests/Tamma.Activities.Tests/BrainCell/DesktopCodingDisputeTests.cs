@@ -752,6 +752,31 @@ public class DesktopCodingDisputeTests
     }
 
     [Test]
+    public void The_persons_install_choice_sends_the_work_back_to_the_same_stage()
+    {
+        foreach (var child in new[] { false, true })
+        {
+            var s = Ended(InFlow("tool_missing", child, install: true), "install_requested", person: true);
+            (s.Stage, s.PendingWait, s.IsTerminal, s.Attempts[P.Green]).Should().Be((P.Green, null, false, 1));
+            var step = P.StepFor(s);
+            step.Brief.Should().Contain("install_requested").And.Contain("action levels");
+            step.Refusal!.DisputeAllowed.Should().BeFalse();
+            s.RefusalEvents.Should().ContainSingle(e => e.Kind == "routed" && e.Reason == "same_stage").Which.Data["result"].Should().Be("install_requested");
+        }
+    }
+
+    /// <summary>Not the person's own choice, a flow version below engine 23, or the other flow: no reason to install anything.</summary>
+    [TestCase("tool_missing", true, false)]
+    [TestCase("tool_missing", false, true)]
+    [TestCase("requirement_unclear", true, true)]
+    public void Any_other_install_request_leaves_the_refusal_standing(string outcome, bool install, bool person)
+    {
+        var s = Ended(InFlow(outcome, install: install), "install_requested", person);
+        (s.Stage, s.PendingWait, s.Attempts[P.Green]).Should().Be((P.Green, null, 1));
+        P.StepFor(s).Brief.Should().NotContain("install_requested");
+    }
+
+    [Test]
     public void Without_the_capability_or_the_route_the_outcome_is_the_persons()
     {
         foreach (var s in new[]
@@ -921,8 +946,8 @@ public class DesktopCodingDisputeTests
         => DisputeWith(Edited(s), outcome == "tool_missing" ? Missing(fact ?? D.CommandNotFound)
             : Check(D.Upheld, new[] { new RefusalFact { Code = D.DocMatch, Kind = "requirement", ExpectedSha256 = PlanSha, ObservedSha256 = PlanSha }, Fact(D.TestFailed) }, All), claim: claim);
 
-    private static DesktopCodingState InFlow(string outcome, bool child = false)
-        => Answer(AskedFor(outcome, AtGreen(child: child, routes: FlowRoutes, flows: true)), outcome, by: DesktopLoopSettle.ByOrchestrator);
+    private static DesktopCodingState InFlow(string outcome, bool child = false, bool install = false)
+        => Answer(AskedFor(outcome, AtGreen(child: child, routes: FlowRoutes, flows: true, install: install)), outcome, by: DesktopLoopSettle.ByOrchestrator);
 
     /// <summary>What the bridge resumes with: the code comes from the cell's own record of the child; without one nothing started.</summary>
     private static DesktopCodingState Ended(DesktopCodingState s, string? result, bool person = false)
@@ -935,9 +960,9 @@ public class DesktopCodingDisputeTests
         D.RefusalWrong, D.RefusalAgreed, D.RealBug, D.TestsChange, D.DesignChange, D.RequirementUnclear, D.ToolMissing, D.Unsettled,
     };
 
-    private static DesktopCodingState AtGreen(bool child = false, bool capability = true, string? routes = AllRoutes, string instance = "inst-1", bool flows = false)
+    private static DesktopCodingState AtGreen(bool child = false, bool capability = true, string? routes = AllRoutes, string instance = "inst-1", bool flows = false, bool install = false)
         => P.Initial(BrainCellWire.Serialize(new IssueContext { Title = "Add CSV export", Summary = "Export orders." }), child, "v2",
-                redTestsEditedSupported: true, refusalRoutes: routes, refusalDisputeSupported: capability, instanceId: instance, refusalFlowsSupported: flows, runId: "run-1")
+                redTestsEditedSupported: true, refusalRoutes: routes, refusalDisputeSupported: capability, instanceId: instance, refusalFlowsSupported: flows, runId: "run-1", missingToolRulesSupported: install)
             with { Stage = P.Green, RedTestsSha256 = RedSha, TestsWritten = 4, RedTestsFailed = 4, Documents = new[] { new DesktopDocumentRef("plan", PlanSha, 5) } };
 
     private static DesktopCodingState Send(DesktopCodingState s, StepReceipt receipt)

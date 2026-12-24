@@ -550,6 +550,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (needs.RefusalFlows && properties.ContainsKey(PropRefusalDispute))
             {
                 input[DesktopStepMailbox.InputRefusalFlowsSupported] = true;
+                if (HasMissingToolRules(flow)) input[DesktopStepMailbox.InputMissingToolRulesSupported] = true;
                 properties[PropRefusalFlows] = "true";
             }
             if (needs.CallCapabilities is { } callCapabilities) properties[PropCallCapabilities] = string.Join(' ', callCapabilities);
@@ -2183,6 +2184,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (PropString(parentState, PropRefusalFlows) == "true" && level < BrainFlowSubflows.MaxDepth)
         {
             childInput[DesktopStepMailbox.InputRefusalFlowsSupported] = true;
+            if (pin is { MissingToolRules: true }) childInput[DesktopStepMailbox.InputMissingToolRulesSupported] = true;
             childFlow[PropRefusalFlows] = "true";
         }
         if (pin is not null)
@@ -2675,7 +2677,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // Neither the flow nor one below it changes something each time it runs. Not known for a run started before engine 20.
         [property: JsonPropertyName("repeatable"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Repeatable = false,
         // Only a disputed refusal starts it, so what it needs of the client is not needed to start the run.
-        [property: JsonPropertyName("refusal_flow"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RefusalFlow = false);
+        [property: JsonPropertyName("refusal_flow"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RefusalFlow = false,
+        // Of this flow alone: a person's choice to install a missing tool counts in it.
+        [property: JsonPropertyName("missing_tool_rules"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool MissingToolRules = false);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -2731,10 +2735,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 TearsDownPreview(sub) || below.Values.Any(s => s.PreviewTeardown),
                 CallCapabilitiesOf(sub, below.Values),
                 FactsOf(sub)?.Spec is { } subSpec && !CatalogFlowPolicy.HasRepeatedChanges(subSpec) && all.Values.All(s => s.Repeatable),
-                ofRefusal);
+                ofRefusal,
+                HasMissingToolRules(sub));
         }
         return (pins, null);
     }
+
+    /// <summary>By the engine the version itself declares: what a flow below it needs does not change its rules.</summary>
+    private bool HasMissingToolRules(ResolvedFlow flow)
+        => flow.RequiresEngine >= BrainEngine.CodedRulesIntroduced[BrainEngine.RuleInstallRequested]
+           && FactsOf(flow)?.RefusalFlows?.Contains(DesktopRefusals.ToolAvailability) == true;
 
     private BrainFlowFacts? FactsOf(ResolvedFlow flow) => flow.File is { } file ? _flowStore.FactsOf(file) : null;
 

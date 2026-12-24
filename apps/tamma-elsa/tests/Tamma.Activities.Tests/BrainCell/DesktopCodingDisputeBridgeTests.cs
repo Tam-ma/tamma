@@ -383,7 +383,7 @@ public class DesktopCodingDisputeBridgeTests
     private static readonly List<string> WithFlows = Capable.Append("refusal_flows").ToList();
 
     /// <summary>Made up: one step whose result is how the flow ends, or a question first. After <c>ask_next</c> a second step says how it ends.</summary>
-    private static BrainFlowFile Made(string id, string codes, string inputs, string stop = "complete")
+    private static BrainFlowFile Made(string id, string codes, string inputs, string stop = "complete", int engine = 22)
     {
         var all = codes.Split(' ');
         JsonObject End(string code) => new() { ["end"] = code };
@@ -416,15 +416,17 @@ public class DesktopCodingDisputeBridgeTests
             inputs = inputs.Split(' ').Select(i => new { name = i, meaning = "Made up.", required = true }),
             outputs = new[] { new { name = "result", meaning = "How it ended.", codes = all } },
         });
-        return SampleSubFlows.File(id, spec.ToJsonString(), contract, change: json => json["requires"]!["engine"] = ">=22");
+        return SampleSubFlows.File(id, spec.ToJsonString(), contract, change: json => json["requires"]!["engine"] = $">={engine}");
     }
 
     private static BrainFlowFile Tool(string stop = "complete") => Made(ToolFlow, "available alternative not_available proceed_without stopped_by_person", "tool why needed_for checks from_run_id missing_code", stop);
+    /// <summary>The same at engine 23, where the choice at <c>ask</c> is to install the tool.</summary>
+    private static BrainFlowFile InstallTool(string stop = "complete") => Made(ToolFlow, "available stopped_by_person install_requested", "tool why needed_for checks from_run_id missing_code", stop, engine: 23);
     private static BrainFlowFile Question() => Made(QuestionFlow, "answered declined", "question_code question subject_refs from_run_id");
 
-    private static BrainFlowFile CodingWithFlows()
+    private static BrainFlowFile CodingWithFlows(int engine = 22)
     {
-        var coding = CodingWithRoutes(FlowRoutes);
+        var coding = CodingWithRoutes(FlowRoutes, engine);
         var root = JsonNode.Parse(coding.Json)!;
         var flows = root["requires"]!["flows"] as JsonObject ?? new JsonObject();
         root["requires"]!["flows"] = flows;
@@ -432,8 +434,10 @@ public class DesktopCodingDisputeBridgeTests
         return BrainFlowCatalog.Parse(root.ToJsonString(), coding.Path);
     }
 
-    private Task SeedFlowsAsync(params BrainFlowFile[] children)
-        => SampleFlowCell.SeedAsync(_provider, SampleFlowCell.Flows.Where(f => f.FlowId != P.WorkflowId).Append(CodingWithFlows()).Concat(children).ToArray());
+    private Task SeedFlowsAsync(params BrainFlowFile[] children) => SeedFlowsAsync(22, children);
+
+    private Task SeedFlowsAsync(int codingEngine, params BrainFlowFile[] children)
+        => SampleFlowCell.SeedAsync(_provider, SampleFlowCell.Flows.Where(f => f.FlowId != P.WorkflowId).Append(CodingWithFlows(codingEngine)).Concat(children).ToArray());
 
     private void SwitchOff(string id)
     {
@@ -555,21 +559,54 @@ public class DesktopCodingDisputeBridgeTests
         else Execute(r, P.Green);
     }
 
-    /// <summary>The person answered the first question; the second ran out, and that is what ended the flow.</summary>
-    [Test]
-    public async Task A_question_that_runs_out_after_the_persons_answer_is_no_stop_of_theirs()
+    /// <summary>
+    /// Only the person's own choice to install counts, and only for a coding version that needs engine 23 itself: here the tool flow needs it in every case.
+    /// </summary>
+    [TestCase(23, "ask", "yes", AnsweredBy.User, null, true)]
+    [TestCase(23, null, null, null, "look", false)]
+    [TestCase(23, "ask_next", "on", AnsweredBy.User, "close", false)]
+    [TestCase(23, "ask_next", "on", AnsweredBy.Auto, "close", false)]
+    [TestCase(22, "ask", "yes", AnsweredBy.User, null, false)]
+    public async Task An_install_goes_back_to_the_stage_only_when_the_person_chose_it(int engine, string? question, string? choice, AnsweredBy? by, string? endedAt, bool noted)
     {
-        await SeedFlowsAsync(Tool(stop: "escalate"), Question());
+        foreach (var child in new[] { false, true })
+        {
+            await SeedFlowsAsync(engine, InstallTool(), Question());
+            var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(WithFlows)).Child : await GreenAsync());
+            var at = At(Spawned(r));
+            if (question is not null)
+            {
+                at = await NextAsync(at, "look", Look(question));
+                // A choice that ends the flow is never the Orchestrator's.
+                if (endedAt is null) (await AnswerAsync(at, choice!, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+                at = Value(await AnswerAsync(at, choice!, by!.Value));
+            }
+            if (endedAt is not null) await NextAsync(at, endedAt, Look("install_requested"));
+            DesktopStepMailbox.Read((await StoredAsync(at.ElsaInstanceId)).Properties[DesktopStepMailbox.DirectiveProperty])!.FlowOutcome.Should().Be("install_requested");
+            r = Value(await JoinAsync(r, at.ElsaInstanceId, ChildOutcome.Completed));
+            var step = Execute(r, P.Green);
+            step.Brief!.Contains("install_requested").Should().Be(noted);
+            step.Refusal!.DisputeAllowed.Should().BeFalse();
+            Execute(await NextAsync(r, P.Green, Passing(P.Green, 41)), P.Refactor);
+        }
+    }
+
+    /// <summary>The person answered the first question; the second ran out, and that is what ended the flow.</summary>
+    [TestCase("stopped_by_person")]
+    [TestCase("install_requested")]
+    public async Task A_question_that_runs_out_after_the_persons_answer_is_no_choice_of_theirs(string code)
+    {
+        await SeedFlowsAsync(23, code == "install_requested" ? InstallTool(stop: "escalate") : Tool(stop: "escalate"), Question());
         var r = await ToolMissingAsync(await GreenAsync());
         var second = Value(await AnswerAsync(await NextAsync(At(Spawned(r)), "look", Look("ask_twice")), "on", AnsweredBy.User));
         _time.Ahead = TimeSpan.FromDays(400);
         // Too late, so this answer is not one.
         await AnswerAsync(second, "approve", AnsweredBy.User);
         var ended = await StoredAsync(second.ElsaInstanceId);
-        DesktopStepMailbox.Read(ended.Properties[DesktopStepMailbox.DirectiveProperty])!.FlowOutcome.Should().Be("stopped_by_person");
+        DesktopStepMailbox.Read(ended.Properties[DesktopStepMailbox.DirectiveProperty])!.FlowOutcome.Should().Be(code);
         DesktopEventLedger.ReadEvents(ended).Should().Contain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
         _time.Ahead = TimeSpan.Zero;
-        Execute(Value(await JoinAsync(r, second.ElsaInstanceId, ChildOutcome.Escalated)), P.Green);
+        Execute(Value(await JoinAsync(r, second.ElsaInstanceId, ChildOutcome.Escalated)), P.Green).Brief.Should().NotContain(code);
     }
 
     /// <summary>A coding child starts only its refusal flows, so what else its version lists does not stop the issue run, as before.</summary>

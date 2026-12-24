@@ -210,6 +210,9 @@ public static class BrainEngine
     /// <summary>Two outcomes of a disputed refusal can start a flow (<c>refusal_flow</c>).</summary>
     public const string RuleRefusalFlows = "desktop-coding refusal_flow";
 
+    /// <summary>The flow about a missing tool can end with the person's choice to install it (<c>install_requested</c>).</summary>
+    public const string RuleInstallRequested = "desktop-coding install_requested";
+
     /// <summary>
     /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
     /// a version of the flow that counts on the rule declares the engine.
@@ -223,6 +226,7 @@ public static class BrainEngine
         [RuleRefusals] = 21,
         [RuleRefusalDispute] = 22,
         [RuleRefusalFlows] = 22,
+        [RuleInstallRequested] = 23,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>

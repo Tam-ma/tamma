@@ -507,6 +507,9 @@ public static partial class DesktopCodingPolicy
             (DesktopRefusals.ToolAvailability, DesktopRefusals.Available) => "The missing tool was looked into (available): it can be used. Go on with it.",
             (DesktopRefusals.ToolAvailability, DesktopRefusals.Alternative) => "The missing tool was looked into (alternative): use the other tool that was named.",
             (DesktopRefusals.ToolAvailability, DesktopRefusals.ProceedWithout) => "The missing tool was looked into (proceed_without): go on without the checks that need it.",
+            // Only on the person's own choice: a step or the Orchestrator that says so changes nothing.
+            (DesktopRefusals.ToolAvailability, DesktopRefusals.InstallRequested) when s.MissingToolRulesSupported && EndedByPerson(childResultsJson)
+                => "The person chose to install the missing tool (install_requested). Install it the way they chose, as a normal action under the run's action levels, then go on with it.",
             _ => null,
         };
         // The flow alone cannot say that a person stopped it: the cell has to have it on record that their choice ended it.

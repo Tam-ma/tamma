@@ -372,6 +372,9 @@
       "inputs_added": [],
       "spec_fields_added": [
         "stages.routes.accepts_open_findings"
+      ],
+      "coded_rules_added": [
+        "desktop-coding install_requested"
       ]
     }
   ],

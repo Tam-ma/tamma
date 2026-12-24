@@ -80,6 +80,9 @@ public static class DesktopStepMailbox
     /// <summary>Workflow input: true when the run can start the flows of <c>refusalRoutes</c> (absent otherwise).</summary>
     public const string InputRefusalFlowsSupported = "refusalFlowsSupported";
 
+    /// <summary>Workflow input: true when the flow version needs engine 23, so a person's choice to install a missing tool counts (absent otherwise).</summary>
+    public const string InputMissingToolRulesSupported = "missingToolRulesSupported";
+
     /// <summary>Workflow input of <c>desktop-debug</c>: the wire <c>measured_failure</c> it was handed (absent otherwise).</summary>
     public const string InputMeasuredFailure = "measuredFailureJson";
 

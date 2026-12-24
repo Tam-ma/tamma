@@ -172,6 +172,9 @@ public sealed record DesktopCodingState
     /// <summary>The client declared <see cref="BrainCellCapabilities.RefusalFlows"/>, has not taken it back, and the run may start another level.</summary>
     public bool RefusalFlowsSupported { get; init; }
 
+    /// <summary>The flow version needs engine 23, which brought <see cref="DesktopRefusals.InstallRequested"/>.</summary>
+    public bool MissingToolRulesSupported { get; init; }
+
     /// <summary>The id of the client's run, for the flows a refusal starts.</summary>
     public string? RunId { get; init; }
 
@@ -482,7 +485,8 @@ public static partial class DesktopCodingPolicy
         bool refusalDisputeSupported = false,
         string? instanceId = null,
         bool refusalFlowsSupported = false,
-        string? runId = null)
+        string? runId = null,
+        bool missingToolRulesSupported = false)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
@@ -499,6 +503,7 @@ public static partial class DesktopCodingPolicy
             RefusalRoutes = refusalDisputeSupported ? DesktopRefusals.ReadRoutes(refusalRoutes) : null,
             RefusalDisputeSupported = refusalDisputeSupported,
             RefusalFlowsSupported = refusalDisputeSupported && refusalFlowsSupported,
+            MissingToolRulesSupported = refusalFlowsSupported && missingToolRulesSupported,
             RunId = refusalFlowsSupported ? runId : null,
             InstanceKey = refusalDisputeSupported ? DesktopRefusals.HashOf(instanceId ?? string.Empty)[..16] : null,
             MaxGreenAttempts = Math.Clamp(maxGreenAttempts <= 0 ? DefaultMaxGreenAttempts : maxGreenAttempts, 1, 10),

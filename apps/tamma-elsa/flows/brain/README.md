@@ -181,6 +181,9 @@ work goes on. Without it, or for a client without `refusal_dispute`, a refusal c
   (`invalid_refusal_routes`).
 - `requirement-question` and `tool-availability` must also be in `requires.flows`, or the version is refused with the same code. So publish and
   switch them on before a `desktop-coding` version that routes to them. `desktop-debug` is not a child, so it is not listed.
+- From engine 23, `tool-availability` can end with `install_requested`: the person chose to install the tool. The work goes back to the
+  same stage and its agent installs the tool, under the run's action levels. Tamma never installs one on its own. It counts only when the
+  person's choice itself ends the flow, and only in a `desktop-coding` version that declares engine 23. In an older one the refusal stands.
 
 The rules of a dispute are in [the bridge document](../../../../docs/architecture/brain-cell-bridge.md#a-refusal-can-be-disputed-engine-22).
 

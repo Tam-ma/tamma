@@ -534,10 +534,13 @@ outcome to them. Otherwise the outcome is the person's, and the coding run still
 | `requirement-question` | `question_code` (`requirement_unclear`, `requirement_conflict`), `from_run_id` | `answered` | Back to the same stage, with the code in the note. |
 | | | `declined` | The refusal stands. |
 | `tool-availability` | `needed_for` (the refused stage), `missing_code` (`exit_127`, `unavailable_check`), `from_run_id` | `available`, `alternative`, `proceed_without` | Back to the same stage, with the code in the note. |
+| | | `install_requested` (engine 23) | Back to the same stage, with the code and the instruction to install the tool in the note, but only when the person's choice itself ended that child, as for `stopped_by_person`. Otherwise the refusal stands. |
 | | | `not_available` | `refusal_disputed` again, and only the person answers. |
 | | | `stopped_by_person` | The run escalates with `refusal_disputed`, but only when the person's choice itself ended that child, by the cell's own record. After a step or an expired question in between, or an answer by the Orchestrator, the refusal stands. |
 
-- The inputs are codes. The client adds the question, the tool and the reason from its own store.
+- The inputs are codes. The client adds the rest from its own store: `question`, `subject_refs[]` and `options[]` for `requirement-question`; `tool`, `why` and `checks[]` for `tool-availability`.
+- Tamma never installs a tool on its own. On the person's choice to install it, the agent of the stage does so as a normal action, under the run's action levels. The cell and the flow install nothing. Which tool and how it is installed stay on the computer.
+- `install_requested` counts only in a run of a coding version that itself needs engine 23. In an older one the refusal stands.
 - A child that fails, runs out of time, is cancelled or ends with another result leaves the refusal standing: a normal retry of the stage. None of this costs another attempt. The coding run's own deadline still ends it with `wait_expired`.
 - Each flow starts at most once per stage, code and subject. After that the outcome is the person's.
 - The flows are in `requires.flows` of the coding version and are pinned at its start, so a missing or switched-off one refuses the start, like any other required flow.

@@ -148,6 +148,8 @@ public static partial class DesktopRefusals
     public const string ProceedWithout = "proceed_without";
     public const string NotAvailable = "not_available";
     public const string StoppedByPerson = "stopped_by_person";
+    /// <summary>The person chose to install the tool. The agent of the stage does it, under the run's action levels; the cell installs nothing.</summary>
+    public const string InstallRequested = "install_requested";
 
     /// <summary>Why a tool counts as missing, from the measured facts.</summary>
     public const string MissingExit127 = "exit_127";
