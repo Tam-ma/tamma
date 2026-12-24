@@ -140,7 +140,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 23) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 24) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -292,7 +292,7 @@ Ids match `^[a-z][a-z0-9_-]{0,31}$`.
 
 `depth_limit` is for stages that run another flow, and `hash_changed` for stages that match a hash (both
 below). An end can also name a `next_flow` (engine 10). A `goto` or an `end` that a person picks can say
-`accepts_open_findings` (engine 23, below).
+`accepts_open_findings` (engine 23, below). A commit stage can also have a route for `nothing_to_do` (engine 24, below).
 
 What the checker also refuses:
 
@@ -620,6 +620,27 @@ unchecked criterion. `"accepts_open_findings": true` on a `goto` or an `end` say
   A child run has its own list, in its own ending.
 
 A version that uses it needs `requires.engine` `>=23`. An older cell refuses the field.
+
+## Nothing to commit (`nothing_to_do`, engine 24)
+
+A stage whose `call` is the `git_action` `commit` can say where the run goes when there was nothing to commit:
+
+```json
+{ "stage_id": "commit", "title": "Commit", "role": "developer", "kind": "bookkeeping", "max_retries": 0,
+  "call": { "type": "git_action", "key": "commit" },
+  "routes": { "nothing_to_do": { "goto": "report" }, "failed": "ask" } }
+```
+
+- **The cell announces it.** The step of such a stage, in every version and with or without the route, has
+  `"accepts_action_outcomes": ["nothing_to_do"]`. Only then does a client send `action_outcome: nothing_to_do`, with the status `failed`.
+- **Without the route it is a failure**, as before: the `failed` route, or `escalate`. Only the reason is new.
+- **It never counts as done.** On its route the stage has no result, and there is nothing to undo. The checker refuses a route that can come to a
+  push, a pull request or a merge before another commit, also in a flow it starts, and one to a step that changes something and reads the commit stage.
+  Like `failed`, it cannot complete the run by itself.
+- The reason is `git_action.nothing_to_commit`: in the run's `action.outcome` event, and in its question or ending unless the route names another.
+- It is not for `after`, `for_each` or the older `action_key`. Anywhere else `nothing_to_do` is an ordinary name for a result or an outcome.
+
+A version with the route needs `requires.engine` `>=24`. An older cell refuses the route.
 
 ## Calls, filled text and local questions (engine 9)
 

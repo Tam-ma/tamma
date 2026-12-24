@@ -303,7 +303,8 @@ public class WaitForHumanResponseActivity : Activity
                         : id;
                     if (!string.IsNullOrWhiteSpace(id))
                         list.Add(new DesktopWaitOption(id, string.IsNullOrWhiteSpace(label) ? id : label,
-                            item.TryGetProperty("orchestrator", out var may) && may.ValueKind == JsonValueKind.True));
+                            item.TryGetProperty("orchestrator", out var may) && may.ValueKind == JsonValueKind.True,
+                            item.TryGetProperty("approves", out var approves) && approves.ValueKind == JsonValueKind.True));
                 }
                 else if (item.ValueKind == JsonValueKind.String)
                 {

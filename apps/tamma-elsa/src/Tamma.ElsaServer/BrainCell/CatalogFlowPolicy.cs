@@ -492,6 +492,8 @@ public static partial class CatalogFlowPolicy
     public const string ChoiceDecline = "decline";
     public const string ApprovalOptionsJson =
         "[{\"id\":\"approve\",\"label\":\"Approve\"},{\"id\":\"decline\",\"label\":\"Decline\"}]";
+    private const string ActionApprovalOptionsJson =
+        "[{\"id\":\"approve\",\"label\":\"Approve\",\"approves\":true},{\"id\":\"decline\",\"label\":\"Decline\"}]";
 
     private static readonly IReadOnlyList<string> s_defaultAiTools = new[] { "read", "grep", "glob" };
 
@@ -650,6 +652,7 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Prompt is not null) Need(BrainEngine.SpecPrompt);
                 if (stage?.ReadOnly is not null) Need(BrainEngine.SpecReadOnly);
                 if (stage?.Routes?.Values.SelectMany(NextFlowsIn).Any() == true) Need(BrainEngine.SpecNextFlow);
+                if (stage?.Routes?.ContainsKey(CatalogRouteKeys.NothingToDo) == true && TakesNothingToDo(stage)) Need(BrainEngine.SpecNothingToDo);
                 if (stage?.Routes?.Values.Any(HasAcceptsOpenFindings) == true) Need(BrainEngine.SpecAcceptsOpenFindings);
             }
             return needed;
@@ -986,7 +989,8 @@ public static partial class CatalogFlowPolicy
             : stage.Choices is not null ? $"{stage.Title}: what should happen next?" : $"Approve '{stage.Title}' ({actionKey})?";
         var waitId = $"approve-{stage.StageId}-{state.WaitSeq + 1}";
         return new CatalogApprovalWait(waitId, stage.StageId, actionKey, question,
-            stage.Choices is { } choices ? OptionsJsonOf(choices) : ApprovalOptionsJson,
+            stage.Choices is { } choices ? OptionsJsonOf(choices, approves: id => ApprovesTheAction(stage, id))
+                : string.IsNullOrWhiteSpace(stage.HumanApprovalAction) ? ApprovalOptionsJson : ActionApprovalOptionsJson,
             stage.Timeout == NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
             Binds: stage.Binds is { } name && KeptHash(state, name) is { } sha256 ? new HashBinding { Name = name, Sha256 = sha256 } : null,
             Text: WaitTextOf(state, stage));
@@ -1046,6 +1050,7 @@ public static partial class CatalogFlowPolicy
             ExactCalls = calls,
             // The client does not repeat such a step by itself either.
             MaxRetries = CallsChange(stage) ? (byte)0 : (byte)Math.Clamp(stage.MaxRetries, 0, MaxStageRetries),
+            AcceptsActionOutcomes = TakesNothingToDo(stage) ? s_commitOutcomes : null,
             OutputSchema = outputSchema,
             ReviewVote = isReviewVote ? true : null,
             ReadsStages = ReadsStagesFor(state, stage),
@@ -1280,6 +1285,8 @@ public static partial class CatalogFlowPolicy
             return Take(progressed, stage, CatalogRouteKeys.HashChanged, ReasonHashChanged, $"Stage '{stage.StageId}' did not work on what was locked.");
 
         if (TakeUnfinishedCalls(progressed, stage, receipt, mayRetry) is { } unfinishedCalls) return unfinishedCalls;
+
+        if (receipt.ActionOutcome == ActionOutcome.NothingToDo && TakesNothingToDo(stage)) return NothingToCommit(progressed, stage, mayRetry);
 
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed || receipt.Status == ReceiptStatus.Failed)
             return FailOrRetry(progressed, stage, "stage_failed", $"Stage '{stage.StageId}' failed.", mayRetry);

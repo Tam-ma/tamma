@@ -63,6 +63,9 @@ public class WaitForDesktopStepActivity : Activity
     /// <summary>The actions the step asks for, fixed when it is handed out.</summary>
     private const string ActionKeysProperty = "ActionKeys";
 
+    /// <summary>The step said that it takes <see cref="DesktopActionOutcomes.NothingToDo"/>.</summary>
+    private const string TakesNothingToDoProperty = "TakesNothingToDo";
+
     public const string FlagTestsPassed = "tests_passed";
     public const string FlagLintPassed = "lint_passed";
     public const string FlagReviewApproved = "review_approved";
@@ -158,6 +161,7 @@ public class WaitForDesktopStepActivity : Activity
             RequiredFlagsProperty,
             string.Join(",", RequiredFlagsFor(stepJson, context.WorkflowExecutionContext.Workflow.Identity.DefinitionId)));
         context.SetProperty(ActionKeysProperty, string.Join(",", ActionKeysOf(stepJson)));
+        if (TakesNothingToDo(stepJson)) context.SetProperty(TakesNothingToDoProperty, "true");
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
         {
             BookmarkName = StepBookmarkName,
@@ -206,7 +210,8 @@ public class WaitForDesktopStepActivity : Activity
                 DesktopRunEventKinds.ActionOutcome,
                 stageId: stage,
                 actionKey: actionKey,
-                actionOutcome: actionOutcome);
+                actionOutcome: actionOutcome,
+                reasonCode: actionOutcome == DesktopActionOutcomes.NothingToDo && context.GetProperty<string>(TakesNothingToDoProperty) == "true" ? DesktopActionOutcomes.ReasonNothingToCommit : null);
         }
 
         _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
@@ -425,6 +430,7 @@ public class WaitForDesktopStepActivity : Activity
                     case "needs_approval": return OutcomeNeedsApproval;
                     case "denied": return OutcomeDenied;
                     case "done": break; // fall through to standard status & gate checks
+                    // Also nothing_to_do: whatever the status says, the action was not done.
                     default: return OutcomeFailed;
                 }
             }
@@ -548,6 +554,13 @@ public class WaitForDesktopStepActivity : Activity
         return calls.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.Object)
             .Select(c => (c.TryGetProperty("action_key", out var key) || c.TryGetProperty("action", out key)) && key.ValueKind == JsonValueKind.String ? key.GetString() : null)
             .OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    private static bool TakesNothingToDo(string stepJson)
+    {
+        using var doc = JsonDocument.Parse(stepJson);
+        return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("accepts_action_outcomes", out var taken)
+            && taken.ValueKind == JsonValueKind.Array && taken.EnumerateArray().Any(t => t.ValueKind == JsonValueKind.String && t.GetString() == DesktopActionOutcomes.NothingToDo);
     }
 
     private static (string? ActionKey, string? ActionOutcome) ExtractActionFields(string? receiptJson, string routedOutcome)

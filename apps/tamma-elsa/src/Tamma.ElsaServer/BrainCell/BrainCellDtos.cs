@@ -166,7 +166,7 @@ public enum ModelTier { Fast, Balanced, Frontier }
 public enum ReceiptStatus { Succeeded, Failed, NeedsRevision, Blocked }
 
 [JsonConverter(typeof(SnakeCaseEnumConverter<ActionOutcome>))]
-public enum ActionOutcome { Done, NeedsApproval, Denied }
+public enum ActionOutcome { Done, NeedsApproval, Denied, NothingToDo }
 
 [JsonConverter(typeof(SnakeCaseEnumConverter<HumanWaitKind>))]
 public enum HumanWaitKind { Question, PlanDecision, ActionApproval, Escalation }
@@ -1876,6 +1876,14 @@ public sealed class InternalStep
     [JsonPropertyName("exact_calls")] public List<ExactCall> ExactCalls { get; init; } = new();
     [JsonPropertyName("max_retries")] public byte MaxRetries { get; init; }
 
+    /// <summary>
+    /// The <c>action_outcome</c> values this step takes beyond <c>done</c>, <c>needs_approval</c> and <c>denied</c>. A client sends no
+    /// other. Left out when empty; the gateway takes at most 16 names, each a plain id.
+    /// </summary>
+    [JsonPropertyName("accepts_action_outcomes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? AcceptsActionOutcomes { get; init; }
+
     /// <summary>The refusal this step answers. Left out without refusal disputes.</summary>
     [JsonPropertyName("refusal")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -2069,6 +2077,11 @@ public sealed class WaitOption
     [JsonPropertyName("orchestrator")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Orchestrator { get; init; }
+
+    /// <summary>True when picking it approves the action the wait asks about. Left out means it is not an approval, whatever its id and also when the run goes on.</summary>
+    [JsonPropertyName("approves")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Approves { get; init; }
 }
 
 public sealed class InternalAwaitHuman

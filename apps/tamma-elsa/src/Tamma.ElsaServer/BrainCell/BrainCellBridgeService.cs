@@ -2029,9 +2029,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>The wait's options as the client gets them: a catalog flow marks its own, a coded flow's are marked here.</summary>
     private IReadOnlyList<DesktopWaitOption>? OptionsOf(WorkflowState state, DesktopStepDirective wait)
-        => IsCatalogRun(state) || PropString(state, PropMarkedAnswers) != "true" ? wait.Options
+    {
+        if (IsCatalogRun(state)) return wait.Options;
+        wait = wait with { Options = WaitApprovals.Mark(wait) };
+        return PropString(state, PropMarkedAnswers) != "true" ? wait.Options
             : AutomaticAnswers.Mark(PropString(state, PropWorkflowId), wait, DesktopAssumptions.Read(PropString(state, DesktopAssumptions.WaitProperty)),
                 PropString(state, AutomaticAnswers.RoundProperty) == "true");
+    }
 
     private InternalCellDecision.AwaitHuman AwaitHumanOf(WorkflowState state, DesktopStepDirective directive)
     {
@@ -2047,7 +2051,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             ReasonCode = directive.WaitReasonCode,
             Question = directive.Question ?? string.Empty,
             Options = OptionsOf(state, directive)?
-                .Select(o => new WaitOption { Id = o.Id, Label = o.Label, Orchestrator = o.Orchestrator })
+                .Select(o => new WaitOption { Id = o.Id, Label = o.Label, Orchestrator = o.Orchestrator, Approves = o.Approves })
                 .ToList() ?? new List<WaitOption>(),
             ActionKey = directive.ActionKey,
             Assumed = directive.Assumed == true ? true : null,

@@ -21,6 +21,12 @@ public static class CatalogRouteKeys
     /// <summary>The step reported another hash than the locked one it must match.</summary>
     public const string HashChanged = "hash_changed";
 
+    /// <summary>
+    /// A commit stage had nothing to commit. Only there does the engine fire it, so it is not in <see cref="IsReserved"/>: elsewhere
+    /// it is a name a flow may give a result or an outcome (<see cref="CatalogFlowPolicy.FiresItself"/>).
+    /// </summary>
+    public const string NothingToDo = Tamma.Activities.BrainCell.DesktopActionOutcomes.NothingToDo;
+
     public static bool IsReserved(string key)
         => key is Pass or Revise or Failed or Blocked or Denied or NeedsApproval or TimedOut or HashChanged or DepthLimit;
 }

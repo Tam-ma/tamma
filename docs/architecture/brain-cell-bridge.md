@@ -401,6 +401,38 @@ holds for every client: the `desktop-issue-cycle` questions `unverified_change` 
 `desktop-coding` question `red_tests_edited`, take only `answered_by: user`. The question `refusal_disputed` always has
 its marks, and they always hold.
 
+### Which option is an approval (`approves`)
+
+An option with `"approves": true` approves the action the wait asks about. It is left out otherwise, and left out means that it is
+**not** an approval, whatever its id and also when the run goes on after it.
+
+| Wait | Approves |
+|---|---|
+| A gate of a catalog flow that names a `human_approval_action` | each choice whose route is `next`; without `choices`, `approve` |
+| The approval before a step | `approve` |
+| A step that came back with `needs_approval` | what runs the step again: `approve`, or in a route with its own `choices` each one that is `retry` |
+| A coded flow's wait of the kind `action_approval` or `plan_decision` | `approve` |
+| Everything else: a gate that names no action, an ask after a failure, an escalation, a question | none |
+
+A gate without `human_approval_action` asks a question, such as `ask_person` of `requirement-question`: its answer goes to `next` and approves nothing.
+That also holds for one without `choices`: its `approve` has no mark. No published flow has such a gate; one that asks for an approval must name the action.
+
+This is not what decides whether a later step may use a locked text (`hash.match`). There any choice that goes on counts, also a "no": a
+flow may post the rejection the person saw. So a client must not refuse such a step because the answer had no `approves`.
+
+The run keeps the options of an open wait of a catalog flow. A wait that an older cell opened has no mark until it is asked again.
+
+### More outcomes of a commit (`accepts_action_outcomes`, engine 24)
+
+A step may name `action_outcome` values it takes beyond `done`, `needs_approval` and `denied`, at most 16 plain ids. Today only the step
+of a commit stage of a catalog flow does: `["nothing_to_do"]`. It is left out when empty, and a client sends no other value.
+
+The receipt is `{"status": "failed", "action_outcome": "nothing_to_do", "notes": "git_action.nothing_to_commit"}`. The cell drops the note. Its
+own reason, with the same name, is in the `action.outcome` event. Where the run goes is in the
+[flow README](../../apps/tamma-elsa/flows/brain/README.md#nothing-to-commit-nothing_to_do-engine-24).
+
+A value the cell does not know is `400 invalid_body`. Nothing is recorded and the step stays open, so the client can send the receipt again without it.
+
 ### The `debug` receipt (`desktop-debug`)
 
 Every `desktop-debug` step receipt may carry a `debug` object. The cell keeps only these closed

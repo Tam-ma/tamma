@@ -147,6 +147,8 @@ public static class BrainFlowSubflows
             // What the flows below do can also decide it for a stage with a call of its own.
             foreach (var stage in RunAgain(file).Where(s => s.SubFlow is null))
                 yield return $"{file.Key}, stage '{stage.StageId}': only a person's choice may run this stage again: it changes something";
+            if (specs[file.Key] is { UsesRoutes: true } routed)
+                foreach (var problem in CatalogFlowPolicy.UncommittedDeliveries(routed, s => DeliversUncommitted(file, s))) yield return $"{file.Key}, {problem}";
             foreach (var stage in specs[file.Key]?.Stages ?? new())
             {
                 if (stage.SubFlow is not { } sub) continue;
@@ -186,6 +188,11 @@ public static class BrainFlowSubflows
         bool Edits(BrainFlowFile file, CatalogStageSpec stage, int level = 1)
             => level < MaxDepth && PinOf(file, stage.SubFlow!) is { } pin && byKey.TryGetValue($"{stage.SubFlow!.WorkflowId}@{pin}", out var child) && specs[child.Key] is { } spec
                 && spec.Stages.Any(s => CatalogFlowPolicy.Edits(s, below => Edits(child, below, level + 1)));
+
+        // The flow of a stage, or one below it, delivers what was committed before it. A flow that is not here can do anything.
+        bool DeliversUncommitted(BrainFlowFile file, CatalogStageSpec stage, int level = 1)
+            => !(level < MaxDepth && PinOf(file, stage.SubFlow!) is { } pin && byKey.TryGetValue($"{stage.SubFlow!.WorkflowId}@{pin}", out var child) && specs[child.Key] is { } spec)
+                || CatalogFlowPolicy.DeliversUncommitted(spec, s => DeliversUncommitted(child, s, level + 1));
 
         // The same rule as for a stage's own calls.
         IReadOnlyList<CatalogStageSpec> RunAgain(BrainFlowFile file)
