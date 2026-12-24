@@ -148,6 +148,8 @@ public static partial class DesktopRefusals
     public const string ProceedWithout = "proceed_without";
     public const string NotAvailable = "not_available";
     public const string StoppedByPerson = "stopped_by_person";
+    /// <summary>The person chose to install the tool. The agent of the stage does it, under the run's action levels; the cell installs nothing.</summary>
+    public const string InstallRequested = "install_requested";
 
     /// <summary>Why a tool counts as missing, from the measured facts.</summary>
     public const string MissingExit127 = "exit_127";
@@ -186,6 +188,12 @@ public static partial class DesktopRefusals
 
     private static bool IsSha256(string? s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
     private static bool IsShaOrNone(string? s) => s is null || IsSha256(s);
+    /// <summary>
+    /// The hash of the missing tool a fact names: in one spelling, so that the same tool compares equal. The field is optional, so a
+    /// malformed one, or one on another fact, counts as absent and does not refuse the receipt.
+    /// </summary>
+    public static string? ToolHashOf(RefusalFact f)
+        => ToolStateOf(f.Code) == StateAbsent && f.ToolSha256 is { Length: 64 } s && s.All(char.IsAsciiHexDigitLower) ? s : null;
     private static bool IsCount(int n) => n is >= 0 and <= DesktopCodingPolicy.MaxCount;
 
     /// <summary>False when a receipt says something about a refusal in a shape or a code that is not agreed.</summary>

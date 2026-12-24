@@ -356,6 +356,10 @@ public sealed record CatalogFlowState
     public string? UndoFailedStageId { get; init; }
     public string? UndoFailedReasonCode { get; init; }
 
+    /// <summary>The stages where a person's choice accepted open findings (<see cref="CatalogRoute.AcceptsOpenFindings"/>), each once, the first first. Null while there is none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? AcceptedOpenFindings { get; init; }
+
     /// <summary>The closed value of each flow input.</summary>
     public Dictionary<string, string>? Inputs { get; init; }
 
@@ -577,6 +581,7 @@ public static partial class CatalogFlowPolicy
         }
 
         ValidateRawTexts(specJson, errors);
+        ValidateNobodyChoosesOnFail(specJson, errors);
         ValidateSubFlows(spec.Stages, errors);
         ValidateForEach(spec.Stages, errors);
         ValidateSeats(spec.Stages, errors);
@@ -645,6 +650,7 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Prompt is not null) Need(BrainEngine.SpecPrompt);
                 if (stage?.ReadOnly is not null) Need(BrainEngine.SpecReadOnly);
                 if (stage?.Routes?.Values.SelectMany(NextFlowsIn).Any() == true) Need(BrainEngine.SpecNextFlow);
+                if (stage?.Routes?.Values.Any(HasAcceptsOpenFindings) == true) Need(BrainEngine.SpecAcceptsOpenFindings);
             }
             return needed;
 
@@ -654,6 +660,15 @@ public static partial class CatalogFlowPolicy
         {
             return 1;
         }
+    }
+
+    /// <summary>An <c>on_fail</c> is read without the fields it does not know, but this one would seem to record a person's choice.</summary>
+    private static void ValidateNobodyChoosesOnFail(string specJson, List<string> errors)
+    {
+        using var doc = JsonDocument.Parse(specJson);
+        foreach (var stage in doc.RootElement.GetProperty("stages").EnumerateArray())
+            if (stage.TryGetProperty("on_fail", out var onFail) && onFail.ValueKind == JsonValueKind.Object && onFail.TryGetProperty("accepts_open_findings", out _))
+                errors.Add($"stage '{stage.GetProperty("stage_id").GetString()}': on_fail: {OnlyAPersonAccepts}");
     }
 
     private static void ValidateOnFail(List<CatalogStageSpec> stages, List<string> errors)

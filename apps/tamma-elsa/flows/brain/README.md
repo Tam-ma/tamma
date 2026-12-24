@@ -139,7 +139,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 22) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 23) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -181,6 +181,11 @@ work goes on. Without it, or for a client without `refusal_dispute`, a refusal c
   (`invalid_refusal_routes`).
 - `requirement-question` and `tool-availability` must also be in `requires.flows`, or the version is refused with the same code. So publish and
   switch them on before a `desktop-coding` version that routes to them. `desktop-debug` is not a child, so it is not listed.
+- From engine 23, `tool-availability` can end with `install_requested`: the person chose to install the tool. The work goes back to the
+  same stage and its agent installs the tool, under the run's action levels. Tamma never installs one on its own. It counts only when the
+  person's choice itself ends the flow, and only in a `desktop-coding` version that declares engine 23. In an older one the refusal stands.
+- From engine 23, a tool that `tool-availability` called `available` or `alternative` without a person's answer, and that is missing again in the
+  same coding run, goes to the person. The flow is not started for it again.
 
 The rules of a dispute are in [the bridge document](../../../../docs/architecture/brain-cell-bridge.md#a-refusal-can-be-disputed-engine-22).
 
@@ -271,7 +276,8 @@ Ids match `^[a-z][a-z0-9_-]{0,31}$`.
 | `timed_out` | the wait of a gate, or of a stage's own approval, ran out | on a gate `failed`; else `halt` |
 
 `depth_limit` is for stages that run another flow, and `hash_changed` for stages that match a hash (both
-below). An end can also name a `next_flow` (engine 10).
+below). An end can also name a `next_flow` (engine 10). A `goto` or an `end` that a person picks can say
+`accepts_open_findings` (engine 23, below).
 
 What the checker also refuses:
 
@@ -562,6 +568,7 @@ pause before the person is asked.
 - A `retry` of a step whose locked hash has no approval is the person's too.
 - Its answer never starts a limit over. These are the person's too, also when an `else` leads to them: `retry` with `attempts`, a `goto` with
   `reset`, and a `goto` with a `loop` that has no `max`.
+- From engine 23 on, a choice with `accepts_open_findings` is the person's too (next section).
 - Its `retry` keeps the stage's attempts and is one of them, also when an `else` leads to it. It is marked only while the stage has one left,
   whichever route led to the question.
 - A stage's `max_retries` is for the whole run, not for each question or each time the run comes to the stage. The retries the run does by itself
@@ -572,6 +579,32 @@ pause before the person is asked.
 - So the Orchestrator can send the run round only as often as the attempts and the `max` of the loops allow. `max_steps` caps the whole run,
   whoever answers.
 - Only a person's `retry` starts the stage's attempts over.
+
+## A choice that accepts open findings (`accepts_open_findings`, engine 23)
+
+Some choices go on, or finish, while something found is still open: a review problem, a known issue, tech debt or an
+unchecked criterion. `"accepts_open_findings": true` on a `goto` or an `end` says so:
+
+```json
+"open_findings": { "ask": { "answers": "orchestrator", "timeout": "none", "choices": {
+  "fix": { "goto": "fix", "loop": "fixes", "else": "ask" },
+  "report_anyway": { "goto": "report", "accepts_open_findings": true },
+  "finish_anyway": { "end": "completed", "accepts_open_findings": true } } } }
+```
+
+- **Only a person takes it.** Also in an ask with `"answers": "orchestrator"` the option is not marked, and the cell refuses an automatic
+  answer with it. The other choices of the ask are marked as before. An ask with only such choices is valid, and then all are the person's.
+- When only the `else` of a choice has it, the choice becomes the person's once the loop is at its `max`. A `goto` that has it itself is
+  always the person's, whatever its `loop` has left.
+- It is allowed only on a choice someone makes: in an ask's `choices`, or on the route of one of a gate's `choices`, an `else` there included.
+  On any other route, and in an `on_fail`, the version is refused: `only a person's choice may accept open findings; put an ask before it`.
+- It is `true` or left out. The other routes, and the word forms such as `"next"` and `"complete"`, cannot have it: write
+  `{"end": "completed", ...}` for `"complete"`.
+- **The run records it.** Its ending has `accepted_open_findings`, the ids of the stages where a person took such a choice, each once and
+  in order: `["check", "confirm"]`. The end event has the same list. A stage stays on it when the run came back later and the finding was fixed.
+  A child run has its own list, in its own ending.
+
+A version that uses it needs `requires.engine` `>=23`. An older cell refuses the field.
 
 ## Calls, filled text and local questions (engine 9)
 
@@ -751,6 +784,7 @@ Every catalog run that ends writes one `BRAIN.RUN.FINISHED` to the tenant's even
 |---|---|
 | `flowOutcome` | The outcome the flow declared, or `completed`. Left out when the run ended another way. |
 | `lastReport` | `stageId`, `counts` and `votes` of the last stage that reported any numbers. |
+| `acceptedOpenFindings` | The stages where a person's choice accepted open findings (engine 23). Left out when there is none. |
 
 Its id follows from the run, so a repeated receipt, cancel or start adds no second one. When it could not be delivered,
 the next request about the finished run (also a read of its events) sends it again, with those of its child runs. The run events a client reads are unchanged. A Desktop

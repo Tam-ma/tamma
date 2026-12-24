@@ -73,6 +73,12 @@ public sealed record CatalogRoute
 
     /// <summary>On an <c>end</c>: the flow the client offers the person after the run. The cell never starts it.</summary>
     public string? NextFlow { get; init; }
+
+    /// <summary>
+    /// On a <c>goto</c> or an <c>end</c>: taking it goes on, or finishes, while something found is still open (a review problem, a
+    /// known issue, tech debt, an unchecked criterion). Only a person takes it, and the run notes where.
+    /// </summary>
+    public bool AcceptsOpenFindings { get; init; }
     public string? Loop { get; init; }
     public CatalogRoute? Else { get; init; }
     public List<string>? Reset { get; init; }
@@ -97,6 +103,7 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
 {
     private const string End = "end";
     private const string NextFlow = "next_flow";
+    private const string AcceptsOpenFindings = "accepts_open_findings";
 
     public override bool HandleNull => true;
 
@@ -136,7 +143,7 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
         var fields = Fields(e);
         if (fields.ContainsKey("goto"))
         {
-            Only(fields, "goto", "loop", "else", "reset");
+            Only(fields, "goto", "loop", "else", "reset", AcceptsOpenFindings);
             return new CatalogRoute
             {
                 Kind = CatalogRouteKind.Goto,
@@ -144,15 +151,17 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
                 Loop = fields.ContainsKey("loop") ? Text(fields, "loop") : null,
                 Else = fields.TryGetValue("else", out var other) ? Parse(other) : null,
                 Reset = fields.TryGetValue("reset", out var reset) ? Texts(reset) : null,
+                AcceptsOpenFindings = Accepts(fields),
             };
         }
         if (fields.ContainsKey(End))
         {
-            Only(fields, End, NextFlow);
+            Only(fields, End, NextFlow, AcceptsOpenFindings);
             return new CatalogRoute
             {
                 Kind = CatalogRouteKind.End, Target = Text(fields, End),
                 NextFlow = fields.ContainsKey(NextFlow) ? Text(fields, NextFlow) : null,
+                AcceptsOpenFindings = Accepts(fields),
             };
         }
         if (fields.TryGetValue("ask", out var ask))
@@ -216,6 +225,10 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
     private static string Text(Dictionary<string, JsonElement> fields, string name)
         => fields[name] is { ValueKind: JsonValueKind.String } e ? e.GetString()! : throw new FormatException($"{name} is a string");
 
+    private static bool Accepts(Dictionary<string, JsonElement> fields)
+        => fields.TryGetValue(AcceptsOpenFindings, out var e)
+           && (e.ValueKind == JsonValueKind.True ? true : throw new FormatException($"{AcceptsOpenFindings} is true, or left out"));
+
     private static List<string> Texts(JsonElement e)
         => e.ValueKind == JsonValueKind.Array && e.GetArrayLength() > 0 && e.EnumerateArray().All(x => x.ValueKind == JsonValueKind.String)
             ? e.EnumerateArray().Select(x => x.GetString()!).ToList()
@@ -253,10 +266,12 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
                     foreach (var loop in value.Reset) writer.WriteStringValue(loop);
                     writer.WriteEndArray();
                 }
+                if (value.AcceptsOpenFindings) writer.WriteBoolean(AcceptsOpenFindings, true);
                 break;
             case CatalogRouteKind.End:
                 writer.WriteString(End, value.Target);
                 if (value.NextFlow is not null) writer.WriteString(NextFlow, value.NextFlow);
+                if (value.AcceptsOpenFindings) writer.WriteBoolean(AcceptsOpenFindings, true);
                 break;
             case CatalogRouteKind.Retry:
                 writer.WriteStartObject("retry");

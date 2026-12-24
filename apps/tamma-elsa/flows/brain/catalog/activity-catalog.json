@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 22,
+  "engine_version": 23,
   "engines": [
     {
       "engine": 1,
@@ -359,6 +359,23 @@
       "coded_rules_added": [
         "desktop-coding refusal_disputed",
         "desktop-coding refusal_flow"
+      ]
+    },
+    {
+      "engine": 23,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "stages.routes.accepts_open_findings"
+      ],
+      "coded_rules_added": [
+        "desktop-coding install_requested",
+        "desktop-coding tool_vouched_for"
       ]
     }
   ],

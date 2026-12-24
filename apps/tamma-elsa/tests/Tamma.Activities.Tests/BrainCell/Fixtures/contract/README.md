@@ -6,7 +6,7 @@ at commit `27a923d` (tamma-brain #111), plus the engine 17 examples (`read_only`
 engine 18 ones (`merge_pull_request`, `forge.pr.checks.wait`, `preview.teardown`, `pr_delivery`, `preview_teardown`) the
 engine 19 ones (`local_flow.run`, `local_flows`), the engine 20 one (`output.repair_turns`) and the
 engine 21 ones (`git_action` with `params`, the call type `forge_action`, `coding.red_change_repeat` on a receipt with
-the wait it leads to, and `ended_by_cell` in `full.cell_ended_response`) and the engine 22 ones (below), which tamma-brain still has to take over. It lists what a cell may send the gateway and the gateway passes to the
+the wait it leads to, and `ended_by_cell` in `full.cell_ended_response`) and the engine 22 and 23 ones (below), which tamma-brain still has to take over. It lists what a cell may send the gateway and the gateway passes to the
 client unchanged, and the receipts and answers that come back. The gateway, Elsa and Desktop each check it in their own CI.
 
 A `read_only` step's `allowed_tools` has only `read`, `grep`, `glob`, `bash`, `git_read`, `forge_read` and `tracker_read`.
@@ -32,6 +32,9 @@ The engine 22 examples are about a disputed refusal of `desktop-coding`: `refusa
 The flow a disputed refusal starts is an ordinary `spawn_sub_workflows` at the stage `refusal_flow`, with the closed inputs
 `question_code` or `needed_for` and `missing_code`, and `from_run_id`. It can answer a next-step and a respond, for a run of
 `desktop-coding` too. The gateway passes the capability `refusal_flows` on and holds the decision back from a client without it.
+
+The engine 23 examples are `accepted_open_findings` in `full.cell_ended_response` and `tool_sha256` on a fact of a `verification`.
+The gateway needs to know both: the client gets the first, and the cell gets the second.
 
 To add a step field, call type or enum value: change the file in tamma-brain first, copy it here, then
 update the commit above and the checksum in `BrainProtocolContractTests`.
