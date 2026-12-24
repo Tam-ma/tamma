@@ -67,7 +67,7 @@ Replays inside the 30 s window are harmless: `start` is idempotent per (pool, te
 | `GET /internal/brain/v1/health` | Pool, cell id, pack version, and the flow set in use (`flows.seq`). `503` with a `reason` while not ready. Unsigned. |
 
 Status codes the gateway maps: `404` unknown workflow or instance (another tenant's instance
-is also `404`), `409` stale bookmark / wrong stage / fan-in mismatch / duplicate delivery,
+is also `404`), `409` stale bookmark / wrong stage / fan-in mismatch / duplicate delivery / a run this cell cannot read (`run_unreadable`),
 `400` bad body, `500` a faulted instance.
 
 ## Workflows
@@ -184,6 +184,14 @@ The three filters are optional and only narrow the list. Response (newest first,
 - The wait in `decision` is the one `next-step` answered, with every field it had there:
   also `binds`, `question_fill`, `questions_from`, `reads_stages`, `action_key`, `assumed`, `assumptions`,
   `allow_auto_answer` and `answer_stays_local`. `expires_at_ms` is 0 when the wait has no deadline.
+- Each run is read on its own. When what a run stored for its step or wait cannot be read (a
+  type or field from a newer engine after a cell rollback, such as `forge_action`, or a corrupt
+  row), the run is still listed, with every other field, but without `decision`, and with
+  `"decision_unreadable": true` and `"decision_unreadable_reason"`: `not_decodable` (the stored
+  JSON does not match this engine's types) or `not_readable` (reading it failed another way).
+  `waiting_for` stays `step` or `human`. Both fields are absent on a run that reads, and the
+  seat's other runs are listed as usual. The cell logs a warning with the run id, the instance id
+  and the error type, never what was stored. A child in `children` is marked the same way.
 - A run that waits for children has:
   - `child_instance_ids`: every child of the open stage.
   - `children`: one entry per unfinished child that waits for something, in the same shape as a
@@ -206,6 +214,7 @@ Next-step, respond, resume, events and cancel load the run first.
 |---|---|
 | `404 unknown_instance` | The run does not exist, or it is another tenant's, seat's or pool's. The client may let it go. |
 | `503 instance_unavailable` | The run could not be loaded right now, for example because the database did not answer. Nothing was changed; ask again. The cell logs why. |
+| `409 run_unreadable` | The run loaded, but this cell cannot read what it waits for: its step, its wait or its directive. This happens when a newer engine stored it before a cell rollback (an unknown `exact_calls` type, such as `forge_action`), or when the row is corrupt. The body is the same on `next-step`, `respond` and `orc/decide`: `{"error": "run_unreadable", "reason": "not_decodable"}` or `{"error": "run_unreadable", "reason": "not_readable"}`. `not_decodable` means the stored JSON does not match this engine's types; `not_readable` means reading it failed another way. `reason` is the field `503 flow_unavailable` and `subflow_unavailable` already use. `needs_newer_cell` carries a number (`required_engine`), so its field does not fit. Nothing was changed and nothing was resumed, so the run stays suspended for a cell that can read it. Asking this cell again gives the same answer. `next-step`, `respond` (an answer, a resume, an expiry) and `orc/decide` check this before anything else, after `needs_newer_cell`. `/workflows/cancel` still ends such a run. `/workflows/active` lists it with `decision_unreadable` (see above). The cell logs a warning with the run id, the instance id and the error type, never what was stored. |
 
 A child that cannot be loaded gives the same `503` when its parent takes in its result or expires.
 

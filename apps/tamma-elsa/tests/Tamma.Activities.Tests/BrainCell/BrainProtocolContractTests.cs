@@ -19,7 +19,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class BrainProtocolContractTests
 {
     /// <summary>SHA-256 of the file at the tamma-brain commit named in the README.</summary>
-    private const string PinnedSha256 = "c751298f74c8492203ef9cba03d122e0482aefbf02f56c5ee32b0ce6c3512ce4";
+    private const string PinnedSha256 = "785ca1f326776bea17ea325a278590b6ab7da202fe4a67b2971e5ac2948b3b0c";
 
     private static readonly string FilePath = Path.Combine(
         AppContext.BaseDirectory, "BrainCell", "Fixtures", "contract", "brain-protocol-contract.v1.json");

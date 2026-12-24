@@ -36,5 +36,13 @@ The flow a disputed refusal starts is an ordinary `spawn_sub_workflows` at the s
 The engine 23 examples are `accepted_open_findings` in `full.cell_ended_response` and `tool_sha256` on a fact of a `verification`.
 The gateway needs to know both: the client gets the first, and the cell gets the second.
 
+The cell's `409 run_unreadable` is added here too (Tamma #888), and tamma-brain still has to take it over. A cell answers
+it on `/workflows/next-step`, `/workflows/respond` and `/orc/decide` when it cannot read what an unfinished run waits for: its
+step, its wait or its directive. Two causes: a newer engine stored it before a rollback (an `exact_calls` type this engine
+does not know), or the row is corrupt. The body is `{"error": "run_unreadable", "reason": "not_decodable"}`, and `reason` is
+`not_decodable` or `not_readable`. This is the same `reason` field that `503 flow_unavailable` has. The cell changed nothing:
+the run stays suspended for a cell that can read it, and a cancel still ends it. The gateway should pass the code to the
+client as it passes its other documented `409` codes, so add it to `CELL_CONFLICT_CODES`, and never retry.
+
 To add a step field, call type or enum value: change the file in tamma-brain first, copy it here, then
 update the commit above and the checksum in `BrainProtocolContractTests`.

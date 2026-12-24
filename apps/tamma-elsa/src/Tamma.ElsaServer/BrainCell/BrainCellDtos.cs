@@ -1261,6 +1261,20 @@ public sealed class ActiveRunDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public InternalCellDecision? Decision { get; init; }
 
+    /// <summary>
+    /// <c>true</c> when the run waits for a step or a person but what it stored for that cannot be read
+    /// (written by a newer engine before a rollback, or a corrupt row). <c>decision</c> is then left out;
+    /// every other field is as usual. Absent on a run that reads.
+    /// </summary>
+    [JsonPropertyName("decision_unreadable")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DecisionUnreadable { get; init; }
+
+    /// <summary>Why <c>decision</c> is left out; set only with <c>decision_unreadable</c>.</summary>
+    [JsonPropertyName("decision_unreadable_reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public UnreadableReason? DecisionUnreadableReason { get; init; }
+
     [JsonPropertyName("child_instance_ids")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? ChildInstanceIds { get; init; }
@@ -1287,6 +1301,13 @@ public sealed class ActiveRunDto
     [JsonPropertyName("started_at_ms")] public long StartedAtMs { get; init; }
     [JsonPropertyName("updated_at_ms")] public long UpdatedAtMs { get; init; }
 }
+
+/// <summary>
+/// Why a listed run's <c>decision</c> could not be read. <c>not_decodable</c>: the stored JSON does not
+/// match this engine's types (an unknown call type or field, or a broken row). <c>not_readable</c>: reading it failed another way.
+/// </summary>
+[JsonConverter(typeof(SnakeCaseEnumConverter<UnreadableReason>))]
+public enum UnreadableReason { NotDecodable, NotReadable }
 
 public sealed class ActiveRunsResponse
 {
