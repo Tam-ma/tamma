@@ -162,6 +162,7 @@ public static partial class CatalogFlowPolicy
                 return FollowGoto(state, stage, cause, route);
 
             case CatalogRouteKind.End:
+                state = WithAccepted(state, stage, route);
                 if (route.Target == OutcomeCompleted) return End(state, DesktopDirectiveKinds.Complete, null, null, nextFlow: route.NextFlow);
                 return End(state, IsCompleteOutcome(state.Spec, route.Target) ? DesktopDirectiveKinds.Complete : DesktopDirectiveKinds.Escalate,
                     route.Target, $"The run ended as '{route.Target}'.", route.Target, route.NextFlow);
@@ -239,12 +240,19 @@ public static partial class CatalogFlowPolicy
         }
 
         var target = IndexOf(state.Spec.Stages, route.Target);
-        var moved = state with { LoopCounts = counts.Count > 0 ? counts : null };
+        // Only here: a goto whose loop ran out was not taken, and its else speaks for itself.
+        var moved = WithAccepted(state, stage, route) with { LoopCounts = counts.Count > 0 ? counts : null };
         if (!state.Spec.Stages[target].OnlyOnFail) return Arrive(moved, target);
         var reason = cause.Reason ?? cause.NeverStarted ?? CatalogRouteKeys.Failed;
         if (cause.NeverStarted is not null) target = UndoOfEarlierWork(state, stage, target);
         return target == TheEnd ? End(moved, DesktopDirectiveKinds.Escalate, reason, cause.Message) : EnterUndo(moved, stage, target, reason);
     }
+
+    /// <summary>Notes the stage when the route that is taken from it accepts open findings.</summary>
+    private static CatalogFlowState WithAccepted(CatalogFlowState state, CatalogStageSpec stage, CatalogRoute route)
+        => !route.AcceptsOpenFindings || state.AcceptedOpenFindings?.Contains(stage.StageId, StringComparer.Ordinal) == true
+            ? state
+            : state with { AcceptedOpenFindings = (state.AcceptedOpenFindings ?? new()).Append(stage.StageId).ToList() };
 
     /// <summary>The loop has a max and is not at it yet.</summary>
     private static bool HasRoundLeft(CatalogFlowSpec spec, IReadOnlyDictionary<string, int>? counts, string loop)
@@ -496,12 +504,13 @@ public static partial class CatalogFlowPolicy
 
     /// <summary>
     /// False when picking this route now could end the run, would start a step whose locked hash has no approval, could do something
-    /// again that changes something, or would go past a limit or start one over. All are for a person. What counts is the way
+    /// again that changes something, accepts open findings, or would go past a limit or start one over. All are for a person. What counts is the way
     /// <see cref="FollowGoto"/> takes: round the loop while it has a round left, and its <c>else</c> once it has none.
     /// </summary>
     private static bool KeepsGoing(CatalogFlowState state, CatalogStageSpec stage, CatalogRoute? route, CatalogPendingAsk ask)
         => route?.Kind switch
         {
+            _ when route?.AcceptsOpenFindings == true => false,
             CatalogRouteKind.Ask => true,
             CatalogRouteKind.Retry => route.Attempts is null && HasTryLeft(state, stage, ask) && MatchProblem(state, stage) is null && !ChangesAgain(state, stage),
             CatalogRouteKind.Next => !MayRunNothing(state.Spec.Stages, NextNormal(state.Spec.Stages, state.StageIndex)),
@@ -729,6 +738,7 @@ public static partial class CatalogFlowPolicy
                 Error($"{at}: an only_on_fail stage only goes to next, escalate or halt");
                 return;
             }
+            if (route.AcceptsOpenFindings && !byPerson) Error($"{at}: only a person's choice may accept open findings; put an ask before it");
 
             // A step that did not succeed must not become a finished run without a person's say.
             // Every stage that is left may be conditional, and then the run could end there without another step.
@@ -865,6 +875,10 @@ public static partial class CatalogFlowPolicy
     private static bool HasOrchestratorAsk(CatalogRoute? route)
         => route is not null
            && (route.Ask?.Orchestrator == true || HasOrchestratorAsk(route.Else) || route.Ask?.Choices?.Values.Any(HasOrchestratorAsk) == true);
+
+    private static bool HasAcceptsOpenFindings(CatalogRoute? route)
+        => route is not null
+           && (route.AcceptsOpenFindings || HasAcceptsOpenFindings(route.Else) || route.Ask?.Choices?.Values.Any(HasAcceptsOpenFindings) == true);
 
     /// <summary>The flows a version may offer at its end.</summary>
     public static IReadOnlyList<string> NextFlowsOf(CatalogFlowSpec? spec)

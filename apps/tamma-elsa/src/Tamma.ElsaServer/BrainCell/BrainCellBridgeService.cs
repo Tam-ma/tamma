@@ -2928,6 +2928,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             PackVersion = PackVersionOf(state),
             Decision = decision,
             EndedByCell = EndedByCell(state) ? true : null,
+            AcceptedOpenFindings = HasEnding(state) && PropString(state, BrainRunEndEvent.AcceptedOpenFindingsProperty) is { Length: > 0 } accepted
+                ? JsonSerializer.Deserialize<List<string>>(accepted) : null,
             RunContext = RunContextOf(state),
             WorkflowId = PropString(state, PropWorkflowId) is { Length: > 0 } wfId ? wfId : null,
             FlowId = PropString(state, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,

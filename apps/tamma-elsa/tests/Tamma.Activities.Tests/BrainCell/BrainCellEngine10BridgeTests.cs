@@ -265,6 +265,83 @@ public class BrainCellEngine10BridgeTests
         EndOf(at).GetProperty("data").GetProperty("flowOutcome").GetString().Should().Be("tidy");
     }
 
+    // ── accepted open findings (engine 23) ──────────────────────────────
+
+    private const string Leaves = """
+        "max_retries": 0, "routes": {"failed": {"ask": {"answers": "orchestrator", "timeout": "none", "choices": {
+            "leave": {"goto": "b", "accepts_open_findings": true}, "stop": {"end": "completed", "accepts_open_findings": true},
+            "give_up": "escalate", "again": "retry"}}}}
+        """;
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> AnswerAsync(InternalCellDirectiveResponse at, string choice, AnsweredBy by = AnsweredBy.User)
+        => _cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(_pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+            WaitId = ((InternalCellDecision.AwaitHuman)at.Decision).Wait.WaitId, Choice = choice, AnsweredBy = by,
+        }, default));
+
+    private async Task<InternalCellDirectiveResponse> AskedAsync()
+    {
+        await PlanAsync(S("a", Leaves), S("b", """ "routes": {"failed": "escalate"}, "max_retries": 0 """));
+        return await _cell.NextAsync(await StartAsync(), "a", Done(status: ReceiptStatus.Failed));
+    }
+
+    [Test]
+    public async Task The_Orchestrator_cannot_leave_findings_open()
+    {
+        var at = await AskedAsync();
+        ((InternalCellDecision.AwaitHuman)at.Decision).Wait.Options.Where(o => o.Orchestrator).Select(o => o.Id).Should().Equal("again");
+        foreach (var choice in new[] { "leave", "stop" }) Refused(await AnswerAsync(at, choice, AnsweredBy.Auto), 400, "approval_requires_user");
+        BrainCellWire.Serialize(at).Should().NotContain("accept");
+    }
+
+    [TestCase(ReceiptStatus.Succeeded, "complete")]
+    [TestCase(ReceiptStatus.Failed, "escalate")]
+    public async Task A_run_that_went_on_with_open_findings_says_so_however_it_ends(ReceiptStatus last, string kind)
+    {
+        var at = (await AnswerAsync(await AskedAsync(), "leave")).Value!;
+        BrainCellWire.Serialize(at).Should().NotContain("accepted_open_findings", "the run goes on");
+        var end = await _cell.NextAsync(at, "b", Done(status: last));
+
+        end.Decision.Kind.Should().Be(kind);
+        end.AcceptedOpenFindings.Should().Equal("a");
+        BrainCellWire.Serialize(end).Should().Contain("\"accepted_open_findings\":[\"a\"]");
+        EndOf(end).GetProperty("data").GetProperty("acceptedOpenFindings").GetRawText().Should().Be("[\"a\"]");
+        // A resume of the finished run says the same.
+        var again = await _cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(_pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, ResumeState = ResumeState.Suspended,
+        }, default));
+        again.Value!.AcceptedOpenFindings.Should().Equal("a");
+    }
+
+    [Test]
+    public async Task The_choice_that_ends_the_run_is_in_its_ending()
+    {
+        var end = (await AnswerAsync(await AskedAsync(), "stop")).Value!;
+        end.Decision.Kind.Should().Be("complete");
+        end.AcceptedOpenFindings.Should().Equal("a");
+    }
+
+    [Test]
+    public async Task A_cancel_keeps_what_was_accepted()
+    {
+        var at = (await AnswerAsync(await AskedAsync(), "leave")).Value!;
+        var end = (await CancelAsync(at.ElsaInstanceId)).Value!;
+        end.EndedByCell.Should().BeTrue();
+        end.AcceptedOpenFindings.Should().Equal("a");
+        EndOf(end).GetProperty("data").GetProperty("acceptedOpenFindings").GetRawText().Should().Be("[\"a\"]");
+    }
+
+    [Test]
+    public async Task A_run_where_nobody_accepted_any_does_not_have_the_field()
+    {
+        var end = (await AnswerAsync(await AskedAsync(), "give_up")).Value!;
+        end.AcceptedOpenFindings.Should().BeNull();
+        BrainCellWire.Serialize(end).Should().NotContain("accepted_open_findings");
+        EndOf(end).GetProperty("data").TryGetProperty("acceptedOpenFindings", out _).Should().BeFalse();
+    }
+
     [Test]
     public async Task The_votes_of_a_panel_are_in_the_event()
     {

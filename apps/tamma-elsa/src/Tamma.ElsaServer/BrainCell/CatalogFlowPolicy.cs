@@ -356,6 +356,10 @@ public sealed record CatalogFlowState
     public string? UndoFailedStageId { get; init; }
     public string? UndoFailedReasonCode { get; init; }
 
+    /// <summary>The stages where a person's choice accepted open findings (<see cref="CatalogRoute.AcceptsOpenFindings"/>), each once, the first first. Null while there is none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? AcceptedOpenFindings { get; init; }
+
     /// <summary>The closed value of each flow input.</summary>
     public Dictionary<string, string>? Inputs { get; init; }
 
@@ -645,6 +649,7 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Prompt is not null) Need(BrainEngine.SpecPrompt);
                 if (stage?.ReadOnly is not null) Need(BrainEngine.SpecReadOnly);
                 if (stage?.Routes?.Values.SelectMany(NextFlowsIn).Any() == true) Need(BrainEngine.SpecNextFlow);
+                if (stage?.Routes?.Values.Any(HasAcceptsOpenFindings) == true) Need(BrainEngine.SpecAcceptsOpenFindings);
             }
             return needed;
 

@@ -230,6 +230,12 @@ parent, a question or step that ran out of time, or the cell's deadline. Then no
 on its way. It is left out when a receipt or an answer ended the run. It is also left out when a timer ended the run
 before engine 21, because that was not recorded.
 
+From engine 23, an ending also has `"accepted_open_findings": ["check", "confirm"]` beside `decision` when a person chose to
+go on, or to finish, while something found was still open: a review problem, a known issue, tech debt or an unchecked
+criterion. It lists the ids of the stages where they chose so, each once and in order, whatever the ending is, a cancel included. The client can show
+in its report what was left open on purpose. It is left out when there is none. Only a flow of the catalog engine has it, on a choice with
+`accepts_open_findings`. Each child run has its own list in its own ending. The end event in the tenant's stream has the list as `acceptedOpenFindings`.
+
 ### `POST /workflows/cancel`
 
 ```json
@@ -374,6 +380,7 @@ with or without `marked_answers`: any other automatic answer, and one without `a
   whichever route led to the question. `max_retries` is for the whole run: retries after a failure and automatic ones count together.
 - A stage with `max_retries: 0` has one automatic `retry` per question, until a step succeeds and the run goes on, or a person answers one of the stage's questions. An ask inside a choice or an `else` is a question of its own.
 - `retry` with `attempts`, a `goto` with `reset`, and a loop without `max` are the person's, also when they are reached through `else`.
+- A choice with `accepts_open_findings` (engine 23) is never marked for the Orchestrator, also when it is reached through `else`. Only the person's answer takes it.
 - A `goto` with a `loop` is judged by what it does now: goes round while the loop has a round left, and takes its `else` once the loop is at its `max`.
 - A run that waits with an option an earlier cell marked asks again when an automatic answer picks it and it is the person's now.
 

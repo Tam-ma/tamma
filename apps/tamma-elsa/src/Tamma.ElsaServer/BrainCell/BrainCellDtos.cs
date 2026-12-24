@@ -2377,6 +2377,14 @@ public sealed class InternalCellDirectiveResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? EndedByCell { get; init; }
 
+    /// <summary>
+    /// With an ending only: the stages where a person chose to go on, or finish, while something found was still open
+    /// (<see cref="CatalogRoute.AcceptsOpenFindings"/>), each once, the first first. Left out when there is none.
+    /// </summary>
+    [JsonPropertyName("accepted_open_findings")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? AcceptedOpenFindings { get; init; }
+
     /// <summary>On the answer to a start only: whether the run can change something outside its own worktree (<see cref="BrainFlowFacts"/>).</summary>
     [JsonPropertyName("delivers_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
