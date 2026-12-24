@@ -172,8 +172,11 @@ public sealed record DesktopCodingState
     /// <summary>The client declared <see cref="BrainCellCapabilities.RefusalFlows"/>, has not taken it back, and the run may start another level.</summary>
     public bool RefusalFlowsSupported { get; init; }
 
-    /// <summary>The flow version needs engine 23, which brought <see cref="DesktopRefusals.InstallRequested"/>.</summary>
+    /// <summary>The flow version needs engine 23, which brought <see cref="DesktopRefusals.InstallRequested"/> and <see cref="VouchedTools"/>.</summary>
     public bool MissingToolRulesSupported { get; init; }
+
+    /// <summary>The tools a flow of this run said can be used, or replaced, without a person having answered in it.</summary>
+    public IReadOnlyList<VouchedTool> VouchedTools { get; init; } = Array.Empty<VouchedTool>();
 
     /// <summary>The id of the client's run, for the flows a refusal starts.</summary>
     public string? RunId { get; init; }

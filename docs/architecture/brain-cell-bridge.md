@@ -541,6 +541,15 @@ outcome to them. Otherwise the outcome is the person's, and the coding run still
 - The inputs are codes. The client adds the rest from its own store: `question`, `subject_refs[]` and `options[]` for `requirement-question`; `tool`, `why` and `checks[]` for `tool-availability`.
 - Tamma never installs a tool on its own. On the person's choice to install it, the agent of the stage does so as a normal action, under the run's action levels. The cell and the flow install nothing. Which tool and how it is installed stay on the computer.
 - `install_requested` counts only in a run of a coding version that itself needs engine 23. In an older one the refusal stands.
+- **A tool an agent vouched for** (engine 23). The coding run remembers the tool of every `tool-availability` child that ended `available` or `alternative`
+  without a person having answered in it. When the same tool is missing again in that run, at any stage and under any code, the flow is not started:
+  `refusal_disputed` is asked at once, and only the person answers. A person's answer anywhere in the child, such as to look again, keeps the tool off the list.
+  - The tool is known by `tool_sha256` on its fact in `verification.facts[]`, so the cell still keeps only ids, codes, counts and hashes.
+  - The client makes the hash: take the bare program name (`cargo`, no path and no arguments), trim white space at both ends, make it lower case, and
+    take the SHA-256 of its UTF-8 bytes as 64 lower-case hex characters. `"Cargo "` and `"cargo"` have the same hash.
+  - Without the field, or when one check names more than one tool, nothing is remembered and nothing is skipped.
+  - The list belongs to one `desktop-coding` run. Another coding child of the same issue run starts with an empty one.
+  - Client and gateway: Tam-ma/tamma-desktop#1169 and Tam-ma/tamma-brain#135.
 - A child that fails, runs out of time, is cancelled or ends with another result leaves the refusal standing: a normal retry of the stage. None of this costs another attempt. The coding run's own deadline still ends it with `wait_expired`.
 - Each flow starts at most once per stage, code and subject. After that the outcome is the person's.
 - The flows are in `requires.flows` of the coding version and are pinned at its start, so a missing or switched-off one refuses the start, like any other required flow.
@@ -560,7 +569,8 @@ What contradicts a refusal:
 
 A fact is `code` with `kind` (`requirement` or `design`, required on `doc_hash_match` and `doc_hash_mismatch`), `expected_sha256`, `observed_sha256`, `count`
 and, about a command, `tool_state`: `absent` with `command_not_found` or `check_unavailable`, `denied` with `check_denied`, `failing` with `check_failed`.
-An unknown code, or a state that does not fit its code, is `400 invalid_receipt`.
+With `command_not_found` or `check_unavailable` it can also have `tool_sha256` (engine 23), in the spelling above.
+An unknown code, a state that does not fit its code, or a `tool_sha256` on another code or in another spelling, is `400 invalid_receipt`.
 
 Limits:
 
@@ -590,9 +600,10 @@ A start of `desktop-debug` can carry the same object. A start without it works a
 | `unexpected_measured_failure` | `measured_failure` on a start of another workflow |
 | `no_measured_failure` | `measured_failure` in which nothing failed, or malformed |
 
-The ledger gets `refusal.disputed`, `refusal.verified`, `refusal.fault` (the refusal was wrong), `refusal.settled`, `refusal.routed` and
-`refusal.dispute_refused`; the event stream has the same as `REFUSAL.*`. They hold ids, codes, counts and hashes.
+The ledger gets `refusal.disputed`, `refusal.verified`, `refusal.fault` (the refusal was wrong), `refusal.settled`, `refusal.routed`,
+`refusal.flow_skipped` and `refusal.dispute_refused`; the event stream has the same as `REFUSAL.*`. They hold ids, codes, counts and hashes.
 `refusal.routed` is written when a flow starts (`flow:<id>`) and again when it ends, then with `flow`, `result` and where the work went.
+`REFUSAL.FLOW_SKIPPED` says why the person was asked about a tool that was vouched for: `toolSha256`, `stage`, `code`, `flow` and `earlierInstanceId`, the child run that vouched for it.
 Of a receipt with a dispute the cell keeps no text: no notes, evidence texts or `red_change_reason`.
 
 `red` also needs a non-empty `test_report` document (the run output). Desktop should take the

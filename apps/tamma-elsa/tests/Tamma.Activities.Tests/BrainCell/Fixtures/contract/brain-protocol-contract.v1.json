@@ -1573,6 +1573,11 @@
             "tool_state": "denied"
           },
           {
+            "code": "command_not_found",
+            "tool_state": "absent",
+            "tool_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          },
+          {
             "code": "doc_hash_match",
             "kind": "requirement",
             "expected_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",

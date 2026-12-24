@@ -96,6 +96,11 @@ public sealed record RefusalFact
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ToolState { get; init; }
 
+    /// <summary>Of a missing tool (engine 23): the hash of its bare program name, trimmed and in lower case. Made by the client; the name is not sent.</summary>
+    [JsonPropertyName("tool_sha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ToolSha256 { get; init; }
+
     [JsonPropertyName("expected_sha256")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ExpectedSha256 { get; init; }

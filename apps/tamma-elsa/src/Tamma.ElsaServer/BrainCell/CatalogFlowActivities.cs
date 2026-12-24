@@ -221,10 +221,13 @@ public class AdvanceCatalogFlow : CodeActivity
             context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropDeliveryRefused] = refusal;
         if (next.AcceptedOpenFindings is { } accepted)
             context.WorkflowExecutionContext.Properties[BrainRunEndEvent.AcceptedOpenFindingsProperty] = JsonSerializer.Serialize(accepted);
-        // This one transition: a step or an expiry between the choice and the end would be another.
-        if (answered && next.IsTerminal && !TimedOut.GetOrDefault(context)
+        if (answered && !TimedOut.GetOrDefault(context)
             && context.WorkflowInput.TryGetValue(DesktopStepMailbox.InputHumanAnsweredBy, out var by) && DesktopStepMailbox.ExtractString(by) == "user")
-            context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropEndedByPerson] = "true";
+        {
+            context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropAnsweredByPerson] = "true";
+            // This one transition: a step or an expiry between the choice and the end would be another.
+            if (next.IsTerminal) context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropEndedByPerson] = "true";
+        }
         if (next.JustReported is { } reported)
             context.WorkflowExecutionContext.Properties[BrainRunEndEvent.LastReportProperty] = JsonSerializer.Serialize(reported);
         CatalogFlowEvents.RecordSkipped(context, next);

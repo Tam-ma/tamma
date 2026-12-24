@@ -188,6 +188,8 @@ public static partial class DesktopRefusals
 
     private static bool IsSha256(string? s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
     private static bool IsShaOrNone(string? s) => s is null || IsSha256(s);
+    /// <summary>In one spelling, so that the same tool compares equal.</summary>
+    private static bool IsToolHash(string s) => s.Length == 64 && s.All(char.IsAsciiHexDigitLower);
     private static bool IsCount(int n) => n is >= 0 and <= DesktopCodingPolicy.MaxCount;
 
     /// <summary>False when a receipt says something about a refusal in a shape or a code that is not agreed.</summary>
@@ -204,6 +206,7 @@ public static partial class DesktopRefusals
                && v.Facts is { Count: <= 16 } && v.Facts.All(f => f is not null && FactCodes.Contains(f.Code ?? string.Empty)
                    && (f.Code is DocMatch or DocMismatch ? f.Kind is KindRequirement or KindDesign : f.Kind is null)
                    && (f.ToolState is null || f.ToolState == ToolStateOf(f.Code))
+                   && (f.ToolSha256 is null || (ToolStateOf(f.Code) == StateAbsent && IsToolHash(f.ToolSha256)))
                    && IsShaOrNone(f.ExpectedSha256) && IsShaOrNone(f.ObservedSha256) && IsCount(f.Count ?? 0))
                && v.AllowedOutcomes is { Count: <= 8 } && v.AllowedOutcomes.All(IsOutcome)
                && (v.Measured is not { } m || (IsCount(m.TestsTotal) && IsCount(m.TestsFailed) && AreChecks(m.FailedChecks)

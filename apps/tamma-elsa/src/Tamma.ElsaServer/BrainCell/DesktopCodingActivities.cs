@@ -64,7 +64,7 @@ public class DesktopCodingInitActivity : CodeActivity
             context.WorkflowExecutionContext.Id,
             context.TryGetWorkflowInput<bool>(DesktopStepMailbox.InputRefusalFlowsSupported, out var flows) && flows,
             context.WorkflowExecutionContext.Properties.TryGetValue(ElsaBrainCellBridgeService.PropRunId, out var run) ? DesktopStepMailbox.ExtractString(run) : null,
-            context.TryGetWorkflowInput<bool>(DesktopStepMailbox.InputMissingToolRulesSupported, out var install) && install);
+            context.TryGetWorkflowInput<bool>(DesktopStepMailbox.InputMissingToolRulesSupported, out var toolRules) && toolRules);
         CodingStateJson.Set(context, DesktopCodingPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopFileIssue.RecordFollowUpStart(context, DesktopCodingPolicy.WorkflowId);

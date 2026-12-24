@@ -195,6 +195,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropRefusalFlows = "Tamma:BrainCell:RefusalFlows";
     /// <summary>Set on a catalog run when a person's choice ended it directly.</summary>
     public const string PropEndedByPerson = "Tamma:BrainCell:EndedByPerson";
+    /// <summary>Set on a catalog run once a person answered a question in it.</summary>
+    public const string PropAnsweredByPerson = "Tamma:BrainCell:AnsweredByPerson";
 
     /// <summary>The flows a run a client started may offer at its end, each with the version pinned at start: <c>{ id: version }</c>.</summary>
     public const string PropNextFlows = "Tamma:BrainCell:NextFlows";
@@ -2377,7 +2379,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             DesktopDirectiveKinds.Escalate or DesktopDirectiveKinds.NotDelivered => CatalogFlowPolicy.OutcomeEscalated,
             _ => CatalogFlowPolicy.OutcomeHalted,
         }, FlowOutcome: final?.FlowOutcome, Refusal: PropString(child, PropDeliveryRefused), Stopped: stopped,
-            EndedByPerson: PropString(child, PropEndedByPerson) == "true");
+            EndedByPerson: PropString(child, PropEndedByPerson) == "true", AnsweredByPerson: PropString(child, PropAnsweredByPerson) == "true");
     }
 
     // ── fan-in verification ─────────────────────────────────────────────
@@ -2678,7 +2680,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         [property: JsonPropertyName("repeatable"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Repeatable = false,
         // Only a disputed refusal starts it, so what it needs of the client is not needed to start the run.
         [property: JsonPropertyName("refusal_flow"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RefusalFlow = false,
-        // Of this flow alone: a person's choice to install a missing tool counts in it.
+        // Of this flow alone: it has the rules of engine 23 about a missing tool.
         [property: JsonPropertyName("missing_tool_rules"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool MissingToolRules = false);
 
     /// <summary>

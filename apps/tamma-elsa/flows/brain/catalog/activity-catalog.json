@@ -374,7 +374,8 @@
         "stages.routes.accepts_open_findings"
       ],
       "coded_rules_added": [
-        "desktop-coding install_requested"
+        "desktop-coding install_requested",
+        "desktop-coding tool_vouched_for"
       ]
     }
   ],

@@ -34,6 +34,9 @@ public sealed record CodingRefusal
     /// <summary>Why the tool counts as missing: a code of the last check.</summary>
     public string? MissingCode { get; init; }
 
+    /// <summary>The hash of the missing tool, when the last check named exactly one.</summary>
+    public string? ToolSha256 { get; init; }
+
     /// <summary>The flow the refusal started, and the outcome it was started for.</summary>
     public string? Flow { get; init; }
     public string? Outcome { get; init; }
@@ -51,6 +54,9 @@ public sealed record CodingRefusal
 public sealed record DisputedSubject(
     string Key, IReadOnlyList<string> Evidence, uint MeasuredSeq = 0, bool Closed = false, bool Refunded = false, IReadOnlyList<string>? Flows = null);
 
+/// <summary>A tool that was said to be usable, by the hash of its name, and the child run that said so.</summary>
+public sealed record VouchedTool(string ToolSha256, string ChildInstanceId);
+
 /// <summary>A test run of the client after the red tests.</summary>
 public sealed record CodingMeasurement(
     uint Seq, string Stage, int TestsTotal, int TestsFailed, IReadOnlyList<string> FailedChecks, string? RedTestsSha256, string? ChangeSha256)
@@ -67,6 +73,7 @@ public sealed record RefusalEvent(string Kind, string Stage, string? Outcome, st
     public const string Fault = "fault";
     public const string Settled = "settled";
     public const string Routed = "routed";
+    public const string FlowSkipped = "flow_skipped";
 }
 
 /// <summary>Disputed refusals of <c>desktop-coding</c> (#875). See the class summary of the policy for the order of things.</summary>
@@ -292,7 +299,7 @@ public static partial class DesktopCodingPolicy
             s = s with { LastMeasured = new CodingMeasurement(v.MeasuredSeq, r.Stage, m.TestsTotal, m.TestsFailed, m.FailedChecks, m.RedTestsSha256?.ToLowerInvariant(), m.ChangeSha256?.ToLowerInvariant()) };
         var own = AllowedBy(s, r, v);
         var allowed = own.Where(v.AllowedOutcomes.Contains).Append(DesktopRefusals.Unsettled).Distinct().ToList();
-        s = Say(s with { Refusal = r with { Allowed = allowed, CheckPassed = PassedIn(v, s, r), MissingCode = MissingCodeOf(v) } }, RefusalEvent.Verified, r.Stage, v.Verdict, r.Code,
+        s = Say(s with { Refusal = r with { Allowed = allowed, CheckPassed = PassedIn(v, s, r), MissingCode = MissingCodeOf(v), ToolSha256 = s.MissingToolRulesSupported ? MissingToolOf(v) : null } }, RefusalEvent.Verified, r.Stage, v.Verdict, r.Code,
             ("verdict", v.Verdict), ("factCodes", v.Facts.Select(f => f.Code).Distinct().ToArray()), ("measuredSeq", v.MeasuredSeq), ("allowedOutcomes", allowed.ToArray()),
             ("onlyCell", own.Except(v.AllowedOutcomes).ToArray()), ("onlyClient", v.AllowedOutcomes.Except(own).Distinct().ToArray()));
         if (allowed.Contains(DesktopRefusals.RefusalWrong))
@@ -301,6 +308,10 @@ public static partial class DesktopCodingPolicy
             if (TargetOf(s, DesktopRefusals.RefusalWrong) == DesktopRefusals.Continue)
                 return Follow(s, DesktopRefusals.RefusalWrong, DesktopRefusals.Continue, "tamma", null);
         }
+        // The word of an agent did not hold, so the same flow is not asked again.
+        if (allowed.Contains(DesktopRefusals.ToolMissing) && VouchFor(s) is { } vouched)
+            return RefusalWait(Say(s with { Refusal = s.Refusal! with { PersonOnly = true } }, RefusalEvent.FlowSkipped, r.Stage, DesktopRefusals.ToolMissing, "tool_vouched_for",
+                ("flow", DesktopRefusals.ToolAvailability), ("toolSha256", vouched.ToolSha256), ("earlierInstanceId", vouched.ChildInstanceId)));
         // Nothing was found out, so there is nothing to decide.
         return v.Verdict == DesktopRefusals.Inconclusive && allowed.All(o => o is DesktopRefusals.RefusalAgreed or DesktopRefusals.Unsettled) ? Stands(s) : RefusalWait(s);
     }
@@ -341,11 +352,25 @@ public static partial class DesktopCodingPolicy
         => v.Facts.Any(f => f.Code == DesktopRefusals.CommandNotFound) ? DesktopRefusals.MissingExit127
             : v.Facts.Any(f => f.Code == DesktopRefusals.CheckUnavailable) ? DesktopRefusals.MissingCheck : null;
 
-    /// <summary>The route of an outcome. A flow this run cannot start, or already started for the same thing, leaves it to the person.</summary>
+    /// <summary>Null when the check named no tool, or more than one: then it is not known which one a flow was about.</summary>
+    private static string? MissingToolOf(RefusalVerification v)
+        => v.Facts.Select(f => f.ToolSha256).OfType<string>().Distinct().ToList() is [var tool] ? tool : null;
+
+    /// <summary>The earlier word for the tool that is missing now; null when there is none, or the run would not start the flow anyway.</summary>
+    private static VouchedTool? VouchFor(DesktopCodingState s)
+        => s.RefusalFlowsSupported && s.Refusal?.ToolSha256 is { } tool
+           && s.RefusalRoutes?.GetValueOrDefault(DesktopRefusals.ToolMissing) == DesktopRefusals.ToToolAvailability
+            ? s.VouchedTools.FirstOrDefault(t => t.ToolSha256 == tool) : null;
+
+    /// <summary>
+    /// The route of an outcome. A flow this run cannot start, already started for the same thing, or that an earlier one gave a wrong
+    /// answer to, leaves it to the person.
+    /// </summary>
     private static string TargetOf(DesktopCodingState s, string outcome)
         => s.RefusalRoutes?.TryGetValue(outcome, out var target) != true ? DesktopRefusals.Person
             : DesktopRefusals.FlowOf(target!) is { } flow
-              && (!s.RefusalFlowsSupported || (s.Refusal is { } r && Find(s, KeyOf(r))?.Flows?.Contains(flow) == true)) ? DesktopRefusals.Person
+              && (!s.RefusalFlowsSupported || (s.Refusal is { } r && Find(s, KeyOf(r))?.Flows?.Contains(flow) == true)
+                  || (flow == DesktopRefusals.ToolAvailability && VouchFor(s) is not null)) ? DesktopRefusals.Person
             : target!;
 
     // ── the decision ────────────────────────────────────────────────────
@@ -383,7 +408,7 @@ public static partial class DesktopCodingPolicy
                 Kind = "escalation",
                 ReasonCode = RefusalDisputed,
                 Question = $"The {r.Stage} result was refused ({r.Code}) and the refusal is disputed."
-                    + (r.PersonOnly ? " The tool it needs is not available." : string.Empty) + " How does the work go on?",
+                    + (VouchFor(s) is not null ? " An earlier look said that the missing tool can be used or replaced." : r.PersonOnly ? " The tool it needs is not available." : string.Empty) + " How does the work go on?",
                 Options = options,
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = RefusalDisputed,
@@ -517,6 +542,9 @@ public static partial class DesktopCodingPolicy
             return Terminal(Went(DesktopRefusals.Person), Escalate, RefusalDisputed, $"The {DesktopAuthors.Name(DesktopLoopSettle.ByPerson)} stopped this work.");
         if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.NotAvailable)
             return RefusalWait(Went(DesktopRefusals.Person) with { Refusal = r with { PersonOnly = true } });
+        if (flow == DesktopRefusals.ToolAvailability && result is DesktopRefusals.Available or DesktopRefusals.Alternative
+            && r.ToolSha256 is { } tool && ChildOf(childResultsJson) is { EndedByPerson: false, AnsweredByPerson: false } child && s.VouchedTools.All(t => t.ToolSha256 != tool))
+            s = s with { VouchedTools = s.VouchedTools.Append(new VouchedTool(tool, child.InstanceId)).ToList() };
         s = Went(DesktopRefusals.SameStage) with { Stage = r.BackTo, IsRevision = true };
         return note is null ? s : s with { LastNotes = note, LastNotesBy = null };
 
@@ -524,9 +552,11 @@ public static partial class DesktopCodingPolicy
             => Say(s, RefusalEvent.Routed, r.Stage, settled, target, ("outcome", settled), ("target", target), ("flow", flow), ("result", result ?? "none"));
     }
 
-    private static bool EndedByPerson(string? childResultsJson)
+    private static bool EndedByPerson(string? childResultsJson) => ChildOf(childResultsJson) is { EndedByPerson: true };
+
+    private static DesktopChildResult? ChildOf(string? childResultsJson)
         => !string.IsNullOrWhiteSpace(childResultsJson)
-           && JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json) is [{ EndedByPerson: true }];
+           && JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json) is [var child] ? child : null;
 
     // ── a refusal that was wrong ────────────────────────────────────────
 

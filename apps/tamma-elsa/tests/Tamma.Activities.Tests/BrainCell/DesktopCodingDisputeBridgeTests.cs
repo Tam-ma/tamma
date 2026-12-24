@@ -445,13 +445,17 @@ public class DesktopCodingDisputeBridgeTests
         store.Activate(store.Active! with { Index = store.Active.Index with { Disabled = new HashSet<string> { id } } });
     }
 
-    private static StepReceipt ToolDispute(string id) => Dispute(id, Verification(id, D.Upheld, D.CommandNotFound, D.RefusalAgreed, D.ToolMissing));
+    private static StepReceipt ToolDispute(string id, string? tool = null)
+    {
+        var check = Verification(id, D.Upheld, D.CommandNotFound, D.RefusalAgreed, D.ToolMissing);
+        return Dispute(id, check with { Facts = new() { check.Facts[0] with { ToolSha256 = tool } } });
+    }
 
     /// <summary>Takes a run at green to the question about its missing tool, and picks that.</summary>
-    private async Task<InternalCellDirectiveResponse> ToolMissingAsync(InternalCellDirectiveResponse green, AnsweredBy by = AnsweredBy.Auto)
+    private async Task<InternalCellDirectiveResponse> ToolMissingAsync(InternalCellDirectiveResponse green, AnsweredBy by = AnsweredBy.Auto, string? tool = null)
     {
         var r = await NextAsync(green, P.Green, Edited(10));
-        r = await NextAsync(r, P.Green, ToolDispute(Execute(r, P.Green).Refusal!.RefusalId));
+        r = await NextAsync(r, P.Green, ToolDispute(Execute(r, P.Green).Refusal!.RefusalId, tool));
         return Value(await AnswerAsync(r, D.ToolMissing, by));
     }
 
@@ -588,6 +592,55 @@ public class DesktopCodingDisputeBridgeTests
             step.Brief!.Contains("install_requested").Should().Be(noted);
             step.Refusal!.DisputeAllowed.Should().BeFalse();
             Execute(await NextAsync(r, P.Green, Passing(P.Green, 41)), P.Refactor);
+        }
+    }
+
+    /// <summary>
+    /// A tool an agent said can be used is missing again: only the person is asked. It stays an agent's word when the Orchestrator told it to look again,
+    /// but not when a person did. Another run, another tool and a coding version below engine 23 start the flow.
+    /// </summary>
+    [TestCase(23, null, true)]
+    [TestCase(23, AnsweredBy.Auto, true)]
+    [TestCase(23, AnsweredBy.User, false)]
+    [TestCase(22, null, false)]
+    public async Task A_tool_that_is_missing_again_goes_to_the_person(int engine, AnsweredBy? lookAgain, bool skipped)
+    {
+        var tool = new string('1', 64);
+        foreach (var child in new[] { false, true })
+        {
+            await SeedFlowsAsync(engine, Tool(), Question());
+            var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(WithFlows)).Child : await GreenAsync(), tool: tool);
+            var flow = Spawned(r).ElsaInstanceId;
+            if (lookAgain is { } by)
+            {
+                var at = Value(await AnswerAsync(await NextAsync(At(Spawned(r)), "look", Look("ask_next")), "on", by));
+                await NextAsync(at, "close", Look("available"));
+                r = Value(await JoinAsync(r, flow, ChildOutcome.Completed));
+            }
+            else r = await FlowEndsAsync(r, "available");
+            r = await NextAsync(r, P.Green, Passing(P.Green, 41));
+
+            // At another stage, under another code.
+            r = await NextAsync(r, P.Refactor, new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = true, Coding = new CodingReceipt { RedTestsSha256 = RedSha, MeasuredSeq = 42 } });
+            var refusal = Execute(r, P.Refactor).Refusal!;
+            refusal.Code.Should().NotBe("red_tests_edited");
+            var (evidence, id) = (new string('f', 64), "dp-0000000000000002");
+            var check = Verification(refusal.RefusalId, D.Upheld, D.CommandNotFound, D.RefusalAgreed, D.ToolMissing);
+            check = check with { DisputeId = id, EvidenceSha256 = evidence, MeasuredSeq = 50, Facts = new() { new RefusalFact { Code = D.CommandNotFound, ToolSha256 = tool } } };
+            r = await NextAsync(r, P.Refactor, new StepReceipt
+            {
+                Status = ReceiptStatus.NeedsRevision, Verification = check,
+                Dispute = new RefusalDispute { RefusalId = refusal.RefusalId, DisputeId = id, ClaimCode = "tool_missing", EvidenceSha256 = evidence, EvidenceCount = 1 },
+            });
+            Wait(r).ReasonCode.Should().Be(P.RefusalDisputed);
+            var events = DesktopEventLedger.ReadEvents(await StoredAsync(r.ElsaInstanceId)).Where(e => e.Kind == "refusal.flow_skipped").ToList();
+            events.Should().HaveCount(skipped ? 1 : 0);
+            var answered = await AnswerAsync(r, D.ToolMissing, AnsweredBy.Auto);
+            if (skipped) answered.Error.Should().Be("approval_requires_user");
+            else Spawned(Value(answered)).WorkflowId.Should().Be(ToolFlow);
+
+            // The list is the run's own.
+            Spawned(await ToolMissingAsync(await GreenAsync(Start(P.WorkflowId, WithFlows)), tool: tool));
         }
     }
 

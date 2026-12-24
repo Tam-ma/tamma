@@ -184,6 +184,8 @@ work goes on. Without it, or for a client without `refusal_dispute`, a refusal c
 - From engine 23, `tool-availability` can end with `install_requested`: the person chose to install the tool. The work goes back to the
   same stage and its agent installs the tool, under the run's action levels. Tamma never installs one on its own. It counts only when the
   person's choice itself ends the flow, and only in a `desktop-coding` version that declares engine 23. In an older one the refusal stands.
+- From engine 23, a tool that `tool-availability` called `available` or `alternative` without a person's answer, and that is missing again in the
+  same coding run, goes to the person. The flow is not started for it again.
 
 The rules of a dispute are in [the bridge document](../../../../docs/architecture/brain-cell-bridge.md#a-refusal-can-be-disputed-engine-22).
 

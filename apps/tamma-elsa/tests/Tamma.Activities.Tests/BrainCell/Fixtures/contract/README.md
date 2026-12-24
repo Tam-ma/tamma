@@ -33,8 +33,8 @@ The flow a disputed refusal starts is an ordinary `spawn_sub_workflows` at the s
 `question_code` or `needed_for` and `missing_code`, and `from_run_id`. It can answer a next-step and a respond, for a run of
 `desktop-coding` too. The gateway passes the capability `refusal_flows` on and holds the decision back from a client without it.
 
-The engine 23 example is `accepted_open_findings` in `full.cell_ended_response`. The gateway needs to know the field, so that the
-client gets it.
+The engine 23 examples are `accepted_open_findings` in `full.cell_ended_response` and `tool_sha256` on a fact of a `verification`.
+The gateway needs to know both: the client gets the first, and the cell gets the second.
 
 To add a step field, call type or enum value: change the file in tamma-brain first, copy it here, then
 update the commit above and the checksum in `BrainProtocolContractTests`.
