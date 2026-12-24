@@ -30,6 +30,18 @@ public sealed record BrainReleaseManifest
         [JsonPropertyName("checked_at")] public required DateTimeOffset? CheckedAt { get; init; }
         /// <summary>Why the last check was refused (<see cref="BrainFlowReasons"/>); null when it passed.</summary>
         [JsonPropertyName("last_failure")] public required string? LastFailure { get; init; }
+        /// <summary>The versions of the index in use that no run gets because of a flow they name, or one that names them.</summary>
+        [JsonPropertyName("left_out")] public IReadOnlyList<ManifestLeftOut> LeftOut { get; init; } = Array.Empty<ManifestLeftOut>();
+    }
+
+    public sealed record ManifestLeftOut
+    {
+        [JsonPropertyName("flow_id")] public required string FlowId { get; init; }
+        [JsonPropertyName("version")] public required string Version { get; init; }
+        /// <summary>A rule of <see cref="BrainFlowValidator"/>.</summary>
+        [JsonPropertyName("reason")] public required string Reason { get; init; }
+        /// <summary>The versions and engines, when the reason is an engine. Other details quote the definition, so they are left out.</summary>
+        [JsonPropertyName("detail"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Detail { get; init; }
     }
 
     public sealed record ManifestFlow
@@ -84,6 +96,10 @@ public sealed record BrainReleaseManifest
             Commit = active?.Index.Commit,
             CheckedAt = last?.At,
             LastFailure = last?.Failure,
+            LeftOut = (active?.LeftOut ?? Array.Empty<BrainFlowSubflows.RefusedFlow>()).SelectMany(r => r.Problems.Select(p => new ManifestLeftOut
+            {
+                FlowId = r.File.FlowId, Version = r.File.Version.ToString(), Reason = p.Rule, Detail = BrainFlowSubflows.ShownDetailOf(p),
+            })).Distinct().ToList(),
         };
     }
 

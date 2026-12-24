@@ -122,7 +122,7 @@ public class BrainCellEachChildTests
         """;
 
     private static IEnumerable<string> Across(params BrainFlowFile[] files)
-        => BrainFlowSubflows.Check(files).Refused.SelectMany(r => r.Problems).Select(p => p.Detail);
+        => BrainFlowSubflows.Check(SampleSubFlows.WithEngines(files)).Refused.SelectMany(r => r.Problems).Select(p => p.Detail);
 
     [Test]
     public void A_child_may_need_index_and_count_only_there()

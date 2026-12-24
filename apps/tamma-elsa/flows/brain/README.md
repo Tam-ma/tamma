@@ -76,6 +76,7 @@ The cell has no list of flows. A flow in the index can be started where its newe
 - For another pool, or an id that is not in the index, the answer is `422 CELL.UNSUPPORTED_IN_POOL` on a Desktop
   cell and `404 unknown_workflow` on a SaaS cell.
 - A version with `tamma:subflow` is only for other flows: a client can't start it (the same answers), and the flow list leaves it out.
+  This also holds when the cell skips that version for its engine (`left_out`) and other flows go on with the version before.
 - Until the cell has loaded its flows it can't tell, so a start answers `503 flow_unavailable`.
 
 The seven coded flows (`RootWorkflows`) and `desktop-subtask`, which only a fan-out starts, keep their lists in code. A file
@@ -144,6 +145,20 @@ bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFi
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
 when a file's `requires.engine` is lower than what it uses.
+
+**A version declares at least the engine of every flow it starts or offers.** The cell picks the rules of a run by the engine its
+own version declares, so a caller below one of its flows would lose that flow's newer results without a word. The cell checks this
+when it loads the store:
+
+- **A pinned version** (`sub_flow`, `next_flow`) above the caller: the caller is skipped (`sub_flow_needs_higher_engine`), and so is
+  every version whose `sub_flow` starts it.
+- **A version taken by a range**, which is any other flow in `requires.flows`, also a `flow:<id>` of `refusalRoutes`. A run takes
+  the newest one for the cell's pool, whatever the index pins. When it is above a caller it is left out
+  (`needs_engine_above_caller`), and runs go on with the version before. Every version of the caller counts, so publish a version
+  that needs a higher engine outside the range: as a new major version.
+
+Runs that have started go on. `left_out` in the manifest and in the health answer lists each version that is skipped for a flow it
+names or one that names it, with the reason; for these two it names both versions and engines.
 
 **A version that says it needs engine 17 or later may not have a field the engine does not know**, in the spec, a stage or an
 object inside a stage. The refusal names the stage and the field, such as `stage 'inspect': there is no field 'readonly'`, so a

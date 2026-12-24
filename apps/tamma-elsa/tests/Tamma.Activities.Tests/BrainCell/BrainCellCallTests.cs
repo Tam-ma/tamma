@@ -390,10 +390,10 @@ public class BrainCellCallTests
         var child = SampleSubFlows.File("sample-child", Flow("", S("look"), Git("save", "commit")), SampleSubFlows.NoInputs);
         BrainFlowFile Caller(string routes) => SampleSubFlows.File("plan", Flow(""" "loops": {"again": {"max": 1}} """, S("first"), SampleSubFlows.Sub("run", "sample-child", routes)));
         const string rest = """ "escalated": "escalate", "halted": "halt" """;
-        BrainFlowSubflows.Check(new[] { child, Caller($"\"routes\": {{\"completed\": \"next\", {rest}}}") }).Refused.Should().BeEmpty();
-        BrainFlowSubflows.Check(new[] { child, Caller("""
+        BrainFlowSubflows.Check(SampleSubFlows.WithEngines(new[] { child, Caller($"\"routes\": {{\"completed\": \"next\", {rest}}}") })).Refused.Should().BeEmpty();
+        BrainFlowSubflows.Check(SampleSubFlows.WithEngines(new[] { child, Caller("""
             "routes": {"completed": "next", "escalated": {"goto": "run", "loop": "again"}, "halted": "halt"}
-            """) }).Refused.Single().Problems.Should().Contain(p => p.Detail.Contains("only a person's choice may run sample-child@1.0.0 again"));
+            """) })).Refused.Single().Problems.Should().Contain(p => p.Detail.Contains("only a person's choice may run sample-child@1.0.0 again"));
     }
 
     // ── versions, state and dry runs ────────────────────────────────────

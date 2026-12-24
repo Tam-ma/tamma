@@ -81,7 +81,7 @@ public sealed class BrainFlowStoreReader
     public Task KeepAsync(BrainFlowSet set, CancellationToken ct) => LockedAsync(async () =>
     {
         if (await ReadAsync(Key("index"), ct).ConfigureAwait(false) is { } kept && SeqOf(kept) > set.Index.Seq) return false;
-        foreach (var file in set.Files.Concat(set.OtherPool)) // A restart must still know which pools are closed.
+        foreach (var file in set.Files.Concat(set.OtherPool).Concat(set.LeftOut.Select(l => l.File))) // A restart must still know which flows are closed, and why.
             if (await ReadAsync(FileKey(file.Sha256), ct).ConfigureAwait(false) != file.Json)
                 await WriteAsync(FileKey(file.Sha256), file.Json, ct).ConfigureAwait(false);
         await WriteAsync(Key("index"), set.Index.Envelope, ct).ConfigureAwait(false);
@@ -149,10 +149,11 @@ public sealed class BrainFlowStoreReader
         }
         // First: a flow that starts one without its prompts cannot start either.
         var prompts = await scope.ServiceProvider.GetRequiredService<BrainPrompts>().ResolveAsync(index, files, fetch ? entry => entry.ReadAsync(_store!, _options.Channel, ct) : null, ct).ConfigureAwait(false);
-        var (usable, refused) = BrainFlowSubflows.Check(prompts.Files);
-        foreach (var caller in refused)
-            _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", caller.File.Key, caller.File.Sha256, BrainFlowValidator.InvalidSubFlow);
-        return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes, OtherPool = otherPool };
+        var (usable, refused) = BrainFlowSubflows.Check(prompts.Files, _pool);
+        foreach (var left in refused)
+            _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", left.File.Key, left.File.Sha256,
+                string.Join(", ", left.Problems.Select(p => BrainFlowSubflows.ShownDetailOf(p) is { } detail ? $"{p.Rule} ({detail})" : p.Rule).Distinct()));
+        return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes, OtherPool = otherPool, LeftOut = refused };
     }
 
     private async Task<string?> KeptFileAsync(BrainFlowIndexEntry entry, CancellationToken ct)

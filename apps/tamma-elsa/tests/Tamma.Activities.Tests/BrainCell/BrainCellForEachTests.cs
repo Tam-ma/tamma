@@ -132,11 +132,11 @@ public class BrainCellForEachTests
     public void A_child_gives_targets_only_when_it_declares_an_output_for_them()
     {
         var parent = SampleSubFlows.File("plan", Flow("", S("first"), Sub("list", "sample-child"), Each("each", "list")));
-        BrainFlowSubflows.Check(new[] { parent, Leaf() }).Refused.Single().Problems.Single().Detail.Should().Contain("declares no output");
+        BrainFlowSubflows.Check(SampleSubFlows.WithEngines(new[] { parent, Leaf() })).Refused.Single().Problems.Single().Detail.Should().Contain("declares no output");
         const string lists = """
             { "inputs": [], "outputs": [ { "name": "status", "meaning": "How it ended.", "codes": ["done"] }, { "name": "targets", "meaning": "What it found." } ] }
             """;
-        BrainFlowSubflows.Check(new[] { parent, SampleSubFlows.File("sample-child", Flow("", S("look")), lists) }).Refused.Should().BeEmpty();
+        BrainFlowSubflows.Check(SampleSubFlows.WithEngines(new[] { parent, SampleSubFlows.File("sample-child", Flow("", S("look")), lists) })).Refused.Should().BeEmpty();
     }
 
     // ── the step ────────────────────────────────────────────────────────
@@ -449,7 +449,7 @@ public class BrainCellForEachTests
             S("first"), Sub("run", "sample-child", Plain), S("verify", $"\"routes\": {{\"failed\": {failed}}}")));
         BrainFlowFile Child(string fields) => SampleSubFlows.File("sample-child", Flow("", S("list"), Each("each", "list", fields)));
         const string back = """{"goto": "run", "loop": "l"}""";
-        IReadOnlyList<BrainFlowSubflows.RefusedFlow> Check(string failed, string fields) => BrainFlowSubflows.Check(new[] { Caller(failed), Child(fields) }).Refused;
+        IReadOnlyList<BrainFlowSubflows.RefusedFlow> Check(string failed, string fields) => BrainFlowSubflows.Check(SampleSubFlows.WithEngines(new[] { Caller(failed), Child(fields) })).Refused;
 
         Check(back, Writes).Single().Problems.Single().Detail.Should().Contain("only a person's choice may run");
         Check(back, "").Should().BeEmpty();

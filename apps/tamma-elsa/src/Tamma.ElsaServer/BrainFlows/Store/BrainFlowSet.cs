@@ -16,9 +16,21 @@ public sealed record BrainFlowSet(
     /// <summary>Verified and valid versions that are not for this cell's pool. They never run here.</summary>
     public IReadOnlyList<BrainFlowFile> OtherPool { get; init; } = Array.Empty<BrainFlowFile>();
 
+    /// <summary>Valid versions that are not in <see cref="Files"/> because of a flow they name, or one that names them.</summary>
+    public IReadOnlyList<BrainFlowSubflows.RefusedFlow> LeftOut { get; init; } = Array.Empty<BrainFlowSubflows.RefusedFlow>();
+
     /// <summary>The flow's newest version leaves out this cell's pool: no new run starts it, also not on an older version.</summary>
     public bool IsClosedHere(string flowId)
         => OtherPool.Any(o => o.FlowId == flowId && VersionsOf(flowId).All(f => f.Version.CompareTo(o.Version) < 0));
+
+    /// <summary>
+    /// The newest version that an engine rule left out is only for other flows, and newer than what runs here: the
+    /// version before it stays for the flows that start it, and no client gets it.
+    /// </summary>
+    public bool IsClosedByLeftOut(string flowId)
+        => LeftOut.Where(l => l.File.FlowId == flowId && l.Problems.Any(p => BrainFlowSubflows.ShownDetailOf(p) is not null))
+               .Select(l => l.File).MaxBy(f => f.Version) is { OnlyForFlows: true } left
+           && VersionsOf(flowId).All(f => f.Version.CompareTo(left.Version) < 0);
 
     /// <summary>The versions of a flow a run may start on, newest first.</summary>
     public IEnumerable<BrainFlowFile> VersionsOf(string flowId)

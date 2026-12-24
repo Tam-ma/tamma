@@ -421,7 +421,7 @@ public class DesktopCodingDisputeBridgeTests
 
     private static BrainFlowFile Tool(string stop = "complete") => Made(ToolFlow, "available alternative not_available proceed_without stopped_by_person", "tool why needed_for checks from_run_id missing_code", stop);
     /// <summary>The same at engine 23, where the choice at <c>ask</c> is to install the tool.</summary>
-    private static BrainFlowFile InstallTool(string stop = "complete") => Made(ToolFlow, "available stopped_by_person install_requested", "tool why needed_for checks from_run_id missing_code", stop, engine: 23);
+    private static BrainFlowFile InstallTool(string stop = "complete", int engine = 23) => Made(ToolFlow, "available stopped_by_person install_requested", "tool why needed_for checks from_run_id missing_code", stop, engine);
     private static BrainFlowFile Question() => Made(QuestionFlow, "answered declined", "question_code question subject_refs from_run_id");
 
     private static BrainFlowFile CodingWithFlows(int engine = 22)
@@ -498,6 +498,34 @@ public class DesktopCodingDisputeBridgeTests
         Problems(CodingWithFlows()).Should().Equal(Problems(SampleFlowCell.Flow(P.WorkflowId)));
     }
 
+    [Test]
+    public void A_flow_that_a_refusal_starts_is_left_out_when_it_needs_a_higher_engine_than_the_coding_version()
+    {
+        IReadOnlyList<BrainFlowSubflows.RefusedFlow> Check(int engine, params BrainFlowFile[] tools)
+            => BrainFlowSubflows.Check(tools.Append(CodingWithFlows(engine)).Append(Question()).ToArray()).Refused;
+        var above = InstallTool() with { Version = FlowSemVer.Parse("1.1.0") };
+        var refused = Check(22, Tool(), above).Should().ContainSingle().Subject;
+        refused.File.Key.Should().Be($"{ToolFlow}@1.1.0");
+        refused.Problems.Should().Equal(new BrainFlowProblem(BrainFlowValidator.NeedsEngineAboveCaller,
+            $"{ToolFlow}@1.1.0 needs engine 23, but {CodingWithFlows().Key}, which takes it by its range, declares engine 22"));
+        Check(23, Tool(), above).Should().BeEmpty();
+        Check(22, Tool()).Should().BeEmpty();
+    }
+
+    [Test]
+    public void A_refusal_route_to_a_flow_that_the_version_does_not_list_does_not_count()
+    {
+        var coding = CodingWithRoutes(Routes);
+        D.ReadRoutes(Routes)![D.RealBug].Should().Be("flow:desktop-debug");
+        coding.Subflows.Should().NotContainKey("desktop-debug", "the client starts debugging, not this run");
+        var debug = SampleFlowCell.Flow("desktop-debug") with { RequiresEngine = 23 };
+        BrainFlowSubflows.Check(new[] { coding, debug }).Refused.Should().BeEmpty();
+
+        // The same two do count once the version lists it: the cell then resolves it when a run starts.
+        var listed = coding with { Subflows = new Dictionary<string, FlowVersionRange> { ["desktop-debug"] = FlowVersionRange.Parse("^1.0.0") } };
+        BrainFlowSubflows.Check(new[] { listed, debug }).Refused.Should().ContainSingle().Which.File.Key.Should().Be(debug.Key);
+    }
+
     [TestCase("available", ChildOutcome.Completed, true)]
     [TestCase("proceed_without", ChildOutcome.Completed, true)]
     [TestCase("give_up", ChildOutcome.Escalated, false)]
@@ -564,7 +592,7 @@ public class DesktopCodingDisputeBridgeTests
     }
 
     /// <summary>
-    /// Only the person's own choice to install counts, and only for a coding version that needs engine 23 itself: here the tool flow needs it in every case.
+    /// Only the person's own choice to install counts, and only for a coding version that needs engine 23 itself.
     /// </summary>
     [TestCase(23, "ask", "yes", AnsweredBy.User, null, true)]
     [TestCase(23, null, null, null, "look", false)]
@@ -575,7 +603,7 @@ public class DesktopCodingDisputeBridgeTests
     {
         foreach (var child in new[] { false, true })
         {
-            await SeedFlowsAsync(engine, InstallTool(), Question());
+            await SeedFlowsAsync(engine, InstallTool(engine: engine), Question());
             var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(WithFlows)).Child : await GreenAsync());
             var at = At(Spawned(r));
             if (question is not null)

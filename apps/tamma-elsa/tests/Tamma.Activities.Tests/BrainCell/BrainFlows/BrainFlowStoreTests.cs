@@ -541,6 +541,124 @@ public class BrainFlowStoreTests
         _logs.Text.Should().Contain("plan@1.1.0").And.Contain(BrainFlowValidator.InvalidSubFlow);
     }
 
+    [Test]
+    public async Task A_caller_below_the_engine_of_its_child_is_skipped_for_the_version_before()
+    {
+        var child = SampleSubFlows.File("sample-child", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("look")), change: d => d["requires"]!["engine"] = ">=7");
+        Publish(1, Entry(SampleSubFlows.File("plan", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("a"))), """{"engine":">=2"}"""),
+            Six(PlanCaller("1.1.0", "1.0.0")), Entry(child, """{"engine":">=7"}"""));
+        await BootAsync();
+
+        Failure().Should().BeNull("the index is good");
+        (await StartAsync("plan")).Value!.FlowVersion.Should().Be("1.0.0");
+        _logs.Text.Should().Contain("plan@1.1.0").And.Contain(BrainFlowValidator.SubFlowNeedsHigherEngine);
+    }
+
+    private static Published Limits(string version, int engine, params string[] pools)
+    {
+        var json = JsonNode.Parse(Sample("sample-limits", "1.0.0").Json)!;
+        json["customProperties"]![BrainFlowKeys.FlowVersion] = version;
+        json["requires"]!["engine"] = $">={engine}";
+        if (pools.Length > 0) json["customProperties"]![BrainFlowKeys.Pools] = new JsonArray(pools.Select(p => (JsonNode)p).ToArray());
+        return Entry("sample-limits", version, json.ToJsonString()) with { Requires = $$"""{"engine":">={{engine}}"}""" };
+    }
+
+    private async Task<string> LimitsOfANewRunAsync()
+    {
+        var start = await StartAsync();
+        start.Ok.Should().BeTrue(start.Error);
+        return JsonNode.Parse((await RunPropertyAsync(start.Value!.ElsaInstanceId, ElsaBrainCellBridgeService.PropSubflows))!)!["sample-limits"]!["version"]!.GetValue<string>();
+    }
+
+    [Test]
+    public async Task A_new_version_above_a_caller_that_takes_it_by_range_is_left_out_and_shown_with_the_reason()
+    {
+        var caller = Entry(Loop("1.0.0", calls: "^1.0.0"));
+        Publish(1, caller, Limits("1.0.0", 1));
+        await BootAsync();
+        Manifest().FlowStore!.LeftOut.Should().BeEmpty();
+
+        Publish(2, caller, Limits("1.0.0", 1), Limits("1.1.0", 2));
+        await CheckAsync();
+        (await LimitsOfANewRunAsync()).Should().Be("1.0.0", "the caller goes on with the version before");
+
+        const string because = $"sample-limits@1.1.0 needs engine 2, but {Flow}@1.0.0, which takes it by its range, declares engine 1";
+        var state = _cell.GetRequiredService<BrainFlowStoreState>();
+        state.Active!.LeftOut.Should().ContainSingle().Which.File.Key.Should().Be("sample-limits@1.1.0");
+        Manifest().FlowStore!.LeftOut.Should().Equal(new BrainReleaseManifest.ManifestLeftOut
+        {
+            FlowId = "sample-limits", Version = "1.1.0", Reason = BrainFlowValidator.NeedsEngineAboveCaller, Detail = because,
+        });
+        ManifestText().Should().Contain("\"left_out\":[{\"flow_id\":\"sample-limits\",\"version\":\"1.1.0\"");
+        // The health endpoint has the same part.
+        var health = (Microsoft.AspNetCore.Http.HttpResults.JsonHttpResult<Dictionary<string, object?>>)Tamma.ElsaServer.Endpoints.BrainCellEndpoints.Health(
+            _cell.GetRequiredService<BrainCellOptions>(), state, _cell.GetRequiredService<WorkflowSeedReadiness>());
+        ((BrainReleaseManifest.ManifestStore)health.Value!["flows"]!).LeftOut.Should().ContainSingle().Which.Detail.Should().Be(because);
+        _logs.Text.Should().Contain(because);
+
+        Publish(3, caller, Limits("1.0.0", 1), Limits("1.1.0", 2), Limits("1.1.1", 1));
+        await CheckAsync();
+        (await LimitsOfANewRunAsync()).Should().Be("1.1.1");
+        Manifest().FlowStore!.LeftOut.Should().BeEmpty("no caller gets 1.1.0 now");
+    }
+
+    private static Published OnlyForFlows(Published flow)
+    {
+        var json = JsonNode.Parse(flow.Json)!;
+        json["customProperties"]![BrainFlowKeys.Subflow] = JsonNode.Parse(SampleSubFlows.NoInputs);
+        return flow with { Json = json.ToJsonString() };
+    }
+
+    [Test]
+    public async Task A_version_that_is_left_out_still_closes_the_flow_to_clients()
+    {
+        var caller = Entry(Loop("1.0.0", calls: "^1.0.0"));
+        Publish(1, caller, Limits("1.0.0", 1));
+        await BootAsync();
+        (await StartAsync("sample-limits")).Error.Should().NotBe("CELL.UNSUPPORTED_IN_POOL", "a client may start 1.0.0");
+
+        Publish(2, caller, Limits("1.0.0", 1), OnlyForFlows(Limits("1.1.0", 2)));
+        await CheckAsync();
+        Manifest().FlowStore!.LeftOut.Should().ContainSingle().Which.Reason.Should().Be(BrainFlowValidator.NeedsEngineAboveCaller);
+        (await StartAsync("sample-limits")).Error.Should().Be("CELL.UNSUPPORTED_IN_POOL", "1.1.0 is only for other flows");
+        (await LimitsOfANewRunAsync()).Should().Be("1.0.0", "its caller still starts it");
+
+        _store.Down = true;
+        using var restarted = new Restarted(this);
+        await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        restarted.State.Active!.Complete.Should().BeTrue();
+        restarted.State.Active.LeftOut.Should().ContainSingle().Which.File.Key.Should().Be("sample-limits@1.1.0");
+        BrainCellFlowRegistry.MayStart(restarted.State.Active, "sample-limits", CellPool.Desktop).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task A_version_that_is_left_out_does_not_open_a_flow_that_is_only_for_flows()
+    {
+        Publish(1, Entry(Loop("1.0.0", calls: "^1.0.0")), OnlyForFlows(Limits("1.0.0", 1)), Limits("1.1.0", 2));
+        await BootAsync();
+        Manifest().FlowStore!.LeftOut.Should().ContainSingle();
+        (await StartAsync("sample-limits")).Error.Should().Be("CELL.UNSUPPORTED_IN_POOL", "a client would get 1.0.0");
+    }
+
+    [Test]
+    public async Task What_another_reason_quotes_of_a_definition_is_not_shown()
+    {
+        Publish(1, Entry(Loop("1.0.0")), Six(PlanCaller("1.1.0", "1.0.0")));
+        await BootAsync();
+        var left = Manifest().FlowStore!.LeftOut.Should().ContainSingle().Subject;
+        (left.FlowId, left.Version, left.Reason, left.Detail).Should().Be(("plan", "1.1.0", BrainFlowValidator.InvalidSubFlow, null));
+    }
+
+    [Test]
+    public async Task Only_what_a_run_in_the_pool_of_this_cell_takes_counts()
+    {
+        // In a SaaS cell a run would take 1.0.0, which is above the caller. This is a Desktop cell, where it takes 1.1.0.
+        Publish(1, Entry(Loop("1.0.0", calls: "^1.0.0")), Limits("1.0.0", 2, "desktop", "saas"), Limits("1.1.0", 1, "desktop"));
+        await BootAsync();
+        Manifest().FlowStore!.LeftOut.Should().BeEmpty();
+        (await LimitsOfANewRunAsync()).Should().Be("1.1.0");
+    }
+
     // ── pools: this cell is a Desktop cell ──────────────────────────────
 
     private static Published InPools(string version, params string[]? pools)
@@ -981,7 +1099,8 @@ public class BrainFlowStoreTests
         var files = new[]
         {
             Entry(SampleSubFlows.File("plan", BrainCellRoutesTests.Flow("", named, BrainCellRoutesTests.S("b", """ "brief": "Again.", "prompt": {"role":"sample","action":"look"} """ + (revise is null ? "" : $", \"on_revise_stage\": \"{revise}\"")))), """{"engine":">=13"}"""),
-            Six(SampleSubFlows.File("research", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("first"), SampleSubFlows.Sub("run", "sample-child", version: "^1.0.0"))), """{"sample-child": "1.0.0"}"""),
+            Entry(SampleSubFlows.File("research", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("first"), SampleSubFlows.Sub("run", "sample-child", version: "^1.0.0")),
+                change: d => d["requires"]!["engine"] = ">=13"), """{"engine":">=13"}""") with { Calls = """{"sample-child": "1.0.0"}""" },
             Entry(SampleSubFlows.File("sample-child", BrainCellRoutesTests.Flow("", named)), """{"engine":">=13"}"""),
             Entry(SampleSubFlows.File("spec", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("a"))), """{"engine":">=2"}"""),
         };

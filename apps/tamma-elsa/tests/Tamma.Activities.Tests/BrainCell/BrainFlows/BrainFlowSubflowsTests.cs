@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using FluentAssertions;
 using NUnit.Framework;
+using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
 using static Tamma.Activities.Tests.BrainCell.BrainCellRoutesTests;
 using static Tamma.Activities.Tests.BrainCell.SampleSubFlows;
@@ -86,6 +87,150 @@ public class BrainFlowSubflowsTests
         Refused(b, c, d).Should().BeEmpty();
         Refused(Caller("sample-b", "sample-a"), b, c, d).Should().Equal("sample-a@1.0.0");
         Why(Caller("sample-b", "sample-a"), b, c, d).Should().Contain("3 levels");
+    }
+
+    // ── the engine of a caller and of the flows it names ────────────────
+
+    private static BrainFlowFile At(int engine, BrainFlowFile file) => file with { RequiresEngine = engine };
+
+    private static void TooLow(string caller, int engine, string child, int needed, params BrainFlowFile[] files)
+        => BrainFlowSubflows.Check(files).Refused.Single(r => r.File.Key == caller).Problems.Should().Equal(new BrainFlowProblem(
+            BrainFlowValidator.SubFlowNeedsHigherEngine, $"{caller} declares engine {engine}, but it names {child}, which needs engine {needed}"));
+
+    [Test]
+    public void A_caller_declares_at_least_the_engine_of_each_flow_it_starts()
+    {
+        TooLow("sample-caller@1.0.0", 22, "sample-child@1.0.0", 23, At(22, Caller("sample-child")), At(23, Leaf()));
+        Refused(At(23, Caller("sample-child")), At(23, Leaf())).Should().BeEmpty();
+        Refused(At(23, Caller("sample-child")), At(22, Leaf())).Should().BeEmpty();
+        // The caller above cannot start it either.
+        Refused(At(23, Caller("sample-b", "sample-a")), At(22, Caller("sample-child", "sample-b")), At(23, Leaf())).Should().Equal("sample-a@1.0.0", "sample-b@1.0.0");
+    }
+
+    [Test]
+    public void Of_a_pinned_range_only_the_pinned_version_counts()
+    {
+        var caller = At(22, Caller("sample-child", version: "^1.0.0"));
+        BrainFlowFile low = At(22, Leaf()), high = At(23, Leaf(version: "1.1.0"));
+        Refused(Pinned(caller, "sample-child", "1.0.0"), low, high).Should().BeEmpty();
+        TooLow("sample-caller@1.0.0", 22, "sample-child@1.1.0", 23, Pinned(caller, "sample-child", "1.1.0"), low, high);
+    }
+
+    /// <summary>The sample loop at engine 22, which starts sample-limits ^1.0.0 without a sub_flow: 1.0.0, 1.0.1 and 1.1.0 are here.</summary>
+    private static BrainFlowFile[] LoopWith(string version, int engine, string[]? pools = null)
+        => BrainFlowFiles.In("samples").Select(f => f.Key == "sample-loop@1.0.0" ? Pinned(At(22, f), "sample-limits", "1.0.0")
+            : f.Key == $"sample-limits@{version}" ? At(engine, f) with { Pools = pools ?? f.Pools } : f).ToArray();
+
+    private static void LeftOut(string child, int needed, string caller, int engine, params BrainFlowFile[] files)
+    {
+        var refused = BrainFlowSubflows.Check(files).Refused.Should().ContainSingle().Subject;
+        refused.File.Key.Should().Be(child);
+        refused.Problems.Should().Equal(new BrainFlowProblem(BrainFlowValidator.NeedsEngineAboveCaller,
+            $"{child} needs engine {needed}, but {caller}, which takes it by its range, declares engine {engine}"));
+    }
+
+    private static BrainFlowFile Names(BrainFlowFile file, string id)
+        => file with { Subflows = new Dictionary<string, FlowVersionRange> { [id] = FlowVersionRange.Parse("^1.0.0") } };
+
+    [Test]
+    public void A_version_above_a_caller_that_takes_it_by_range_is_left_out_and_the_caller_stays()
+    {
+        Refused(LoopWith("1.1.0", 22)).Should().BeEmpty();
+        LeftOut("sample-limits@1.1.0", 23, "sample-loop@1.0.0", 22, LoopWith("1.1.0", 23)); // The index pins 1.0.0, which no run looks at.
+        Refused(LoopWith("1.0.1", 23)).Should().BeEmpty("a run takes 1.1.0");
+        var files = LoopWith("1.1.0", 22);
+        Refused(files.Append(At(23, files.Single(f => f.Key == "sample-limits@1.1.0") with { Version = FlowSemVer.Parse("2.0.0") })).ToArray())
+            .Should().BeEmpty("2.0.0 is not in ^1.0.0");
+    }
+
+    [Test]
+    public void The_next_version_in_the_range_is_checked_too()
+    {
+        var files = LoopWith("1.1.0", 23).Select(f => f.Key == "sample-limits@1.0.1" ? At(24, f) : f).ToArray();
+        Refused(files).Should().Equal("sample-limits@1.0.1", "sample-limits@1.1.0");
+    }
+
+    [Test]
+    public void Every_version_of_a_caller_counts()
+    {
+        var files = LoopWith("1.1.0", 23);
+        LeftOut("sample-limits@1.1.0", 23, "sample-loop@1.0.0", 22,
+            files.Append(At(23, files.Single(f => f.FlowId == "sample-loop")) with { Version = FlowSemVer.Parse("1.1.0") }).ToArray());
+    }
+
+    [Test]
+    public void Only_versions_for_the_pool_of_the_cell_count()
+    {
+        var files = LoopWith("1.1.0", 23, new[] { "saas" });
+        BrainFlowSubflows.Check(files, CellPool.Desktop).Refused.Should().BeEmpty("a run there takes 1.0.1");
+        BrainFlowSubflows.Check(files, CellPool.Saas).Refused.Should().ContainSingle().Which.File.Key.Should().Be("sample-limits@1.1.0");
+        BrainFlowSubflows.Check(files).Refused.Should().ContainSingle("without a pool, each one is checked");
+    }
+
+    [Test]
+    public void A_version_that_is_left_out_leaves_out_no_other()
+    {
+        // The loop leaves out 1.1.0, so nothing here is below the flow that 1.1.0 names.
+        var files = LoopWith("1.1.0", 23).Select(f => f.Key == "sample-limits@1.1.0" ? Names(f, "sample-child") : f).Append(At(24, Leaf())).ToArray();
+        LeftOut("sample-limits@1.1.0", 23, "sample-loop@1.0.0", 22, files);
+    }
+
+    private static BrainFlowFile Version(string id, string version, int engine, string? names = null)
+        => At(engine, names is null ? Leaf(id) : Names(Leaf(id), names)) with { Version = FlowSemVer.Parse(version) };
+
+    [Test]
+    public void No_version_of_a_caller_that_is_left_out_leaves_out_another()
+    {
+        // The top leaves out every version of the middle, newest first, so only the high caller takes the last flow.
+        BrainFlowFile top = Version("sample-top", "1.0.0", 10, "sample-mid"), high = Version("sample-high", "1.0.0", 35, "sample-end");
+        BrainFlowFile[] ends = { Version("sample-end", "1.0.0", 1), Version("sample-end", "1.1.0", 30) };
+        Refused(ends.Append(top).Append(high).Append(Version("sample-mid", "1.0.0", 20, "sample-end")).Append(Version("sample-mid", "1.1.0", 20, "sample-end")).ToArray())
+            .Should().BeEquivalentTo("sample-mid@1.0.0", "sample-mid@1.1.0");
+
+        // Deeper, with more versions and engines that go down as the versions go up.
+        var deep = ends.Append(top).Append(high);
+        foreach (var (version, engine) in new[] { ("1.0.0", 24), ("1.1.0", 22), ("1.2.0", 20) })
+            deep = deep.Append(Version("sample-mid", version, engine, "sample-low")).Append(Version("sample-low", version, engine + 4, "sample-end"));
+        Refused(deep.Append(Version("sample-user", "1.0.0", 28, "sample-low")).ToArray())
+            .Should().BeEquivalentTo("sample-mid@1.0.0", "sample-mid@1.1.0", "sample-mid@1.2.0", "sample-end@1.1.0");
+    }
+
+    [Test]
+    public void An_older_version_of_a_caller_that_stays_still_counts()
+    {
+        // The top takes 1.1.0 of the middle, so 1.0.0 stays: a flow can pin it, and it would take the last flow above its engine.
+        BrainFlowFile[] files =
+        {
+            Version("sample-top", "1.0.0", 10, "sample-mid"), Version("sample-mid", "1.0.0", 20, "sample-end"), Version("sample-mid", "1.1.0", 10),
+            Version("sample-end", "1.0.0", 1), Version("sample-end", "1.1.0", 30), Version("sample-high", "1.0.0", 35, "sample-end"),
+        };
+        LeftOut("sample-end@1.1.0", 30, "sample-mid@1.0.0", 20, files);
+    }
+
+    [Test]
+    public void A_version_refused_for_another_reason_does_not_count()
+    {
+        var top = Names(At(22, Leaf("sample-top")), "sample-x");
+        BrainFlowFile broken = At(23, Caller("sample-absent", "sample-x")) with { Version = FlowSemVer.Parse("1.1.0") }, older = At(22, Leaf("sample-x"));
+        Refused(top, broken, older).Should().Equal("sample-x@1.1.0");
+        Why(top, broken, older).Should().Contain("sample-absent@1.0.0 is not here").And.NotContain("engine");
+    }
+
+    [Test]
+    public void A_caller_pinned_to_a_version_that_is_left_out_goes_with_it()
+    {
+        var pinned = At(23, Caller("sample-child", "sample-b", "1.0.0"));
+        var low = Names(At(22, Leaf("sample-top")), "sample-child");
+        BrainFlowSubflows.Check(new[] { pinned, low, At(23, Leaf()) }).Refused.Select(r => (r.File.Key, r.Problems.Single().Rule)).Should().Equal(
+            ("sample-b@1.0.0", BrainFlowValidator.NeedsEngineAboveCaller), ("sample-child@1.0.0", BrainFlowValidator.NeedsEngineAboveCaller));
+    }
+
+    [Test]
+    public void An_offered_flow_counts_too()
+    {
+        var caller = At(22, BrainCellNextFlowTests.Offering("sample-caller", Flow("", S("a", """ "routes": {"pass": {"end": "completed", "next_flow": "sample-next"}} """))));
+        TooLow("sample-caller@1.0.0", 22, "sample-next@1.0.0", 23, caller, At(23, Leaf("sample-next")));
+        Refused(caller, At(22, Leaf("sample-next")), At(23, Leaf("sample-next", "1.1.0"))).Should().BeEmpty();
     }
 
     [TestCase("""{"target": "docs"}""", null)]

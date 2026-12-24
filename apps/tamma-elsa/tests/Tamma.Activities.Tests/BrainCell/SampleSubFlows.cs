@@ -38,6 +38,31 @@ internal static class SampleSubFlows
         return BrainFlowCatalog.Parse(json.ToJsonString());
     }
 
+    /// <summary>
+    /// The same flows, where each declares at least the engine of the ones it names, as an author has to. <see cref="File"/> knows
+    /// only what a flow uses itself.
+    /// </summary>
+    public static BrainFlowFile[] WithEngines(IEnumerable<BrainFlowFile> flows)
+    {
+        var files = flows.ToArray();
+        for (var again = true; again;)
+        {
+            again = false;
+            for (var i = 0; i < files.Length; i++)
+            {
+                var file = files[i];
+                var needed = files.Where(f => file.Subflows.TryGetValue(f.FlowId, out var range) && range.Matches(f.Version))
+                    .Select(f => f.RequiresEngine).Append(file.RequiresEngine).Max();
+                if (needed == file.RequiresEngine) continue;
+                var json = JsonNode.Parse(file.Json)!;
+                json["requires"]!["engine"] = $">={needed}";
+                files[i] = BrainFlowCatalog.Parse(json.ToJsonString()) with { Calls = file.Calls };
+                again = true;
+            }
+        }
+        return files;
+    }
+
     /// <summary>For <see cref="File"/>: the flow is for SaaS cells only.</summary>
     public static void SaasOnly(JsonObject definition)
         => definition["customProperties"]![BrainFlowKeys.Pools] = new JsonArray("saas");

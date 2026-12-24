@@ -35,6 +35,12 @@ public class BrainFlowDefinitionFileTests
             files.Where(f => f.FlowId == id).Should().Contain(f => range.Matches(f.Version), $"{file.Key} pins {id} {range}");
     }
 
+    /// <summary>The check a cell of the pool runs on the versions it loads: it would leave none out.</summary>
+    [Test]
+    public void A_cell_leaves_out_no_version([ValueSource(nameof(Folders))] string folder, [Values] CellPool pool)
+        => BrainFlowSubflows.Check(BrainFlowFiles.In(folder).Where(f => f.RunsIn(pool)).ToList(), pool)
+            .Refused.SelectMany(r => r.Problems.Select(p => $"{r.File.Key}: {p.Detail}")).Should().BeEmpty();
+
     [TestCaseSource(nameof(Folders))]
     public void Each_flow_history_is_linear_and_every_change_has_the_bump_it_needs(string folder)
     {

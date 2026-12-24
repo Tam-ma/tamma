@@ -26,14 +26,15 @@ public static class BrainCellFlowRegistry
 
     /// <summary>
     /// False when no client may start <paramref name="id"/> in this pool. For a catalog flow the newest version
-    /// decides, so a version that leaves a pool, or is only for other flows, closes the flow. True also when the cell cannot tell yet (no
+    /// decides, so a version that leaves a pool, or is only for other flows, closes the flow, also when it is left
+    /// out for its engine. True also when the cell cannot tell yet (no
     /// flows, or no version it can read): then there is no version to start, and the start says why.
     /// </summary>
     public static bool MayStart(BrainFlowSet? flows, string id, CellPool pool)
     {
         if (!IsCatalogFlow(id)) return CodedRootRunsIn(id, pool);
         if (flows is null or { Files.Count: 0 }) return true;
-        return flows.Index.FlowIds.Contains(id) && !flows.IsClosedHere(id)
+        return flows.Index.FlowIds.Contains(id) && !flows.IsClosedHere(id) && !flows.IsClosedByLeftOut(id)
                && (flows.VersionsOf(id).FirstOrDefault() is not { } newest || (newest.RunsIn(pool) && !newest.OnlyForFlows));
     }
 

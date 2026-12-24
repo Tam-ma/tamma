@@ -6,7 +6,8 @@ namespace Tamma.ElsaServer.BrainFlows;
 /// <summary>
 /// What must hold across flows before the cell runs one that starts others (<c>sub_flow</c>): every
 /// child is here at its pinned version, takes the inputs it is given, ends in ways the caller handles,
-/// and the tree has no cycle and at most <see cref="MaxDepth"/> levels.
+/// and the tree has no cycle and at most <see cref="MaxDepth"/> levels. No run
+/// starts a flow that needs a higher engine than its caller declares.
 /// </summary>
 public static class BrainFlowSubflows
 {
@@ -14,6 +15,10 @@ public static class BrainFlowSubflows
     public const int MaxDepth = 3;
 
     public sealed record RefusedFlow(BrainFlowFile File, IReadOnlyList<BrainFlowProblem> Problems);
+
+    /// <summary>The versions and engines of a problem that is about an engine; null for any other, whose detail can quote a definition.</summary>
+    public static string? ShownDetailOf(BrainFlowProblem problem)
+        => problem.Rule is BrainFlowValidator.SubFlowNeedsHigherEngine or BrainFlowValidator.NeedsEngineAboveCaller ? problem.Detail : null;
 
     /// <summary>What a flow that may be called says about itself (<see cref="BrainFlowKeys.Subflow"/>): its inputs, and which are required.</summary>
     /// <param name="GivesData">It has an output besides the codes that say how it ended.</param>
@@ -60,16 +65,75 @@ public static class BrainFlowSubflows
     private static IEnumerable<CatalogSubFlow> SubFlowsOf(CatalogFlowSpec? spec)
         => spec?.Stages.Select(s => s.SubFlow).OfType<CatalogSubFlow>() ?? Enumerable.Empty<CatalogSubFlow>();
 
-    /// <summary>Splits a set into the versions that can run and the ones whose children cannot be started.</summary>
-    public static (IReadOnlyList<BrainFlowFile> Usable, IReadOnlyList<RefusedFlow> Refused) Check(IReadOnlyList<BrainFlowFile> files)
+    /// <summary>
+    /// Splits a set into the versions that can run and the ones that cannot. The cell picks the rules of a run by the engine its
+    /// version declares, so below a flow it starts a caller loses that flow's newer results without a word. A caller that pins such
+    /// a version is refused. When it takes it by its range, the version is left out instead, and the caller gets the one before:
+    /// a new version of one flow never takes another away.
+    /// </summary>
+    /// <param name="pool">The cell's pool; null checks for each pool a version is for.</param>
+    public static (IReadOnlyList<BrainFlowFile> Usable, IReadOnlyList<RefusedFlow> Refused) Check(
+        IReadOnlyList<BrainFlowFile> files, CellPool? pool = null)
     {
         var byKey = files.ToDictionary(f => f.Key, StringComparer.Ordinal);
         var specs = files.ToDictionary(f => f.Key, CatalogFlowPolicy.EffectiveSpecOf, StringComparer.Ordinal);
-        var refused = files
-            .Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Concat(Problems(f, new[] { f.FlowId })).Distinct()
-                .Select(detail => new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, detail)).ToList()))
-            .Where(r => r.Problems.Count > 0).ToList();
-        return (files.Except(refused.Select(r => r.File)).ToList(), refused);
+        var pools = pool is { } own ? new[] { own } : Enum.GetValues<CellPool>();
+        var usable = files.ToDictionary(f => f.Key, StringComparer.Ordinal);
+        var refused = new Dictionary<string, RefusedFlow>(StringComparer.Ordinal);
+
+        // What a run cannot start never counts for the engines, so that is settled first.
+        Refuse(files.Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Concat(Problems(f, new[] { f.FlowId })).Distinct()
+            .Select(detail => new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, detail)).ToList())));
+        while (Refuse(PinnedTooHigh()) || Refuse(TakenTooHigh())) { }
+        return (files.Where(f => usable.ContainsKey(f.Key)).ToList(), files.Where(f => refused.ContainsKey(f.Key)).Select(f => refused[f.Key]).ToList());
+
+        bool Refuse(IEnumerable<RefusedFlow> found)
+        {
+            var more = found.Where(r => r.Problems.Count > 0).ToList();
+            foreach (var r in more)
+            {
+                refused[r.File.Key] = r;
+                usable.Remove(r.File.Key);
+            }
+            return more.Count > 0;
+        }
+
+        // The version of a sub_flow or a next_flow is fixed; null for a flow a run takes by its range.
+        (bool Starts, FlowSemVer? Version)? Fixed(BrainFlowFile file, string id)
+            => SubFlowsOf(specs[file.Key]).Any(s => s.WorkflowId == id) ? (true, PinOf(file, specs[file.Key], id))
+                : IsOnlyOffered(file, specs[file.Key], id) ? (false, NextPinOf(file, id)) : null;
+
+        // The callers whose own pin is too high, and the ones that start a version that is refused.
+        IEnumerable<RefusedFlow> PinnedTooHigh() => usable.Values.Select(file => new RefusedFlow(file, file.Subflows.Keys.SelectMany(id =>
+        {
+            if (Fixed(file, id) is not { Version: { } pin } named) return Enumerable.Empty<BrainFlowProblem>();
+            var key = $"{id}@{pin}";
+            if (!usable.TryGetValue(key, out var child)) return named.Starts && refused.TryGetValue(key, out var gone) ? gone.Problems : Enumerable.Empty<BrainFlowProblem>();
+            return child.RequiresEngine <= file.RequiresEngine ? Enumerable.Empty<BrainFlowProblem>() : new[]
+            {
+                new BrainFlowProblem(BrainFlowValidator.SubFlowNeedsHigherEngine,
+                    $"{file.Key} declares engine {file.RequiresEngine}, but it names {key}, which needs engine {child.RequiresEngine}"),
+            };
+        }).Distinct().ToList()));
+
+        // The versions a run would take by a range, whatever the index pins, from a caller below them.
+        IEnumerable<RefusedFlow> TakenTooHigh()
+        {
+            var taken = (from file in usable.Values
+                         from named in file.Subflows
+                         where Fixed(file, named.Key) is null
+                         from p in pools.Where(file.RunsIn)
+                         let newest = usable.Values.Where(f => f.FlowId == named.Key && named.Value.Matches(f.Version) && f.RunsIn(p)).MaxBy(f => f.Version)
+                         where newest is not null && newest.RequiresEngine > file.RequiresEngine
+                         select (Caller: file, Child: newest)).Distinct().ToList();
+            if (taken.Count == 0) return Enumerable.Empty<RefusedFlow>();
+            // The callers with the lowest engine first. Only a caller below a version leaves it out, and a pinned version is never
+            // above its caller, so nothing can leave these out later. A caller that goes leaves out no other version.
+            var lowest = taken.Min(t => t.Caller.RequiresEngine);
+            return taken.Where(t => t.Caller.RequiresEngine == lowest).GroupBy(t => t.Child.Key).Select(g => new RefusedFlow(g.First().Child, g
+                .Select(t => new BrainFlowProblem(BrainFlowValidator.NeedsEngineAboveCaller,
+                    $"{t.Child.Key} needs engine {t.Child.RequiresEngine}, but {t.Caller.Key}, which takes it by its range, declares engine {t.Caller.RequiresEngine}")).ToList()));
+        }
 
         // Whether the flow is here is looked up when the run ends: without it, nothing is offered.
         IEnumerable<string> OfferProblems(BrainFlowFile file)

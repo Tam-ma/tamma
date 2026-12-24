@@ -150,7 +150,7 @@ public class BrainCellReviseDeliveryTests
     private static BrainFlowFile Caller(string child, string back = """{"goto": "run", "loop": "fixes"}""")
         => SampleSubFlows.File("plan", Flow(Loops, S("first"), Sub("run", child, Plain), S("check", $"\"routes\": {{\"failed\": {back}}}")));
 
-    private static List<string> Why(params BrainFlowFile[] files) => BrainFlowSubflows.Check(files).Refused.SelectMany(r => r.Problems).Select(p => p.Detail).ToList();
+    private static List<string> Why(params BrainFlowFile[] files) => BrainFlowSubflows.Check(SampleSubFlows.WithEngines(files)).Refused.SelectMany(r => r.Problems).Select(p => p.Detail).ToList();
 
     private static BrainFlowFile Pushes(string id = "sample-child") => SampleSubFlows.File(id, Flow("", S("look"), Git("send", "push")));
     private static BrainFlowFile Tells() => SampleSubFlows.File("sample-child", Flow("", S("look"), Call("tell", """ "type": "tracker_action", "key": "tracker.issue.comment", "params": {"items": {"from": "look.items"}} """, """ "reads_stages": ["look"] """))
