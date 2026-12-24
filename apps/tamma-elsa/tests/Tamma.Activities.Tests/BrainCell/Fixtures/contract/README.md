@@ -1,12 +1,8 @@
 # Shared brain protocol contract
 
 `brain-protocol-contract.v1.json` is copied from
-[tamma-brain](https://github.com/Tam-ma/tamma-brain/blob/27a923d9da230491e8a532ec3dcda9a952d72a8e/schemas/contract/brain-protocol-contract.v1.json)
-at commit `27a923d` (tamma-brain #111), plus the engine 17 examples (`read_only`, `read_only_steps`), the
-engine 18 ones (`merge_pull_request`, `forge.pr.checks.wait`, `preview.teardown`, `pr_delivery`, `preview_teardown`) the
-engine 19 ones (`local_flow.run`, `local_flows`), the engine 20 one (`output.repair_turns`) and the
-engine 21 ones (`git_action` with `params`, the call type `forge_action`, `coding.red_change_repeat` on a receipt with
-the wait it leads to, and `ended_by_cell` in `full.cell_ended_response`) and the engine 22 and 23 ones (below), which tamma-brain still has to take over. It lists what a cell may send the gateway and the gateway passes to the
+[tamma-brain](https://github.com/Tam-ma/tamma-brain/blob/f5eb13b4a0c5d2b3d35f5017edcc2a996e921816/schemas/contract/brain-protocol-contract.v1.json)
+at commit `f5eb13b` (tamma-brain #139), unchanged. It lists what a cell may send the gateway and the gateway passes to the
 client unchanged, and the receipts and answers that come back. The gateway, Elsa and Desktop each check it in their own CI.
 
 A `read_only` step's `allowed_tools` has only `read`, `grep`, `glob`, `bash`, `git_read`, `forge_read` and `tracker_read`.
@@ -36,13 +32,16 @@ The flow a disputed refusal starts is an ordinary `spawn_sub_workflows` at the s
 The engine 23 examples are `accepted_open_findings` in `full.cell_ended_response` and `tool_sha256` on a fact of a `verification`.
 The gateway needs to know both: the client gets the first, and the cell gets the second.
 
-The cell's `409 run_unreadable` is added here too (Tamma #888), and tamma-brain still has to take it over. A cell answers
+The cell's `409 run_unreadable` (Tamma #888): a cell answers
 it on `/workflows/next-step`, `/workflows/respond` and `/orc/decide` when it cannot read what an unfinished run waits for: its
 step, its wait or its directive. Two causes: a newer engine stored it before a rollback (an `exact_calls` type this engine
 does not know), or the row is corrupt. The body is `{"error": "run_unreadable", "reason": "not_decodable"}`, and `reason` is
 `not_decodable` or `not_readable`. This is the same `reason` field that `503 flow_unavailable` has. The cell changed nothing:
 the run stays suspended for a cell that can read it, and a cancel still ends it. The gateway should pass the code to the
 client as it passes its other documented `409` codes, so add it to `CELL_CONFLICT_CODES`, and never retry.
+
+The engine 24 examples are `approves` on a wait's option, `accepts_action_outcomes` on a step, and a receipt with the
+`action_outcome` `nothing_to_do`. The gateway passes the first two on unchanged (Tamma #892, #893).
 
 To add a step field, call type or enum value: change the file in tamma-brain first, copy it here, then
 update the commit above and the checksum in `BrainProtocolContractTests`.

@@ -153,7 +153,7 @@ public static class RepoGitPolicy
         {
             (HygieneCheck, "secret-staged" or "secret-tracked") or (Push, "blocked-secret") => receipt.Outcome,
             _ when receipt.Status != ReceiptStatus.Succeeded
-                || receipt.ActionOutcome is ActionOutcome.Denied or ActionOutcome.NeedsApproval => "failed",
+                || receipt.ActionOutcome is not (null or ActionOutcome.Done) => "failed",
             (Stage, "staged" or "nothing-to-commit") or (HygieneCheck, "clean" or "gaps-found")
                 or (Propose, "proposed" or "nothing-to-propose") or (Apply, "applied" or "skipped" or "proposal-changed")
                 or (Commit, "committed") or (Push, "pushed" or "not-requested") => receipt.Outcome,

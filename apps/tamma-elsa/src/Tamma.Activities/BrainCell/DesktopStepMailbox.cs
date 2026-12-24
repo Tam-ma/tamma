@@ -154,10 +154,12 @@ public static class DesktopDirectiveKinds
 
 /// <summary>One selectable choice offered by an <c>await_human</c> wait.</summary>
 /// <param name="Orchestrator">True when the client's Orchestrator may pick it too. Left out means only a person may.</param>
+/// <param name="Approves">True when picking it approves the action the wait asks about. Left out means it is not an approval, also when the run goes on.</param>
 public sealed record DesktopWaitOption(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("label")] string Label,
-    [property: JsonPropertyName("orchestrator"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Orchestrator = false);
+    [property: JsonPropertyName("orchestrator"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Orchestrator = false,
+    [property: JsonPropertyName("approves"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Approves = false);
 
 /// <summary>One open question on an <c>await_human</c> wait, with suggested answers.</summary>
 public sealed record DesktopWaitQuestion(
@@ -395,6 +397,16 @@ public sealed record DesktopRunEvent
     [JsonPropertyName("flow_version")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FlowVersion { get; init; }
+}
+
+/// <summary>Values of a receipt's <c>action_outcome</c> that a client sends only to a step that names them in <c>accepts_action_outcomes</c>.</summary>
+public static class DesktopActionOutcomes
+{
+    /// <summary>A commit stage had nothing to commit. It never counts as done.</summary>
+    public const string NothingToDo = "nothing_to_do";
+
+    /// <summary>The reason of <see cref="NothingToDo"/>, in events and results. The client's note has the same name.</summary>
+    public const string ReasonNothingToCommit = "git_action.nothing_to_commit";
 }
 
 /// <summary>Canonical event kind codes for Desktop Brain runs.</summary>

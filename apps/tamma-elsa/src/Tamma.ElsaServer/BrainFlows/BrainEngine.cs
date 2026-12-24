@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 23;
+    public const int ApiVersion = 24;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -136,6 +136,9 @@ public static class BrainEngine
     /// <summary>A person's choice that goes on, or finishes, while something found is still open.</summary>
     public const string SpecAcceptsOpenFindings = "stages.routes.accepts_open_findings";
 
+    /// <summary>Where a commit stage goes when there was nothing to commit.</summary>
+    public const string SpecNothingToDo = "stages.routes.nothing_to_do";
+
     /// <summary>
     /// The engine version that introduced a field of the declarative catalog spec. An older cell
     /// drops a field it does not know without saying so, so a definition must declare the engine.
@@ -187,6 +190,7 @@ public static class BrainEngine
         [SpecBranchDeleteLocal] = 21,
         [SpecForgeAction] = 21,
         [SpecAcceptsOpenFindings] = 23,
+        [SpecNothingToDo] = 24,
     };
 
     /// <summary>A push, pull request or merge of <c>desktop-issue-cycle</c> with <c>needs_revision</c> goes back to verify.</summary>

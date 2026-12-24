@@ -297,7 +297,7 @@ public static partial class CatalogFlowPolicy
     private static CatalogFlowState TakeInUndo(CatalogFlowState state, CatalogStageSpec stage, Cause cause, CatalogRouteKind? route)
     {
         var passed = cause.Key == CatalogRouteKeys.Pass
-            || (!CatalogRouteKeys.IsReserved(cause.Key) && route == CatalogRouteKind.Next);
+            || (!FiresItself(stage, cause.Key) && route == CatalogRouteKind.Next);
         if (!passed)
         {
             state = state with
@@ -481,7 +481,9 @@ public static partial class CatalogFlowPolicy
             approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.Call?.Key ?? stage.StageId : string.Empty,
             approval ? $"'{stage.Title}' needs your approval. Allow it?" : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
             OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf),
-                id => MayPickItself(state, stage, ask, id)),
+                id => MayPickItself(state, stage, ask, id),
+                // The one question of an ask that is about an action: the client says it still needs approval, and approve runs it.
+                id => ask.Approval && ask.Choices is null && id == ChoiceApprove),
             ask.NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
             approval ? "action_approval" : "escalation",
             ask.ReasonCode,
@@ -535,8 +537,15 @@ public static partial class CatalogFlowPolicy
         _ => char.ToUpperInvariant(choice[0]) + choice[1..].Replace('_', ' ').Replace('-', ' '),
     };
 
-    private static string OptionsJsonOf(IReadOnlyDictionary<string, string> labels, Func<string, bool>? orchestrator = null)
-        => JsonSerializer.Serialize(labels.Select(l => new DesktopWaitOption(l.Key, l.Value, orchestrator?.Invoke(l.Key) == true)), DesktopStepMailbox.Json);
+    private static string OptionsJsonOf(IReadOnlyDictionary<string, string> labels, Func<string, bool>? orchestrator = null, Func<string, bool>? approves = null)
+        => JsonSerializer.Serialize(labels.Select(l => new DesktopWaitOption(l.Key, l.Value, orchestrator?.Invoke(l.Key) == true, approves?.Invoke(l.Key) == true)), DesktopStepMailbox.Json);
+
+    /// <summary>
+    /// Picking this choice of a gate approves the gate's action. Not the same as <see cref="Approves"/>, which says whether a later stage
+    /// may use what was locked: after a "no" the run may go on there too. A gate without an action asks a question, and no answer approves one.
+    /// </summary>
+    private static bool ApprovesTheAction(CatalogStageSpec gate, string choice)
+        => !string.IsNullOrWhiteSpace(gate.HumanApprovalAction) && gate.Routes?.GetValueOrDefault(choice)?.Kind == CatalogRouteKind.Next;
 
     // ── Stage order ─────────────────────────────────────────────────────
 
@@ -638,6 +647,7 @@ public static partial class CatalogFlowPolicy
         keys.AddRange(new[] { CatalogRouteKeys.Revise, CatalogRouteKeys.Blocked, CatalogRouteKeys.Denied, CatalogRouteKeys.NeedsApproval });
         if (stage.RequiresApproval) keys.Add(CatalogRouteKeys.TimedOut);
         if (stage.Hash?.Match is not null) keys.Add(CatalogRouteKeys.HashChanged);
+        if (TakesNothingToDo(stage)) keys.Add(CatalogRouteKeys.NothingToDo);
         return keys;
     }
 
@@ -752,7 +762,7 @@ public static partial class CatalogFlowPolicy
                 _ => false,
             };
             if (completes && !byPerson && !stage.Finally && !stage.OnlyOnFail
-                && ((CatalogRouteKeys.IsReserved(key) && key != CatalogRouteKeys.Pass) || IsUnfinishedChild(key)))
+                && ((FiresItself(stage, key) && key != CatalogRouteKeys.Pass) || IsUnfinishedChild(key)))
                 Error($"{at}: only a pass, a result or a person's choice may complete the run");
             if (key == CatalogRouteKeys.NeedsApproval && route.Kind == CatalogRouteKind.Next && !byPerson && !stage.Finally)
                 Error($"{at}: an action that still needs approval is not done, so the run cannot go on to next");
@@ -868,6 +878,9 @@ public static partial class CatalogFlowPolicy
             }
         }
         ValidateHashesAreLocked(spec, graph, errors);
+        foreach (var (stage, i) in stages.Select((s, i) => (s, i)))
+            if (graph.DeliversWithoutTheCommit(i))
+                errors.Add($"stage '{stage.StageId}': routes.{CatalogRouteKeys.NothingToDo}: nothing was committed, so it must not lead to a push, a pull request or a merge before another commit");
     }
 
     private static bool HasOpenEndedAsk(CatalogRoute? route)
@@ -1012,6 +1025,10 @@ public static partial class CatalogFlowPolicy
         /// <summary>True when only the <c>revise</c> route of a delivery brings some stage up again.</summary>
         public bool RevisesADelivery => Enumerable.Range(0, _stages.Count).Any(i => IsRedoable(i) && !RunsAgainByItself(i) && ComesTo(i, i, _split.Select(e => e.Unasked).ToList()));
 
+        /// <summary>True when a run that had nothing to commit here can come to a push, a pull request or a merge without another commit.</summary>
+        public bool DeliversWithoutTheCommit(int index)
+            => _split[index].NotCommitted.Any(to => Walk(to, at => Commits(_stages[at]) ? _split[at].NotPassed : Edges[at]).Any(at => at != TheEnd && Delivers(_stages[at])));
+
         private bool ComesTo(int from, int to, List<HashSet<int>> edges) => edges[from].Any(next => Walk(next, at => edges[at]).Contains(to));
 
         /// <summary>
@@ -1098,8 +1115,9 @@ public static partial class CatalogFlowPolicy
     /// <param name="Unasked">All of them but the ways back that a person picks.</param>
     /// <param name="Revise">The ways back in <paramref name="Unasked"/> of the stage's own <c>revise</c> route.</param>
     /// <param name="NotRevise">The ways in <paramref name="Unasked"/> of anything else.</param>
+    /// <param name="NotCommitted">Of a commit stage: the ones it can take on its route for nothing to commit.</param>
     private sealed record StageEdges(HashSet<int> Ran, HashSet<int> NotRan, HashSet<int> NotPassed, HashSet<int> NotApproved, HashSet<int> Unasked,
-        HashSet<int> Revise, HashSet<int> NotRevise)
+        HashSet<int> Revise, HashSet<int> NotRevise, HashSet<int> NotCommitted)
     {
         public HashSet<int> OnlyRevise => Revise.Except(NotRevise).ToHashSet();
     }
@@ -1113,7 +1131,7 @@ public static partial class CatalogFlowPolicy
     {
         var stages = spec.Stages;
         var stage = stages[index];
-        var edges = new StageEdges(new(), new(), new(), new(), new(), new(), new());
+        var edges = new StageEdges(new(), new(), new(), new(), new(), new(), new(), new());
         if (stage.Finally)
         {
             edges.Ran.Add(TheEnd);
@@ -1122,13 +1140,21 @@ public static partial class CatalogFlowPolicy
 
         var passed = false;
         var approved = false;
+        var nothing = false;
         var fired = new HashSet<(string Key, bool Ran, bool Passed, bool Approved)>();
         foreach (var key in ReservedKeysOf(stage).Concat(DeclaredKeysOf(stage)))
         {
             // A gate has no step that can fail: it fails where another key falls back on failed, or when the client cannot show its question.
             if (stage.IsGate && key == CatalogRouteKeys.Failed && !AsksLocalText(stage)) continue;
             // It stays true for the fallbacks of the key, such as a loop that is used up.
-            passed = key == CatalogRouteKeys.Pass || !CatalogRouteKeys.IsReserved(key);
+            passed = key == CatalogRouteKeys.Pass || !FiresItself(stage, key);
+            nothing = key == CatalogRouteKeys.NothingToDo && FiresItself(stage, key);
+            if (nothing)
+            {
+                // Without a route of its own it is a failure like any other. With one, no commit was made.
+                if (RouteFor(stage, key) is not null) Fire(key, ran: false);
+                continue;
+            }
             approved = stage.IsGate && Approves(stages, index, key == CatalogRouteKeys.Pass ? ChoiceApprove : key);
             // A stage that runs a flow per target fails only when it could not start: how the flows end has its own keys.
             Fire(key, ran: key != CatalogRouteKeys.DepthLimit && !(key == CatalogRouteKeys.Failed && RunsFlowPerTarget(stage)));
@@ -1142,7 +1168,7 @@ public static partial class CatalogFlowPolicy
         }
         // The cell skips an undo that repeats over targets when none was changed.
         // A skipped step locked and approved nothing.
-        passed = approved = false;
+        passed = approved = nothing = false;
         // The question before the step could not be shown.
         if (!stage.IsGate && AsksLocalText(stage)) To(TheEnd, ran: false);
         if (stage.OnlyOnFail && stage.ForEach is not null) Fire(CatalogRouteKeys.Pass, ran: false);
@@ -1157,6 +1183,7 @@ public static partial class CatalogFlowPolicy
             (ran ? edges.Ran : edges.NotRan).Add(target);
             if (!passed) edges.NotPassed.Add(target);
             if (!approved) edges.NotApproved.Add(target);
+            if (nothing) edges.NotCommitted.Add(target);
             if (byPerson && target <= index) return;
             edges.Unasked.Add(target);
             (revise && target != TheEnd && target <= index ? edges.Revise : edges.NotRevise).Add(target);

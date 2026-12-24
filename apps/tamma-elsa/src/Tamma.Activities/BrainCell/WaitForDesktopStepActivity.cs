@@ -206,7 +206,8 @@ public class WaitForDesktopStepActivity : Activity
                 DesktopRunEventKinds.ActionOutcome,
                 stageId: stage,
                 actionKey: actionKey,
-                actionOutcome: actionOutcome);
+                actionOutcome: actionOutcome,
+                reasonCode: actionOutcome == DesktopActionOutcomes.NothingToDo ? DesktopActionOutcomes.ReasonNothingToCommit : null);
         }
 
         _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
@@ -425,6 +426,7 @@ public class WaitForDesktopStepActivity : Activity
                     case "needs_approval": return OutcomeNeedsApproval;
                     case "denied": return OutcomeDenied;
                     case "done": break; // fall through to standard status & gate checks
+                    // Also nothing_to_do: whatever the status says, the action was not done.
                     default: return OutcomeFailed;
                 }
             }
