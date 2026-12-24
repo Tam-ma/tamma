@@ -92,7 +92,7 @@ public class BrainCellWhenTests
         {
             var child = SampleSubFlows.File("sample-child", Flow(Mode, childStages), contract);
             var parent = SampleSubFlows.File("sample", Flow("", S("first"), Sub("run", "sample-child", Plain, inputs: inputs)));
-            return BrainFlowSubflows.Check(new[] { child, parent }).Refused.SelectMany(r => r.Problems).Select(p => p.Detail);
+            return BrainFlowSubflows.Check(SampleSubFlows.WithEngines(new[] { child, parent })).Refused.SelectMany(r => r.Problems).Select(p => p.Detail);
         }
 
         Check("""{"mode": "full"}""", S("a", Full), S("b")).Should().BeEmpty();

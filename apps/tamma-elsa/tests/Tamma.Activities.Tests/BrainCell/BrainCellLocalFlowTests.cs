@@ -114,7 +114,7 @@ public class BrainCellLocalFlowTests
     {
         var child = SampleSubFlows.File("sample-child", Flow("", Prepare(), S("work")));
         IReadOnlyList<BrainFlowSubflows.RefusedFlow> Check(BrainFlowFile start, params string[] caller)
-            => BrainFlowSubflows.Check(new[] { SampleSubFlows.File("plan", Flow("", caller)), start }).Refused;
+            => BrainFlowSubflows.Check(SampleSubFlows.WithEngines(new[] { SampleSubFlows.File("plan", Flow("", caller)), start })).Refused;
 
         Check(child, S("list"), Sub("parts", "sample-child", Each)).Should().BeEmpty();
         Check(child, S("list"), Sub("run", "sample-child", Plain)).Should().ContainSingle()
@@ -158,7 +158,7 @@ public class BrainCellLocalFlowTests
         specs.Should().HaveCount(2);
         foreach (var spec in specs) CatalogFlowPolicy.ValidateSpec(spec).Should().BeEmpty();
         specs.Select(CatalogFlowPolicy.RequiredEngine).Should().Equal(11, 19);
-        BrainFlowSubflows.Check(new[] { SampleSubFlows.File("plan", specs[0]), SampleSubFlows.File("sample-repository", specs[1]) }).Refused.Should().BeEmpty();
+        BrainFlowSubflows.Check(SampleSubFlows.WithEngines(new[] { SampleSubFlows.File("plan", specs[0]), SampleSubFlows.File("sample-repository", specs[1]) })).Refused.Should().BeEmpty();
     }
 
     // ── on the real runtime ─────────────────────────────────────────────
