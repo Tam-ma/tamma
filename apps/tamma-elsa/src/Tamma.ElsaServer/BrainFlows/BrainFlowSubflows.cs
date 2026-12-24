@@ -6,7 +6,8 @@ namespace Tamma.ElsaServer.BrainFlows;
 /// <summary>
 /// What must hold across flows before the cell runs one that starts others (<c>sub_flow</c>): every
 /// child is here at its pinned version, takes the inputs it is given, ends in ways the caller handles,
-/// and the tree has no cycle and at most <see cref="MaxDepth"/> levels.
+/// and the tree has no cycle and at most <see cref="MaxDepth"/> levels. No flow declares a lower engine
+/// than one it names.
 /// </summary>
 public static class BrainFlowSubflows
 {
@@ -66,10 +67,27 @@ public static class BrainFlowSubflows
         var byKey = files.ToDictionary(f => f.Key, StringComparer.Ordinal);
         var specs = files.ToDictionary(f => f.Key, CatalogFlowPolicy.EffectiveSpecOf, StringComparer.Ordinal);
         var refused = files
-            .Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Concat(Problems(f, new[] { f.FlowId })).Distinct()
-                .Select(detail => new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, detail)).ToList()))
+            .Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Select(Wrong).Concat(Problems(f, new[] { f.FlowId })).Distinct().ToList()))
             .Where(r => r.Problems.Count > 0).ToList();
         return (files.Except(refused.Select(r => r.File)).ToList(), refused);
+
+        static BrainFlowProblem Wrong(string detail) => new(BrainFlowValidator.InvalidSubFlow, detail);
+
+        // The cell picks the rules of a run by the engine its version declares, so a caller below a flow it names loses that
+        // flow's newer results without a word. Without an exact version, a run takes the newest in the range: each one counts.
+        IEnumerable<BrainFlowProblem> EngineProblems(BrainFlowFile file)
+        {
+            foreach (var (id, range) in file.Subflows)
+            {
+                var starts = SubFlowsOf(specs[file.Key]).Any(s => s.WorkflowId == id);
+                var exact = starts || IsOnlyOffered(file, specs[file.Key], id);
+                var pin = starts ? PinOf(file, specs[file.Key], id) : NextPinOf(file, id);
+                foreach (var named in files.Where(f => f.FlowId == id && (exact ? f.Version == pin : range.Matches(f.Version))
+                             && f.RequiresEngine > file.RequiresEngine && f.Pools.Intersect(file.Pools).Any()))
+                    yield return new BrainFlowProblem(BrainFlowValidator.SubFlowNeedsHigherEngine,
+                        $"{file.Key} declares engine {file.RequiresEngine}, but it names {named.Key}, which needs engine {named.RequiresEngine}");
+            }
+        }
 
         // Whether the flow is here is looked up when the run ends: without it, nothing is offered.
         IEnumerable<string> OfferProblems(BrainFlowFile file)
@@ -77,38 +95,39 @@ public static class BrainFlowSubflows
                 .Select(id => $"{file.Key}: no pinned version of {id} for its next_flow");
 
         // The whole tree below a version, so a child that cannot run takes its callers with it.
-        IEnumerable<string> Problems(BrainFlowFile file, string[] path)
+        IEnumerable<BrainFlowProblem> Problems(BrainFlowFile file, string[] path)
         {
-            foreach (var problem in OfferProblems(file)) yield return problem;
+            foreach (var problem in EngineProblems(file)) yield return problem;
+            foreach (var problem in OfferProblems(file)) yield return Wrong(problem);
             // What the flows below do can also decide it for a stage with a call of its own.
             foreach (var stage in RunAgain(file).Where(s => s.SubFlow is null))
-                yield return $"{file.Key}, stage '{stage.StageId}': only a person's choice may run this stage again: it changes something";
+                yield return Wrong($"{file.Key}, stage '{stage.StageId}': only a person's choice may run this stage again: it changes something");
             foreach (var stage in specs[file.Key]?.Stages ?? new())
             {
                 if (stage.SubFlow is not { } sub) continue;
                 var at = $"{file.Key}, stage '{stage.StageId}'";
                 if (PinOf(file, sub) is not { } pin)
                 {
-                    yield return $"{at}: no pinned version of {sub.WorkflowId} for {sub.Version}";
+                    yield return Wrong($"{at}: no pinned version of {sub.WorkflowId} for {sub.Version}");
                     continue;
                 }
                 if (path.Contains(sub.WorkflowId, StringComparer.Ordinal))
                 {
-                    yield return $"{at}: a cycle back to {sub.WorkflowId}";
+                    yield return Wrong($"{at}: a cycle back to {sub.WorkflowId}");
                     continue;
                 }
                 if (path.Length >= MaxDepth)
                 {
-                    yield return $"{at}: a run has at most {MaxDepth} levels";
+                    yield return Wrong($"{at}: a run has at most {MaxDepth} levels");
                     continue;
                 }
                 if (!byKey.TryGetValue($"{sub.WorkflowId}@{pin}", out var child))
                 {
-                    yield return $"{at}: {sub.WorkflowId}@{pin} is not here";
-                    if (RunsAgain(file, stage)) yield return $"{at}: only a person's choice may run {sub.WorkflowId}@{pin} again: what it changes is not known";
+                    yield return Wrong($"{at}: {sub.WorkflowId}@{pin} is not here");
+                    if (RunsAgain(file, stage)) yield return Wrong($"{at}: only a person's choice may run {sub.WorkflowId}@{pin} again: what it changes is not known");
                     continue;
                 }
-                foreach (var problem in CallProblems(file, stage, sub, child, specs[file.Key]!)) yield return $"{at}: {problem}";
+                foreach (var problem in CallProblems(file, stage, sub, child, specs[file.Key]!)) yield return Wrong($"{at}: {problem}");
                 foreach (var problem in Problems(child, path.Append(sub.WorkflowId).ToArray())) yield return problem;
             }
         }

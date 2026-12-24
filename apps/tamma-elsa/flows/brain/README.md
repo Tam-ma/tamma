@@ -145,6 +145,13 @@ which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
 when a file's `requires.engine` is lower than what it uses.
 
+**A version declares at least the engine of every flow it names** (`requires.flows`, so also a `sub_flow`, a `next_flow` and a
+`flow:<id>` in `refusalRoutes`). The cell picks the rules of a run by the engine its own version declares, so a caller below one of
+its flows would lose that flow's newer results without a word. The cell skips such a version when it loads the store
+(`sub_flow_needs_higher_engine`), and every version whose `sub_flow` starts it. For a `sub_flow` or a `next_flow` the pinned version
+counts; otherwise, as for a coded flow, every version in the range does. So a new version that needs a higher engine and is in the
+range of a coded flow needs a new version of that flow in the same release. Runs that have started go on.
+
 **A version that says it needs engine 17 or later may not have a field the engine does not know**, in the spec, a stage or an
 object inside a stage. The refusal names the stage and the field, such as `stage 'inspect': there is no field 'readonly'`, so a
 misspelled field is never left out in silence. In an older version an unknown field of the spec, a stage or `on_fail` is still ignored.

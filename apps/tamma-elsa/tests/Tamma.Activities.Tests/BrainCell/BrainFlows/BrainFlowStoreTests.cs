@@ -541,6 +541,19 @@ public class BrainFlowStoreTests
         _logs.Text.Should().Contain("plan@1.1.0").And.Contain(BrainFlowValidator.InvalidSubFlow);
     }
 
+    [Test]
+    public async Task A_caller_below_the_engine_of_its_child_is_skipped_for_the_version_before()
+    {
+        var child = SampleSubFlows.File("sample-child", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("look")), change: d => d["requires"]!["engine"] = ">=7");
+        Publish(1, Entry(SampleSubFlows.File("plan", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("a"))), """{"engine":">=2"}"""),
+            Six(PlanCaller("1.1.0", "1.0.0")), Entry(child, """{"engine":">=7"}"""));
+        await BootAsync();
+
+        Failure().Should().BeNull("the index is good");
+        (await StartAsync("plan")).Value!.FlowVersion.Should().Be("1.0.0");
+        _logs.Text.Should().Contain("plan@1.1.0").And.Contain(BrainFlowValidator.SubFlowNeedsHigherEngine);
+    }
+
     // ── pools: this cell is a Desktop cell ──────────────────────────────
 
     private static Published InPools(string version, params string[]? pools)

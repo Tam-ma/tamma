@@ -151,7 +151,8 @@ public sealed class BrainFlowStoreReader
         var prompts = await scope.ServiceProvider.GetRequiredService<BrainPrompts>().ResolveAsync(index, files, fetch ? entry => entry.ReadAsync(_store!, _options.Channel, ct) : null, ct).ConfigureAwait(false);
         var (usable, refused) = BrainFlowSubflows.Check(prompts.Files);
         foreach (var caller in refused)
-            _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", caller.File.Key, caller.File.Sha256, BrainFlowValidator.InvalidSubFlow);
+            _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", caller.File.Key, caller.File.Sha256,
+                string.Join(", ", caller.Problems.Select(p => p.Rule).Distinct()));
         return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes, OtherPool = otherPool };
     }
 

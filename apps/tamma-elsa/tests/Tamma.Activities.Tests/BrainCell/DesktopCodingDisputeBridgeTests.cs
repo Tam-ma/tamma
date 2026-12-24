@@ -421,7 +421,7 @@ public class DesktopCodingDisputeBridgeTests
 
     private static BrainFlowFile Tool(string stop = "complete") => Made(ToolFlow, "available alternative not_available proceed_without stopped_by_person", "tool why needed_for checks from_run_id missing_code", stop);
     /// <summary>The same at engine 23, where the choice at <c>ask</c> is to install the tool.</summary>
-    private static BrainFlowFile InstallTool(string stop = "complete") => Made(ToolFlow, "available stopped_by_person install_requested", "tool why needed_for checks from_run_id missing_code", stop, engine: 23);
+    private static BrainFlowFile InstallTool(string stop = "complete", int engine = 23) => Made(ToolFlow, "available stopped_by_person install_requested", "tool why needed_for checks from_run_id missing_code", stop, engine);
     private static BrainFlowFile Question() => Made(QuestionFlow, "answered declined", "question_code question subject_refs from_run_id");
 
     private static BrainFlowFile CodingWithFlows(int engine = 22)
@@ -498,6 +498,22 @@ public class DesktopCodingDisputeBridgeTests
         Problems(CodingWithFlows()).Should().Equal(Problems(SampleFlowCell.Flow(P.WorkflowId)));
     }
 
+    [Test]
+    public void A_version_declares_at_least_the_engine_of_the_flows_its_refusals_start()
+    {
+        IReadOnlyList<BrainFlowSubflows.RefusedFlow> Check(int engine, params BrainFlowFile[] tools)
+            => BrainFlowSubflows.Check(SampleFlowCell.Flows.Where(f => f.FlowId != P.WorkflowId).Append(CodingWithFlows(engine)).Append(Question()).Concat(tools).ToArray()).Refused;
+        var coding = CodingWithFlows().Key;
+        var refused = Check(22, InstallTool()).Should().ContainSingle().Subject;
+        refused.File.Key.Should().Be(coding);
+        refused.Problems.Should().Equal(new BrainFlowProblem(BrainFlowValidator.SubFlowNeedsHigherEngine,
+            $"{coding} declares engine 22, but it names {ToolFlow}@1.0.0, which needs engine 23"));
+        Check(23, InstallTool()).Should().BeEmpty();
+        Check(22, Tool()).Should().BeEmpty();
+        // Its range takes in a later version.
+        Check(22, Tool(), InstallTool() with { Version = FlowSemVer.Parse("1.1.0") }).Should().ContainSingle().Which.Problems.Single().Detail.Should().Contain($"{ToolFlow}@1.1.0");
+    }
+
     [TestCase("available", ChildOutcome.Completed, true)]
     [TestCase("proceed_without", ChildOutcome.Completed, true)]
     [TestCase("give_up", ChildOutcome.Escalated, false)]
@@ -564,7 +580,7 @@ public class DesktopCodingDisputeBridgeTests
     }
 
     /// <summary>
-    /// Only the person's own choice to install counts, and only for a coding version that needs engine 23 itself: here the tool flow needs it in every case.
+    /// Only the person's own choice to install counts, and only for a coding version that needs engine 23 itself.
     /// </summary>
     [TestCase(23, "ask", "yes", AnsweredBy.User, null, true)]
     [TestCase(23, null, null, null, "look", false)]
@@ -575,7 +591,7 @@ public class DesktopCodingDisputeBridgeTests
     {
         foreach (var child in new[] { false, true })
         {
-            await SeedFlowsAsync(engine, InstallTool(), Question());
+            await SeedFlowsAsync(engine, InstallTool(engine: engine), Question());
             var r = await ToolMissingAsync(child ? (await ChildAtGreenAsync(WithFlows)).Child : await GreenAsync());
             var at = At(Spawned(r));
             if (question is not null)
