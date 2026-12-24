@@ -74,6 +74,8 @@ public sealed record RefusalEvent(string Kind, string Stage, string? Outcome, st
     public const string Settled = "settled";
     public const string Routed = "routed";
     public const string FlowSkipped = "flow_skipped";
+    /// <summary>A warning: the client sent a <c>tool_sha256</c> that does not count. Never with the value.</summary>
+    public const string ToolHashInvalid = "tool_sha256_invalid";
 }
 
 /// <summary>Disputed refusals of <c>desktop-coding</c> (#875). See the class summary of the policy for the order of things.</summary>
@@ -302,6 +304,9 @@ public static partial class DesktopCodingPolicy
         s = Say(s with { Refusal = r with { Allowed = allowed, CheckPassed = PassedIn(v, s, r), MissingCode = MissingCodeOf(v), ToolSha256 = s.MissingToolRulesSupported ? MissingToolOf(v) : null } }, RefusalEvent.Verified, r.Stage, v.Verdict, r.Code,
             ("verdict", v.Verdict), ("factCodes", v.Facts.Select(f => f.Code).Distinct().ToArray()), ("measuredSeq", v.MeasuredSeq), ("allowedOutcomes", allowed.ToArray()),
             ("onlyCell", own.Except(v.AllowedOutcomes).ToArray()), ("onlyClient", v.AllowedOutcomes.Except(own).Distinct().ToArray()));
+        if (s.MissingToolRulesSupported)
+            foreach (var code in v.Facts.Where(f => f.ToolSha256 is not null && DesktopRefusals.ToolHashOf(f) is null).Select(f => f.Code).Distinct())
+                s = Say(s, RefusalEvent.ToolHashInvalid, r.Stage, null, code, ("factCode", code));
         if (allowed.Contains(DesktopRefusals.RefusalWrong))
         {
             s = Say(s, RefusalEvent.Fault, r.Stage, null, r.Code, ("code", r.Code), ("factCodes", v.Facts.Select(f => f.Code).Distinct().ToArray()));
@@ -354,7 +359,7 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>Null when the check named no tool, or more than one: then it is not known which one a flow was about.</summary>
     private static string? MissingToolOf(RefusalVerification v)
-        => v.Facts.Select(f => f.ToolSha256).OfType<string>().Distinct().ToList() is [var tool] ? tool : null;
+        => v.Facts.Select(DesktopRefusals.ToolHashOf).OfType<string>().Distinct().ToList() is [var tool] ? tool : null;
 
     /// <summary>The earlier word for the tool that is missing now; null when there is none, or the run would not start the flow anyway.</summary>
     private static VouchedTool? VouchFor(DesktopCodingState s)

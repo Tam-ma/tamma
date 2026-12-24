@@ -20,6 +20,10 @@ public static class DesktopRefusalEvents
         {
             DesktopEventLedger.Append(context, "refusal." + e.Kind, stageId: e.Stage, outcome: e.Outcome, reasonCode: e.Reason);
             DesktopSettleEvents.Add(context, "REFUSAL." + e.Kind.ToUpperInvariant(), new Dictionary<string, object?>(e.Data) { ["outcome"] = e.Outcome, ["reason"] = e.Reason }, e.Stage);
+            if (e.Kind == RefusalEvent.ToolHashInvalid)
+                context.GetService<ILoggerFactory>()?.CreateLogger(typeof(DesktopRefusalEvents)).LogWarning(
+                    "Instance {InstanceId} sent a tool_sha256 that does not count, on the fact {FactCode} at {Stage}; it is ignored",
+                    context.WorkflowExecutionContext.Id, e.Reason, e.Stage);
             if (e.Data.GetValueOrDefault("onlyCell") is string[] cell && e.Data.GetValueOrDefault("onlyClient") is string[] client && cell.Length + client.Length > 0)
                 context.GetService<ILoggerFactory>()?.CreateLogger(typeof(DesktopRefusalEvents)).LogWarning(
                     "Disputed refusal {RefusalId} of instance {InstanceId}: the outcomes differ. Only the cell allows [{OnlyCell}], only the client [{OnlyClient}]; neither counts",

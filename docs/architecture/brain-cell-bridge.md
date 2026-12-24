@@ -547,7 +547,8 @@ outcome to them. Otherwise the outcome is the person's, and the coding run still
   - The tool is known by `tool_sha256` on its fact in `verification.facts[]`, so the cell still keeps only ids, codes, counts and hashes.
   - The client makes the hash: take the bare program name (`cargo`, no path and no arguments), trim white space at both ends, make it lower case, and
     take the SHA-256 of its UTF-8 bytes as 64 lower-case hex characters. `"Cargo "` and `"cargo"` have the same hash.
-  - A malformed `tool_sha256` (upper case, another length, or on any other fact code) makes the receipt invalid (`400 invalid_receipt`); it is not ignored.
+  - A malformed `tool_sha256` (upper case, another length, or on any other fact code) does not refuse the receipt. It counts as absent, so
+    nothing is remembered or skipped, and the run records the warning `refusal.tool_sha256_invalid` with the fact code and the stage, never the value.
   - Without the field, or when one check names more than one tool, nothing is remembered and nothing is skipped.
   - The list belongs to one `desktop-coding` run. Another coding child of the same issue run starts with an empty one.
   - Client and gateway: Tam-ma/tamma-desktop#1169 and Tam-ma/tamma-brain#135.
@@ -571,7 +572,7 @@ What contradicts a refusal:
 A fact is `code` with `kind` (`requirement` or `design`, required on `doc_hash_match` and `doc_hash_mismatch`), `expected_sha256`, `observed_sha256`, `count`
 and, about a command, `tool_state`: `absent` with `command_not_found` or `check_unavailable`, `denied` with `check_denied`, `failing` with `check_failed`.
 With `command_not_found` or `check_unavailable` it can also have `tool_sha256` (engine 23), in the spelling above.
-An unknown code, a state that does not fit its code, or a `tool_sha256` on another code or in another spelling, is `400 invalid_receipt`.
+An unknown code, or a state that does not fit its code, is `400 invalid_receipt`.
 
 Limits:
 
@@ -602,7 +603,7 @@ A start of `desktop-debug` can carry the same object. A start without it works a
 | `no_measured_failure` | `measured_failure` in which nothing failed, or malformed |
 
 The ledger gets `refusal.disputed`, `refusal.verified`, `refusal.fault` (the refusal was wrong), `refusal.settled`, `refusal.routed`,
-`refusal.flow_skipped` and `refusal.dispute_refused`; the event stream has the same as `REFUSAL.*`. They hold ids, codes, counts and hashes.
+`refusal.flow_skipped`, `refusal.tool_sha256_invalid` and `refusal.dispute_refused`; the event stream has the same as `REFUSAL.*`. They hold ids, codes, counts and hashes.
 `refusal.routed` is written when a flow starts (`flow:<id>`) and again when it ends, then with `flow`, `result` and where the work went.
 `REFUSAL.FLOW_SKIPPED` says why the person was asked about a tool that was vouched for: `toolSha256`, `stage`, `code`, `flow` and `earlierInstanceId`, the child run that vouched for it.
 Of a receipt with a dispute the cell keeps no text: no notes, evidence texts or `red_change_reason`.

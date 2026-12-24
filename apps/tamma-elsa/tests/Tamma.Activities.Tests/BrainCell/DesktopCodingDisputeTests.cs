@@ -817,6 +817,37 @@ public class DesktopCodingDisputeTests
         s.PendingWait!.Options.Single(o => o.Id == "tool_missing").Orchestrator.Should().BeTrue();
     }
 
+    /// <summary>The field is optional, so a bad one is as good as none: the receipt counts, nothing is remembered, and an event says so without the value.</summary>
+    [TestCase("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", D.CommandNotFound)]
+    [TestCase("9f8e7d6c5b", D.CommandNotFound)]
+    [TestCase("", D.CheckUnavailable)]
+    [TestCase(Cargo, D.CheckDenied)]
+    [TestCase(Cargo, D.TestFailed)]
+    public void A_malformed_tool_hash_is_as_good_as_none(string sha, string code)
+    {
+        var facts = new List<RefusalFact> { Fact(D.CommandNotFound), new() { Code = code, ToolSha256 = sha } };
+        DesktopCodingState Asked(bool rules) => DisputeWith(Edited(AtGreen(routes: FlowRoutes, flows: true, install: rules)), Missing(D.CommandNotFound) with { Facts = facts }, claim: "tool_missing");
+        var s = Asked(rules: true);
+        var warned = s.RefusalEvents.Should().ContainSingle(e => e.Kind == "tool_sha256_invalid").Subject;
+        (warned.Stage, warned.Reason, warned.Data["factCode"]).Should().Be((P.Green, code, code));
+        if (sha.Length > 0) (JsonSerializer.Serialize(s.RefusalEvents) + P.Serialize(s)).Should().NotContain(sha);
+        s = Answer(s, "tool_missing", by: DesktopLoopSettle.ByOrchestrator);
+        s.Stage.Should().Be("refusal_flow");
+        s = MissingAt(P.Refactor, Ended(s, "available"), Cargo);
+        s.RefusalEvents.Should().NotContain(e => e.Kind == "flow_skipped" || e.Kind == "tool_sha256_invalid");
+        s.PendingWait!.Options.Single(o => o.Id == "tool_missing").Orchestrator.Should().BeTrue();
+        // Below engine 23 the field means nothing.
+        Asked(rules: false).RefusalEvents.Should().NotContain(e => e.Kind == "tool_sha256_invalid");
+    }
+
+    [Test]
+    public void A_malformed_hash_after_a_vouched_tool_skips_nothing()
+    {
+        var s = MissingAt(P.Refactor, Ended(InToolFlow(Cargo), "available"), Cargo.Replace('1', 'A'));
+        s.RefusalEvents.Select(e => e.Kind).Should().Contain("tool_sha256_invalid").And.NotContain("flow_skipped");
+        Answer(s, "tool_missing", by: DesktopLoopSettle.ByOrchestrator).Stage.Should().Be("refusal_flow");
+    }
+
     /// <summary>Which of two tools the flow was about is not known, so neither is vouched for.</summary>
     [Test]
     public void Two_missing_tools_in_one_check_vouch_for_none()
@@ -957,10 +988,6 @@ public class DesktopCodingDisputeTests
                      check with { Facts = new() { Fact(D.DocMatch) } }, check with { Facts = Enumerable.Repeat(Fact(D.TestFailed), 17).ToList() },
                  })
             Read(dispute, bad).Should().BeNull(bad.ToString());
-        // The hash of a tool belongs to a missing tool only, and has one spelling.
-        Read(dispute, check with { Facts = new() { Tool(Cargo), Tool(Make) with { Code = D.CheckUnavailable } } }).Should().NotBeNull();
-        foreach (var bad in new[] { Tool("cargo"), Tool(new string('A', 64)), Tool(Cargo) with { Code = D.CheckDenied }, Tool(Cargo) with { Code = D.TestFailed } })
-            Read(dispute, check with { Facts = new() { bad } }).Should().BeNull(bad.ToString());
         Read(null, null, new RefusalReport { Code = "other", SubjectSha256 = RedSha }).Should().BeNull();
 
         static string? Read(RefusalDispute? d, RefusalVerification? v, RefusalReport? r = null)
