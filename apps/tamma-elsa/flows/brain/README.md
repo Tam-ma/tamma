@@ -597,7 +597,7 @@ unchecked criterion. `"accepts_open_findings": true` on a `goto` or an `end` say
 - When only the `else` of a choice has it, the choice becomes the person's once the loop is at its `max`. A `goto` that has it itself is
   always the person's, whatever its `loop` has left.
 - It is allowed only on a choice someone makes: in an ask's `choices`, or on the route of one of a gate's `choices`, an `else` there included.
-  On any other route the version is refused: `only a person's choice may accept open findings; put an ask before it`.
+  On any other route, and in an `on_fail`, the version is refused: `only a person's choice may accept open findings; put an ask before it`.
 - It is `true` or left out. The other routes, and the word forms such as `"next"` and `"complete"`, cannot have it: write
   `{"end": "completed", ...}` for `"complete"`.
 - **The run records it.** Its ending has `accepted_open_findings`, the ids of the stages where a person took such a choice, each once and

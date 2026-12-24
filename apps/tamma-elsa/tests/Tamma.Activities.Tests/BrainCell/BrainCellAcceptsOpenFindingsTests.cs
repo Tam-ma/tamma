@@ -87,6 +87,35 @@ public class BrainCellAcceptsOpenFindingsTests
     public void A_gate_without_choices_of_its_own_is_refused(string key)
         => Refused(OnlyAChoice, Top, S("check"), Gate("g", $"\"routes\": {{\"{key}\": {GoOn}}}"), S("report"));
 
+    [TestCase("timed_out")]
+    [TestCase("failed")]
+    public void What_happens_to_a_gate_without_an_answer_is_refused(string key)
+        => Problems(Top, S("check"), Gate("g", $$""" "timeout": "1h", "choices": {"x": "Leave it"}, "routes": {"x": "next", "{{key}}": {{GoOn}}} """), S("report"))
+            .Should().Contain($"stage 'g': routes.{key}: {OnlyAChoice}");
+
+    [TestCase("completed")]
+    [TestCase("escalated")]
+    [TestCase("depth_limit")]
+    public void How_a_child_flow_ends_is_refused(string key)
+        => Problems(Top, SampleSubFlows.Sub("check", "sample-child", $"\"routes\": {{\"{key}\": {GoOn}}}"), S("report"))
+            .Should().Contain($"stage 'check': routes.{key}: {OnlyAChoice}");
+
+    /// <summary>It runs by itself, with and without routes elsewhere in the flow.</summary>
+    [TestCase("work", "true", false)]
+    [TestCase("work", "true", true)]
+    [TestCase("gate", "true", false)]
+    [TestCase("gate", "true", true)]
+    [TestCase("work", "false", false)]
+    public void An_on_fail_is_refused(string kind, string value, bool routes)
+    {
+        string[] Stages(string more) => new[]
+        {
+            S("check", $$""" "on_fail": {"goto": "undo"{{more}}} """, kind), S("report", routes ? """ "routes": {"pass": "next"} """ : ""), S("undo", """ "only_on_fail": true """),
+        };
+        Accepted("", Stages(""));
+        Problems("", Stages($", \"accepts_open_findings\": {value}")).Should().Equal($"stage 'check': on_fail: {OnlyAChoice}");
+    }
+
     [TestCase(GoOn)]
     [TestCase(Finish)]
     [TestCase("""{"end": "left", "accepts_open_findings": true}""")]
@@ -123,6 +152,23 @@ public class BrainCellAcceptsOpenFindingsTests
         var left = Answer(s, "leave");
         left.CurrentStageId.Should().Be("report");
         left.AcceptedOpenFindings.Should().Equal("check");
+    }
+
+    [Test]
+    public void In_the_ask_of_a_declined_gate_it_is_the_persons_too()
+    {
+        var stages = new[] { S("check"), Gate("g", """ "routes": {"denied": {"ask": {""" + Orchestrator + """ "timeout": "none", "choices": {"leave": """ + GoOn + """, "stop": "halt"}}}} """), S("report") };
+        Accepted(Top, stages);
+        var s = Answer(Send(Begin(null, Top, stages)), "decline");
+        OptionsOf(s).Select(o => o.Id).Should().Contain("leave");
+        Marked(s).Should().NotContain("leave");
+        var same = AnswerBy(s, "leave", DesktopLoopSettle.ByOrchestrator);
+        same.CurrentStageId.Should().Be("g");
+        CatalogFlowPolicy.PendingApprovalOf(same).Should().NotBeNull();
+        same.AcceptedOpenFindings.Should().BeNull();
+        var left = Answer(same, "leave");
+        left.CurrentStageId.Should().Be("report");
+        left.AcceptedOpenFindings.Should().Equal("g");
     }
 
     [Test]
@@ -189,6 +235,18 @@ public class BrainCellAcceptsOpenFindingsTests
         s = Answer(s, "leave");
         Ended(s, DesktopDirectiveKinds.Complete, null);
         s.AcceptedOpenFindings.Should().Equal("check", "g");
+    }
+
+    [Test]
+    public void An_expired_question_later_on_keeps_what_was_accepted_before()
+    {
+        var stages = new[] { Asks($"\"leave\": {GoOn}"), S("report", """ "max_retries": 0, "routes": {"failed": {"ask": {"choices": {"on": "next"}}}} """) };
+        Accepted(Top, stages);
+        var s = Fail(Answer(Fail(Begin(null, Top, stages)), "leave"));
+        CatalogFlowPolicy.PendingApprovalOf(s).Should().NotBeNull();
+        s = Stored(CatalogFlowPolicy.ApplyHumanResponse(s, true, null, DesktopLoopSettle.ByUnknown));
+        Ended(s, DesktopDirectiveKinds.Halt, "wait_expired");
+        s.AcceptedOpenFindings.Should().Equal("check");
     }
 
     [Test]

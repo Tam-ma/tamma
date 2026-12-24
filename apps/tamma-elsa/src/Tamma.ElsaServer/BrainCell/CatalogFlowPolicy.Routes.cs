@@ -607,6 +607,8 @@ public static partial class CatalogFlowPolicy
         ValidateGraph(spec, errors);
     }
 
+    private const string OnlyAPersonAccepts = "only a person's choice may accept open findings; put an ask before it";
+
     private static void ValidateReplacedFields(string specJson, List<string> errors)
     {
         using var doc = JsonDocument.Parse(specJson);
@@ -738,7 +740,7 @@ public static partial class CatalogFlowPolicy
                 Error($"{at}: an only_on_fail stage only goes to next, escalate or halt");
                 return;
             }
-            if (route.AcceptsOpenFindings && !byPerson) Error($"{at}: only a person's choice may accept open findings; put an ask before it");
+            if (route.AcceptsOpenFindings && !byPerson) Error($"{at}: {OnlyAPersonAccepts}");
 
             // A step that did not succeed must not become a finished run without a person's say.
             // Every stage that is left may be conditional, and then the run could end there without another step.

@@ -581,6 +581,7 @@ public static partial class CatalogFlowPolicy
         }
 
         ValidateRawTexts(specJson, errors);
+        ValidateNobodyChoosesOnFail(specJson, errors);
         ValidateSubFlows(spec.Stages, errors);
         ValidateForEach(spec.Stages, errors);
         ValidateSeats(spec.Stages, errors);
@@ -659,6 +660,15 @@ public static partial class CatalogFlowPolicy
         {
             return 1;
         }
+    }
+
+    /// <summary>An <c>on_fail</c> is read without the fields it does not know, but this one would seem to record a person's choice.</summary>
+    private static void ValidateNobodyChoosesOnFail(string specJson, List<string> errors)
+    {
+        using var doc = JsonDocument.Parse(specJson);
+        foreach (var stage in doc.RootElement.GetProperty("stages").EnumerateArray())
+            if (stage.TryGetProperty("on_fail", out var onFail) && onFail.ValueKind == JsonValueKind.Object && onFail.TryGetProperty("accepts_open_findings", out _))
+                errors.Add($"stage '{stage.GetProperty("stage_id").GetString()}': on_fail: {OnlyAPersonAccepts}");
     }
 
     private static void ValidateOnFail(List<CatalogStageSpec> stages, List<string> errors)
