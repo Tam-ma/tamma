@@ -184,6 +184,14 @@ The three filters are optional and only narrow the list. Response (newest first,
 - The wait in `decision` is the one `next-step` answered, with every field it had there:
   also `binds`, `question_fill`, `questions_from`, `reads_stages`, `action_key`, `assumed`, `assumptions`,
   `allow_auto_answer` and `answer_stays_local`. `expires_at_ms` is 0 when the wait has no deadline.
+- Each run is read on its own. When what a run stored for its step or wait cannot be read (a
+  type or field from a newer engine after a cell rollback, such as `forge_action`, or a corrupt
+  row), the run is still listed, with every other field, but without `decision`, and with
+  `"decision_unreadable": true` and `"decision_unreadable_reason"`: `not_decodable` (the stored
+  JSON does not match this engine's types) or `not_readable` (reading it failed another way).
+  `waiting_for` stays `step` or `human`. Both fields are absent on a run that reads, and the
+  seat's other runs are listed as usual. The cell logs a warning with the run id, the instance id
+  and the error type, never what was stored. A child in `children` is marked the same way.
 - A run that waits for children has:
   - `child_instance_ids`: every child of the open stage.
   - `children`: one entry per unfinished child that waits for something, in the same shape as a

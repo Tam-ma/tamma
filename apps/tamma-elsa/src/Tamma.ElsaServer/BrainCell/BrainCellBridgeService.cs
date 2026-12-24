@@ -1342,17 +1342,40 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
         if (state.SubStatus != WorkflowSubStatus.Suspended || directive?.BookmarkId is null) return null;
 
-        var (waitingFor, decision) = directive.Kind switch
+        var waitingFor = directive.Kind switch
         {
-            DesktopDirectiveKinds.AwaitHuman when directive.WaitId is not null => ("human", (InternalCellDecision?)AwaitHumanOf(state, directive)),
-            DesktopDirectiveKinds.Execute when directive.StepJson is not null
-                => ("step", new InternalCellDecision.Execute(withPrompts
-                    ? await StepOfAsync(state, directive.StepJson, ct).ConfigureAwait(false) : StepWithoutPromptOf(state, directive.StepJson))),
-            DesktopDirectiveKinds.AwaitChildren => ("children", null),
-            _ when IsSpawningSubFlow(directive) => ("children", null),
-            _ => (null, null),
+            DesktopDirectiveKinds.AwaitHuman when directive.WaitId is not null => "human",
+            DesktopDirectiveKinds.Execute when directive.StepJson is not null => "step",
+            DesktopDirectiveKinds.AwaitChildren => "children",
+            _ when IsSpawningSubFlow(directive) => "children",
+            _ => null,
         };
         if (waitingFor is null) return null;
+
+        var runId = PropString(state, PropRunId) ?? instance.CorrelationId ?? string.Empty;
+        // Each run is read on its own: a step or wait this engine cannot read (stored by a newer engine
+        // before a rollback, or a corrupt row) leaves out only that run's decision, never the run or the list.
+        InternalCellDecision? decision = null;
+        UnreadableReason? unreadable = null;
+        if (waitingFor != "children")
+        {
+            try
+            {
+                decision = waitingFor == "human"
+                    ? AwaitHumanOf(state, directive)
+                    : new InternalCellDecision.Execute(withPrompts ? DecodeStep(state, directive.StepJson!) : StepWithoutPromptOf(state, directive.StepJson!));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                unreadable = ex is JsonException ? UnreadableReason.NotDecodable : UnreadableReason.NotReadable;
+                // The type only: the message of a decode error can quote what is stored.
+                _logger.LogWarning(
+                    "Brain cell cannot read what run {RunId} (instance {InstanceId}) waits for ({Error}); it is listed without its {WaitingFor}",
+                    runId, state.Id, ex.GetType().Name, waitingFor);
+            }
+            if (withPrompts && decision is InternalCellDecision.Execute execute)
+                decision = new InternalCellDecision.Execute(await WithPromptTextsAsync(state, execute.Step, ct).ConfigureAwait(false));
+        }
 
         // A client that lost the spawn response still gets each child's pending step and token.
         List<ActiveRunDto>? children = null;
@@ -1372,7 +1395,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         return new ActiveRunDto
         {
-            RunId = PropString(state, PropRunId) ?? instance.CorrelationId ?? string.Empty,
+            RunId = runId,
             ElsaInstanceId = state.Id,
             WorkflowId = workflowId,
             FlowId = PropString(state, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,
@@ -1383,6 +1406,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             StageLabel = StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, directive.StageId, waitingFor == "human", directive.WaitReasonCode),
             WaitingFor = waitingFor,
             Decision = decision,
+            DecisionUnreadable = unreadable is null ? null : true,
+            DecisionUnreadableReason = unreadable,
             ChildInstanceIds = waitingFor == "children" ? directive.ChildInstanceIds?.ToList() : null,
             Children = children,
             ChildStates = childStates,
@@ -2791,11 +2816,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return BrainCellWire.Deserialize<InternalStep>(step.ToJsonString());
     }
 
-    /// <summary>The step as the client gets it: the run keeps its prompt by hash, and the texts are added here only.</summary>
-    private async Task<InternalStep> StepOfAsync(WorkflowState state, string stepJson, CancellationToken ct)
+    /// <summary>The stored step, read only: the refusal is left out unless the run disputes one. <see cref="WithPromptTextsAsync"/> adds the texts.</summary>
+    private static InternalStep DecodeStep(WorkflowState state, string stepJson)
     {
         var step = BrainCellWire.Deserialize<InternalStep>(stepJson);
         if (step.Refusal is not null && PropString(state, PropRefusalDispute) != "true") step.Refusal = null;
+        return step;
+    }
+
+    /// <summary>The step as the client gets it: the run keeps its prompt by hash, and the texts are added here only.</summary>
+    private Task<InternalStep> StepOfAsync(WorkflowState state, string stepJson, CancellationToken ct)
+        => WithPromptTextsAsync(state, DecodeStep(state, stepJson), ct);
+
+    private async Task<InternalStep> WithPromptTextsAsync(WorkflowState state, InternalStep step, CancellationToken ct)
+    {
         if (step.Prompt is null) return step;
         var pinned = JsonSerializer.Deserialize<Dictionary<string, string>>(PropString(state, PropPrompts)!)!;
         for (var i = 0; i < step.Prompt.Parts.Count; i++)
