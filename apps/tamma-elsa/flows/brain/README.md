@@ -149,8 +149,9 @@ when a file's `requires.engine` is lower than what it uses.
 `flow:<id>` in `refusalRoutes`). The cell picks the rules of a run by the engine its own version declares, so a caller below one of
 its flows would lose that flow's newer results without a word. The cell skips such a version when it loads the store
 (`sub_flow_needs_higher_engine`), and every version whose `sub_flow` starts it. For a `sub_flow` or a `next_flow` the pinned version
-counts; otherwise, as for a coded flow, every version in the range does. So a new version that needs a higher engine and is in the
-range of a coded flow needs a new version of that flow in the same release. Runs that have started go on.
+counts; otherwise, as for a coded flow, it is the newest version in the range that is for the cell's pool, whatever the index pins.
+So a new version that needs a higher engine and is in the range of a coded flow needs a new version of that flow in the same
+release: without one the coded flow is skipped. Runs that have started go on.
 
 **A version that says it needs engine 17 or later may not have a field the engine does not know**, in the spec, a stage or an
 object inside a stage. The refusal names the stage and the field, such as `stage 'inspect': there is no field 'readonly'`, so a

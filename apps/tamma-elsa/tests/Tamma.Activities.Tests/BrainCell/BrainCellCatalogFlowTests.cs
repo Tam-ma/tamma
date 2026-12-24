@@ -830,7 +830,7 @@ public class BrainCellCatalogFlowTests
             provider.GetRequiredService<BrainCellOptions>(),
             provider.GetRequiredService<WorkflowSeedReadiness>());
         var prompts = flows.SelectMany(f => BrainPrompts.NamesIn(CatalogFlowPolicy.EffectiveSpecOf(f))).Distinct().ToDictionary(n => n, MadeUpPrompt);
-        await seeder.SeedLocalFlowsAsync(flows, provider.GetRequiredService<BrainFlowStoreState>(), default, prompts);
+        await seeder.SeedLocalFlowsAsync(SampleSubFlows.WithEngines(flows), provider.GetRequiredService<BrainFlowStoreState>(), default, prompts);
         provider.GetRequiredService<WorkflowSeedReadiness>().MarkReady();
 
         return new TestCell(provider, pool);

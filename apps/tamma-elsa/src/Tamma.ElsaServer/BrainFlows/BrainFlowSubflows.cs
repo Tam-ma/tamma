@@ -62,31 +62,50 @@ public static class BrainFlowSubflows
         => spec?.Stages.Select(s => s.SubFlow).OfType<CatalogSubFlow>() ?? Enumerable.Empty<CatalogSubFlow>();
 
     /// <summary>Splits a set into the versions that can run and the ones whose children cannot be started.</summary>
-    public static (IReadOnlyList<BrainFlowFile> Usable, IReadOnlyList<RefusedFlow> Refused) Check(IReadOnlyList<BrainFlowFile> files)
+    /// <param name="pool">The cell's pool; null checks for each pool a version is for.</param>
+    public static (IReadOnlyList<BrainFlowFile> Usable, IReadOnlyList<RefusedFlow> Refused) Check(
+        IReadOnlyList<BrainFlowFile> files, CellPool? pool = null)
     {
         var byKey = files.ToDictionary(f => f.Key, StringComparer.Ordinal);
         var specs = files.ToDictionary(f => f.Key, CatalogFlowPolicy.EffectiveSpecOf, StringComparer.Ordinal);
-        var refused = files
+        var pools = pool is { } own ? new[] { own } : Enum.GetValues<CellPool>();
+        var (usable, refused) = (files, new List<RefusedFlow>());
+        // Again without the refused ones: a range then gives an older version, which can need a higher engine.
+        while (Wrongs(usable) is { Count: > 0 } more)
+        {
+            refused.AddRange(more);
+            usable = usable.Except(more.Select(r => r.File)).ToList();
+        }
+        return (usable, refused);
+
+        List<RefusedFlow> Wrongs(IReadOnlyList<BrainFlowFile> of) => of
             .Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Select(Wrong).Concat(Problems(f, new[] { f.FlowId })).Distinct().ToList()))
             .Where(r => r.Problems.Count > 0).ToList();
-        return (files.Except(refused.Select(r => r.File)).ToList(), refused);
 
         static BrainFlowProblem Wrong(string detail) => new(BrainFlowValidator.InvalidSubFlow, detail);
 
         // The cell picks the rules of a run by the engine its version declares, so a caller below a flow it names loses that
-        // flow's newer results without a word. Without an exact version, a run takes the newest in the range: each one counts.
+        // flow's newer results without a word.
         IEnumerable<BrainFlowProblem> EngineProblems(BrainFlowFile file)
         {
             foreach (var (id, range) in file.Subflows)
-            {
-                var starts = SubFlowsOf(specs[file.Key]).Any(s => s.WorkflowId == id);
-                var exact = starts || IsOnlyOffered(file, specs[file.Key], id);
-                var pin = starts ? PinOf(file, specs[file.Key], id) : NextPinOf(file, id);
-                foreach (var named in files.Where(f => f.FlowId == id && (exact ? f.Version == pin : range.Matches(f.Version))
-                             && f.RequiresEngine > file.RequiresEngine && f.Pools.Intersect(file.Pools).Any()))
+                foreach (var named in VersionsRun(file, id, range).Where(f => f.RequiresEngine > file.RequiresEngine))
                     yield return new BrainFlowProblem(BrainFlowValidator.SubFlowNeedsHigherEngine,
                         $"{file.Key} declares engine {file.RequiresEngine}, but it names {named.Key}, which needs engine {named.RequiresEngine}");
-            }
+        }
+
+        // As a run resolves them: the pinned version of a sub_flow or a next_flow. Any other flow in requires.flows runs at the
+        // newest version in the range that is for the cell's pool, whatever the index pins.
+        IEnumerable<BrainFlowFile> VersionsRun(BrainFlowFile file, string id, FlowVersionRange range)
+        {
+            var spec = specs[file.Key];
+            var starts = SubFlowsOf(spec).Any(s => s.WorkflowId == id);
+            if (starts || IsOnlyOffered(file, spec, id))
+                return (starts ? PinOf(file, spec, id) : NextPinOf(file, id)) is { } pin && byKey.TryGetValue($"{id}@{pin}", out var exact)
+                    ? new[] { exact } : Enumerable.Empty<BrainFlowFile>();
+            return pools.Where(file.RunsIn)
+                .Select(p => usable.Where(f => f.FlowId == id && range.Matches(f.Version) && f.RunsIn(p)).MaxBy(f => f.Version))
+                .OfType<BrainFlowFile>().Distinct();
         }
 
         // Whether the flow is here is looked up when the run ends: without it, nothing is offered.

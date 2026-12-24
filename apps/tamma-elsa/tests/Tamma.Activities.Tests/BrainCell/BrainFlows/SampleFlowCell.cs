@@ -33,5 +33,5 @@ internal static class SampleFlowCell
                 new ConfigurationBuilder().Build(),
                 NullLogger<WorkflowSeeder>.Instance,
                 cell.GetRequiredService<BrainCellOptions>())
-            .SeedLocalFlowsAsync(flows.Length == 0 ? Flows : flows, cell.GetRequiredService<BrainFlowStoreState>());
+            .SeedLocalFlowsAsync(SampleSubFlows.WithEngines(flows.Length == 0 ? Flows : flows), cell.GetRequiredService<BrainFlowStoreState>());
 }

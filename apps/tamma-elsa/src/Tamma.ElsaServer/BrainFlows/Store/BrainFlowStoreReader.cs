@@ -149,10 +149,11 @@ public sealed class BrainFlowStoreReader
         }
         // First: a flow that starts one without its prompts cannot start either.
         var prompts = await scope.ServiceProvider.GetRequiredService<BrainPrompts>().ResolveAsync(index, files, fetch ? entry => entry.ReadAsync(_store!, _options.Channel, ct) : null, ct).ConfigureAwait(false);
-        var (usable, refused) = BrainFlowSubflows.Check(prompts.Files);
+        var (usable, refused) = BrainFlowSubflows.Check(prompts.Files, _pool);
+        // Which flow needs which engine is no text of a definition.
         foreach (var caller in refused)
             _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", caller.File.Key, caller.File.Sha256,
-                string.Join(", ", caller.Problems.Select(p => p.Rule).Distinct()));
+                string.Join(", ", caller.Problems.Select(p => p.Rule == BrainFlowValidator.SubFlowNeedsHigherEngine ? $"{p.Rule} ({p.Detail})" : p.Rule).Distinct()));
         return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes, OtherPool = otherPool };
     }
 

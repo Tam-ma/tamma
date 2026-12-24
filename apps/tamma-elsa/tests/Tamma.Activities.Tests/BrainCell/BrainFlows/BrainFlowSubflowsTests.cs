@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using FluentAssertions;
 using NUnit.Framework;
+using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
 using static Tamma.Activities.Tests.BrainCell.BrainCellRoutesTests;
 using static Tamma.Activities.Tests.BrainCell.SampleSubFlows;
@@ -115,25 +116,39 @@ public class BrainFlowSubflowsTests
         TooLow("sample-caller@1.0.0", 22, "sample-child@1.1.0", 23, Pinned(caller, "sample-child", "1.1.0"), low, high);
     }
 
-    [Test]
-    public void Of_a_range_without_a_pin_every_version_here_counts()
-    {
-        // As a coded flow lists them: a run takes the newest, whatever the index pins.
-        var files = BrainFlowFiles.In("samples").Select(f => f.Key == "sample-loop@1.0.0" ? Pinned(At(22, f), "sample-limits", "1.0.0") : f).ToArray();
-        BrainFlowFile[] With(string version, int engine) => files.Select(f => f.Key == $"sample-limits@{version}" ? At(engine, f) : f).ToArray();
-        Refused(With("1.1.0", 22)).Should().BeEmpty();
-        TooLow("sample-loop@1.0.0", 22, "sample-limits@1.1.0", 23, With("1.1.0", 23));
-        TooLow("sample-loop@1.0.0", 22, "sample-limits@1.0.1", 23, With("1.0.1", 23));
+    /// <summary>The sample loop at engine 22, which starts sample-limits ^1.0.0 without a sub_flow: 1.0.0, 1.0.1 and 1.1.0 are here.</summary>
+    private static BrainFlowFile[] LoopWith(string version, int engine, string[]? pools = null)
+        => BrainFlowFiles.In("samples").Select(f => f.Key == "sample-loop@1.0.0" ? Pinned(At(22, f), "sample-limits", "1.0.0")
+            : f.Key == $"sample-limits@{version}" ? At(engine, f) with { Pools = pools ?? f.Pools } : f).ToArray();
 
-        var outside = files.Append(At(23, files.Single(f => f.Key == "sample-limits@1.1.0") with { Version = FlowSemVer.Parse("2.0.0") }));
-        Refused(outside.ToArray()).Should().BeEmpty("2.0.0 is not in ^1.0.0");
-        var otherPool = files.Select(f => f.Key switch
-        {
-            "sample-loop@1.0.0" => f with { Pools = new[] { "desktop" } },
-            "sample-limits@1.1.0" => At(23, f) with { Pools = new[] { "saas" } },
-            _ => f,
-        });
-        Refused(otherPool.ToArray()).Should().BeEmpty("no cell runs both");
+    [Test]
+    public void Of_a_flow_without_a_sub_flow_stage_the_newest_version_in_range_counts()
+    {
+        Refused(LoopWith("1.1.0", 22)).Should().BeEmpty();
+        TooLow("sample-loop@1.0.0", 22, "sample-limits@1.1.0", 23, LoopWith("1.1.0", 23)); // The index pins 1.0.0, which no run looks at.
+        Refused(LoopWith("1.0.1", 23)).Should().BeEmpty("a run takes 1.1.0");
+        var files = LoopWith("1.1.0", 22);
+        Refused(files.Append(At(23, files.Single(f => f.Key == "sample-limits@1.1.0") with { Version = FlowSemVer.Parse("2.0.0") })).ToArray())
+            .Should().BeEmpty("2.0.0 is not in ^1.0.0");
+    }
+
+    [Test]
+    public void Only_versions_for_the_pool_of_the_cell_count()
+    {
+        var files = LoopWith("1.1.0", 23, new[] { "saas" });
+        BrainFlowSubflows.Check(files, CellPool.Desktop).Refused.Should().BeEmpty("a run there takes 1.0.1");
+        BrainFlowSubflows.Check(files, CellPool.Saas).Refused.Should().ContainSingle().Which.File.Key.Should().Be("sample-loop@1.0.0");
+        BrainFlowSubflows.Check(files).Refused.Should().ContainSingle("without a pool, each one is checked");
+    }
+
+    [Test]
+    public void When_the_newest_version_is_refused_the_one_a_run_then_takes_counts()
+    {
+        // 1.1.0 names a flow above it, so a run takes 1.0.1.
+        var files = LoopWith("1.0.1", 23).Select(f => f.Key == "sample-limits@1.1.0"
+            ? At(22, f) with { Subflows = new Dictionary<string, FlowVersionRange> { ["sample-child"] = FlowVersionRange.Parse("^1.0.0") } } : f).Append(At(23, Leaf())).ToArray();
+        Refused(files).Should().Equal("sample-limits@1.1.0", "sample-loop@1.0.0");
+        TooLow("sample-loop@1.0.0", 22, "sample-limits@1.0.1", 23, files);
     }
 
     [Test]

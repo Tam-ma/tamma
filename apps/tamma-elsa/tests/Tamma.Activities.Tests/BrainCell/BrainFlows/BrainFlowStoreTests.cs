@@ -554,6 +554,29 @@ public class BrainFlowStoreTests
         _logs.Text.Should().Contain("plan@1.1.0").And.Contain(BrainFlowValidator.SubFlowNeedsHigherEngine);
     }
 
+    [Test]
+    public async Task A_new_version_above_a_caller_that_takes_it_by_range_stops_new_runs_of_the_caller()
+    {
+        var caller = Entry(Loop("1.0.0", calls: "^1.0.0"));
+        Publish(1, caller, Entry(Sample("sample-limits", "1.0.0")));
+        await BootAsync();
+        var before = (await StartAsync()).Value!;
+
+        var above = JsonNode.Parse(Sample("sample-limits", "1.1.0").Json)!;
+        above["requires"]!["engine"] = ">=2";
+        var higher = Entry("sample-limits", "1.1.0", above.ToJsonString()) with { Requires = """{"engine":">=2"}""" };
+        Publish(2, caller, Entry(Sample("sample-limits", "1.0.0")), higher);
+        await CheckAsync();
+        (await StartAsync()).Ok.Should().BeFalse();
+        _logs.Text.Should().Contain($"{Flow}@1.0.0 declares engine 1, but it names sample-limits@1.1.0, which needs engine 2");
+        (await NextAsync(before, BrainRole.Developer)).Ok.Should().BeTrue("a run that has started goes on");
+
+        // A later version of the child without it opens the caller again.
+        Publish(3, caller, Entry(Sample("sample-limits", "1.0.0")), higher, Entry("sample-limits", "1.1.1", Sample("sample-limits", "1.1.0").Json.Replace("1.1.0", "1.1.1")));
+        await CheckAsync();
+        (await StartAsync()).Ok.Should().BeTrue();
+    }
+
     // ── pools: this cell is a Desktop cell ──────────────────────────────
 
     private static Published InPools(string version, params string[]? pools)
@@ -994,7 +1017,8 @@ public class BrainFlowStoreTests
         var files = new[]
         {
             Entry(SampleSubFlows.File("plan", BrainCellRoutesTests.Flow("", named, BrainCellRoutesTests.S("b", """ "brief": "Again.", "prompt": {"role":"sample","action":"look"} """ + (revise is null ? "" : $", \"on_revise_stage\": \"{revise}\"")))), """{"engine":">=13"}"""),
-            Six(SampleSubFlows.File("research", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("first"), SampleSubFlows.Sub("run", "sample-child", version: "^1.0.0"))), """{"sample-child": "1.0.0"}"""),
+            Entry(SampleSubFlows.File("research", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("first"), SampleSubFlows.Sub("run", "sample-child", version: "^1.0.0")),
+                change: d => d["requires"]!["engine"] = ">=13"), """{"engine":">=13"}""") with { Calls = """{"sample-child": "1.0.0"}""" },
             Entry(SampleSubFlows.File("sample-child", BrainCellRoutesTests.Flow("", named)), """{"engine":">=13"}"""),
             Entry(SampleSubFlows.File("spec", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("a"))), """{"engine":">=2"}"""),
         };

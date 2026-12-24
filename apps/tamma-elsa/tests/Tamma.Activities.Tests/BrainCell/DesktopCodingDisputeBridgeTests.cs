@@ -502,7 +502,7 @@ public class DesktopCodingDisputeBridgeTests
     public void A_version_declares_at_least_the_engine_of_the_flows_its_refusals_start()
     {
         IReadOnlyList<BrainFlowSubflows.RefusedFlow> Check(int engine, params BrainFlowFile[] tools)
-            => BrainFlowSubflows.Check(SampleFlowCell.Flows.Where(f => f.FlowId != P.WorkflowId).Append(CodingWithFlows(engine)).Append(Question()).Concat(tools).ToArray()).Refused;
+            => BrainFlowSubflows.Check(tools.Append(CodingWithFlows(engine)).Append(Question()).ToArray()).Refused;
         var coding = CodingWithFlows().Key;
         var refused = Check(22, InstallTool()).Should().ContainSingle().Subject;
         refused.File.Key.Should().Be(coding);
@@ -510,6 +510,8 @@ public class DesktopCodingDisputeBridgeTests
             $"{coding} declares engine 22, but it names {ToolFlow}@1.0.0, which needs engine 23"));
         Check(23, InstallTool()).Should().BeEmpty();
         Check(22, Tool()).Should().BeEmpty();
+        // The client starts debugging, not this run.
+        BrainFlowSubflows.Check(new[] { CodingWithRoutes(Routes), SampleFlowCell.Flow("desktop-debug") with { RequiresEngine = 23 } }).Refused.Should().BeEmpty();
         // Its range takes in a later version.
         Check(22, Tool(), InstallTool() with { Version = FlowSemVer.Parse("1.1.0") }).Should().ContainSingle().Which.Problems.Single().Detail.Should().Contain($"{ToolFlow}@1.1.0");
     }
