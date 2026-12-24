@@ -482,8 +482,8 @@ public static partial class CatalogFlowPolicy
             approval ? $"'{stage.Title}' needs your approval. Allow it?" : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
             OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf),
                 id => MayPickItself(state, stage, ask, id),
-                // The one question of an ask that is about an action: the client says it still needs approval, and approve runs it.
-                id => ask.Approval && ask.Choices is null && id == ChoiceApprove),
+                // The one ask that is about an action: the client says it still needs approval, and what runs the step again gives it.
+                id => approval && AskRoutes(ask)[id].Kind == CatalogRouteKind.Retry),
             ask.NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
             approval ? "action_approval" : "escalation",
             ask.ReasonCode,
@@ -542,7 +542,8 @@ public static partial class CatalogFlowPolicy
 
     /// <summary>
     /// Picking this choice of a gate approves the gate's action. Not the same as <see cref="Approves"/>, which says whether a later stage
-    /// may use what was locked: after a "no" the run may go on there too. A gate without an action asks a question, and no answer approves one.
+    /// may use what was locked: after a "no" the run may go on there too. A gate without an action asks a question, and no answer approves one,
+    /// also not the <c>approve</c> of a gate without choices (<see cref="ApprovalOptionsJson"/>).
     /// </summary>
     private static bool ApprovesTheAction(CatalogStageSpec gate, string choice)
         => !string.IsNullOrWhiteSpace(gate.HumanApprovalAction) && gate.Routes?.GetValueOrDefault(choice)?.Kind == CatalogRouteKind.Next;
@@ -878,9 +879,8 @@ public static partial class CatalogFlowPolicy
             }
         }
         ValidateHashesAreLocked(spec, graph, errors);
-        foreach (var (stage, i) in stages.Select((s, i) => (s, i)))
-            if (graph.DeliversWithoutTheCommit(i))
-                errors.Add($"stage '{stage.StageId}': routes.{CatalogRouteKeys.NothingToDo}: nothing was committed, so it must not lead to a push, a pull request or a merge before another commit");
+        // What the flows it starts do is checked where they are at hand.
+        errors.AddRange(UncommittedDeliveries(spec, _ => false));
     }
 
     private static bool HasOpenEndedAsk(CatalogRoute? route)
@@ -948,6 +948,23 @@ public static partial class CatalogFlowPolicy
     {
         var graph = new StageGraph(spec, childChange, orchestrator, childEdits);
         return spec.Stages.Where((s, i) => ChangeOf(s, childChange) != StageChange.None && graph.RunsAgainByItself(i)).ToList();
+    }
+
+    /// <summary>The commit stages whose route for nothing to commit can come to a push, a pull request or a merge before another commit.</summary>
+    /// <param name="childDelivers">Whether the flow of a <c>sub_flow</c> stage can do that before a commit of its own (<see cref="DeliversUncommitted"/>).</param>
+    internal static IReadOnlyList<string> UncommittedDeliveries(CatalogFlowSpec spec, Func<CatalogStageSpec, bool> childDelivers)
+    {
+        var graph = new StageGraph(spec);
+        return spec.Stages.Where((_, i) => graph.DeliversWithoutTheCommit(i, childDelivers))
+            .Select(s => $"stage '{s.StageId}': routes.{CatalogRouteKeys.NothingToDo}: nothing was committed, so it must not lead to a push, a pull request or a merge before another commit")
+            .ToList();
+    }
+
+    /// <summary>The flow can push, open a pull request or merge before a commit of its own: it delivers what its caller committed.</summary>
+    internal static bool DeliversUncommitted(CatalogFlowSpec spec, Func<CatalogStageSpec, bool> childDelivers)
+    {
+        var graph = new StageGraph(spec);
+        return graph.DeliversUncommitted(graph.Entry, childDelivers);
     }
 
     /// <summary>The first engine whose versions may not let the Orchestrator send the run back to a stage that changes something.</summary>
@@ -1026,8 +1043,13 @@ public static partial class CatalogFlowPolicy
         public bool RevisesADelivery => Enumerable.Range(0, _stages.Count).Any(i => IsRedoable(i) && !RunsAgainByItself(i) && ComesTo(i, i, _split.Select(e => e.Unasked).ToList()));
 
         /// <summary>True when a run that had nothing to commit here can come to a push, a pull request or a merge without another commit.</summary>
-        public bool DeliversWithoutTheCommit(int index)
-            => _split[index].NotCommitted.Any(to => Walk(to, at => Commits(_stages[at]) ? _split[at].NotPassed : Edges[at]).Any(at => at != TheEnd && Delivers(_stages[at])));
+        /// <param name="childDelivers">Whether the flow of a <c>sub_flow</c> stage can do that before a commit of its own.</param>
+        public bool DeliversWithoutTheCommit(int index, Func<CatalogStageSpec, bool> childDelivers) => _split[index].NotCommitted.Any(to => DeliversUncommitted(to, childDelivers));
+
+        /// <summary>True when a run that goes on at <paramref name="start"/> can come to a push, a pull request or a merge before a commit.</summary>
+        public bool DeliversUncommitted(int start, Func<CatalogStageSpec, bool> childDelivers)
+            => Walk(start, at => Commits(_stages[at]) ? _split[at].NotPassed : Edges[at])
+                .Any(at => at != TheEnd && (_stages[at].SubFlow is null ? Delivers(_stages[at]) : childDelivers(_stages[at])));
 
         private bool ComesTo(int from, int to, List<HashSet<int>> edges) => edges[from].Any(next => Walk(next, at => edges[at]).Contains(to));
 
@@ -1141,7 +1163,7 @@ public static partial class CatalogFlowPolicy
         var passed = false;
         var approved = false;
         var nothing = false;
-        var fired = new HashSet<(string Key, bool Ran, bool Passed, bool Approved)>();
+        var fired = new HashSet<(string Key, bool Ran, bool Passed, bool Approved, bool Nothing)>();
         foreach (var key in ReservedKeysOf(stage).Concat(DeclaredKeysOf(stage)))
         {
             // A gate has no step that can fail: it fails where another key falls back on failed, or when the client cannot show its question.
@@ -1191,7 +1213,7 @@ public static partial class CatalogFlowPolicy
 
         void Fire(string key, bool ran)
         {
-            if (!fired.Add((key, ran, passed, approved))) return;
+            if (!fired.Add((key, ran, passed, approved, nothing))) return;
             if (RouteFor(stage, key) is { } route) Add(route, key, ran, byPerson: stage.Choices?.ContainsKey(key) == true);
             else if (key == CatalogRouteKeys.Pass) Add(CatalogRoute.Of(CatalogRouteKind.Next), key, ran, byPerson: false);
             else if (key == CatalogRouteKeys.NeedsApproval && !stage.OnlyOnFail) Fire(CatalogRouteKeys.Denied, ran);

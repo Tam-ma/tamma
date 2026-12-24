@@ -635,7 +635,7 @@ A stage whose `call` is the `git_action` `commit` can say where the run goes whe
   `"accepts_action_outcomes": ["nothing_to_do"]`. Only then does a client send `action_outcome: nothing_to_do`, with the status `failed`.
 - **Without the route it is a failure**, as before: the `failed` route, or `escalate`. Only the reason is new.
 - **It never counts as done.** On its route the stage has no result, and there is nothing to undo. The checker refuses a route that can come to a
-  push, a pull request or a merge before another commit, and one to a step that changes something and reads the commit stage.
+  push, a pull request or a merge before another commit, also in a flow it starts, and one to a step that changes something and reads the commit stage.
   Like `failed`, it cannot complete the run by itself.
 - The reason is `git_action.nothing_to_commit`: in the run's `action.outcome` event, and in its question or ending unless the route names another.
 - It is not for `after`, `for_each` or the older `action_key`. Anywhere else `nothing_to_do` is an ordinary name for a result or an outcome.

@@ -128,6 +128,50 @@ public class BrainCellNothingToDoTests
         Accepted("", Git("a", "commit", Nothing("\"next\"")), S("b", """ "reads_stages": ["a"] """));
     }
 
+    /// <summary>The route falls back on <c>failed</c> when its loop is used up, whatever other key does so too.</summary>
+    [Test]
+    public void Neither_does_the_way_it_falls_back_on()
+    {
+        const string top = """ "hashes": ["text"], "loops": {"l": {"max": 1}} """;
+        string Commit(string hashChanged) => Git("a", "commit", """ "hash": {"match": "text"}, """ + Routes(hashChanged + """ "nothing_to_do": {"goto": "x", "loop": "l"}, "failed": {"goto": "c"} """));
+        var write = S("write", """ "hash": {"lock": "text"} """);
+        Refused(Undelivered, top, write, Commit(""), Git("c", "push"), S("x"));
+        Refused(Undelivered, top, write, Commit(""" "hash_changed": {"goto": "x", "loop": "l"}, """), Git("c", "push"), S("x"));
+    }
+
+    private const string Pushes = "sample-pushes";
+    private static BrainFlowFile Child(string id, params string[] stages) => SampleSubFlows.File(id, Flow("", stages));
+
+    private static string Why(string nothing, params BrainFlowFile[] children)
+    {
+        var caller = Child("sample-caller", S("first"), Git("a", "commit", Nothing(nothing)), S("b"), SampleSubFlows.Sub("run", children[0].FlowId, SampleSubFlows.Plain), S("d"));
+        return string.Join("; ", BrainFlowSubflows.Check(SampleSubFlows.WithEngines(children.Prepend(caller))).Refused.SelectMany(r => r.Problems).Select(p => p.Detail));
+    }
+
+    [TestCase("\"next\"")]
+    [TestCase("{\"goto\": \"run\"}")]
+    public void It_never_leads_to_a_flow_that_needs_the_commit(string nothing)
+    {
+        // As deliver-pull-request 1.0.0: it delivers what its caller committed.
+        var pushes = Child(Pushes, S("look"), Git("push", "push"), Git("open", "open_pull_request"));
+        Why(nothing, pushes).Should().Contain("sample-caller@1.0.0, stage 'a': routes.nothing_to_do: nothing was committed");
+        // It does something else as well.
+        Why(nothing, Child(Pushes, S("look"), Git("push", "push"), S("post", """ "action_key": "issue.comment" """, "bookkeeping"))).Should().Contain("nothing was committed");
+        // One level further down.
+        Why(nothing, Child("sample-middle", S("look"), SampleSubFlows.Sub("deliver", Pushes, SampleSubFlows.Plain)), pushes).Should().Contain("nothing was committed");
+    }
+
+    [Test]
+    public void It_may_lead_to_a_flow_that_does_not()
+    {
+        Why("{\"goto\": \"d\"}", Child(Pushes, S("look"), Git("push", "push"))).Should().BeEmpty();
+        Why("\"next\"", Child("sample-reports", S("look"), S("post", """ "action_key": "issue.comment" """, "bookkeeping"))).Should().BeEmpty();
+        // It commits before it delivers.
+        Why("\"next\"", Child(Pushes, S("look"), Git("commit", "commit"), Git("push", "push"))).Should().BeEmpty();
+        Why("\"next\"", Child("sample-middle", S("look"), Git("commit", "commit"), SampleSubFlows.Sub("deliver", Pushes, SampleSubFlows.Plain)),
+            Child(Pushes, S("look"), Git("push", "push"))).Should().BeEmpty();
+    }
+
     [Test]
     public void The_route_is_only_for_a_commit_and_does_not_complete_the_run()
     {
@@ -183,6 +227,16 @@ public class BrainCellNothingToDoTests
         end.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
         (await EventsAsync(cell, end)).Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.ActionOutcome)
             .Which.Should().BeEquivalentTo(new { StageId = "a", ActionKey = "commit", ActionOutcome = "nothing_to_do", ReasonCode = Reason });
+    }
+
+    /// <summary>A step that did not say it takes it had no commit to make, so the event gives no reason about one.</summary>
+    [Test, Category(ElsaRuntimeHarness.Category)]
+    public async Task The_reason_is_only_in_the_event_of_a_step_that_takes_it()
+    {
+        await using var cell = await BuildCellAsync(CellPool.Saas, new[] { SampleSubFlows.File("plan", Flow("", Git("a", "push"), S("b"))) });
+        var end = await cell.NextAsync(await StartAsync(cell), "a", Empty());
+        (await EventsAsync(cell, end)).Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.ActionOutcome)
+            .Which.Should().BeEquivalentTo(new { StageId = "a", ActionOutcome = "nothing_to_do", ReasonCode = (string?)null });
     }
 
     [Test, Category(ElsaRuntimeHarness.Category)]

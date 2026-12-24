@@ -409,11 +409,13 @@ An option with `"approves": true` approves the action the wait asks about. It is
 | Wait | Approves |
 |---|---|
 | A gate of a catalog flow that names a `human_approval_action` | each choice whose route is `next`; without `choices`, `approve` |
-| The approval before a step, and a step that came back with `needs_approval` (the default question) | `approve` |
+| The approval before a step | `approve` |
+| A step that came back with `needs_approval` | what runs the step again: `approve`, or in a route with its own `choices` each one that is `retry` |
 | A coded flow's wait of the kind `action_approval` or `plan_decision` | `approve` |
 | Everything else: a gate that names no action, an ask after a failure, an escalation, a question | none |
 
 A gate without `human_approval_action` asks a question, such as `ask_person` of `requirement-question`: its answer goes to `next` and approves nothing.
+That also holds for one without `choices`: its `approve` has no mark. No published flow has such a gate; one that asks for an approval must name the action.
 
 This is not what decides whether a later step may use a locked text (`hash.match`). There any choice that goes on counts, also a "no": a
 flow may post the rejection the person saw. So a client must not refuse such a step because the answer had no `approves`.

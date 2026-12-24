@@ -68,6 +68,29 @@ public class BrainCellApprovesTests
         Approving(Send(Begin(null, "", S("a", """ "routes": {"pass": "next"} """)), action: ActionOutcome.NeedsApproval)).Should().Equal("approve");
     }
 
+    /// <summary>The flow's own words for the question about an action: what runs the step again allows it.</summary>
+    [Test]
+    public void The_flows_own_choices_for_a_missing_approval_approve_with_retry()
+    {
+        var stages = new[]
+        {
+            S("a", """ "routes": {"needs_approval": {"ask": {"choices": {"approve": "retry", "skip": "next", "report": {"goto": "c"}, "stop": "escalate"}}}} """), S("b"), S("c"),
+        };
+        Accepted("", stages);
+        var s = Send(Begin(null, "", stages), action: ActionOutcome.NeedsApproval);
+        Approving(s).Should().Equal("approve");
+        s = Answer(s, "approve");
+        (s.CurrentStageId, s.PendingAsk).Should().Be(("a", null));
+    }
+
+    /// <summary>The same words after a failure ask for another try, not for an approval.</summary>
+    [Test]
+    public void Trying_again_after_a_failure_approves_nothing()
+    {
+        Approving(Fail(Begin(null, "", S("a", """ "routes": {"failed": {"ask": {"choices": {"approve": "retry", "stop": "escalate"}}}} """), S("b")))).Should().BeEmpty();
+        Approving(Fail(Begin(null, "", S("a", """ "routes": {"failed": "ask"} """), S("b")))).Should().BeEmpty();
+    }
+
     [Test]
     public void A_question_after_a_failure_approves_nothing()
         => Approving(Fail(Begin(null, "", S("a", """ "routes": {"failed": {"ask": {"choices": {"approve": "next", "stop": "escalate"}}}} """), S("b")))).Should().BeEmpty();
