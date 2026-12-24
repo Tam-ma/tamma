@@ -144,7 +144,7 @@ public class WorkflowSeeder : BackgroundService
         IReadOnlyDictionary<string, string>? prompts = null)
     {
         if (BrainFlowSubflows.Check(files, _brainCell?.Pool).Refused.FirstOrDefault() is { } wrong)
-            throw new InvalidOperationException($"{wrong.File.Key} cannot start its sub-flows: {wrong.Problems[0].Detail}");
+            throw new InvalidOperationException($"{wrong.File.Key} cannot be used with these flows: {wrong.Problems[0].Detail}");
         var set = await WithPromptsAsync(BrainFlowSet.Local(files), prompts ?? new Dictionary<string, string>(), ct).ConfigureAwait(false);
         await SeedFlowSetAsync(set, state, keep: false, ct).ConfigureAwait(false);
         if (set.Files.Except(state.Active!.Files).FirstOrDefault() is { } refused)

@@ -6,8 +6,8 @@ namespace Tamma.ElsaServer.BrainFlows;
 /// <summary>
 /// What must hold across flows before the cell runs one that starts others (<c>sub_flow</c>): every
 /// child is here at its pinned version, takes the inputs it is given, ends in ways the caller handles,
-/// and the tree has no cycle and at most <see cref="MaxDepth"/> levels. No flow declares a lower engine
-/// than one it names.
+/// and the tree has no cycle and at most <see cref="MaxDepth"/> levels. No run
+/// starts a flow that needs a higher engine than its caller declares.
 /// </summary>
 public static class BrainFlowSubflows
 {
@@ -15,6 +15,10 @@ public static class BrainFlowSubflows
     public const int MaxDepth = 3;
 
     public sealed record RefusedFlow(BrainFlowFile File, IReadOnlyList<BrainFlowProblem> Problems);
+
+    /// <summary>The versions and engines of a problem that is about an engine; null for any other, whose detail can quote a definition.</summary>
+    public static string? ShownDetailOf(BrainFlowProblem problem)
+        => problem.Rule is BrainFlowValidator.SubFlowNeedsHigherEngine or BrainFlowValidator.NeedsEngineAboveCaller ? problem.Detail : null;
 
     /// <summary>What a flow that may be called says about itself (<see cref="BrainFlowKeys.Subflow"/>): its inputs, and which are required.</summary>
     /// <param name="GivesData">It has an output besides the codes that say how it ended.</param>
@@ -61,7 +65,12 @@ public static class BrainFlowSubflows
     private static IEnumerable<CatalogSubFlow> SubFlowsOf(CatalogFlowSpec? spec)
         => spec?.Stages.Select(s => s.SubFlow).OfType<CatalogSubFlow>() ?? Enumerable.Empty<CatalogSubFlow>();
 
-    /// <summary>Splits a set into the versions that can run and the ones whose children cannot be started.</summary>
+    /// <summary>
+    /// Splits a set into the versions that can run and the ones that cannot. The cell picks the rules of a run by the engine its
+    /// version declares, so below a flow it starts a caller loses that flow's newer results without a word. A caller that pins such
+    /// a version is refused. When it takes it by its range, the version is left out instead, and the caller gets the one before:
+    /// a new version of one flow never takes another away.
+    /// </summary>
     /// <param name="pool">The cell's pool; null checks for each pool a version is for.</param>
     public static (IReadOnlyList<BrainFlowFile> Usable, IReadOnlyList<RefusedFlow> Refused) Check(
         IReadOnlyList<BrainFlowFile> files, CellPool? pool = null)
@@ -69,43 +78,60 @@ public static class BrainFlowSubflows
         var byKey = files.ToDictionary(f => f.Key, StringComparer.Ordinal);
         var specs = files.ToDictionary(f => f.Key, CatalogFlowPolicy.EffectiveSpecOf, StringComparer.Ordinal);
         var pools = pool is { } own ? new[] { own } : Enum.GetValues<CellPool>();
-        var (usable, refused) = (files, new List<RefusedFlow>());
-        // Again without the refused ones: a range then gives an older version, which can need a higher engine.
-        while (Wrongs(usable) is { Count: > 0 } more)
+        var usable = files.ToDictionary(f => f.Key, StringComparer.Ordinal);
+        var refused = new Dictionary<string, RefusedFlow>(StringComparer.Ordinal);
+
+        // What a run cannot start never counts for the engines, so that is settled first.
+        Refuse(files.Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Concat(Problems(f, new[] { f.FlowId })).Distinct()
+            .Select(detail => new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, detail)).ToList())));
+        while (Refuse(PinnedTooHigh()) || Refuse(TakenTooHigh())) { }
+        return (files.Where(f => usable.ContainsKey(f.Key)).ToList(), files.Where(f => refused.ContainsKey(f.Key)).Select(f => refused[f.Key]).ToList());
+
+        bool Refuse(IEnumerable<RefusedFlow> found)
         {
-            refused.AddRange(more);
-            usable = usable.Except(more.Select(r => r.File)).ToList();
-        }
-        return (usable, refused);
-
-        List<RefusedFlow> Wrongs(IReadOnlyList<BrainFlowFile> of) => of
-            .Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Select(Wrong).Concat(Problems(f, new[] { f.FlowId })).Distinct().ToList()))
-            .Where(r => r.Problems.Count > 0).ToList();
-
-        static BrainFlowProblem Wrong(string detail) => new(BrainFlowValidator.InvalidSubFlow, detail);
-
-        // The cell picks the rules of a run by the engine its version declares, so a caller below a flow it names loses that
-        // flow's newer results without a word.
-        IEnumerable<BrainFlowProblem> EngineProblems(BrainFlowFile file)
-        {
-            foreach (var (id, range) in file.Subflows)
-                foreach (var named in VersionsRun(file, id, range).Where(f => f.RequiresEngine > file.RequiresEngine))
-                    yield return new BrainFlowProblem(BrainFlowValidator.SubFlowNeedsHigherEngine,
-                        $"{file.Key} declares engine {file.RequiresEngine}, but it names {named.Key}, which needs engine {named.RequiresEngine}");
+            var more = found.Where(r => r.Problems.Count > 0).ToList();
+            foreach (var r in more)
+            {
+                refused[r.File.Key] = r;
+                usable.Remove(r.File.Key);
+            }
+            return more.Count > 0;
         }
 
-        // As a run resolves them: the pinned version of a sub_flow or a next_flow. Any other flow in requires.flows runs at the
-        // newest version in the range that is for the cell's pool, whatever the index pins.
-        IEnumerable<BrainFlowFile> VersionsRun(BrainFlowFile file, string id, FlowVersionRange range)
+        // The version of a sub_flow or a next_flow is fixed; null for a flow a run takes by its range.
+        (bool Starts, FlowSemVer? Version)? Fixed(BrainFlowFile file, string id)
+            => SubFlowsOf(specs[file.Key]).Any(s => s.WorkflowId == id) ? (true, PinOf(file, specs[file.Key], id))
+                : IsOnlyOffered(file, specs[file.Key], id) ? (false, NextPinOf(file, id)) : null;
+
+        // The callers whose own pin is too high, and the ones that start a version that is refused.
+        IEnumerable<RefusedFlow> PinnedTooHigh() => usable.Values.Select(file => new RefusedFlow(file, file.Subflows.Keys.SelectMany(id =>
         {
-            var spec = specs[file.Key];
-            var starts = SubFlowsOf(spec).Any(s => s.WorkflowId == id);
-            if (starts || IsOnlyOffered(file, spec, id))
-                return (starts ? PinOf(file, spec, id) : NextPinOf(file, id)) is { } pin && byKey.TryGetValue($"{id}@{pin}", out var exact)
-                    ? new[] { exact } : Enumerable.Empty<BrainFlowFile>();
-            return pools.Where(file.RunsIn)
-                .Select(p => usable.Where(f => f.FlowId == id && range.Matches(f.Version) && f.RunsIn(p)).MaxBy(f => f.Version))
-                .OfType<BrainFlowFile>().Distinct();
+            if (Fixed(file, id) is not { Version: { } pin } named) return Enumerable.Empty<BrainFlowProblem>();
+            var key = $"{id}@{pin}";
+            if (!usable.TryGetValue(key, out var child)) return named.Starts && refused.TryGetValue(key, out var gone) ? gone.Problems : Enumerable.Empty<BrainFlowProblem>();
+            return child.RequiresEngine <= file.RequiresEngine ? Enumerable.Empty<BrainFlowProblem>() : new[]
+            {
+                new BrainFlowProblem(BrainFlowValidator.SubFlowNeedsHigherEngine,
+                    $"{file.Key} declares engine {file.RequiresEngine}, but it names {key}, which needs engine {child.RequiresEngine}"),
+            };
+        }).Distinct().ToList()));
+
+        // The versions a run would take by a range, whatever the index pins, from a caller below them.
+        IEnumerable<RefusedFlow> TakenTooHigh()
+        {
+            var taken = (from file in usable.Values
+                         from named in file.Subflows
+                         where Fixed(file, named.Key) is null
+                         from p in pools.Where(file.RunsIn)
+                         let newest = usable.Values.Where(f => f.FlowId == named.Key && named.Value.Matches(f.Version) && f.RunsIn(p)).MaxBy(f => f.Version)
+                         where newest is not null && newest.RequiresEngine > file.RequiresEngine
+                         select (Caller: file, Child: newest)).Distinct().ToList();
+            // From the top down: a caller that is about to go leaves out no other version.
+            var going = taken.Select(t => t.Child.Key).ToHashSet(StringComparer.Ordinal);
+            var first = taken.Where(t => !going.Contains(t.Caller.Key)).ToList();
+            return (first.Count > 0 ? first : taken).GroupBy(t => t.Child.Key).Select(g => new RefusedFlow(g.First().Child, g
+                .Select(t => new BrainFlowProblem(BrainFlowValidator.NeedsEngineAboveCaller,
+                    $"{t.Child.Key} needs engine {t.Child.RequiresEngine}, but {t.Caller.Key}, which takes it by its range, declares engine {t.Caller.RequiresEngine}")).ToList()));
         }
 
         // Whether the flow is here is looked up when the run ends: without it, nothing is offered.
@@ -114,39 +140,38 @@ public static class BrainFlowSubflows
                 .Select(id => $"{file.Key}: no pinned version of {id} for its next_flow");
 
         // The whole tree below a version, so a child that cannot run takes its callers with it.
-        IEnumerable<BrainFlowProblem> Problems(BrainFlowFile file, string[] path)
+        IEnumerable<string> Problems(BrainFlowFile file, string[] path)
         {
-            foreach (var problem in EngineProblems(file)) yield return problem;
-            foreach (var problem in OfferProblems(file)) yield return Wrong(problem);
+            foreach (var problem in OfferProblems(file)) yield return problem;
             // What the flows below do can also decide it for a stage with a call of its own.
             foreach (var stage in RunAgain(file).Where(s => s.SubFlow is null))
-                yield return Wrong($"{file.Key}, stage '{stage.StageId}': only a person's choice may run this stage again: it changes something");
+                yield return $"{file.Key}, stage '{stage.StageId}': only a person's choice may run this stage again: it changes something";
             foreach (var stage in specs[file.Key]?.Stages ?? new())
             {
                 if (stage.SubFlow is not { } sub) continue;
                 var at = $"{file.Key}, stage '{stage.StageId}'";
                 if (PinOf(file, sub) is not { } pin)
                 {
-                    yield return Wrong($"{at}: no pinned version of {sub.WorkflowId} for {sub.Version}");
+                    yield return $"{at}: no pinned version of {sub.WorkflowId} for {sub.Version}";
                     continue;
                 }
                 if (path.Contains(sub.WorkflowId, StringComparer.Ordinal))
                 {
-                    yield return Wrong($"{at}: a cycle back to {sub.WorkflowId}");
+                    yield return $"{at}: a cycle back to {sub.WorkflowId}";
                     continue;
                 }
                 if (path.Length >= MaxDepth)
                 {
-                    yield return Wrong($"{at}: a run has at most {MaxDepth} levels");
+                    yield return $"{at}: a run has at most {MaxDepth} levels";
                     continue;
                 }
                 if (!byKey.TryGetValue($"{sub.WorkflowId}@{pin}", out var child))
                 {
-                    yield return Wrong($"{at}: {sub.WorkflowId}@{pin} is not here");
-                    if (RunsAgain(file, stage)) yield return Wrong($"{at}: only a person's choice may run {sub.WorkflowId}@{pin} again: what it changes is not known");
+                    yield return $"{at}: {sub.WorkflowId}@{pin} is not here";
+                    if (RunsAgain(file, stage)) yield return $"{at}: only a person's choice may run {sub.WorkflowId}@{pin} again: what it changes is not known";
                     continue;
                 }
-                foreach (var problem in CallProblems(file, stage, sub, child, specs[file.Key]!)) yield return Wrong($"{at}: {problem}");
+                foreach (var problem in CallProblems(file, stage, sub, child, specs[file.Key]!)) yield return $"{at}: {problem}";
                 foreach (var problem in Problems(child, path.Append(sub.WorkflowId).ToArray())) yield return problem;
             }
         }

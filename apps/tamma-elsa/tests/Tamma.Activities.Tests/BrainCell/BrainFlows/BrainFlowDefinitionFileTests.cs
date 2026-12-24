@@ -35,17 +35,11 @@ public class BrainFlowDefinitionFileTests
             files.Where(f => f.FlowId == id).Should().Contain(f => range.Matches(f.Version), $"{file.Key} pins {id} {range}");
     }
 
-    /// <summary>
-    /// Only the newest version of each flow: a published file never changes, so an older caller stays below a later version in its range.
-    /// </summary>
-    [TestCaseSource(nameof(Folders))]
-    public void The_newest_version_of_each_flow_declares_the_engine_of_the_flows_it_names(string folder)
-    {
-        var files = BrainFlowFiles.In(folder);
-        var newest = files.GroupBy(f => f.FlowId).Select(g => g.MaxBy(f => f.Version)!.Key).ToHashSet();
-        BrainFlowSubflows.Check(files).Refused.Where(r => newest.Contains(r.File.Key)).SelectMany(r => r.Problems)
-            .Where(p => p.Rule == BrainFlowValidator.SubFlowNeedsHigherEngine).Select(p => p.Detail).Should().BeEmpty();
-    }
+    /// <summary>The check a cell of the pool runs on the versions it loads: it would leave none out.</summary>
+    [Test]
+    public void A_cell_leaves_out_no_version([ValueSource(nameof(Folders))] string folder, [Values] CellPool pool)
+        => BrainFlowSubflows.Check(BrainFlowFiles.In(folder).Where(f => f.RunsIn(pool)).ToList(), pool)
+            .Refused.SelectMany(r => r.Problems.Select(p => $"{r.File.Key}: {p.Detail}")).Should().BeEmpty();
 
     [TestCaseSource(nameof(Folders))]
     public void Each_flow_history_is_linear_and_every_change_has_the_bump_it_needs(string folder)

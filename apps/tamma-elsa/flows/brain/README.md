@@ -76,6 +76,7 @@ The cell has no list of flows. A flow in the index can be started where its newe
 - For another pool, or an id that is not in the index, the answer is `422 CELL.UNSUPPORTED_IN_POOL` on a Desktop
   cell and `404 unknown_workflow` on a SaaS cell.
 - A version with `tamma:subflow` is only for other flows: a client can't start it (the same answers), and the flow list leaves it out.
+  This also holds when the cell skips that version for its engine (`left_out`) and other flows go on with the version before.
 - Until the cell has loaded its flows it can't tell, so a start answers `503 flow_unavailable`.
 
 The seven coded flows (`RootWorkflows`) and `desktop-subtask`, which only a fan-out starts, keep their lists in code. A file
@@ -145,20 +146,19 @@ which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
 when a file's `requires.engine` is lower than what it uses.
 
-**A version declares at least the engine of every flow it names** (`requires.flows`, so also a `sub_flow`, a `next_flow` and a
-`flow:<id>` in `refusalRoutes`). The cell picks the rules of a run by the engine its own version declares, so a caller below one of
-its flows would lose that flow's newer results without a word. The cell skips such a version when it loads the store
-(`sub_flow_needs_higher_engine`), and every version whose `sub_flow` starts it. For a `sub_flow` or a `next_flow` the pinned version
-counts; otherwise, as for a coded flow, it is the newest version in the range that is for the cell's pool, whatever the index pins.
-So a new version that needs a higher engine and is in the range of a coded flow needs a new version of that flow in the same
-release: without one the coded flow is skipped. Runs that have started go on.
+**A version declares at least the engine of every flow it starts or offers.** The cell picks the rules of a run by the engine its
+own version declares, so a caller below one of its flows would lose that flow's newer results without a word. The cell checks this
+when it loads the store:
 
-**A version that says it needs engine 17 or later may not have a field the engine does not know**, in the spec, a stage or an
-object inside a stage. The refusal names the stage and the field, such as `stage 'inspect': there is no field 'readonly'`, so a
-misspelled field is never left out in silence. In an older version an unknown field of the spec, a stage or `on_fail` is still ignored.
+- **A pinned version** (`sub_flow`, `next_flow`) above the caller: the caller is skipped (`sub_flow_needs_higher_engine`), and so is
+  every version whose `sub_flow` starts it.
+- **A version taken by a range**, which is any other flow in `requires.flows`, also a `flow:<id>` of `refusalRoutes`. A run takes
+  the newest one for the cell's pool, whatever the index pins. When it is above a caller it is left out
+  (`needs_engine_above_caller`), and runs go on with the version before. Every version of the caller counts, so publish a version
+  that needs a higher engine outside the range: as a new major version.
 
-**Such a version also runs only the spec that was checked.** A catalog flow has exactly one `InitCatalogFlow` activity. Its
-`specJson` is a literal, or left out when the spec is in `customProperties["tamma:catalogSpec"]`; a variable is refused.
+Runs that have started go on. `left_out` in the manifest and in the health answer lists each version that is skipped for a flow it
+names or one that names it, with the reason; for these two it names both versions and engines.
 
 A cell does not seed a version that needs a newer engine. When a cell is rolled back to an older
 image, runs pinned to versions it cannot run are left suspended: the bridge answers

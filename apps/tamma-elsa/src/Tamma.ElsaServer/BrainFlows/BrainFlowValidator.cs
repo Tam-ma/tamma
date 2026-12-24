@@ -26,6 +26,7 @@ public static class BrainFlowValidator
     public const string InvalidRefusalRoutes = "invalid_refusal_routes";
     public const string InvalidSubFlow = "invalid_sub_flow";
     public const string SubFlowNeedsHigherEngine = "sub_flow_needs_higher_engine";
+    public const string NeedsEngineAboveCaller = "needs_engine_above_caller";
     public const string DoesNotLoad = "does_not_load";
 
     private const string SchemaResource = "brainflow-schema.json";

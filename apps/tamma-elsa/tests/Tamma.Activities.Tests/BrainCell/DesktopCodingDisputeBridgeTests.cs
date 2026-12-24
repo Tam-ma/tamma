@@ -499,21 +499,31 @@ public class DesktopCodingDisputeBridgeTests
     }
 
     [Test]
-    public void A_version_declares_at_least_the_engine_of_the_flows_its_refusals_start()
+    public void A_flow_that_a_refusal_starts_is_left_out_when_it_needs_a_higher_engine_than_the_coding_version()
     {
         IReadOnlyList<BrainFlowSubflows.RefusedFlow> Check(int engine, params BrainFlowFile[] tools)
             => BrainFlowSubflows.Check(tools.Append(CodingWithFlows(engine)).Append(Question()).ToArray()).Refused;
-        var coding = CodingWithFlows().Key;
-        var refused = Check(22, InstallTool()).Should().ContainSingle().Subject;
-        refused.File.Key.Should().Be(coding);
-        refused.Problems.Should().Equal(new BrainFlowProblem(BrainFlowValidator.SubFlowNeedsHigherEngine,
-            $"{coding} declares engine 22, but it names {ToolFlow}@1.0.0, which needs engine 23"));
-        Check(23, InstallTool()).Should().BeEmpty();
+        var above = InstallTool() with { Version = FlowSemVer.Parse("1.1.0") };
+        var refused = Check(22, Tool(), above).Should().ContainSingle().Subject;
+        refused.File.Key.Should().Be($"{ToolFlow}@1.1.0");
+        refused.Problems.Should().Equal(new BrainFlowProblem(BrainFlowValidator.NeedsEngineAboveCaller,
+            $"{ToolFlow}@1.1.0 needs engine 23, but {CodingWithFlows().Key}, which takes it by its range, declares engine 22"));
+        Check(23, Tool(), above).Should().BeEmpty();
         Check(22, Tool()).Should().BeEmpty();
-        // The client starts debugging, not this run.
-        BrainFlowSubflows.Check(new[] { CodingWithRoutes(Routes), SampleFlowCell.Flow("desktop-debug") with { RequiresEngine = 23 } }).Refused.Should().BeEmpty();
-        // Its range takes in a later version.
-        Check(22, Tool(), InstallTool() with { Version = FlowSemVer.Parse("1.1.0") }).Should().ContainSingle().Which.Problems.Single().Detail.Should().Contain($"{ToolFlow}@1.1.0");
+    }
+
+    [Test]
+    public void A_refusal_route_to_a_flow_that_the_version_does_not_list_does_not_count()
+    {
+        var coding = CodingWithRoutes(Routes);
+        D.ReadRoutes(Routes)![D.RealBug].Should().Be("flow:desktop-debug");
+        coding.Subflows.Should().NotContainKey("desktop-debug", "the client starts debugging, not this run");
+        var debug = SampleFlowCell.Flow("desktop-debug") with { RequiresEngine = 23 };
+        BrainFlowSubflows.Check(new[] { coding, debug }).Refused.Should().BeEmpty();
+
+        // The same two do count once the version lists it: the cell then resolves it when a run starts.
+        var listed = coding with { Subflows = new Dictionary<string, FlowVersionRange> { ["desktop-debug"] = FlowVersionRange.Parse("^1.0.0") } };
+        BrainFlowSubflows.Check(new[] { listed, debug }).Refused.Should().ContainSingle().Which.File.Key.Should().Be(debug.Key);
     }
 
     [TestCase("available", ChildOutcome.Completed, true)]
