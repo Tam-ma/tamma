@@ -617,6 +617,10 @@ The client stops at the first call that is not done. For `after` its receipt lis
 `status` is `done`, `needs_approval`, `denied`, `failed`, `skipped` or `unknown`. A list on another step is
 `400 unexpected_calls`; one that is not complete or has another id or status is `400 invalid_calls`.
 
+- **A stage id means nothing.** What a receipt must prove comes from the stage's `kind` and `proof_kind` only. A stage
+  named `review` asks for `review_approved` only when it is a `review_vote` or has the proof `review_approved`; a `call`
+  stage named `review` is done like any other call. (The coded Desktop flows `desktop-issue-cycle`, `desktop-subtask` and
+  `desktop-debug` keep their own rule: their `review` stage needs `review_approved`.)
 - **Only `done` is done.** A `call` is done when the receipt's `action_outcome` is `done`. A stage with `after`
   passes only when every call is. A `call` whose receipt has the status `needs_revision` and no `action_outcome` did
   nothing: it takes the stage's `revise` route. Without that route it goes to `failed`, as before.
