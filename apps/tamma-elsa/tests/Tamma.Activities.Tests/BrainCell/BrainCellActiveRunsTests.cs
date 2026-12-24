@@ -207,6 +207,101 @@ public class BrainCellActiveRunsTests
         logs.Text.Should().NotContain(Payload).And.NotContain("forge_action_v2");
     }
 
+    // ── next-step, respond and cancel on such a run ──
+
+    /// <summary>What a request must leave as it was: the run's stored properties, its status and when it last changed.</summary>
+    private async Task<string> SnapshotAsync(string instanceId)
+    {
+        using var scope = _cell.Services.CreateScope();
+        var instance = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().FindAsync(new WorkflowInstanceFilter { Id = instanceId }))!;
+        return $"{instance.Status}/{instance.SubStatus}/{instance.UpdatedAt:O}/{JsonSerializer.Serialize(instance.WorkflowState.Properties)}";
+    }
+
+    private static void ShouldBeUnreadable<T>(BrainCellResult<T> res, string reason = "not_decodable")
+    {
+        res.Ok.Should().BeFalse();
+        (res.StatusCode, res.Error, res.Reason).Should().Be((409, "run_unreadable", reason));
+    }
+
+    [Test]
+    public async Task Next_step_on_a_run_whose_step_cannot_be_read_is_409_run_unreadable_and_leaves_the_run()
+    {
+        var (bad, _, logs) = await TwoRunsOneUnreadableAsync();
+        var before = await SnapshotAsync(bad.ElsaInstanceId);
+
+        // With a plain receipt too, which never asked to read the step before.
+        var res = await _cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-catalog", Caller = Caller(Pool), ElsaInstanceId = bad.ElsaInstanceId,
+            BookmarkToken = bad.BookmarkToken, StepSeq = 1, StageId = "first", Receipt = Done(),
+        }, default));
+
+        ShouldBeUnreadable(res);
+        (await SnapshotAsync(bad.ElsaInstanceId)).Should().Be(before, "the run stays as it was, for a cell that can read it");
+        logs.Text.Should().Contain(bad.ElsaInstanceId).And.Contain("JsonException").And.NotContain(Payload);
+    }
+
+    [Test]
+    public async Task A_resume_of_a_run_whose_step_cannot_be_read_is_409_run_unreadable_and_leaves_the_run()
+    {
+        var (bad, _, _) = await TwoRunsOneUnreadableAsync();
+        var before = await SnapshotAsync(bad.ElsaInstanceId);
+
+        var res = await _cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-catalog", Caller = Caller(Pool), ElsaInstanceId = bad.ElsaInstanceId,
+            BookmarkToken = bad.BookmarkToken, ResumeState = ResumeState.Interrupted,
+        }, default));
+
+        ShouldBeUnreadable(res);
+        (await SnapshotAsync(bad.ElsaInstanceId)).Should().Be(before);
+    }
+
+    [Test]
+    public async Task Respond_to_a_wait_that_cannot_be_read_is_409_run_unreadable_and_leaves_the_run()
+    {
+        var logs = new CapturingLogs();
+        _cell = await BuildCellAsync(Pool, new[] { SampleSubFlows.File("plan", Flow("", S("first"), Gate("g", """ "timeout": "none" """), S("c"))) },
+            change: s => s.AddSingleton<ILoggerProvider>(logs));
+        var at = await _cell.NextAsync(await StartOneAsync(Caller(Pool)), "first", Done());
+        var wait = at.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        using (var scope = _cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var instance = (await store.FindAsync(new WorkflowInstanceFilter { Id = at.ElsaInstanceId }))!;
+            instance.WorkflowState.Properties[CatalogAnswerRules.Property] = "{\"wait_id\": [\"" + Payload + "\"";
+            await store.SaveAsync(instance);
+        }
+        var before = await SnapshotAsync(at.ElsaInstanceId);
+
+        var res = await _cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-catalog", Caller = Caller(Pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+            WaitId = wait.WaitId, Choice = wait.Options[0].Id, AnsweredBy = AnsweredBy.User,
+        }, default));
+
+        ShouldBeUnreadable(res);
+        (await SnapshotAsync(at.ElsaInstanceId)).Should().Be(before);
+        logs.Text.Should().Contain(at.ElsaInstanceId).And.NotContain(Payload);
+        var listed = (await ActiveAsync()).Should().ContainSingle().Subject;
+        (listed.WaitingFor, listed.DecisionUnreadable).Should().Be(("human", true));
+    }
+
+    [Test]
+    public async Task A_run_whose_step_cannot_be_read_can_still_be_cancelled()
+    {
+        var (bad, good, _) = await TwoRunsOneUnreadableAsync();
+
+        var res = await _cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = "run-catalog", Caller = Caller(Pool), ElsaInstanceId = bad.ElsaInstanceId,
+        }, default));
+
+        res.Ok.Should().BeTrue($"cancel failed: {res.StatusCode} {res.Error}");
+        res.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>();
+        (await ActiveAsync()).Should().ContainSingle().Which.ElsaInstanceId.Should().Be(good.ElsaInstanceId);
+    }
+
     private sealed class CapturingLogs : ILoggerProvider, ILogger
     {
         private readonly List<string> _lines = new();

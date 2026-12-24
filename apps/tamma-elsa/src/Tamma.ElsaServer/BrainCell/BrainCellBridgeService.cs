@@ -35,6 +35,13 @@ public sealed record BrainCellResult<T>(T? Value, int StatusCode, string? Error,
     /// <summary>503 <c>flow_unavailable</c>: this cell has no valid version of the flow (<see cref="BrainFlowReasons"/> says why).</summary>
     public static BrainCellResult<T> FlowUnavailable(string reason) => new(default, 503, "flow_unavailable", Reason: reason);
 
+    /// <summary>
+    /// 409 <c>run_unreadable</c>: what the run waits for (its step, its wait or its directive) cannot be read by this cell,
+    /// written by a newer engine before a rollback or a corrupt row. Nothing was changed; a cell that reads it can go on.
+    /// </summary>
+    public static BrainCellResult<T> RunUnreadable(UnreadableReason reason)
+        => new(default, 409, "run_unreadable", Reason: reason == UnreadableReason.NotDecodable ? "not_decodable" : "not_readable");
+
     /// <summary>503 <c>subflow_unavailable</c>: the same, for a flow that the flow runs.</summary>
     public static BrainCellResult<T> SubFlowUnavailable(string reason) => new(default, 503, "subflow_unavailable", Reason: reason);
 }
@@ -875,6 +882,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 await ResendEndEventsAsync(state, ct).ConfigureAwait(false);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
             }
+            // Before anything changes: the run stays as it is for a cell that can read it.
+            if (UnreadablePending(state, "next-step") is { } unreadable)
+                return BrainCellResult<InternalCellDirectiveResponse>.RunUnreadable(unreadable);
 
             if (LostBy(state, request.Capabilities) is var lost and not LostSupport.Nothing)
             {
@@ -1020,6 +1030,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // A run pinned to a flow version this cell cannot run is left as it is, for a newer cell.
             if (error is null && NeedsNewerCell(state!) is { } tooOld) return tooOld;
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
+            // Before anything changes, an expiry too: the run stays as it is for a cell that can read it.
+            if (UnreadablePending(state!, "respond") is { } unreadable)
+                return BrainCellResult<InternalCellDirectiveResponse>.RunUnreadable(unreadable);
 
             if (LostBy(state!, request.Capabilities) is var lost and not LostSupport.Nothing)
             {
@@ -1275,6 +1288,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<OrcDecideResponse>.Fail(409, "instance_finished");
         if (!TokenMatches(state, request.BookmarkToken))
             return BrainCellResult<OrcDecideResponse>.Fail(409, "stale_bookmark");
+        if (UnreadablePending(state, "orc") is { } unreadable)
+            return BrainCellResult<OrcDecideResponse>.RunUnreadable(unreadable);
 
         var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))!;
         var (role, tier, reviewVote) = directive.Kind == DesktopDirectiveKinds.Execute && directive.StepJson is { } stepJson
@@ -1367,11 +1382,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                unreadable = ex is JsonException ? UnreadableReason.NotDecodable : UnreadableReason.NotReadable;
-                // The type only: the message of a decode error can quote what is stored.
-                _logger.LogWarning(
-                    "Brain cell cannot read what run {RunId} (instance {InstanceId}) waits for ({Error}); it is listed without its {WaitingFor}",
-                    runId, state.Id, ex.GetType().Name, waitingFor);
+                unreadable = Unreadable(state, "active", ex.GetType());
             }
             if (withPrompts && decision is InternalCellDecision.Execute execute)
                 decision = new InternalCellDecision.Execute(await WithPromptTextsAsync(state, execute.Step, ct).ConfigureAwait(false));
@@ -2805,6 +2816,38 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var prompts = BrainPrompts.NamesIn(FactsOf(flow)?.Spec).ToDictionary(n => n, n => flows!.Prompts[n], StringComparer.Ordinal);
         foreach (var (name, sha256) in below.SelectMany(b => b.Prompts ?? new())) prompts[name] = sha256;
         return prompts.Count > 0 ? prompts : null;
+    }
+
+    /// <summary>
+    /// Why this cell cannot read what an unfinished run waits for (its directive, its step or its wait), or null when it can.
+    /// next-step, respond and orc then answer <see cref="BrainCellResult{T}.RunUnreadable"/> before anything is changed.
+    /// </summary>
+    private UnreadableReason? UnreadablePending(WorkflowState state, string request)
+    {
+        if (state.Status == WorkflowStatus.Finished) return null;
+        var stored = Prop(state, DesktopStepMailbox.DirectiveProperty);
+        // The mailbox reads leniently and answers null for JSON it cannot read.
+        if (DesktopStepMailbox.Read(stored) is not { } directive)
+            return string.IsNullOrWhiteSpace(DesktopStepMailbox.ExtractString(stored)) ? null : Unreadable(state, request, typeof(JsonException));
+        try
+        {
+            if (directive is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } stepJson }) _ = DecodeStep(state, stepJson);
+            else if (directive is { Kind: DesktopDirectiveKinds.AwaitHuman, WaitId: not null }) _ = AwaitHumanOf(state, directive);
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Unreadable(state, request, ex.GetType());
+        }
+    }
+
+    /// <summary>Logs a run whose step or wait cannot be read: its ids and the error type only, since a decode error's message can quote what is stored.</summary>
+    private UnreadableReason Unreadable(WorkflowState state, string request, Type error)
+    {
+        _logger.LogWarning(
+            "Brain cell cannot read what run {RunId} (instance {InstanceId}) waits for ({Error}) on {Request}",
+            PropString(state, PropRunId) ?? state.CorrelationId, state.Id, error.Name, request);
+        return typeof(JsonException).IsAssignableFrom(error) ? UnreadableReason.NotDecodable : UnreadableReason.NotReadable;
     }
 
     /// <summary>For the list of active runs, which would get too large with the texts of every run.</summary>
