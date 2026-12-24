@@ -160,6 +160,13 @@ when it loads the store:
 Runs that have started go on. `left_out` in the manifest and in the health answer lists each version that is skipped for a flow it
 names or one that names it, with the reason; for these two it names both versions and engines.
 
+**A version that says it needs engine 17 or later may not have a field the engine does not know**, in the spec, a stage or an
+object inside a stage. The refusal names the stage and the field, such as `stage 'inspect': there is no field 'readonly'`, so a
+misspelled field is never left out in silence. In an older version an unknown field of the spec, a stage or `on_fail` is still ignored.
+
+**Such a version also runs only the spec that was checked.** A catalog flow has exactly one `InitCatalogFlow` activity. Its
+`specJson` is a literal, or left out when the spec is in `customProperties["tamma:catalogSpec"]`; a variable is refused.
+
 A cell does not seed a version that needs a newer engine. When a cell is rolled back to an older
 image, runs pinned to versions it cannot run are left suspended: the bridge answers
 `409 needs_newer_cell` with `required_engine`. The parked-run sweep and retention skip them. A
