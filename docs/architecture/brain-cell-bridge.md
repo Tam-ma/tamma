@@ -547,6 +547,7 @@ outcome to them. Otherwise the outcome is the person's, and the coding run still
   - The tool is known by `tool_sha256` on its fact in `verification.facts[]`, so the cell still keeps only ids, codes, counts and hashes.
   - The client makes the hash: take the bare program name (`cargo`, no path and no arguments), trim white space at both ends, make it lower case, and
     take the SHA-256 of its UTF-8 bytes as 64 lower-case hex characters. `"Cargo "` and `"cargo"` have the same hash.
+  - A malformed `tool_sha256` (upper case, another length, or on any other fact code) makes the receipt invalid (`400 invalid_receipt`); it is not ignored.
   - Without the field, or when one check names more than one tool, nothing is remembered and nothing is skipped.
   - The list belongs to one `desktop-coding` run. Another coding child of the same issue run starts with an empty one.
   - Client and gateway: Tam-ma/tamma-desktop#1169 and Tam-ma/tamma-brain#135.
