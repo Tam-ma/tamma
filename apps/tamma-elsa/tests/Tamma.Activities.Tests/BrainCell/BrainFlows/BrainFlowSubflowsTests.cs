@@ -175,6 +175,38 @@ public class BrainFlowSubflowsTests
         LeftOut("sample-limits@1.1.0", 23, "sample-loop@1.0.0", 22, files);
     }
 
+    private static BrainFlowFile Version(string id, string version, int engine, string? names = null)
+        => At(engine, names is null ? Leaf(id) : Names(Leaf(id), names)) with { Version = FlowSemVer.Parse(version) };
+
+    [Test]
+    public void No_version_of_a_caller_that_is_left_out_leaves_out_another()
+    {
+        // The top leaves out every version of the middle, newest first, so only the high caller takes the last flow.
+        BrainFlowFile top = Version("sample-top", "1.0.0", 10, "sample-mid"), high = Version("sample-high", "1.0.0", 35, "sample-end");
+        BrainFlowFile[] ends = { Version("sample-end", "1.0.0", 1), Version("sample-end", "1.1.0", 30) };
+        Refused(ends.Append(top).Append(high).Append(Version("sample-mid", "1.0.0", 20, "sample-end")).Append(Version("sample-mid", "1.1.0", 20, "sample-end")).ToArray())
+            .Should().BeEquivalentTo("sample-mid@1.0.0", "sample-mid@1.1.0");
+
+        // Deeper, with more versions and engines that go down as the versions go up.
+        var deep = ends.Append(top).Append(high);
+        foreach (var (version, engine) in new[] { ("1.0.0", 24), ("1.1.0", 22), ("1.2.0", 20) })
+            deep = deep.Append(Version("sample-mid", version, engine, "sample-low")).Append(Version("sample-low", version, engine + 4, "sample-end"));
+        Refused(deep.Append(Version("sample-user", "1.0.0", 28, "sample-low")).ToArray())
+            .Should().BeEquivalentTo("sample-mid@1.0.0", "sample-mid@1.1.0", "sample-mid@1.2.0", "sample-end@1.1.0");
+    }
+
+    [Test]
+    public void An_older_version_of_a_caller_that_stays_still_counts()
+    {
+        // The top takes 1.1.0 of the middle, so 1.0.0 stays: a flow can pin it, and it would take the last flow above its engine.
+        BrainFlowFile[] files =
+        {
+            Version("sample-top", "1.0.0", 10, "sample-mid"), Version("sample-mid", "1.0.0", 20, "sample-end"), Version("sample-mid", "1.1.0", 10),
+            Version("sample-end", "1.0.0", 1), Version("sample-end", "1.1.0", 30), Version("sample-high", "1.0.0", 35, "sample-end"),
+        };
+        LeftOut("sample-end@1.1.0", 30, "sample-mid@1.0.0", 20, files);
+    }
+
     [Test]
     public void A_version_refused_for_another_reason_does_not_count()
     {

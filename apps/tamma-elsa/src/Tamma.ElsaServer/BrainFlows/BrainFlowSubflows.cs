@@ -126,10 +126,11 @@ public static class BrainFlowSubflows
                          let newest = usable.Values.Where(f => f.FlowId == named.Key && named.Value.Matches(f.Version) && f.RunsIn(p)).MaxBy(f => f.Version)
                          where newest is not null && newest.RequiresEngine > file.RequiresEngine
                          select (Caller: file, Child: newest)).Distinct().ToList();
-            // From the top down: a caller that is about to go leaves out no other version.
-            var going = taken.Select(t => t.Child.Key).ToHashSet(StringComparer.Ordinal);
-            var first = taken.Where(t => !going.Contains(t.Caller.Key)).ToList();
-            return (first.Count > 0 ? first : taken).GroupBy(t => t.Child.Key).Select(g => new RefusedFlow(g.First().Child, g
+            if (taken.Count == 0) return Enumerable.Empty<RefusedFlow>();
+            // The callers with the lowest engine first. Only a caller below a version leaves it out, and a pinned version is never
+            // above its caller, so nothing can leave these out later. A caller that goes leaves out no other version.
+            var lowest = taken.Min(t => t.Caller.RequiresEngine);
+            return taken.Where(t => t.Caller.RequiresEngine == lowest).GroupBy(t => t.Child.Key).Select(g => new RefusedFlow(g.First().Child, g
                 .Select(t => new BrainFlowProblem(BrainFlowValidator.NeedsEngineAboveCaller,
                     $"{t.Child.Key} needs engine {t.Child.RequiresEngine}, but {t.Caller.Key}, which takes it by its range, declares engine {t.Caller.RequiresEngine}")).ToList()));
         }
