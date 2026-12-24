@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 22;
+    public const int ApiVersion = 23;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -133,6 +133,9 @@ public static class BrainEngine
     public const string SpecBranchDeleteLocal = "git_action git.branch.delete.local";
     public const string SpecForgeAction = "forge_action";
 
+    /// <summary>A person's choice that goes on, or finishes, while something found is still open.</summary>
+    public const string SpecAcceptsOpenFindings = "stages.routes.accepts_open_findings";
+
     /// <summary>
     /// The engine version that introduced a field of the declarative catalog spec. An older cell
     /// drops a field it does not know without saying so, so a definition must declare the engine.
@@ -183,6 +186,7 @@ public static class BrainEngine
         [SpecReviseDelivery] = 20,
         [SpecBranchDeleteLocal] = 21,
         [SpecForgeAction] = 21,
+        [SpecAcceptsOpenFindings] = 23,
     };
 
     /// <summary>A push, pull request or merge of <c>desktop-issue-cycle</c> with <c>needs_revision</c> goes back to verify.</summary>
@@ -206,6 +210,12 @@ public static class BrainEngine
     /// <summary>Two outcomes of a disputed refusal can start a flow (<c>refusal_flow</c>).</summary>
     public const string RuleRefusalFlows = "desktop-coding refusal_flow";
 
+    /// <summary>The flow about a missing tool can end with the person's choice to install it (<c>install_requested</c>).</summary>
+    public const string RuleInstallRequested = "desktop-coding install_requested";
+
+    /// <summary>A tool an agent said can be used, and that is missing again, is the person's to decide (<c>refusal.flow_skipped</c>).</summary>
+    public const string RuleVouchedTools = "desktop-coding tool_vouched_for";
+
     /// <summary>
     /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
     /// a version of the flow that counts on the rule declares the engine.
@@ -219,6 +229,8 @@ public static class BrainEngine
         [RuleRefusals] = 21,
         [RuleRefusalDispute] = 22,
         [RuleRefusalFlows] = 22,
+        [RuleInstallRequested] = 23,
+        [RuleVouchedTools] = 23,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>

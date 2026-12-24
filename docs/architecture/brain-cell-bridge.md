@@ -239,6 +239,12 @@ parent, a question or step that ran out of time, or the cell's deadline. Then no
 on its way. It is left out when a receipt or an answer ended the run. It is also left out when a timer ended the run
 before engine 21, because that was not recorded.
 
+From engine 23, an ending also has `"accepted_open_findings": ["check", "confirm"]` beside `decision` when a person chose to
+go on, or to finish, while something found was still open: a review problem, a known issue, tech debt or an unchecked
+criterion. It lists the ids of the stages where they chose so, each once and in order, whatever the ending is, a cancel included. The client can show
+in its report what was left open on purpose. It is left out when there is none. Only a flow of the catalog engine has it, on a choice with
+`accepts_open_findings`. Each child run has its own list in its own ending. The end event in the tenant's stream has the list as `acceptedOpenFindings`.
+
 ### `POST /workflows/cancel`
 
 ```json
@@ -383,6 +389,7 @@ with or without `marked_answers`: any other automatic answer, and one without `a
   whichever route led to the question. `max_retries` is for the whole run: retries after a failure and automatic ones count together.
 - A stage with `max_retries: 0` has one automatic `retry` per question, until a step succeeds and the run goes on, or a person answers one of the stage's questions. An ask inside a choice or an `else` is a question of its own.
 - `retry` with `attempts`, a `goto` with `reset`, and a loop without `max` are the person's, also when they are reached through `else`.
+- A choice with `accepts_open_findings` (engine 23) is never marked for the Orchestrator, also when it is reached through `else`. Only the person's answer takes it.
 - A `goto` with a `loop` is judged by what it does now: goes round while the loop has a round left, and takes its `else` once the loop is at its `max`.
 - A run that waits with an option an earlier cell marked asks again when an automatic answer picks it and it is the person's now.
 
@@ -536,10 +543,24 @@ outcome to them. Otherwise the outcome is the person's, and the coding run still
 | `requirement-question` | `question_code` (`requirement_unclear`, `requirement_conflict`), `from_run_id` | `answered` | Back to the same stage, with the code in the note. |
 | | | `declined` | The refusal stands. |
 | `tool-availability` | `needed_for` (the refused stage), `missing_code` (`exit_127`, `unavailable_check`), `from_run_id` | `available`, `alternative`, `proceed_without` | Back to the same stage, with the code in the note. |
+| | | `install_requested` (engine 23) | Back to the same stage, with the code and the instruction to install the tool in the note, but only when the person's choice itself ended that child, as for `stopped_by_person`. Otherwise the refusal stands. |
 | | | `not_available` | `refusal_disputed` again, and only the person answers. |
 | | | `stopped_by_person` | The run escalates with `refusal_disputed`, but only when the person's choice itself ended that child, by the cell's own record. After a step or an expired question in between, or an answer by the Orchestrator, the refusal stands. |
 
-- The inputs are codes. The client adds the question, the tool and the reason from its own store.
+- The inputs are codes. The client adds the rest from its own store: `question`, `subject_refs[]` and `options[]` for `requirement-question`; `tool`, `why` and `checks[]` for `tool-availability`.
+- Tamma never installs a tool on its own. On the person's choice to install it, the agent of the stage does so as a normal action, under the run's action levels. The cell and the flow install nothing. Which tool and how it is installed stay on the computer.
+- `install_requested` counts only in a run of a coding version that itself needs engine 23. In an older one the refusal stands.
+- **A tool an agent vouched for** (engine 23). The coding run remembers the tool of every `tool-availability` child that ended `available` or `alternative`
+  without a person having answered in it. When the same tool is missing again in that run, at any stage and under any code, the flow is not started:
+  `refusal_disputed` is asked at once, and only the person answers. A person's answer anywhere in the child, such as to look again, keeps the tool off the list.
+  - The tool is known by `tool_sha256` on its fact in `verification.facts[]`, so the cell still keeps only ids, codes, counts and hashes.
+  - The client makes the hash: take the bare program name (`cargo`, no path and no arguments), trim white space at both ends, make it lower case, and
+    take the SHA-256 of its UTF-8 bytes as 64 lower-case hex characters. `"Cargo "` and `"cargo"` have the same hash.
+  - A malformed `tool_sha256` (upper case, another length, or on any other fact code) does not refuse the receipt. It counts as absent, so
+    nothing is remembered or skipped, and the run records the warning `refusal.tool_sha256_invalid` with the fact code and the stage, never the value.
+  - Without the field, or when one check names more than one tool, nothing is remembered and nothing is skipped.
+  - The list belongs to one `desktop-coding` run. Another coding child of the same issue run starts with an empty one.
+  - Client and gateway: Tam-ma/tamma-desktop#1169 and Tam-ma/tamma-brain#135.
 - A child that fails, runs out of time, is cancelled or ends with another result leaves the refusal standing: a normal retry of the stage. None of this costs another attempt. The coding run's own deadline still ends it with `wait_expired`.
 - Each flow starts at most once per stage, code and subject. After that the outcome is the person's.
 - The flows are in `requires.flows` of the coding version and are pinned at its start, so a missing or switched-off one refuses the start, like any other required flow.
@@ -559,6 +580,7 @@ What contradicts a refusal:
 
 A fact is `code` with `kind` (`requirement` or `design`, required on `doc_hash_match` and `doc_hash_mismatch`), `expected_sha256`, `observed_sha256`, `count`
 and, about a command, `tool_state`: `absent` with `command_not_found` or `check_unavailable`, `denied` with `check_denied`, `failing` with `check_failed`.
+With `command_not_found` or `check_unavailable` it can also have `tool_sha256` (engine 23), in the spelling above.
 An unknown code, or a state that does not fit its code, is `400 invalid_receipt`.
 
 Limits:
@@ -589,9 +611,10 @@ A start of `desktop-debug` can carry the same object. A start without it works a
 | `unexpected_measured_failure` | `measured_failure` on a start of another workflow |
 | `no_measured_failure` | `measured_failure` in which nothing failed, or malformed |
 
-The ledger gets `refusal.disputed`, `refusal.verified`, `refusal.fault` (the refusal was wrong), `refusal.settled`, `refusal.routed` and
-`refusal.dispute_refused`; the event stream has the same as `REFUSAL.*`. They hold ids, codes, counts and hashes.
+The ledger gets `refusal.disputed`, `refusal.verified`, `refusal.fault` (the refusal was wrong), `refusal.settled`, `refusal.routed`,
+`refusal.flow_skipped`, `refusal.tool_sha256_invalid` and `refusal.dispute_refused`; the event stream has the same as `REFUSAL.*`. They hold ids, codes, counts and hashes.
 `refusal.routed` is written when a flow starts (`flow:<id>`) and again when it ends, then with `flow`, `result` and where the work went.
+`REFUSAL.FLOW_SKIPPED` says why the person was asked about a tool that was vouched for: `toolSha256`, `stage`, `code`, `flow` and `earlierInstanceId`, the child run that vouched for it.
 Of a receipt with a dispute the cell keeps no text: no notes, evidence texts or `red_change_reason`.
 
 `red` also needs a non-empty `test_report` document (the run output). Desktop should take the

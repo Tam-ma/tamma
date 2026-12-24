@@ -752,6 +752,112 @@ public class DesktopCodingDisputeTests
     }
 
     [Test]
+    public void The_persons_install_choice_sends_the_work_back_to_the_same_stage()
+    {
+        foreach (var child in new[] { false, true })
+        {
+            var s = Ended(InFlow("tool_missing", child, install: true), "install_requested", person: true);
+            (s.Stage, s.PendingWait, s.IsTerminal, s.Attempts[P.Green]).Should().Be((P.Green, null, false, 1));
+            var step = P.StepFor(s);
+            step.Brief.Should().Contain("install_requested").And.Contain("action levels");
+            step.Refusal!.DisputeAllowed.Should().BeFalse();
+            s.RefusalEvents.Should().ContainSingle(e => e.Kind == "routed" && e.Reason == "same_stage").Which.Data["result"].Should().Be("install_requested");
+        }
+    }
+
+    /// <summary>Not the person's own choice, a flow version below engine 23, or the other flow: no reason to install anything.</summary>
+    [TestCase("tool_missing", true, false)]
+    [TestCase("tool_missing", false, true)]
+    [TestCase("requirement_unclear", true, true)]
+    public void Any_other_install_request_leaves_the_refusal_standing(string outcome, bool install, bool person)
+    {
+        var s = Ended(InFlow(outcome, install: install), "install_requested", person);
+        (s.Stage, s.PendingWait, s.Attempts[P.Green]).Should().Be((P.Green, null, 1));
+        P.StepFor(s).Brief.Should().NotContain("install_requested");
+    }
+
+    [TestCase("available")]
+    [TestCase("alternative")]
+    public void A_tool_the_agent_vouched_for_goes_to_the_person_when_it_is_missing_again(string result)
+    {
+        foreach (var child in new[] { false, true })
+        {
+            var s = MissingAt(P.Refactor, Ended(InToolFlow(Cargo, child), result), Cargo);
+            s.PendingWait!.ReasonCode.Should().Be(P.RefusalDisputed);
+            s.PendingWait.Options.Should().OnlyContain(o => !o.Orchestrator).And.Contain(o => o.Id == "tool_missing");
+            var skipped = s.RefusalEvents.Should().ContainSingle(e => e.Kind == "flow_skipped").Subject;
+            (skipped.Stage, skipped.Outcome, skipped.Reason).Should().Be((P.Refactor, "tool_missing", "tool_vouched_for"));
+            skipped.Data.Should().Contain("toolSha256", Cargo).And.Contain("flow", "tool-availability").And.Contain("earlierInstanceId", "child").And.ContainKey("code");
+            // And the person's answer does not start it either.
+            var answered = Answer(P.Deserialize(P.Serialize(s)), "tool_missing", "Use make.");
+            (answered.Stage, answered.PendingWait).Should().Be((P.Refactor, null));
+        }
+    }
+
+    [TestCase("available", Cargo, true, Make)]
+    [TestCase("available", null, true, Cargo)]
+    [TestCase("available", Cargo, true, null)]
+    [TestCase("available", Cargo, false, Cargo)]
+    [TestCase("proceed_without", Cargo, true, Cargo)]
+    [TestCase(null, Cargo, true, Cargo)]
+    public void Any_other_missing_tool_starts_its_flow(string? result, string? first, bool rules, string? second)
+    {
+        var s = MissingAt(P.Refactor, Ended(InToolFlow(first, rules: rules), result), second);
+        s.RefusalEvents.Should().NotContain(e => e.Kind == "flow_skipped");
+        s.PendingWait!.Options.Single(o => o.Id == "tool_missing").Orchestrator.Should().BeTrue();
+        Answer(s, "tool_missing", by: DesktopLoopSettle.ByOrchestrator).Stage.Should().Be("refusal_flow");
+    }
+
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    [TestCase(false, true)]
+    public void A_tool_a_person_answered_about_is_not_the_agents_word(bool ended, bool answered)
+    {
+        var s = MissingAt(P.Refactor, Ended(InToolFlow(Cargo), "available", person: ended, answered: answered), Cargo);
+        s.PendingWait!.Options.Single(o => o.Id == "tool_missing").Orchestrator.Should().BeTrue();
+    }
+
+    /// <summary>The field is optional, so a bad one is as good as none: the receipt counts, nothing is remembered, and an event says so without the value.</summary>
+    [TestCase("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", D.CommandNotFound)]
+    [TestCase("9f8e7d6c5b", D.CommandNotFound)]
+    [TestCase("", D.CheckUnavailable)]
+    [TestCase(Cargo, D.CheckDenied)]
+    [TestCase(Cargo, D.TestFailed)]
+    public void A_malformed_tool_hash_is_as_good_as_none(string sha, string code)
+    {
+        var facts = new List<RefusalFact> { Fact(D.CommandNotFound), new() { Code = code, ToolSha256 = sha } };
+        DesktopCodingState Asked(bool rules) => DisputeWith(Edited(AtGreen(routes: FlowRoutes, flows: true, install: rules)), Missing(D.CommandNotFound) with { Facts = facts }, claim: "tool_missing");
+        var s = Asked(rules: true);
+        var warned = s.RefusalEvents.Should().ContainSingle(e => e.Kind == "tool_sha256_invalid").Subject;
+        (warned.Stage, warned.Reason, warned.Data["factCode"]).Should().Be((P.Green, code, code));
+        if (sha.Length > 0) (JsonSerializer.Serialize(s.RefusalEvents) + P.Serialize(s)).Should().NotContain(sha);
+        s = Answer(s, "tool_missing", by: DesktopLoopSettle.ByOrchestrator);
+        s.Stage.Should().Be("refusal_flow");
+        s = MissingAt(P.Refactor, Ended(s, "available"), Cargo);
+        s.RefusalEvents.Should().NotContain(e => e.Kind == "flow_skipped" || e.Kind == "tool_sha256_invalid");
+        s.PendingWait!.Options.Single(o => o.Id == "tool_missing").Orchestrator.Should().BeTrue();
+        // Below engine 23 the field means nothing.
+        Asked(rules: false).RefusalEvents.Should().NotContain(e => e.Kind == "tool_sha256_invalid");
+    }
+
+    [Test]
+    public void A_malformed_hash_after_a_vouched_tool_skips_nothing()
+    {
+        var s = MissingAt(P.Refactor, Ended(InToolFlow(Cargo), "available"), Cargo.Replace('1', 'A'));
+        s.RefusalEvents.Select(e => e.Kind).Should().Contain("tool_sha256_invalid").And.NotContain("flow_skipped");
+        Answer(s, "tool_missing", by: DesktopLoopSettle.ByOrchestrator).Stage.Should().Be("refusal_flow");
+    }
+
+    /// <summary>Which of two tools the flow was about is not known, so neither is vouched for.</summary>
+    [Test]
+    public void Two_missing_tools_in_one_check_vouch_for_none()
+    {
+        var two = Missing(D.CommandNotFound) with { Facts = new() { Tool(Cargo), Tool(Make) } };
+        var s = Answer(DisputeWith(Edited(AtGreen(routes: FlowRoutes, flows: true, install: true)), two, claim: "tool_missing"), "tool_missing", by: DesktopLoopSettle.ByOrchestrator);
+        MissingAt(P.Refactor, Ended(s, "available"), Cargo).RefusalEvents.Should().NotContain(e => e.Kind == "flow_skipped");
+    }
+
+    [Test]
     public void Without_the_capability_or_the_route_the_outcome_is_the_persons()
     {
         foreach (var s in new[]
@@ -915,29 +1021,46 @@ public class DesktopCodingDisputeTests
         {"refusal_agreed":"same_stage","requirement_unclear":"flow:requirement-question","tool_missing":"flow:tool-availability"}
         """;
 
+    private const string Cargo = "1111111111111111111111111111111111111111111111111111111111111111", Make = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    private static RefusalFact Tool(string? sha) => new() { Code = D.CommandNotFound, ToolSha256 = sha };
+
+    private static DesktopCodingState InToolFlow(string? tool, bool child = false, bool rules = true)
+        => Answer(DisputeWith(Edited(AtGreen(child: child, routes: FlowRoutes, flows: true, install: rules)), Missing(D.CommandNotFound) with { Facts = new() { Tool(tool) } }, claim: "tool_missing"),
+            "tool_missing", by: DesktopLoopSettle.ByOrchestrator);
+
+    /// <summary>The run went on to <paramref name="stage"/>, where a result is refused under another code and the tool is missing.</summary>
+    private static DesktopCodingState MissingAt(string stage, DesktopCodingState s, string? tool)
+    {
+        s.Stage.Should().Be(P.Green);
+        s = NoEvidence(s with { Stage = stage, Refusal = null });
+        return DisputeWith(s, Missing(D.CommandNotFound) with { Facts = new() { Tool(tool) }, MeasuredSeq = 61, EvidenceSha256 = Evidence2 },
+            id: "dp-0000000000000002", evidence: Evidence2, claim: "tool_missing");
+    }
+
     private static RefusalVerification Missing(string fact) => Check(D.Upheld, new[] { Fact(fact) }, All);
 
     private static DesktopCodingState AskedFor(string outcome, DesktopCodingState s, string? fact = null, string claim = "tool_missing")
         => DisputeWith(Edited(s), outcome == "tool_missing" ? Missing(fact ?? D.CommandNotFound)
             : Check(D.Upheld, new[] { new RefusalFact { Code = D.DocMatch, Kind = "requirement", ExpectedSha256 = PlanSha, ObservedSha256 = PlanSha }, Fact(D.TestFailed) }, All), claim: claim);
 
-    private static DesktopCodingState InFlow(string outcome, bool child = false)
-        => Answer(AskedFor(outcome, AtGreen(child: child, routes: FlowRoutes, flows: true)), outcome, by: DesktopLoopSettle.ByOrchestrator);
+    private static DesktopCodingState InFlow(string outcome, bool child = false, bool install = false)
+        => Answer(AskedFor(outcome, AtGreen(child: child, routes: FlowRoutes, flows: true, install: install)), outcome, by: DesktopLoopSettle.ByOrchestrator);
 
     /// <summary>What the bridge resumes with: the code comes from the cell's own record of the child; without one nothing started.</summary>
-    private static DesktopCodingState Ended(DesktopCodingState s, string? result, bool person = false)
+    private static DesktopCodingState Ended(DesktopCodingState s, string? result, bool person = false, bool answered = false)
         => P.Advance(P.Deserialize(P.Serialize(s)), result is null ? W.OutcomeFailed : W.OutcomeSucceeded,
             result is null ? null : BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, Result = result }),
-            JsonSerializer.Serialize(new[] { new DesktopChildResult("child", "completed", FlowOutcome: result, EndedByPerson: person) }, DesktopStepMailbox.Json));
+            JsonSerializer.Serialize(new[] { new DesktopChildResult("child", "completed", FlowOutcome: result, EndedByPerson: person, AnsweredByPerson: answered) }, DesktopStepMailbox.Json));
 
     private static readonly string[] All =
     {
         D.RefusalWrong, D.RefusalAgreed, D.RealBug, D.TestsChange, D.DesignChange, D.RequirementUnclear, D.ToolMissing, D.Unsettled,
     };
 
-    private static DesktopCodingState AtGreen(bool child = false, bool capability = true, string? routes = AllRoutes, string instance = "inst-1", bool flows = false)
+    private static DesktopCodingState AtGreen(bool child = false, bool capability = true, string? routes = AllRoutes, string instance = "inst-1", bool flows = false, bool install = false)
         => P.Initial(BrainCellWire.Serialize(new IssueContext { Title = "Add CSV export", Summary = "Export orders." }), child, "v2",
-                redTestsEditedSupported: true, refusalRoutes: routes, refusalDisputeSupported: capability, instanceId: instance, refusalFlowsSupported: flows, runId: "run-1")
+                redTestsEditedSupported: true, refusalRoutes: routes, refusalDisputeSupported: capability, instanceId: instance, refusalFlowsSupported: flows, runId: "run-1", missingToolRulesSupported: install)
             with { Stage = P.Green, RedTestsSha256 = RedSha, TestsWritten = 4, RedTestsFailed = 4, Documents = new[] { new DesktopDocumentRef("plan", PlanSha, 5) } };
 
     private static DesktopCodingState Send(DesktopCodingState s, StepReceipt receipt)

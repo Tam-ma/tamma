@@ -20,6 +20,9 @@ public static class BrainRunEndEvent
     /// <summary>The counts of the last stage that reported any.</summary>
     public const string LastReportProperty = "Tamma:BrainCell:LastReport";
 
+    /// <summary>A JSON list of the stages where a person's choice accepted open findings. Not set without one.</summary>
+    public const string AcceptedOpenFindingsProperty = "Tamma:BrainCell:AcceptedOpenFindings";
+
     public static Guid IdOf(string? tenant, string instanceId)
     {
         var g = SHA256.HashData(Encoding.UTF8.GetBytes($"{EventType}|{tenant}|{instanceId}"))[..16];
@@ -44,6 +47,7 @@ public static class BrainRunEndEvent
         Add("flowVersion", end.FlowVersion);
         Add("flowOutcome", flowOutcome);
         if (Text(LastReportProperty) is { Length: > 0 } last) data["lastReport"] = JsonSerializer.Deserialize<JsonElement>(last);
+        if (Text(AcceptedOpenFindingsProperty) is { Length: > 0 } accepted) data["acceptedOpenFindings"] = JsonSerializer.Deserialize<JsonElement>(accepted);
         return new TammaEvent
         {
             Id = IdOf(Text(EventPersistenceMiddleware.BrainCellTenantProperty), instanceId),
