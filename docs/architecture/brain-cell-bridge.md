@@ -433,7 +433,10 @@ The investigation, fix and verify stages must also carry at least one non-empty 
 commands and their summarized output); `reproduce` needs a `test_report`, `fix` a `patch` plus a
 separate evidence document. `tests_passed`, `lint_passed` and `review_approved` are kept. A
 `succeeded` receipt with one of them `false` is the step's answer (a rejected root cause or fix),
-not a failed step. Which checks each stage must report, and which must have run, is in
+not a failed step. A `succeeded` receipt for a `review` stage of `desktop-debug`, `desktop-issue-cycle`
+or `desktop-subtask` that leaves out `review_approved` is a failed step. Only these coded flows read the
+stage id: in a store (catalog) flow a stage named `review` needs `review_approved` only when its `kind`
+is `review_vote` or its `proof_kind` is `review_approved` (`CatalogFlowPolicy`). Which checks each stage must report, and which must have run, is in
 `DesktopDebugPolicy.RequiredChecks`. A receipt missing any of it is sent back as a revision with
 the missing codes in the next brief; after 3 tries the run escalates with `evidence_missing`.
 Answers to `desktop-debug` waits stay on the computer, like requirements and triage.

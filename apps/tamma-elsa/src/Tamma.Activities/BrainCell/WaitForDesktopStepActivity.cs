@@ -80,6 +80,14 @@ public class WaitForDesktopStepActivity : Activity
     /// <summary>The Desktop debug root, whose verify sends <c>lint_passed</c> only when lint ran.</summary>
     public const string DebugWorkflowId = "desktop-debug";
 
+    /// <summary>
+    /// The coded Desktop roots whose <c>review</c> stage is a reviewer turn that reports
+    /// <c>review_approved</c>. Only these read meaning into a stage named <c>review</c>; a store
+    /// (catalog) flow declares what a stage proves through its kind and proof instead.
+    /// </summary>
+    public static readonly IReadOnlySet<string> CodedReviewStageWorkflowIds =
+        new HashSet<string>(StringComparer.Ordinal) { "desktop-issue-cycle", "desktop-subtask", DebugWorkflowId };
+
     private readonly ILogger<WaitForDesktopStepActivity>? _logger;
 
     [Input(Description = "Stage id of the step (e.g. plan, implement, verify, review)")]
@@ -338,7 +346,11 @@ public class WaitForDesktopStepActivity : Activity
     ///     debug policy fails only <c>lint_passed: false</c>, so nothing is required here
     ///     (<c>false</c> still routes <c>NeedsRevision</c>).</item>
     ///   </list></item>
-    ///   <item>a step whose stage is <c>review</c>: <c>review_approved</c>.</item>
+    ///   <item>a step whose stage is <c>review</c> in a coded Desktop root that has one
+    ///   (<see cref="CodedReviewStageWorkflowIds"/>: <c>desktop-issue-cycle</c>, <c>desktop-subtask</c>,
+    ///   <c>desktop-debug</c>), or with no root given: <c>review_approved</c>. A store (catalog) flow
+    ///   may name any stage <c>review</c>, so there the name requires nothing; its <c>review_vote</c>
+    ///   stages and <c>review_approved</c> proofs are checked by <c>CatalogFlowPolicy</c>.</item>
     /// </list>
     /// Every other step (plan, implement, sync, accept, delivery actions, triage, requirements)
     /// proves nothing through these flags, and the Desktop client sends none there, so none is required.
@@ -376,7 +388,8 @@ public class WaitForDesktopStepActivity : Activity
                     }
                 }
             }
-            if (root.TryGetProperty("stage_id", out var stage) && stage.ValueKind == JsonValueKind.String
+            if ((workflowDefinitionId is null || CodedReviewStageWorkflowIds.Contains(workflowDefinitionId))
+                && root.TryGetProperty("stage_id", out var stage) && stage.ValueKind == JsonValueKind.String
                 && stage.GetString() == "review")
                 flags.Add(FlagReviewApproved);
         }
