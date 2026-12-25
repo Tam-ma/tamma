@@ -831,9 +831,11 @@ public static partial class DesktopCodingPolicy
               + "same kind of problem. Add a new finding only if it blocks.";
 
     /// <summary>The direction the loop carries on with, for the reviewer too.</summary>
-    private static string DirectionForReview(DesktopCodingState s)
+    internal static string DirectionForReview(DesktopCodingState s)
         => string.IsNullOrWhiteSpace(s.LoopDirection)
             ? string.Empty
+            : DesktopLoopSettle.IsTammasSentence(s.LoopDirection)
+            ? $" The {DesktopAuthors.Name(s.LoopDirectionBy)} said to carry on. The work was told: {s.LoopDirection}."
             : $" The work carries on under this direction from the {DesktopAuthors.Name(s.LoopDirectionBy)}; judge it by it (a finding it drops as out of scope does not block): \""
               + s.LoopDirection + "\".";
 

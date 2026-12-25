@@ -50,7 +50,10 @@ public static class DesktopLoopSettle
     public const string DirectionIsLocal = "Follow the answer given for this in the thread on this computer";
 
     /// <summary>What the author said, for the later briefs; null when the direction is Tamma's own sentence.</summary>
-    public static string? SaidIn(LoopAnswer.Continue c) => c.Direction is PersonsWordsAreLocal or DirectionIsLocal ? null : c.Direction;
+    public static string? SaidIn(LoopAnswer.Continue c) => IsTammasSentence(c.Direction) ? null : c.Direction;
+
+    /// <summary>The direction is one of Tamma's sentences, not to be quoted as the author's.</summary>
+    public static bool IsTammasSentence(string? direction) => direction is PersonsWordsAreLocal or DirectionIsLocal;
 
     /// <summary>
     /// The wait for a decided loop settle. continue / replan / known issue / tech debt: an

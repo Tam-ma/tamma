@@ -146,7 +146,9 @@ public class DesktopLoopSafetyTests
             foreach (var wait in new[] { coding.PendingWait, cycle.PendingWait, debug.PendingWait })
                 (wait!.PersonOnly, wait.AutomaticRound).Should().Be((i >= 2, i < 2), $"answer {i}");
         }
-        P.ApplyHumanResponse(coding, false, "retry", null).Stage.Should().Be(P.Green);
+        var goesOn = P.ApplyHumanResponse(coding, false, "retry", null);
+        goesOn.Stage.Should().Be(P.Green);
+        P.DirectionForReview(goesOn).Should().StartWith(" The person said to carry on.").And.NotContain("\"", "Tamma's sentence is not the person's");
         C.ApplyHumanResponse(cycle, false, "retry", null).Stage.Should().Be(C.Implement);
         D.ApplyHumanResponse(debug, false, "retry", null).Stage.Should().Be(D.Fix);
     }

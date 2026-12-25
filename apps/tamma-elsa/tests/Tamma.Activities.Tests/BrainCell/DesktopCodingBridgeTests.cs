@@ -211,20 +211,29 @@ public class DesktopCodingBridgeTests
         }
     }
 
-    [Test]
-    public async Task An_automatic_direction_without_a_text_is_the_persons_the_second_time()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task An_automatic_direction_without_a_text_is_the_persons_the_second_time(bool decided)
     {
         var r = await StuckAsync((await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(), marked: true), default))).Value!);
-        for (var i = 0; i < 3; i++) r = await NextAsync(r, P.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Failed });
-        WaitOf(r).ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+        if (decided)
+            r = await NextAsync(r, P.SettleOrchestrator, new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                Settle = new SettleReceipt { Decision = "revise", Reason = "because", Direction = "Sort by the raw value.", Rationale = "the reason" },
+            });
+        else for (var i = 0; i < 3; i++) r = await NextAsync(r, P.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Failed });
+        WaitOf(r).ReasonCode.Should().Be(decided ? "review_settle" : DesktopReviewProgress.StuckReason);
         for (var i = 0; i < 2; i++)
         {
-            WaitOf(r).Options.Where(o => o.Orchestrator).Select(o => o.Id).Should().Equal("retry");
+            WaitOf(r).Options.Where(o => o.Orchestrator).Select(o => o.Id).Should().Contain("retry");
             r = (await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!;
         }
         WaitOf(r).Options.Should().NotContain(o => o.Orchestrator);
+        WaitOf(r).Options.Any(o => o.Id == DesktopReviewSettle.ChoiceApprove).Should().Be(decided, "the Orchestrator's own choice stays on offer");
         (await AnswerAsync(r, "retry", AnsweredBy.Auto, "Something new")).Error.Should().Be("approval_requires_user");
-        Execute((await AnswerAsync(r, "retry", AnsweredBy.User)).Value!, P.Green);
+        if (decided) (await AnswerAsync(r, DesktopReviewSettle.ChoiceApprove, AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        Execute((await AnswerAsync(r, decided ? DesktopReviewSettle.ChoiceApprove : "retry", AnsweredBy.User)).Value!, P.Green);
     }
 
     /// <summary>"Cancel the run" at a part's question ends the issue, and the record says that the person did it.</summary>

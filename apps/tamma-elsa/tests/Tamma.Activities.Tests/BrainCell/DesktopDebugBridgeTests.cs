@@ -264,6 +264,8 @@ public class DesktopDebugBridgeTests
         }, default))).Value!;
         Execute(r, P.Fix).Brief.Should().Contain(DesktopLoopSettle.DirectionIsLocal).And.NotContain("private-direction");
         System.Text.Json.JsonSerializer.Serialize(await StoredStateAsync(r.ElsaInstanceId)).Should().NotContain("private-direction");
+        var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest { RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId }, default));
+        System.Text.Json.JsonSerializer.Serialize(events.Value).Should().NotContain("private-direction");
     }
 
     /// <summary>A stuck fix review whose decision the Orchestrator left to the person.</summary>
