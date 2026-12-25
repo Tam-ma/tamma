@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Elsa.Extensions;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
@@ -356,6 +357,72 @@ public class DesktopCellRetentionExecutionTests
         (await InstanceExistsAsync(young.ElsaInstanceId)).Should().BeTrue();
     }
 
+    // ── a question to a person never expires ────────────────────────────
+
+    [Test]
+    public async Task Sweep_KeepsAnIssueCycleThatWaitsForThePerson_AndCountsAgainFromTheAnswer()
+    {
+        var (start, wait) = await AskAsync("Waits for a plan decision");
+        await SetCreatedAsync(start.ElsaInstanceId, TimeSpan.FromDays(60));
+        await BackdateAsync(start.ElsaInstanceId, TimeSpan.FromDays(59));
+        (await Sweep()).Should().Be(0, "only an answer or a cancel ends the wait");
+
+        var body = (InternalCellDecision.AwaitHuman)wait.Decision;
+        var answered = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-1", Caller = Caller(), ElsaInstanceId = wait.ElsaInstanceId, BookmarkToken = wait.BookmarkToken,
+            WaitId = body.Wait.WaitId, Choice = "approve", AnsweredBy = AnsweredBy.User,
+        }, default));
+        answered.Ok.Should().BeTrue($"{answered.StatusCode} {answered.Error}");
+        (await Sweep()).Should().Be(0, "the run is 60 days old, and its age counts again from the answer");
+
+        _clock.Shift = TimeSpan.FromHours(47);
+        (await Sweep()).Should().Be(1, "nobody came back after the answer");
+        (await InstanceExistsAsync(start.ElsaInstanceId)).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task Sweep_AWaitingRunThatWasCancelled_IsCleanedUpAsUsual()
+    {
+        var (start, _) = await AskAsync("Cancelled while it waits");
+        (await Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = "run-1", Caller = Caller(), ElsaInstanceId = start.ElsaInstanceId,
+        }, default))).Ok.Should().BeTrue();
+        (await Sweep()).Should().Be(0);
+
+        await BackdateAsync(start.ElsaInstanceId, TimeSpan.FromHours(47));
+        (await Sweep()).Should().Be(1);
+        (await InstanceExistsAsync(start.ElsaInstanceId)).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task Sweep_KeepsAWaitForAPerson_WhereverItIsInTheRun_ButNotWhenTheRunHasEnded()
+    {
+        var old = _clock.GetUtcNow().AddDays(-60);
+        await SaveInstanceAsync("asks", "desktop-coding", null, old, old, directive: Asks());
+        await SaveInstanceAsync("root", "desktop-issue-cycle", null, old, old);
+        await SaveInstanceAsync("child", "desktop-coding", "root", old, old, directive: Asks());
+        await SaveInstanceAsync("finished", "desktop-coding", null, old, old, finished: true, directive: Asks());
+        // The parent failed and left its child behind: nobody can get to that question.
+        await SaveInstanceAsync("failed", "desktop-issue-cycle", null, old, old, finished: true);
+        await SaveInstanceAsync("left-behind", "desktop-coding", "failed", old, old, directive: Asks());
+
+        (await Sweep()).Should().Be(3);
+        foreach (var id in new[] { "asks", "root", "child" }) (await InstanceExistsAsync(id)).Should().BeTrue(id);
+    }
+
+    private static DesktopStepDirective Asks() => new() { Kind = DesktopDirectiveKinds.AwaitHuman, StageId = "review", WaitId = "w-1", BookmarkId = "b-1" };
+
+    private async Task<(InternalCellDirectiveResponse Start, InternalCellDirectiveResponse Wait)> AskAsync(string title)
+    {
+        var start = await StartAsync(title, labels: new() { "plan-approval", "tamma:chore" });
+        var wait = await Bridge(b => b.NextStepAsync(Next(start, "plan"), default));
+        wait.Ok.Should().BeTrue($"{wait.StatusCode} {wait.Error}");
+        wait.Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
+        return (start, wait.Value);
+    }
+
     /// <summary>No index here has <c>sample-gone</c>: a run is known by who owns it, not by its flow.</summary>
     [TestCase(false, 50, 50, TestName = "Idle")]
     [TestCase(true, 50, 50, TestName = "Finished")]
@@ -613,10 +680,10 @@ public class DesktopCellRetentionExecutionTests
     }
 
     private async Task SaveInstanceAsync(string id, string definitionId, string? parentId, DateTimeOffset created, DateTimeOffset updated,
-        string? pool = "desktop", bool finished = false)
+        string? pool = "desktop", bool finished = false, DesktopStepDirective? directive = null)
     {
         using var scope = _provider.CreateScope();
-        await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(new WorkflowInstance
+        var instance = new WorkflowInstance
         {
             Id = id,
             DefinitionId = definitionId,
@@ -636,7 +703,11 @@ public class DesktopCellRetentionExecutionTests
             },
             CreatedAt = created,
             UpdatedAt = updated,
-        });
+        };
+        instance.WorkflowState.Status = instance.Status;
+        if (directive is not null)
+            instance.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = JsonSerializer.Serialize(directive, DesktopStepMailbox.Json);
+        await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(instance);
     }
 
     private async Task<bool> InstanceExistsAsync(string instanceId)
@@ -712,7 +783,7 @@ public class DesktopCellRetentionExecutionTests
 
     private sealed class MutableClock(DateTimeOffset start) : TimeProvider
     {
-        private readonly DateTimeOffset _now = start;
-        public override DateTimeOffset GetUtcNow() => _now;
+        public TimeSpan Shift { get; set; }
+        public override DateTimeOffset GetUtcNow() => start + Shift;
     }
 }

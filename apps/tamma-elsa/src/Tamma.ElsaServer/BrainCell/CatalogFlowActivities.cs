@@ -203,10 +203,9 @@ public class AdvanceCatalogFlow : CodeActivity
     {
         var current = CatalogFlowPolicy.Deserialize(StateJson.Get(context));
         var answered = CatalogFlowPolicy.IsAwaitingApproval(current);
-        if (answered ? CatalogFlowPolicy.PendingApprovalOf(current) is { TimeoutSeconds: WaitForHumanResponseActivity.NoTimeout }
-            : CatalogFlowPolicy.WaitsForChecks(current.CurrentStage))
+        if (!answered && CatalogFlowPolicy.WaitsForChecks(current.CurrentStage))
         {
-            // Retention left the run alone while it waited; its age counts again from now.
+            // Retention left the run alone while it waited; its age counts again from now. A person's answer notes this itself.
             var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
             context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropAnsweredAt] =
                 time.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
