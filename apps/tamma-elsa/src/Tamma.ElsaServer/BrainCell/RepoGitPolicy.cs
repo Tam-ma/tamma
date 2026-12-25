@@ -307,6 +307,12 @@ public static class RepoGitPolicy
         ? $"Commit the staged changes? Check found {s.Generated} generated and {s.Local} local files."
         : $"Apply the proposed .gitignore rules and untrack the proposed files? Check found {s.Secret} secret, {s.Generated} generated and {s.Local} local files.";
 
+    /// <summary>The action the approval is for. The push asks for its own on the client; a run that only pushes never gets here.</summary>
+    public static string ApprovalActionOf(RepoGitState s) => s.WorkflowId == GitCommitPushId ? WaitActions.RepoCommit : WaitActions.RepoHygiene;
+
+    /// <summary>True for <see cref="ApprovalActionOf"/>. A wait from before it names the flow, which is no action.</summary>
+    public static bool IsApprovalAction(string? key) => key is WaitActions.RepoHygiene or WaitActions.RepoCommit;
+
     public const string ApprovalOptionsJson =
         "[{\"id\":\"approve\",\"label\":\"Approve\"},{\"id\":\"decline\",\"label\":\"Decline\"}]";
 

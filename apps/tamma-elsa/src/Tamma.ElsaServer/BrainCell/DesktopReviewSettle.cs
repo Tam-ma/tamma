@@ -283,6 +283,11 @@ public static partial class DesktopReviewSettle
     public const string ActionAcceptMajor = "review.settle.accept_major";
     public const string ActionAcceptProtected = "review.settle.accept_protected";
 
+    /// <summary>The same for a code change. Only an option names these (<see cref="AcceptKeyFor"/>), never the settle or its wait.</summary>
+    public const string ActionDiffAcceptMinor = "review.settle.diff.accept_minor";
+    public const string ActionDiffAcceptMajor = "review.settle.diff.accept_major";
+    public const string ActionDiffAcceptProtected = "review.settle.diff.accept_protected";
+
     /// <summary>The action levels, matching the Desktop's action matrix.</summary>
     public static readonly IReadOnlyDictionary<string, int> Levels = new Dictionary<string, int>(StringComparer.Ordinal)
     {
@@ -290,6 +295,9 @@ public static partial class DesktopReviewSettle
         [ActionAcceptMinor] = 45,
         [ActionAcceptMajor] = 60,
         [ActionAcceptProtected] = 90,
+        [ActionDiffAcceptMinor] = 50,
+        [ActionDiffAcceptMajor] = 70,
+        [ActionDiffAcceptProtected] = 95,
     };
 
     public const string EventType = "DOCUMENT.REVIEW.SETTLED";
@@ -671,6 +679,25 @@ public static partial class DesktopReviewSettle
         _ => null,
     };
 
+    /// <summary>The action of accepting a code change with these issues open.</summary>
+    public static string DiffActionFor(IReadOnlyList<SettleIssue>? issues) => ActionFor(Accept, issues) switch
+    {
+        ActionAcceptMinor => ActionDiffAcceptMinor,
+        ActionAcceptMajor => ActionDiffAcceptMajor,
+        _ => ActionDiffAcceptProtected,
+    };
+
+    /// <summary>A critical or security finding is open, whatever the votes or the dial say.</summary>
+    internal static bool OnlyThePersonAccepts(ReviewSettle s)
+        => s.DecidedBy == ByRiskGuard || s.Issues?.Any(DesktopFindingRisk.IsCriticalByReviewer) == true;
+
+    /// <summary>The action of accepting what this settle is about: a root cause is a document, tests and fixes are code.</summary>
+    private static string? AcceptKeyFor(ReviewSettle s)
+        => OnlyThePersonAccepts(s) ? null
+            : s.ReviewStage != DesktopDebugPolicy.RootCauseReview ? DiffActionFor(s.Issues)
+            : s.Issues is { Count: 0 } ? WaitActions.AcceptDiagnosis
+            : ActionFor(Accept, s.Issues)!;
+
     private static ReviewSettle Decide(ReviewSettle s, string decision, string by)
     {
         // Never accept critical, in every settle (team, Orchestrator, loop): a finding the reviewer
@@ -698,13 +725,14 @@ public static partial class DesktopReviewSettle
         var options = new List<DesktopWaitOption>();
         if (s.Decision == Person)
         {
-            options.Add(new DesktopWaitOption(ChoiceAccept, "Accept it with the open issues as follow-ups"));
-            if (s.ReviseAllowed) options.Add(new DesktopWaitOption(ChoiceRevise, "One more revision round"));
+            options.Add(new DesktopWaitOption(ChoiceAccept, "Accept it with the open issues as follow-ups", ActionKey: AcceptKeyFor(s)));
+            if (s.ReviseAllowed) options.Add(new DesktopWaitOption(ChoiceRevise, "One more revision round", ActionKey: ActionRevise));
             options.Add(new DesktopWaitOption(ChoiceEscalate, "Stop: a person takes over"));
             return new PendingHumanWait
             {
                 WaitId = $"wait-{stage}-{seq.ToString(CultureInfo.InvariantCulture)}",
                 Kind = "escalation",
+                Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = ReasonPerson,
                 Question = s.DecidedBy == ByRule
                     ? $"The {reviewLabel} ran out of rounds and the reviewer still asks for changes. The settle answer could not be used, so you decide."
@@ -715,13 +743,15 @@ public static partial class DesktopReviewSettle
             };
         }
 
-        options.Add(new DesktopWaitOption(ChoiceApprove, s.Decision == Revise ? "Go ahead with one more revision round" : "Accept it with the open issues as follow-ups"));
-        if (s.Decision == Accept && s.ReviseAllowed) options.Add(new DesktopWaitOption(ChoiceRevise, "One more revision round instead"));
+        options.Add(new DesktopWaitOption(ChoiceApprove, s.Decision == Revise ? "Go ahead with one more revision round" : "Accept it with the open issues as follow-ups",
+            ActionKey: s.Decision == Revise ? ActionRevise : AcceptKeyFor(s)));
+        if (s.Decision == Accept && s.ReviseAllowed) options.Add(new DesktopWaitOption(ChoiceRevise, "One more revision round instead", ActionKey: ActionRevise));
         options.Add(new DesktopWaitOption(ChoiceEscalate, "Stop: a person takes over"));
         return new PendingHumanWait
         {
             WaitId = $"wait-{stage}-{seq.ToString(CultureInfo.InvariantCulture)}",
             Kind = "action_approval",
+            Purpose = WaitPurposes.TechnicalStop,
             ReasonCode = ReasonApproval,
             ActionKey = s.ActionKey,
             Question = s.Decision == Revise

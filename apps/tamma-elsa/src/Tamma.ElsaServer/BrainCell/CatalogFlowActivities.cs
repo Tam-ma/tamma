@@ -151,7 +151,9 @@ public class PrepareCatalogStep : Activity
             return;
         }
 
-        if (CatalogFlowPolicy.PendingApprovalOf(state) is { } wait)
+        var open = CatalogFlowPolicy.PendingApprovalOf(state);
+        WaitPurposes.SetOnWait(context, open?.Purpose);
+        if (open is { } wait)
         {
             StepJson.Set(context, (string?)null);
             WaitId.Set(context, wait.WaitId);

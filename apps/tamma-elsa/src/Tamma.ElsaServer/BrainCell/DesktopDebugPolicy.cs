@@ -1394,6 +1394,7 @@ public static partial class DesktopDebugPolicy
             {
                 WaitId = $"wait-{resumeAt}-{seq}",
                 Kind = "escalation",
+                Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = reason,
                 Question = question,
                 Options = new[]
@@ -1440,6 +1441,7 @@ public static partial class DesktopDebugPolicy
             {
                 WaitId = $"wait-{Intake}-{seq}",
                 Kind = "question",
+                Purpose = WaitPurposes.Question,
                 ReasonCode = "clarifying_questions",
                 Question = questions.Count == 1
                     ? "Tamma has a question about this bug."
@@ -1467,6 +1469,7 @@ public static partial class DesktopDebugPolicy
             {
                 WaitId = $"wait-{Reproduce}-{seq}",
                 Kind = "escalation",
+                Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = "not_reproduced",
                 Question = $"Tamma could not reproduce the bug in {s.ReproAttempts.ToString(CultureInfo.InvariantCulture)} tries.",
                 Options = new[]
@@ -1491,6 +1494,7 @@ public static partial class DesktopDebugPolicy
             {
                 WaitId = $"wait-{Hypothesize}-{seq}",
                 Kind = "escalation",
+                Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = "no_root_cause",
                 Question = $"Tamma did not confirm a root cause in {s.Rounds.ToString(CultureInfo.InvariantCulture)} rounds.",
                 Options = new[]

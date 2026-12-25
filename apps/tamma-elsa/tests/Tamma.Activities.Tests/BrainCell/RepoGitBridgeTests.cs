@@ -68,7 +68,8 @@ public class RepoGitBridgeTests
         var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         wait.StageId.Should().Be("approve");
         wait.Kind.Should().Be(HumanWaitKind.ActionApproval);
-        wait.Options.Select(o => o.Id).Should().Equal("approve", "decline");
+        wait.Options.Select(o => (o.Id, o.ActionKey)).Should().Equal(("approve", "repo.commit"), ("decline", null));
+        (wait.Purpose, wait.ActionKey).Should().Be(("approval", "repo.commit"));
 
         r = await RespondAsync(r, wait.WaitId, "approve");
         ExpectExecute(r, "commit").ExactCalls.Should().ContainSingle().Which
@@ -140,6 +141,7 @@ public class RepoGitBridgeTests
         ExpectExecute(r, "propose");
         r = await NextAsync(r, "propose", Receipt("proposed"));
         var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        (wait.Purpose, wait.ActionKey, wait.Options[0].ActionKey).Should().Be(("approval", "repo.untrack", "repo.untrack"));
         r = await RespondAsync(r, wait.WaitId, "approve");
         ExpectExecute(r, "apply");
         r = await NextAsync(r, "apply", Receipt("applied"));

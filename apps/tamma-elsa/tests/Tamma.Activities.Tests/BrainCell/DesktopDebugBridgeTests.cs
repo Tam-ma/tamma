@@ -114,6 +114,7 @@ public class DesktopDebugBridgeTests
         r = await NextAsync(r, P.Reproduce, T.Repro(false));
         r = await NextAsync(r, P.Reproduce, T.Repro(false));
         var notReproduced = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        notReproduced.Purpose.Should().Be("technical_stop");
         notReproduced.ReasonCode.Should().Be("not_reproduced");
 
         // The Desktop app restarts: a fresh client knows only its device and thread.

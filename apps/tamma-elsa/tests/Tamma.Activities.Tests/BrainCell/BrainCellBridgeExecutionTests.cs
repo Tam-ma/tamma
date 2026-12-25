@@ -272,7 +272,8 @@ public class BrainCellBridgeExecutionTests
         pushDirective.Kind.Should().Be(HumanWaitKind.ActionApproval);
         pushDirective.ReasonCode.Should().Be("action_approval_required");
         pushDirective.ActionKey.Should().Be("push");
-        pushDirective.Options.Select(o => o.Id).Should().Equal("approve", "skip", "deny");
+        pushDirective.Options.Select(o => (o.Id, o.ActionKey)).Should().Equal(("approve", "git.push"), ("skip", "git.merge.local"), ("deny", null));
+        pushDirective.Purpose.Should().Be("approval");
         pushDirective.Options.Should().OnlyContain(o => !string.IsNullOrWhiteSpace(o.Label));
         pushDirective.ExpiresAtMs.Should().Be(0, "a question waits until it is answered");
 

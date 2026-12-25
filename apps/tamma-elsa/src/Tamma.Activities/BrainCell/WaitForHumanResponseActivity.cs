@@ -317,7 +317,8 @@ public class WaitForHumanResponseActivity : Activity
                     if (!string.IsNullOrWhiteSpace(id))
                         list.Add(new DesktopWaitOption(id, string.IsNullOrWhiteSpace(label) ? id : label,
                             item.TryGetProperty("orchestrator", out var may) && may.ValueKind == JsonValueKind.True,
-                            item.TryGetProperty("approves", out var approves) && approves.ValueKind == JsonValueKind.True));
+                            item.TryGetProperty("approves", out var approves) && approves.ValueKind == JsonValueKind.True,
+                            item.TryGetProperty("action_key", out var action) && action.ValueKind == JsonValueKind.String ? action.GetString() : null));
                 }
                 else if (item.ValueKind == JsonValueKind.String)
                 {

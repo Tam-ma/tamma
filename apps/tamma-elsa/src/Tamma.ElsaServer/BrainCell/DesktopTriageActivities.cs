@@ -74,6 +74,7 @@ public class DesktopTriagePrepareStepActivity : Activity
     {
         var state = DesktopTriagePolicy.Deserialize(TriageStateJson.Get(context));
         StageId.Set(context, state.Stage);
+        WaitPurposes.SetOnWait(context, state.PendingWait?.Purpose);
 
         if (state.IsTerminal)
         {

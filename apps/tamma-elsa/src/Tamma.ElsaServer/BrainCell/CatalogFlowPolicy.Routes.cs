@@ -483,8 +483,11 @@ public static partial class CatalogFlowPolicy
             OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf),
                 id => MayPickItself(state, stage, ask, id),
                 // The one ask that is about an action: the client says it still needs approval, and what runs the step again gives it.
-                id => approval && AskRoutes(ask)[id].Kind == CatalogRouteKind.Retry),
+                id => approval && AskRoutes(ask)[id].Kind == CatalogRouteKind.Retry,
+                // It runs the step, so the step's own action goes before the one of its gate.
+                stage.ActionKey ?? stage.Call?.Key ?? stage.HumanApprovalAction),
             ask.NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
+            PurposeOf(ask),
             approval ? "action_approval" : "escalation",
             ask.ReasonCode,
             ask.Orchestrator && !approval ? CatalogAnswerRules.Orchestrator : CatalogAnswerRules.PersonOnly,
@@ -537,8 +540,19 @@ public static partial class CatalogFlowPolicy
         _ => char.ToUpperInvariant(choice[0]) + choice[1..].Replace('_', ' ').Replace('-', ' '),
     };
 
-    private static string OptionsJsonOf(IReadOnlyDictionary<string, string> labels, Func<string, bool>? orchestrator = null, Func<string, bool>? approves = null)
-        => JsonSerializer.Serialize(labels.Select(l => new DesktopWaitOption(l.Key, l.Value, orchestrator?.Invoke(l.Key) == true, approves?.Invoke(l.Key) == true)), DesktopStepMailbox.Json);
+    private static string OptionsJsonOf(IReadOnlyDictionary<string, string> labels, Func<string, bool>? orchestrator = null, Func<string, bool>? approves = null, string? action = null)
+        => JsonSerializer.Serialize(labels.Select(l =>
+        {
+            var gives = approves?.Invoke(l.Key) == true;
+            return new DesktopWaitOption(l.Key, l.Value, orchestrator?.Invoke(l.Key) == true, gives, gives && !string.IsNullOrWhiteSpace(action) ? action : null);
+        }), DesktopStepMailbox.Json);
+
+    /// <summary>A result the flow named itself, or questions, ask for an answer. What the engine reports is a stop.</summary>
+    private static string PurposeOf(CatalogPendingAsk ask)
+        => ask.Key == CatalogRouteKeys.NeedsApproval ? WaitPurposes.Approval
+            : ask.QuestionsFrom is not null || ask.Key == CatalogRouteKeys.Pass
+              || !(CatalogRouteKeys.IsReserved(ask.Key) || ask.Key == CatalogRouteKeys.NothingToDo) ? WaitPurposes.Question
+            : WaitPurposes.TechnicalStop;
 
     /// <summary>
     /// Picking this choice of a gate approves the gate's action. Not the same as <see cref="Approves"/>, which says whether a later stage

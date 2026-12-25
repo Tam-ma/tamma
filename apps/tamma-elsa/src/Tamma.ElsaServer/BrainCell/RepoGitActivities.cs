@@ -65,6 +65,7 @@ public class RepoGitPrepareStepActivity : Activity
     {
         var s = RepoGitPolicy.Deserialize(RepoGitStateJson.Get(context));
         StageId.Set(context, s.Step);
+        WaitPurposes.SetOnWait(context, s is { IsTerminal: false, Step: RepoGitPolicy.Approve } ? WaitPurposes.Approval : null);
         if (s.IsTerminal)
         {
             await context.CompleteActivityWithOutcomesAsync(OutcomeTerminal);
@@ -72,7 +73,7 @@ public class RepoGitPrepareStepActivity : Activity
         }
         if (s.Step == RepoGitPolicy.Approve)
         {
-            ApprovalActionKey.Set(context, s.WorkflowId);
+            ApprovalActionKey.Set(context, RepoGitPolicy.ApprovalActionOf(s));
             ApprovalQuestion.Set(context, RepoGitPolicy.ApprovalQuestion(s));
             await context.CompleteActivityWithOutcomesAsync(OutcomeApprove);
             return;

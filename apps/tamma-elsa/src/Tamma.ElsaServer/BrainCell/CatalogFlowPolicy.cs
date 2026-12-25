@@ -419,6 +419,7 @@ public sealed record CatalogApprovalWait(
     string Question,
     string OptionsJson,
     int TimeoutSeconds,
+    string Purpose,
     string WaitKind = "action_approval",
     string ReasonCode = "human_approval_required",
     string Answers = CatalogAnswerRules.PersonOnly,
@@ -492,8 +493,8 @@ public static partial class CatalogFlowPolicy
     public const string ChoiceDecline = "decline";
     public const string ApprovalOptionsJson =
         "[{\"id\":\"approve\",\"label\":\"Approve\"},{\"id\":\"decline\",\"label\":\"Decline\"}]";
-    private const string ActionApprovalOptionsJson =
-        "[{\"id\":\"approve\",\"label\":\"Approve\",\"approves\":true},{\"id\":\"decline\",\"label\":\"Decline\"}]";
+    private static readonly IReadOnlyDictionary<string, string> s_approveOrDecline =
+        new Dictionary<string, string> { [ChoiceApprove] = "Approve", [ChoiceDecline] = "Decline" };
 
     private static readonly IReadOnlyList<string> s_defaultAiTools = new[] { "read", "grep", "glob" };
 
@@ -989,9 +990,11 @@ public static partial class CatalogFlowPolicy
             : stage.Choices is not null ? $"{stage.Title}: what should happen next?" : $"Approve '{stage.Title}' ({actionKey})?";
         var waitId = $"approve-{stage.StageId}-{state.WaitSeq + 1}";
         return new CatalogApprovalWait(waitId, stage.StageId, actionKey, question,
-            stage.Choices is { } choices ? OptionsJsonOf(choices, approves: id => ApprovesTheAction(stage, id))
-                : string.IsNullOrWhiteSpace(stage.HumanApprovalAction) ? ApprovalOptionsJson : ActionApprovalOptionsJson,
+            stage.Choices is { } choices ? OptionsJsonOf(choices, approves: id => ApprovesTheAction(stage, id), action: stage.HumanApprovalAction)
+                : string.IsNullOrWhiteSpace(stage.HumanApprovalAction) ? ApprovalOptionsJson
+                : OptionsJsonOf(s_approveOrDecline, approves: id => id == ChoiceApprove, action: stage.HumanApprovalAction),
             stage.Timeout == NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
+            string.IsNullOrWhiteSpace(stage.HumanApprovalAction) ? WaitPurposes.Question : WaitPurposes.Approval,
             Binds: stage.Binds is { } name && KeptHash(state, name) is { } sha256 ? new HashBinding { Name = name, Sha256 = sha256 } : null,
             Text: WaitTextOf(state, stage));
     }

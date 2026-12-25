@@ -734,6 +734,7 @@ public static class DesktopTriagePolicy
             {
                 WaitId = $"wait-{s.Stage}-{seq}",
                 Kind = "escalation",
+                Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = "step_failed",
                 Question = $"Triage cannot get past its {s.Stage} step. Fix what stops it on this computer and continue, or stop and mark the issue with an error label?",
                 Options = new[]
@@ -760,6 +761,7 @@ public static class DesktopTriagePolicy
             {
                 WaitId = $"wait-{Ask}-{seq}",
                 Kind = "question",
+                Purpose = WaitPurposes.Question,
                 ReasonCode = "clarifying_questions",
                 Question = "Tamma has clarifying questions about this issue (shown in the triage thread). Answer them, skip to carry on as written, or hand the issue to a person.",
                 Options = new[]

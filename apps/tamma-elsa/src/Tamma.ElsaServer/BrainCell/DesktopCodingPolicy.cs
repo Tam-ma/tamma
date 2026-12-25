@@ -944,8 +944,8 @@ public static partial class DesktopCodingPolicy
                 : Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
         if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval)
             return CanAsk(s)
-                ? AskPerson(next, s.Stage, "action_needs_approval", $"The {s.Stage} step's commit needs your approval. Approve it on this computer and continue, or stop?")
-                : Terminal(next, Escalate, "action_needs_approval", $"The {s.Stage} step's commit needs approval.");
+                ? AskPerson(next, s.Stage, ActionNeedsApproval, $"The {s.Stage} step's commit needs your approval. Approve it on this computer and continue, or stop?")
+                : Terminal(next, Escalate, ActionNeedsApproval, $"The {s.Stage} step's commit needs approval.");
         if (outcome == WaitForDesktopStepActivity.OutcomeDenied)
             return s.ProgressRules && CanAsk(s) ? DeniedCommitWait(next) : Terminal(next, Escalate, "action_denied", $"The {s.Stage} step's commit was denied.");
 
@@ -1371,6 +1371,7 @@ public static partial class DesktopCodingPolicy
             {
                 WaitId = $"wait-{Green}-{seq}",
                 Kind = "escalation",
+                Purpose = WaitPurposes.Approval,
                 ReasonCode = RedTestsEdited,
                 Question = (s.ProposedRedChangeReason is null
                                ? RedEditFact
@@ -1828,6 +1829,9 @@ public static partial class DesktopCodingPolicy
             message + (from == Design ? string.Empty : " A new design did not fix it.") + LastResult(s) + " What should Tamma do differently?");
     }
 
+    /// <summary>The step's commit needs approval; the person gives it on their computer.</summary>
+    private const string ActionNeedsApproval = "action_needs_approval";
+
     /// <summary>Pause for the person's answer; the run carries on at <paramref name="resumeAt"/> with it.</summary>
     private static DesktopCodingState AskPerson(DesktopCodingState s, string resumeAt, string reason, string question)
     {
@@ -1840,11 +1844,12 @@ public static partial class DesktopCodingPolicy
             {
                 WaitId = $"wait-{resumeAt}-{seq}",
                 Kind = "escalation",
+                Purpose = reason == ActionNeedsApproval ? WaitPurposes.Approval : WaitPurposes.TechnicalStop,
                 ReasonCode = reason,
                 Question = question,
                 Options = new[]
                 {
-                    new DesktopWaitOption("retry", "Continue with my answer"),
+                    new DesktopWaitOption("retry", "Continue with my answer", ActionKey: reason == ActionNeedsApproval ? WaitActions.Commit : null),
                     new DesktopWaitOption("abort", "Stop this work"),
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
@@ -1898,6 +1903,7 @@ public static partial class DesktopCodingPolicy
             {
                 WaitId = $"wait-{Green}-{seq}",
                 Kind = "escalation",
+                Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = "needs_debug",
                 Question = prefix + (s.DebugFact is { } fact ? fact + " "
                                : $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its tests. ")

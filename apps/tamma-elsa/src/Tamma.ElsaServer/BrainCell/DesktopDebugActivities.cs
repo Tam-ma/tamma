@@ -94,6 +94,7 @@ public class DesktopDebugPrepareStepActivity : Activity
         StageId.Set(context, state.Stage);
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RoundProperty] = state.Rounds;
         AutomaticAnswers.SetOnWait(context, state.PendingWait);
+        WaitPurposes.SetOnWait(context, state.PendingWait?.Purpose);
 
         if (state.IsTerminal)
         {
