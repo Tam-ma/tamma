@@ -209,6 +209,17 @@ public class BrainCellOpenRunsTests
         ending.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.OpenActions.Should().Equal("merge_pull_request");
     }
 
+    [Test]
+    public async Task An_action_of_a_part_that_was_ended_before_is_not_one_of_this_cancel()
+    {
+        var (runId, at) = await StartAsync("outer-merge");
+        var child = (await _cell.NextAsync(at, "start", Done())).Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        var part = await _cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest { RunId = runId, Caller = Caller(Pool), ElsaInstanceId = child.ElsaInstanceId }, default));
+        part.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.OpenActions.Should().Equal("merge_pull_request");
+
+        (await CancelAsync(runId)).Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.OpenActions.Should().BeNull();
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task A_cancel_says_what_the_run_had_done(bool inAPart)

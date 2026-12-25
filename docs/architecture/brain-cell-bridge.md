@@ -321,8 +321,8 @@ their bookmarks and timers, and records `run.cancelled` then `run.finished`
 and `parent_cancelled` on a child its parent's cancel ended.
 
 - **An action on its way:** `body` has `"open_actions": ["merge_pull_request"]` when a step with those actions was handed out,
-  in the run or below it, and no receipt had come. They may have been done all the same. So has every other ending the
-  cell makes (`parent_cancelled`, `run_expired`). A receipt that comes later gets `409 instance_finished`; a resume
+  in the run or below it, and no receipt had come. They may have been done all the same. So has a run that the cell closes
+  for being quiet (`run_expired`), and a run below one that ends like this. A part that was ended before, on its own, does not count. A receipt that comes later gets `409 instance_finished`; a resume
   then answers the ending. Left out when there was none, and by a cell from before it.
 - **What it had done:** a cancel by `run_id` alone also answers `"done_actions": ["push"]` beside `decision`: the actions that
   the receipts of the run and of the runs below it reported as done, whether this cancel ended it or it had ended before.

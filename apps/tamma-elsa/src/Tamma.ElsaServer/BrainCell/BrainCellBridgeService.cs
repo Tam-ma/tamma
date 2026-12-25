@@ -1949,7 +1949,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // A step this engine cannot read does not stop the run from being ended.
         try { if (DirectiveOf(state) is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } step }) open = WaitForDesktopStepActivity.ActionKeysOf(step); }
         catch (JsonException) { }
+        // Not of one that was ended before, on its own: the run went on after that, and may have done the action since.
         var below = (await ChildrenOfAsync(new[] { state.Id }, ct).ConfigureAwait(false))
+            .Where(c => DesktopEventLedger.ReadEvents(c.WorkflowState).Any(e => e.ReasonCode is ParentCancelledCode or ParentExpiredCode))
             .SelectMany(c => DirectiveOf(c.WorkflowState)?.OpenActions ?? Array.Empty<string>());
         return open.Concat(below).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
     }
