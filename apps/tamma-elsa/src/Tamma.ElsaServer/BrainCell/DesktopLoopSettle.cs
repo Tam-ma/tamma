@@ -39,6 +39,13 @@ public static class DesktopLoopSettle
     /// <summary>The client did not say who answered. Never treated as the person.</summary>
     public const string ByUnknown = "unknown";
 
+    /// <summary>This many automatic answers in a row that bring nothing new make the question the person's.</summary>
+    public const int MaxEmptyAnswers = 2;
+
+    /// <summary>The direction of a person who gave none here: their words may be on their computer, where the next step runs.</summary>
+    public const string PersonsWordsAreLocal =
+        "The person said to go on. If they wrote something about it in the thread on this computer, follow that; otherwise try another way than before.";
+
     /// <summary>
     /// The wait for a decided loop settle. continue / replan / known issue / tech debt: an
     /// <c>action_approval</c> at the settle's action, so the run's dial decides whether the
@@ -71,6 +78,7 @@ public static class DesktopLoopSettle
                 TimeoutSeconds = timeoutSeconds,
                 OriginalReasonCode = settle.Trigger,
                 AutomaticRound = HasAutomaticRound(settle),
+                PersonOnly = settle.EmptyAnswers >= MaxEmptyAnswers,
             };
 
         var chose = settle.Decision == DesktopReviewSettle.Revise
@@ -93,9 +101,9 @@ public static class DesktopLoopSettle
         };
     }
 
-    /// <summary>One extra round for a stuck loop goes without the person. Past the round cap, and after that round, it takes the person.</summary>
+    /// <summary>One extra round for a stuck loop goes without the person. Past the round cap, after that round, and when the Orchestrator has no direction, it takes the person.</summary>
     private static bool HasAutomaticRound(ReviewSettle settle)
-        => settle.Trigger == DesktopReviewProgress.StuckReason && settle.ReviseAllowed;
+        => settle.Trigger == DesktopReviewProgress.StuckReason && settle.ReviseAllowed && settle.EmptyAnswers < MaxEmptyAnswers;
 
     /// <summary>
     /// True when <paramref name="wait"/> is this loop settle's own wait (<see cref="WaitFor"/>), not
@@ -129,8 +137,10 @@ public static class DesktopLoopSettle
             }
             case ChoiceRetry when DesktopReviewSettle.Text(answer) is { } direction:
                 return new LoopAnswer.Continue(settle, direction, Replan: false, by);
+            case ChoiceRetry when by == ByPerson:
+                return new LoopAnswer.Continue(settle, PersonsWordsAreLocal, Replan: false, by);
             case ChoiceRetry:
-                return new LoopAnswer.AskAgain(settle with { Decision = DesktopReviewSettle.Person }, "A direction needs text: write it as the answer. ");
+                return new LoopAnswer.AskAgain(settle with { Decision = DesktopReviewSettle.Person, EmptyAnswers = settle.EmptyAnswers + 1 }, "A direction needs text: write it as the answer. ");
             case ChoiceKnownIssue or ChoiceKnownIssueFixNext or ChoiceTechDebt or ChoiceTechDebtFixNext:
                 return new LoopAnswer.Defer(settle,
                     c.StartsWith(DesktopFindingRisk.TechDebt, StringComparison.Ordinal) ? DesktopFindingRisk.TechDebt : DesktopFindingRisk.KnownIssue,

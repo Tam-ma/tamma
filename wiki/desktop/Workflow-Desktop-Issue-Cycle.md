@@ -50,7 +50,7 @@ The issue cycle is the general flow; coding happens in [Desktop Coding](Workflow
 
 When every child is `completed`, the parent moves to `verify` to check the integrated change. If a child gives up (it escalates, for example with `needs_debug`), the parent does not end. On v2 it counts one `implement` attempt and implements again with what is there: a code task starts one `desktop-coding` child as a revision, any other task runs the `implement` step in the parent. The child's own escalation tells the client why. A v1 parent still escalates with `child_not_completed`.
 
-The owning seat can cancel a child on its own (`POST /workflows/cancel`). The child ends as `halted`, and the parent's fan-in takes it as not completed, so the parent escalates with `child_not_completed` instead of waiting: the person cancelled part of the work. Cancelling the parent ends the parent and every unfinished child.
+The owning seat can cancel a child on its own (`POST /workflows/cancel`). The child ends as `halted`, and the parent (v2) ends as `cancelled` with the child's message, instead of waiting: the person cancelled the work. "Cancel the run" at a child's own question does the same. A child that halted for another reason, such as a deadline, ends the parent with `child_not_completed`. Cancelling the parent ends the parent and every unfinished child.
 
 ### Fan-out
 
@@ -67,7 +67,8 @@ An issue labelled `fanout`, `epic` or `tamma:fanout` splits the first `implement
 | `NeedsRevision` at `push`, `open_pull_request` or `merge` | v2 root: back to `verify`. See [The change is no longer verified](#the-change-is-no-longer-verified) |
 | `Blocked` | v2 root: ask the person, then carry on from the answer. A child or a v1 root escalates. |
 | Fan-in with a child that gave up | v2: implement again (see above). v1: escalate (`child_not_completed`) |
-| Fan-in with a halted (cancelled) child | Escalate (`child_not_completed`) |
+| Fan-in with a cancelled child | v2: halt (`cancelled`, saying who cancelled it). v1: escalate (`child_not_completed`) |
+| Fan-in with a child that halted otherwise | Escalate (`child_not_completed`) |
 | More than 40 receipts | v1 only: halt (`step_budget_exhausted`). v2 has no step cap. |
 
 A receipt with `status = succeeded` but `tests_passed`, `lint_passed` or `review_approved` set to `false` counts as `NeedsRevision`. An unreadable receipt counts as `Failed` (`apps/tamma-elsa/src/Tamma.Activities/BrainCell/WaitForDesktopStepActivity.cs:188`). On a retry the brief includes the previous receipt's notes.

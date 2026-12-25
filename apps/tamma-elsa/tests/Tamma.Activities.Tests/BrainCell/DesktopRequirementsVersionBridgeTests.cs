@@ -219,13 +219,50 @@ public class DesktopRequirementsVersionBridgeTests
         r = await NextAsync(r, P.Ask, new());
         var (id, expires) = (WaitOf(r).WaitId, WaitOf(r).ExpiresAtMs);
         expires.Should().BePositive();
-        for (var i = 0; i < 2; i++)
+        foreach (var choice in new[] { P.ChoiceAnswer, P.ChoiceEscalate })
         {
             await Task.Delay(20);
-            r = Value(await AnswerAsync(r, P.ChoiceEscalate, AnsweredBy.Auto));
+            r = Value(await AnswerAsync(r, choice, AnsweredBy.Auto));
             (WaitOf(r).WaitId, WaitOf(r).ExpiresAtMs).Should().Be((id, expires));
         }
         Value(await AnswerAsync(r, P.ChoiceAnswer)).Decision.Should().BeOfType<InternalCellDecision.Execute>();
+    }
+
+    /// <summary>
+    /// "Hand it to a person" by the Orchestrator does so at once: it cannot answer that question any more, whether or not
+    /// the client reads the marks. The question itself, its id and its deadline stay when it was the person's already.
+    /// </summary>
+    [TestCase(true, true)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(false, false)]
+    public async Task A_question_the_orchestrator_hands_over_is_the_persons(bool marked, bool general)
+    {
+        await SeedAsync(Version("1.1.0"));
+        var r = Value(await StartAsync(marked ? new[] { Settles, BrainCellCapabilities.MarkedAnswers } : new[] { Settles }));
+        r = await NextAsync(r, P.Assess, new() { Verdict = P.VerdictClarify });
+        if (general) r = await NextAsync(r, P.Ask, new());
+        else
+        {
+            r = Value(await AnswerAsync(await NextAsync(r, P.Ask, Ask("A?", "B?")), P.ChoiceAnswer, AnsweredBy.Auto));
+            r = await NextAsync(r, P.Incorporate, new() { NewQuestions = false });
+            r = await NextAsync(r, P.Assess, new() { Verdict = P.VerdictClarify });
+        }
+        r = await NextAsync(r, P.Ask, general ? new() : Ask("B?"));
+        var asked = WaitOf(r);
+        asked.ReasonCode.Should().Be("questions_unsettled");
+
+        r = Value(await AnswerAsync(r, P.ChoiceEscalate, AnsweredBy.Auto));
+        var wait = WaitOf(r);
+        (wait.ReasonCode, wait.WaitId == asked.WaitId).Should().Be(("questions_unsettled", general));
+        wait.Questions!.Select(q => q.Text).Should().Equal(asked.Questions!.Select(q => q.Text));
+        wait.Options.Should().NotContain(o => o.Orchestrator);
+        foreach (var choice in new[] { P.ChoiceAnswer, P.ChoiceProceed, P.ChoiceEscalate })
+        foreach (var by in new AnsweredBy?[] { AnsweredBy.Auto, null })
+            (await AnswerAsync(r, choice, by)).Error.Should().Be("approval_requires_user", $"{choice} by {by}");
+
+        r = Value(await AnswerAsync(r, P.ChoiceAnswer));
+        r.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(P.Incorporate);
     }
 
     /// <summary>1.0.0 has its limit of three rounds, and does not read what settled a question, whatever the client declares.</summary>

@@ -2746,7 +2746,7 @@ public sealed class DeferralResult
     /// <summary>True when the client filed (or reused) the issue.</summary>
     [JsonPropertyName("filed")] public bool Filed { get; init; }
 
-    /// <summary>Not filed: <c>unsupported</c> | <c>denied</c> | <c>failed</c> | <c>invalid_receipt</c>.</summary>
+    /// <summary>Not filed: why (<see cref="DesktopFiling.Reason"/>).</summary>
     [JsonPropertyName("not_filed_reason")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? NotFiledReason { get; init; }

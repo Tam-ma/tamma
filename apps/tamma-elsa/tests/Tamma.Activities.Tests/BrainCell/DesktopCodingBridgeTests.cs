@@ -180,6 +180,97 @@ public class DesktopCodingBridgeTests
         (await Abort(marked ? AnsweredBy.User : AnsweredBy.Auto)).Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
     }
 
+    /// <summary>An automatic retry that brings nothing new is asked again once. The second time the question is the person's.</summary>
+    [TestCase(null)]
+    [TestCase("Totals are rounded before tax")]
+    public async Task An_automatic_root_cause_that_brings_nothing_new_is_the_persons_the_second_time(string? cause)
+    {
+        var r = await NextAsync((await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(), marked: true), default))).Value!, P.Design, Ok(P.Design));
+        r = await NextAsync(r, P.Red, Red());
+        r = await FailAsync(r);
+        if (cause is not null) r = await FailAsync((await AnswerAsync(r, "retry", AnsweredBy.Auto, cause)).Value!);
+
+        r = (await AnswerAsync(r, "retry", AnsweredBy.Auto, cause)).Value!;
+        WaitOf(r).Options.Select(o => (o.Id, o.Orchestrator)).Should().Equal(("retry", true), ("abort", false));
+        r = (await AnswerAsync(r, "retry", AnsweredBy.Auto, cause)).Value!;
+        WaitOf(r).ReasonCode.Should().Be("needs_debug");
+        WaitOf(r).Options.Should().NotContain(o => o.Orchestrator);
+        (await AnswerAsync(r, "retry", AnsweredBy.Auto, "Something new")).Error.Should().Be("approval_requires_user");
+
+        // The person's answer needs no text, and the next question may go to the Orchestrator again.
+        r = (await AnswerAsync(r, "retry", AnsweredBy.User)).Value!;
+        Execute(r, P.Green);
+        r = await FailAsync(r);
+        if (r.Decision is InternalCellDecision.AwaitHuman) WaitOf(r).Options.Should().Contain(o => o.Orchestrator);
+
+        async Task<InternalCellDirectiveResponse> FailAsync(InternalCellDirectiveResponse at)
+        {
+            for (var i = 0; i < P.DefaultMaxGreenAttempts; i++)
+                at = await NextAsync(at, P.Green, new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = false });
+            return at;
+        }
+    }
+
+    [Test]
+    public async Task An_automatic_direction_without_a_text_is_the_persons_the_second_time()
+    {
+        var r = await StuckAsync((await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(), marked: true), default))).Value!);
+        for (var i = 0; i < 3; i++) r = await NextAsync(r, P.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Failed });
+        WaitOf(r).ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+        for (var i = 0; i < 2; i++)
+        {
+            WaitOf(r).Options.Where(o => o.Orchestrator).Select(o => o.Id).Should().Equal("retry");
+            r = (await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!;
+        }
+        WaitOf(r).Options.Should().NotContain(o => o.Orchestrator);
+        (await AnswerAsync(r, "retry", AnsweredBy.Auto, "Something new")).Error.Should().Be("approval_requires_user");
+        Execute((await AnswerAsync(r, "retry", AnsweredBy.User)).Value!, P.Green);
+    }
+
+    /// <summary>"Cancel the run" at a part's question ends the issue, and the record says that the person did it.</summary>
+    [Test]
+    public async Task Cancelling_at_a_parts_question_ends_the_issue_as_cancelled_by_the_person()
+    {
+        var (parent, child) = await SpawnCodingChildAsync();
+        var c = await StuckAsync(Child(child));
+        c = await NextAsync(c, P.SettleOrchestrator, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Settle = new SettleReceipt { Decision = "revise", Reason = "because", Direction = "Sort by the raw value.", Rationale = "the reason" },
+        });
+        c = (await AnswerAsync(c, "abort", AnsweredBy.User)).Value!;
+        c.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+
+        var ended = (await FanInAsync(parent, child, ChildOutcome.Halted)).Value!;
+        var reason = ended.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason;
+        reason.Code.Should().Be(HaltCode.Cancelled);
+        reason.Message.Should().StartWith("The person cancelled");
+        var finished = (await EventsAsync(parent.ElsaInstanceId)).Single(e => e.Kind == DesktopRunEventKinds.RunFinished);
+        (finished.Outcome, finished.ReasonCode).Should().Be(("halted", "cancelled"));
+    }
+
+    private static InternalAwaitHuman WaitOf(InternalCellDirectiveResponse r) => r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+    /// <summary>The same finding three rounds in a row, with the tests green: the self-review is stuck.</summary>
+    private async Task<InternalCellDirectiveResponse> StuckAsync(InternalCellDirectiveResponse r)
+    {
+        r = await NextAsync(await NextAsync(r, P.Design, Ok(P.Design)), P.Red, Red());
+        for (var i = 0; i < 3; i++)
+        {
+            r = await NextAsync(r, P.Green, Green());
+            if (i == 0) r = await NextAsync(r, P.Refactor, Refactor());
+            r = await NextAsync(r, P.Verify, Verify());
+            r = await NextAsync(r, P.SelfReview, new StepReceipt
+            {
+                Status = ReceiptStatus.NeedsRevision, ReviewApproved = false, TestsPassed = true,
+                ReviewIssues = new() { new ReviewIssueRef { Id = "sum_order", Severity = "major", Category = "acceptance" } },
+                Coding = new CodingReceipt { Checks = AllDone(P.SelfReview) },
+            });
+        }
+        Execute(r, P.SettleOrchestrator);
+        return r;
+    }
+
     /// <summary>The Orchestrator carries on past a blocked step, but only an older client's answer starts the attempts over.</summary>
     [TestCase(false)]
     [TestCase(true)]
@@ -585,8 +676,8 @@ public class DesktopCodingBridgeTests
 
         var fanIn = await FanInAsync(parent, child, ChildOutcome.Halted);
         fanIn.Ok.Should().BeTrue(fanIn.Error);
-        fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
-            .Which.Directive.ReasonCode.Should().Be("child_not_completed");
+        var reason = fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason;
+        (reason.Code, reason.Message).Should().Be((HaltCode.Cancelled, "Cancelled by the user. That stopped the whole issue."));
         (await StoredStateAsync(parent.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
     }
 
@@ -790,11 +881,11 @@ public class DesktopCodingBridgeTests
     }
 
     /// <summary>Answers the question <paramref name="asked"/> is waiting on.</summary>
-    private Task<BrainCellResult<InternalCellDirectiveResponse>> AnswerAsync(InternalCellDirectiveResponse asked, string choice, AnsweredBy? by)
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> AnswerAsync(InternalCellDirectiveResponse asked, string choice, AnsweredBy? by, string? answer = null)
         => Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = asked.ElsaInstanceId, BookmarkToken = asked.BookmarkToken,
-            WaitId = asked.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId, Choice = choice, AnsweredBy = by,
+            WaitId = asked.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId, Choice = choice, Answer = answer, AnsweredBy = by,
         }, default));
 
     private static InternalCellDirectiveResponse Child(InternalChildSpawn child) => new()

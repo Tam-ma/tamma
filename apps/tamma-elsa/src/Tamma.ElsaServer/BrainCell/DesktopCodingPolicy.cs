@@ -199,6 +199,14 @@ public sealed record DesktopCodingState
     /// <summary>Set when debugging starts from a disputed refusal: what was measured, in place of the count of failures.</summary>
     public string? DebugFact { get; init; }
 
+    /// <summary>Automatic answers to <c>needs_debug</c> that brought nothing new, in a row.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int EmptyDebugAnswers { get; init; }
+
+    /// <summary>The last root cause that was not the person's: the same one again brings nothing new.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AutomaticRootCause { get; init; }
+
     /// <summary>What just happened to a refusal, for the activity to record. Not kept.</summary>
     [JsonIgnore] public IReadOnlyList<RefusalEvent> RefusalEvents { get; init; } = Array.Empty<RefusalEvent>();
 
@@ -238,8 +246,12 @@ public sealed record DesktopCodingState
 ///   counters starting over. blocked, or a commit that needs approval → ask the person.
 ///   No step cap; a question waits until answered. Ends: @complete, the person stopping it
 ///   (abort, cancel), a commit the person's rules deny.
-/// A child or a v1 run cannot be asked: it keeps the old ends (retries_exhausted, needs_debug,
-///   blocked, action_needs_approval; v1 also step_budget_exhausted). The parent issue cycle carries on.
+/// A child or a v1 run is not asked about a step that is not done: it keeps the old ends (retries_exhausted,
+///   needs_debug, blocked, action_needs_approval; v1 also step_budget_exhausted), and the parent issue cycle
+///   carries on. A child does ask what only it knows: how its review of a test change is settled, and to approve
+///   the Orchestrator's choice for a stuck self-review.
+/// A settle step that keeps failing throws nothing away: no votes → the Orchestrator decides; no usable decision
+///   from the Orchestrator → the person does (a stuck self-review in a child: its parent asks).
 /// self_review blocks only on a finding (review_issues: id, severity, category) that is security,
 ///   or major and tied to an acceptance criterion, the plan or a regression; other findings are kept
 ///   as notes and the run completes. A blocking round goes back to green with no round limit while
@@ -1095,7 +1107,8 @@ public static partial class DesktopCodingPolicy
                 Redesigned = false,
                 DebugRounds = 0,
                 Attempts = new Dictionary<string, int>(),
-                SelfReviewLoop = null,
+                // The decision about a stuck loop is still to come, and it needs what the loop tried.
+                SelfReviewLoop = DesktopReviewSettle.IsSettleStage(s.Stage) ? s.SelfReviewLoop : null,
                 AlternativeAttempt = false,
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
@@ -1108,8 +1121,7 @@ public static partial class DesktopCodingPolicy
             return AfterSettleAnswer(cleared, settle, s.PendingWait, choice);
         return c switch
         {
-            "retry" when string.IsNullOrWhiteSpace(answer) => NeedsDebugWait(cleared, "A retry needs the root cause as its answer. "),
-            "retry" => RetryGreenWithRootCause(cleared, "Root cause: " + Truncate(answer!.Trim(), 2_000), by),
+            "retry" => AfterRootCause(cleared, string.IsNullOrWhiteSpace(answer) ? null : Truncate(answer.Trim(), 2_000), by),
             _ => Terminal(cleared, Escalate, s.PendingWait.OriginalReasonCode ?? "needs_debug", $"The {DesktopAuthors.Name(by)} stopped this work."),
         };
     }
@@ -1700,6 +1712,9 @@ public static partial class DesktopCodingPolicy
         DesktopCodingState s, string from, string to, string? note, bool keepProposal = true, string? resultCode = null, StepReceipt? failure = null)
     {
         var key = failure is null ? BudgetKey(from) : GreenFailures;
+        if (DesktopReviewSettle.IsSettleStage(from) && s.Settle is { } settle
+            && (s.AnsweredResultCode?.StartsWith(from + "|", StringComparison.Ordinal) == true || s.Attempts.GetValueOrDefault(key) + 1 >= MaxRetriesFor(s, from)))
+            return SettleWithoutAnAnswer(s, settle);
         var used = (s.Attempts.TryGetValue(key, out var a) ? a : 0) + 1;
         // Tamma's own notes are fixed text (or closed codes); a note holding the agent's words
         // passes resultCode instead, so the result is the same however the reply is worded.
@@ -1727,7 +1742,20 @@ public static partial class DesktopCodingPolicy
         return next with { Stage = to, IsRevision = true };
     }
 
-    /// <summary>A v2 root run can ask its person. A child hands back to its parent; v1 cannot be asked.</summary>
+    /// <summary>
+    /// The step that settles a review keeps failing. The work and what the loop tried stay; who may decide next does:
+    /// after the team the Orchestrator, after the Orchestrator the person.
+    /// </summary>
+    private static DesktopCodingState SettleWithoutAnAnswer(DesktopCodingState s, ReviewSettle settle)
+        => AfterTally(s with
+        {
+            Attempts = s.Attempts.Where(a => a.Key != s.Stage).ToDictionary(a => a.Key, a => a.Value, StringComparer.Ordinal),
+            AnsweredResultCode = null,
+        }, s.Stage == Settle ? DesktopReviewSettle.Tally(settle, null)
+            : settle.Trigger is not null ? DesktopReviewSettle.DecideLoop(settle, null)
+            : DesktopReviewSettle.DecideByOrchestrator(settle, null));
+
+    /// <summary>A v2 root run asks its person about a step that is not done. A child hands that back to its parent; v1 cannot be asked.</summary>
     private static bool CanAsk(DesktopCodingState s) => s.IsAtLeastV2 && !s.IsChild;
 
     /// <summary>
@@ -1839,8 +1867,24 @@ public static partial class DesktopCodingPolicy
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = "needs_debug",
+                PersonOnly = s.EmptyDebugAnswers >= DesktopLoopSettle.MaxEmptyAnswers,
             },
         };
+    }
+
+    /// <summary>
+    /// The answer to <c>needs_debug</c>. The person's is acted on, with or without a text. Anyone else's that brings nothing
+    /// new (no text, or the root cause that did not help) is asked again once, and then it is the person's question.
+    /// </summary>
+    private static DesktopCodingState AfterRootCause(DesktopCodingState s, string? cause, string by)
+    {
+        var person = by == DesktopLoopSettle.ByPerson;
+        if (!person && (cause is null || cause == s.AutomaticRootCause))
+            return NeedsDebugWait(s with { EmptyDebugAnswers = s.EmptyDebugAnswers + 1 },
+                cause is null ? "A retry needs the root cause as its answer. " : "That root cause was tried already. ");
+        return RetryGreenWithRootCause(
+            s with { EmptyDebugAnswers = 0, AutomaticRootCause = person ? null : cause },
+            cause is null ? DesktopLoopSettle.PersonsWordsAreLocal : "Root cause: " + cause, cause is null ? null : by);
     }
 
     private static DesktopCodingState RetryGreenWithRootCause(DesktopCodingState s, string note, string? by = null)

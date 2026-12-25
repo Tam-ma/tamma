@@ -62,6 +62,8 @@ The assumptions are the only text of the work the cell keeps here besides the qu
 
 This holds for a client that declares `marked_answers`: the options the Orchestrator may pick are marked `orchestrator: true`. Any other automatic answer, or an answer that does not say who gave it, is refused with `400 approval_requires_user` and the question stays open. An assumption that does not say it keeps existing behaviour counts as one that may change it. A deadline changes nothing: when it passes, the run halts with `wait_expired`.
 
+When the Orchestrator hands a question that is still open to the person, it is the person's at once: no automatic answer is taken there any more, from any client.
+
 ## Settings
 
 Set by the flow definition, within the bounds the cell enforces:

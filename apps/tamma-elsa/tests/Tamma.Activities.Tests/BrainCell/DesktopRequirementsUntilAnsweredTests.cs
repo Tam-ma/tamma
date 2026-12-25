@@ -126,7 +126,7 @@ public class DesktopRequirementsUntilAnsweredTests
         wait.Questions.Should().ContainSingle().Which.Should().BeEquivalentTo(new DesktopWaitQuestion("r2q1", P.GeneralQuestion, Array.Empty<string>()));
         Marked(s).Should().Equal(new[] { P.ChoiceEscalate }, "the answer is the person's");
         foreach (var choice in new[] { P.ChoiceAnswer, P.ChoiceProceed, P.ChoiceEscalate })
-            P.Serialize(P.ApplyHumanResponse(s, false, choice, Auto)).Should().Be(P.Serialize(s), choice);
+            StaysOpen(s, choice);
 
         // The person's answer settles it when nothing comes after it, on assumptions: nobody can tell that it covers the point.
         var answered = Asked(Incorporated(s, false));
@@ -214,7 +214,7 @@ public class DesktopRequirementsUntilAnsweredTests
 
         // An answer of a client that reads no marks changes nothing: the same wait stays open, for the person.
         foreach (var choice in new[] { P.ChoiceAnswer, P.ChoiceProceed, P.ChoiceEscalate })
-            P.Serialize(P.ApplyHumanResponse(s, false, choice, Auto)).Should().Be(P.Serialize(s), choice);
+            StaysOpen(s, choice);
 
         s = Asked(Incorporated(s, false, Person), "B?", "A?");
         Marked(s).Should().Equal(P.ChoiceAnswer, P.ChoiceEscalate);
@@ -267,6 +267,15 @@ public class DesktopRequirementsUntilAnsweredTests
         }
     }
 
+    /// <summary>An automatic answer leaves the wait as it is. Handing it over marks it as the person's, and nothing else.</summary>
+    private static void StaysOpen(DesktopRequirementsState s, string choice)
+    {
+        var after = P.ApplyHumanResponse(s, false, choice, Auto);
+        after.PendingWait!.PersonOnly.Should().Be(choice == P.ChoiceEscalate);
+        P.Serialize(after with { PendingWait = after.PendingWait with { PersonOnly = false } }).Should().Be(P.Serialize(s), choice);
+        P.Serialize(P.ApplyHumanResponse(after, false, choice, Auto)).Should().Be(P.Serialize(after));
+    }
+
     [TestCase(P.ChoiceEscalate)]
     [TestCase(P.ChoiceProceed)]
     public void An_automatic_choice_that_is_no_answer_leaves_the_questions_to_the_person(string choice)
@@ -276,7 +285,7 @@ public class DesktopRequirementsUntilAnsweredTests
         (s.IsTerminal, s.Stage, s.Assumed, s.PendingWait!.ReasonCode).Should().Be((false, P.Ask, false, "questions_unsettled"));
         s.PendingWait.WaitId.Should().NotBe(asked.PendingWait!.WaitId);
         s.PendingWait.Questions.Should().BeEquivalentTo(asked.PendingWait.Questions);
-        Marked(s).Should().Equal(P.ChoiceEscalate);
+        Marked(s).Should().BeEmpty("it is the person's now");
         P.ApplyHumanResponse(s, false, P.ChoiceAnswer, Person).Stage.Should().Be(P.Incorporate);
         P.ApplyHumanResponse(s, false, P.ChoiceEscalate, Person).Stage.Should().Be(P.Escalate);
     }
@@ -357,7 +366,7 @@ public class DesktopRequirementsUntilAnsweredTests
         => AutomaticAnswers.Mark(P.WorkflowId, new DesktopStepDirective
         {
             Kind = DesktopDirectiveKinds.AwaitHuman, StageId = s.Stage, WaitReasonCode = s.PendingWait!.ReasonCode, Options = s.PendingWait.Options, Assumed = s.PendingWait.Assumed,
-        }, null, s.PendingWait.AutomaticRound == true).Where(o => o.Orchestrator).Select(o => o.Id);
+        }, null, s.PendingWait.AutomaticRound == true, s.PendingWait.PersonOnly).Where(o => o.Orchestrator).Select(o => o.Id);
 
     private static string Verdict(string verdict) => Json(new RequirementsReceipt { Verdict = verdict });
     private static string NewQuestions(bool value) => Json(new RequirementsReceipt { NewQuestions = value });

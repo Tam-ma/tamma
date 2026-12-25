@@ -69,6 +69,7 @@ public class AutomaticAnswersTests
             var wait = Wait(kind, reason, action, options, expires);
             var marked = AutomaticAnswers.Mark(flow, wait, null, roundLeft);
             marked.Where(o => o.Orchestrator).Select(o => o.Id).Should().Equal(orchestrator.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            AutomaticAnswers.Mark(flow, wait, null, roundLeft, personOnly: true).Should().NotContain(o => o.Orchestrator);
             foreach (var option in marked)
             {
                 AutomaticAnswers.Allows(marked, AnsweredBy.Auto, option.Id).Should().Be(option.Orchestrator);
@@ -98,7 +99,7 @@ public class AutomaticAnswersTests
                 Kind = DesktopDirectiveKinds.AwaitHuman, StageId = "s", WaitId = wait.WaitId, WaitKind = wait.Kind, WaitReasonCode = wait.ReasonCode,
                 ActionKey = wait.ActionKey, Assumed = wait.Assumed, Options = wait.Options,
             };
-            foreach (var option in AutomaticAnswers.Mark(flow, directive, null, wait.AutomaticRound == true).Where(o => o.Orchestrator))
+            foreach (var option in AutomaticAnswers.Mark(flow, directive, null, wait.AutomaticRound == true, wait.PersonOnly).Where(o => o.Orchestrator))
             {
                 if ((flow, option.Id) == (Requirements, DesktopRequirementsPolicy.ChoiceApprove)) continue;
                 if ((flow, wait.ReasonCode, option.Id) == (Requirements, DesktopRequirementsPolicy.ReasonUnsettled, DesktopRequirementsPolicy.ChoiceEscalate))
