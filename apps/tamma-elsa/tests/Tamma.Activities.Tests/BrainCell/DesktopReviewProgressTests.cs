@@ -302,10 +302,10 @@ public class DesktopReviewProgressTests
     }
 
     [Test]
-    public void Continue_without_a_direction_asks_again()
+    public void An_automatic_continue_without_a_direction_asks_again()
     {
         var s = Decide(Stuck(), "person", Assess("sum_order", "wrong_results", "common", "major"));
-        s = P.ApplyHumanResponse(s, false, "retry", "  ");
+        s = P.ApplyHumanResponse(s, false, "retry", "  ", DesktopLoopSettle.ByOrchestrator);
         s.PendingWait!.Question.Should().StartWith("A direction needs text");
         s.Stage.Should().Be(P.SettleOrchestrator);
     }

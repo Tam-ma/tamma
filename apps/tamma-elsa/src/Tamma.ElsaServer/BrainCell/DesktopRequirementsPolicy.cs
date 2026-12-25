@@ -498,11 +498,15 @@ public static partial class DesktopRequirementsPolicy
     /// An automatic choice at <c>ask</c>, without a round limit. Null for an answer that may go on. Anything else leaves the
     /// questions to the person: skipping them is a decision only the person makes, and handing them over does not end the run.
     /// Where only the person decides, the same wait stays open. It is not refused: an older client would send it again for ever.
+    /// Handing it over is accepted once. After that no automatic answer is, or the same wait would come back unseen.
     /// </summary>
     private static DesktopRequirementsState? LeftToThePerson(DesktopRequirementsState s, string choice)
     {
-        if (s.PendingWait is { ReasonCode: ReasonUnsettled, AutomaticRound: false }) return s;
-        return choice == ChoiceAnswer ? null : PauseForAnswers(s with { Stalls = MaxStalls }, s.OpenQuestions, unsettled: true);
+        if (s.PendingWait is { ReasonCode: ReasonUnsettled, AutomaticRound: false } open)
+            return choice == ChoiceEscalate ? s with { PendingWait = open with { PersonOnly = true } } : s;
+        if (choice == ChoiceAnswer) return null;
+        var left = PauseForAnswers(s with { Stalls = MaxStalls }, s.OpenQuestions, unsettled: true);
+        return left with { PendingWait = left.PendingWait! with { PersonOnly = true } };
     }
 
     /// <summary>The answer at <c>ask</c> or <c>approve</c>, given by <paramref name="by"/>, or the wait's expiry.</summary>

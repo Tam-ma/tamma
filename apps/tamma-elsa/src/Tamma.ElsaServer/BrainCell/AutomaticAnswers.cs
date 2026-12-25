@@ -14,6 +14,9 @@ public static class AutomaticAnswers
     /// <summary>Set to <c>true</c> while the open wait has a round left that needs no person (<see cref="PendingHumanWait.AutomaticRound"/>).</summary>
     public const string RoundProperty = "Tamma:BrainCell:WaitAutomaticRound";
 
+    /// <summary>Set to <c>true</c> while the open wait is the person's alone (<see cref="PendingHumanWait.PersonOnly"/>).</summary>
+    public const string PersonOnlyProperty = "Tamma:BrainCell:WaitPersonOnly";
+
     /// <summary>Stopping the work is always the person's.</summary>
     public const string Abort = "abort";
 
@@ -28,11 +31,13 @@ public static class AutomaticAnswers
     /// <summary>The wait's options with the Orchestrator's marked. A wait that is not named here has none.</summary>
     /// <param name="assumptions">What the wait shows as assumed (<see cref="DesktopAssumptions.WaitProperty"/>).</param>
     /// <param name="roundLeft">One more round here needs no person (<see cref="RoundProperty"/>).</param>
-    public static IReadOnlyList<DesktopWaitOption> Mark(string? workflowId, DesktopStepDirective wait, IReadOnlyList<Assumption>? assumptions, bool roundLeft)
+    /// <param name="personOnly">None is the Orchestrator's any more (<see cref="PersonOnlyProperty"/>).</param>
+    public static IReadOnlyList<DesktopWaitOption> Mark(
+        string? workflowId, DesktopStepDirective wait, IReadOnlyList<Assumption>? assumptions, bool roundLeft, bool personOnly = false)
         => (wait.Options ?? Array.Empty<DesktopWaitOption>())
             // Of a disputed refusal the flow's routes say it, so the run marked them itself.
             .Select(o => workflowId == DesktopCodingPolicy.WorkflowId && wait.WaitReasonCode == DesktopCodingPolicy.RefusalDisputed ? o
-                : o with { Orchestrator = !IsAbort(o.Id) && MayPick(workflowId, wait, o.Id, assumptions, roundLeft) })
+                : o with { Orchestrator = !personOnly && !IsAbort(o.Id) && MayPick(workflowId, wait, o.Id, assumptions, roundLeft) })
             .ToList();
 
     private static bool MayPick(string? workflowId, DesktopStepDirective wait, string option, IReadOnlyList<Assumption>? assumptions, bool roundLeft)
@@ -42,7 +47,7 @@ public static class AutomaticAnswers
             {
                 (DesktopRequirementsPolicy.ReasonQuestions, DesktopRequirementsPolicy.ChoiceAnswer) => true,
                 (DesktopRequirementsPolicy.ReasonUnsettled, DesktopRequirementsPolicy.ChoiceAnswer) => roundLeft,
-                // Leaves it to the person; the run goes on. Always marked, so a client that reads the marks never sends an answer the person must give.
+                // Leaves it to the person, once; the run goes on. Always marked until then, so a client that reads the marks never sends an answer the person must give.
                 (DesktopRequirementsPolicy.ReasonUnsettled, DesktopRequirementsPolicy.ChoiceEscalate) => true,
                 ("requirements_review", DesktopRequirementsPolicy.ChoiceChange) => roundLeft,
                 ("requirements_review", DesktopRequirementsPolicy.ChoiceApprove) => !MayChangeExisting(wait, assumptions),
@@ -64,11 +69,13 @@ public static class AutomaticAnswers
     private static bool MayRetry(DesktopStepDirective wait, bool roundLeft)
         => roundLeft && wait.WaitReasonCode is ("blocked" or DesktopReviewProgress.StuckReason or DesktopReviewSettle.ReasonApproval);
 
-    /// <summary>Puts the open wait's round on the run, or takes it off. A property, so a flow version that knows nothing of it needs no change.</summary>
+    /// <summary>Puts on the run who may answer the open wait, or takes it off. A property, so a flow version that knows nothing of it needs no change.</summary>
     public static void SetOnWait(ActivityExecutionContext context, PendingHumanWait? wait)
     {
         if (wait?.AutomaticRound == true) context.WorkflowExecutionContext.Properties[RoundProperty] = "true";
         else context.WorkflowExecutionContext.Properties.Remove(RoundProperty);
+        if (wait?.PersonOnly == true) context.WorkflowExecutionContext.Properties[PersonOnlyProperty] = "true";
+        else context.WorkflowExecutionContext.Properties.Remove(PersonOnlyProperty);
     }
 
     /// <summary>True when the answer that resumed the run is not the person's and its client declared <c>marked_answers</c>. An older client's answers count as before.</summary>

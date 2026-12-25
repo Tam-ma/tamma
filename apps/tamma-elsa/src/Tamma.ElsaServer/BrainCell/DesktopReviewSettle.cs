@@ -222,6 +222,10 @@ public sealed record ReviewSettle
     /// <summary>A stuck loop's risk assessment and decision details (null for a capped review).</summary>
     public LoopDecision? Loop { get; init; }
 
+    /// <summary>Automatic answers to a stuck loop's wait that brought no direction, in a row.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int EmptyAnswers { get; init; }
+
     [JsonIgnore] public bool IsDecided => DecidedBy is not null;
 }
 

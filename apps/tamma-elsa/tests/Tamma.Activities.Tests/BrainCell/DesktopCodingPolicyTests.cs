@@ -385,10 +385,10 @@ public class DesktopCodingPolicyTests
     }
 
     [Test]
-    public void Retry_without_a_root_cause_asks_again()
+    public void An_automatic_retry_without_a_root_cause_asks_again()
     {
         var s = FailGreen(AtGreen(Start(protocol: "v2")), 3);
-        var again = P.ApplyHumanResponse(s, false, "retry", "  ");
+        var again = P.ApplyHumanResponse(s, false, "retry", "  ", DesktopLoopSettle.ByOrchestrator);
         again.PendingWait!.ReasonCode.Should().Be("needs_debug");
         again.PendingWait.WaitId.Should().NotBe(s.PendingWait!.WaitId);
         again.PendingWait.Question.Should().StartWith("A retry needs the root cause");

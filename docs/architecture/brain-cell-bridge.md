@@ -282,7 +282,9 @@ and `parent_cancelled` on a child its parent's cancel ended.
   counts it as `halted`. A storage error while cancelling a child fails the parent's cancel
   before the parent is marked, so a retry walks the children again.
 - **Fan-in:** a cancelled child ends with outcome `halted`. Its parent stays at fan-in; the client
-  reports the child as `halted`, and the parent escalates `child_not_completed`. Claiming
+  reports the child as `halted`, and the parent (v2) halts with `cancelled` and the child's message,
+  which says who cancelled it. The same holds when a child ended by "Cancel the run" at its own
+  question. A child that halted for another reason still ends the parent with `child_not_completed`. Claiming
   another outcome for it is `409 child_outcome_mismatch`.
 - **Locks:** a child cancel takes only the child's lock. A parent cancel takes the parent's, then
   each child's, so the order is always parent → child.
@@ -390,10 +392,16 @@ Then an `auto` answer for any other option, or an answer without `answered_by`, 
 
 | Flow | Options the Orchestrator may pick |
 |---|---|
-| `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow allows (`maxChangeRounds`, else its question rounds, 3 by default); `approve` only when no assumption may change existing behaviour. At `questions_unsettled` (engine 25): `escalate`, which leaves the question to the person and does not end the run, and `answer` while automatic answers still get somewhere. An answer there without `answered_by` is `400 approval_requires_user` for every client |
+| `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow allows (`maxChangeRounds`, else its question rounds, 3 by default); `approve` only when no assumption may change existing behaviour. At `questions_unsettled` (engine 25): `escalate`, which leaves the question to the person and does not end the run (once: after it no option is marked, and an `auto` answer is `400 approval_requires_user` for every client), and `answer` while automatic answers still get somewhere. An answer there without `answered_by` is `400 approval_requires_user` for every client |
 | `desktop-coding` | the marked outcomes at `refusal_disputed`; `retry` at `needs_debug`, once at a `blocked` stage, and in a stuck self-review whose one extra round is not used up |
 | `desktop-debug` | `answer`, `proceed`, `no_repro`, and `retry` once at a `blocked` stage and in a stuck fix review whose one extra round is not used up |
 | `desktop-issue-cycle`, `desktop-subtask`, `desktop-triage` | none |
+
+An automatic `retry` that brings nothing new is asked again once: one without `answer` at `needs_debug` or in a stuck review, or at
+`needs_debug` the same `answer` as before. The second one in a row makes the question the person's, and no option is marked any more.
+A person's `retry` needs no `answer`: the run goes on, and the next step is told that the person's words may be in the thread on that
+computer. A missing `answered_by` does not count as the person. In `desktop-debug` the text of an answer is dropped, as everywhere in that flow; the
+run is only told that a direction was given.
 
 Everywhere else `retry` and `more_info` start the attempts or rounds over, so they are the person's: `retries_exhausted`,
 `same_result_after_answer`, `step_failed`, `evidence_missing`, `fix_rejected`, `fix_masks_symptom`, `round_cap_reached`,
@@ -673,7 +681,7 @@ counts and the hash from the test process and the files on disk, not from the mo
 report `tests_written: 0` when the findings change no behaviour. A `null` document entry is
 refused (`400`). The `action_outcome` of a commit is kept: `needs_approval` or `denied` escalates
 the run (`action_needs_approval`, `action_denied`). When green or verify measures 3 failures, a v2 root pauses with `await_human` reason
-`needs_debug` (`retry` with the root cause as `answer`, or `abort`; an empty answer is asked again); a child or v1 run escalates
+`needs_debug` (`retry` with the root cause as `answer`, or `abort`; an empty answer that is not the person's is asked again); a child or v1 run escalates
 with `needs_debug`. `desktop-debug` runs only as a root today, so Desktop can start it for the
 failing task and answer `retry` with the root cause it documents. Once `desktop-debug` runs as a
 child (registered in `ChildWorkflows`), a coding root starts it directly instead.

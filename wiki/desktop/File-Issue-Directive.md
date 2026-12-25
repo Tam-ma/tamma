@@ -53,7 +53,8 @@ After the deferral is decided, the next step is `stage_id: "file_issue"` (role o
 - `action_outcome: needs_approval`: the cell asks the person ("File the issue …?", options `approve` | `skip`). `approve` sends the step again; `skip`: not filed (`skipped`); expiry: not filed (`approval_expired`). Any other answer asks again, so a typo is never a skip. A child run cannot ask: not filed (`cannot_ask`). A second `needs_approval` after the person approved: not filed (`denied`).
 - `action_outcome: denied`: not filed (`denied`, by the client).
 - `status: blocked` with the note `unsupported`: not filed (`unsupported`).
-- Anything else (failed, expired): not filed (`failed`). `done` without a valid `filed_issue` (number, a known `doc_location`, an http(s) url): not filed (`invalid_receipt`).
+- The step was not finished in time: not filed (`timed_out`).
+- Anything else: not filed (`failed`). `done` without a valid `filed_issue` (number, a known `doc_location`, an http(s) url): not filed (`invalid_receipt`).
 
 Filed or not, the run goes on: `desktop-coding` and `desktop-debug` complete; the issue cycle goes on to `accept` or delivery. The work is done either way; only the issue is missing.
 
@@ -77,7 +78,7 @@ The `complete` body carries `deferral`:
 }
 ```
 
-Not filed: `"filed": false`, `"not_filed_reason": "unsupported" | "denied" | "skipped" | "approval_expired" | "cannot_ask" | "failed" | "invalid_receipt"`, no issue fields, no `follow_up`, and the summary says it loudly: `Deferred as tech debt, not filed (unsupported). Fix next was chosen, but no follow-up run can start without an issue.` The run's message ends with the same summary. `reused: true` appears only when an existing issue was reused.
+Not filed: `"filed": false`, `"not_filed_reason": "unsupported" | "denied" | "skipped" | "approval_expired" | "cannot_ask" | "timed_out" | "failed" | "invalid_receipt"`, no issue fields, no `follow_up`, and the summary says it loudly and names the issue, so the person can file it: `Deferred as tech debt, not filed (unsupported). The issue would have been: "Tech debt: self-review findings sum_order in "Sort rows"". Fix next was chosen, but no follow-up run can start without an issue.` The run's message ends with the same summary. `reused: true` appears only when an existing issue was reused.
 
 ## Fix next: the follow-up run
 
