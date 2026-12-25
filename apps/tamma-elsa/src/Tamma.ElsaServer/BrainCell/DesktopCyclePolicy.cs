@@ -55,6 +55,10 @@ public sealed record PendingHumanWait
     /// <summary>Nothing here is for an automatic answer any more: the Orchestrator handed it over, or had nothing new to say (<see cref="AutomaticAnswers"/>).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool PersonOnly { get; init; }
+
+    /// <summary>The Orchestrator chose to hand it to the person (<see cref="AutomaticAnswers.HandOver"/>). Then no client answers it without one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HandedOver { get; init; }
 }
 
 /// <summary>
@@ -1242,6 +1246,7 @@ public static class DesktopCyclePolicy
         string by = DesktopLoopSettle.ByPerson)
     {
         if (s.IsTerminal) return s;
+        if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed) return s with { PendingWait = handed };
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
         {
             var (after, again, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.HumanWaitTimeoutSeconds);

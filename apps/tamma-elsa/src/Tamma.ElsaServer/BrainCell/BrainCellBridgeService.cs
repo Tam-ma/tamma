@@ -1195,6 +1195,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
             if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode) && request.AnsweredBy != AnsweredBy.User)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
+            // Once the Orchestrator handed a question over, only the person answers it. An older client says "auto", so it can say "user".
+            if (!isCatalog && request.AnsweredBy != AnsweredBy.User && PropString(state, AutomaticAnswers.HandedOverProperty) == "true")
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             // Whether the person or the Orchestrator goes on decides who is asked next, so here the client has to say. Without it
             // the same wait would come back for ever. Once the Orchestrator handed it over it is the person's, for every client.
             if (!isCatalog && workflowId == DesktopRequirementsPolicy.WorkflowId && directive.WaitReasonCode == DesktopRequirementsPolicy.ReasonUnsettled

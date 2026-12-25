@@ -17,8 +17,25 @@ public static class AutomaticAnswers
     /// <summary>Set to <c>true</c> while the open wait is the person's alone (<see cref="PendingHumanWait.PersonOnly"/>).</summary>
     public const string PersonOnlyProperty = "Tamma:BrainCell:WaitPersonOnly";
 
+    /// <summary>Set to <c>true</c> while the open wait was handed to the person (<see cref="PendingHumanWait.HandedOver"/>): only an explicit person answers it, for every client.</summary>
+    public const string HandedOverProperty = "Tamma:BrainCell:WaitHandedOver";
+
     /// <summary>Stopping the work is always the person's.</summary>
     public const string Abort = "abort";
+
+    /// <summary>"Hand it to a person". From the person it ends the run; from the Orchestrator it is the question that changes hands (<see cref="HandOver"/>).</summary>
+    public const string Escalate = "escalate";
+
+    /// <summary>
+    /// The same wait, now the person's alone, when the Orchestrator chose to hand it over; null for any other answer. The run
+    /// does not end: nobody but the Orchestrator has seen the question yet. An answer without an author is not the
+    /// Orchestrator's: an older client may leave it out for a person who wants the run to stop.
+    /// </summary>
+    public static PendingHumanWait? HandOver(PendingHumanWait? wait, bool timedOut, string? choice, string by)
+        => !timedOut && by == DesktopLoopSettle.ByOrchestrator && IsEscalate(choice) && wait?.Options.Any(o => IsEscalate(o.Id)) == true
+            ? wait with { PersonOnly = true, HandedOver = true } : null;
+
+    private static bool IsEscalate(string? choice) => string.Equals(choice?.Trim(), Escalate, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True when <paramref name="by"/> may pick <paramref name="choice"/>. A missing author is not a person.</summary>
     public static bool Allows(IEnumerable<DesktopWaitOption>? options, AnsweredBy? by, string choice)
@@ -28,7 +45,10 @@ public static class AutomaticAnswers
 
     public static bool IsAbort(string choice) => string.Equals(choice, Abort, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The wait's options with the Orchestrator's marked. A wait that is not named here has none.</summary>
+    /// <summary>
+    /// The wait's options with the Orchestrator's marked. A wait that is not named here has none but <see cref="Escalate"/>,
+    /// which is always there until the person has it, so a client that reads the marks never sends an answer the person must give.
+    /// </summary>
     /// <param name="assumptions">What the wait shows as assumed (<see cref="DesktopAssumptions.WaitProperty"/>).</param>
     /// <param name="roundLeft">One more round here needs no person (<see cref="RoundProperty"/>).</param>
     /// <param name="personOnly">None is the Orchestrator's any more (<see cref="PersonOnlyProperty"/>).</param>
@@ -37,7 +57,7 @@ public static class AutomaticAnswers
         => (wait.Options ?? Array.Empty<DesktopWaitOption>())
             // Of a disputed refusal the flow's routes say it, so the run marked them itself.
             .Select(o => workflowId == DesktopCodingPolicy.WorkflowId && wait.WaitReasonCode == DesktopCodingPolicy.RefusalDisputed ? o
-                : o with { Orchestrator = !personOnly && !IsAbort(o.Id) && MayPick(workflowId, wait, o.Id, assumptions, roundLeft) })
+                : o with { Orchestrator = !personOnly && !IsAbort(o.Id) && (IsEscalate(o.Id) || MayPick(workflowId, wait, o.Id, assumptions, roundLeft)) })
             .ToList();
 
     private static bool MayPick(string? workflowId, DesktopStepDirective wait, string option, IReadOnlyList<Assumption>? assumptions, bool roundLeft)
@@ -47,8 +67,6 @@ public static class AutomaticAnswers
             {
                 (DesktopRequirementsPolicy.ReasonQuestions, DesktopRequirementsPolicy.ChoiceAnswer) => true,
                 (DesktopRequirementsPolicy.ReasonUnsettled, DesktopRequirementsPolicy.ChoiceAnswer) => roundLeft,
-                // Leaves it to the person, once; the run goes on. Always marked until then, so a client that reads the marks never sends an answer the person must give.
-                (DesktopRequirementsPolicy.ReasonUnsettled, DesktopRequirementsPolicy.ChoiceEscalate) => true,
                 ("requirements_review", DesktopRequirementsPolicy.ChoiceChange) => roundLeft,
                 ("requirements_review", DesktopRequirementsPolicy.ChoiceApprove) => !MayChangeExisting(wait, assumptions),
                 _ => false,
@@ -76,6 +94,8 @@ public static class AutomaticAnswers
         else context.WorkflowExecutionContext.Properties.Remove(RoundProperty);
         if (wait?.PersonOnly == true) context.WorkflowExecutionContext.Properties[PersonOnlyProperty] = "true";
         else context.WorkflowExecutionContext.Properties.Remove(PersonOnlyProperty);
+        if (wait?.HandedOver == true) context.WorkflowExecutionContext.Properties[HandedOverProperty] = "true";
+        else context.WorkflowExecutionContext.Properties.Remove(HandedOverProperty);
     }
 
     /// <summary>True when the answer that resumed the run is not the person's and its client declared <c>marked_answers</c>. An older client's answers count as before.</summary>

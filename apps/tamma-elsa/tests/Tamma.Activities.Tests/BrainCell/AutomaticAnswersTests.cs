@@ -18,7 +18,7 @@ public class AutomaticAnswersTests
     // is left that needs no person, and the ones it may pick when none is.
     private static readonly object[][] Waits =
     {
-        new object[] { Requirements, "question", "clarifying_questions", "", "answer proceed escalate", "answer", "answer" },
+        new object[] { Requirements, "question", "clarifying_questions", "", "answer proceed escalate", "answer escalate", "answer escalate" },
         new object[] { Requirements, "plan_decision", "requirements_review", "doc.accept.acceptance_criteria", "approve change", "approve change", "approve" },
         new object[] { Requirements, "escalation", "step_failed", "", "retry abort", "", "" },
         new object[] { Coding, "escalation", "needs_debug", "", "retry abort", "retry", "retry" },
@@ -31,12 +31,12 @@ public class AutomaticAnswersTests
         new object[] { Coding, "escalation", DesktopCodingPolicy.RedTestsEdited, "", "restore_red_tests approve_red_edit abort", "", "" },
         new object[] { Coding, "escalation", DesktopReviewProgress.StuckReason, "", "retry known_issue tech_debt abort", "retry", "" },
         new object[] { Coding, "escalation", DesktopReviewProgress.RoundCapReason, "", "retry known_issue tech_debt abort", "", "" },
-        new object[] { Coding, "escalation", DesktopReviewSettle.ReasonPerson, "", "accept revise escalate", "", "" },
-        new object[] { Coding, "action_approval", DesktopReviewSettle.ReasonApproval, "review.settle.revise", "approve retry revise known_issue tech_debt escalate abort", "retry", "" },
+        new object[] { Coding, "escalation", DesktopReviewSettle.ReasonPerson, "", "accept revise escalate", "escalate", "escalate" },
+        new object[] { Coding, "action_approval", DesktopReviewSettle.ReasonApproval, "review.settle.revise", "approve retry revise known_issue tech_debt escalate abort", "retry escalate", "escalate" },
         new object[] { Coding, "action_approval", "action_approval_required", DesktopFileIssue.ActionKey, "approve skip", "", "" },
-        new object[] { Debug, "question", "clarifying_questions", "", "answer proceed escalate", "answer proceed", "answer proceed" },
-        new object[] { Debug, "escalation", "not_reproduced", "", "more_info no_repro escalate", "no_repro", "no_repro" },
-        new object[] { Debug, "escalation", "no_root_cause", "", "more_info escalate", "", "" },
+        new object[] { Debug, "question", "clarifying_questions", "", "answer proceed escalate", "answer proceed escalate", "answer proceed escalate" },
+        new object[] { Debug, "escalation", "not_reproduced", "", "more_info no_repro escalate", "no_repro escalate", "no_repro escalate" },
+        new object[] { Debug, "escalation", "no_root_cause", "", "more_info escalate", "escalate", "escalate" },
         new object[] { Debug, "escalation", "blocked", "", "retry abort", "retry", "" },
         new object[] { Debug, "escalation", "step_failed", "", "retry abort", "", "" },
         new object[] { Debug, "escalation", "evidence_missing", "", "retry abort", "", "" },
@@ -104,7 +104,7 @@ public class AutomaticAnswersTests
             foreach (var option in AutomaticAnswers.Mark(flow, directive, null, wait.AutomaticRound == true, wait.PersonOnly).Where(o => o.Orchestrator))
             {
                 if ((flow, option.Id) == (Requirements, DesktopRequirementsPolicy.ChoiceApprove)) continue;
-                if ((flow, wait.ReasonCode, option.Id) == (Requirements, DesktopRequirementsPolicy.ReasonUnsettled, DesktopRequirementsPolicy.ChoiceEscalate))
+                if (option.Id == AutomaticAnswers.Escalate)
                 {
                     answer(option.Id).Should().BeNull("it leaves the question to the person, and the run goes on");
                     continue;
@@ -115,6 +115,24 @@ public class AutomaticAnswersTests
                 answer(option.Id).Should().BeNull(because);
             }
         }
+    }
+
+    /// <summary>From the Orchestrator the same wait stays open for the person. From anybody else it is an answer, as it always was.</summary>
+    [Test]
+    public void An_automatic_escalate_hands_the_question_over_and_nobody_elses_does()
+    {
+        var waits = RealWaits().Select(w => w.Wait).Where(w => w.Options.Any(o => o.Id == AutomaticAnswers.Escalate)).ToList();
+        waits.Should().HaveCountGreaterThan(8);
+        foreach (var wait in waits)
+        {
+            AutomaticAnswers.HandOver(wait, false, " Escalate ", DesktopLoopSettle.ByOrchestrator)
+                .Should().BeEquivalentTo(wait with { PersonOnly = true, HandedOver = true });
+            AutomaticAnswers.HandOver(wait, true, "escalate", DesktopLoopSettle.ByOrchestrator).Should().BeNull("it expired");
+            foreach (var by in new[] { DesktopLoopSettle.ByPerson, DesktopLoopSettle.ByUnknown })
+                AutomaticAnswers.HandOver(wait, false, "escalate", by).Should().BeNull(by);
+        }
+        var without = RealWaits().Select(w => w.Wait).First(w => w.Options.All(o => o.Id != AutomaticAnswers.Escalate));
+        AutomaticAnswers.HandOver(without, false, "escalate", DesktopLoopSettle.ByOrchestrator).Should().BeNull("the wait does not offer it");
     }
 
     /// <summary>A new place that builds a wait has to be added to <see cref="RealWaits"/>.</summary>

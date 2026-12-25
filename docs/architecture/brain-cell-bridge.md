@@ -470,10 +470,18 @@ Then an `auto` answer for any other option, or an answer without `answered_by`, 
 
 | Flow | Options the Orchestrator may pick |
 |---|---|
-| `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow allows (`maxChangeRounds`, else its question rounds, 3 by default); `approve` only when no assumption may change existing behaviour. At `questions_unsettled` (engine 25): `escalate`, which leaves the question to the person and does not end the run (once: after it no option is marked, and an `auto` answer is `400 approval_requires_user` for every client), and `answer` while automatic answers still get somewhere. An answer there without `answered_by` is `400 approval_requires_user` for every client |
+| `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow allows (`maxChangeRounds`, else its question rounds, 3 by default); `approve` only when no assumption may change existing behaviour. At `questions_unsettled` (engine 25): `answer` while automatic answers still get somewhere. An answer there without `answered_by` is `400 approval_requires_user` for every client |
 | `desktop-coding` | the marked outcomes at `refusal_disputed`; `retry` at `needs_debug`, once at a `blocked` stage, and in a stuck self-review whose one extra round is not used up |
 | `desktop-debug` | `answer`, `proceed`, `no_repro`, and `retry` once at a `blocked` stage and in a stuck fix review whose one extra round is not used up |
 | `desktop-issue-cycle`, `desktop-subtask`, `desktop-triage` | none |
+| each coded flow | `escalate` wherever the wait has it: it hands the question to the person (see below) |
+
+`escalate` from the Orchestrator (`answered_by: "auto"`) does not end the run, for any client: the same wait stays open and is the
+person's. No option is marked any more, and any answer but the person's (`answered_by: "user"`) is `400 approval_requires_user`. In
+a requirements run with `untilAnswered`, questions that were not the person's yet come back as `questions_unsettled` with a new `wait_id`. From the
+person, or without `answered_by`, `escalate` stops the run, as before. In a catalog flow a choice that ends the run is never the
+Orchestrator's, so there the client shows the question to the person and sends nothing. `needs-human` in `desktop-triage` is another
+thing: it labels the issue for a person and finishes.
 
 An automatic `retry` that brings nothing new is asked again once: one without `answer` at `needs_debug` or in a stuck review, or at
 `needs_debug` the same `answer` as before. The second one in a row makes the question the person's, and no option is marked any more.
@@ -500,8 +508,8 @@ with or without `marked_answers`: any other automatic answer, and one without `a
 So no automatic answer gets a run past its limits, stops it, approves or declines an action, or finishes work as done with open findings.
 A deadline changes none of this: when it passes, the wait takes its own expiry path.
 
-A client without `marked_answers` gets no marks, and these waits take the answers they always took. One rule
-holds for every client: the `desktop-issue-cycle` questions `unverified_change` and `same_result_after_answer`, and the
+A client without `marked_answers` gets no marks, and these waits take the answers they always took, except that an automatic `escalate`
+hands over, as above. One more rule holds for every client: the `desktop-issue-cycle` questions `unverified_change` and `same_result_after_answer`, and the
 `desktop-coding` question `red_tests_edited`, take only `answered_by: user`. The question `refusal_disputed` always has
 its marks, and they always hold.
 

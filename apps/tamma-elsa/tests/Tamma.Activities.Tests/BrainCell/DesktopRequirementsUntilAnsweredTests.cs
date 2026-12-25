@@ -206,7 +206,7 @@ public class DesktopRequirementsUntilAnsweredTests
     public void The_orchestrator_decides_once_when_a_question_comes_back()
     {
         var s = Asked(Start(), "A?", "B?");
-        Marked(s).Should().Equal(P.ChoiceAnswer);
+        Marked(s).Should().Equal(P.ChoiceAnswer, P.ChoiceEscalate);
         s = Asked(Incorporated(s, false, Auto), "B?");
         Marked(s).Should().Equal(P.ChoiceAnswer, P.ChoiceEscalate);
         s = Asked(Incorporated(s, true, Auto), "B?");
@@ -227,7 +227,7 @@ public class DesktopRequirementsUntilAnsweredTests
     {
         var s = Asked(Start(), "A?");
         s = Asked(Incorporated(s, newQuestions, Auto), "A, that is?");
-        Marked(s).Should().Equal(P.ChoiceAnswer);
+        Marked(s).Should().Equal(P.ChoiceAnswer, P.ChoiceEscalate);
         s = Asked(Incorporated(s, newQuestions, Auto), "So, A?");
         (s.PendingWait!.ReasonCode, s.PendingWait.Questions!.Single().Text).Should().Be(("questions_unsettled", "So, A?"));
         Marked(s).Should().Equal(P.ChoiceEscalate);
@@ -242,7 +242,7 @@ public class DesktopRequirementsUntilAnsweredTests
         for (var left = 5; left >= 1; left--)
         {
             s = Asked(s, Enumerable.Range(1, left).Select(i => $"Question {left} {i}?").ToArray());
-            Marked(s).Should().Equal(P.ChoiceAnswer);
+            Marked(s).Should().Equal(P.ChoiceAnswer, P.ChoiceEscalate);
             s = Incorporated(s, true, Auto);
         }
     }
@@ -337,7 +337,10 @@ public class DesktopRequirementsUntilAnsweredTests
 
         var s = Asked(Incorporated(Asked(P.Initial(), "A?", "B?"), true), "B?");
         (s.Stage, s.Assumed, s.AssumptionReason).Should().Be((P.Write, true, "no_new_questions"));
-        P.ApplyHumanResponse(Asked(P.Initial(), "A?"), false, P.ChoiceEscalate, Auto).Stage.Should().Be(P.Escalate);
+        var asked = Asked(P.Initial(), "A?");
+        var handed = P.ApplyHumanResponse(asked, false, P.ChoiceEscalate, Auto);
+        (handed.IsTerminal, handed.PendingWait!.WaitId, handed.PendingWait.HandedOver).Should().Be((false, asked.PendingWait!.WaitId, true));
+        P.ApplyHumanResponse(handed, false, P.ChoiceEscalate, Person).Stage.Should().Be(P.Escalate);
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
