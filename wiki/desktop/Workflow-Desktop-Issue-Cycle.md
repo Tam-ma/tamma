@@ -24,9 +24,9 @@ The push, pull-request and merge stages run with protocol v2. A v1 run completes
 | `implement` | — (code task) or implementer | balanced | 3 | A code task runs [Desktop Coding](Workflow-Desktop-Coding) as a child (see below). A non-code task (docs, chore) implements the plan with tests, then commits (up to 60 turns). |
 | `verify` | tester | balanced | 3 | Run build, tests and lint, and report each |
 | `repair` | repairer | balanced | 3 (shared with `verify`) | Fix the reported failures without weakening tests, then commit (up to 40 turns) |
-| `sync` | implementer | balanced | 3 (shared with `verify`) | Merge the base into the branch. Escalate conflicts in migrations or CI configuration. |
+| `sync` | implementer | balanced | 3 | Merge the base into the branch. Escalate conflicts in migrations or CI configuration. |
 | `review` | reviewer | frontier | 2 | Review the change against the issue and plan, then approve or list changes |
-| `accept` | tester, then reviewer | frontier | 2 (shared with `review`) | Final acceptance: mark each acceptance criterion met, unmet or untested, then decide. See below |
+| `accept` | tester, then reviewer | frontier | 2 | Final acceptance: mark each acceptance criterion met, unmet or untested, then decide. See below |
 | `push`, `open_pull_request`, `merge` | orchestrator | fast | 1 each | Perform the Git action allowed by the client's policy and report the outcome |
 
 The step text, checks and tool lists are in `DesktopCyclePolicy.StepFor` (`DesktopCyclePolicy.cs:255`).
@@ -84,7 +84,7 @@ Desktop sends the status and the four `acceptance` counts (`criteria`, `met`, `u
 | `succeeded`, criteria > 0, all met | Delivery (v2) or completion (v1) |
 | `succeeded` with any unmet or untested | Treated as `NeedsRevision` |
 | `succeeded` with no counts or 0 criteria | Treated as `Blocked`: with no criteria a person decides |
-| `NeedsRevision` (gaps) | Back to `implement`. The brief says to fix the gaps in `acceptance.json`. Spends the `review` budget, shared with review rework |
+| `NeedsRevision` (gaps) | Back to `implement`. The brief says to fix the gaps in `acceptance.json`. Spends the `accept` budget (on v1 it is shared with `review`) |
 | `Blocked`, or out of attempts again after a re-plan | v2: pauses with **send back / stop**. When the reviewer is unsure and the counts show every criterion met, the user can also choose **accept**. v1: escalates |
 
 
@@ -109,7 +109,8 @@ On a v2 root the cycle never ends unfinished work on its own. The numbers in the
 2. When the same stage has used its attempts, the cycle goes back to `plan`. The plan brief says which stage kept failing and quotes the last result. All attempt counts start over, and a plan decision (`plan-approval`) is asked again. A new plan cannot fix a failing `plan` step or a failing delivery action (`push`, `open_pull_request`, `merge`), so those skip this step and ask the person.
 3. When a stage runs out of attempts again after that re-plan, the cycle asks the person: `await_human`, kind `escalation`, reason `retries_exhausted` or `step_failed`, with the stage and the last result in the question. The choices are `retry` (continue, with the answer in the next brief; after a moving base the cycle verifies first) and `abort` (stop this work). After `retry` the counts start over, and the next time a stage is stuck the cycle re-plans first again.
 4. `Blocked` asks the person the same way (reason `blocked`), every time. There is no limit on how often the person is asked.
-5. A moving base branch (`sync` keeps reporting `changed`) follows the same steps 2 and 3.
+5. A moving base branch (`sync` keeps reporting `changed`) follows the same steps 2 and 3, with a count of its own.
+6. A stage that passed starts its own count over, so failures that were each fixed do not add up to a re-plan. Each count belongs to one stage (`repair` counts with `verify`), so work that goes round between stages still runs out: a passing review does not clear acceptance gaps, and a passing verification does not clear a base that keeps moving. A run that was open before this rule goes on as it began.
 
 The only ends are:
 
@@ -128,10 +129,24 @@ A v2 root can pause for a plan decision, action approval, or guidance on an esca
 A run can stop after its change was verified and reviewed, and its checkout can then be deleted or get a new commit. The client does not deliver that change. It answers `push`, `open_pull_request` or `merge` with `status: needs_revision`, and the cycle (engine 20 and later):
 
 1. goes back to `verify`, then through `sync`, `review` and `accept` as usual, and starts delivery again at `push`;
-2. counts it on the attempts that `verify`, `repair` and `sync` share;
+2. counts it, with as many attempts as `verify` has. A verification that passes does not give them back;
 3. forgets what was decided about the earlier content: an approval of the action, an acceptance by a person, and a pull request that was opened with it.
 
 When those attempts run out, it asks the person with the reason `unverified_change`. `retry` verifies first; `abort` stops the work. Only a person answers this question, or the one with the reason `same_result_after_answer`, because an answer starts the attempts over: anything but `answered_by: user` is refused with `400 approval_requires_user`. A delivery that `failed` keeps its own attempts and is tried again.
+
+### A denied commit
+
+When the commit of `implement` or `repair` is denied, by the person's rules, at the approval, or in the coding child, a v2 root asks: kind `action_approval`, action `commit`, reason `action_denied`. The work is kept. Only the person may answer, whatever the client declares:
+
+| Option | What happens |
+|---|---|
+| `approve` | The step runs again, told to commit the work as it is. For a code task the cycle does this itself, without a new coding run, and goes on with `verify`. |
+| `retry` | The step runs again with the person's answer. The attempt counts start over. |
+| `abort` | The run ends with `not_delivered`. The work stays on the branch's checkout. |
+
+A `desktop-subtask` or v1 run cannot ask and keeps its end.
+
+### Denied delivery
 
 A denied or skipped push or pull request falls back to local merge. If the merge is denied and a pull request is already open, the cycle completes with that delivery. If no pull request was opened, it returns `not_delivered`.
 

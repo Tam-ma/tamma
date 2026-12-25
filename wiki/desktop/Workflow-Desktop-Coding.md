@@ -64,7 +64,7 @@ The run pauses with `await_human`, kind `escalation`, reason `red_tests_edited`,
 | Option | What happens |
 |---|---|
 | `restore_red_tests` | The tests go back to how red wrote them, and green runs again with its attempts started over. |
-| `approve_red_edit` | The change is accepted without a second review: its hash becomes the red tests and `red_tests_changed` is set. The run goes on to refactor, or to verify when the refactor is done. Any other hash is treated as a new change and is reviewed again. The refusals before it no longer count; measured failures still do. |
+| `approve_red_edit` | The change is accepted without a second review: its hash becomes the red tests and `red_tests_changed` is set. The run goes on to refactor, or to verify when the refactor is done. Any other hash is treated as a new change and is reviewed again. When green then counts, all its counts start over. |
 | `abort` | The run stops (`red_tests_edited`). |
 
 A child run, a v1 run and a client that does not send the value keep the usual path: back to green, and a settle on the last attempt.
@@ -74,7 +74,7 @@ A child run, a v1 run and a client that does not send the value keep the usual p
 From engine 21 a bug leads to debugging and a refusal does not. The two have a count each, both limited by `MaxGreenAttempts` (default 3).
 
 - **Measured failure:** the client's own run shows it. `tests_passed` is `false` at green or verify, or verify reports a checklist item other than `lint` as `failed`. The debug run and the `needs_debug` question get only these.
-- **Refusal:** every other result of green, verify or `red_review` that is not accepted. Changed red tests, missing evidence, a missing hash, a rejected change to the red tests, only lint failing, or a `failed` reply with no measured failure.
+- **Refusal:** every other result of green, verify or `red_review` that is not accepted. Changed red tests, missing evidence, a missing hash, a rejected change to the red tests, or a `failed` reply with no measured failure. Only lint failing at verify is one too for a dispute; its count is [the problem's](#a-failed-verification).
 
 When the refusals are used up:
 
@@ -84,6 +84,18 @@ When the refusals are used up:
 - **A child or a v1 run** cannot ask. It ends with `red_tests_edited`, `retries_exhausted` or `blocked`, and none of them says that the tests failed.
 
 A run from before engine 21 had one count for both. What it counted stays with the refusals, so it starts no debug run.
+
+### A failed verification
+
+On v2, for a run that started with this rule (an open run goes on as it began):
+
+- **It goes to the developer.** `green` gets the failed checks, the problem ids and the summary of the output that verify reported. Then verify runs again. Missing evidence alone, with nothing failed, asks verify for it again.
+- **It runs again without a change only once,** and only when verify reports `coding.fail_reason: environment`: the machine or the network failed, not the code. That costs no attempt. When it fails again, it goes to the developer.
+- **It is counted per problem.** Verify names each problem in `review_issues` with an id that stays the same. Without ids, the failed check is the problem. The same problem `MaxGreenAttempts` times (default 3), or `MaxReviewRounds` failed verifications in a row (default 10), is no progress: the [debug hand-off](#failures-and-the-debug-hand-off), with that fact in the question. The Orchestrator may answer it when it has the authority, otherwise the person. When verify never says what failed, or only lint fails, there is no bug to find: the run asks `retries_exhausted` instead.
+
+### A pass starts the count over
+
+On v2, a stage that passed starts its own count over, so failures that were each fixed do not add up to a new design. `green` and its measured failures are cleared when green counts, not when it leads to a review of a test change. A verification that passes clears what it and green counted, and the debug rounds before it. A problem that verify named keeps its count, because one that comes back after a pass was not fixed.
 
 ### A refusal can be disputed
 
@@ -119,14 +131,14 @@ Every code and rule: [the bridge document](https://github.com/Tam-ma/tamma/blob/
 
 The Desktop version of `tdd-with-debug-retry`:
 
-- Measured failures at green and verify (which goes back to green) share one budget: `MaxGreenAttempts`, default 3 (the third failure ends it), set by the flow definition. Refusals have [their own](#a-refusal-is-not-debugged). After a verify failure, green goes straight back to verify, because the refactor already ran.
+- Measured failures at green have a budget: `MaxGreenAttempts`, default 3 (the third in a row ends it), set by the flow definition. Verify counts [per problem](#a-failed-verification); on v1 it shares green's budget. Refusals have [their own](#a-refusal-is-not-debugged). After a verify failure, green goes straight back to verify, because the refactor already ran.
 - When the measured failures use it up:
   - **Root run, with `desktop-debug` registered as a child workflow in the cell:** a `desktop-debug` child runs. When it completes, green runs again with the root cause, and both counts start over. A debug child that does not complete spends a debug round and runs again (v1: the run escalates with `debug_failed`). Today [Desktop Debug](Workflow-Desktop-Debug) runs only as a root, so this path is off.
   - **Root run on v2, without `desktop-debug`:** the run pauses with `await_human`, kind `escalation`, reason `needs_debug`, and the options `retry` and `abort`. Desktop can run [Desktop Debug](Workflow-Desktop-Debug) as a root for the failing task. With `refusal_dispute`, the question carries `measured_failure` to start it with. A `retry` answer carries the root cause, which goes into the next green brief. A person's `retry` may be empty: green then runs again, told to look for the person's words in the thread on that computer. An automatic `retry` that is empty, or repeats the last root cause, asks again once; the second one in a row makes the question the person's.
   - **A child run, or v1:** the run escalates with `needs_debug`.
-- At most 2 debug rounds. After that see [When a run is stuck](#when-a-run-is-stuck).
+- At most 2 debug rounds since the last verification that passed. After that see [When a run is stuck](#when-a-run-is-stuck).
 - `self_review` changes go back to green with no round limit while each round makes progress. See [Self-review: keep going while it improves](#self-review-keep-going-while-it-improves). A self-review receipt that is not an answer (no `review_approved`, or a failed step) still has a count of 3. Every other stage also gets 3 tries.
-- If a step's commit comes back `denied`, the run escalates (`action_denied`): the person's rules said no. `needs_approval` asks the person on a v2 root (reason `action_needs_approval`); a child or a v1 run escalates.
+- If a step's commit comes back `denied`, a v2 root asks the person, and only the person (kind `action_approval`, action `commit`, reason `action_denied`): `approve` commits it after all, `retry` changes something first, `abort` stops. The work is kept. A child or a v1 run escalates with that reason, and the [issue cycle](Workflow-Desktop-Issue-Cycle#a-denied-commit) asks the same question for its child. `needs_approval` asks the person on a v2 root (reason `action_needs_approval`); a child or a v1 run escalates.
 - v1 only: more than 40 steps halts the run. v2 has no step cap.
 
 ### When a run is stuck

@@ -186,8 +186,8 @@ public class DesktopSameResultAfterAnswerTests
     [Test]
     public void Cycle_a_base_branch_that_moves_again_right_after_the_answer_asks_again_at_once()
     {
-        // Out of verify attempts on a moving base after a re-plan: the person is asked.
-        var s = CycleAt(P.Sync) with { Replanned = true, Attempts = new Dictionary<string, int> { [P.Verify] = P.MaxRetriesFor(P.Verify) } };
+        // Out of attempts on a moving base after a re-plan: the person is asked.
+        var s = CycleAt(P.Sync) with { Replanned = true, Attempts = new Dictionary<string, int> { ["base_moved"] = P.MaxRetriesFor(P.Verify) } };
         s = P.Advance(s, W.OutcomeSucceeded, "{\"status\":\"succeeded\",\"changed\":true}");
         s.PendingWait!.ReasonCode.Should().Be("retries_exhausted");
 

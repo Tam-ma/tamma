@@ -92,7 +92,7 @@ public class DesktopAcceptStageTests
     {
         var s = At(DesktopCyclePolicy.Accept) with
         {
-            Attempts = new Dictionary<string, int> { [DesktopCyclePolicy.Review] = 2 },
+            Attempts = new Dictionary<string, int> { [DesktopCyclePolicy.Accept] = 2 },
             Replanned = true,
         };
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, null);
@@ -161,23 +161,24 @@ public class DesktopAcceptStageTests
     }
 
     [Test]
-    public void Gaps_GoBackToImplement_OnTheReviewBudget_AndTheCellKeepsNoGapText()
+    public void Gaps_GoBackToImplement_OnTheirOwnBudget_AndTheCellKeepsNoGapText()
     {
         var s = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeNeedsRevision,
             "{\"status\":\"needs_revision\",\"notes\":\"AC-2 secret gap text\"}");
         s.Stage.Should().Be(DesktopCyclePolicy.Implement);
         s.IsRevision.Should().BeTrue();
-        s.Attempts.Should().ContainKey(DesktopCyclePolicy.Review).WhoseValue.Should().Be(1);
+        s.Attempts.Should().ContainKey(DesktopCyclePolicy.Accept).WhoseValue.Should().Be(1);
         s.LastNotes.Should().Be(DesktopCyclePolicy.AcceptGapNote);
         DesktopCyclePolicy.StepFor(s).Brief.Should().Contain("acceptance.json").And.NotContain("secret gap text");
     }
 
     [Test]
-    public void ReviewAndAcceptRework_ShareOneBudget()
+    public void AcceptRework_HasItsOwnBudget_WhichAPassingReviewDoesNotGiveBack()
     {
-        var s = At(DesktopCyclePolicy.Review);
-        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, null); // review rework 1
-        s = s with { Stage = DesktopCyclePolicy.Accept };
+        var s = At(DesktopCyclePolicy.Accept);
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, null); // acceptance rework 1
+        s = DesktopCyclePolicy.Advance(s with { Stage = DesktopCyclePolicy.Review }, WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Accept);
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, null); // acceptance rework 2
         s.Stage.Should().Be(DesktopCyclePolicy.Implement);
         s = s with { Stage = DesktopCyclePolicy.Accept };
@@ -240,7 +241,7 @@ public class DesktopAcceptStageTests
         });
         var state = At(DesktopCyclePolicy.Accept) with
         {
-            Attempts = new Dictionary<string, int> { [DesktopCyclePolicy.Review] = 2 },
+            Attempts = new Dictionary<string, int> { [DesktopCyclePolicy.Accept] = 2 },
             Replanned = true,
         };
         state = DesktopCyclePolicy.Advance(state, WaitForDesktopStepActivity.OutcomeSucceeded, receipt);

@@ -199,6 +199,17 @@ public sealed record DesktopCodingState
     /// <summary>Set when debugging starts from a disputed refusal: what was measured, in place of the count of failures.</summary>
     public string? DebugFact { get; init; }
 
+    /// <summary>
+    /// A failed verification goes to who can fix it, a stage that passed starts its count over, and a denied commit is a
+    /// question. A run that started before this rule has it off and goes on as it began. Also off on v1, which cannot be asked.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ProgressRules { get; init; }
+
+    /// <summary>Verify runs once more on the same code, because the machine or the network failed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool VerifyRerun { get; init; }
+
     /// <summary>Automatic answers to <c>needs_debug</c> that brought nothing new, in a row.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int EmptyDebugAnswers { get; init; }
@@ -277,6 +288,11 @@ public sealed record DesktopCodingState
 /// green passes with the red tests changed and no reason, and is out of attempts or blocked → root v2: the same
 ///   question (a client without red_tests_edited gets retries_exhausted or blocked; retry puts the tests back).
 ///   Child or v1, out of attempts: @escalate red_tests_edited.
+/// With <see cref="DesktopCodingState.ProgressRules"/> a failed verification always goes to green, with the output;
+///   it runs again without a change only once, when the machine or the network failed. It is counted per problem
+///   (review_issues ids, else the failed checks): the same one MaxGreenAttempts times, or MaxReviewRounds failed
+///   verifications in a row, is no progress → the same hand-off as above. A stage that passed starts its count over; a
+///   named problem keeps its own. A denied commit asks the person (v2 root): commit after all | change something | stop.
 /// Every other result of green, verify or red_review that is not accepted is a refusal: it has its own count of
 ///   MaxGreenAttempts and never leads to debug. Out of it → ask the person, or @escalate, retries_exhausted.
 /// With refusalRoutes on the flow and refusal_dispute from the client, a refusal can be disputed once, at no attempt: the client
@@ -510,6 +526,7 @@ public static partial class DesktopCodingPolicy
             IsChild = isChild,
             IssueJson = BrainCellWire.Serialize(issue),
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion),
+            ProgressRules = BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion)),
             IsBug = IsBugTask(issue.Labels),
             IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
             DebugAvailable = debugAvailable,
@@ -780,7 +797,8 @@ public static partial class DesktopCodingPolicy
             Verify => (BrainRole.Tester, ModelTier.Balanced, "tester", "verify-change",
                 "Run the project's own build, full test suite and linter, then run the change itself and check the real output: "
                 + "read the logs it produces, confirm its traces or metrics show up, and read back the data it writes (apply and revert "
-                + "a migration where there is one). Report tests_passed and lint_passed. Change no files." + DesktopAssumptions.CheckRule,
+                + "a migration where there is one). Report tests_passed and lint_passed. Change no files."
+                + (s.ProgressRules ? VerifyFailureRule + SeenProblems(s) : string.Empty) + DesktopAssumptions.CheckRule,
                 new List<ExactCall>
                 {
                     new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }),
@@ -929,7 +947,10 @@ public static partial class DesktopCodingPolicy
                 ? AskPerson(next, s.Stage, "action_needs_approval", $"The {s.Stage} step's commit needs your approval. Approve it on this computer and continue, or stop?")
                 : Terminal(next, Escalate, "action_needs_approval", $"The {s.Stage} step's commit needs approval.");
         if (outcome == WaitForDesktopStepActivity.OutcomeDenied)
-            return Terminal(next, Escalate, "action_denied", $"The {s.Stage} step's commit was denied.");
+            return s.ProgressRules && CanAsk(s) ? DeniedCommitWait(next) : Terminal(next, Escalate, "action_denied", $"The {s.Stage} step's commit was denied.");
+
+        if (s.ProgressRules && s.Stage == Verify && AfterFailedVerify(s, next, receipt, outcome) is { } sent)
+            return sent;
 
         if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded)
             return s.Stage switch
@@ -1046,7 +1067,7 @@ public static partial class DesktopCodingPolicy
             case Verify:
                 if (receipt?.TestsPassed != true)
                     return Revise(next, Verify, Green, VerifyFailedNote, failure: failed ? receipt : null);
-                return Go(next, SelfReview);
+                return Go(s.ProgressRules ? VerifyPassed(next) : next, SelfReview);
 
             case SelfReview:
                 return JudgeSelfReview(s, next, receipt, outcome);
@@ -1083,6 +1104,8 @@ public static partial class DesktopCodingPolicy
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         if (s.PendingWait.ReasonCode == RefusalDisputed)
             return AfterRefusalAnswer(s, c, answer, by);
+        var commitDenied = s.PendingWait is { ReasonCode: DesktopCyclePolicy.CommitDenied, Kind: "action_approval" };
+        if (commitDenied && by != DesktopLoopSettle.ByPerson) return DeniedCommitWait(s);
         // A client that cannot answer red_tests_edited was asked the general question. Going on puts the red tests back.
         if (c == "retry" && s.PendingWait.ReasonCode != RedTestsEdited && s is { Stage: Green, ProposedRedTestsSha256: not null, ProposedRedChangeReason: null })
             return ApplyHumanResponse(s with { ProposedRedTestsSha256 = null, RedEditMissing = null }, timedOut, choice, answer, by, keepCounters)
@@ -1093,13 +1116,17 @@ public static partial class DesktopCodingPolicy
         cleared = cleared with { Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer) };
         if (s.PendingWait.ReasonCode == RedTestsEdited)
             return AfterRedChangeAnswer(cleared, c, by);
+        if (commitDenied && c == "approve")
+            return cleared with { IsRevision = true, LastNotes = DesktopCyclePolicy.CommitAfterAll(answer), LastNotesBy = null };
+        // What the next brief says when the person said nothing.
+        var (oldNotes, oldNotesBy) = commitDenied ? (DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal, null) : (s.LastNotes, s.LastNotesBy);
         if (keepCounters && c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             return cleared with
             {
                 IsRevision = true,
                 AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList(),
-                LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
-                LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
+                LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
+                LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
             };
         if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             // The person answered a "not done" question: the counters start over and the run carries on.
@@ -1112,8 +1139,8 @@ public static partial class DesktopCodingPolicy
                 // The decision about a stuck loop is still to come, and it needs what the loop tried.
                 SelfReviewLoop = DesktopReviewSettle.IsSettleStage(s.Stage) ? s.SelfReviewLoop : null,
                 AlternativeAttempt = false,
-                LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
-                LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
+                LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
+                LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
                 // The answered result is kept, so the same result straight after it asks again at once.
                 AnsweredResultCode = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
                     ? s.LastResultCode : null,
@@ -1196,6 +1223,7 @@ public static partial class DesktopCodingPolicy
         FileIssue => "Filing the deferred issue",
         Settle or SettleOrchestrator when waitingForHuman => "Settling the review: waiting for you",
         _ when waitingForHuman && waitReason == "retries_exhausted" => "Out of attempts: waiting for you",
+        _ when waitingForHuman && waitReason == DesktopCyclePolicy.CommitDenied => "The commit was denied: waiting for you",
         _ when waitingForHuman => "Waiting for a root cause",
         Settle => "Settling the review: team vote",
         SettleOrchestrator => "Settling the review",
@@ -1251,6 +1279,8 @@ public static partial class DesktopCodingPolicy
         {
             Stage = Green,
             IsRevision = true,
+            // Green has not passed yet.
+            Attempts = s.Attempts,
             LastNotes = "The change to the red tests was accepted. Keep them as they are now. Still open: " + s.RedEditMissing,
             LastNotesBy = null,
         };
@@ -1406,7 +1436,7 @@ public static partial class DesktopCodingPolicy
 
     private static DesktopCodingState AfterTally(DesktopCodingState s, ReviewSettle settle)
     {
-        var next = s with { Settle = settle };
+        var next = Passed(s, s.Stage) with { Settle = settle };
         if (!settle.IsDecided) return Go(next, SettleOrchestrator);
         if (settle.Trigger is not null) return LoopSettleWait(next, settle, prefix: string.Empty);
         var seq = s.WaitSeq + 1;
@@ -1497,7 +1527,7 @@ public static partial class DesktopCodingPolicy
         var notes = issues is null ? next.ReviewNotes : issues.Where(i => !IsBlockingSelfReviewFinding(i)).ToList();
         var (verdict, loop) = DesktopReviewProgress.Judge(
             s.SelfReviewLoop, blocking?.Select(i => i.Id).ToList(), testsGreen, next.TestsTotal, next.ChangeSha256, s.MaxReviewRounds);
-        var looped = next with
+        var looped = Passed(next, SelfReview) with
         {
             SelfReviewLoop = loop,
             ReviewNotes = notes,
@@ -1693,10 +1723,18 @@ public static partial class DesktopCodingPolicy
         => string.Join(", ", issues.Select(i => $"{i.Id} ({i.Severity}, {i.Category})"));
 
     private static DesktopCodingState AfterGreen(DesktopCodingState s)
-        => Go(s, s.RefactorDone ? Verify : Refactor);
+        => Go(Passed(s, Green, GreenFailures), s.RefactorDone ? Verify : Refactor);
+
+    /// <summary>
+    /// What passed starts its count over: failures that were each fixed do not add up. Only the stage itself does this:
+    /// a green that leads to <see cref="RedReview"/> or back to a failing verify says nothing about those.
+    /// </summary>
+    private static DesktopCodingState Passed(DesktopCodingState s, params string[] keys)
+        => !s.ProgressRules || !keys.Any(s.Attempts.ContainsKey) ? s
+            : s with { Attempts = s.Attempts.Where(a => !keys.Contains(a.Key)).ToDictionary(a => a.Key, a => a.Value, StringComparer.Ordinal) };
 
     private static DesktopCodingState Go(DesktopCodingState s, string stage)
-        => s with
+        => (s.Stage is Design or Red or Refactor ? Passed(s, s.Stage) : s) with
         {
             Stage = stage,
             IsRevision = false,
@@ -1835,9 +1873,11 @@ public static partial class DesktopCodingPolicy
     /// <summary>The budget of measured failures is spent: hand off to debugging, or report needs_debug.</summary>
     private static DesktopCodingState DebugHandoff(DesktopCodingState s)
     {
-        if (s.DebugRounds >= s.DebugRoundLimit)
-            return OutOfAttempts(s, Green, Green,
-                $"The implementation still fails after {s.DebugRounds.ToString(CultureInfo.InvariantCulture)} debug rounds.");
+        // Rounds before a verification that passed were about something that is fixed.
+        var rounds = s.DebugRounds - s.Attempts.GetValueOrDefault(DebugRoundsBefore);
+        if (rounds >= s.DebugRoundLimit)
+            return OutOfAttempts(s.ProgressRules ? s with { DebugFact = null } : s, Green, Green,
+                $"The implementation still fails after {rounds.ToString(CultureInfo.InvariantCulture)} debug rounds.");
         if (s.DebugAvailable && !s.IsChild)
             return s with { Stage = Debug, IsRevision = false };
         if (!s.IsAtLeastV2 || s.IsChild)
@@ -1898,7 +1938,8 @@ public static partial class DesktopCodingPolicy
             LastNotesBy = by,
             DebugFact = null,
             DebugRounds = s.DebugRounds + 1,
-            Attempts = new Dictionary<string, int>(s.Attempts) { [Green] = 0, [GreenFailures] = 0 },
+            VerifyRerun = false,
+            Attempts = new Dictionary<string, int>(s.Attempts.Where(a => !IsVerifyCount(a.Key))) { [Green] = 0, [GreenFailures] = 0 },
         };
 
     private static IReadOnlyList<DesktopCodingCheck> MergeChecks(
@@ -1974,7 +2015,8 @@ public static partial class DesktopCodingPolicy
         {
             var budget = BudgetKey(s.Stage);
             var attempt = (s.Attempts.TryGetValue(budget, out var a) ? a : 0)
-                          + (budget == Green && s.Attempts.TryGetValue(GreenFailures, out var f) ? f : 0);
+                          + (budget == Green && s.Attempts.TryGetValue(GreenFailures, out var f) ? f : 0)
+                          + (budget == Green ? s.Attempts.GetValueOrDefault(VerifyRounds) : 0);
             sb.Append("\n## Revision ").Append(Math.Max(1, attempt).ToString(CultureInfo.InvariantCulture)).Append("\n\n");
             sb.Append("The previous attempt was not accepted. Address this before anything else.\n");
             if (!string.IsNullOrWhiteSpace(s.LastNotes))

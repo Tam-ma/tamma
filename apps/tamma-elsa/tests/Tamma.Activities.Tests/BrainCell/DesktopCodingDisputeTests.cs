@@ -151,8 +151,7 @@ public class DesktopCodingDisputeTests
         s = Edited(s) with { DebugRounds = 1 };
         s = DisputeWith(s, Lift());
         (s.Stage, s.PendingWait, s.RedTestsSha256, s.RedTestsChanged).Should().Be((P.Refactor, null, RedSha, false));
-        s.Attempts.GetValueOrDefault(P.Green).Should().Be(0);
-        s.Attempts[P.GreenFailures].Should().Be(1, "a measured failure stays");
+        s.Attempts.Should().BeEmpty("the result counts, so green passed and what failed before it is fixed");
         s.DebugRounds.Should().Be(1);
         s.Checks.Select(c => c.Id).Should().Equal(P.RequiredChecks(P.Green));
         s.RefusalEvents.Select(e => e.Kind).Should().Equal("disputed", "verified", "fault", "settled", "routed");
@@ -340,7 +339,7 @@ public class DesktopCodingDisputeTests
             Measured = new RefusalMeasurement { TestsTotal = 9, TestsFailed = 0, FailedChecks = new(), RedTestsSha256 = RedSha, ChangeSha256 = ChangeSha },
         }, change: ChangeSha);
         s = Send(s, receipt);
-        (s.Stage, s.PendingWait, s.Attempts[P.Green]).Should().Be((P.Refactor, null, 0));
+        (s.Stage, s.PendingWait, s.Attempts.GetValueOrDefault(P.Green)).Should().Be((P.Refactor, null, 0));
         s.RefusalEvents.Select(e => e.Kind).Should().Equal("disputed", "verified", "fault", "settled", "routed");
     }
 
@@ -460,7 +459,8 @@ public class DesktopCodingDisputeTests
     {
         var spent = Enumerable.Range(0, 3).Select(i => new DisputedSubject($"{P.Verify}|x|{i}", Array.Empty<string>(), Refunded: true)).ToList();
         var s = DisputeWith(Edited(AtGreen()) with { Disputed = spent }, Lift());
-        (s.Stage, s.Attempts[P.Green]).Should().Be((P.Refactor, 1), "verify and green share their attempts");
+        s.Stage.Should().Be(P.Refactor);
+        s.Disputed.Last().Refunded.Should().BeFalse("verify and green share their attempts");
     }
 
     [Test]

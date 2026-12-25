@@ -60,6 +60,13 @@ public sealed record DesktopCycleState
     /// <summary>Revision attempts per retry budget key (verify and repair share "verify").</summary>
     public IReadOnlyDictionary<string, int> Attempts { get; init; } = new Dictionary<string, int>();
 
+    /// <summary>
+    /// A stage that passed starts its count over, and a denied commit is a question. A run that started before this rule has it
+    /// off and goes on as it began. Also off on v1, which cannot be asked.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ProgressRules { get; init; }
+
     /// <summary>The last result that was not accepted, as closed codes (stage, why),
     /// never the reply's text: a reworded reply is still the same result.</summary>
     public string? LastResultCode { get; init; }
@@ -276,12 +283,13 @@ public static class DesktopCyclePolicy
     /// The questions only a person answers, also for a client without <c>marked_answers</c>. In the issue cycle an answer to
     /// these two starts the budgets over, so without a person a run could go on for ever; the Orchestrator answers the
     /// coding and debug questions of the same name. In <c>desktop-coding</c> it is the test change that was refused twice.
+    /// In both, that a denied commit is made after all.
     /// </summary>
     public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode)
         => workflowId switch
         {
-            RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or SameResultAfterAnswer,
-            DesktopCodingPolicy.WorkflowId => reasonCode == DesktopCodingPolicy.RedTestsEdited,
+            RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or SameResultAfterAnswer or CommitDenied,
+            DesktopCodingPolicy.WorkflowId => reasonCode is DesktopCodingPolicy.RedTestsEdited or CommitDenied,
             _ => false,
         };
 
@@ -355,6 +363,7 @@ public static class DesktopCyclePolicy
             DelegatesCoding = !isChild && DesktopCodingPolicy.IsCodeTask(issue.Labels),
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
             ProtocolVersion = normalizedProtocol,
+            ProgressRules = BrainCellProtocolVersion.IsAtLeastV2(normalizedProtocol),
             AcceptanceSupported = acceptanceSupported,
             FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
@@ -426,11 +435,12 @@ public static class DesktopCyclePolicy
 
     /// <summary>
     /// True when the current stage is the fan-out: root implement of a code task (every pass), or
-    /// root implement, first pass, opted in to fan-out.
+    /// root implement, first pass, opted in to fan-out. A commit the person let through after all is the run's own step: a new
+    /// coding run would start again at the design.
     /// </summary>
     public static bool IsFanOutStage(DesktopCycleState s)
         => !s.IsChild && s.Stage == Implement && s.PendingWait is null
-           && (s.DelegatesCoding || (s.FanOutWidth > 0 && !s.FannedOut));
+           && ((s.DelegatesCoding && s.ApprovedActionKey != "commit") || (s.FanOutWidth > 0 && !s.FannedOut));
 
     /// <summary>The child requests of a fan-out stage, as the mailbox JSON (null otherwise).</summary>
     public static string? FanOutJsonFor(DesktopCycleState s)
@@ -703,7 +713,7 @@ public static class DesktopCyclePolicy
         if (wasFanOut)
         {
             if (outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
-                return next with { Stage = Verify };
+                return Passed(next, Implement) with { Stage = Verify };
             // Blocked at fan-in means a child was halted. "Cancel the run" there ends the issue, as the person's decision.
             if (s.IsAtLeastV2 && ChildOf(childResultsJson, c => c is { Outcome: "halted", ReasonCode: "cancelled" }) is { } cancelled)
                 return Terminal(next, Halt, "cancelled", $"{cancelled.Message ?? "A part was cancelled."} That stopped the whole issue.");
@@ -715,6 +725,8 @@ public static class DesktopCyclePolicy
             // A child that escalated stopped for a reason (a check it could not run, a denied
             // action, a question it could not settle). Starting a new child would begin again at
             // design and throw away the stages it finished, so the person decides, with the reason.
+            if (s.ProgressRules && ChildOf(childResultsJson, c => c is { Outcome: "escalated", ReasonCode: CommitDenied or CommitDeniedInChild }) is not null)
+                return DeniedCommitWait(next);
             if (ChildOf(childResultsJson, c => c.Outcome == "escalated" && !string.IsNullOrWhiteSpace(c.ReasonCode)) is { } escalated)
                 return PauseForChildEscalation(next, escalated);
             // Otherwise (every child completed, the parent's own receipt failed): implement again.
@@ -748,10 +760,11 @@ public static class DesktopCyclePolicy
                     // The base moved: not a success of sync, so the answered result is compared,
                     // not cleared (next cleared a sync| result for a succeeded receipt).
                     const string baseMoved = Sync + "|base_moved";
-                    var used = s.Attempts.GetValueOrDefault(Verify) + 1;
+                    var key = s.ProgressRules ? BaseMoved : Verify;
+                    var used = s.Attempts.GetValueOrDefault(key) + 1;
                     var counted = next with
                     {
-                        Attempts = new Dictionary<string, int>(s.Attempts) { [Verify] = used },
+                        Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used },
                         LastResultCode = baseMoved,
                         AnsweredResultCode = s.AnsweredResultCode == baseMoved ? baseMoved : null,
                     };
@@ -770,7 +783,9 @@ public static class DesktopCyclePolicy
                 }
 
                 var skipsAccept = s.Stage == Review && !s.AcceptanceSupported;
-                return next with
+                return (s.Stage == Sync ? Passed(next, Sync, BaseMoved)
+                    // A repair is judged by the verification after it.
+                    : s.Stage == Repair ? next : Passed(next, s.Stage)) with
                 {
                     IsRevision = false,
                     DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
@@ -812,8 +827,8 @@ public static class DesktopCyclePolicy
             {
                 // Denied is NOT a run failure: route to the stage's fallback (e.g. denied push or
                 // open_pull_request falls back to local merge; if merge is also denied without an
-                // opened PR, finish cleanly with NotDelivered).
-                return ApplyActionDeniedFallback(next);
+                // opened PR, finish cleanly with NotDelivered). A denied commit is the person's to decide.
+                return IsCommitStage(s) ? DeniedCommitWait(next) : ApplyActionDeniedFallback(next);
             }
 
             case WaitForDesktopStepActivity.OutcomeExpired:
@@ -864,7 +879,7 @@ public static class DesktopCyclePolicy
     /// </summary>
     private static DesktopCycleState NotDone(DesktopCycleState s, DesktopCycleState next, string reason, bool acceptGaps = true)
     {
-        var key = BudgetKey(s.Stage);
+        var key = s.ProgressRules ? OwnBudgetKey(s.Stage) : BudgetKey(s.Stage);
         var used = (s.Attempts.TryGetValue(key, out var a) ? a : 0) + 1;
         var result = $"{s.Stage}|{reason}";
         next = next with
@@ -901,16 +916,18 @@ public static class DesktopCyclePolicy
     /// <summary>
     /// The change to deliver is gone or is not the one that was verified, so approving or repeating the delivery
     /// cannot help: verify it, then sync, review and deliver as usual. Nothing said about the earlier change carries over.
-    /// It counts on the verify budget, like a base that moved.
+    /// It has as many attempts as verify, like a base that moved.
     /// </summary>
     private static DesktopCycleState DeliveryNotVerified(DesktopCycleState s, DesktopCycleState next)
     {
         var result = $"{s.Stage}|{UnverifiedChange}";
-        var used = s.Attempts.GetValueOrDefault(Verify) + 1;
+        // Its own count: the verification passes every time, and that must not hide that this goes round.
+        var key = s.ProgressRules ? UnverifiedChange : Verify;
+        var used = s.Attempts.GetValueOrDefault(key) + 1;
         var sameAgain = s.AnsweredResultCode == result;
         next = next with
         {
-            Attempts = new Dictionary<string, int>(s.Attempts) { [Verify] = used },
+            Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used },
             LastResultCode = result,
             AnsweredResultCode = sameAgain ? result : null,
             DeliveredViaPr = false,
@@ -1243,7 +1260,30 @@ public static class DesktopCyclePolicy
 
         switch (wait.Kind)
         {
+            case "action_approval" when wait.ReasonCode == CommitDenied:
+                if (by != DesktopLoopSettle.ByPerson) return DeniedCommitWait(s);
+                return normalized switch
+                {
+                    "approve" => cleared with
+                    {
+                        ApprovedActionKey = wait.ActionKey, IsRevision = true, LastNotes = CommitAfterAll(answer), LastNotesBy = null,
+                    },
+                    // The person changed the task: the counters start over, as after any answer.
+                    "retry" => cleared with
+                    {
+                        Attempts = new Dictionary<string, int>(),
+                        Replanned = false,
+                        HumanEscalations = s.HumanEscalations + 1,
+                        IsRevision = true,
+                        AnsweredResultCode = null,
+                        LastNotes = string.IsNullOrWhiteSpace(answer) ? CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal : cleared.LastNotes,
+                        LastNotesBy = string.IsNullOrWhiteSpace(answer) ? null : by,
+                    },
+                    _ => ApplyActionDeniedFallback(cleared),
+                };
+
             case "action_approval":
+                if (normalized != "approve" && IsCommitStage(s)) return DeniedCommitWait(cleared);
                 return normalized switch
                 {
                     "approve" => cleared with
@@ -1404,6 +1444,45 @@ public static class DesktopCyclePolicy
         };
     }
 
+    /// <summary>The reason code of the question about a denied commit, here and in <c>desktop-coding</c>, and of a child that ended on one.</summary>
+    public const string CommitDenied = "action_denied";
+    private const string CommitDeniedInChild = "action_denied_in_child";
+
+    public const string CommitDeniedNote = "The commit was denied. The work is still there. ";
+
+    /// <summary>The next brief when the person lets a denied commit through.</summary>
+    public static string CommitAfterAll(string? answer)
+        => "The person let the commit go in after all. The work is already there: commit it as it is, change nothing else, and report this step again in full."
+           + (string.IsNullOrWhiteSpace(answer) ? string.Empty : " They said: " + Truncate(answer.Trim(), 1_500));
+
+    /// <summary>
+    /// The question about a denied commit: nothing is thrown away, and only the person says what it means. It is an approval of
+    /// the commit, so the client lets exactly that through when they approve.
+    /// </summary>
+    internal static PendingHumanWait DeniedCommit(string stage, int seq, int timeoutSeconds) => new()
+    {
+        WaitId = $"wait-{stage}-{seq}",
+        Kind = "action_approval",
+        ReasonCode = CommitDenied,
+        Question = $"The commit of the {stage} step was denied. The work is kept, but not committed. What should Tamma do?",
+        Options = new[]
+        {
+            new DesktopWaitOption("approve", "Commit it after all"),
+            new DesktopWaitOption("retry", "Change something first"),
+            new DesktopWaitOption("abort", "Stop this work"),
+        },
+        ActionKey = "commit",
+        TimeoutSeconds = timeoutSeconds,
+        OriginalReasonCode = CommitDenied,
+        PersonOnly = true,
+    };
+
+    private static DesktopCycleState DeniedCommitWait(DesktopCycleState s)
+        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = DeniedCommit(s.Stage, s.WaitSeq + 1, s.HumanWaitTimeoutSeconds) };
+
+    /// <summary>A stage whose action is the commit, in a run that can ask about it.</summary>
+    private static bool IsCommitStage(DesktopCycleState s) => s.ProgressRules && !s.IsChild && ActionKeyForStage(s.Stage) == "commit";
+
     private static IReadOnlyList<DesktopWaitOption> ActionApprovalOptionsFor(string stage) => stage switch
     {
         Push => new[]
@@ -1513,6 +1592,18 @@ public static class DesktopCyclePolicy
         Accept => Review,
         _ => stage,
     };
+
+    /// <summary>
+    /// With <see cref="DesktopCycleState.ProgressRules"/>, where a pass starts a stage's count over, each has its own: a review
+    /// that passes says nothing about acceptance, nor a verification about a base that keeps moving.
+    /// </summary>
+    private static string OwnBudgetKey(string stage) => stage == Repair ? Verify : stage;
+
+    private const string BaseMoved = "base_moved";
+
+    private static DesktopCycleState Passed(DesktopCycleState s, params string[] keys)
+        => !s.ProgressRules || !keys.Any(s.Attempts.ContainsKey) ? s
+            : s with { Attempts = s.Attempts.Where(a => !keys.Contains(a.Key)).ToDictionary(a => a.Key, a => a.Value, StringComparer.Ordinal) };
 
     private const string AcceptGoal =
         "Final acceptance. Check the change against the issue's accepted acceptance criteria, one by one. "

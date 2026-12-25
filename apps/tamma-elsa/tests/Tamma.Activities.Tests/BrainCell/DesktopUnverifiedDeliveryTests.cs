@@ -38,7 +38,7 @@ public class DesktopUnverifiedDeliveryTests
         var s = P.Advance(At(stage, acceptance), W.OutcomeNeedsRevision, Unverified);
         s.Stage.Should().Be(P.Verify);
         s.PendingWait.Should().BeNull("nobody has to approve anything");
-        s.Attempts[P.Verify].Should().Be(1, "it spends the shared verify budget");
+        s.Attempts[P.UnverifiedChange].Should().Be(1, "a verification that passes does not give it back");
         P.StepFor(s).Brief.Should().NotContain("not accepted", "nothing was wrong with the last verification");
 
         s = Done(s);
@@ -109,9 +109,9 @@ public class DesktopUnverifiedDeliveryTests
     }
 
     [Test]
-    public void It_shares_the_budget_with_sync_and_repair()
+    public void It_has_as_many_attempts_as_verify()
     {
-        var s = At(P.Merge) with { Attempts = new Dictionary<string, int> { [P.Verify] = P.MaxRetriesFor(P.Verify) } };
+        var s = At(P.Merge) with { Attempts = new Dictionary<string, int> { [P.UnverifiedChange] = P.MaxRetriesFor(P.Verify) } };
         P.Advance(s, W.OutcomeNeedsRevision, Unverified).PendingWait!.ReasonCode.Should().Be(P.UnverifiedChange);
     }
 
