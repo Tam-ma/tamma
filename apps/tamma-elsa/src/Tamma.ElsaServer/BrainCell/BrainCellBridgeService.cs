@@ -474,7 +474,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 _logger.LogWarning("Brain cell cannot start {Flow}: {Reason}", definitionId, reason);
                 return BrainCellResult<InternalCellDirectiveResponse>.FlowUnavailable(reason);
             }
-            if (await SwitchedOffBelowAsync(flows, flow, ct).ConfigureAwait(false) is { } off)
+            if (await SwitchedOffBelowAsync(flows, flow, ct, settlesRequirements: SettlesRequirements(request.Capabilities)).ConfigureAwait(false) is { } off)
             {
                 _logger.LogWarning("Brain cell cannot start {Flow}: {Sub}, which it runs, is switched off", definitionId, off);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "WORKFLOW.NOT_AVAILABLE");
@@ -648,7 +648,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// there is none. A run already going keeps the versions it pinned, and is not asked.
     /// </summary>
     private async Task<string?> SwitchedOffBelowAsync(
-        BrainFlowSet? flows, ResolvedFlow flow, CancellationToken ct, ILookup<string, WorkflowDefinition>? loaded = null, HashSet<string>? seen = null)
+        BrainFlowSet? flows, ResolvedFlow flow, CancellationToken ct, ILookup<string, WorkflowDefinition>? loaded = null, HashSet<string>? seen = null,
+        bool settlesRequirements = true)
     {
         if (flows is null || flows.Index.Disabled.Count == 0 || flow.File is not { } file) return null;
         seen ??= new HashSet<string>(StringComparer.Ordinal);
@@ -659,8 +660,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (BrainFlowSubflows.IsOnlyOffered(file, spec, subId)) continue;
             if (IsSwitchedOff(flows, subId)) return subId;
             var range = BrainFlowSubflows.PinOf(file, spec, subId) is { } exact ? FlowVersionRange.Parse(exact.ToString()!) : declared;
-            if (await ResolveFlowAsync(flows, subId, range, ct, loaded).ConfigureAwait(false) is { } sub
-                && await SwitchedOffBelowAsync(flows, sub, ct, loaded, seen).ConfigureAwait(false) is { } below) return below;
+            if (await ResolveFlowAsync(flows, subId, range, ct, loaded, settlesRequirements).ConfigureAwait(false) is { } sub
+                && await SwitchedOffBelowAsync(flows, sub, ct, loaded, seen, settlesRequirements).ConfigureAwait(false) is { } below) return below;
         }
         return null;
     }
@@ -743,7 +744,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 WorkflowVersion = VersionText(row.DefinitionId, row.Version),
                 DeliversChanges = needs.DeliversChanges,
                 Roles = _flowStore.FactsOf(file).RolesFor(protocolVersion),
-                Available = !IsSwitchedOff(flows, id) && await SwitchedOffBelowAsync(flows, flow, ct, loaded).ConfigureAwait(false) is null,
+                Available = !IsSwitchedOff(flows, id) && await SwitchedOffBelowAsync(flows, flow, ct, loaded, settlesRequirements: SettlesRequirements(request.Capabilities)).ConfigureAwait(false) is null,
             });
         }
         return BrainCellResult<WorkflowCatalogResponse>.Success(new WorkflowCatalogResponse { PackVersion = _options.PackVersion, Workflows = workflows });
@@ -1157,6 +1158,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
             var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
             if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode) && request.AnsweredBy != AnsweredBy.User)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
+            // Whether the person or the Orchestrator goes on decides who is asked next, so here the client has to say. Without it
+            // the same wait would come back for ever.
+            if (!isCatalog && workflowId == DesktopRequirementsPolicy.WorkflowId && directive.WaitReasonCode == DesktopRequirementsPolicy.ReasonUnsettled
+                && request.AnsweredBy is null)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             if (!isCatalog && workflowId == DesktopRequirementsPolicy.WorkflowId
                 && choice == DesktopRequirementsPolicy.ChoiceProceed

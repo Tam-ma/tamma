@@ -390,7 +390,7 @@ Then an `auto` answer for any other option, or an answer without `answered_by`, 
 
 | Flow | Options the Orchestrator may pick |
 |---|---|
-| `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow allows (`maxChangeRounds`, else its question rounds, 3 by default); `approve` only when no assumption may change existing behaviour. At `questions_unsettled` (engine 25): `escalate`, which leaves the question to the person and does not end the run, and `answer` while automatic answers still get somewhere |
+| `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow allows (`maxChangeRounds`, else its question rounds, 3 by default); `approve` only when no assumption may change existing behaviour. At `questions_unsettled` (engine 25): `escalate`, which leaves the question to the person and does not end the run, and `answer` while automatic answers still get somewhere. An answer there without `answered_by` is `400 approval_requires_user` for every client |
 | `desktop-coding` | the marked outcomes at `refusal_disputed`; `retry` at `needs_debug`, once at a `blocked` stage, and in a stuck self-review whose one extra round is not used up |
 | `desktop-debug` | `answer`, `proceed`, `no_repro`, and `retry` once at a `blocked` stage and in a stuck fix review whose one extra round is not used up |
 | `desktop-issue-cycle`, `desktop-subtask`, `desktop-triage` | none |

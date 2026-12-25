@@ -190,6 +190,44 @@ public class DesktopRequirementsVersionBridgeTests
         Value(await AnswerAsync(r, P.ChoiceApprove)).Decision.Should().BeOfType<InternalCellDecision.Complete>().Which.Body!.Assumed.Should().BeFalse();
     }
 
+    /// <summary>Without <c>marked_answers</c> an answer that does not say whose it is would open the same wait for ever, so it is refused.</summary>
+    [Test]
+    public async Task An_answer_that_does_not_say_whose_it_is_is_refused_where_that_decides()
+    {
+        await SeedAsync(Version("1.1.0"));
+        var r = Value(await StartAsync(Settles));
+        r = await NextAsync(r, P.Assess, new() { Verdict = P.VerdictClarify });
+        r = await NextAsync(r, P.Ask, new());
+        r = await NextAsync(r, P.Ask, new());
+        foreach (var choice in new[] { P.ChoiceAnswer, P.ChoiceProceed, P.ChoiceEscalate })
+        {
+            var refused = await AnswerAsync(r, choice, null);
+            (refused.StatusCode, refused.Error).Should().Be((400, "approval_requires_user"));
+        }
+        r = Value(await AnswerAsync(r, P.ChoiceProceed));
+        r.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(P.Write);
+    }
+
+    /// <summary>An automatic answer that changes nothing opens the same wait again, and does not move its deadline.</summary>
+    [Test]
+    public async Task A_wait_that_opens_again_keeps_its_deadline()
+    {
+        await SeedAsync(Version("1.1.0", timeout: 3600));
+        var r = Value(await StartAsync(Settles));
+        r = await NextAsync(r, P.Assess, new() { Verdict = P.VerdictClarify });
+        r = await NextAsync(r, P.Ask, new());
+        r = await NextAsync(r, P.Ask, new());
+        var (id, expires) = (WaitOf(r).WaitId, WaitOf(r).ExpiresAtMs);
+        expires.Should().BePositive();
+        for (var i = 0; i < 2; i++)
+        {
+            await Task.Delay(20);
+            r = Value(await AnswerAsync(r, P.ChoiceEscalate, AnsweredBy.Auto));
+            (WaitOf(r).WaitId, WaitOf(r).ExpiresAtMs).Should().Be((id, expires));
+        }
+        Value(await AnswerAsync(r, P.ChoiceAnswer)).Decision.Should().BeOfType<InternalCellDecision.Execute>();
+    }
+
     /// <summary>1.0.0 has its limit of three rounds, and does not read what settled a question, whatever the client declares.</summary>
     [Test]
     public async Task A_run_of_the_older_version_is_as_it_was()
@@ -210,12 +248,13 @@ public class DesktopRequirementsVersionBridgeTests
 
     private Task SeedAsync(params BrainFlowFile[] versions) => SampleFlowCell.SeedAsync(_provider, SampleFlowCell.Flows.Concat(versions).ToArray());
 
-    private static BrainFlowFile Version(string version, int engine = 25, object? value = null, string type = "Literal", string input = "untilAnswered", int changes = 0)
+    private static BrainFlowFile Version(string version, int engine = 25, object? value = null, string type = "Literal", string input = "untilAnswered", int changes = 0, int timeout = 0)
         => Rewrite(SampleFlowCell.Flow(P.WorkflowId), version, root =>
         {
             root["requires"]!["engine"] = $">={engine}";
             var init = root["root"]!["activities"]!.AsArray().Single(a => a!["type"]!.GetValue<string>() == BrainEngine.RequirementsInitTypeName)!.AsObject();
             init[input] = Input("Boolean", type, value is string text ? JsonValue.Create(text) : JsonValue.Create(value as bool? ?? true));
+            if (timeout > 0) init["waitTimeoutSeconds"] = Input("Int32", "Literal", JsonValue.Create(timeout));
             if (changes > 0) init["maxChangeRounds"] = Input("Int32", "Literal", JsonValue.Create(changes));
         });
 
@@ -286,7 +325,7 @@ public class DesktopRequirementsVersionBridgeTests
             },
         }, default)));
 
-    private Task<BrainCellResult<InternalCellDirectiveResponse>> AnswerAsync(InternalCellDirectiveResponse r, string choice, AnsweredBy by = AnsweredBy.User)
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> AnswerAsync(InternalCellDirectiveResponse r, string choice, AnsweredBy? by = AnsweredBy.User)
         => Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken, WaitId = WaitOf(r).WaitId, Choice = choice, AnsweredBy = by,

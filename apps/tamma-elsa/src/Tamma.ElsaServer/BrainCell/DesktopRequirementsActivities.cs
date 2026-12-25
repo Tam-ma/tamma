@@ -22,7 +22,7 @@ public class DesktopRequirementsInitActivity : CodeActivity
     [Input(Description = "Retries per stage before the run asks the person (default 2, at most 10)")]
     public Input<int> MaxRetries { get; set; } = new(DesktopRequirementsPolicy.MaxRetries);
 
-    [Input(Description = "True: no limit on question rounds, and assumptions only when the person chooses them; maxRounds is then not used (default false)")]
+    [Input(Description = "True: no limit on question rounds, and no assumptions before the person had their say; maxRounds is then not used (default false)")]
     public Input<bool> UntilAnswered { get; set; } = new(false);
 
     [Input(Description = "Most changes to the written requirements that need no person, 1 to 10 (default: maxRounds)")]

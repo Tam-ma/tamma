@@ -281,6 +281,21 @@ public class DesktopRequirementsUntilAnsweredTests
         P.ApplyHumanResponse(s, false, P.ChoiceEscalate, Person).Stage.Should().Be(P.Escalate);
     }
 
+    /// <summary>A step that is blocked asks something else. There the answers mean what they mean without the setting.</summary>
+    [TestCase(Auto)]
+    [TestCase(DesktopLoopSettle.ByUnknown)]
+    public void A_blocked_ask_step_takes_its_own_answers(string by)
+    {
+        foreach (var until in new[] { true, false })
+        {
+            var s = P.Advance(P.Advance(P.Initial(untilAnswered: until), Ok, Verdict(P.VerdictClarify)), WaitForDesktopStepActivity.OutcomeBlocked, null);
+            s.PendingWait!.ReasonCode.Should().Be("blocked");
+            P.ApplyHumanResponse(s, false, P.ChoiceStop, by).Stage.Should().Be(P.Escalate);
+            var again = P.ApplyHumanResponse(s, false, P.ChoiceRetry, by);
+            (again.Stage, again.PendingWait).Should().Be((P.Ask, null));
+        }
+    }
+
     // ── changes ─────────────────────────────────────────────────────────
 
     [TestCase(0, 3)]

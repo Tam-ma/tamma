@@ -1428,7 +1428,7 @@
           "name": "untilAnswered",
           "type": "Boolean",
           "since_engine": 25,
-          "description": "True: no limit on question rounds, and assumptions only when the person chooses them; maxRounds is then not used (default false)"
+          "description": "True: no limit on question rounds, and no assumptions before the person had their say; maxRounds is then not used (default false)"
         },
         {
           "name": "waitTimeoutSeconds",

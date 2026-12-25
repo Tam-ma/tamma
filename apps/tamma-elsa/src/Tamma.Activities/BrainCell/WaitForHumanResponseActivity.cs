@@ -124,12 +124,20 @@ public class WaitForHumanResponseActivity : Activity
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var expiresAtMs = noTimeout ? 0L : time.GetUtcNow().AddSeconds(timeoutSeconds).ToUnixTimeMilliseconds();
 
+        // The same wait can open again after an answer that changed nothing. That answer's claim is not this opening's, and the
+        // deadline stays what it was: no number of such answers keeps a wait open.
+        if (IsResolved(context, waitId))
+        {
+            context.WorkflowExecutionContext.Properties.Remove(ResolvedWaitIdProperty);
+            if (!noTimeout && context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var stored)
+                && DesktopStepMailbox.Read(stored) is { ExpiresAtMs: > 0 } before && before.WaitId == waitId)
+                expiresAtMs = before.ExpiresAtMs.Value;
+        }
+
         context.SetProperty(ExpiresAtMsProperty, expiresAtMs);
         context.SetProperty(WaitIdProperty, waitId);
         context.SetProperty(WaitStartedAtMsProperty, time.GetUtcNow().ToUnixTimeMilliseconds());
         context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RanOutProperty);
-        // The same wait can open again after an answer that changed nothing. That answer's claim is not this opening's.
-        if (IsResolved(context, waitId)) context.WorkflowExecutionContext.Properties.Remove(ResolvedWaitIdProperty);
 
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
         {
@@ -141,7 +149,7 @@ public class WaitForHumanResponseActivity : Activity
         // Durable Elsa timeout bookmark; completes this activity with OutcomeExpired if
         // no human response arrives before the deadline.
         if (!noTimeout)
-            context.DelayFor(TimeSpan.FromSeconds(timeoutSeconds), OnExpiredAsync);
+            context.DelayFor(TimeSpan.FromMilliseconds(Math.Max(1, expiresAtMs - time.GetUtcNow().ToUnixTimeMilliseconds())), OnExpiredAsync);
 
         var directive = new DesktopStepDirective
         {

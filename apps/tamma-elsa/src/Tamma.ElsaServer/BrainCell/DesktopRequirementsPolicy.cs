@@ -73,7 +73,7 @@ public sealed record DesktopRequirementsState
 
     // Engine 25. Left out of the stored state while unset, so an older version's state stays as it was.
 
-    /// <summary>No limit on question rounds, and no document on assumptions unless the person says so (<c>untilAnswered</c>).</summary>
+    /// <summary>No limit on question rounds, and no document on assumptions before the person had their say (<c>untilAnswered</c>).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool UntilAnswered { get; init; }
 
@@ -522,7 +522,7 @@ public static partial class DesktopRequirementsPolicy
             return cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() };
         if (s.UntilAnswered && by == DesktopLoopSettle.ByPerson)
             cleared = cleared with { FewestAsked = null, Stalls = 0 };
-        else if (s.UntilAnswered && s.Stage == Ask && LeftToThePerson(s, c) is { } left)
+        else if (s.UntilAnswered && s.PendingWait.ReasonCode is ReasonQuestions or ReasonUnsettled && LeftToThePerson(s, c) is { } left)
             return left;
         if (s.UntilAnswered && s.Stage == Ask && c == ChoiceProceed)
             cleared = cleared with { SkippedKeys = Keys(s.SkippedKeys, s.OpenQuestions) };
