@@ -514,6 +514,10 @@ public static partial class DesktopRequirementsPolicy
         DesktopRequirementsState s, bool timedOut, string? choice, string by = DesktopLoopSettle.ByPerson)
     {
         if (s.IsTerminal) return s;
+        // Without a round limit the open questions have their own way to the person (LeftToThePerson).
+        if (!(s.UntilAnswered && s.PendingWait?.ReasonCode is ReasonQuestions or ReasonUnsettled)
+            && AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed)
+            return s with { PendingWait = handed };
         var cleared = s with { PendingWait = null };
         if (timedOut)
             return Terminal(cleared, Halt, "wait_expired", "Nobody answered in time.");

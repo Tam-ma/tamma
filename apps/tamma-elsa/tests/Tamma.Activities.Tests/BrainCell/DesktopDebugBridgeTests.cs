@@ -105,6 +105,40 @@ public class DesktopDebugBridgeTests
         refused.Error.Should().Be("invalid_receipt");
     }
 
+    /// <summary>The Orchestrator hands the question over: the run waits on, and from then on only the person answers, whatever the client can do.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task An_automatic_escalate_keeps_the_wait_open_for_the_person(bool marked)
+    {
+        var r = await StartAsync(Context(thread: "thread-9"), marked);
+        r = await NextAsync(r, P.Intake, T.Intake(P.VerdictReady, P.EnvTargetRuntime));
+        r = await NextAsync(r, P.Gather, T.Gathered(P.EvidenceEnough));
+        r = await NextAsync(r, P.Reproduce, T.Repro(false));
+        r = await NextAsync(r, P.Reproduce, T.Repro(false));
+        var asked = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        asked.Options.Single(o => o.Id == P.ChoiceEscalate).Orchestrator.Should().Be(marked);
+
+        async Task<BrainCellResult<InternalCellDirectiveResponse>> Say(string choice, AnsweredBy? by) => await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+            WaitId = asked.WaitId, Choice = choice, AnsweredBy = by,
+        }, default));
+
+        var handed = await Say(P.ChoiceEscalate, AnsweredBy.Auto);
+        handed.Ok.Should().BeTrue(handed.Error);
+        r = handed.Value!;
+        var open = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        (open.WaitId, open.ReasonCode, open.Question).Should().Be((asked.WaitId, asked.ReasonCode, asked.Question));
+        open.Options.Should().NotContain(o => o.Orchestrator);
+
+        foreach (var by in new AnsweredBy?[] { AnsweredBy.Auto, null })
+        foreach (var choice in new[] { P.ChoiceEscalate, P.ChoiceNoRepro })
+            (await Say(choice, by)).Error.Should().Be("approval_requires_user");
+        var answered = await Say(P.ChoiceNoRepro, AnsweredBy.User);
+        answered.Ok.Should().BeTrue(answered.Error);
+        Execute(answered.Value!, P.Hypothesize);
+    }
+
     [Test]
     public async Task A_run_resumes_through_active_after_a_restart_and_completes_with_the_root_cause_fix_and_regression_test()
     {
