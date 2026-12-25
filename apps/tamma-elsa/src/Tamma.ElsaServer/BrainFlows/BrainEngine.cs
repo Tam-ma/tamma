@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 24;
+    public const int ApiVersion = 25;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -32,6 +32,7 @@ public static class BrainEngine
         => ProtocolVersions.Where(p => (ProtocolSince.TryGetValue(p, out var since) ? since : 1) <= engine).ToList();
 
     public const string CodingInitTypeName = "Tamma.BrainCell.DesktopCodingInitActivity";
+    public const string RequirementsInitTypeName = "Tamma.BrainCell.DesktopRequirementsInitActivity";
 
     /// <summary>
     /// The engine version that introduced an activity type, or one of its inputs
@@ -45,6 +46,8 @@ public static class BrainEngine
         [BrainCell.CatalogFlowActivities.AdvanceTypeName] = 2,
         [BrainCell.CatalogFlowActivities.FinishTypeName] = 2,
         [CodingInitTypeName + ".refusalRoutes"] = 22,
+        [RequirementsInitTypeName + ".untilAnswered"] = 25,
+        [RequirementsInitTypeName + ".maxChangeRounds"] = 25,
     };
 
     /// <summary>The <c>reads_stages</c> field of a catalog spec stage.</summary>

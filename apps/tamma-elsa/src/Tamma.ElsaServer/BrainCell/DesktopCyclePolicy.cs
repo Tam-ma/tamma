@@ -32,7 +32,7 @@ public sealed record PendingHumanWait
     /// <summary>True when the requirements document went ahead on stated assumptions (<c>desktop-requirements</c> <c>approve</c>).</summary>
     public bool? Assumed { get; init; }
 
-    /// <summary>Why the document went ahead on stated assumptions (<c>round_cap</c> | <c>no_new_questions</c> | <c>user_skipped</c>).</summary>
+    /// <summary>Why the document went ahead on stated assumptions (<c>round_cap</c> | <c>no_new_questions</c> | <c>user_skipped</c> | <c>left_to_tamma</c>).</summary>
     public string? AssumptionReason { get; init; }
 
     /// <summary>Reason code to use if the user chooses <c>abort</c>.</summary>

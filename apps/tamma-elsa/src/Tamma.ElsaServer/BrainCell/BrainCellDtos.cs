@@ -981,6 +981,15 @@ public sealed class RequirementsReceipt
     [JsonPropertyName("cause_unknown")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? CauseUnknown { get; init; }
+
+    /// <summary>
+    /// <c>ask</c> without a question that is new or still open: what settled the open points (engine 25).
+    /// <c>answers</c>: each links to a recorded answer of the person that covers it; a client that doubts a link leaves this
+    /// out, since the cell cannot check it. <c>left_to_tamma</c>: the person left at least one to Tamma. Any other value counts as missing.
+    /// </summary>
+    [JsonPropertyName("settled_by")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SettledBy { get; init; }
 }
 
 /// <summary>One question shown to the user, with suggested answers they can pick or ignore.</summary>
@@ -2122,7 +2131,7 @@ public sealed class InternalAwaitHuman
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Assumed { get; init; }
 
-    /// <summary>Why the document went ahead on stated assumptions (<c>round_cap</c> | <c>no_new_questions</c> | <c>user_skipped</c>).</summary>
+    /// <summary>Why the document went ahead on stated assumptions (<c>round_cap</c> | <c>no_new_questions</c> | <c>user_skipped</c> | <c>left_to_tamma</c>).</summary>
     [JsonPropertyName("assumption_reason")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AssumptionReason { get; init; }
@@ -2611,6 +2620,13 @@ public static class BrainCellCapabilities
     /// <c>refusal_flow</c>, also of a child run) and fills in that flow's texts from its own store. Without it those outcomes go to the person.
     /// </summary>
     public const string RefusalFlows = "refusal_flows";
+
+    /// <summary>
+    /// The client says what settled the open points of a requirements run (<c>settled_by</c>), and names the open point when
+    /// <c>ask</c> comes a second time. A <c>desktop-requirements</c> version with <c>untilAnswered</c> needs it. Unlike the other
+    /// needs, a version that has it is passed over for a client without it: an older one in range runs instead.
+    /// </summary>
+    public const string RequirementsSettledBy = "requirements_settled_by";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;

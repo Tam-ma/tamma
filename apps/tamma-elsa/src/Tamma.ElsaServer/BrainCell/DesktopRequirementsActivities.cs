@@ -22,6 +22,12 @@ public class DesktopRequirementsInitActivity : CodeActivity
     [Input(Description = "Retries per stage before the run asks the person (default 2, at most 10)")]
     public Input<int> MaxRetries { get; set; } = new(DesktopRequirementsPolicy.MaxRetries);
 
+    [Input(Description = "True: no limit on question rounds, and assumptions only when the person chooses them; maxRounds is then not used (default false)")]
+    public Input<bool> UntilAnswered { get; set; } = new(false);
+
+    [Input(Description = "Most changes to the written requirements that need no person, 1 to 10 (default: maxRounds)")]
+    public Input<int> MaxChangeRounds { get; set; } = new(0);
+
     [Output(Description = "Serialized DesktopRequirementsState JSON")]
     public Output<string> RequirementsStateJson { get; set; } = default!;
 
@@ -38,7 +44,9 @@ public class DesktopRequirementsInitActivity : CodeActivity
             WaitTimeoutSeconds.GetOrDefault(context),
             protocolVersion,
             MaxRetries.GetOrDefault(context),
-            DesktopAssumptions.OfIssue(context)?.Assumptions);
+            DesktopAssumptions.OfIssue(context)?.Assumptions,
+            UntilAnswered.GetOrDefault(context),
+            MaxChangeRounds.GetOrDefault(context));
         RequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);

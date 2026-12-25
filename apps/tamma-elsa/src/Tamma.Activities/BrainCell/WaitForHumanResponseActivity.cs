@@ -128,6 +128,8 @@ public class WaitForHumanResponseActivity : Activity
         context.SetProperty(WaitIdProperty, waitId);
         context.SetProperty(WaitStartedAtMsProperty, time.GetUtcNow().ToUnixTimeMilliseconds());
         context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RanOutProperty);
+        // The same wait can open again after an answer that changed nothing. That answer's claim is not this opening's.
+        if (IsResolved(context, waitId)) context.WorkflowExecutionContext.Properties.Remove(ResolvedWaitIdProperty);
 
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
         {
@@ -237,16 +239,14 @@ public class WaitForHumanResponseActivity : Activity
     private static bool TryClaimWaitResolution(ActivityExecutionContext context, string? waitId)
     {
         if (string.IsNullOrWhiteSpace(waitId)) return true;
-        var props = context.WorkflowExecutionContext.Properties;
-        if (props.TryGetValue(ResolvedWaitIdProperty, out var existing)
-            && string.Equals(DesktopStepMailbox.ExtractString(existing), waitId, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        props[ResolvedWaitIdProperty] = waitId;
+        if (IsResolved(context, waitId)) return false;
+        context.WorkflowExecutionContext.Properties[ResolvedWaitIdProperty] = waitId;
         return true;
     }
+
+    private static bool IsResolved(ActivityExecutionContext context, string waitId)
+        => context.WorkflowExecutionContext.Properties.TryGetValue(ResolvedWaitIdProperty, out var existing)
+           && string.Equals(DesktopStepMailbox.ExtractString(existing), waitId, StringComparison.Ordinal);
 
     private async ValueTask CompleteExpiredCoreAsync(ActivityExecutionContext context, string stage, string? waitId)
     {

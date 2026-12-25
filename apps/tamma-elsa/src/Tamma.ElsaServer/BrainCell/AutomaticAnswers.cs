@@ -40,7 +40,10 @@ public static class AutomaticAnswers
         {
             DesktopRequirementsPolicy.WorkflowId => (wait.WaitReasonCode, option) switch
             {
-                ("clarifying_questions", DesktopRequirementsPolicy.ChoiceAnswer) => true,
+                (DesktopRequirementsPolicy.ReasonQuestions, DesktopRequirementsPolicy.ChoiceAnswer) => true,
+                (DesktopRequirementsPolicy.ReasonUnsettled, DesktopRequirementsPolicy.ChoiceAnswer) => roundLeft,
+                // Leaves it to the person; the run goes on. Always marked, so a client that reads the marks never sends an answer the person must give.
+                (DesktopRequirementsPolicy.ReasonUnsettled, DesktopRequirementsPolicy.ChoiceEscalate) => true,
                 ("requirements_review", DesktopRequirementsPolicy.ChoiceChange) => roundLeft,
                 ("requirements_review", DesktopRequirementsPolicy.ChoiceApprove) => !MayChangeExisting(wait, assumptions),
                 _ => false,

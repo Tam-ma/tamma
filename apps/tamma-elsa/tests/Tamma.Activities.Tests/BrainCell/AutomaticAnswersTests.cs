@@ -101,6 +101,11 @@ public class AutomaticAnswersTests
             foreach (var option in AutomaticAnswers.Mark(flow, directive, null, wait.AutomaticRound == true).Where(o => o.Orchestrator))
             {
                 if ((flow, option.Id) == (Requirements, DesktopRequirementsPolicy.ChoiceApprove)) continue;
+                if ((flow, wait.ReasonCode, option.Id) == (Requirements, DesktopRequirementsPolicy.ReasonUnsettled, DesktopRequirementsPolicy.ChoiceEscalate))
+                {
+                    answer(option.Id).Should().BeNull("it leaves the question to the person, and the run goes on");
+                    continue;
+                }
                 var because = $"{flow} {wait.ReasonCode} {option.Id}";
                 new[] { "abort", "deny", "accept", "skip", "escalate", "approve" }.Should().NotContain(option.Id, because);
                 option.Id.Should().NotStartWith("known_issue", because).And.NotStartWith("tech_debt", because);
@@ -194,7 +199,12 @@ public class AutomaticAnswersTests
         yield return OfDebug(Build(debug, "PauseForAnswers", debug, questions));
         yield return OfDebug(Build(debug, "PauseNotReproduced", debug));
         yield return OfDebug(Build(debug, "PauseNoRootCause", debug));
-        yield return OfRequirements(Build(requirements, "PauseForAnswers", requirements, questions));
+        yield return OfRequirements(Build(requirements, "PauseForAnswers", requirements, questions, false));
+        foreach (var stalls in new[] { 1, DesktopRequirementsPolicy.MaxStalls })
+        {
+            var open = requirements with { UntilAnswered = true, Stalls = stalls };
+            yield return OfRequirements(Build(open, "PauseForAnswers", open, questions, true));
+        }
         yield return OfRequirements(Build(requirements, "PauseForApproval", requirements));
         yield return OfTriage(Build(triage, "PauseForAnswers", triage) with { Stage = DesktopTriagePolicy.Ask });
         yield return OfTriage(Build(triage, "AskStepFailing", triage));
