@@ -140,7 +140,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 24) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 25) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -641,6 +641,36 @@ A stage whose `call` is the `git_action` `commit` can say where the run goes whe
 - It is not for `after`, `for_each` or the older `action_key`. Anywhere else `nothing_to_do` is an ordinary name for a result or an outcome.
 
 A version with the route needs `requires.engine` `>=24`. An older cell refuses the route.
+
+## Requirements without a round limit (`untilAnswered`, engine 25)
+
+Two inputs of the init activity of `desktop-requirements`. Without them a version works as before, and its runs store what they
+always stored.
+
+| Input | Meaning |
+|---|---|
+| `untilAnswered` | `true`: no limit on question rounds, and `maxRounds` is not used for them. A literal `true` or `false`, so the cell can read it from the file (`invalid_until_answered` otherwise). |
+| `maxChangeRounds` | Changes at the approval that the Orchestrator may ask for, 1 to 10. 0 or less, or left out, means `maxRounds`. The person may always ask for more. Changes and question rounds never use up each other's number. |
+
+With `untilAnswered: true`:
+
+- **A new question is always asked.** One that comes back is asked again, in a wait with the reason `questions_unsettled`, which also
+  asks how to go on. A repeat beside a new question waits until it comes back alone. A question the person is known to have answered
+  or skipped is not asked again.
+- **The Orchestrator may answer while that gets somewhere.** After two rounds in a row without fewer questions than before, the wait is the
+  person's. So a question in new words each time does not go on for ever. The person's answer starts this over. An automatic
+  `escalate` leaves the questions to the person and does not end the run. An automatic answer to a wait that is the person's
+  changes nothing: the same wait, with the same `wait_id`, stays open.
+- **An open point is never assumed to be settled.** When `ask` brings no question that is new or still open, the client's `settled_by` decides:
+  - `answers`: the document is written, and nothing is marked as assumed for it.
+  - `left_to_tamma`: it is written on stated assumptions (`assumption_reason: left_to_tamma`).
+  - Nothing, or a value the cell does not know: `ask` runs once more and is told to name the open point. If it asks nothing again, the
+    person gets one general question. If nothing comes after their answer either, the document is written on stated assumptions
+    (`no_new_questions`), since nobody can tell that the answer covers the point.
+- **Skipping is the person's choice** (`user_skipped`).
+- **It needs the client capability `requirements_settled_by`.** For a client without it, a start, the catalog and a flow that takes requirements by a
+  range use the newest version that does not need it. This is the only need that works so. With no such version the start is
+  `422 client_update_required`. So is a start sent again, for a run that needs it, by a client that no longer declares it.
 
 ## Calls, filled text and local questions (engine 9)
 
@@ -1203,7 +1233,8 @@ The request says what a start would say:
 
 - The list is sorted by `id`. The cell decides with the code a start uses, so a flow this client could not start is left
   out: one that only other flows start, one for the other pool, one without a version this engine can run, and one that
-  needs a protocol version or a capability the client did not send, also when only a child flow needs it.
+  needs a protocol version or a capability the client did not send, also when only a child flow needs it. For `requirements_settled_by`
+  an older version is listed instead, when there is one.
 - A flow with `"enabled": false` in the index , or that starts such a flow at any depth, is listed with `"available": false`. Its start answers `409 WORKFLOW.NOT_AVAILABLE`.
 - `workflow_version` and `pack_version` are what the answer to a start says. `roles` has each role once, in stage order.
 - `delivers_changes` is `true` when a stage of the flow, or of a flow it starts, can change something outside the run's own

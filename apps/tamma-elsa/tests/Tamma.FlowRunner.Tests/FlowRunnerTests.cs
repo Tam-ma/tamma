@@ -426,6 +426,28 @@ public class FlowRunnerTests
         }
     }
 
+    /// <summary>A dry run declares by itself what a requirements flow without a round limit needs, and comes to an end.</summary>
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    [TestCase(false, false)]
+    public async Task A_requirements_flow_without_a_round_limit_runs_as_it_is(bool untilAnswered, bool unclear)
+    {
+        var flow = JsonNode.Parse(File.ReadAllText(Definition("desktop-requirements")))!;
+        flow["requires"]!["engine"] = ">=25";
+        var init = flow["root"]!["activities"]!.AsArray().Single(a => a!["id"]!.GetValue<string>() == "Init")!.AsObject();
+        init["untilAnswered"] = new JsonObject
+        {
+            ["typeName"] = "Boolean", ["expression"] = new JsonObject { ["type"] = "Literal", ["value"] = untilAnswered },
+        };
+        var args = new[] { "dry-run", "--definition", Write("requirements.json", flow.ToJsonString()) };
+        if (unclear) args = args.Concat(new[] { "--stubs", Write("stubs.json", """{"steps":{"assess":{"receipt":{"requirements":{"verdict":"clarify"}}}}}""") }).ToArray();
+        var (code, output, error) = await RunAsync(args);
+        code.Should().Be(0, output + error);
+        Lines(output).First()["start"]!["capabilities"]!.AsArray().Select(c => c!.GetValue<string>())
+            .Should().Equal(untilAnswered ? new[] { "requirements_settled_by" } : Array.Empty<string>());
+        FinishedNormally(Lines(output));
+    }
+
     [TestCase("v1", "v1")]
     [TestCase("v2", "v2")]
     public async Task An_older_protocol_is_kept_whatever_the_capabilities(string asked, string got)

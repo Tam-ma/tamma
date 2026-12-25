@@ -65,6 +65,7 @@ public static class BrainSafetyBounds
             {
                 ["maxRetries"] = new(0, 10),
                 ["maxRounds"] = new(1, 10, DefaultNote, true),
+                ["maxChangeRounds"] = new(1, 10, "0 or less means maxRounds", true),
                 ["waitTimeoutSeconds"] = new(60, WaitForHumanResponseActivity.MaxTimeoutSeconds, NoTimeoutNote, true),
             },
             [Catalog] = new Dictionary<string, Bound>(StringComparer.OrdinalIgnoreCase)

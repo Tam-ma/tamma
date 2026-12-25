@@ -124,6 +124,16 @@ public class WaitForHumanResponseActivity : Activity
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var expiresAtMs = noTimeout ? 0L : time.GetUtcNow().AddSeconds(timeoutSeconds).ToUnixTimeMilliseconds();
 
+        // The same wait can open again after an answer that changed nothing. That answer's claim is not this opening's, and the
+        // deadline stays what it was: no number of such answers keeps a wait open.
+        if (IsResolved(context, waitId))
+        {
+            context.WorkflowExecutionContext.Properties.Remove(ResolvedWaitIdProperty);
+            if (!noTimeout && context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var stored)
+                && DesktopStepMailbox.Read(stored) is { ExpiresAtMs: > 0 } before && before.WaitId == waitId)
+                expiresAtMs = before.ExpiresAtMs.Value;
+        }
+
         context.SetProperty(ExpiresAtMsProperty, expiresAtMs);
         context.SetProperty(WaitIdProperty, waitId);
         context.SetProperty(WaitStartedAtMsProperty, time.GetUtcNow().ToUnixTimeMilliseconds());
@@ -139,7 +149,7 @@ public class WaitForHumanResponseActivity : Activity
         // Durable Elsa timeout bookmark; completes this activity with OutcomeExpired if
         // no human response arrives before the deadline.
         if (!noTimeout)
-            context.DelayFor(TimeSpan.FromSeconds(timeoutSeconds), OnExpiredAsync);
+            context.DelayFor(TimeSpan.FromMilliseconds(Math.Max(1, expiresAtMs - time.GetUtcNow().ToUnixTimeMilliseconds())), OnExpiredAsync);
 
         var directive = new DesktopStepDirective
         {
@@ -237,16 +247,14 @@ public class WaitForHumanResponseActivity : Activity
     private static bool TryClaimWaitResolution(ActivityExecutionContext context, string? waitId)
     {
         if (string.IsNullOrWhiteSpace(waitId)) return true;
-        var props = context.WorkflowExecutionContext.Properties;
-        if (props.TryGetValue(ResolvedWaitIdProperty, out var existing)
-            && string.Equals(DesktopStepMailbox.ExtractString(existing), waitId, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        props[ResolvedWaitIdProperty] = waitId;
+        if (IsResolved(context, waitId)) return false;
+        context.WorkflowExecutionContext.Properties[ResolvedWaitIdProperty] = waitId;
         return true;
     }
+
+    private static bool IsResolved(ActivityExecutionContext context, string waitId)
+        => context.WorkflowExecutionContext.Properties.TryGetValue(ResolvedWaitIdProperty, out var existing)
+           && string.Equals(DesktopStepMailbox.ExtractString(existing), waitId, StringComparison.Ordinal);
 
     private async ValueTask CompleteExpiredCoreAsync(ActivityExecutionContext context, string stage, string? waitId)
     {

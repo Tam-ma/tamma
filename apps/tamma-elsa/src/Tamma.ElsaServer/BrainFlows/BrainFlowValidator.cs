@@ -24,6 +24,7 @@ public static class BrainFlowValidator
     public const string EngineMismatch = "requires_engine_mismatch";
     public const string InvalidCatalogSpec = "invalid_catalog_spec";
     public const string InvalidRefusalRoutes = "invalid_refusal_routes";
+    public const string InvalidUntilAnswered = "invalid_until_answered";
     public const string InvalidSubFlow = "invalid_sub_flow";
     public const string SubFlowNeedsHigherEngine = "sub_flow_needs_higher_engine";
     public const string NeedsEngineAboveCaller = "needs_engine_above_caller";
@@ -75,6 +76,7 @@ public static class BrainFlowValidator
             }
             problems.AddRange(FloorProblems(type, activity));
             if (type == BrainEngine.CodingInitTypeName) problems.AddRange(RefusalRouteProblems(file, activity));
+            if (type == BrainEngine.RequirementsInitTypeName) problems.AddRange(UntilAnsweredProblems(activity));
             if (type == BrainCell.CatalogFlowActivities.InitTypeName && LiteralSpec(activity) is { } spec)
             {
                 needed = Math.Max(needed, BrainCell.CatalogFlowPolicy.RequiredEngine(spec));
@@ -171,6 +173,23 @@ public static class BrainFlowValidator
         => ActivitiesIn(JsonNode.Parse(file.Json)?["root"]).Where(a => a["type"]?.ToString() == BrainEngine.CodingInitTypeName)
             .SelectMany(a => BrainCell.DesktopRefusals.FlowsIn((a["refusalRoutes"] as JsonObject)?["expression"]?["value"]?.ToString()))
             .ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>The cell reads it from the file to know what a client needs, so it is written out. Whatever the case of its name: Elsa may still read it.</summary>
+    private static IEnumerable<BrainFlowProblem> UntilAnsweredProblems(JsonObject activity)
+        => activity.Where(p => p.Value is not null && string.Equals(p.Key, UntilAnswered, StringComparison.OrdinalIgnoreCase))
+            .Where(p => p.Key != UntilAnswered || LiteralBool(p.Value) is null)
+            .Select(_ => new BrainFlowProblem(InvalidUntilAnswered, "untilAnswered is a literal true or false, not a variable or an expression"));
+
+    /// <summary>A requirements flow without a limit on question rounds.</summary>
+    internal static bool AsksUntilAnswered(BrainFlowFile file)
+        => ActivitiesIn(JsonNode.Parse(file.Json)?["root"])
+            .Any(a => a["type"]?.ToString() == BrainEngine.RequirementsInitTypeName && LiteralBool(a[UntilAnswered]) == true);
+
+    private const string UntilAnswered = "untilAnswered";
+
+    private static bool? LiteralBool(JsonNode? input)
+        => (input as JsonObject)?["expression"] is JsonObject expression && expression["type"]?.ToString() == "Literal"
+           && expression["value"] is JsonValue value && value.TryGetValue<bool>(out var given) ? given : null;
 
     private static readonly IReadOnlySet<string> s_catalogActivities = new HashSet<string>(StringComparer.Ordinal)
     {

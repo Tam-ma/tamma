@@ -50,7 +50,7 @@ public sealed record DesktopRequirementsState
     /// <summary>The latest <c>assess</c> said this is a bug report whose cause is not known (→ <c>desktop-debug</c>).</summary>
     public bool CauseUnknown { get; init; }
 
-    /// <summary><c>round_cap</c> | <c>no_new_questions</c> | <c>user_skipped</c>.</summary>
+    /// <summary><c>round_cap</c> | <c>no_new_questions</c> | <c>user_skipped</c> | <c>left_to_tamma</c>.</summary>
     public string? AssumptionReason { get; init; }
 
     /// <summary>Changes asked for at <c>approve</c>.</summary>
@@ -71,6 +71,40 @@ public sealed record DesktopRequirementsState
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
 
+    // Engine 25. Left out of the stored state while unset, so an older version's state stays as it was.
+
+    /// <summary>No limit on question rounds, and no document on assumptions before the person had their say (<c>untilAnswered</c>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UntilAnswered { get; init; }
+
+    /// <summary>Changes at <c>approve</c> that need no person; null for <see cref="MaxRounds"/> (<c>maxChangeRounds</c>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxChangeRounds { get; init; }
+
+    /// <summary>Questions the person is known to have answered (<see cref="UntilAnswered"/>), as in <see cref="AskedKeys"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? AnsweredKeys { get; init; }
+
+    /// <summary>Questions the person skipped (<see cref="UntilAnswered"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? SkippedKeys { get; init; }
+
+    /// <summary>The fewest questions a round had since the person last answered (<see cref="UntilAnswered"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? FewestAsked { get; init; }
+
+    /// <summary>Rounds in a row without fewer questions than that (<see cref="UntilAnswered"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int Stalls { get; init; }
+
+    /// <summary><c>ask</c> runs once more: it brought no question, and did not say what settled the open point (<see cref="UntilAnswered"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AskAgain { get; init; }
+
+    /// <summary>The person was asked the general question, and no question has come since (<see cref="UntilAnswered"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool GeneralAsked { get; init; }
+
     [JsonIgnore] public bool IsTerminal => DesktopRequirementsPolicy.IsTerminalStage(Stage);
     [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
     [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
@@ -90,6 +124,12 @@ public sealed record DesktopRequirementsState
 ///                proceed  → write, on stated assumptions
 ///              A follow-up round runs only when incorporate reported new_questions;
 ///              at MaxRounds (default 3) the flow writes on stated assumptions.
+///              With untilAnswered there is no limit, and new questions are always asked. When
+///              only questions asked before come back, the wait says so (questions_unsettled):
+///              the Orchestrator or the person decides how to go on. When ask brings no question,
+///              the client's settled_by says why: answers (write) or left_to_tamma (write, on
+///              stated assumptions). Without it ask runs once more, and then the person gets a
+///              general question: the flow never assumes that an open point is settled.
 /// write (define-acceptance-criteria) → approve WAIT: approve | change
 ///   approve → @complete (carries the document hash and next_workflow_id: desktop-debug when
 ///             assess reported a bug whose cause is not known, else desktop-issue-cycle)
@@ -120,6 +160,30 @@ public static partial class DesktopRequirementsPolicy
     public const string Halt = DesktopCyclePolicy.Halt;
 
     public const int DefaultMaxRounds = 3;
+
+    /// <summary>
+    /// Automatic answers go on while they get somewhere: the rounds must ask fewer questions. After this many in a row
+    /// that do not, the person decides. New wordings of one question look new to the cell, but do not get fewer, so
+    /// automatic answers always come to an end.
+    /// </summary>
+    public const int MaxStalls = 2;
+
+    private const string ReasonSkipped = "user_skipped";
+
+    public const string ReasonQuestions = "clarifying_questions";
+
+    /// <summary>Questions are still open after the answers so far: someone decides how to go on.</summary>
+    public const string ReasonUnsettled = "questions_unsettled";
+
+    /// <summary>What the person is asked when something is open and no step can say what.</summary>
+    public const string GeneralQuestion = "Something about this request is still open. What should Tamma know before it writes the requirements?";
+
+    /// <summary><c>settled_by</c>: the person's recorded answers cover every open point. The client's claim: the cell cannot check it.</summary>
+    public const string SettledByAnswers = "answers";
+
+    /// <summary><c>settled_by</c>: the person left at least one open point to Tamma. Also why the document rests on assumptions.</summary>
+    public const string SettledByTamma = "left_to_tamma";
+
     public const int DefaultWaitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout;
     public const string ChoiceRetry = "retry";
     public const string ChoiceStop = "abort";
@@ -159,11 +223,15 @@ public static partial class DesktopRequirementsPolicy
         int waitTimeoutSeconds = DefaultWaitTimeoutSeconds,
         string? protocolVersion = null,
         int retryLimit = MaxRetries,
-        IReadOnlyList<Assumption>? assumptions = null)
+        IReadOnlyList<Assumption>? assumptions = null,
+        bool untilAnswered = false,
+        int maxChangeRounds = 0)
         => new()
         {
             Stage = Assess,
             Assumptions = assumptions,
+            UntilAnswered = untilAnswered,
+            MaxChangeRounds = maxChangeRounds <= 0 ? null : Math.Min(maxChangeRounds, 10),
             RetryLimit = Math.Clamp(retryLimit, 0, 10),
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             MaxRounds = Math.Clamp(maxRounds <= 0 ? DefaultMaxRounds : maxRounds, 1, 10),
@@ -237,6 +305,8 @@ public static partial class DesktopRequirementsPolicy
                 }).ToList(),
                 NewQuestions = r.NewQuestions,
                 CauseUnknown = r.CauseUnknown,
+                // Any other value counts as missing, never as settled.
+                SettledBy = r.SettledBy is SettledByAnswers or SettledByTamma ? r.SettledBy : null,
             },
         });
     }
@@ -264,7 +334,10 @@ public static partial class DesktopRequirementsPolicy
                 "requirements.verdict reported"),
             Ask => (ModelTier.Balanced, "clarify-requirements",
                 $"Write 1 to {MaxQuestions} plain questions that remove the guesswork. Each question asks one thing. "
-                + $"Give each question up to {MaxOptions - 1} short suggested answers the user can pick. Do not ask a question that was already asked."
+                + $"Give each question up to {MaxOptions - 1} short suggested answers the user can pick. "
+                + (s.UntilAnswered
+                    ? "Do not ask a question that was answered. Ask one that was not answered and still matters again, in the same words."
+                    : "Do not ask a question that was already asked.")
                 + DesktopAssumptions.AskRule + " "
                 + "Report them as requirements.questions ([{\"text\": \"...\", \"options\": [\"...\"]}]).",
                 "1 or more questions reported"),
@@ -272,7 +345,9 @@ public static partial class DesktopRequirementsPolicy
                 (s.IsChange
                     ? $"Apply the change the {DesktopAuthors.Name(s.Said.LastOrDefault()?.By)} asked for (kept on this computer) to the clarified requirement."
                     : $"Fold the {DesktopAuthors.Name(s.Said.LastOrDefault()?.By)}'s answers (kept on this computer) into the clarified requirement.")
-                + " Report requirements.new_questions = true only when the answers open a real new question that was not asked before."
+                + (s.UntilAnswered
+                    ? " Report requirements.new_questions = true only when the answers open a real new question, or a question that matters was left without an answer."
+                    : " Report requirements.new_questions = true only when the answers open a real new question that was not asked before.")
                 + DesktopAssumptions.RecordRule,
                 "clarified requirement written; requirements.new_questions reported"),
             Write => (ModelTier.Frontier, "define-acceptance-criteria",
@@ -329,6 +404,9 @@ public static partial class DesktopRequirementsPolicy
                     _ => Retry(next),
                 };
 
+            case Ask when s.UntilAnswered:
+                return AskOrHandOver(next, receipt?.Requirements);
+
             case Ask:
                 var fresh = NewQuestionsOf(next, receipt?.Requirements?.Questions);
                 return fresh.Count == 0
@@ -336,7 +414,8 @@ public static partial class DesktopRequirementsPolicy
                     : PauseForAnswers(next, fresh);
 
             case Incorporate:
-                return Go(next with { NewQuestions = receipt?.Requirements?.NewQuestions == true, IsChange = false }, Assess);
+                next = next with { NewQuestions = receipt?.Requirements?.NewQuestions == true };
+                return Go((s.UntilAnswered ? AfterAnswers(next) : next) with { IsChange = false }, Assess);
 
             case Write:
                 var doc = receipt?.Documents.FirstOrDefault();
@@ -357,9 +436,73 @@ public static partial class DesktopRequirementsPolicy
     /// </summary>
     public static DesktopRequirementsState AfterClarify(DesktopRequirementsState s)
     {
+        if (s.UntilAnswered) return Go(s, Ask);
         if (s.Rounds >= s.MaxRounds) return ToWrite(s, "round_cap");
         if (s.Rounds > 0 && !s.NewQuestions) return ToWrite(s, "no_new_questions");
         return Go(s, Ask);
+    }
+
+    /// <summary>
+    /// What <c>ask</c> brought, without a round limit. New questions are asked. Questions that only come back open a wait
+    /// that says so, and someone decides how to go on. The client does not say which questions of a round were answered, so
+    /// one that comes back beside new ones is left out: if it is still open, it comes back alone.
+    /// </summary>
+    private static DesktopRequirementsState AskOrHandOver(DesktopRequirementsState s, RequirementsReceipt? receipt)
+    {
+        var asked = receipt?.Questions;
+        var fresh = NewQuestionsOf(s, asked);
+        if (fresh.Count > 0)
+        {
+            s = s with { AskAgain = false, GeneralAsked = false };
+            s = s.FewestAsked is { } fewest && fresh.Count >= fewest
+                ? s with { Stalls = s.Stalls + 1 }
+                : s with { FewestAsked = fresh.Count, Stalls = 0 };
+            return PauseForAnswers(s, fresh, unsettled: s.Stalls >= MaxStalls);
+        }
+        var back = NewQuestionsOf(s with { AskedKeys = Array.Empty<string>() }, asked);
+        var open = back.Where(q => !Has(s.SkippedKeys, q) && !Has(s.AnsweredKeys, q)).ToList();
+        if (open.Count > 0)
+            return PauseForAnswers(s with { AskAgain = false, GeneralAsked = false, Stalls = s.Stalls + 1 }, open, unsettled: true);
+        return back.Any(q => Has(s.SkippedKeys, q)) ? ToWrite(s, ReasonSkipped) : WithoutAQuestion(s, receipt?.SettledBy);
+    }
+
+    /// <summary>
+    /// The assessment said that something is open, and <c>ask</c> brings no question about it. The document is written only
+    /// when the client says what settled it. Otherwise <c>ask</c> runs once more, told to name it, and then the person gets a
+    /// general question, for them alone. When nothing comes after their answer to that either, it settles it, on assumptions:
+    /// nobody can tell that it covers the open point.
+    /// </summary>
+    private static DesktopRequirementsState WithoutAQuestion(DesktopRequirementsState s, string? settledBy)
+        => settledBy == SettledByAnswers ? Go(s, Write)
+            : settledBy == SettledByTamma ? ToWrite(s, SettledByTamma)
+            : s.GeneralAsked ? ToWrite(s, "no_new_questions")
+            : !s.AskAgain ? s with { AskAgain = true }
+            : PauseForAnswers(s with { AskAgain = false, GeneralAsked = true, Stalls = MaxStalls },
+                NewQuestionsOf(s with { AskedKeys = Array.Empty<string>() }, new[] { new WaitQuestion { Text = GeneralQuestion } }), unsettled: true);
+
+    private static bool Has(IReadOnlyList<string>? keys, DesktopWaitQuestion question)
+        => keys?.Contains(QuestionKey(question.Text), StringComparer.Ordinal) == true;
+
+    /// <summary>
+    /// After <c>incorporate</c>, without a round limit. The client takes an <c>answer</c> only with something in it, so the
+    /// person answered the only question of a round, unless the step says that something is still open.
+    /// </summary>
+    private static DesktopRequirementsState AfterAnswers(DesktopRequirementsState s)
+        => s.IsChange || s.NewQuestions || s.OpenQuestions.Count != 1 || s.Said.LastOrDefault()?.By != DesktopLoopSettle.ByPerson ? s
+            : s with { AnsweredKeys = Keys(s.AnsweredKeys, s.OpenQuestions) };
+
+    private static IReadOnlyList<string> Keys(IReadOnlyList<string>? known, IEnumerable<DesktopWaitQuestion> questions)
+        => (known ?? Array.Empty<string>()).Concat(questions.Select(q => QuestionKey(q.Text))).Distinct().ToList();
+
+    /// <summary>
+    /// An automatic choice at <c>ask</c>, without a round limit. Null for an answer that may go on. Anything else leaves the
+    /// questions to the person: skipping them is a decision only the person makes, and handing them over does not end the run.
+    /// Where only the person decides, the same wait stays open. It is not refused: an older client would send it again for ever.
+    /// </summary>
+    private static DesktopRequirementsState? LeftToThePerson(DesktopRequirementsState s, string choice)
+    {
+        if (s.PendingWait is { ReasonCode: ReasonUnsettled, AutomaticRound: false }) return s;
+        return choice == ChoiceAnswer ? null : PauseForAnswers(s with { Stalls = MaxStalls }, s.OpenQuestions, unsettled: true);
     }
 
     /// <summary>The answer at <c>ask</c> or <c>approve</c>, given by <paramref name="by"/>, or the wait's expiry.</summary>
@@ -377,6 +520,12 @@ public static partial class DesktopRequirementsPolicy
         if (c == ChoiceRetry)
             // The person answered a "not done" question: the counters start over and the flow carries on.
             return cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() };
+        if (s.UntilAnswered && by == DesktopLoopSettle.ByPerson)
+            cleared = cleared with { FewestAsked = null, Stalls = 0 };
+        else if (s.UntilAnswered && s.PendingWait.ReasonCode is ReasonQuestions or ReasonUnsettled && LeftToThePerson(s, c) is { } left)
+            return left;
+        if (s.UntilAnswered && s.Stage == Ask && c == ChoiceProceed)
+            cleared = cleared with { SkippedKeys = Keys(s.SkippedKeys, s.OpenQuestions) };
         return (s.Stage, c) switch
         {
             (Ask, ChoiceAnswer) => Go(cleared with
@@ -384,11 +533,11 @@ public static partial class DesktopRequirementsPolicy
                 IsChange = false,
                 Said = DesktopAuthors.Add(s.Said, "answers to " + string.Join(", ", s.OpenQuestions.Select(q => q.Id)), by),
             }, Incorporate),
-            (Ask, ChoiceProceed) => ToWrite(cleared, "user_skipped"),
+            (Ask, ChoiceProceed) => ToWrite(cleared, ReasonSkipped),
             (Approve, ChoiceApprove) => Terminal(cleared, Complete, "approved", "Requirements approved."),
             (Approve, ChoiceChange) => Go(cleared with
             {
-                Changes = s.Changes + 1, IsChange = true,
+                Changes = s.Changes + 1, IsChange = true, AskAgain = false, GeneralAsked = false,
                 Said = DesktopAuthors.Add(s.Said, "requested change " + (s.Changes + 1).ToString(CultureInfo.InvariantCulture), by),
             }, Incorporate),
             _ => Terminal(cleared, Escalate, "needs_person", "A person needs to decide on this request."),
@@ -510,7 +659,9 @@ public static partial class DesktopRequirementsPolicy
     }
 
 
-    private static DesktopRequirementsState PauseForAnswers(DesktopRequirementsState s, IReadOnlyList<DesktopWaitQuestion> questions)
+    /// <param name="unsettled">Nothing new came of the answers so far: the wait also asks how to go on (<see cref="ReasonUnsettled"/>).</param>
+    private static DesktopRequirementsState PauseForAnswers(
+        DesktopRequirementsState s, IReadOnlyList<DesktopWaitQuestion> questions, bool unsettled = false)
     {
         var seq = s.WaitSeq + 1;
         var round = s.Rounds + 1;
@@ -521,13 +672,16 @@ public static partial class DesktopRequirementsPolicy
             WaitSeq = seq,
             NewQuestions = false,
             OpenQuestions = questions,
-            AskedKeys = s.AskedKeys.Concat(questions.Select(q => QuestionKey(q.Text))).ToList(),
+            AskedKeys = Keys(s.AskedKeys, questions),
             PendingWait = new PendingHumanWait
             {
                 WaitId = $"wait-{Ask}-{seq}",
                 Kind = "question",
-                ReasonCode = "clarifying_questions",
-                Question = questions.Count == 1
+                ReasonCode = unsettled ? ReasonUnsettled : ReasonQuestions,
+                AutomaticRound = unsettled ? s.Stalls < MaxStalls : null,
+                Question = s.GeneralAsked ? "Tamma can't tell what is still open. Answer, or go ahead with stated assumptions."
+                    : unsettled ? "This is still open after the answers so far. Answer it, or go ahead with stated assumptions."
+                    : questions.Count == 1
                     ? "Tamma has a question about this request."
                     : $"Tamma has {questions.Count.ToString(CultureInfo.InvariantCulture)} questions about this request.",
                 Options = new[]
@@ -565,8 +719,8 @@ public static partial class DesktopRequirementsPolicy
                     new DesktopWaitOption(ChoiceChange, "Ask for a change"),
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
-                // Changes have no limit for the person; the Orchestrator's end where the question rounds do.
-                AutomaticRound = s.Changes < s.MaxRounds,
+                // Changes have no limit for the person; the Orchestrator's do. Without a number of their own it is MaxRounds.
+                AutomaticRound = s.Changes < (s.MaxChangeRounds ?? s.MaxRounds),
             },
         };
     }
@@ -593,10 +747,15 @@ public static partial class DesktopRequirementsPolicy
         sb.Append(goal).Append('\n');
         if (s.Rounds > 0)
             sb.Append("\nQuestion rounds so far: ").Append(s.Rounds.ToString(CultureInfo.InvariantCulture))
-              .Append(" of ").Append(s.MaxRounds.ToString(CultureInfo.InvariantCulture))
+              .Append(s.UntilAnswered ? string.Empty : " of " + s.MaxRounds.ToString(CultureInfo.InvariantCulture))
               .Append(". Use the clarified requirement, not the raw request.\n");
         if (s.Stage == Ask && s.AskedKeys.Count > 0)
-            sb.Append("\nThe questions already asked are in this thread. Do not ask them again.\n");
+            sb.Append(s.UntilAnswered
+                ? "\nThe questions already asked, and their answers, are in this thread. Do not ask one again that was answered.\n"
+                : "\nThe questions already asked are in this thread. Do not ask them again.\n");
+        if (s.Stage == Ask && s.AskAgain)
+            sb.Append("\nSomething is still open: the assessment of the request said so, and the last reply asked nothing. ")
+              .Append("Turn the open point into a question.\n");
         sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(s.Assumptions));
         if (s.IsRevision)
         {

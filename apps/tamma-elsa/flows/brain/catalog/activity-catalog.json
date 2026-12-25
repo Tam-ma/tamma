@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 24,
+  "engine_version": 25,
   "engines": [
     {
       "engine": 1,
@@ -390,6 +390,20 @@
       "spec_fields_added": [
         "stages.routes.nothing_to_do"
       ]
+    },
+    {
+      "engine": 25,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [
+        "Tamma.BrainCell.DesktopRequirementsInitActivity.untilAnswered",
+        "Tamma.BrainCell.DesktopRequirementsInitActivity.maxChangeRounds"
+      ],
+      "spec_fields_added": []
     }
   ],
   "activities": [
@@ -1379,6 +1393,17 @@
       "kind": "Action",
       "inputs": [
         {
+          "name": "maxChangeRounds",
+          "type": "Int32",
+          "since_engine": 25,
+          "description": "Most changes to the written requirements that need no person, 1 to 10 (default: maxRounds)",
+          "safety_bounds": {
+            "min": 1,
+            "max": 10,
+            "note": "0 or less means maxRounds"
+          }
+        },
+        {
           "name": "maxRetries",
           "type": "Int32",
           "since_engine": 1,
@@ -1398,6 +1423,12 @@
             "max": 10,
             "note": "0 or less means the default"
           }
+        },
+        {
+          "name": "untilAnswered",
+          "type": "Boolean",
+          "since_engine": 25,
+          "description": "True: no limit on question rounds, and no assumptions before the person had their say; maxRounds is then not used (default false)"
         },
         {
           "name": "waitTimeoutSeconds",

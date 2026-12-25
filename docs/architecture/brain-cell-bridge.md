@@ -363,6 +363,24 @@ in no log and no event. The gateway has to pass the field on in both directions.
 Without it the author stays unknown, in the briefs, in `coding.deferred_by` (`unknown`) and in the events
 (no `answered_by`). It is never taken for the person.
 
+### What settled an open point (`settled_by`, engine 25)
+
+`receipt.requirements.settled_by` on the `ask` step of `desktop-requirements`, when it brings no question that is new or still open.
+If it brings one, the question wins. Only a flow version with `untilAnswered: true` reads it.
+
+| Value | Meaning | The document |
+|---|---|---|
+| `answers` | The person's own recorded answers cover every open point. | written, not marked as assumed for it |
+| `left_to_tamma` | The person left the open points to Tamma. Also when they answered some and left the rest: only the ones they left are marked as assumed. | written, `assumption_reason: left_to_tamma` |
+| left out, or any other value | Nothing is settled. An unknown value is no error, and never counts as settled. | not written: `ask` comes once more, as a step of its own, and then the person gets a general question |
+
+**The cell cannot check `answers`.** A client may send it only when each open point links to a recorded answer of the person that covers
+it. If any link is doubtful, it leaves the field out.
+
+A client declares the capability `requirements_settled_by` on `start` when it sends the field and names the open point on the second
+`ask`. A version with `untilAnswered: true` needs it; see "Requirements without a round limit" in `flows/brain/README.md` for what a
+client without it gets.
+
 ### Who may answer a wait (`marked_answers`, engine 20)
 
 A client that lists `marked_answers` in `capabilities` on `start` gets the coded Desktop flows' waits with
@@ -372,7 +390,7 @@ Then an `auto` answer for any other option, or an answer without `answered_by`, 
 
 | Flow | Options the Orchestrator may pick |
 |---|---|
-| `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow has question rounds (3 by default); `approve` only when no assumption may change existing behaviour |
+| `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow allows (`maxChangeRounds`, else its question rounds, 3 by default); `approve` only when no assumption may change existing behaviour. At `questions_unsettled` (engine 25): `escalate`, which leaves the question to the person and does not end the run, and `answer` while automatic answers still get somewhere. An answer there without `answered_by` is `400 approval_requires_user` for every client |
 | `desktop-coding` | the marked outcomes at `refusal_disputed`; `retry` at `needs_debug`, once at a `blocked` stage, and in a stuck self-review whose one extra round is not used up |
 | `desktop-debug` | `answer`, `proceed`, `no_repro`, and `retry` once at a `blocked` stage and in a stuck fix review whose one extra round is not used up |
 | `desktop-issue-cycle`, `desktop-subtask`, `desktop-triage` | none |
