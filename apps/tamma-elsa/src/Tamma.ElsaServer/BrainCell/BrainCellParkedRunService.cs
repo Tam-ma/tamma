@@ -29,8 +29,8 @@ namespace Tamma.ElsaServer.BrainCell;
 /// <para>Work is bounded: at most <see cref="MaxCandidatesPerSweep"/> runs are tried per sweep,
 /// oldest first. The store cannot filter on what a run waits for, so the sweep pages through the
 /// idle instances (<see cref="PageSize"/> at a time, at most <see cref="MaxScannedPerSweep"/>) and
-/// skips those that can never be closed here (a run waiting on a person or for checks); they never fill the
-/// window and hide a parked run behind them. A run that fails or is busy is left for the next
+/// skips those that can never be closed here (a run waiting on a person or for checks). When they fill a sweep,
+/// the next one goes on behind them, so they never hide a parked run. A run that fails or is busy is left for the next
 /// sweep. Logs carry counts only.</para>
 ///
 /// <para>The cell sees only its own state. A client that keeps a step open for longer than
@@ -55,6 +55,9 @@ public sealed class BrainCellParkedRunService(
 
     /// <summary>Most idle instances read per sweep, eligible or not.</summary>
     public int MaxScannedPerSweep { get; init; } = DefaultMaxScannedPerSweep;
+
+    // Where the next sweep starts reading: runs that wait for a person stay in front for as long as it takes.
+    private int _scanFrom;
 
     /// <summary>Every enabled cell, whatever its pool.</summary>
     public static bool AppliesTo(BrainCellOptions options) => options.Enabled;
@@ -126,9 +129,11 @@ public sealed class BrainCellParkedRunService(
             };
             var order = new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending);
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            for (var offset = 0; offset < MaxScannedPerSweep && roots.Count < MaxCandidatesPerSweep; offset += PageSize)
+            int offset = _scanFrom, end = _scanFrom + MaxScannedPerSweep;
+            _scanFrom = 0;
+            for (; offset < end && roots.Count < MaxCandidatesPerSweep; offset += PageSize)
             {
-                var page = (await store.SummarizeManyAsync(filter, PageArgs.FromRange(offset, Math.Min(PageSize, MaxScannedPerSweep - offset)), order, ct)
+                var page = (await store.SummarizeManyAsync(filter, PageArgs.FromRange(offset, Math.Min(PageSize, end - offset)), order, ct)
                     .ConfigureAwait(false)).Items.Select(s => s.Id).ToList();
                 if (page.Count == 0) break;
 
@@ -145,6 +150,7 @@ public sealed class BrainCellParkedRunService(
                 }
                 if (page.Count < PageSize) break;
             }
+            if (offset >= end && roots.Count < MaxCandidatesPerSweep) _scanFrom = end;
             if (roots.Count == 0) return 0;
         }
 

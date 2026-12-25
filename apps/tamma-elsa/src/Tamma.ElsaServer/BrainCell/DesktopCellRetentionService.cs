@@ -1,6 +1,7 @@
 using System.Diagnostics.Metrics;
 using Elsa.Common.Entities;
 using Elsa.Common.Models;
+using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Enums;
@@ -424,18 +425,28 @@ public sealed class DesktopCellRetentionService(
         return roots;
     }
 
-    /// <summary>Every instance of the given runs: the roots themselves and all levels below them.</summary>
+    /// <summary>
+    /// Every instance of the given runs: the roots themselves and all levels below them. A wait below an instance that ended or
+    /// is gone does not count: nobody can get to it.
+    /// </summary>
     private async Task<List<RetentionInstance>> LoadRunsAsync(
         IWorkflowInstanceStore store, IReadOnlyCollection<string> rootIds, CancellationToken ct)
     {
         var rootOf = rootIds.ToDictionary(id => id, id => id, StringComparer.Ordinal);
-        var run = (await FindAsync(store, new WorkflowInstanceFilter { Ids = rootIds.ToList() }, ct).ConfigureAwait(false))
-            .Select(i => RetentionInstance.From(i, i.Id)).ToList();
+        var roots = await FindAsync(store, new WorkflowInstanceFilter { Ids = rootIds.ToList() }, ct).ConfigureAwait(false);
+        var open = roots.Where(i => i.Status == WorkflowStatus.Running).Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
+        var run = roots.Select(i => RetentionInstance.From(i, i.Id)).ToList();
         for (var parents = rootIds.ToList(); parents.Count > 0;)
         {
             var level = await FindAsync(store, new WorkflowInstanceFilter { ParentWorkflowInstanceIds = parents }, ct).ConfigureAwait(false);
             foreach (var child in level) rootOf[child.Id] = rootOf[child.ParentWorkflowInstanceId!];
-            run.AddRange(level.Select(i => RetentionInstance.From(i, rootOf[i.Id])));
+            foreach (var child in level)
+            {
+                var reachable = open.Contains(child.ParentWorkflowInstanceId!);
+                if (reachable && child.Status == WorkflowStatus.Running) open.Add(child.Id);
+                var instance = RetentionInstance.From(child, rootOf[child.Id]);
+                run.Add(reachable ? instance : instance with { OpenEndedWait = false });
+            }
             parents = level.Select(i => i.Id).ToList();
         }
         return run;

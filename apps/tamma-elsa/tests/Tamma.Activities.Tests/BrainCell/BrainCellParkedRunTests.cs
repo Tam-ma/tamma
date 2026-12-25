@@ -262,6 +262,31 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
     }
 
     [Test]
+    public async Task ASweepThatReadsItsFill_GoesOnFromThereTheNextTime()
+    {
+        // Runs that wait for a person stay for good, in front of the parked one.
+        for (var i = 0; i < 3; i++)
+        {
+            var asking = await StartAsync($"Needs a plan decision {i}", labels: new() { "plan-approval" });
+            await SendAsync(asking, "plan", ReceiptOf("plan"));
+            await BackdateAsync(asking.ElsaInstanceId, PastDeadline + TimeSpan.FromHours(2 + i));
+        }
+        var parked = await StartAsync("Parked behind the questions");
+        await BackdateAsync(parked.ElsaInstanceId, PastDeadline);
+
+        var service = Service(pageSize: 1, maxScanned: 2);
+        (await service.SweepOnceAsync(default)).Should().Be(0);
+        (await service.SweepOnceAsync(default)).Should().Be(1);
+        Directive(await StateAsync(parked.ElsaInstanceId))!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode);
+
+        var next = await StartAsync("Parked later");
+        await BackdateAsync(next.ElsaInstanceId, PastDeadline + TimeSpan.FromHours(9));
+        await service.SweepOnceAsync(default);
+        await service.SweepOnceAsync(default);
+        Directive(await StateAsync(next.ElsaInstanceId))!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode, "it starts at the front again");
+    }
+
+    [Test]
     public async Task ARunWaitingOnAPerson_IsUntouched()
     {
         var run = await StartAsync("Needs a plan decision", labels: new() { "plan-approval" });
@@ -336,8 +361,11 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
 
     private async Task<int> Sweep(int maxCandidates = BrainCellParkedRunService.DefaultMaxCandidatesPerSweep,
         int pageSize = BrainCellParkedRunService.DefaultPageSize)
-    {
-        var service = new BrainCellParkedRunService(
+        => await Service(maxCandidates, pageSize).SweepOnceAsync(CancellationToken.None);
+
+    private BrainCellParkedRunService Service(int maxCandidates = BrainCellParkedRunService.DefaultMaxCandidatesPerSweep,
+        int pageSize = BrainCellParkedRunService.DefaultPageSize, int maxScanned = BrainCellParkedRunService.DefaultMaxScannedPerSweep)
+        => new(
             _provider.GetRequiredService<IServiceScopeFactory>(),
             _provider.GetRequiredService<BrainCellOptions>(),
             _clock,
@@ -345,9 +373,8 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
         {
             MaxCandidatesPerSweep = maxCandidates,
             PageSize = pageSize,
+            MaxScannedPerSweep = maxScanned,
         };
-        return await service.SweepOnceAsync(CancellationToken.None);
-    }
 
     private async Task<(InternalCellDirectiveResponse Root, List<string> Children)> FanOutAsync(string title)
     {

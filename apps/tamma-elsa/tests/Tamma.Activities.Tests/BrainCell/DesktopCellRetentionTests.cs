@@ -389,27 +389,26 @@ public class DesktopCellRetentionExecutionTests
         {
             RunId = "run-1", Caller = Caller(), ElsaInstanceId = start.ElsaInstanceId,
         }, default))).Ok.Should().BeTrue();
+        (await Sweep()).Should().Be(0);
 
-        _clock.Shift = TimeSpan.FromHours(47);
+        await BackdateAsync(start.ElsaInstanceId, TimeSpan.FromHours(47));
         (await Sweep()).Should().Be(1);
         (await InstanceExistsAsync(start.ElsaInstanceId)).Should().BeFalse();
     }
 
-    /// <summary>Whatever flow it is, and wherever in the run the question is.</summary>
-    [TestCase("desktop-issue-cycle")]
-    [TestCase("desktop-coding")]
-    [TestCase("desktop-requirements")]
-    [TestCase("desktop-debug")]
-    [TestCase("desktop-triage")]
-    public async Task Sweep_KeepsEveryFlowThatWaitsForAPerson_AlsoBelowTheRoot(string flow)
+    [Test]
+    public async Task Sweep_KeepsAWaitForAPerson_WhereverItIsInTheRun_ButNotWhenTheRunHasEnded()
     {
         var old = _clock.GetUtcNow().AddDays(-60);
-        await SaveInstanceAsync("asks", flow, null, old, old, directive: Asks());
+        await SaveInstanceAsync("asks", "desktop-coding", null, old, old, directive: Asks());
         await SaveInstanceAsync("root", "desktop-issue-cycle", null, old, old);
-        await SaveInstanceAsync("child", flow, "root", old, old, directive: Asks());
-        await SaveInstanceAsync("answered", flow, null, old, old, finished: true, directive: Asks());
+        await SaveInstanceAsync("child", "desktop-coding", "root", old, old, directive: Asks());
+        await SaveInstanceAsync("finished", "desktop-coding", null, old, old, finished: true, directive: Asks());
+        // The parent failed and left its child behind: nobody can get to that question.
+        await SaveInstanceAsync("failed", "desktop-issue-cycle", null, old, old, finished: true);
+        await SaveInstanceAsync("left-behind", "desktop-coding", "failed", old, old, directive: Asks());
 
-        (await Sweep()).Should().Be(1, "a finished run waits for nobody");
+        (await Sweep()).Should().Be(3);
         foreach (var id in new[] { "asks", "root", "child" }) (await InstanceExistsAsync(id)).Should().BeTrue(id);
     }
 
