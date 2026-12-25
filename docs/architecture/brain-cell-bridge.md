@@ -249,12 +249,13 @@ in its report what was left open on purpose. It is left out when there is none. 
 ### `POST /workflows/open`
 
 ```json
-{ "caller": { "…": "…" } }
+{ "caller": { "…": "…" }, "after": { "waiting_since_ms": 1766600000000, "run_id": "run-00" } }
 ```
 
 A run at a question is kept until a person answers or cancels it, also when the computer that has its token is gone.
 So this list leaves out none of the caller's unfinished root runs, not even one that stopped while it moved or whose
-stored wait cannot be read (`active` leaves those out or only marks them). At most 100, the longest waiting first; `more` says that there are others.
+stored wait cannot be read (`active` leaves those out or only marks them). At most 100, the longest waiting first; `more` says that there are others,
+and `after` (the two values of the last run of the page before) asks for those. Leave it out for the first page.
 
 ```json
 {
@@ -262,6 +263,7 @@ stored wait cannot be read (`active` leaves those out or only marks them). At mo
   "runs": [
     { "run_id": "run-01", "workflow_id": "desktop-issue-cycle", "workflow_version": "desktop-issue-cycle@1", "flow_id": "desktop-issue-cycle",
       "stage_id": "implement", "stage_label": "Implementing", "waiting_for": "children", "waits_for_person": true,
+      "wait_kind": "action_approval", "reason_code": "action_approval_required", "action_key": "git.commit",
       "waiting_since_ms": 1766600000000, "started_at_ms": 1766500000000, "run_context": { "…": "…" } }
   ],
   "more": false
@@ -269,7 +271,8 @@ stored wait cannot be read (`active` leaves those out or only marks them). At mo
 ```
 
 `waiting_for` is what the root is at. `waits_for_person` is also true when a run below it asks; `waiting_since_ms` is then when the
-oldest open question was asked, and without a question when the run last moved. The list has no question, step, token or instance id.
+oldest open question was asked, and without a question when the run last moved. `wait_kind`, `reason_code`
+and `action_key` are those of that question, absent without one. The list has no question text, step, token or instance id.
 
 ### `POST /workflows/cancel`
 
@@ -278,7 +281,7 @@ oldest open question was asked, and without a question when the run last moved. 
 ```
 
 Without `elsa_instance_id` the seat cancels a root run by its `run_id` (from `open`): the same cancel, with the same answers and
-the same owner check. A part of a run is cancelled with its own instance only. Neither one is `400 invalid_cancel`.
+the same owner check. A part of a run is cancelled with its own instance only. A request with neither `run_id` nor `elsa_instance_id` is `400 invalid_cancel`.
 
 Answers the run's terminal directive:
 

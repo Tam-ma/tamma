@@ -1387,20 +1387,25 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var parents = running.ToDictionary(i => i.Id, i => i.ParentWorkflowInstanceId, StringComparer.Ordinal);
 
         // The oldest question of each run. One below a parent that has ended belongs to no open run.
-        var askedAt = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
-        foreach (var asking in running.Where(i => DirectiveOf(i.WorkflowState)?.Kind == DesktopDirectiveKinds.AwaitHuman))
+        var asked = new Dictionary<string, (DateTimeOffset At, DesktopStepDirective Wait)>(StringComparer.Ordinal);
+        foreach (var asking in running)
         {
+            if (DirectiveOf(asking.WorkflowState) is not { Kind: DesktopDirectiveKinds.AwaitHuman } wait) continue;
             var root = asking.Id;
             while (parents.TryGetValue(root, out var above) && !string.IsNullOrEmpty(above)) root = above;
-            if (!askedAt.TryGetValue(root, out var before) || asking.UpdatedAt < before) askedAt[root] = asking.UpdatedAt;
+            if (!asked.TryGetValue(root, out var before) || asking.UpdatedAt < before.At) asked[root] = (asking.UpdatedAt, wait);
         }
 
+        // Ordered by what the caller sees, so that the last entry of a page says where the next one starts.
+        var after = request.After;
         var open = running.Where(i => string.IsNullOrEmpty(i.ParentWorkflowInstanceId))
-            .Select(i => (Run: i, Asked: askedAt.TryGetValue(i.Id, out var at) ? at : (DateTimeOffset?)null))
-            .OrderBy(r => r.Asked ?? r.Run.UpdatedAt).ThenBy(r => r.Run.Id, StringComparer.Ordinal).ToList();
+            .Select(i => asked.TryGetValue(i.Id, out var q) ? OpenRunOf(i, q.At, q.Wait) : OpenRunOf(i, i.UpdatedAt, null))
+            .Where(r => after is null || r.WaitingSinceMs > after.WaitingSinceMs
+                        || (r.WaitingSinceMs == after.WaitingSinceMs && string.CompareOrdinal(r.RunId, after.RunId) > 0))
+            .OrderBy(r => r.WaitingSinceMs).ThenBy(r => r.RunId, StringComparer.Ordinal).ToList();
         return BrainCellResult<OpenRunsResponse>.Success(new OpenRunsResponse
         {
-            Runs = open.Take(MaxOpenRuns).Select(r => OpenRunOf(r.Run, r.Asked)).ToList(),
+            Runs = open.Take(MaxOpenRuns).ToList(),
             More = open.Count > MaxOpenRuns,
         });
     }
@@ -1417,7 +1422,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         catch (JsonException) { return null; }
     }
 
-    private OpenRunDto OpenRunOf(WorkflowInstance instance, DateTimeOffset? askedAt)
+    /// <param name="since">When <paramref name="question"/> was asked; without one, when the run last moved.</param>
+    /// <param name="question">The oldest open question of the run or of a run below it.</param>
+    private OpenRunDto OpenRunOf(WorkflowInstance instance, DateTimeOffset since, DesktopStepDirective? question)
     {
         var state = instance.WorkflowState;
         var directive = DirectiveOf(state);
@@ -1439,8 +1446,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             StageId = stageId,
             StageLabel = StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, stageId, waitingFor == "human", directive?.WaitReasonCode),
             WaitingFor = waitingFor,
-            WaitsForPerson = askedAt is not null,
-            WaitingSinceMs = (askedAt ?? instance.UpdatedAt).ToUnixTimeMilliseconds(),
+            WaitsForPerson = question is not null,
+            WaitKind = question?.WaitKind,
+            ReasonCode = question?.WaitReasonCode,
+            ActionKey = question?.ActionKey,
+            WaitingSinceMs = since.ToUnixTimeMilliseconds(),
             StartedAtMs = instance.CreatedAt.ToUnixTimeMilliseconds(),
             RunContext = RunContextOf(state),
         };

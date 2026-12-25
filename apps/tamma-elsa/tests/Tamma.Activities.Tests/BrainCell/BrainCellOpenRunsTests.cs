@@ -61,9 +61,13 @@ public class BrainCellOpenRunsTests
         return (id, at);
     }
 
-    private async Task<OpenRunsResponse> OpenAsync(InternalCaller? caller = null)
+    private async Task<OpenRunsResponse> OpenAsync(InternalCaller? caller = null, OpenRunDto? after = null)
     {
-        var res = await _cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = caller ?? Caller(Pool) }, default));
+        var res = await _cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest
+        {
+            Caller = caller ?? Caller(Pool),
+            After = after is null ? null : new OpenRunsAfter { WaitingSinceMs = after.WaitingSinceMs, RunId = after.RunId },
+        }, default));
         res.Ok.Should().BeTrue(res.Error);
         return res.Value!;
     }
@@ -101,7 +105,9 @@ public class BrainCellOpenRunsTests
         first.WaitingSinceMs.Should().Be(now.AddDays(-9).ToUnixTimeMilliseconds());
         first.StageLabel.Should().NotBeEmpty();
         first.RunContext!.DeviceId.Should().Be("dev-1");
-        (open.Runs[2].WaitingFor, open.Runs[2].WaitsForPerson).Should().Be(("step", false));
+        first.WaitKind.Should().Be("action_approval");
+        first.ReasonCode.Should().NotBeNullOrEmpty();
+        (open.Runs[2].WaitingFor, open.Runs[2].WaitsForPerson, open.Runs[2].WaitKind, open.Runs[2].ReasonCode).Should().Be(("step", false, null, null));
         BrainCellWire.Serialize(open).Should().NotContain(Private).And.NotContain("token").And.NotContain("elsa");
     }
 
@@ -119,6 +125,7 @@ public class BrainCellOpenRunsTests
 
         (run.RunId, run.StageId, run.WaitingFor, run.WaitsForPerson, run.WaitingSinceMs)
             .Should().Be((runId, "run", "children", true, asked.ToUnixTimeMilliseconds()));
+        run.WaitKind.Should().Be("action_approval", "the kind is that of the question below");
 
         (await CancelAsync(runId)).Ok.Should().BeTrue();
         (await OpenAsync()).Runs.Should().BeEmpty();
@@ -136,6 +143,8 @@ public class BrainCellOpenRunsTests
         await ChangeAsync(stuck.At.ElsaInstanceId, i => { i.SubStatus = WorkflowSubStatus.Executing; i.WorkflowState.SubStatus = WorkflowSubStatus.Executing; });
         await ChangeAsync(broken.At.ElsaInstanceId, i => i.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = "{\"Kind\": [");
 
+        var active = await _cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(Pool) }, default));
+        active.Value!.Runs.Should().NotContain(r => r.RunId == stuck.RunId);
         (await OpenAsync()).Runs.Select(r => r.RunId).Should().BeEquivalentTo(stuck.RunId, broken.RunId);
 
         foreach (var id in new[] { stuck.RunId, broken.RunId })
@@ -165,12 +174,16 @@ public class BrainCellOpenRunsTests
     }
 
     [Test]
-    public async Task A_run_with_no_recorded_seat_is_not_listed_to_a_caller_without_one()
+    public async Task A_run_with_no_recorded_seat_is_nobodys()
     {
         var run = await AtAQuestionAsync();
         await ChangeAsync(run.At.ElsaInstanceId, i => i.WorkflowState.Properties[ElsaBrainCellBridgeService.PropSeat] = "");
 
-        (await OpenAsync(Seat(Caller(Pool).TenantId, ""))).Runs.Should().BeEmpty();
+        foreach (var caller in new[] { Caller(Pool), Seat(Caller(Pool).TenantId, "") })
+        {
+            (await OpenAsync(caller)).Runs.Should().BeEmpty();
+            (await CancelAsync(run.RunId, caller)).StatusCode.Should().Be(404);
+        }
     }
 
     [Test]
@@ -202,5 +215,29 @@ public class BrainCellOpenRunsTests
 
         (open.Runs.Count, open.More).Should().Be((ElsaBrainCellBridgeService.MaxOpenRuns, true));
         open.Runs[0].RunId.Should().Be(first.RunId);
+        var rest = await OpenAsync(after: open.Runs[^1]);
+        (rest.Runs.Count, rest.More).Should().Be((1, false));
+        open.Runs.Should().NotContain(r => r.RunId == rest.Runs[0].RunId);
+        (await OpenAsync(after: rest.Runs[0])).Runs.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Runs_that_wait_since_the_same_moment_are_each_on_one_page()
+    {
+        var at = DateTimeOffset.UtcNow.AddDays(-1);
+        var ids = new List<string>();
+        for (var i = 0; i < 3; i++)
+        {
+            var run = await AtAQuestionAsync();
+            // Apart by less than the millisecond that the caller sees.
+            await WaitingSinceAsync(run.At.ElsaInstanceId, DateTimeOffset.FromUnixTimeMilliseconds(at.ToUnixTimeMilliseconds()).AddTicks(9 - i));
+            ids.Add(run.RunId);
+        }
+        ids.Sort(StringComparer.Ordinal);
+
+        var all = (await OpenAsync()).Runs;
+
+        all.Select(r => r.RunId).Should().Equal(ids);
+        (await OpenAsync(after: all[0])).Runs.Select(r => r.RunId).Should().Equal(ids.Skip(1));
     }
 }

@@ -1328,6 +1328,18 @@ public sealed class ActiveRunsResponse
 public sealed class InternalCellOpenRunsRequest
 {
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+
+    /// <summary>The last run of the page before; absent for the first page.</summary>
+    [JsonPropertyName("after")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OpenRunsAfter? After { get; init; }
+}
+
+/// <summary>Where a page of open runs starts: behind the run with these two values.</summary>
+public sealed class OpenRunsAfter
+{
+    [JsonPropertyName("waiting_since_ms")] public required long WaitingSinceMs { get; init; }
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
 }
 
 /// <summary>An unfinished root run, for a person who looks for what still waits. No question, step or token.</summary>
@@ -1350,6 +1362,19 @@ public sealed class OpenRunDto
 
     /// <summary>A person is asked, by the run or by a run below it.</summary>
     [JsonPropertyName("waits_for_person")] public bool WaitsForPerson { get; init; }
+
+    /// <summary>Of its oldest open question: <c>question</c>, <c>plan_decision</c>, <c>action_approval</c> or <c>escalation</c>.</summary>
+    [JsonPropertyName("wait_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WaitKind { get; init; }
+
+    [JsonPropertyName("reason_code")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasonCode { get; init; }
+
+    [JsonPropertyName("action_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActionKey { get; init; }
 
     /// <summary>When its oldest open question was asked; without one, when the run last moved.</summary>
     [JsonPropertyName("waiting_since_ms")] public long WaitingSinceMs { get; init; }
