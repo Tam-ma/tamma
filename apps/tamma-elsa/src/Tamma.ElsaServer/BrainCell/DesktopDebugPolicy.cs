@@ -88,6 +88,10 @@ public sealed record DesktopDebugState
     /// <summary>The user chose to go on without a reproduction.</summary>
     public bool NoRepro { get; init; }
 
+    /// <summary>Who chose <see cref="NoRepro"/>; null in a run from before it was kept.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NoReproBy { get; init; }
+
     /// <summary>The regression test and its failing run (hash only).</summary>
     public DesktopDocumentRef? Reproduction { get; init; }
 
@@ -516,6 +520,9 @@ public static partial class DesktopDebugPolicy
             // Only the file_issue step reports an action outcome (done | needs_approval | denied) and its issue.
             ActionOutcome = stageId == FileIssue ? receipt.ActionOutcome : null,
             FiledIssue = stageId == FileIssue ? receipt.FiledIssue : null,
+            // The one note that decides something: the client cannot file issues. No other text is kept.
+            Notes = stageId == FileIssue && receipt.Status == ReceiptStatus.Blocked
+                    && receipt.Notes?.Contains(DesktopFileIssue.Unsupported, StringComparison.OrdinalIgnoreCase) == true ? DesktopFileIssue.Unsupported : null,
             Documents = receipt.Documents
                 .Select(doc => new DocumentSummary { Kind = doc.Kind, Sha256 = doc.Sha256.ToLowerInvariant(), ByteLen = doc.ByteLen })
                 .ToList(),
@@ -1251,7 +1258,7 @@ public static partial class DesktopDebugPolicy
             (Intake, ChoiceAnswer) => Go(cleared, Intake),
             (Intake, ChoiceProceed) => Go(cleared, Gather),
             (Reproduce, ChoiceMoreInfo) => Go(cleared with { ReproAttempts = 0 }, Reproduce),
-            (Reproduce, ChoiceNoRepro) => Go(cleared with { NoRepro = true }, Hypothesize),
+            (Reproduce, ChoiceNoRepro) => Go(cleared with { NoRepro = true, NoReproBy = by }, Hypothesize),
             (Hypothesize, ChoiceMoreInfo) => Go(cleared with { MaxRounds = s.Rounds + 1 }, Hypothesize),
             _ => Terminal(cleared, Escalate, c == ChoiceStop ? s.PendingWait.OriginalReasonCode ?? "needs_person" : "needs_person",
                 "A person needs to look at this bug."),
@@ -1592,7 +1599,7 @@ public static partial class DesktopDebugPolicy
               .Append(f.FailedChecks.Count > 0 ? " and failed: " + string.Join(", ", f.FailedChecks) : string.Empty)
               .Append(". The names and the output are on this computer. Do not change the red tests.");
         if (s.Environment is { } env) sb.Append("\nWhere the bug shows: ").Append(env).Append('.');
-        if (s.NoRepro) sb.Append("\nThere is no reproduction: the user chose to go on without one.");
+        if (s.NoRepro) sb.Append("\nThere is no reproduction: ").Append(s.NoReproBy is null ? "it was decided" : $"the {DesktopAuthors.Name(s.NoReproBy)} chose").Append(" to go on without one.");
         if (s.Rounds > 0)
             sb.Append("\nHypothesis round ").Append(s.Rounds.ToString(CultureInfo.InvariantCulture))
               .Append(" of ").Append(s.MaxRounds.ToString(CultureInfo.InvariantCulture))

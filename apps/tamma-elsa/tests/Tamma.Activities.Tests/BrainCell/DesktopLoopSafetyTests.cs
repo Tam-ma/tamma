@@ -151,6 +151,45 @@ public class DesktopLoopSafetyTests
         D.ApplyHumanResponse(debug, false, "retry", null).Stage.Should().Be(D.Fix);
     }
 
+    /// <summary>The Orchestrator's own choice can still be approved after an empty answer, by the person once it is theirs.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void An_empty_automatic_direction_does_not_take_the_Orchestrators_choice_away(bool isChild)
+    {
+        var s = T.Decide(T.Stuck(isChild), "revise", T.Assess("sum_order", "wrong_results", "common", "major"), direction: "Sort by the raw value.");
+        for (var i = 1; i <= 2; i++)
+        {
+            s = P.ApplyHumanResponse(s, false, "retry", null, L.ByOrchestrator);
+            s.PendingWait!.Options.Select(o => o.Id).Should().StartWith(S.ChoiceApprove);
+            s.PendingWait.PersonOnly.Should().Be(i == 2);
+        }
+        s = P.ApplyHumanResponse(s, false, S.ChoiceApprove, null);
+        (s.Stage, s.LoopDirection).Should().Be((P.Green, "Sort by the raw value."));
+    }
+
+    // ── What a debug run says about itself ──────────────────────────────
+
+    [TestCase(L.ByPerson, "the person chose")]
+    [TestCase(L.ByOrchestrator, "the Orchestrator chose")]
+    [TestCase(L.ByUnknown, "the unknown author chose")]
+    public void Going_on_without_a_reproduction_says_who_chose_it(string by, string text)
+    {
+        var s = D.Initial() with { Stage = D.Reproduce, PendingWait = new PendingHumanWait { WaitId = "w", Kind = "escalation", ReasonCode = "not_reproduced", Question = "?" } };
+        s = D.ApplyHumanResponse(s, false, D.ChoiceNoRepro, null, by);
+        D.StepFor(D.Deserialize(D.Serialize(s))).Brief.Should().Contain(text + " to go on without one");
+        D.StepFor(s with { NoReproBy = null }).Brief.Should().Contain("it was decided to go on without one");
+    }
+
+    [Test]
+    public void A_client_that_cannot_file_issues_is_recorded_as_such_by_a_debug_run()
+    {
+        var receipt = D.ReceiptJsonFor(new StepReceipt { Status = ReceiptStatus.Blocked, Notes = "unsupported: private words" }, D.FileIssue)!;
+        receipt.Should().NotContain("private");
+        var filing = new DesktopFiling { By = L.ByPerson, Kind = DesktopFindingRisk.TechDebt, When = DesktopFindingRisk.WhenBacklog, Title = "t", Body = "b" };
+        var s = D.Advance(D.Initial() with { Stage = D.FileIssue, Filing = filing }, W.OutcomeBlocked, receipt);
+        (s.Stage, s.Filing!.Reason).Should().Be((D.Complete, DesktopFileIssue.Unsupported));
+    }
+
     // ── A filing that ran out of time ───────────────────────────────────
 
     [Test]

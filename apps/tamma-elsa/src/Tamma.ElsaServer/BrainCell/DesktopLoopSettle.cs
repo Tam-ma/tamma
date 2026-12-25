@@ -104,6 +104,7 @@ public static class DesktopLoopSettle
             TimeoutSeconds = timeoutSeconds,
             OriginalReasonCode = settle.Trigger,
             AutomaticRound = HasAutomaticRound(settle),
+            PersonOnly = settle.EmptyAnswers >= MaxEmptyAnswers,
         };
     }
 
@@ -146,7 +147,7 @@ public static class DesktopLoopSettle
             case ChoiceRetry when by == ByPerson:
                 return new LoopAnswer.Continue(settle, PersonsWordsAreLocal, Replan: false, by);
             case ChoiceRetry:
-                return new LoopAnswer.AskAgain(settle with { Decision = DesktopReviewSettle.Person, EmptyAnswers = settle.EmptyAnswers + 1 }, "A direction needs text: write it as the answer. ");
+                return new LoopAnswer.AskAgain(settle with { EmptyAnswers = settle.EmptyAnswers + 1 }, "A direction needs text: write it as the answer. ");
             case ChoiceKnownIssue or ChoiceKnownIssueFixNext or ChoiceTechDebt or ChoiceTechDebtFixNext:
                 return new LoopAnswer.Defer(settle,
                     c.StartsWith(DesktopFindingRisk.TechDebt, StringComparison.Ordinal) ? DesktopFindingRisk.TechDebt : DesktopFindingRisk.KnownIssue,
