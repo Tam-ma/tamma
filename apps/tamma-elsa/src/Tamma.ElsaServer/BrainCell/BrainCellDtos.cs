@@ -1416,6 +1416,78 @@ public sealed class OpenRunsResponse
     [JsonPropertyName("more")] public bool More { get; init; }
 }
 
+/// <summary><c>POST /workflows/open</c>: everything the seat still has open, on whatever computer it was started.</summary>
+public sealed class InternalCellOpenRunsRequest
+{
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+
+    /// <summary>The last run of the page before; absent for the first page.</summary>
+    [JsonPropertyName("after")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OpenRunsAfter? After { get; init; }
+}
+
+/// <summary>Where a page of open runs starts: behind the run with these two values.</summary>
+public sealed class OpenRunsAfter
+{
+    [JsonPropertyName("waiting_since_ms")] public required long WaitingSinceMs { get; init; }
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
+}
+
+/// <summary>An unfinished root run, for a person who looks for what still waits. No question, step or token.</summary>
+public sealed class OpenRunDto
+{
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
+    [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
+    [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }
+
+    /// <summary>The Brain flow the run executes; absent on runs started before flow versions.</summary>
+    [JsonPropertyName("flow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowId { get; init; }
+
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("stage_label")] public required string StageLabel { get; init; }
+
+    /// <summary>What the root is at: <c>human</c>, <c>step</c> or <c>children</c>.</summary>
+    [JsonPropertyName("waiting_for")] public required string WaitingFor { get; init; }
+
+    /// <summary>A person is asked, by the run or by a run below it.</summary>
+    [JsonPropertyName("waits_for_person")] public bool WaitsForPerson { get; init; }
+
+    /// <summary>Of its oldest open question: <c>question</c>, <c>plan_decision</c>, <c>action_approval</c> or <c>escalation</c>.</summary>
+    [JsonPropertyName("wait_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WaitKind { get; init; }
+
+    [JsonPropertyName("reason_code")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasonCode { get; init; }
+
+    [JsonPropertyName("action_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActionKey { get; init; }
+
+    /// <summary>When its oldest open question was asked; without one, when the run last moved.</summary>
+    [JsonPropertyName("waiting_since_ms")] public long WaitingSinceMs { get; init; }
+    [JsonPropertyName("started_at_ms")] public long StartedAtMs { get; init; }
+
+    [JsonPropertyName("run_context")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunContext? RunContext { get; init; }
+}
+
+public sealed class OpenRunsResponse
+{
+    [JsonPropertyName("protocol_version")] public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
+
+    /// <summary>The longest waiting first.</summary>
+    [JsonPropertyName("runs")] public List<OpenRunDto> Runs { get; init; } = new();
+
+    /// <summary>The seat has more open runs than are listed.</summary>
+    [JsonPropertyName("more")] public bool More { get; init; }
+}
+
 /// <summary>
 /// <c>POST /seats/erase</c>: the gateway erases a seat (account deletion). Deletes every run the
 /// caller's tenant + seat owns in this cell's pool, any status, roots and children.
