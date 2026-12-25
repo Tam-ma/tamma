@@ -1335,6 +1335,9 @@ public sealed class ActiveRunsResponse
 {
     [JsonPropertyName("protocol_version")] public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
     [JsonPropertyName("runs")] public List<ActiveRunDto> Runs { get; init; } = new();
+
+    /// <summary>A run that fits the request is not in the list: over the bound, or it is just moving. So one that is missing may still be open.</summary>
+    [JsonPropertyName("more")] public bool More { get; init; }
 }
 
 /// <summary><c>POST /workflows/open</c>: everything the seat still has open, on whatever computer it was started.</summary>
@@ -1388,6 +1391,10 @@ public sealed class OpenRunDto
     [JsonPropertyName("action_key")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ActionKey { get; init; }
+
+    [JsonPropertyName("wait_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WaitId { get; init; }
 
     /// <summary>When its oldest open question was asked; without one, when the run last moved.</summary>
     [JsonPropertyName("waiting_since_ms")] public long WaitingSinceMs { get; init; }
@@ -2138,6 +2145,14 @@ public sealed class HaltReason
 
     /// <summary>With <c>run_expired</c>: the cell closed the run, since the computer sent no news of it for too long.</summary>
     public const string NoNews = "no_news";
+
+    /// <summary>
+    /// The cell ended the run while a step with these actions was handed out, in it or below it, and no receipt had come:
+    /// they may have been done all the same.
+    /// </summary>
+    [JsonPropertyName("open_actions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? OpenActions { get; init; }
 
     [JsonPropertyName("remaining_stages")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

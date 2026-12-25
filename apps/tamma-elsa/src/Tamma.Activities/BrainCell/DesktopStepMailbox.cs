@@ -289,6 +289,10 @@ public sealed record DesktopStepDirective
     /// <summary>Escalate / halt.</summary>
     public string? Message { get; init; }
 
+    /// <summary>Halt by the cell: the actions of steps that were handed out and had no receipt yet. The computer may have done them.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? OpenActions { get; init; }
+
     /// <summary>Terminal: a late or repeated answer to the run's last wait gets this ending instead of a bare 409.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReplayEnding { get; init; }

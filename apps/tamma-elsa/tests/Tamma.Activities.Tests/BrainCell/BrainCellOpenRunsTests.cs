@@ -7,6 +7,7 @@ using NUnit.Framework;
 using Tamma.Activities.BrainCell;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer.BrainCell;
+using static Tamma.Activities.Tests.BrainCell.BrainCellCallTests;
 using static Tamma.Activities.Tests.BrainCell.BrainCellCatalogFlowTests;
 using static Tamma.Activities.Tests.BrainCell.BrainCellRoutesTests;
 
@@ -31,6 +32,9 @@ public class BrainCellOpenRunsTests
         SampleSubFlows.File("plan", Flow("", S("first"), Gate("ok", $$""" "timeout": "none", "human_approval_question": "{{Private}}" """), S("last"))),
         SampleSubFlows.File("outer", Flow("", S("start"), SampleSubFlows.Sub("run", "sample-child"))),
         SampleSubFlows.File("sample-child", Flow("", S("look"), Gate("ok", """ "timeout": "none" """))),
+        SampleSubFlows.File("sample-merges", Flow("", Git("merge", "merge_pull_request"), S("last"))),
+        SampleSubFlows.File("merges", Flow("", Git("merge", "merge_pull_request"), S("last"))),
+        SampleSubFlows.File("outer-merge", Flow("", S("start"), SampleSubFlows.Sub("run", "sample-merges"))),
     });
 
     [TearDown]
@@ -46,7 +50,8 @@ public class BrainCellOpenRunsTests
         var request = new InternalCellStartRequest
         {
             RunId = t.RunId, Caller = caller ?? Caller(Pool), WorkflowId = t.WorkflowId, Issue = t.Issue,
-            ProtocolVersion = t.ProtocolVersion, RunContext = t.RunContext, Capabilities = t.Capabilities,
+            ProtocolVersion = t.ProtocolVersion, RunContext = t.RunContext,
+            Capabilities = t.Capabilities!.Append("calls_and_fill").Append("pr_delivery").ToList(),
         };
         var res = await _cell.Bridge(b => b.StartAsync(request, default));
         res.Ok.Should().BeTrue($"start failed: {res.StatusCode} {res.Error}");
@@ -107,6 +112,7 @@ public class BrainCellOpenRunsTests
         first.RunContext!.DeviceId.Should().Be("dev-1");
         first.WaitKind.Should().Be("action_approval");
         first.ReasonCode.Should().NotBeNullOrEmpty();
+        first.WaitId.Should().Be(((InternalCellDecision.AwaitHuman)old.At.Decision).Wait.WaitId);
         (open.Runs[2].WaitingFor, open.Runs[2].WaitsForPerson, open.Runs[2].WaitKind, open.Runs[2].ReasonCode).Should().Be(("step", false, null, null));
         BrainCellWire.Serialize(open).Should().NotContain(Private).And.NotContain("token").And.NotContain("elsa");
     }
@@ -153,6 +159,62 @@ public class BrainCellOpenRunsTests
             res.Ok.Should().BeTrue($"cancel failed: {res.StatusCode} {res.Error}");
         }
         (await OpenAsync()).Runs.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task The_list_of_active_runs_says_when_an_open_run_is_not_in_it()
+    {
+        async Task<ActiveRunsResponse> ActiveAsync(string? thread = null)
+            => (await _cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(Pool), ThreadId = thread }, default))).Value!;
+        var moving = await AtAQuestionAsync();
+        (await ActiveAsync()).More.Should().BeFalse();
+        await ChangeAsync(moving.At.ElsaInstanceId, i => { i.SubStatus = WorkflowSubStatus.Executing; i.WorkflowState.SubStatus = WorkflowSubStatus.Executing; });
+        (await ActiveAsync()).More.Should().BeTrue("it is open, and only just moving");
+        (await ActiveAsync("another-thread")).More.Should().BeFalse("it is not one that was asked for");
+        await CancelAsync(moving.RunId);
+
+        for (var i = 0; i < ElsaBrainCellBridgeService.MaxActiveRuns; i++) await StartAsync();
+        var full = await ActiveAsync();
+        (full.Runs.Count, full.More).Should().Be((ElsaBrainCellBridgeService.MaxActiveRuns, false));
+        await StartAsync();
+        full = await ActiveAsync();
+        (full.Runs.Count, full.More).Should().Be((ElsaBrainCellBridgeService.MaxActiveRuns, true));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task A_cancel_names_an_action_that_was_handed_out_and_may_have_been_done(bool inAPart)
+    {
+        var (runId, at) = await StartAsync(inAPart ? "outer-merge" : "merges");
+        if (inAPart)
+        {
+            var child = (await _cell.NextAsync(at, "start", Done())).Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+            at = new() { ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken, WorkflowVersion = "x", PackVersion = "x", Decision = new InternalCellDecision.Execute(child.Step) };
+        }
+
+        foreach (var _ in new[] { 1, 2 })
+            (await CancelAsync(runId)).Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.OpenActions.Should().Equal("merge_pull_request");
+
+        // The receipt that was on its way finds the run over; asking again gives the ending, which names it too.
+        var late = await _cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = runId, Caller = Caller(Pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, StepSeq = 1, StageId = "merge",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done },
+        }, default));
+        (late.StatusCode, late.Error).Should().Be((409, "instance_finished"));
+        var ending = await _cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = runId, Caller = Caller(Pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, ResumeState = ResumeState.Interrupted,
+        }, default));
+        ending.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.OpenActions.Should().Equal("merge_pull_request");
+    }
+
+    [Test]
+    public async Task A_cancel_after_the_receipt_names_nothing()
+    {
+        var (runId, at) = await StartAsync("merges");
+        await _cell.NextAsync(at, "merge", new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done });
+        (await CancelAsync(runId)).Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.OpenActions.Should().BeNull();
     }
 
     [Test]

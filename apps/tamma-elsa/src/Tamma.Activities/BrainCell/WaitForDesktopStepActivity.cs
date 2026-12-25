@@ -551,7 +551,7 @@ public class WaitForDesktopStepActivity : Activity
     }
 
     /// <summary>The actions a step asks for: the <c>action_key</c> or <c>action</c> of each of its calls that has one.</summary>
-    private static IEnumerable<string> ActionKeysOf(string stepJson)
+    public static IEnumerable<string> ActionKeysOf(string stepJson)
     {
         using var doc = JsonDocument.Parse(stepJson);
         if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("exact_calls", out var calls) || calls.ValueKind != JsonValueKind.Array)

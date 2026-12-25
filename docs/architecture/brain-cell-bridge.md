@@ -139,7 +139,8 @@ stays tenant + seat; the context is for lookup and display only. The ledger reco
 }
 ```
 
-The three filters are optional and only narrow the list. Response (newest first, at most 50):
+The three filters are optional and only narrow the list. Response (newest first, at most 50; `"more": true` when an open run
+that fits is not in it, over the bound or because it is just moving):
 
 ```json
 {
@@ -282,7 +283,7 @@ and `after` (the two values of the last run of the page before) asks for those. 
   "runs": [
     { "run_id": "run-01", "workflow_id": "desktop-issue-cycle", "workflow_version": "desktop-issue-cycle@1", "flow_id": "desktop-issue-cycle",
       "stage_id": "implement", "stage_label": "Implementing", "waiting_for": "children", "waits_for_person": true,
-      "wait_kind": "action_approval", "reason_code": "action_approval_required", "action_key": "git.commit",
+      "wait_kind": "action_approval", "reason_code": "action_approval_required", "action_key": "git.commit", "wait_id": "wait-ok-3",
       "waiting_since_ms": 1766600000000, "started_at_ms": 1766500000000, "run_context": { "…": "…" } }
   ],
   "more": false
@@ -290,8 +291,8 @@ and `after` (the two values of the last run of the page before) asks for those. 
 ```
 
 `waiting_for` is what the root is at. `waits_for_person` is also true when a run below it asks; `waiting_since_ms` is then when the
-oldest open question was asked, and without a question when the run last moved. `wait_kind`, `reason_code`
-and `action_key` are those of that question, absent without one. The list has no question text, step, token or instance id.
+oldest open question was asked, and without a question when the run last moved. `wait_kind`, `reason_code`,
+`action_key` and `wait_id` are those of that question, absent without one. The list has no question text, step, token or instance id.
 
 ### `POST /workflows/cancel`
 
@@ -319,6 +320,10 @@ their bookmarks and timers, and records `run.cancelled` then `run.finished`
 (`outcome: "cancelled"`). On `run.cancelled`, `reason_code` is `cancelled` when the seat asked
 and `parent_cancelled` on a child its parent's cancel ended.
 
+- **An action on its way:** `body` has `"open_actions": ["merge_pull_request"]` when a step with those actions was handed out,
+  in the run or below it, and no receipt had come. They may have been done all the same. So has every other ending the
+  cell makes (`parent_cancelled`, `run_expired`). A receipt that comes later gets `409 instance_finished`; a resume
+  then answers the ending. Left out when there was none, and by a cell from before it.
 - **Ownership:** the same as every other call: tenant, pool and seat. Anyone else gets
   `404 unknown_instance` (runs started before seats were recorded included).
 - **Idempotent:** a second cancel answers the same halt, and finishes a cancel that stopped half
