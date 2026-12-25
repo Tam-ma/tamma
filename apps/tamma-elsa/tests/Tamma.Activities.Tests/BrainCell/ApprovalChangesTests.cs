@@ -1,0 +1,271 @@
+using FluentAssertions;
+using NUnit.Framework;
+using Tamma.ElsaServer.BrainCell;
+using C = Tamma.ElsaServer.BrainCell.DesktopCodingPolicy;
+using D = Tamma.ElsaServer.BrainCell.DesktopDebugPolicy;
+using P = Tamma.ElsaServer.BrainCell.DesktopCyclePolicy;
+using W = Tamma.Activities.BrainCell.WaitForDesktopStepActivity;
+
+namespace Tamma.Activities.Tests.BrainCell;
+
+/// <summary>"Change something first" at the approval of a commit, push, pull request or merge (engine 26, <see cref="ApprovalChanges"/>).</summary>
+[TestFixture]
+public class ApprovalChangesTests
+{
+    private const string Unchanged = """{"status":"succeeded","changed":false}""";
+    private const string AllMet = """{"status":"succeeded","acceptance":{"criteria":2,"met":2,"unmet":0,"untested":0}}""";
+    private const string Orchestrator = DesktopLoopSettle.ByOrchestrator;
+
+    private static DesktopCycleState At(string stage, bool on = true, bool child = false, bool acceptance = false, string label = "tamma:docs", string protocol = "v2")
+        => P.Initial($$"""{"title":"Add CSV export","labels":["{{label}}"]}""", child, protocolVersion: protocol, acceptanceSupported: acceptance, approvalChanges: on) with { Stage = stage };
+
+    private static string Asks(string stage) => $$"""{"status":"succeeded","action_outcome":"needs_approval","action_key":"{{P.ActionKeyForStage(stage)}}"}""";
+    private static DesktopCycleState Ask(DesktopCycleState s) => P.Advance(s, W.OutcomeNeedsApproval, Asks(s.Stage));
+    private static DesktopCycleState Done(DesktopCycleState s, string? receipt = null) => P.Advance(s, W.OutcomeSucceeded, receipt ?? (s.Stage == P.Accept ? AllMet : null));
+    private static DesktopCycleState Say(DesktopCycleState s, string choice, string? answer = null) => P.ApplyHumanResponse(s, false, choice, answer);
+    private static string[] Ids(PendingHumanWait? w) => w!.Options.Select(o => o.Id).ToArray();
+
+    // ── who gets the choice ─────────────────────────────────────────────
+
+    [TestCase(P.Push, "approve request_changes skip deny")]
+    [TestCase(P.OpenPr, "approve request_changes skip deny")]
+    [TestCase(P.Merge, "approve request_changes deny")]
+    [TestCase(P.Implement, "approve request_changes deny")]
+    [TestCase(P.Repair, "approve request_changes deny")]
+    public void The_approval_offers_it_only_when_the_client_can_do_it(string stage, string with)
+    {
+        var asked = Ask(At(stage)).PendingWait!;
+        Ids(asked).Should().Equal(with.Split(' '));
+        var option = asked.Options.Single(o => o.Id == ApprovalChanges.Choice);
+        (option.Label, option.ActionKey).Should().Be(("Change something first", null), "it allows nothing, so it is the person's");
+
+        Ids(Ask(At(stage, on: false)).PendingWait).Should().Equal(with.Split(' ').Where(o => o != ApprovalChanges.Choice));
+    }
+
+    [Test]
+    public void An_action_that_is_not_the_stages_own_does_not_offer_it()
+        => Ids(P.Advance(At(P.Push), W.OutcomeNeedsApproval, """{"action_key":"deploy"}""").PendingWait).Should().NotContain(ApprovalChanges.Choice);
+
+    [Test]
+    public void On_a_denied_commit_it_takes_the_place_of_retry()
+    {
+        Ids(P.Advance(At(P.Implement), W.OutcomeDenied, null).PendingWait).Should().Equal("approve", "request_changes", "abort");
+        Ids(P.Advance(At(P.Implement, on: false), W.OutcomeDenied, null).PendingWait).Should().Equal("approve", "retry", "abort");
+        Ids(Say(Ask(At(P.Implement)), "deny").PendingWait).Should().Equal("approve", "request_changes", "abort");
+    }
+
+    [Test]
+    public void A_v1_run_never_has_it() => At(P.Push, protocol: "v1").ApprovalChanges.Should().BeFalse();
+
+    // ── a delivery ──────────────────────────────────────────────────────
+
+    [Test]
+    public void A_delivery_goes_to_repair_and_through_every_check_to_a_new_approval([Values(P.Push, P.OpenPr, P.Merge)] string stage, [Values] bool acceptance)
+    {
+        var s = At(stage, acceptance: acceptance) with
+        {
+            Attempts = new Dictionary<string, int> { [P.Verify] = 2, [P.Review] = 1 }, Replanned = true, DeliveredViaPr = stage == P.Merge,
+            Acceptance = P.AcceptanceAcceptedByPerson, ReviewLoop = new ReviewLoop { Rounds = 4 }, SettleExtraRounds = 1,
+        };
+        var asked = Ask(s);
+        s = Say(asked, "request_changes", "please rename the private-column");
+
+        s.Stage.Should().Be(P.Repair);
+        s.Attempts.Should().BeEmpty("it is no failure, and the counts start over");
+        (s.ReviewLoop, s.SettleExtraRounds, s.Replanned, s.Acceptance, s.DeliveredViaPr, s.ApprovedActionKey).Should().Be((null, 0, false, null, false, null));
+        var step = P.StepFor(s);
+        step.Rework.Should().Be(new StepRework { Reason = "changes_requested", WaitId = asked.PendingWait!.WaitId });
+        BrainCellWire.Serialize(step).Should().Contain($"\"rework\":{{\"reason\":\"changes_requested\",\"wait_id\":\"{asked.PendingWait.WaitId}\"}}");
+        step.Brief.Should().Contain("The person wants a change before the").And.NotContain("Verification failed");
+        P.Serialize(s).Should().NotContain("private-column", "what the person wrote stays on the computer");
+
+        foreach (var next in new[] { P.Verify, P.Sync, P.Review }.Concat(acceptance ? new[] { P.Accept } : Array.Empty<string>()).Append(P.Push))
+        {
+            s = Done(s);
+            s.Stage.Should().Be(next);
+            s.PendingWait.Should().BeNull();
+            (P.StepFor(s).Rework, s.Rework).Should().Be((null, null));
+            P.StepFor(s).Brief.Should().Contain("change asked for before the", "a reviewer must not take the change back").And.NotContain("Approval granted");
+        }
+        Ask(s).PendingWait!.WaitId.Should().NotBe(asked.PendingWait.WaitId, "the new work has an approval of its own");
+    }
+
+    [Test]
+    public void There_is_no_limit_on_how_often_the_person_asks()
+    {
+        var s = At(P.Push);
+        for (var i = 0; i < 60; i++)
+        {
+            s = Say(Ask(s), "request_changes");
+            for (var k = 0; k < 4; k++) s = Done(s);
+            (s.Stage, s.Attempts.Count).Should().Be((P.Push, 0), $"round {i}");
+        }
+    }
+
+    [Test]
+    public void Work_that_came_back_as_it_was_is_told_and_asked_again([Values(P.Push, P.OpenPr, P.Merge)] string stage)
+    {
+        var before = At(stage) with { Acceptance = P.AcceptanceJudged, DeliveredViaPr = stage == P.Merge };
+        var asked = Ask(before);
+        var again = P.Advance(Say(asked, "request_changes"), W.OutcomeSucceeded, Unchanged);
+
+        again.Stage.Should().Be(stage);
+        again.PendingWait!.Question.Should().StartWith("The work came back without a change.").And.Contain(P.ActionKeyForStage(stage));
+        again.PendingWait.WaitId.Should().NotBe(asked.PendingWait!.WaitId);
+        Ids(again.PendingWait).Should().Equal(Ids(asked.PendingWait));
+        (again.Acceptance, again.DeliveredViaPr).Should().Be((before.Acceptance, before.DeliveredViaPr), "it is still the work that was accepted");
+
+        var yes = Say(again, "approve");
+        (yes.Stage, yes.ApprovedActionKey).Should().Be((stage, P.ActionKeyForStage(stage)));
+        P.StepFor(yes).Rework.Should().BeNull();
+        P.StepFor(Say(again, "request_changes")).Rework!.WaitId.Should().Be(again.PendingWait.WaitId);
+    }
+
+    [Test]
+    public void A_repair_that_fails_or_whose_commit_asks_is_still_about_the_change_but_no_longer_new_work()
+    {
+        var s = Say(Ask(At(P.Push)), "request_changes");
+        // The commit of the change needs an approval too.
+        var commit = Ask(s);
+        (commit.Stage, commit.PendingWait!.ActionKey).Should().Be((P.Repair, "commit"));
+        var approved = Say(commit, "approve");
+        P.StepFor(approved).Rework.Should().BeNull("the client would do the work a second time");
+        P.StepFor(approved).Brief.Should().Contain("Approval granted for action `commit`").And.NotContain("Verification failed");
+        P.StepFor(Say(commit, "request_changes")).Rework!.WaitId.Should().Be(commit.PendingWait.WaitId);
+
+        var failed = P.Advance(s, W.OutcomeFailed, null);
+        (failed.Stage, failed.Attempts[P.Verify]).Should().Be((P.Repair, 1), "what fails after it counts as usual");
+        P.StepFor(failed).Rework.Should().BeNull();
+        P.StepFor(failed).Brief.Should().NotContain("Verification failed");
+        P.StepFor(P.Advance(Done(failed), W.OutcomeFailed, null)).Brief.Should().Contain("Verification failed", "that repair is about the verification");
+    }
+
+    [Test]
+    public void The_step_says_the_same_when_the_run_is_read_back()
+    {
+        var s = Say(Ask(At(P.Merge)), "request_changes");
+        var read = P.Deserialize(P.Serialize(s));
+        P.StepJsonFor(read).Should().Be(P.StepJsonFor(s));
+        P.Serialize(At(P.Merge, on: false)).Should().NotContain("approvalChanges").And.NotContain("rework", "a run without it is stored as before");
+    }
+
+    [Test]
+    public void Nobody_but_the_person_asks_for_a_change()
+    {
+        var asked = Ask(At(P.Push));
+        P.ApplyHumanResponse(asked, false, "request_changes", null, Orchestrator).Should().BeSameAs(asked);
+        P.ApplyHumanResponse(asked, false, "request_changes", null, DesktopLoopSettle.ByUnknown).Should().BeSameAs(asked);
+    }
+
+    // ── a commit ────────────────────────────────────────────────────────
+
+    [TestCase("tamma:docs")]
+    [TestCase("tamma:feature")]
+    public void A_commit_goes_back_to_the_stage_that_asked(string label)
+    {
+        foreach (var asked in new[] { Ask(At(P.Implement, label: label) with { FannedOut = true, ApprovedActionKey = "commit" }), P.Advance(At(P.Implement, label: label) with { FannedOut = true, ApprovedActionKey = "commit" }, W.OutcomeDenied, null) })
+        {
+            var s = Say(asked, "request_changes");
+            s.Stage.Should().Be(P.Implement);
+            P.IsFanOutStage(s).Should().BeFalse("a new coding run would start again at the design");
+            P.StepFor(s).Rework!.WaitId.Should().Be(asked.PendingWait!.WaitId);
+            var again = P.Advance(s, W.OutcomeNeedsApproval, """{"status":"succeeded","action_outcome":"needs_approval","changed":false}""");
+            again.PendingWait!.Question.Should().StartWith("The work came back without a change.");
+            again.PendingWait.ReasonCode.Should().Be(asked.PendingWait.ReasonCode);
+            Ask(s).PendingWait!.Question.Should().NotContain("without a change", "nobody said it is unchanged");
+        }
+    }
+
+    // ── a subtask ───────────────────────────────────────────────────────
+
+    [TestCase(P.Implement)]
+    [TestCase(P.Repair)]
+    public void A_subtask_asks_for_its_own_commit(string stage)
+    {
+        var old = Ask(At(stage, on: false, child: true));
+        (old.Stage, old.ReasonCode).Should().Be((P.Escalate, "needs_approval_in_child"), "an older client cannot answer it");
+
+        var asked = Ask(At(stage, child: true));
+        (asked.Stage, asked.PendingWait!.TimeoutSeconds).Should().Be((stage, Tamma.Activities.BrainCell.WaitForHumanResponseActivity.NoTimeout));
+        P.StepFor(Say(asked, "request_changes")).Rework.Should().NotBeNull();
+        Say(asked, "approve").ApprovedActionKey.Should().Be("commit");
+
+        var denied = Say(asked, "deny");
+        denied.PendingWait!.ReasonCode.Should().Be(P.CommitDenied);
+        P.Advance(At(stage, child: true), W.OutcomeDenied, null).PendingWait!.ReasonCode.Should().Be(P.CommitDenied);
+        var stopped = Say(denied, "abort");
+        (stopped.Stage, stopped.ReasonCode).Should().Be((P.Halt, "cancelled"), "the parent would ask the same question again");
+    }
+
+    // ── coding ──────────────────────────────────────────────────────────
+
+    private static DesktopCodingState Coding(string stage, bool on = true, bool child = false)
+        => C.Initial("""{"title":"t","labels":["tamma:feature"]}""", child, "v2", approvalChanges: on) with { Stage = stage };
+
+    [Test]
+    public void A_coding_run_asks_for_its_commit_and_takes_a_change([Values(C.Red, C.Green, C.Refactor)] string stage, [Values] bool child)
+    {
+        var s = Coding(stage, child: child) with { Attempts = new Dictionary<string, int> { [C.Green] = 2 }, DebugRounds = 1, Redesigned = true };
+        var asked = C.Advance(s, W.OutcomeNeedsApproval, Asks(P.Implement));
+        (asked.Stage, asked.PendingWait!.Kind, asked.PendingWait.ActionKey, asked.PendingWait.ReasonCode).Should().Be((stage, "action_approval", "commit", "action_approval_required"));
+        Ids(asked.PendingWait).Should().Equal("approve", "request_changes", "deny");
+
+        var change = C.ApplyHumanResponse(asked, false, "request_changes", "private-words");
+        (change.Stage, change.Attempts.Count, change.DebugRounds, change.Redesigned).Should().Be((stage, 0, 0, false));
+        C.StepFor(change).Rework!.WaitId.Should().Be(asked.PendingWait.WaitId);
+        C.StepFor(change).Brief.Should().Contain("The person wants a change before the commit");
+        C.Serialize(change).Should().NotContain("private-words");
+        C.ApplyHumanResponse(asked, false, "request_changes", null, Orchestrator).Should().BeSameAs(asked);
+
+        var same = C.Advance(change, W.OutcomeNeedsApproval, """{"status":"succeeded","action_outcome":"needs_approval","changed":false}""");
+        (same.Stage, same.Attempts.Count).Should().Be((stage, 0));
+        same.PendingWait!.Question.Should().StartWith("The work came back without a change.");
+
+        var yes = C.ApplyHumanResponse(asked, false, "approve", null);
+        (yes.Stage, yes.Attempts[C.Green], C.StepFor(yes).Rework).Should().Be((stage, 2, null));
+        C.StepFor(yes).Brief.Should().Contain("The person approved the commit");
+
+        var denied = C.ApplyHumanResponse(asked, false, "deny", null);
+        Ids(denied.PendingWait).Should().Equal("approve", "request_changes", "abort");
+        var stopped = C.ApplyHumanResponse(denied, false, "abort", null);
+        (stopped.Stage, stopped.ReasonCode).Should().Be(child ? (C.Halt, "cancelled") : (C.Escalate, P.CommitDenied));
+    }
+
+    [Test]
+    public void A_coding_run_of_an_older_client_is_as_it_was()
+    {
+        Ids(C.Advance(Coding(C.Green, on: false), W.OutcomeNeedsApproval, Asks(P.Implement)).PendingWait).Should().Equal("retry", "abort");
+        C.Advance(Coding(C.Green, on: false, child: true), W.OutcomeNeedsApproval, Asks(P.Implement)).ReasonCode.Should().Be("action_needs_approval");
+    }
+
+    // ── debug ───────────────────────────────────────────────────────────
+
+    [Test]
+    public void The_fix_of_a_bug_asks_for_its_commit_and_takes_a_change()
+    {
+        var s = D.Initial(approvalChanges: true) with { Stage = D.Fix, FixRounds = 2, Attempts = new Dictionary<string, int> { [D.Fix] = 1 } };
+        var asked = D.Advance(s, W.OutcomeNeedsApproval, """{"status":"succeeded","action_outcome":"needs_approval"}""");
+        Ids(asked.PendingWait).Should().Equal("approve", "request_changes", "deny");
+        asked.PendingWait!.TimeoutSeconds.Should().Be(Tamma.Activities.BrainCell.WaitForHumanResponseActivity.NoTimeout);
+
+        var change = D.ApplyHumanResponse(asked, false, "request_changes", "private-words");
+        (change.Stage, change.FixRounds, change.Attempts.Count).Should().Be((D.Fix, 0, 0));
+        D.StepFor(change).Rework!.WaitId.Should().Be(asked.PendingWait.WaitId);
+        D.StepFor(change).Brief.Should().Contain("The person wants a change before the commit");
+        D.Serialize(change).Should().NotContain("private-words");
+        D.Advance(change, W.OutcomeNeedsApproval, """{"status":"succeeded","action_outcome":"needs_approval","changed":false}""")
+            .PendingWait!.Question.Should().StartWith("The work came back without a change.");
+
+        var yes = D.ApplyHumanResponse(asked, false, "approve", null);
+        D.StepFor(yes).Brief.Should().Contain("The person approved the commit");
+        D.StepFor(yes).Rework.Should().BeNull();
+        D.Advance(yes, W.OutcomeFailed, null).CommitApproved.Should().BeFalse();
+
+        var denied = D.ApplyHumanResponse(asked, false, "deny", null);
+        Ids(denied.PendingWait).Should().Equal("approve", "request_changes", "abort");
+        D.ApplyHumanResponse(denied, false, "approve", null, Orchestrator).Should().BeSameAs(denied);
+        D.ApplyHumanResponse(denied, false, "abort", null).ReasonCode.Should().Be(P.CommitDenied);
+
+        D.Advance(s with { ApprovalChanges = false }, W.OutcomeNeedsApproval, null).PendingWait.Should().BeNull("an older client's receipt is an attempt, as before");
+    }
+}

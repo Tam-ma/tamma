@@ -149,6 +149,14 @@ public sealed record DesktopCycleState
     /// <summary>Action key most recently approved via <c>/respond</c>, stamped onto the re-issued step brief.</summary>
     public string? ApprovedActionKey { get; init; }
 
+    /// <summary>The person can ask for a change at an approval, and a subtask asks for its own approvals (<see cref="BrainCell.ApprovalChanges"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ApprovalChanges { get; init; }
+
+    /// <summary>The change the person asked for at an approval, until the stage that makes it is done.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ApprovalRework? Rework { get; init; }
+
     /// <summary>Negotiated client protocol version (<c>v1</c> | <c>v2</c> | <c>v3</c>). v1 never sees <c>await_human</c> or delivery stages.</summary>
     public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
 
@@ -252,7 +260,9 @@ public sealed record DesktopCycleState
 /// child    : implement → verify ⇄ repair → complete
 /// Per-action receipt outcomes (v2):
 ///   Done (Succeeded) → advance to next stage
-///   NeedsApproval    → pause on durable Elsa bookmark (await_human) with {id, label} options
+///   NeedsApproval    → pause on durable Elsa bookmark (await_human) with {id, label} options. With approval_changes
+///     (<see cref="ApprovalChanges"/>) one of them is request_changes: a commit's stage works again; push, open_pull_request
+///     and merge go → repair → verify → sync → review → accept → push, with a new approval. A child then asks too.
 ///   Denied           → stage fallback (push/open_pull_request → merge; merge → complete if PR opened, else not_delivered)
 /// Work does not end unfinished on its own (v2 root). The only ends are complete, the person
 /// stopping it (abort at a question, or cancel), and a delivery action the person's rules deny:
@@ -360,7 +370,8 @@ public static class DesktopCyclePolicy
         int stepBudget = MaxSteps,
         int fanOutDefaultWidth = DefaultFanOutWidth,
         IReadOnlyList<string>? fanOutLabels = null,
-        IReadOnlyDictionary<string, int>? stageRetries = null)
+        IReadOnlyDictionary<string, int>? stageRetries = null,
+        bool approvalChanges = false)
     {
         var issue = ParseIssue(issueJson);
         var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0
@@ -379,6 +390,7 @@ public static class DesktopCyclePolicy
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
             ProtocolVersion = normalizedProtocol,
             ProgressRules = BrainCellProtocolVersion.IsAtLeastV2(normalizedProtocol),
+            ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(normalizedProtocol),
             AcceptanceSupported = acceptanceSupported,
             FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
@@ -450,11 +462,11 @@ public static class DesktopCyclePolicy
 
     /// <summary>
     /// True when the current stage is the fan-out: root implement of a code task (every pass), or
-    /// root implement, first pass, opted in to fan-out. A commit the person let through after all is the run's own step: a new
-    /// coding run would start again at the design.
+    /// root implement, first pass, opted in to fan-out. A commit the person let through after all, or wants changed first, is the
+    /// run's own step: a new coding run would start again at the design.
     /// </summary>
     public static bool IsFanOutStage(DesktopCycleState s)
-        => !s.IsChild && s.Stage == Implement && s.PendingWait is null
+        => !s.IsChild && s.Stage == Implement && s.PendingWait is null && s.Rework is null
            && ((s.DelegatesCoding && s.ApprovedActionKey != "commit") || (s.FanOutWidth > 0 && !s.FannedOut));
 
     /// <summary>The child requests of a fan-out stage, as the mailbox JSON (null otherwise).</summary>
@@ -562,8 +574,10 @@ public static class DesktopCyclePolicy
                 new List<string> { "build passes", "tests pass", "lint passes" },
                 new List<ExactCall> { new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }) }),
             Repair => (BrainRole.Repairer, ModelTier.Balanced, (byte)3,
-                "Verification failed. Find the cause from the reported failures and fix it without weakening any test.",
-                new List<string> { "the reported failures are fixed", "no test was deleted or skipped" },
+                s.Rework is null
+                    ? "Verification failed. Find the cause from the reported failures and fix it without weakening any test."
+                    : "The work was verified and reviewed, and the person wants something changed first. Make that change without weakening any test.",
+                new List<string> { s.Rework is null ? "the reported failures are fixed" : "what the person asked for is done, and nothing else changed", "no test was deleted or skipped" },
                 new List<ExactCall>
                 {
                     new ExactCall.ProviderTurn(BrainRole.Repairer, ModelTier.Balanced,
@@ -626,6 +640,7 @@ public static class DesktopCyclePolicy
             Brief = Brief(s, issue, goal, attempt),
             AcceptanceChecks = checks,
             ExactCalls = calls,
+            Rework = s.Rework?.OnStep,
             // The flow definition's budget for this stage, when it sets one, is what the client is told.
             MaxRetries = s.StageRetries is { } budgets && budgets.TryGetValue(s.Stage, out var budget)
                 ? (byte)Math.Clamp(budget, 0, byte.MaxValue)
@@ -673,6 +688,18 @@ public static class DesktopCyclePolicy
     public static DesktopCycleState Advance(
         DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null)
     {
+        if (s.Rework is not { } rework || s.IsTerminal) return AdvanceResult(s, outcome, receiptJson, childResultsJson);
+        var next = AdvanceResult(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson);
+        if (!rework.Answered && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
+            && outcome is WaitForDesktopStepActivity.OutcomeSucceeded or WaitForDesktopStepActivity.OutcomeNeedsApproval)
+            return AskUnchanged(s with { Steps = next.Steps, IssueJson = next.IssueJson }, rework);
+        // The change is made, or the work goes another way: the next steps are not about it any more.
+        return next.Stage == s.Stage ? next : next with { Rework = null };
+    }
+
+    private static DesktopCycleState AdvanceResult(
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson)
+    {
         if (s.IsTerminal) return s;
         if (s.Stage == FileIssue && s.Filing is { } filing)
             return AfterFiling(s with { Steps = s.Steps + 1, PendingWait = null, LastNotes = null, LastNotesBy = null }, filing, outcome, receiptJson);
@@ -682,9 +709,9 @@ public static class DesktopCyclePolicy
             // The guard: accept only with criteria, and 0 unmet and 0 untested.
             var counts = AcceptanceCountsOf(receiptJson);
             if (counts is null || counts.Criteria <= 0 || (long)counts.Met + counts.Unmet + counts.Untested != counts.Criteria)
-                return Advance(s, WaitForDesktopStepActivity.OutcomeBlocked, null);
+                return AdvanceResult(s, WaitForDesktopStepActivity.OutcomeBlocked, null, null);
             if (counts.Unmet > 0 || counts.Untested > 0 || counts.Met < counts.Criteria)
-                return Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, receiptJson);
+                return AdvanceResult(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, receiptJson, null);
         }
         // The cell never holds acceptance gap text: the next brief points at the local file, but
         // only when the client judged something (gaps, or counts). A receipt without counts judged
@@ -822,20 +849,13 @@ public static class DesktopCyclePolicy
                     return Terminal(next, Escalate, "action_approval_required",
                         $"Stage '{s.Stage}' requested approval for '{actionKey}'.");
                 }
-                if (s.IsChild)
+                if (s.IsChild && !s.ApprovalChanges)
                 {
                     return Terminal(next, Escalate, "needs_approval_in_child",
                         $"Subtask stage '{s.Stage}' requested approval for '{actionKey}'.");
                 }
 
-                return PauseForDecision(
-                    next,
-                    kind: "action_approval",
-                    reasonCode: "action_approval_required",
-                    actionKey: actionKey,
-                    question: $"Approval requested for action '{actionKey}' at stage '{s.Stage}'.",
-                    options: ActionApprovalOptionsFor(s.Stage, actionKey),
-                    originalReason: "action_denied");
+                return PauseForApproval(next, actionKey);
             }
 
             case WaitForDesktopStepActivity.OutcomeDenied:
@@ -1274,6 +1294,10 @@ public static class DesktopCyclePolicy
         if (s.Stage == SettleOrchestrator && s.Settle is { Trigger: not null } loopSettle && DesktopLoopSettle.IsLoopWait(loopSettle, wait))
             return AfterLoopSettleAnswer(s with { PendingWait = null }, loopSettle, wait, normalized, answer, by);
 
+        if (ApprovalChanges.IsChoice(normalized) && ApprovalChanges.IsOffered(wait))
+            // Nobody but the person asks for a change here, so for any other the question stays open.
+            return by == DesktopLoopSettle.ByPerson ? ChangeFirst(s, wait) : s;
+
         switch (wait.Kind)
         {
             case "action_approval" when wait.ReasonCode == CommitDenied:
@@ -1295,6 +1319,8 @@ public static class DesktopCyclePolicy
                         LastNotes = string.IsNullOrWhiteSpace(answer) ? CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal : cleared.LastNotes,
                         LastNotesBy = string.IsNullOrWhiteSpace(answer) ? null : by,
                     },
+                    // Asking again in the parent would be the same question twice.
+                    _ when s.IsChild => Terminal(cleared, Halt, "cancelled", $"The person stopped this part at its {s.Stage} stage."),
                     _ => ApplyActionDeniedFallback(cleared),
                 };
 
@@ -1475,7 +1501,11 @@ public static class DesktopCyclePolicy
     /// The question about a denied commit: nothing is thrown away, and only the person says what it means. It is an approval of
     /// the commit, so the client lets exactly that through when they approve. No option has an action: the person's rules said no.
     /// </summary>
-    internal static PendingHumanWait DeniedCommit(string stage, int seq, int timeoutSeconds) => new()
+    /// <param name="stage">The stage whose commit it was.</param>
+    /// <param name="seq">The wait's number in the run.</param>
+    /// <param name="timeoutSeconds">How long it stays open.</param>
+    /// <param name="approvalChanges">The run's client knows <see cref="ApprovalChanges.Choice"/>, which then says "change something" here too.</param>
+    internal static PendingHumanWait DeniedCommit(string stage, int seq, int timeoutSeconds, bool approvalChanges = false) => new()
     {
         WaitId = $"wait-{stage}-{seq}",
         Kind = "action_approval",
@@ -1485,7 +1515,7 @@ public static class DesktopCyclePolicy
         Options = new[]
         {
             new DesktopWaitOption("approve", "Commit it after all"),
-            new DesktopWaitOption("retry", "Change something first"),
+            new DesktopWaitOption(approvalChanges ? ApprovalChanges.Choice : "retry", ApprovalChanges.Label),
             new DesktopWaitOption("abort", "Stop this work"),
         },
         ActionKey = "commit",
@@ -1495,10 +1525,62 @@ public static class DesktopCyclePolicy
     };
 
     private static DesktopCycleState DeniedCommitWait(DesktopCycleState s)
-        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = DeniedCommit(s.Stage, s.WaitSeq + 1, s.HumanWaitTimeoutSeconds) };
+        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = DeniedCommit(s.Stage, s.WaitSeq + 1, s.HumanWaitTimeoutSeconds, s.ApprovalChanges) };
+
+    private static DesktopCycleState PauseForApproval(DesktopCycleState s, string actionKey)
+        => PauseForDecision(
+            s,
+            kind: "action_approval",
+            reasonCode: "action_approval_required",
+            actionKey: actionKey,
+            question: $"Approval requested for action '{actionKey}' at stage '{s.Stage}'.",
+            // Only of the stage's own action is it clear which work goes back.
+            options: s.ApprovalChanges && actionKey == ActionKeyForStage(s.Stage)
+                ? ApprovalChanges.With(ActionApprovalOptionsFor(s.Stage, actionKey)) : ActionApprovalOptionsFor(s.Stage, actionKey),
+            originalReason: "action_denied");
+
+    /// <summary>
+    /// The person wants a change before the action. A commit's stage does its work again; from a delivery the verified change goes
+    /// to repair and through verify, sync, review and acceptance again. Nothing said about the earlier work carries over.
+    /// </summary>
+    private static DesktopCycleState ChangeFirst(DesktopCycleState s, PendingHumanWait wait)
+    {
+        var action = wait.ActionKey ?? ActionKeyForStage(s.Stage) ?? s.Stage;
+        return s with
+        {
+            PendingWait = null,
+            Stage = s.Stage is Push or OpenPr or Merge ? Repair : s.Stage,
+            Rework = new ApprovalRework(wait.WaitId, s.Stage, action, wait.ReasonCode == CommitDenied) { Acceptance = s.Acceptance, DeliveredViaPr = s.DeliveredViaPr },
+            Acceptance = null,
+            DeliveredViaPr = false,
+            ApprovedActionKey = null,
+            Attempts = new Dictionary<string, int>(),
+            ReviewLoop = null,
+            SettleExtraRounds = 0,
+            Replanned = false,
+            LastResultCode = null,
+            AnsweredResultCode = null,
+            IsRevision = true,
+            LastNotes = ApprovalChanges.NoteFor(action),
+            LastNotesBy = null,
+            Said = DesktopAuthors.Add(s.Said, ApprovalChanges.SaidFor(action), DesktopLoopSettle.ByPerson),
+        };
+    }
+
+    /// <summary>The work came back as it was: the person is told, and has the same approval in front of them again.</summary>
+    private static DesktopCycleState AskUnchanged(DesktopCycleState s, ApprovalRework rework)
+    {
+        var back = s with
+        {
+            Stage = rework.Stage, Rework = null, IsRevision = false, LastNotes = null, LastNotesBy = null,
+            Acceptance = rework.Acceptance, DeliveredViaPr = rework.DeliveredViaPr,
+        };
+        var asked = rework.Denied ? DeniedCommitWait(back) : PauseForApproval(back, rework.ActionKey);
+        return asked with { PendingWait = asked.PendingWait! with { Question = ApprovalChanges.UnchangedNote + asked.PendingWait.Question } };
+    }
 
     /// <summary>A stage whose action is the commit, in a run that can ask about it.</summary>
-    private static bool IsCommitStage(DesktopCycleState s) => s.ProgressRules && !s.IsChild && ActionKeyForStage(s.Stage) == "commit";
+    private static bool IsCommitStage(DesktopCycleState s) => s.ProgressRules && (!s.IsChild || s.ApprovalChanges) && ActionKeyForStage(s.Stage) == "commit";
 
     /// <summary>An answer to another action than the stage's own is the person's: "approve" allows exactly that one.</summary>
     private static IReadOnlyList<DesktopWaitOption> ActionApprovalOptionsFor(string stage, string actionKey)

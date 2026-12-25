@@ -104,5 +104,28 @@ public static partial class DesktopCodingPolicy
     }
 
     private static DesktopCodingState DeniedCommitWait(DesktopCodingState s)
-        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = DesktopCyclePolicy.DeniedCommit(s.Stage, s.WaitSeq + 1, s.WaitTimeoutSeconds) };
+        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = DesktopCyclePolicy.DeniedCommit(s.Stage, s.WaitSeq + 1, s.WaitTimeoutSeconds, s.ApprovalChanges) };
+
+    private static DesktopCodingState ApproveCommitWait(DesktopCodingState s)
+        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = ApprovalChanges.CommitApproval(s.Stage, s.WaitSeq + 1, s.WaitTimeoutSeconds) };
+
+    private static bool CommitsAt(string stage) => stage is Red or Green or Refactor;
+
+    /// <summary>The person wants a change before the commit: the stage works again, and the counts start over. A disputed refusal is over with it.</summary>
+    private static DesktopCodingState ChangeFirst(DesktopCodingState s, PendingHumanWait wait) => s with
+    {
+        PendingWait = null,
+        Rework = new ApprovalRework(wait.WaitId, s.Stage, "commit", wait.ReasonCode == DesktopCyclePolicy.CommitDenied),
+        IsRevision = true,
+        Attempts = new Dictionary<string, int>(),
+        Redesigned = false,
+        DebugRounds = 0,
+        SelfReviewLoop = null,
+        AlternativeAttempt = false,
+        LastResultCode = null,
+        AnsweredResultCode = null,
+        LastNotes = ApprovalChanges.NoteFor("commit"),
+        LastNotesBy = null,
+        Said = DesktopAuthors.Add(s.Said, ApprovalChanges.SaidFor("commit"), DesktopLoopSettle.ByPerson),
+    };
 }

@@ -546,7 +546,10 @@ public sealed class StepReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ActionKey { get; init; }
 
-    /// <summary>Sync stage: true when the branch got new commits from its base (verify runs again).</summary>
+    /// <summary>
+    /// Sync stage: true when the branch got new commits from its base (verify runs again). On a step with <c>rework</c>: false
+    /// when the work came back as it was, so the person is told and asked again.
+    /// </summary>
     [JsonPropertyName("changed")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Changed { get; init; }
@@ -1458,6 +1461,11 @@ public sealed class InternalCellContinueRequest
 
     /// <summary>The run's instance, as the gateway keeps it: a root or one of its parts.</summary>
     [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
+
+    /// <summary>What the client can do now, when it says. A run with <c>approval_changes</c> is not handed to a client without it. Null when it did not say.</summary>
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; init; }
 }
 
 public sealed class RunEventDto
@@ -2003,6 +2011,11 @@ public sealed class InternalStep
     [JsonPropertyName("refusal")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StepRefusal? Refusal { get; set; }
+
+    /// <summary>The person asked for a change at an approval (<see cref="ApprovalChanges"/>), and this step makes it. Left out otherwise.</summary>
+    [JsonPropertyName("rework")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StepRework? Rework { get; init; }
 
     // Protocol v3 & D15-2 optional fields (omitted when null so v1/v2 wire snapshots stay identical).
 
@@ -2767,6 +2780,13 @@ public static class BrainCellCapabilities
     /// needs, a version that has it is passed over for a client without it: an older one in range runs instead.
     /// </summary>
     public const string RequirementsSettledBy = "requirements_settled_by";
+
+    /// <summary>
+    /// The person can answer <c>request_changes</c> at the approval of a commit, push, pull request or merge, the client does the
+    /// work of a step with <c>rework</c> anew, and a child run can ask for an approval of its own. Fixed for a run at its start:
+    /// a client without it cannot go on with such a run, which stays as it is.
+    /// </summary>
+    public const string ApprovalChanges = "approval_changes";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
