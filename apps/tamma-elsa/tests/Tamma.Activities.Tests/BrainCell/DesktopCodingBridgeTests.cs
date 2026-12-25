@@ -650,7 +650,7 @@ public class DesktopCodingBridgeTests
     }
 
     [Test]
-    public async Task A_coding_child_that_escalated_at_green_pauses_the_parent_with_its_reason_instead_of_starting_again_at_design()
+    public async Task A_coding_child_whose_commit_was_denied_pauses_the_parent_with_that_question_instead_of_starting_again_at_design()
     {
         var (parent, child) = await SpawnCodingChildAsync();
         var c = Child(child);
@@ -669,8 +669,10 @@ public class DesktopCodingBridgeTests
         fanIn.Ok.Should().BeTrue(fanIn.Error);
         var wait = fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>(
             "an escalated child must not silently restart the coding work at design").Subject.Wait;
-        wait.ReasonCode.Should().Be("child_escalated");
-        wait.Question.Should().Contain("green").And.Contain("action_denied").And.Contain("The green step's commit was denied.");
+        (wait.Kind, wait.ReasonCode, wait.ActionKey).Should().Be((HumanWaitKind.ActionApproval, "action_denied", "commit"));
+        wait.Options.Select(o => o.Id).Should().Equal("approve", "retry", "abort");
+        foreach (var by in new AnsweredBy?[] { AnsweredBy.Auto, null })
+            (await AnswerAsync(fanIn.Value!, "approve", by)).Error.Should().Be("approval_requires_user", "also without marked_answers");
         (await StoredStateAsync(parent.ElsaInstanceId)).Status.Should().NotBe(WorkflowStatus.Finished);
     }
 

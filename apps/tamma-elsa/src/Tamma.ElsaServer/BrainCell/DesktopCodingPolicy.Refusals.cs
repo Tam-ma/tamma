@@ -622,7 +622,9 @@ public static partial class DesktopCodingPolicy
     }
 
     private static bool Counted(DesktopCodingState before, DesktopCodingState after)
-        => !after.IsTerminal && after.PendingWait is null && after.Attempts.SequenceEqual(before.Attempts);
+        // No count went up. A pass takes counts away.
+        => !after.IsTerminal && after.PendingWait is null
+           && after.Attempts.All(a => a.Key == DebugRoundsBefore || a.Value <= before.Attempts.GetValueOrDefault(a.Key));
 
     // ── what was measured ───────────────────────────────────────────────
 

@@ -267,7 +267,7 @@ public class DesktopCycleKeepGoingTests
     [Test]
     public void A_base_branch_that_keeps_moving_re_plans_instead_of_ending()
     {
-        var s = At(P.Sync) with { Attempts = new Dictionary<string, int> { [P.Verify] = P.MaxRetriesFor(P.Verify) } };
+        var s = At(P.Sync) with { Attempts = new Dictionary<string, int> { ["base_moved"] = P.MaxRetriesFor(P.Verify) } };
         s = P.Advance(s, W.OutcomeSucceeded, "{\"status\":\"succeeded\",\"changed\":true}");
         s.Stage.Should().Be(P.Plan);
         s.Replanned.Should().BeTrue();
@@ -276,7 +276,7 @@ public class DesktopCycleKeepGoingTests
     [Test]
     public void Retry_after_a_moving_base_verifies_before_it_reviews()
     {
-        var s = At(P.Sync) with { Replanned = true, Attempts = new Dictionary<string, int> { [P.Verify] = P.MaxRetriesFor(P.Verify) } };
+        var s = At(P.Sync) with { Replanned = true, Attempts = new Dictionary<string, int> { ["base_moved"] = P.MaxRetriesFor(P.Verify) } };
         s = P.Advance(s, W.OutcomeSucceeded, "{\"status\":\"succeeded\",\"changed\":true}");
         s.PendingWait!.ReasonCode.Should().Be("retries_exhausted");
 

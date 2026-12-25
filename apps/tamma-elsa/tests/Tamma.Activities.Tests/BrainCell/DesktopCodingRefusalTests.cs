@@ -125,16 +125,16 @@ public class DesktopCodingRefusalTests
     }
 
     [Test]
-    public void An_approval_clears_the_refusals_and_not_the_measured_failures()
+    public void A_green_that_counts_with_the_approved_change_starts_every_count_over()
     {
         var s = Edited(Fail(Fail(AtGreen(debug: true, canAnswer: true))) with { RefactorDone = true }, ReceiptStatus.Succeeded);
         s = P.ApplyHumanResponse(s, false, "approve_red_edit", null);
         s.Stage.Should().Be(P.Verify);
-        s.Attempts.Should().Equal(new Dictionary<string, int> { [P.GreenFailures] = 2 });
+        s.Attempts.Should().BeEmpty();
 
         var lint = P.Advance(s, W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: "lint"));
-        (lint.Stage, lint.PendingWait).Should().Be((P.Green, null), "one refusal since the approval");
-        P.Advance(s, W.OutcomeNeedsRevision, Verify(tests: false, failedCheck: null)).Stage.Should().Be(P.Debug, "the third measured failure");
+        (lint.Stage, lint.PendingWait).Should().Be((P.Green, null));
+        P.Advance(s, W.OutcomeNeedsRevision, Verify(tests: false, failedCheck: null)).Stage.Should().Be(P.Green, "the failures before were fixed");
     }
 
     [Test]
@@ -303,13 +303,20 @@ public class DesktopCodingRefusalTests
     [Test]
     public void Verify_counts_what_it_measured()
     {
-        var at = AtGreen(debug: true) with { Stage = P.Verify, RefactorDone = true, Attempts = new Dictionary<string, int> { [P.Green] = 2, [P.GreenFailures] = 2 } };
-        // Lint alone, or nothing that failed: a refusal.
-        P.Advance(at, W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: null)).PendingWait!.ReasonCode.Should().Be("retries_exhausted");
-        P.Advance(at, W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: "lint")).PendingWait!.ReasonCode.Should().Be("retries_exhausted");
-        // Failing tests, or the change does not work when it is run: a bug.
-        P.Advance(at, W.OutcomeNeedsRevision, Verify(tests: false, failedCheck: null)).Stage.Should().Be(P.Debug);
-        P.Advance(at, W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: "run")).Stage.Should().Be(P.Debug);
+        DesktopCodingState Twice(string? check, bool tests = true)
+        {
+            var s = AtGreen(debug: true) with { Stage = P.Verify, RefactorDone = true };
+            for (var i = 0; i < 2; i++)
+                s = P.Advance(s, W.OutcomeNeedsRevision, Verify(tests, check)) with { Stage = P.Verify };
+            return s;
+        }
+        // Nothing says what failed: a refusal, so there is nothing to debug.
+        P.Advance(Twice(null), W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: null)).PendingWait!.ReasonCode.Should().Be("retries_exhausted");
+        // Failing tests, a linter that does not get quiet, or a change that does not work when it is run: the cause is missing.
+        P.Advance(Twice(null, tests: false), W.OutcomeNeedsRevision, Verify(tests: false, failedCheck: null)).Stage.Should().Be(P.Debug);
+        P.Advance(Twice("lint"), W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: "lint")).Stage.Should().Be(P.Debug);
+        P.Advance(Twice("run"), W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: "run")).Stage.Should().Be(P.Debug);
+        P.Advance(Twice("run"), W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: "lint")).Stage.Should().Be(P.Green, "another one");
     }
 
     [TestCase(true, "v2")]

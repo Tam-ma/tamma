@@ -679,8 +679,16 @@ Of a receipt with a dispute the cell keeps no text: no notes, evidence texts or 
 counts and the hash from the test process and the files on disk, not from the model's text. At
 `red` the cell drops the top-level `tests_passed`. A revision child (label `tamma:revision`) may
 report `tests_written: 0` when the findings change no behaviour. A `null` document entry is
-refused (`400`). The `action_outcome` of a commit is kept: `needs_approval` or `denied` escalates
-the run (`action_needs_approval`, `action_denied`). When green or verify measures 3 failures, a v2 root pauses with `await_human` reason
+refused (`400`). The `action_outcome` of a commit is kept. In a child or a v1 run `needs_approval` or `denied` escalates
+(`action_needs_approval`, `action_denied`). A v2 root asks: `denied` is an `await_human` of kind `action_approval` with action key `commit`,
+reason `action_denied` and the options `approve` (commit it as it is), `retry` (change something) and `abort`, which only
+`answered_by: user` may answer. The issue cycle asks the same for its own commits and for a child that ended with it.
+
+At `verify` the cell reads two more fields. `coding.fail_reason: environment` says that the machine or the network failed: the same
+checks run once more. `review_issues` names each problem with an id that stays the same; the cell counts per id. Without them it counts per
+failed checklist item. The `notes` go to the developer, so they hold a short summary of the failing output and no secrets.
+
+When green measures 3 failures in a row, or verify the same problem 3 times, a v2 root pauses with `await_human` reason
 `needs_debug` (`retry` with the root cause as `answer`, or `abort`; an empty answer that is not the person's is asked again); a child or v1 run escalates
 with `needs_debug`. `desktop-debug` runs only as a root today, so Desktop can start it for the
 failing task and answer `retry` with the root cause it documents. Once `desktop-debug` runs as a

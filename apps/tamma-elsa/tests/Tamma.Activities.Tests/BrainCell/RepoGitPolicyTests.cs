@@ -69,7 +69,6 @@ public class RepoGitPolicyTests
 
     [TestCase(GitOutcomes.Pushed, "GIT.PUSH.SUCCESS")]
     [TestCase(GitOutcomes.Committed, "GIT.COMMIT.SUCCESS")]
-    [TestCase(GitOutcomes.BlockedSecret, "GIT.COMMIT.BLOCKED")]
     [TestCase(GitOutcomes.Declined, "GIT.COMMIT.DECLINED")]
     [TestCase(GitOutcomes.NothingToCommit, "GIT.COMMIT.SKIPPED")]
     public void Git_event_types(string outcome, string type)
@@ -80,6 +79,21 @@ public class RepoGitPolicyTests
     {
         EventType(Run(GitCommitPushId, "staged", "clean", "approved", "committed", "failed")).Should().Be("GIT.PUSH.FAILED");
         EventType(Run(GitCommitPushId, "staged", "clean", "approved", "failed")).Should().Be("GIT.COMMIT.FAILED");
+    }
+
+    /// <summary>Found at the push, the commit was made; before that, it was not.</summary>
+    [Test]
+    public void A_secret_blocks_the_push_or_the_commit_and_the_event_says_which()
+    {
+        EventType(Run(GitCommitPushId, "staged", "clean", "approved", "committed", "blocked-secret")).Should().Be("GIT.PUSH.BLOCKED");
+        EventType(Run(GitCommitPushId, "staged", "secret-staged")).Should().Be("GIT.COMMIT.BLOCKED");
+    }
+
+    [Test]
+    public void Hygiene_is_declined_only_by_somebody_who_was_asked()
+    {
+        EventType(Run(RepoHygieneId, "gaps-found", "nothing-to-propose")).Should().Be("REPO.HYGIENE.NEEDS_YOU");
+        EventType(Run(RepoHygieneId, "gaps-found", "proposed", "declined")).Should().Be("REPO.HYGIENE.DECLINED");
     }
 
     // ── repo-hygiene ───────────────────────────────────────────────────

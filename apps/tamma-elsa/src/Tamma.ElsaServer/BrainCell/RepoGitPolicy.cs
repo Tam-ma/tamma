@@ -331,12 +331,14 @@ public static class RepoGitPolicy
         (GitCommitPushId, GitOutcomes.Committed) => "GIT.COMMIT.SUCCESS",
         (GitCommitPushId, GitOutcomes.Pushed) => "GIT.PUSH.SUCCESS",
         (GitCommitPushId, GitOutcomes.NothingToCommit) => "GIT.COMMIT.SKIPPED",
-        (GitCommitPushId, GitOutcomes.BlockedSecret) => "GIT.COMMIT.BLOCKED",
+        // Found at the push, the commit is already made.
+        (GitCommitPushId, GitOutcomes.BlockedSecret) => s.EndedAtStep == Push ? "GIT.PUSH.BLOCKED" : "GIT.COMMIT.BLOCKED",
         (GitCommitPushId, GitOutcomes.Declined) => "GIT.COMMIT.DECLINED",
         (GitCommitPushId, _) => s.EndedAtStep == Push ? "GIT.PUSH.FAILED" : "GIT.COMMIT.FAILED",
         (_, HygieneOutcomes.Clean) => "REPO.HYGIENE.CLEAN",
         (_, HygieneOutcomes.Fixed) => "REPO.HYGIENE.APPLIED",
-        (_, HygieneOutcomes.NeedsYou) => "REPO.HYGIENE.DECLINED",
+        // Nothing to propose: nobody was asked, so nobody declined.
+        (_, HygieneOutcomes.NeedsYou) => s.EndedAtStep == Propose ? "REPO.HYGIENE.NEEDS_YOU" : "REPO.HYGIENE.DECLINED",
         (_, HygieneOutcomes.SecretTrackedRotate) => "REPO.HYGIENE.SECRET_TRACKED",
         _ => "REPO.HYGIENE.FAILED",
     };
