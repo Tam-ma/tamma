@@ -436,6 +436,9 @@ public static class DesktopRunEventKinds
     /// <summary>The run was started with a device / thread / request context (ids only; carries <c>origin</c>).</summary>
     public const string ContextBound = "run.context_bound";
 
+    /// <summary>The owning seat went on with the run under a new token, after its computer lost the last answer. The run did not move.</summary>
+    public const string Continued = "run.continued";
+
     /// <summary>The owning seat cancelled the run.</summary>
     public const string Cancelled = "run.cancelled";
 

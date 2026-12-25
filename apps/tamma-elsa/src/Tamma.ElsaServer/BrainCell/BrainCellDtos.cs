@@ -1450,6 +1450,16 @@ public sealed class InternalCellCancelRequest
     public ulong? StoppedHygieneSeq { get; init; }
 }
 
+/// <summary><c>POST /workflows/continue</c>: the owning seat asks where a run stands, to go on with a new token.</summary>
+public sealed class InternalCellContinueRequest
+{
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+
+    /// <summary>The run's instance, as the gateway keeps it: a root or one of its parts.</summary>
+    [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
+}
+
 public sealed class RunEventDto
 {
     /// <summary>The Brain flow the run executes; absent on runs started before flow versions.</summary>
@@ -2768,6 +2778,7 @@ public static class BrainCellWire
     public const string PathCatalog = "/internal/brain/v1/workflows/catalog";
     public const string PathActive = "/internal/brain/v1/workflows/active";
     public const string PathCancel = "/internal/brain/v1/workflows/cancel";
+    public const string PathContinue = "/internal/brain/v1/workflows/continue";
     public const string PathIntervene = "/internal/brain/v1/workflows/intervene";
     public const string PathTriggersFire = "/internal/brain/v1/triggers/fire";
     public const string PathTriggersPending = "/internal/brain/v1/triggers/pending";

@@ -61,6 +61,7 @@ Replays inside the 30 s window are harmless: `start` is idempotent per (pool, te
 | `POST /internal/brain/v1/workflows/events` | The run's event ledger. Owning seat only. |
 | `POST /internal/brain/v1/workflows/active` | The caller's unfinished root runs and what each waits for. Used to resume after a client restart. |
 | `POST /internal/brain/v1/workflows/open` | Every unfinished root run of the caller, the longest waiting first, so a person can see and end what still waits. |
+| `POST /internal/brain/v1/workflows/continue` | Where a run stands, once more, for a seat whose computer lost the last answer. Nothing moves. |
 | `POST /internal/brain/v1/workflows/cancel` | The owning seat ends a run, root or fan-out child, and the children it started. |
 | `POST /internal/brain/v1/seats/erase` | Account deletion: deletes every run of the caller's tenant + seat in this pool, any status, with its children. |
 | `POST /internal/brain/v1/workflows/evaluate` | Deterministic ambiguity / plan critique / gate scoring. |
@@ -293,6 +294,23 @@ and `after` (the two values of the last run of the page before) asks for those. 
 `waiting_for` is what the root is at. `waits_for_person` is also true when a run below it asks; `waiting_since_ms` is then when the
 oldest open question was asked, and without a question when the run last moved. `wait_kind`, `reason_code`,
 `action_key` and `wait_id` are those of that question, absent without one. The list has no question text, step, token or instance id.
+
+### `POST /workflows/continue`
+
+```json
+{ "run_id": "run-01", "caller": { "…": "…" }, "elsa_instance_id": "…" }
+```
+
+For a client that lost the answer to its last call and has only the run's id. Answers what the last answer said: the current
+step, the open question, or the parts the run waits for, with the bookmark it already has. For a run that has ended it answers
+the ending, as `respond` does. It never moves the run, does not touch when it last moved, and does not start the 24 hours of a
+quiet run again. Root runs and parts alike.
+
+- **What may have happened:** the step may have been done before the answer was lost. The cell cannot know. The client checks
+  that before it repeats a push, a pull request or a merge.
+- **Ownership:** as every other call: tenant, pool and seat. Anyone else gets the `404 unknown_instance` of a run that never was.
+- **Event:** each use is recorded as `run.continued`, but not on a run that has ended.
+- The gateway gives the client a new token with the answer and refuses every older one. The cell knows nothing of tokens.
 
 ### `POST /workflows/cancel`
 
