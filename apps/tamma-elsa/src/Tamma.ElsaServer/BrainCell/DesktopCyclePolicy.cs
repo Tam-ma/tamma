@@ -490,10 +490,13 @@ public static class DesktopCyclePolicy
                 Assumptions = issue.Assumptions,
                 OriginalRequest = CutOff(issue, prefix),
             };
-            return new DesktopChildRequest(ChildWorkflowId, "implementer", BrainCellWire.Serialize(childIssue));
+            return new DesktopChildRequest(ChildWorkflowId, ChildRoleOf(ChildWorkflowId), BrainCellWire.Serialize(childIssue));
         }).ToList();
         return JsonSerializer.Serialize(requests, DesktopStepMailbox.Json);
     }
+
+    /// <summary>The role a child of the issue cycle starts with.</summary>
+    public static string ChildRoleOf(string workflowId) => workflowId == DesktopCodingPolicy.WorkflowId ? "planner" : "implementer";
 
     /// <summary>
     /// The <c>desktop-coding</c> children of a code task's implement stage: one per fan-out part on
@@ -504,7 +507,7 @@ public static class DesktopCyclePolicy
     {
         var labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }, s.FanOutLabels, DefaultFanOutWidth) == 0).ToList();
         DesktopChildRequest Request(string title, string prefix, bool revision = false)
-            => new(DesktopCodingPolicy.WorkflowId, "planner", BrainCellWire.Serialize(new IssueContext
+            => new(DesktopCodingPolicy.WorkflowId, ChildRoleOf(DesktopCodingPolicy.WorkflowId), BrainCellWire.Serialize(new IssueContext
             {
                 Title = Truncate(title, 256),
                 Summary = Truncate(prefix + issue.Summary, 4_000),

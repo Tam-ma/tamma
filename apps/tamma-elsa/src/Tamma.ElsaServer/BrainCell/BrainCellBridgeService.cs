@@ -2281,6 +2281,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             case DesktopDirectiveKinds.SpawnRequest when directive.ChildRequests is { Count: > 0 }:
                 return await SpawnAsync(client, state, directive, ct).ConfigureAwait(false);
 
+            // Its answer was lost, and the client asks where the run stands (continue).
+            case DesktopDirectiveKinds.AwaitChildren when directive.ChildInstanceIds is { Count: > 0 }:
+                return await FanOutEnvelopeAsync(state, directive, ct).ConfigureAwait(false);
+
             case DesktopDirectiveKinds.AwaitHuman when directive.WaitId is not null:
                 return Envelope(state, directive.BookmarkId, AwaitHumanOf(state, directive));
 
@@ -2625,6 +2629,27 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     throw new InvalidOperationException("child did not reach a first step");
             }
         }
+    }
+
+    /// <summary>
+    /// The unfinished parts of an issue cycle that waits for them, each where it is now. A part at a question has no step, only its
+    /// state; the client asks for it by its own id. An ended part is left out, so the list can be empty.
+    /// </summary>
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> FanOutEnvelopeAsync(
+        WorkflowState parent, DesktopStepDirective directive, CancellationToken ct)
+    {
+        var (waiting, states) = await UnfinishedChildrenAsync(parent, directive, RunContextOf(parent), withPrompts: true, ct).ConfigureAwait(false);
+        var parts = new List<InternalChildSpawn>();
+        foreach (var child in waiting)
+        {
+            if (child.Decision is not InternalCellDecision.Execute { Step: { } step }) continue;
+            if (!BrainRoles.TryParseWire(DesktopCyclePolicy.ChildRoleOf(child.WorkflowId), out var role)) return Faulted(parent);
+            parts.Add(new InternalChildSpawn { ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken, WorkflowId = child.WorkflowId, Role = role, Step = step });
+        }
+        return Envelope(parent, directive.BookmarkId!, new InternalCellDecision.SpawnSubWorkflows(new SpawnSubWorkflowsBody
+        {
+            StageId = directive.StageId, AwaitAll = directive.AwaitAll, Children = parts, ChildStates = states,
+        }));
     }
 
     /// <summary>The parent waits for its children: what each is doing now, and its step when it has one.</summary>
