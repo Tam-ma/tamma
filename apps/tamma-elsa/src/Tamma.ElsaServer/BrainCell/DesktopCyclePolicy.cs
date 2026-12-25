@@ -308,13 +308,14 @@ public static class DesktopCyclePolicy
     /// The questions only a person answers, also for a client without <c>marked_answers</c>. In the issue cycle an answer to
     /// these two starts the budgets over, so without a person a run could go on for ever; the Orchestrator answers the
     /// coding and debug questions of the same name. In <c>desktop-coding</c> it is the test change that was refused twice.
-    /// In both, that a denied commit is made after all.
+    /// In all of them, that a denied commit is made after all.
     /// </summary>
     public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode)
         => workflowId switch
         {
             RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or SameResultAfterAnswer or CommitDenied,
             DesktopCodingPolicy.WorkflowId => reasonCode is DesktopCodingPolicy.RedTestsEdited or CommitDenied,
+            DesktopDebugPolicy.WorkflowId => reasonCode is CommitDenied,
             _ => false,
         };
 
