@@ -530,7 +530,9 @@ too, and it then needs engine 26, since an older cell would take the choice for 
 - It counts nowhere: no attempt, no review round, and every count starts over. It can be asked any number of times. An
   approval from before does not hold for the changed work.
 - `changed: false` on that step's receipt says that nothing changed. The approval then comes back at once, with
-  "The work came back without a change." before its question. Left out, the run goes on.
+  "The work came back without a change. What was tried and why nothing changed is in the thread on this computer." before its
+  question. The step's brief asks for that explanation. It is about the person's own words, so the client shows it and does not send it.
+  Left out, the run goes on.
 - A subtask asks for its own approvals, on its own instance, while the parent waits; neither is closed for it. `abort` at a denied commit in a
   child ends the parent too, without a second question.
 - `approval_changes` on `next-step`, `respond` and `continue` says whether the client of that request declares it. `false` is

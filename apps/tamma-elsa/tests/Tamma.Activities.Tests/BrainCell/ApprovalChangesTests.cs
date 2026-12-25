@@ -110,7 +110,7 @@ public class ApprovalChangesTests
         var again = P.Advance(Say(asked, "request_changes"), W.OutcomeSucceeded, Unchanged);
 
         again.Stage.Should().Be(stage);
-        again.PendingWait!.Question.Should().StartWith("The work came back without a change.").And.Contain(P.ActionKeyForStage(stage));
+        again.PendingWait!.Question.Should().StartWith("The work came back without a change.").And.Contain("What was tried and why nothing changed").And.Contain(P.ActionKeyForStage(stage));
         again.PendingWait.WaitId.Should().NotBe(asked.PendingWait!.WaitId);
         Ids(again.PendingWait).Should().Equal(Ids(asked.PendingWait));
         (again.Acceptance, again.DeliveredViaPr).Should().Be((before.Acceptance, before.DeliveredViaPr), "it is still the work that was accepted");
@@ -213,7 +213,7 @@ public class ApprovalChangesTests
         var change = C.ApplyHumanResponse(asked, false, "request_changes", "private-words");
         (change.Stage, change.Attempts.Count, change.DebugRounds, change.Redesigned).Should().Be((stage, 0, 0, false));
         C.StepFor(change).Rework!.WaitId.Should().Be(asked.PendingWait.WaitId);
-        C.StepFor(change).Brief.Should().Contain("The person wants a change before the commit");
+        C.StepFor(change).Brief.Should().Contain("The person wants a change before the commit").And.Contain("why nothing changed");
         C.Serialize(change).Should().NotContain("private-words");
         C.ApplyHumanResponse(asked, false, "request_changes", null, Orchestrator).Should().BeSameAs(asked);
 
@@ -251,7 +251,7 @@ public class ApprovalChangesTests
         var change = D.ApplyHumanResponse(asked, false, "request_changes", "private-words");
         (change.Stage, change.FixRounds, change.Attempts.Count).Should().Be((D.Fix, 0, 0));
         D.StepFor(change).Rework!.WaitId.Should().Be(asked.PendingWait.WaitId);
-        D.StepFor(change).Brief.Should().Contain("The person wants a change before the commit");
+        D.StepFor(change).Brief.Should().Contain("The person wants a change before the commit").And.Contain("why nothing changed");
         D.Serialize(change).Should().NotContain("private-words");
         D.Advance(change, W.OutcomeNeedsApproval, """{"status":"succeeded","action_outcome":"needs_approval","changed":false}""")
             .PendingWait!.Question.Should().StartWith("The work came back without a change.");

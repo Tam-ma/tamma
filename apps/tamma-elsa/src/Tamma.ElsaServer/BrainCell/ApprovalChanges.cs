@@ -42,12 +42,14 @@ public static class ApprovalChanges
     /// <summary>What the step that does the work again is told.</summary>
     public static string NoteFor(string action)
         => $"The person wants a change before the {NameOf(action)}. What they wrote is in the thread on this computer: do that, with tests "
-           + "where it changes behaviour, and leave the rest as it is. If it needs no change to the work, change nothing and say so.";
+           + "where it changes behaviour, and leave the rest as it is. If it needs no change to the work, change nothing, and say in "
+           + "that thread what you looked at or tried and why nothing changed.";
 
     /// <summary>The line that stays in every later brief, so no later step takes the change back.</summary>
     public static string SaidFor(string action) => $"change asked for before the {NameOf(action)} (the words are in the thread on this computer)";
 
-    public const string UnchangedNote = "The work came back without a change. ";
+    /// <summary>The explanation is about the person's own words, so it stays with them: the client shows it beside the question.</summary>
+    public const string UnchangedNote = "The work came back without a change. What was tried and why nothing changed is in the thread on this computer. ";
 
     /// <summary>What the step is told once the person approved its commit.</summary>
     public const string CommitApprovedNote =
