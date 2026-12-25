@@ -479,7 +479,8 @@ Then an `auto` answer for any other option, or an answer without `answered_by`, 
 `escalate` from the Orchestrator (`answered_by: "auto"`) does not end the run, for any client: the same wait stays open and is the
 person's. No option is marked any more, and any answer but the person's (`answered_by: "user"`) is `400 approval_requires_user`. In
 a requirements run with `untilAnswered`, questions that were not the person's yet come back as `questions_unsettled` with a new `wait_id`. From the
-person, or without `answered_by`, `escalate` stops the run, as before. In a catalog flow a choice that ends the run is never the
+person, `escalate` stops the run, as before. An answer without `answered_by` is nobody's: it is refused where only the person may answer and
+for a client with `marked_answers`; elsewhere it means what it always meant. In a catalog flow a choice that ends the run is never the
 Orchestrator's, so there the client shows the question to the person and sends nothing. `needs-human` in `desktop-triage` is another
 thing: it labels the issue for a person and finishes.
 
