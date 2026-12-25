@@ -469,6 +469,8 @@ public class BrainCellAuthTests
             => throw new NotSupportedException();
         public Task<BrainCellResult<OpenRunsResponse>> OpenRunsAsync(InternalCellOpenRunsRequest r, CancellationToken ct)
             => throw new NotSupportedException();
+        public Task<BrainCellResult<InternalCellDirectiveResponse>> ContinueAsync(InternalCellContinueRequest r, CancellationToken ct)
+            => throw new NotSupportedException();
         public Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(InternalCellCancelRequest r, CancellationToken ct)
             => throw new NotSupportedException();
 

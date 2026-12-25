@@ -59,6 +59,7 @@ public interface IBrainCellBridgeService
     Task<BrainCellResult<ActiveRunsResponse>> ActiveAsync(InternalCellActiveRequest request, CancellationToken ct);
     Task<BrainCellResult<OpenRunsResponse>> OpenRunsAsync(InternalCellOpenRunsRequest request, CancellationToken ct);
     Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(InternalCellCancelRequest request, CancellationToken ct);
+    Task<BrainCellResult<InternalCellDirectiveResponse>> ContinueAsync(InternalCellContinueRequest request, CancellationToken ct);
     Task<BrainCellResult<InternalCellTriggerDecision>> FireTriggerAsync(InternalCellFireTriggerRequest request, CancellationToken ct);
     Task<BrainCellResult<PendingTriggersResponse>> PendingTriggersAsync(InternalCellPendingTriggersRequest request, CancellationToken ct);
     Task<BrainCellResult<InternalCellDirectiveResponse>> InterveneAsync(InternalCellInterveneRequest request, CancellationToken ct);
@@ -1729,6 +1730,42 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 "Brain cell {Kind} run {InstanceId} cancelled by its seat at stage {Stage} ({Children} children)",
                 isChild ? "child" : "root", cancelled.Id, stageId, children.Count);
             return CancelledEnvelope(cancelled);
+        }).ConfigureAwait(false);
+
+    /// <summary>
+    /// Where the run stands, for its owning seat, which goes on with a new token: the same step, question or parts again,
+    /// or how the run ended. Nothing moves, and the time a quiet run has left stays what it was. Only
+    /// <c>run.continued</c> is added to its events. Anyone else gets the same 404 as for a run that does not exist.
+    /// </summary>
+    public async Task<BrainCellResult<InternalCellDirectiveResponse>> ContinueAsync(InternalCellContinueRequest request, CancellationToken ct)
+        => await WithInstanceLockAsync(request.ElsaInstanceId, ct, async () =>
+        {
+            var (client, state, error) = await LoadOwnedAsync(request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct).ConfigureAwait(false);
+            if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
+            // As for a cancel, a run without a recorded seat is nobody's.
+            if (string.IsNullOrEmpty(PropString(state!, PropSeat))) return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
+            if (NeedsNewerCell(state!) is { } tooOld) return tooOld;
+            if (UnreadablePending(state!, "continue") is { } unreadable) return BrainCellResult<InternalCellDirectiveResponse>.RunUnreadable(unreadable);
+
+            if (state!.Status == WorkflowStatus.Finished)
+            {
+                await ResendEndEventsAsync(state, ct).ConfigureAwait(false);
+                return IsReplayableEnding(DirectiveOf(state)) || HasEnding(state)
+                    ? await RespondAsync(client!, state, ct).ConfigureAwait(false)
+                    : BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
+            }
+            var answer = await RespondAsync(client!, state, ct).ConfigureAwait(false);
+            if (!answer.Ok) return answer;
+
+            // Read again: starting the parts of a run that was cut off there moves it on to wait for them.
+            state = await client!.ExportStateAsync(ct).ConfigureAwait(false);
+            // An import keeps the time the state has, so the run is not younger for this.
+            DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
+            {
+                AtMs = _time.GetUtcNow().ToUnixTimeMilliseconds(), Kind = DesktopRunEventKinds.Continued, StageId = DirectiveOf(state)?.StageId,
+            }, _logger, state.Id);
+            await client.ImportStateAsync(state, ct).ConfigureAwait(false);
+            return answer;
         }).ConfigureAwait(false);
 
     // ── Protocol v3 triggers & intervention (D14-1) ─────────────────────
