@@ -46,6 +46,9 @@ public class DesktopReviewSettleTests
             ["review.settle.accept_minor"] = 45,
             ["review.settle.accept_major"] = 60,
             ["review.settle.accept_protected"] = 90,
+            ["review.settle.diff.accept_minor"] = 50,
+            ["review.settle.diff.accept_major"] = 70,
+            ["review.settle.diff.accept_protected"] = 95,
         });
         S.Stricter(S.ActionAcceptMinor, S.ActionAcceptProtected).Should().Be(S.ActionAcceptProtected);
         S.Stricter(S.ActionAcceptMajor, S.ActionRevise).Should().Be(S.ActionAcceptMajor);

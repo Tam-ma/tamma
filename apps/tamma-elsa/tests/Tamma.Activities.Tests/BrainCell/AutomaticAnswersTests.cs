@@ -131,7 +131,7 @@ public class AutomaticAnswersTests
     }
 
     /// <summary>Each wait as its own builder makes it, and what an answer to it does that only the person may do; null when nothing.</summary>
-    private static IEnumerable<(string Flow, PendingHumanWait Wait, Func<string, string?> Problem)> RealWaits()
+    internal static IEnumerable<(string Flow, PendingHumanWait Wait, Func<string, string?> Problem)> RealWaits()
     {
         const string by = DesktopLoopSettle.ByOrchestrator;
         const string direction = "Go left.";
@@ -400,7 +400,7 @@ public class AutomaticAnswersTests
             var waiting = requirements with
             {
                 Stage = reason == "requirements_review" ? DesktopRequirementsPolicy.Approve : DesktopRequirementsPolicy.Ask,
-                PendingWait = new PendingHumanWait { WaitId = "w", Kind = "question", ReasonCode = reason, Question = "?", Options = Array.Empty<DesktopWaitOption>() },
+                PendingWait = new PendingHumanWait { WaitId = "w", Kind = "question", Purpose = null, ReasonCode = reason, Question = "?", Options = Array.Empty<DesktopWaitOption>() },
             };
             Expired(DesktopRequirementsPolicy.ApplyHumanResponse(waiting, timedOut: true, null) is var s ? (s.Stage, s.ReasonCode) : default);
         }
@@ -416,7 +416,7 @@ public class AutomaticAnswersTests
         }
 
         static PendingHumanWait Pending(string reason) => new()
-        { WaitId = "w", Kind = "escalation", ReasonCode = reason, OriginalReasonCode = reason, Question = "?", Options = Array.Empty<DesktopWaitOption>() };
+        { WaitId = "w", Purpose = null, Kind = "escalation", ReasonCode = reason, OriginalReasonCode = reason, Question = "?", Options = Array.Empty<DesktopWaitOption>() };
         static void Expired((string Stage, string? Reason) end) => end.Should().Be((DesktopCodingPolicy.Halt, "wait_expired"));
     }
 }

@@ -306,6 +306,8 @@ step, the open question, or the parts the run waits for, with the bookmark it al
 the ending, as `respond` does. It never moves the run, does not touch when it last moved, and does not start the 24 hours of a
 quiet run again. Root runs and parts alike.
 
+One exception: a run that was cut off just before it started its parts starts them now, since the answer that was lost would have.
+
 - **What may have happened:** the step may have been done before the answer was lost. The cell cannot know. The client checks
   that before it repeats a push, a pull request or a merge.
 - **Ownership:** as every other call: tenant, pool and seat. Anyone else gets the `404 unknown_instance` of a run that never was.
@@ -523,6 +525,36 @@ This is not what decides whether a later step may use a locked text (`hash.match
 flow may post the rejection the person saw. So a client must not refuse such a step because the answer had no `approves`.
 
 The run keeps the options of an open wait of a catalog flow. A wait that an older cell opened has no mark until it is asked again.
+
+### What a wait is for (`purpose`) and what each option stands for (`action_key`)
+
+A wait carries `purpose` beside its `kind`:
+
+| `purpose` | Waits |
+|---|---|
+| `approval` | an action, the plan, the requirements, the finished work, a commit that needs approval or was denied, changed red tests |
+| `technical_stop` | the run cannot get further by itself: a blocked or failed step, attempts spent, a review that is stuck or out of rounds |
+| `question` | only an answer settles it: open questions, and a catalog gate that names no action |
+
+An option carries `action_key`, the action of the client's matrix that picking it stands for. The wait's own `action_key` is
+something else: it is what the run asked for, and the answer to a settle is checked against it.
+
+| Option | `action_key` |
+|---|---|
+| Approve the plan / accept the finished work | `doc.accept.plan` / `doc.accept.review` |
+| Approve a commit, push, pull request, merge | `git.commit`, `git.push`, `forge.pr.create`, `forge.pr.merge.default` |
+| Skip it and merge locally | `git.merge.local` |
+| Go on with a stuck review, or one more round | `review.settle.revise` |
+| End a stuck review with a known issue or tech debt; accept tests or code when out of rounds | `review.settle.diff.accept_minor`, `_major` or `_protected`, by the open findings |
+| Accept a root cause when out of rounds | `review.settle.accept_minor`, `_major` or `_protected`; `doc.accept.diagnosis` when nothing is open |
+| Approve in `git-commit-push` / `repo-hygiene` | `repo.commit` / `repo.untrack` |
+| A catalog gate's choice that approves | its `human_approval_action` |
+
+- The cell does not know which branch a merge goes to, nor whether `repo-hygiene` takes files out of Git. It names the action with the higher level.
+- No option of a denied commit or of changed red tests has an action: the person's rules said no, or only the person may say yes. Stopping never has one.
+- A client that finds no `purpose` or `action_key`, or one it does not know, leaves the answer to the person. A wait that an older
+  cell opened has neither.
+- Neither field changes who may answer: the marks (`orchestrator`) and the rules above stay as they are.
 
 ### More outcomes of a commit (`accepts_action_outcomes`, engine 24)
 

@@ -153,9 +153,9 @@ public class BrainCellApprovesTests
             , "choices": {"post": "Post it", "skip": "Go on without"}, "routes": {"post": "next", "skip": {"goto": "b"}}
             """), S("a"), S("b"))) });
         var at = (await cell.Bridge(b => b.StartAsync(StartRequest("plan", CellPool.Saas), default))).Value!;
-        const string marked = "\"options\":[{\"id\":\"post\",\"label\":\"Post it\",\"approves\":true},{\"id\":\"skip\",\"label\":\"Go on without\"}]";
+        const string marked = "\"options\":[{\"id\":\"post\",\"label\":\"Post it\",\"approves\":true,\"action_key\":\"sample.post\"},{\"id\":\"skip\",\"label\":\"Go on without\"}]";
         BrainCellWire.Serialize(at).Should().Contain(marked);
         BrainCellWire.Serialize((await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(CellPool.Saas) }, default))).Value!)
-            .Should().Contain(marked);
+            .Should().Contain(marked).And.Contain("\"purpose\":\"approval\"");
     }
 }

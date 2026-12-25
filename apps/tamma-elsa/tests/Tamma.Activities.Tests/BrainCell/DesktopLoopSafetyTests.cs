@@ -92,7 +92,7 @@ public class DesktopLoopSafetyTests
         var old = Json(T.Stuck() with
         {
             Redesigned = true, Attempts = new Dictionary<string, int> { [P.SettleOrchestrator] = 3 }, LastResultCode = "settle_orchestrator|settle_orchestrator|",
-            PendingWait = new PendingHumanWait { WaitId = "w", Kind = "escalation", ReasonCode = "retries_exhausted", Question = "?" },
+            PendingWait = new PendingHumanWait { WaitId = "w", Kind = "escalation", Purpose = null, ReasonCode = "retries_exhausted", Question = "?" },
         });
         var s = P.ApplyHumanResponse(P.Deserialize(old), false, "retry", null);
         (s.Stage, s.SelfReviewLoop is not null).Should().Be((P.SettleOrchestrator, true));
@@ -176,7 +176,7 @@ public class DesktopLoopSafetyTests
     [TestCase(L.ByUnknown, "the unknown author chose")]
     public void Going_on_without_a_reproduction_says_who_chose_it(string by, string text)
     {
-        var s = D.Initial() with { Stage = D.Reproduce, PendingWait = new PendingHumanWait { WaitId = "w", Kind = "escalation", ReasonCode = "not_reproduced", Question = "?" } };
+        var s = D.Initial() with { Stage = D.Reproduce, PendingWait = new PendingHumanWait { WaitId = "w", Kind = "escalation", Purpose = null, ReasonCode = "not_reproduced", Question = "?" } };
         s = D.ApplyHumanResponse(s, false, D.ChoiceNoRepro, null, by);
         D.StepFor(D.Deserialize(D.Serialize(s))).Brief.Should().Contain(text + " to go on without one");
         D.StepFor(s with { NoReproBy = null }).Brief.Should().Contain("it was decided to go on without one");

@@ -50,9 +50,6 @@ public static class WaitActions
 
     public const string RepoCommit = "repo.commit";
 
-    /// <summary>The cell does not know the branch, so never <c>repo.push</c>.</summary>
-    public const string RepoPush = "git.push.default";
-
     /// <summary>The cell is not told whether a proposal takes files out of Git, so never <c>repo.ignore.add</c>.</summary>
     public const string RepoHygiene = "repo.untrack";
 }
