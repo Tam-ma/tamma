@@ -246,6 +246,22 @@ criterion. It lists the ids of the stages where they chose so, each once and in 
 in its report what was left open on purpose. It is left out when there is none. Only a flow of the catalog engine has it, on a choice with
 `accepts_open_findings`. Each child run has its own list in its own ending. The end event in the tenant's stream has the list as `acceptedOpenFindings`.
 
+### A step that waits for a person (`step_waits_for_person`)
+
+The cell doesn't see a card on the computer, such as a permission during a coding turn. To it that is a step without
+news, and after `ParkedRunHours` (24) it closes the run. So the client says so on `respond`, with a `resume_state`, at an `execute` step:
+
+- `step_waits_for_person: true`: until it is over, no clean-up closes or deletes the run, the runs above it or the ones
+  beside it. The first `true` sets the time; `expired: true` gets `409 awaiting_human`.
+- `false`: over. The 24 hours and retention count again from now. The step's receipt does the same, so a lost `false` does no harm.
+
+The answer is that of any resume: the same step under the same bookmark. The run keeps only the bookmark and the time,
+no text. `active` has it as `step_waits_since_ms`, `open` as `waits_for_person` without a `wait_kind`. It is
+`409 not_resumable` at anything but a step, `409 stale_bookmark` for a step that is over, and `400 invalid_response` with an
+answer. An older cell ignores the field.
+
+A run that is closed for being quiet ends `halt`, `run_expired`, with `reason_code: "no_news"`.
+
 ### `POST /workflows/open`
 
 ```json

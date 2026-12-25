@@ -1167,6 +1167,14 @@ public sealed class InternalCellRespondRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ResumeState? ResumeState { get; init; }
 
+    /// <summary>
+    /// Only with <see cref="ResumeState"/>, at a step: <c>true</c> when the step waits for a person, in a card on the
+    /// computer; <c>false</c> when it no longer does. Null says nothing about it. No text comes with it.
+    /// </summary>
+    [JsonPropertyName("step_waits_for_person")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? StepWaitsForPerson { get; init; }
+
     [JsonPropertyName("expired")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Expired { get; init; }
@@ -1265,6 +1273,11 @@ public sealed class ActiveRunDto
     /// <summary><c>human</c> (decision is <c>await_human</c>), <c>step</c> (decision is <c>execute</c>) or <c>children</c>.</summary>
     [JsonPropertyName("waiting_for")] public required string WaitingFor { get; init; }
 
+    /// <summary>Since when the step waits for a person on the computer (Unix milliseconds), while the client says so.</summary>
+    [JsonPropertyName("step_waits_since_ms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? StepWaitsSinceMs { get; init; }
+
     /// <summary>The pending <c>await_human</c> or <c>execute</c> decision; absent while waiting for children.</summary>
     [JsonPropertyName("decision")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -1360,10 +1373,10 @@ public sealed class OpenRunDto
     /// <summary>What the root is at: <c>human</c>, <c>step</c> or <c>children</c>.</summary>
     [JsonPropertyName("waiting_for")] public required string WaitingFor { get; init; }
 
-    /// <summary>A person is asked, by the run or by a run below it.</summary>
+    /// <summary>A person is asked, by the run or by a run below it, or a step waits for one on the computer.</summary>
     [JsonPropertyName("waits_for_person")] public bool WaitsForPerson { get; init; }
 
-    /// <summary>Of its oldest open question: <c>question</c>, <c>plan_decision</c>, <c>action_approval</c> or <c>escalation</c>.</summary>
+    /// <summary>Of its oldest open question, and absent when that is a card on the computer: <c>question</c>, <c>plan_decision</c>, <c>action_approval</c> or <c>escalation</c>.</summary>
     [JsonPropertyName("wait_kind")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WaitKind { get; init; }
@@ -2117,6 +2130,14 @@ public sealed class HaltReason
 {
     [JsonPropertyName("code")] public required HaltCode Code { get; init; }
     [JsonPropertyName("message")] public required string Message { get; init; }
+
+    /// <summary>Why, when the code does not say it: <see cref="NoNews"/>.</summary>
+    [JsonPropertyName("reason_code")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasonCode { get; init; }
+
+    /// <summary>With <c>run_expired</c>: the cell closed the run, since the computer sent no news of it for too long.</summary>
+    public const string NoNews = "no_news";
 
     [JsonPropertyName("remaining_stages")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

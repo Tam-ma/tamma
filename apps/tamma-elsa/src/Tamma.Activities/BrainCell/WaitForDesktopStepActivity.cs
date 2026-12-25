@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Extensions;
@@ -184,6 +185,10 @@ public class WaitForDesktopStepActivity : Activity
     private async ValueTask OnReceiptAsync(ActivityExecutionContext context)
     {
         var stage = StageId.Get(context);
+        // A card on the computer had all the time there is, so retention counts the run's age again from now.
+        if (context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepWaitProperty))
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.AnsweredAtProperty] =
+                (context.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
         if (await ExpiredAsync(context, stage)) return;
 
         var receipt = ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt);
