@@ -649,6 +649,7 @@ public static partial class DesktopRequirementsPolicy
             {
                 WaitId = $"wait-{resumeAt}-{seq}",
                 Kind = "escalation",
+                Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = reason,
                 Question = question,
                 Options = new[]
@@ -681,6 +682,7 @@ public static partial class DesktopRequirementsPolicy
             {
                 WaitId = $"wait-{Ask}-{seq}",
                 Kind = "question",
+                Purpose = WaitPurposes.Question,
                 ReasonCode = unsettled ? ReasonUnsettled : ReasonQuestions,
                 AutomaticRound = unsettled ? s.Stalls < MaxStalls : null,
                 Question = s.GeneralAsked ? "Tamma can't tell what is still open. Answer, or go ahead with stated assumptions."
@@ -711,6 +713,7 @@ public static partial class DesktopRequirementsPolicy
             {
                 WaitId = $"wait-{Approve}-{seq}",
                 Kind = "plan_decision",
+                Purpose = WaitPurposes.Approval,
                 ReasonCode = "requirements_review",
                 ActionKey = ApproveActionKey,
                 Assumed = s.Assumed ? true : null,
@@ -719,7 +722,7 @@ public static partial class DesktopRequirementsPolicy
                 Question = "Approve these requirements, or ask for a change." + DesktopAssumptions.ChangesNote(s.Assumptions),
                 Options = new[]
                 {
-                    new DesktopWaitOption(ChoiceApprove, "Approve"),
+                    new DesktopWaitOption(ChoiceApprove, "Approve", ActionKey: ApproveActionKey),
                     new DesktopWaitOption(ChoiceChange, "Ask for a change"),
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,

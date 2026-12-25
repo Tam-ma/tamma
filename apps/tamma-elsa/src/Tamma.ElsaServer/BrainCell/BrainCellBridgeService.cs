@@ -2237,8 +2237,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             ReasonCode = directive.WaitReasonCode,
             Question = directive.Question ?? string.Empty,
             Options = OptionsOf(state, directive)?
-                .Select(o => new WaitOption { Id = o.Id, Label = o.Label, Orchestrator = o.Orchestrator, Approves = o.Approves })
+                .Select(o => new WaitOption { Id = o.Id, Label = o.Label, Orchestrator = o.Orchestrator, Approves = o.Approves, ActionKey = o.ActionKey })
                 .ToList() ?? new List<WaitOption>(),
+            Purpose = PropString(state, WaitPurposes.Property) is { } purpose && WaitPurposes.IsKnown(purpose) ? purpose : null,
             ActionKey = directive.ActionKey,
             Assumed = directive.Assumed == true ? true : null,
             AssumptionReason = directive.Assumed == true ? directive.AssumptionReason : null,

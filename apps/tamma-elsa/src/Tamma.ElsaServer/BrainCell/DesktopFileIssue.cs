@@ -323,12 +323,13 @@ public static class DesktopFileIssue
     {
         WaitId = $"wait-{stage}-{seq.ToString(CultureInfo.InvariantCulture)}",
         Kind = "action_approval",
+        Purpose = WaitPurposes.Approval,
         ReasonCode = "action_approval_required",
         ActionKey = ActionKey,
         Question = prefix + $"File the issue \"{f.Title}\" ({string.Join(", ", f.Labels)}) for the deferred review findings?",
         Options = new[]
         {
-            new DesktopWaitOption(ChoiceApprove, "File the issue"),
+            new DesktopWaitOption(ChoiceApprove, "File the issue", ActionKey: ActionKey),
             new DesktopWaitOption(ChoiceSkip, "Don't file it (the deferral stands, not filed)"),
         },
         TimeoutSeconds = timeoutSeconds,

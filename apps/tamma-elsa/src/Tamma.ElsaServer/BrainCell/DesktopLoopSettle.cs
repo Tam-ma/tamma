@@ -80,10 +80,11 @@ public static class DesktopLoopSettle
             {
                 WaitId = id,
                 Kind = "escalation",
+                Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = settle.Trigger,
                 Question = question + " " + WhyPerson(settle) + rationale
                            + " Give the agents a direction, record it as a known issue, or defer it as tech debt?",
-                Options = PersonOptions(loop?.Recommended, loop?.RecommendedWhen),
+                Options = PersonOptions(loop?.Recommended, loop?.RecommendedWhen, settle.Issues),
                 TimeoutSeconds = timeoutSeconds,
                 OriginalReasonCode = settle.Trigger,
                 AutomaticRound = HasAutomaticRound(settle),
@@ -94,12 +95,14 @@ public static class DesktopLoopSettle
             ? $" The Orchestrator chose to {(loop?.Replan == true ? "re-plan" : "carry on")} with a direction: \"{loop?.Direction}\""
             : $" The Orchestrator chose to {OptionLabel(loop?.DoneKind)} ({loop?.When})"
               + (loop?.DoneKind == DesktopFindingRisk.TechDebt ? $", suggested fix: \"{loop.SuggestedFix}\"" : string.Empty);
-        var options = new List<DesktopWaitOption> { new(DesktopReviewSettle.ChoiceApprove, "Go with the Orchestrator's choice") };
-        options.AddRange(PersonOptions(loop?.Recommended, loop?.RecommendedWhen));
+        var options = new List<DesktopWaitOption> { new(DesktopReviewSettle.ChoiceApprove, "Go with the Orchestrator's choice",
+            ActionKey: settle.Decision == DesktopReviewSettle.Revise ? DesktopReviewSettle.ActionRevise : DesktopReviewSettle.DiffActionFor(settle.Issues)) };
+        options.AddRange(PersonOptions(loop?.Recommended, loop?.RecommendedWhen, settle.Issues));
         return new PendingHumanWait
         {
             WaitId = id,
             Kind = "action_approval",
+            Purpose = WaitPurposes.TechnicalStop,
             ReasonCode = DesktopReviewSettle.ReasonApproval,
             ActionKey = settle.ActionKey,
             Question = question + chose + $" ({settle.ActionKey}, level {settle.Level?.ToString(CultureInfo.InvariantCulture)})." + rationale,
@@ -197,18 +200,20 @@ public static class DesktopLoopSettle
 
     /// <summary>The person's four choices (continue, known issue, tech debt, cancel), the recommended one first;
     /// known issue and tech debt each with "backlog" and "fix next".</summary>
-    public static List<DesktopWaitOption> PersonOptions(string? recommended, string? recommendedWhen)
+    /// <param name="issues">What is still open. Both ways of being done accept a code change with it.</param>
+    public static List<DesktopWaitOption> PersonOptions(string? recommended, string? recommendedWhen, IReadOnlyList<SettleIssue>? issues)
     {
+        var accept = DesktopReviewSettle.DiffActionFor(issues);
         var next = recommendedWhen == DesktopFindingRisk.WhenFixNext;
         var groups = new Dictionary<string, List<DesktopWaitOption>>(StringComparer.Ordinal)
         {
-            [DesktopReviewSettle.Revise] = new() { new(ChoiceRetry, "Continue with my direction (write it as the answer)") },
+            [DesktopReviewSettle.Revise] = new() { new(ChoiceRetry, "Continue with my direction (write it as the answer)", ActionKey: DesktopReviewSettle.ActionRevise) },
             [DesktopFindingRisk.TechDebt] = Pair(
-                new(ChoiceTechDebt, "Done, defer as tech debt (backlog)"),
-                new(ChoiceTechDebtFixNext, "Done, defer as tech debt and fix it next"), next),
+                new(ChoiceTechDebt, "Done, defer as tech debt (backlog)", ActionKey: accept),
+                new(ChoiceTechDebtFixNext, "Done, defer as tech debt and fix it next", ActionKey: accept), next),
             [DesktopFindingRisk.KnownIssue] = Pair(
-                new(ChoiceKnownIssue, "Done with a known issue (backlog)"),
-                new(ChoiceKnownIssueFixNext, "Done with a known issue and fix it next"), next),
+                new(ChoiceKnownIssue, "Done with a known issue (backlog)", ActionKey: accept),
+                new(ChoiceKnownIssueFixNext, "Done with a known issue and fix it next", ActionKey: accept), next),
         };
         var order = new[] { recommended ?? DesktopReviewSettle.Revise, DesktopReviewSettle.Revise, DesktopFindingRisk.TechDebt, DesktopFindingRisk.KnownIssue }
             .Distinct(StringComparer.Ordinal);

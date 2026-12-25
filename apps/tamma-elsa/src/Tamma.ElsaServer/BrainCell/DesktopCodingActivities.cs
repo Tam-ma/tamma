@@ -103,6 +103,7 @@ public class DesktopCodingPrepareStepActivity : Activity
         var state = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
         StageId.Set(context, state.Stage);
         AutomaticAnswers.SetOnWait(context, state.PendingWait);
+        WaitPurposes.SetOnWait(context, state.PendingWait?.Purpose);
         DesktopRefusalEvents.SetMeasuredFailure(context, DesktopCodingPolicy.MeasuredFailureOf(state));
 
         if (state.IsTerminal)

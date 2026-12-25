@@ -168,7 +168,8 @@ public sealed record DesktopWaitOption(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("label")] string Label,
     [property: JsonPropertyName("orchestrator"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Orchestrator = false,
-    [property: JsonPropertyName("approves"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Approves = false);
+    [property: JsonPropertyName("approves"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Approves = false,
+    [property: JsonPropertyName("action_key"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ActionKey = null);
 
 /// <summary>One open question on an <c>await_human</c> wait, with suggested answers.</summary>
 public sealed record DesktopWaitQuestion(

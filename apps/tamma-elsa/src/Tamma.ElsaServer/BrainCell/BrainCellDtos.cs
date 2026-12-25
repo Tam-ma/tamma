@@ -2203,6 +2203,11 @@ public sealed class WaitOption
     [JsonPropertyName("approves")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Approves { get; init; }
+
+    /// <summary>The action of the client's matrix that picking it stands for. Left out means only a person may pick it.</summary>
+    [JsonPropertyName("action_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActionKey { get; init; }
 }
 
 public sealed class InternalAwaitHuman
@@ -2233,6 +2238,11 @@ public sealed class InternalAwaitHuman
     public IReadOnlyList<string>? ReadsStages { get; init; }
 
     [JsonPropertyName("options")] public List<WaitOption> Options { get; init; } = new();
+
+    /// <summary><c>approval</c> | <c>technical_stop</c> | <c>question</c> (<see cref="WaitPurposes"/>). Left out or unknown means the person answers.</summary>
+    [JsonPropertyName("purpose")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Purpose { get; init; }
 
     [JsonPropertyName("action_key")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

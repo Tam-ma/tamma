@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -15,10 +16,20 @@ namespace Tamma.ElsaServer.BrainCell;
 /// </summary>
 public sealed record PendingHumanWait
 {
+    public PendingHumanWait() { }
+
+    /// <summary>For a stored wait only: one from before <see cref="Purpose"/> has none, which must not stop its run.</summary>
+    [JsonConstructor, SetsRequiredMembers]
+    private PendingHumanWait(string waitId, string kind, string question, string? purpose = null)
+        => (WaitId, Kind, Question, Purpose) = (waitId, kind, question, purpose);
+
     public required string WaitId { get; init; }
 
     /// <summary><c>question</c> | <c>plan_decision</c> | <c>action_approval</c> | <c>escalation</c>.</summary>
     public required string Kind { get; init; }
+
+    /// <summary>What it is for (<see cref="WaitPurposes"/>). Every new wait says it; null on one that was stored before.</summary>
+    public required string? Purpose { get; init; }
 
     public string? ReasonCode { get; init; }
     public required string Question { get; init; }
@@ -748,7 +759,7 @@ public static class DesktopCyclePolicy
                         question: $"Approve the plan for '{Truncate(issue.Title, 120)}'?",
                         options: new[]
                         {
-                            new DesktopWaitOption("approve", "Approve plan"),
+                            new DesktopWaitOption("approve", "Approve plan", ActionKey: WaitActions.AcceptPlan),
                             new DesktopWaitOption("revise", "Revise plan"),
                             new DesktopWaitOption("abort", "Abort run"),
                         },
@@ -1457,12 +1468,13 @@ public static class DesktopCyclePolicy
 
     /// <summary>
     /// The question about a denied commit: nothing is thrown away, and only the person says what it means. It is an approval of
-    /// the commit, so the client lets exactly that through when they approve.
+    /// the commit, so the client lets exactly that through when they approve. No option has an action: the person's rules said no.
     /// </summary>
     internal static PendingHumanWait DeniedCommit(string stage, int seq, int timeoutSeconds) => new()
     {
         WaitId = $"wait-{stage}-{seq}",
         Kind = "action_approval",
+        Purpose = WaitPurposes.Approval,
         ReasonCode = CommitDenied,
         Question = $"The commit of the {stage} step was denied. The work is kept, but not committed. What should Tamma do?",
         Options = new[]
@@ -1487,24 +1499,24 @@ public static class DesktopCyclePolicy
     {
         Push => new[]
         {
-            new DesktopWaitOption("approve", "Approve push"),
-            new DesktopWaitOption("skip", "Skip push and merge locally"),
+            new DesktopWaitOption("approve", "Approve push", ActionKey: WaitActions.Push),
+            new DesktopWaitOption("skip", "Skip push and merge locally", ActionKey: WaitActions.MergeLocal),
             new DesktopWaitOption("deny", "Deny push"),
         },
         OpenPr => new[]
         {
-            new DesktopWaitOption("approve", "Approve pull request"),
-            new DesktopWaitOption("skip", "Skip pull request and merge locally"),
+            new DesktopWaitOption("approve", "Approve pull request", ActionKey: WaitActions.OpenPullRequest),
+            new DesktopWaitOption("skip", "Skip pull request and merge locally", ActionKey: WaitActions.MergeLocal),
             new DesktopWaitOption("deny", "Deny pull request"),
         },
         Merge => new[]
         {
-            new DesktopWaitOption("approve", "Approve merge"),
+            new DesktopWaitOption("approve", "Approve merge", ActionKey: WaitActions.Merge),
             new DesktopWaitOption("deny", "Deny merge"),
         },
         _ => new[]
         {
-            new DesktopWaitOption("approve", "Approve"),
+            new DesktopWaitOption("approve", "Approve", ActionKey: ActionKeyForStage(stage) == "commit" ? WaitActions.Commit : null),
             new DesktopWaitOption("deny", "Deny"),
         },
     };
@@ -1530,6 +1542,9 @@ public static class DesktopCyclePolicy
             {
                 WaitId = $"wait-{s.Stage}-{seq}",
                 Kind = kind,
+                // An escalation is one unless it offers to accept the finished work.
+                Purpose = kind is "action_approval" or "plan_decision" || options.Any(o => o.ActionKey == WaitActions.AcceptReview)
+                    ? WaitPurposes.Approval : WaitPurposes.TechnicalStop,
                 ReasonCode = reasonCode,
                 Question = ShowsAssumptions(s.Stage, kind)
                     ? question + DesktopAssumptions.ChangesNote(ParseIssue(s.IssueJson).Assumptions, question.Length)
@@ -1632,7 +1647,7 @@ public static class DesktopCyclePolicy
             };
 
         var options = new List<DesktopWaitOption>();
-        if (canAccept) options.Add(new DesktopWaitOption("accept", "Accept the change"));
+        if (canAccept) options.Add(new DesktopWaitOption("accept", "Accept the change", ActionKey: WaitActions.AcceptReview));
         options.Add(new DesktopWaitOption("revise", "Send it back to implement"));
         options.Add(new DesktopWaitOption("abort", "Stop this work"));
         return options;

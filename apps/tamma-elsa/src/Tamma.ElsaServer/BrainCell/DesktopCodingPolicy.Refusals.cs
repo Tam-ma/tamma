@@ -411,6 +411,7 @@ public static partial class DesktopCodingPolicy
             {
                 WaitId = $"wait-{r.BackTo}-{seq}",
                 Kind = "escalation",
+                Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = RefusalDisputed,
                 Question = $"The {r.Stage} result was refused ({r.Code}) and the refusal is disputed."
                     + (VouchFor(s) is not null ? " An earlier look said that the missing tool can be used or replaced." : r.PersonOnly ? " The tool it needs is not available." : string.Empty) + " How does the work go on?",
