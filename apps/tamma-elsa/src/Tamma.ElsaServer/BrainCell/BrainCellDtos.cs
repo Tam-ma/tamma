@@ -1136,6 +1136,12 @@ public sealed class InternalCellNextStepRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request. A run that has it answers <c>false</c> with 422 <c>client_update_required</c>
+    /// and takes nothing. Null: nobody asked, and it goes on.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 public sealed class InternalCellRespondRequest
@@ -1186,6 +1192,12 @@ public sealed class InternalCellRespondRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request. A run that has it answers <c>false</c> with 422 <c>client_update_required</c>
+    /// and takes nothing. Null: nobody asked, and it goes on.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 public sealed class InternalCellEventsRequest
@@ -1462,10 +1474,11 @@ public sealed class InternalCellContinueRequest
     /// <summary>The run's instance, as the gateway keeps it: a root or one of its parts.</summary>
     [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
 
-    /// <summary>What the client can do now, when it says. A run with <c>approval_changes</c> is not handed to a client without it. Null when it did not say.</summary>
-    [JsonPropertyName("capabilities")]
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request. A run that has it answers <c>false</c> with 422 <c>client_update_required</c>
+    /// and takes nothing. Null: nobody asked, and it goes on.</summary>
+    [JsonPropertyName("approval_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<string>? Capabilities { get; init; }
+    public bool? ApprovalChanges { get; init; }
 }
 
 public sealed class RunEventDto

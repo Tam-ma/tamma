@@ -22,6 +22,8 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class ApprovalChangesBridgeTests
 {
     private static readonly List<string> Capable = new() { BrainCellCapabilities.ApprovalChanges, BrainCellCapabilities.MarkedAnswers };
+    /// <summary>As the gateway says it, on every request.</summary>
+    private static bool? Said(List<string>? capabilities) => capabilities?.Contains(BrainCellCapabilities.ApprovalChanges);
     private static readonly List<string> Older = new() { BrainCellCapabilities.MarkedAnswers };
     private ServiceProvider _provider = null!;
     private MovableClock _clock = null!;
@@ -78,7 +80,7 @@ public class ApprovalChangesBridgeTests
         // Handed out again, it is still the same work.
         var again = await Ok(Bridge(b => b.RespondAsync(Resume(back, Capable), default)));
         Execute(again, C.Repair).Rework.Should().Be(step.Rework);
-        var continued = await Ok(Bridge(b => b.ContinueAsync(new InternalCellContinueRequest { RunId = "run-1", Caller = Caller(), ElsaInstanceId = back.ElsaInstanceId, Capabilities = Capable }, default)));
+        var continued = await Ok(Bridge(b => b.ContinueAsync(new InternalCellContinueRequest { RunId = "run-1", Caller = Caller(), ElsaInstanceId = back.ElsaInstanceId, ApprovalChanges = true }, default)));
         Execute(continued, C.Repair).Rework.Should().Be(step.Rework);
 
         at = back;
@@ -156,7 +158,7 @@ public class ApprovalChangesBridgeTests
             await RefusedAsync(Bridge(b => b.StartAsync(StartRequest("run-old", older), default)));
             await RefusedAsync(Bridge(b => b.NextStepAsync(Next(at, C.Plan, Good(C.Plan), older), default)));
             await RefusedAsync(Bridge(b => b.RespondAsync(Resume(at, older), default)));
-            await RefusedAsync(Bridge(b => b.ContinueAsync(new InternalCellContinueRequest { RunId = "run-old", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, Capabilities = older }, default)));
+            await RefusedAsync(Bridge(b => b.ContinueAsync(new InternalCellContinueRequest { RunId = "run-old", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, ApprovalChanges = Said(older) }, default)));
         }
         await RefusedAsync(Bridge(b => b.StartAsync(StartRequest("run-old", null), default)));
         (await StoredAsync(at.ElsaInstanceId)).UpdatedAt.Should().Be(before);
@@ -216,7 +218,7 @@ public class ApprovalChangesBridgeTests
 
     private static InternalCellNextStepRequest Next(InternalCellDirectiveResponse at, string stage, StepReceipt receipt, List<string>? capabilities) => new()
     {
-        RunId = "run-1", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, StepSeq = 1, StageId = stage, Receipt = receipt, Capabilities = capabilities,
+        RunId = "run-1", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, StepSeq = 1, StageId = stage, Receipt = receipt, Capabilities = capabilities, ApprovalChanges = Said(capabilities),
     };
 
     private async Task<InternalCellDirectiveResponse> StepAsync(InternalCellDirectiveResponse at, string stage, StepReceipt? receipt = null, List<string>? capabilities = null)
@@ -239,7 +241,7 @@ public class ApprovalChangesBridgeTests
 
     private static InternalCellRespondRequest Resume(InternalCellDirectiveResponse at, List<string>? capabilities, bool expired = false) => new()
     {
-        RunId = "run-1", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, ResumeState = ResumeState.Suspended, Expired = expired, Capabilities = capabilities,
+        RunId = "run-1", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, ResumeState = ResumeState.Suspended, Expired = expired, Capabilities = capabilities, ApprovalChanges = Said(capabilities),
     };
 
     /// <summary>A step that ran is stamped with the real time; the sweeps read the test's clock.</summary>

@@ -481,7 +481,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (PropString(existingState, PropCallCapabilities)?.Split(' ').Any(c => !BrainCellCapabilities.Has(request.Capabilities, c)) == true)
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 await ResendEndEventsAsync(existingState, ct).ConfigureAwait(false);
-                if (LacksApprovalChanges(existingState, request.Capabilities ?? new()))
+                if (LacksApprovalChanges(existingState, BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ApprovalChanges)))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (LostBy(existingState, request.Capabilities ?? new()) is var lost and not LostSupport.Nothing)
                     existingState = await WithInstanceLockAsync(existingState.Id, ct, async () => (await EndDisputesAsync(existingState.Id, lost, ct).ConfigureAwait(false)).State).ConfigureAwait(false);
@@ -807,10 +807,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// question with a choice it does not know, or send an old result again for new work. The run stays as it is.
     /// </summary>
     /// <param name="state">The run.</param>
-    /// <param name="capabilities">Null when the client did not say.</param>
-    private static bool LacksApprovalChanges(WorkflowState state, IReadOnlyList<string>? capabilities)
-        => capabilities is not null && state.Status != WorkflowStatus.Finished && PropString(state, PropApprovalChanges) == "true"
-           && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.ApprovalChanges);
+    /// <param name="declared">Null when nobody asked the client.</param>
+    private static bool LacksApprovalChanges(WorkflowState state, bool? declared)
+        => declared == false && state.Status != WorkflowStatus.Finished && PropString(state, PropApprovalChanges) == "true";
 
     /// <summary>True for the coded flows that commit or deliver, and for a flow that has one of them below it.</summary>
     private static bool AsksForApprovals(string flowId, IReadOnlyDictionary<string, PinnedSubflow>? below)
@@ -951,7 +950,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 await ResendEndEventsAsync(state, ct).ConfigureAwait(false);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
             }
-            if (LacksApprovalChanges(state, request.Capabilities))
+            if (LacksApprovalChanges(state, request.ApprovalChanges))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
             // Before anything changes: the run stays as it is for a cell that can read it.
             if (UnreadablePending(state, "next-step") is { } unreadable)
@@ -1101,7 +1100,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // A run pinned to a flow version this cell cannot run is left as it is, for a newer cell.
             if (error is null && NeedsNewerCell(state!) is { } tooOld) return tooOld;
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
-            if (LacksApprovalChanges(state!, request.Capabilities))
+            if (LacksApprovalChanges(state!, request.ApprovalChanges))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
             // Before anything changes, an expiry too: the run stays as it is for a cell that can read it.
             if (UnreadablePending(state!, "respond") is { } unreadable)
@@ -1783,7 +1782,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // As for a cancel, a run without a recorded seat is nobody's.
             if (string.IsNullOrEmpty(PropString(state!, PropSeat))) return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
             if (NeedsNewerCell(state!) is { } tooOld) return tooOld;
-            if (LacksApprovalChanges(state!, request.Capabilities))
+            if (LacksApprovalChanges(state!, request.ApprovalChanges))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
             if (UnreadablePending(state!, "continue") is { } unreadable) return BrainCellResult<InternalCellDirectiveResponse>.RunUnreadable(unreadable);
 
