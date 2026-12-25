@@ -237,14 +237,14 @@ public class DesktopCodingPolicyTests
     // ── review fixes ────────────────────────────────────────────────────
 
     [Test]
-    public void A_commit_that_needs_approval_asks_the_person_and_a_denied_one_stops_the_run()
+    public void A_commit_that_needs_approval_asks_the_person_and_so_does_a_denied_one()
     {
         var s = AtGreen(Start());
         var asked = P.Advance(s, W.OutcomeNeedsApproval, GreenOk());
         asked.IsTerminal.Should().BeFalse();
         asked.PendingWait!.ReasonCode.Should().Be("action_needs_approval");
         P.ApplyHumanResponse(asked, false, "retry", null).Stage.Should().Be(P.Green);
-        P.Advance(s, W.OutcomeDenied, GreenOk()).ReasonCode.Should().Be("action_denied");
+        P.Advance(s, W.OutcomeDenied, GreenOk()).PendingWait!.ReasonCode.Should().Be("action_denied");
 
         // A child cannot ask: it hands back to its parent, which carries on.
         P.Advance(AtGreen(Start(isChild: true)), W.OutcomeNeedsApproval, GreenOk()).ReasonCode.Should().Be("action_needs_approval");

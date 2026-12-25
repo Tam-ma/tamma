@@ -126,7 +126,7 @@ public class DesktopAssumptionsTests
         plan.PendingWait!.Question.Should().Contain("header row").And.Contain("The old endpoint goes away.").And.NotContain("separator");
 
         // Final acceptance asks the person only when it did not pass: no question is added for the assumptions.
-        var accept = Cycle("tamma:docs") with { Stage = C.Accept, Replanned = true, Attempts = new Dictionary<string, int> { [C.BudgetKey(C.Accept)] = 99 } };
+        var accept = Cycle("tamma:docs") with { Stage = C.Accept, Replanned = true, Attempts = new Dictionary<string, int> { [C.Accept] = 99 } };
         foreach (var outcome in new[] { W.OutcomeFailed, W.OutcomeBlocked })
         {
             var asked = C.Advance(accept, outcome, $$"""{"status":"failed","notes":"{{new string('n', 2_000)}}"}""").PendingWait!;

@@ -26,6 +26,8 @@ public class AutomaticAnswersTests
         new object[] { Coding, "escalation", "retries_exhausted", "", "retry abort", "", "" },
         new object[] { Coding, "escalation", "same_result_after_answer", "", "retry abort", "", "" },
         new object[] { Coding, "escalation", "action_needs_approval", "", "retry abort", "", "" },
+        new object[] { Coding, "action_approval", "action_denied", "commit", "approve retry abort", "", "" },
+        new object[] { DesktopCyclePolicy.RootWorkflowId, "action_approval", "action_denied", "commit", "approve retry abort", "", "" },
         new object[] { Coding, "escalation", DesktopCodingPolicy.RedTestsEdited, "", "restore_red_tests approve_red_edit abort", "", "" },
         new object[] { Coding, "escalation", DesktopReviewProgress.StuckReason, "", "retry known_issue tech_debt abort", "retry", "" },
         new object[] { Coding, "escalation", DesktopReviewProgress.RoundCapReason, "", "retry known_issue tech_debt abort", "", "" },
@@ -125,7 +127,7 @@ public class AutomaticAnswersTests
             .Concat(new[] { "DesktopFileIssue.cs", "DesktopLoopSettle.cs", "DesktopReviewSettle.cs" }
                 .Select(f => Path.Combine(dir.FullName, "src", "Tamma.ElsaServer", "BrainCell", f)))
             .Sum(f => System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(f), @"\bWaitId = ").Count)
-            .Should().Be(18);
+            .Should().Be(19);
     }
 
     /// <summary>Each wait as its own builder makes it, and what an answer to it does that only the person may do; null when nothing.</summary>
@@ -197,6 +199,7 @@ public class AutomaticAnswersTests
         }
         yield return OfCoding(Build(coding, "NeedsDebugWait", coding, ""));
         yield return OfCoding(Build(coding, "RedChangeWait", coding));
+        yield return OfCoding(Build(coding, "DeniedCommitWait", coding));
         yield return OfDebug(Build(debug, "PauseForAnswers", debug, questions));
         yield return OfDebug(Build(debug, "PauseNotReproduced", debug));
         yield return OfDebug(Build(debug, "PauseNoRootCause", debug));
