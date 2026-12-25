@@ -228,6 +228,47 @@ public class DesktopDebugBridgeTests
     [Test]
     public async Task A_stuck_fix_review_goes_to_the_orchestrator_and_is_recorded_without_text()
     {
+        var r = await StuckAsync();
+
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+        wait.Options.Where(o => o.Orchestrator).Select(o => o.Id).Should().Equal(DesktopLoopSettle.ChoiceRetry);
+        r = await RespondAsync(r, wait.WaitId, DesktopLoopSettle.ChoiceKnownIssue);
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId,
+        }, default));
+        var settled = events.Value!.Events.Should().ContainSingle(e => e.Kind == DesktopSettleEvents.LedgerKind).Subject;
+        settled.Outcome.Should().Be(DesktopReviewSettle.Person);
+        var resolved = events.Value.Events.Should().ContainSingle(e => e.Kind == DesktopSettleEvents.LoopLedgerKind).Subject;
+        (resolved.Outcome, resolved.ReasonCode).Should().Be((DesktopFindingRisk.KnownIssue, DesktopLoopSettle.ByPerson));
+        events.Value.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.RunFinished && e.ReasonCode == DesktopFindingRisk.KnownIssue);
+        System.Text.Json.JsonSerializer.Serialize(events.Value).Should().NotContain("private-");
+        var stored = await StoredStateAsync(r.ElsaInstanceId);
+        System.Text.Json.JsonSerializer.Serialize(stored).Should().NotContain("private-acct").And.NotContain("private-reason");
+    }
+
+    /// <summary>The words of a direction stay on the computer, but the run knows that there was one and goes on.</summary>
+    [TestCase(AnsweredBy.Auto)]
+    [TestCase(AnsweredBy.User)]
+    public async Task A_direction_for_a_stuck_fix_review_is_taken_without_its_words(AnsweredBy by)
+    {
+        var r = await StuckAsync();
+        r = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+            WaitId = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId,
+            Choice = DesktopLoopSettle.ChoiceRetry, Answer = "private-direction", AnsweredBy = by,
+        }, default))).Value!;
+        Execute(r, P.Fix).Brief.Should().Contain(DesktopLoopSettle.DirectionIsLocal).And.NotContain("private-direction");
+        System.Text.Json.JsonSerializer.Serialize(await StoredStateAsync(r.ElsaInstanceId)).Should().NotContain("private-direction");
+    }
+
+    /// <summary>A stuck fix review whose decision the Orchestrator left to the person.</summary>
+    private async Task<InternalCellDirectiveResponse> StuckAsync()
+    {
         var r = await StartAsync(Context(), marked: true);
         r = await NextAsync(r, P.Intake, T.Intake(P.VerdictReady, P.EnvLocal));
         r = await NextAsync(r, P.Gather, T.Gathered(P.EvidenceEnough));
@@ -248,29 +289,10 @@ public class DesktopDebugBridgeTests
 
         // Stuck: the Orchestrator decides first. Without finding ids it cannot defer; it hands to the person.
         Execute(r, P.SettleOrchestrator).ExactCalls.Should().HaveCount(1);
-        r = await NextAsync(r, P.SettleOrchestrator, new StepReceipt
+        return await NextAsync(r, P.SettleOrchestrator, new StepReceipt
         {
             Status = ReceiptStatus.Succeeded, Settle = new SettleReceipt { Decision = "person", Reason = "private-reason" },
         });
-
-        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        wait.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
-        wait.Options.Where(o => o.Orchestrator).Select(o => o.Id).Should().Equal(DesktopLoopSettle.ChoiceRetry);
-        r = await RespondAsync(r, wait.WaitId, DesktopLoopSettle.ChoiceKnownIssue);
-        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
-
-        var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
-        {
-            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId,
-        }, default));
-        var settled = events.Value!.Events.Should().ContainSingle(e => e.Kind == DesktopSettleEvents.LedgerKind).Subject;
-        settled.Outcome.Should().Be(DesktopReviewSettle.Person);
-        var resolved = events.Value.Events.Should().ContainSingle(e => e.Kind == DesktopSettleEvents.LoopLedgerKind).Subject;
-        (resolved.Outcome, resolved.ReasonCode).Should().Be((DesktopFindingRisk.KnownIssue, DesktopLoopSettle.ByPerson));
-        events.Value.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.RunFinished && e.ReasonCode == DesktopFindingRisk.KnownIssue);
-        System.Text.Json.JsonSerializer.Serialize(events.Value).Should().NotContain("private-");
-        var stored = await StoredStateAsync(r.ElsaInstanceId);
-        System.Text.Json.JsonSerializer.Serialize(stored).Should().NotContain("private-acct").And.NotContain("private-reason");
     }
 
     /// <summary>Coding hands a task to debugging as a run of its own: the cell starts no debug child.</summary>

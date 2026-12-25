@@ -1189,6 +1189,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 && !directive.AnswerStaysLocal && !(workflowId is not null && RequestOnDeviceRoots.Contains(workflowId))
                 && !isCatalog)
                 input[DesktopStepMailbox.InputHumanAnswer] = request.Answer;
+            // A stuck fix review needs to know that a direction was given. Its words stay there.
+            else if (workflowId == DesktopDebugPolicy.WorkflowId && choice == DesktopLoopSettle.ChoiceRetry && !string.IsNullOrWhiteSpace(request.Answer))
+                input[DesktopStepMailbox.InputHumanAnswer] = DesktopLoopSettle.DirectionIsLocal;
 
             var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);
             if (resumed is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(resumed.Value.Status, resumed.Value.Code);

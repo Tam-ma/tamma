@@ -112,10 +112,12 @@ public class DesktopLoopSafetyTests
 
         s = P.ApplyHumanResponse(UntilItLeaves(T.Stuck(), W.OutcomeFailed), false, "retry", answer);
         (s.Stage, s.PendingWait, s.Settle!.ResolvedBy).Should().Be((P.Green, null, L.ByPerson));
+        s.Said.Should().NotContain(x => x.By == L.ByPerson, "the sentence is Tamma's, not the person's");
         P.StepFor(s).Brief.Should().Contain("in the thread on this computer");
 
         var cycle = C.ApplyHumanResponse(C.Advance(O.StuckCycle(), W.OutcomeFailed, null), false, "retry", answer);
         (cycle.Stage, cycle.PendingWait, cycle.Settle!.ResolvedBy).Should().Be((C.Implement, null, L.ByPerson));
+        cycle.Said.Should().NotContain(x => x.By == L.ByPerson);
         C.StepFor(cycle).Brief.Should().Contain("in the thread on this computer");
     }
 

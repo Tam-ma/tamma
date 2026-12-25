@@ -400,7 +400,8 @@ Then an `auto` answer for any other option, or an answer without `answered_by`, 
 An automatic `retry` that brings nothing new is asked again once: one without `answer` at `needs_debug` or in a stuck review, or at
 `needs_debug` the same `answer` as before. The second one in a row makes the question the person's, and no option is marked any more.
 A person's `retry` needs no `answer`: the run goes on, and the next step is told that the person's words may be in the thread on that
-computer. A missing `answered_by` does not count as the person.
+computer. A missing `answered_by` does not count as the person. In `desktop-debug` the text of an answer is dropped, as everywhere in that flow; the
+run is only told that a direction was given.
 
 Everywhere else `retry` and `more_info` start the attempts or rounds over, so they are the person's: `retries_exhausted`,
 `same_result_after_answer`, `step_failed`, `evidence_missing`, `fix_rejected`, `fix_masks_symptom`, `round_cap_reached`,

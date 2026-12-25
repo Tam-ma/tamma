@@ -42,9 +42,15 @@ public static class DesktopLoopSettle
     /// <summary>This many automatic answers in a row that bring nothing new make the question the person's.</summary>
     public const int MaxEmptyAnswers = 2;
 
-    /// <summary>The direction of a person who gave none here: their words may be on their computer, where the next step runs.</summary>
+    /// <summary>The direction for a person who gave none here: their words may be on their computer, where the next step runs. Tamma's words, not theirs.</summary>
     public const string PersonsWordsAreLocal =
-        "The person said to go on. If they wrote something about it in the thread on this computer, follow that; otherwise try another way than before.";
+        "Go on. If the person wrote something about it in the thread on this computer, follow that; otherwise try another way than before";
+
+    /// <summary>A direction whose words stay on the computer (<c>desktop-debug</c>).</summary>
+    public const string DirectionIsLocal = "Follow the answer given for this in the thread on this computer";
+
+    /// <summary>What the author said, for the later briefs; null when the direction is Tamma's own sentence.</summary>
+    public static string? SaidIn(LoopAnswer.Continue c) => c.Direction is PersonsWordsAreLocal or DirectionIsLocal ? null : c.Direction;
 
     /// <summary>
     /// The wait for a decided loop settle. continue / replan / known issue / tech debt: an

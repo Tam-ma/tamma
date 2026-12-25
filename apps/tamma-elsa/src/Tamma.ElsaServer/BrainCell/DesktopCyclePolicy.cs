@@ -1044,7 +1044,7 @@ public static class DesktopCyclePolicy
             LoopDirection = c.Direction,
             LoopDirectionBy = c.By,
             LastNotesBy = null,
-            Said = DesktopAuthors.Add(s.Said, "direction for the review loop", c.By, c.Direction),
+            Said = DesktopAuthors.Add(s.Said, "direction for the review loop", c.By, DesktopLoopSettle.SaidIn(c)),
             Attempts = new Dictionary<string, int>(),
             Stage = c.Replan ? Plan : Implement,
             Replanned = s.Replanned || c.Replan,

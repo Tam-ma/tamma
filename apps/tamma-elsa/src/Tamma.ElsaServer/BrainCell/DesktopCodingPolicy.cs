@@ -1603,7 +1603,7 @@ public static partial class DesktopCodingPolicy
             LoopDirection = c.Direction,
             LoopDirectionBy = c.By,
             LastNotesBy = null,
-            Said = DesktopAuthors.Add(s.Said, "direction for the self-review loop", c.By, c.Direction),
+            Said = DesktopAuthors.Add(s.Said, "direction for the self-review loop", c.By, DesktopLoopSettle.SaidIn(c)),
             Stage = c.Replan ? Design : Green,
             IsRevision = true,
             LastNotes = Truncate(
