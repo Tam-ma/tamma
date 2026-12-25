@@ -1,8 +1,8 @@
 # Shared brain protocol contract
 
 `brain-protocol-contract.v1.json` is copied from
-[tamma-brain](https://github.com/Tam-ma/tamma-brain/blob/f5eb13b4a0c5d2b3d35f5017edcc2a996e921816/schemas/contract/brain-protocol-contract.v1.json)
-at commit `f5eb13b` (tamma-brain #139), unchanged. It lists what a cell may send the gateway and the gateway passes to the
+[tamma-brain](https://github.com/Tam-ma/tamma-brain/blob/2f8f09cb06b5e1f3d9df35f977cd7bdc2e590529/schemas/contract/brain-protocol-contract.v1.json)
+at commit `2f8f09c` (tamma-brain #143), unchanged. It lists what a cell may send the gateway and the gateway passes to the
 client unchanged, and the receipts and answers that come back. The gateway, Elsa and Desktop each check it in their own CI.
 
 A `read_only` step's `allowed_tools` has only `read`, `grep`, `glob`, `bash`, `git_read`, `forge_read` and `tracker_read`.
