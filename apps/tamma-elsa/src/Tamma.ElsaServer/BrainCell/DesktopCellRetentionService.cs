@@ -15,7 +15,7 @@ namespace Tamma.ElsaServer.BrainCell;
 /// <summary>One Desktop workflow instance as the retention rules see it.</summary>
 /// <param name="RootId">The run's root instance: itself, or the one at the top of its parents.</param>
 /// <param name="OpenEndedWait">Waits for as long as it takes: for a person or for a pull request's checks, without a deadline.</param>
-/// <param name="AnsweredAt">When such a wait last ended, or when the deadline of the wait for checks it is at is or was over.</param>
+/// <param name="AnsweredAt">When such a wait last ended, or when the deadline of the wait for checks it is at is or was over; the later of the two.</param>
 public sealed record RetentionInstance(
     string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated, int RequiresEngine = 1,
     bool OpenEndedWait = false, DateTimeOffset? AnsweredAt = null)
@@ -31,8 +31,8 @@ public sealed record RetentionInstance(
             i.UpdatedAt,
             ElsaBrainCellBridgeService.RequiresEngineOf(i.WorkflowState),
             forever,
-            // A run at a wait with a deadline is no older than that deadline.
-            forever ? null : waitEnds ?? ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState));
+            // A run at a wait with a deadline is no older than that deadline, or than the end of a person's card at that step.
+            forever ? null : new[] { waitEnds, ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState) }.Max());
     }
 }
 

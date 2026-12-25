@@ -254,13 +254,16 @@ news, and after `ParkedRunHours` (24) it closes the run. So the client says so o
 - `step_waits_for_person: true`: until it is over, no clean-up closes or deletes the run, the runs above it or the ones
   beside it. The first `true` sets the time; `expired: true` gets `409 awaiting_human`.
 - `false`: over. The 24 hours and retention count again from now. The step's receipt does the same, so a lost `false` does no harm.
+- Reports have no order of their own: a late repeat of `true` after `false` marks the same step again, until its receipt. So
+  the client sends them one after the other, and repeats only the newest.
 
 The answer is that of any resume: the same step under the same bookmark. The run keeps only the bookmark and the time,
 no text. `active` has it as `step_waits_since_ms`, `open` as `waits_for_person` without a `wait_kind`. It is
-`409 not_resumable` at anything but a step, `409 stale_bookmark` for a step that is over, and `400 invalid_response` with an
-answer. An older cell ignores the field.
+`409 not_resumable` at anything but a step, `409 stale_bookmark` for a step that is over, and `400 invalid_response` without a
+`resume_state`. An older cell ignores the field.
 
-A run that is closed for being quiet ends `halt`, `run_expired`, with `reason_code: "no_news"`.
+A run that is closed for being quiet ends `halt`, `run_expired`, with `reason_code: "no_news"`. So do the runs below it that
+are closed with it.
 
 ### `POST /workflows/open`
 
