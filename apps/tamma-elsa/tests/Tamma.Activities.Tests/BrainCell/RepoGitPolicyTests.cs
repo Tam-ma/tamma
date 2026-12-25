@@ -87,12 +87,16 @@ public class RepoGitPolicyTests
     {
         EventType(Run(GitCommitPushId, "staged", "clean", "approved", "committed", "blocked-secret")).Should().Be("GIT.PUSH.BLOCKED");
         EventType(Run(GitCommitPushId, "staged", "secret-staged")).Should().Be("GIT.COMMIT.BLOCKED");
+        var committing = Run(GitCommitPushId, "staged", "clean", "approved");
+        EventType(Advance(committing, new RepoGitReceipt("committed") { Secret = 1 })).Should().Be("GIT.PUSH.BLOCKED");
+        EventType(Advance(committing, new RepoGitReceipt("failed") { Secret = 1 })).Should().Be("GIT.COMMIT.BLOCKED");
     }
 
     [Test]
     public void Hygiene_is_declined_only_by_somebody_who_was_asked()
     {
         EventType(Run(RepoHygieneId, "gaps-found", "nothing-to-propose")).Should().Be("REPO.HYGIENE.NEEDS_YOU");
+        EventType(Run(RepoHygieneId, "gaps-found", "proposed", "approved", "skipped")).Should().Be("REPO.HYGIENE.NEEDS_YOU");
         EventType(Run(RepoHygieneId, "gaps-found", "proposed", "declined")).Should().Be("REPO.HYGIENE.DECLINED");
     }
 

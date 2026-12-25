@@ -435,11 +435,12 @@ public static class DesktopCyclePolicy
 
     /// <summary>
     /// True when the current stage is the fan-out: root implement of a code task (every pass), or
-    /// root implement, first pass, opted in to fan-out.
+    /// root implement, first pass, opted in to fan-out. A commit the person let through after all is the run's own step: a new
+    /// coding run would start again at the design.
     /// </summary>
     public static bool IsFanOutStage(DesktopCycleState s)
         => !s.IsChild && s.Stage == Implement && s.PendingWait is null
-           && (s.DelegatesCoding || (s.FanOutWidth > 0 && !s.FannedOut));
+           && ((s.DelegatesCoding && s.ApprovedActionKey != "commit") || (s.FanOutWidth > 0 && !s.FannedOut));
 
     /// <summary>The child requests of a fan-out stage, as the mailbox JSON (null otherwise).</summary>
     public static string? FanOutJsonFor(DesktopCycleState s)

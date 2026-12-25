@@ -140,7 +140,7 @@ When the commit of `implement` or `repair` is denied, by the person's rules, at 
 
 | Option | What happens |
 |---|---|
-| `approve` | The step runs again, told to commit the work as it is. |
+| `approve` | The step runs again, told to commit the work as it is. For a code task the cycle does this itself, without a new coding run, and goes on with `verify`. |
 | `retry` | The step runs again with the person's answer. The attempt counts start over. |
 | `abort` | The run ends with `not_delivered`. The work stays on the branch's checkout. |
 

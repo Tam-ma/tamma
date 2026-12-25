@@ -44,7 +44,7 @@ Recorded once at `report`, with the workflow id, run id, outcome, the step that 
 | `clean` | `REPO.HYGIENE.CLEAN` |
 | `fixed` | `REPO.HYGIENE.APPLIED` |
 | `needs-you`: the person was asked and declined | `REPO.HYGIENE.DECLINED` |
-| `needs-you`: there was nothing to propose, so nobody was asked | `REPO.HYGIENE.NEEDS_YOU` |
+| `needs-you`: there was nothing to propose, or the approved change was skipped | `REPO.HYGIENE.NEEDS_YOU` |
 | `secret-tracked-rotate` | `REPO.HYGIENE.SECRET_TRACKED` |
 | `failed` | `REPO.HYGIENE.FAILED` |
 

@@ -1104,6 +1104,8 @@ public static partial class DesktopCodingPolicy
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         if (s.PendingWait.ReasonCode == RefusalDisputed)
             return AfterRefusalAnswer(s, c, answer, by);
+        var commitDenied = s.PendingWait is { ReasonCode: DesktopCyclePolicy.CommitDenied, Kind: "action_approval" };
+        if (commitDenied && by != DesktopLoopSettle.ByPerson) return DeniedCommitWait(s);
         // A client that cannot answer red_tests_edited was asked the general question. Going on puts the red tests back.
         if (c == "retry" && s.PendingWait.ReasonCode != RedTestsEdited && s is { Stage: Green, ProposedRedTestsSha256: not null, ProposedRedChangeReason: null })
             return ApplyHumanResponse(s with { ProposedRedTestsSha256 = null, RedEditMissing = null }, timedOut, choice, answer, by, keepCounters)
@@ -1114,21 +1116,17 @@ public static partial class DesktopCodingPolicy
         cleared = cleared with { Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer) };
         if (s.PendingWait.ReasonCode == RedTestsEdited)
             return AfterRedChangeAnswer(cleared, c, by);
-        if (s.PendingWait is { ReasonCode: DesktopCyclePolicy.CommitDenied, Kind: "action_approval" })
-        {
-            if (by != DesktopLoopSettle.ByPerson) return DeniedCommitWait(s);
-            if (c == "approve")
-                return cleared with { IsRevision = true, LastNotes = DesktopCyclePolicy.CommitAfterAll(answer), LastNotesBy = null };
-            if (c == "retry" && string.IsNullOrWhiteSpace(answer))
-                cleared = cleared with { LastNotes = DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal, LastNotesBy = null };
-        }
+        if (commitDenied && c == "approve")
+            return cleared with { IsRevision = true, LastNotes = DesktopCyclePolicy.CommitAfterAll(answer), LastNotesBy = null };
+        // What the next brief says when the person said nothing.
+        var (oldNotes, oldNotesBy) = commitDenied ? (DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal, null) : (s.LastNotes, s.LastNotesBy);
         if (keepCounters && c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             return cleared with
             {
                 IsRevision = true,
                 AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList(),
-                LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
-                LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
+                LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
+                LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
             };
         if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             // The person answered a "not done" question: the counters start over and the run carries on.
@@ -1141,8 +1139,8 @@ public static partial class DesktopCodingPolicy
                 // The decision about a stuck loop is still to come, and it needs what the loop tried.
                 SelfReviewLoop = DesktopReviewSettle.IsSettleStage(s.Stage) ? s.SelfReviewLoop : null,
                 AlternativeAttempt = false,
-                LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
-                LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
+                LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
+                LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
                 // The answered result is kept, so the same result straight after it asks again at once.
                 AnsweredResultCode = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
                     ? s.LastResultCode : null,
@@ -1225,6 +1223,7 @@ public static partial class DesktopCodingPolicy
         FileIssue => "Filing the deferred issue",
         Settle or SettleOrchestrator when waitingForHuman => "Settling the review: waiting for you",
         _ when waitingForHuman && waitReason == "retries_exhausted" => "Out of attempts: waiting for you",
+        _ when waitingForHuman && waitReason == DesktopCyclePolicy.CommitDenied => "The commit was denied: waiting for you",
         _ when waitingForHuman => "Waiting for a root cause",
         Settle => "Settling the review: team vote",
         SettleOrchestrator => "Settling the review",

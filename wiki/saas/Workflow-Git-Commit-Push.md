@@ -56,7 +56,7 @@ Recorded once at `report`. The data holds the workflow id, run id, outcome, the 
 | `pushed` | `GIT.PUSH.SUCCESS` |
 | `nothing-to-commit` | `GIT.COMMIT.SKIPPED` |
 | `blocked-secret` before the commit | `GIT.COMMIT.BLOCKED` |
-| `blocked-secret` at `push` (the commit was made) | `GIT.PUSH.BLOCKED` |
+| `blocked-secret` at `push`, or by a `commit` step that did commit | `GIT.PUSH.BLOCKED` |
 | `declined` | `GIT.COMMIT.DECLINED` |
 | `failed` at `push` | `GIT.PUSH.FAILED` |
 | `failed` elsewhere | `GIT.COMMIT.FAILED` |

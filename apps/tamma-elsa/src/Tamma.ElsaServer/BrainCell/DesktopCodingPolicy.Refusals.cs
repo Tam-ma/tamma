@@ -622,8 +622,8 @@ public static partial class DesktopCodingPolicy
     }
 
     private static bool Counted(DesktopCodingState before, DesktopCodingState after)
-        // No count went up. A pass takes counts away.
-        => !after.IsTerminal && after.PendingWait is null
+        // No count went up. A pass takes counts away. A run on a broken machine costs nothing, but it is no result either.
+        => !after.IsTerminal && after.PendingWait is null && (!after.VerifyRerun || before.VerifyRerun)
            && after.Attempts.All(a => a.Key == DebugRoundsBefore || a.Value <= before.Attempts.GetValueOrDefault(a.Key));
 
     // ── what was measured ───────────────────────────────────────────────

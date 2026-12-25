@@ -688,7 +688,7 @@ At `verify` the cell reads two more fields. `coding.fail_reason: environment` sa
 checks run once more. `review_issues` names each problem with an id that stays the same; the cell counts per id. Without them it counts per
 failed checklist item. The `notes` go to the developer, so they hold a short summary of the failing output and no secrets.
 
-When green measures 3 failures in a row, or verify the same problem 3 times, a v2 root pauses with `await_human` reason
+When green measures 3 failures in a row, or verify the same problem 3 times or 10 times in a row without a pass, a v2 root pauses with `await_human` reason
 `needs_debug` (`retry` with the root cause as `answer`, or `abort`; an empty answer that is not the person's is asked again); a child or v1 run escalates
 with `needs_debug`. `desktop-debug` runs only as a root today, so Desktop can start it for the
 failing task and answer `retry` with the root cause it documents. Once `desktop-debug` runs as a

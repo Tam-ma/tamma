@@ -312,9 +312,10 @@ public class DesktopCodingRefusalTests
         }
         // Nothing says what failed: a refusal, so there is nothing to debug.
         P.Advance(Twice(null), W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: null)).PendingWait!.ReasonCode.Should().Be("retries_exhausted");
-        // Failing tests, a linter that does not get quiet, or a change that does not work when it is run: the cause is missing.
+        // Only the linter: no bug to find either.
+        P.Advance(Twice("lint"), W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: "lint")).PendingWait!.ReasonCode.Should().Be("retries_exhausted");
+        // Failing tests, or a change that does not work when it is run: the cause is missing.
         P.Advance(Twice(null, tests: false), W.OutcomeNeedsRevision, Verify(tests: false, failedCheck: null)).Stage.Should().Be(P.Debug);
-        P.Advance(Twice("lint"), W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: "lint")).Stage.Should().Be(P.Debug);
         P.Advance(Twice("run"), W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: "run")).Stage.Should().Be(P.Debug);
         P.Advance(Twice("run"), W.OutcomeNeedsRevision, Verify(tests: true, failedCheck: "lint")).Stage.Should().Be(P.Green, "another one");
     }

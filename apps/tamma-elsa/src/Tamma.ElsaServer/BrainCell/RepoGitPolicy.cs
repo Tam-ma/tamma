@@ -24,6 +24,10 @@ public sealed record RepoGitState
     /// <summary>The step whose outcome ended the run (for the failure event type).</summary>
     public string? EndedAtStep { get; init; }
 
+    /// <summary>The commit step committed and reported a secret all the same.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CommitMade { get; init; }
+
     public bool PushOnly { get; init; }
 
     /// <summary>repo-hygiene: a secret is already tracked, so it stays in history after any fix.</summary>
@@ -237,7 +241,7 @@ public static class RepoGitPolicy
     private static RepoGitState AdvanceGit(RepoGitState s, string outcome) => (s.Step, outcome) switch
     {
         // Fail closed: a secret count blocks even if the outcome string says otherwise.
-        (HygieneCheck or Commit or Push, _) when s.Secret > 0 => End(s, GitOutcomes.BlockedSecret),
+        (HygieneCheck or Commit or Push, _) when s.Secret > 0 => End(s with { CommitMade = s.Step == Commit && outcome == "committed" }, GitOutcomes.BlockedSecret),
         (Stage, "staged") => s with { Step = HygieneCheck },
         (Stage, "nothing-to-commit") => End(s, GitOutcomes.NothingToCommit),
         (HygieneCheck, "clean" or "gaps-found") => s with { Step = Approve },
@@ -331,14 +335,14 @@ public static class RepoGitPolicy
         (GitCommitPushId, GitOutcomes.Committed) => "GIT.COMMIT.SUCCESS",
         (GitCommitPushId, GitOutcomes.Pushed) => "GIT.PUSH.SUCCESS",
         (GitCommitPushId, GitOutcomes.NothingToCommit) => "GIT.COMMIT.SKIPPED",
-        // Found at the push, the commit is already made.
-        (GitCommitPushId, GitOutcomes.BlockedSecret) => s.EndedAtStep == Push ? "GIT.PUSH.BLOCKED" : "GIT.COMMIT.BLOCKED",
+        // Found at the push, or by a commit step that did commit: the commit is already made.
+        (GitCommitPushId, GitOutcomes.BlockedSecret) => s.EndedAtStep == Push || s.CommitMade ? "GIT.PUSH.BLOCKED" : "GIT.COMMIT.BLOCKED",
         (GitCommitPushId, GitOutcomes.Declined) => "GIT.COMMIT.DECLINED",
         (GitCommitPushId, _) => s.EndedAtStep == Push ? "GIT.PUSH.FAILED" : "GIT.COMMIT.FAILED",
         (_, HygieneOutcomes.Clean) => "REPO.HYGIENE.CLEAN",
         (_, HygieneOutcomes.Fixed) => "REPO.HYGIENE.APPLIED",
-        // Nothing to propose: nobody was asked, so nobody declined.
-        (_, HygieneOutcomes.NeedsYou) => s.EndedAtStep == Propose ? "REPO.HYGIENE.NEEDS_YOU" : "REPO.HYGIENE.DECLINED",
+        // Nothing to propose: nobody was asked. Skipped after an approval: nobody declined.
+        (_, HygieneOutcomes.NeedsYou) => s.EndedAtStep is Propose or Apply ? "REPO.HYGIENE.NEEDS_YOU" : "REPO.HYGIENE.DECLINED",
         (_, HygieneOutcomes.SecretTrackedRotate) => "REPO.HYGIENE.SECRET_TRACKED",
         _ => "REPO.HYGIENE.FAILED",
     };

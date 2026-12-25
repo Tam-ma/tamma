@@ -86,7 +86,7 @@ public class DesktopVerifyProgressTests
         }
         s = Send(s, Failed("tests", "problem_last", "x"));
         s.PendingWait!.ReasonCode.Should().Be("needs_debug");
-        s.PendingWait.Question.Should().Contain("Verification failed 10 times in a row");
+        s.PendingWait.Question.Should().Contain("Verification failed 10 times without one that passed");
     }
 
     [Test]
@@ -238,10 +238,52 @@ public class DesktopVerifyProgressTests
             C.ApplyHumanResponse(s, false, "approve", null, DesktopLoopSettle.ByOrchestrator).PendingWait!.ReasonCode.Should().Be("action_denied");
             var after = C.ApplyHumanResponse(s, false, choice, choice == "retry" ? "Split it in two." : null);
             (after.Stage, after.PendingWait).Should().Be((stage, null));
-            var brief = C.IsFanOutStage(after) ? C.FanOutJsonFor(after) : C.StepJsonFor(after);
-            if (choice == "approve") brief.Should().Contain("commit it as it is");
-            if (choice == "retry") brief.Should().Contain("Split it in two.");
+            if (choice == "retry") (C.IsFanOutStage(after) ? C.FanOutJsonFor(after) : C.StepJsonFor(after)).Should().Contain("Split it in two.");
+            if (choice != "approve") continue;
+            // Also for a code task: a new coding run would start again at the design, without the approval.
+            C.IsFanOutStage(after).Should().BeFalse();
+            C.StepJsonFor(after).Should().Contain("commit it as it is").And.Contain("commit");
+            C.Advance(after, W.OutcomeSucceeded, "{}").Stage.Should().Be(C.Verify);
+            DeniedWait(C.Advance(after, W.OutcomeDenied, "{\"action_key\":\"commit\"}").PendingWait!);
         }
+        // The approval is for that one commit: later work goes through coding again.
+        var code = C.ApplyHumanResponse(C.Advance(At(C.Implement, code: true), W.OutcomeFailed, null, child), false, "approve", null);
+        C.IsFanOutStage(C.Advance(code, W.OutcomeFailed, "{}")).Should().BeTrue();
+    }
+
+    [Test]
+    public void In_coding_an_empty_retry_after_a_denied_commit_says_that_it_was_denied()
+    {
+        var s = P.Advance(AtGreen() with { LastNotes = "Old notes." }, W.OutcomeDenied, GreenOk());
+        P.StepFor(P.ApplyHumanResponse(s, false, "retry", null)).Brief.Should().Contain(C.CommitDeniedNote.Trim()).And.NotContain("Old notes.");
+        P.StageLabel(P.Green, waitingForHuman: true, "action_denied").Should().Contain("commit was denied");
+    }
+
+    [Test]
+    public void Nobody_but_the_person_moves_a_denied_commit_with_a_test_change_open()
+    {
+        var s = P.Advance(AtGreen() with { ProposedRedTestsSha256 = new string('b', 64), LastNotes = "As it was." }, W.OutcomeDenied, GreenOk());
+        s = s with { ProposedRedTestsSha256 = new string('b', 64) };
+        var after = P.ApplyHumanResponse(s, false, "retry", null, DesktopLoopSettle.ByOrchestrator);
+        after.PendingWait!.ReasonCode.Should().Be("action_denied");
+        after.ProposedRedTestsSha256.Should().Be(s.ProposedRedTestsSha256);
+    }
+
+    [Test]
+    public void Only_lint_failing_never_leads_to_a_debug_round()
+    {
+        var s = AtVerify() with { FailureNotes = "An old test failure, fixed long ago." };
+        for (var i = 0; i < 3; i++)
+        {
+            s = Send(s, P.ReceiptJsonFor(P.Verify, new StepReceipt
+            {
+                Status = ReceiptStatus.NeedsRevision, TestsPassed = true, LintPassed = false, Notes = "unused import",
+                Coding = new CodingReceipt { Checks = AllDone(P.Verify), RedTestsSha256 = Sha },
+            }));
+            if (i < 2) s = Send(s, GreenOk());
+        }
+        s.PendingWait!.ReasonCode.Should().Be("retries_exhausted", "there is no bug to find, so the person is asked what to do");
+        s.PendingWait.Question.Should().NotContain("An old test failure");
     }
 
     [Test]

@@ -83,11 +83,11 @@ public static partial class DesktopCodingPolicy
         var fact = attempts[worst] >= s.MaxGreenAttempts
             ? $"Verification failed {attempts[worst].ToString(CultureInfo.InvariantCulture)} times on the same problem ({worst[(worst.StartsWith(VerifyCheck, StringComparison.Ordinal) ? VerifyCheck : VerifyProblem).Length..]})."
             : attempts[VerifyRounds] >= s.MaxReviewRounds
-                ? $"Verification failed {attempts[VerifyRounds].ToString(CultureInfo.InvariantCulture)} times in a row, each time on something else."
+                ? $"Verification failed {attempts[VerifyRounds].ToString(CultureInfo.InvariantCulture)} times without one that passed."
                 : null;
-        if (checks.Count == 0 && (fact is not null || attempts.GetValueOrDefault(Green) >= s.MaxGreenAttempts))
-            // Nothing says what failed, so there is nothing to debug.
-            return OutOfRefusals(counted, Green, fact is null ? attempts[Green] : Math.Max(attempts[worst], attempts[VerifyRounds]));
+        if (!measured && (fact is not null || attempts.GetValueOrDefault(Green) >= s.MaxGreenAttempts))
+            // Nothing says what failed, or only the linter did: there is no bug to find.
+            return OutOfRefusals(counted, Green, fact is null ? attempts[Green] : attempts[VerifyRounds]);
         return fact is not null ? DebugHandoff(counted with { DebugFact = fact }) : counted with { Stage = Green, IsRevision = true };
     }
 
