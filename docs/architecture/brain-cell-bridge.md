@@ -324,6 +324,8 @@ and `parent_cancelled` on a child its parent's cancel ended.
   in the run or below it, and no receipt had come. They may have been done all the same. So has every other ending the
   cell makes (`parent_cancelled`, `run_expired`). A receipt that comes later gets `409 instance_finished`; a resume
   then answers the ending. Left out when there was none, and by a cell from before it.
+- **What it had done:** a cancel by `run_id` alone also answers `"done_actions": ["push"]` beside `decision`: the actions that
+  the receipts of the run and of the runs below it reported as done, whether this cancel ended it or it had ended before.
 - **Ownership:** the same as every other call: tenant, pool and seat. Anyone else gets
   `404 unknown_instance` (runs started before seats were recorded included).
 - **Idempotent:** a second cancel answers the same halt, and finishes a cancel that stopped half

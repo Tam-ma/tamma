@@ -209,12 +209,38 @@ public class BrainCellOpenRunsTests
         ending.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.OpenActions.Should().Equal("merge_pull_request");
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task A_cancel_says_what_the_run_had_done(bool inAPart)
+    {
+        var (runId, at) = await StartAsync(inAPart ? "outer-merge" : "merges");
+        (await CancelAsync((await StartAsync("merges")).RunId)).Value!.DoneActions.Should().BeNull("only on its way");
+        if (inAPart)
+        {
+            var child = (await _cell.NextAsync(at, "start", Done())).Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+            at = new() { ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken, WorkflowVersion = "x", PackVersion = "x", Decision = new InternalCellDecision.Execute(child.Step) };
+        }
+        at = await _cell.NextAsync(at, "merge", new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done });
+
+        foreach (var _ in new[] { 1, 2 })
+        {
+            var cancelled = (await CancelAsync(runId)).Value!;
+            cancelled.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.OpenActions.Should().BeNull();
+            cancelled.DoneActions.Should().Equal("merge_pull_request");
+        }
+    }
+
     [Test]
-    public async Task A_cancel_after_the_receipt_names_nothing()
+    public async Task A_cancel_of_a_finished_run_says_how_it_ended_and_what_it_had_done()
     {
         var (runId, at) = await StartAsync("merges");
-        await _cell.NextAsync(at, "merge", new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done });
-        (await CancelAsync(runId)).Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.OpenActions.Should().BeNull();
+        at = await _cell.NextAsync(at, "merge", new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done });
+        await _cell.NextAsync(at, "last", Done());
+
+        var late = (await CancelAsync(runId)).Value!;
+
+        late.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        late.DoneActions.Should().Equal("merge_pull_request");
     }
 
     [Test]

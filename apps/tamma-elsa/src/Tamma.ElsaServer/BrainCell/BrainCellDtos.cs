@@ -2540,6 +2540,14 @@ public sealed class InternalCellDirectiveResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? AcceptedOpenFindings { get; init; }
 
+    /// <summary>
+    /// On the answer to a cancel by <c>run_id</c> only: the actions that a receipt of the run, or of a run below it, reported as
+    /// done. Who cancels from another computer learns from it what stays.
+    /// </summary>
+    [JsonPropertyName("done_actions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? DoneActions { get; set; }
+
     /// <summary>On the answer to a start only: whether the run can change something outside its own worktree (<see cref="BrainFlowFacts"/>).</summary>
     [JsonPropertyName("delivers_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

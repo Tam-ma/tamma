@@ -1659,7 +1659,25 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var instanceId = request.ElsaInstanceId
                          ?? (await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false))?.Id;
         if (instanceId is null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
-        return await WithInstanceLockAsync(instanceId, ct, async () =>
+        var answer = await CancelInstanceAsync(instanceId, request, ct).ConfigureAwait(false);
+        // Read after the end: nothing is added to the run from here on.
+        if (request.ElsaInstanceId is null && answer.Value is { } ended) ended.DoneActions = await DoneActionsAsync(instanceId, ct).ConfigureAwait(false);
+        return answer;
+    }
+
+    /// <summary>The actions that the receipts of the run and of the runs below it reported as done; null for none.</summary>
+    private async Task<List<string>?> DoneActionsAsync(string rootId, CancellationToken ct)
+    {
+        var done = new SortedSet<string>(StringComparer.Ordinal);
+        for (var level = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = rootId }, ct).ConfigureAwait(false)).ToList(); level.Count > 0;
+             level = await ChildrenOfAsync(level.Select(i => i.Id), ct).ConfigureAwait(false))
+            done.UnionWith(level.SelectMany(i => DesktopEventLedger.ReadEvents(i.WorkflowState))
+                .Where(e => e is { Kind: DesktopRunEventKinds.ActionOutcome, ActionOutcome: "done", ActionKey: not null }).Select(e => e.ActionKey!));
+        return done.Count > 0 ? done.ToList() : null;
+    }
+
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> CancelInstanceAsync(string instanceId, InternalCellCancelRequest request, CancellationToken ct)
+        => await WithInstanceLockAsync(instanceId, ct, async () =>
         {
             var (client, state, error) = await LoadOwnedAsync(
                     instanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
@@ -1712,7 +1730,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 isChild ? "child" : "root", cancelled.Id, stageId, children.Count);
             return CancelledEnvelope(cancelled);
         }).ConfigureAwait(false);
-    }
 
     // ── Protocol v3 triggers & intervention (D14-1) ─────────────────────
 
