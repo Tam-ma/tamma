@@ -1,0 +1,206 @@
+using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Filters;
+using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
+using NUnit.Framework;
+using Tamma.Activities.BrainCell;
+using Tamma.Activities.Tests.Workflows;
+using Tamma.ElsaServer.BrainCell;
+using static Tamma.Activities.Tests.BrainCell.BrainCellCatalogFlowTests;
+using static Tamma.Activities.Tests.BrainCell.BrainCellRoutesTests;
+
+namespace Tamma.Activities.Tests.BrainCell;
+
+/// <summary>
+/// The person sees every run of theirs that is still open, the longest waiting first, and can end any of them without
+/// its token: a run at a question is kept until then, also when the computer that has the token is gone.
+/// </summary>
+[TestFixture]
+[Category(ElsaRuntimeHarness.Category)]
+public class BrainCellOpenRunsTests
+{
+    private const CellPool Pool = CellPool.Desktop;
+    private const string Private = "PRIVATE-QUESTION-5e2a";
+    private static readonly InternalCaller Other = Seat("tenant-d15", "seat-other");
+    private TestCell _cell = null!;
+
+    [SetUp]
+    public async Task SetUp() => _cell = await BuildCellAsync(Pool, new[]
+    {
+        SampleSubFlows.File("plan", Flow("", S("first"), Gate("ok", $$""" "timeout": "none", "human_approval_question": "{{Private}}" """), S("last"))),
+        SampleSubFlows.File("outer", Flow("", S("start"), SampleSubFlows.Sub("run", "sample-child"))),
+        SampleSubFlows.File("sample-child", Flow("", S("look"), Gate("ok", """ "timeout": "none" """))),
+    });
+
+    [TearDown]
+    public async Task TearDown() => await _cell.DisposeAsync();
+
+    private static InternalCaller Seat(string tenant, string seat) => new() { TenantId = tenant, SeatId = seat, SeatTier = SeatTier.Pro, Pool = Pool };
+
+    private static StepReceipt Done() => new() { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer };
+
+    private async Task<(string RunId, InternalCellDirectiveResponse At)> StartAsync(string flow = "plan", InternalCaller? caller = null)
+    {
+        var t = StartRequest(flow, Pool);
+        var request = new InternalCellStartRequest
+        {
+            RunId = t.RunId, Caller = caller ?? Caller(Pool), WorkflowId = t.WorkflowId, Issue = t.Issue,
+            ProtocolVersion = t.ProtocolVersion, RunContext = t.RunContext, Capabilities = t.Capabilities,
+        };
+        var res = await _cell.Bridge(b => b.StartAsync(request, default));
+        res.Ok.Should().BeTrue($"start failed: {res.StatusCode} {res.Error}");
+        return (t.RunId, res.Value!);
+    }
+
+    private async Task<(string RunId, InternalCellDirectiveResponse At)> AtAQuestionAsync()
+    {
+        var (id, at) = await StartAsync();
+        at = await _cell.NextAsync(at, "first", Done());
+        at.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
+        return (id, at);
+    }
+
+    private async Task<OpenRunsResponse> OpenAsync(InternalCaller? caller = null)
+    {
+        var res = await _cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = caller ?? Caller(Pool) }, default));
+        res.Ok.Should().BeTrue(res.Error);
+        return res.Value!;
+    }
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(string runId, InternalCaller? caller = null)
+        => _cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest { RunId = runId, Caller = caller ?? Caller(Pool) }, default));
+
+    private async Task ChangeAsync(string instanceId, Action<Elsa.Workflows.Management.Entities.WorkflowInstance> change)
+    {
+        using var scope = _cell.Services.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        var instance = (await store.FindAsync(new WorkflowInstanceFilter { Id = instanceId }))!;
+        change(instance);
+        await store.SaveAsync(instance);
+    }
+
+    private Task WaitingSinceAsync(string instanceId, DateTimeOffset at) => ChangeAsync(instanceId, i => i.UpdatedAt = at);
+
+    [Test]
+    public async Task The_longest_waiting_run_is_first_with_its_stage_and_since_when_and_never_the_question()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var recent = await AtAQuestionAsync();
+        var old = await AtAQuestionAsync();
+        var step = await StartAsync();
+        await WaitingSinceAsync(recent.At.ElsaInstanceId, now.AddHours(-1));
+        await WaitingSinceAsync(old.At.ElsaInstanceId, now.AddDays(-9));
+
+        var open = await OpenAsync();
+
+        open.More.Should().BeFalse();
+        open.Runs.Select(r => r.RunId).Should().Equal(old.RunId, recent.RunId, step.RunId);
+        var first = open.Runs[0];
+        (first.WorkflowId, first.StageId, first.WaitingFor, first.WaitsForPerson).Should().Be(("plan", "ok", "human", true));
+        first.WaitingSinceMs.Should().Be(now.AddDays(-9).ToUnixTimeMilliseconds());
+        first.StageLabel.Should().NotBeEmpty();
+        first.RunContext!.DeviceId.Should().Be("dev-1");
+        (open.Runs[2].WaitingFor, open.Runs[2].WaitsForPerson).Should().Be(("step", false));
+        BrainCellWire.Serialize(open).Should().NotContain(Private).And.NotContain("token").And.NotContain("elsa");
+    }
+
+    [Test]
+    public async Task A_question_in_a_part_of_the_run_counts_from_when_it_was_asked()
+    {
+        var (runId, root) = await StartAsync("outer");
+        root = await _cell.NextAsync(root, "start", Done());
+        var child = root.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        await _cell.NextAsync(new() { ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken, WorkflowVersion = "x", PackVersion = "x", Decision = new InternalCellDecision.Execute(child.Step) }, "look", Done());
+        var asked = DateTimeOffset.UtcNow.AddDays(-3);
+        await WaitingSinceAsync(child.ElsaInstanceId, asked);
+
+        var run = (await OpenAsync()).Runs.Should().ContainSingle("a part is not a run of its own").Subject;
+
+        (run.RunId, run.StageId, run.WaitingFor, run.WaitsForPerson, run.WaitingSinceMs)
+            .Should().Be((runId, "run", "children", true, asked.ToUnixTimeMilliseconds()));
+
+        (await CancelAsync(runId)).Ok.Should().BeTrue();
+        (await OpenAsync()).Runs.Should().BeEmpty();
+        using var scope = _cell.Services.CreateScope();
+        (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().FindAsync(new WorkflowInstanceFilter { Id = child.ElsaInstanceId }))!
+            .Status.Should().Be(WorkflowStatus.Finished, "its parts end with it");
+    }
+
+    [Test]
+    public async Task A_run_the_list_of_active_runs_leaves_out_or_cannot_read_is_listed_and_can_be_ended()
+    {
+        var stuck = await AtAQuestionAsync();
+        var broken = await AtAQuestionAsync();
+        // Stopped while it was moving (a crash), and one whose stored wait is damaged.
+        await ChangeAsync(stuck.At.ElsaInstanceId, i => { i.SubStatus = WorkflowSubStatus.Executing; i.WorkflowState.SubStatus = WorkflowSubStatus.Executing; });
+        await ChangeAsync(broken.At.ElsaInstanceId, i => i.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = "{\"Kind\": [");
+
+        (await OpenAsync()).Runs.Select(r => r.RunId).Should().BeEquivalentTo(stuck.RunId, broken.RunId);
+
+        foreach (var id in new[] { stuck.RunId, broken.RunId })
+        {
+            var res = await CancelAsync(id);
+            res.Ok.Should().BeTrue($"cancel failed: {res.StatusCode} {res.Error}");
+        }
+        (await OpenAsync()).Runs.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Another_seat_or_tenant_neither_sees_nor_ends_a_run()
+    {
+        var mine = await AtAQuestionAsync();
+        var theirs = await StartAsync(caller: Other);
+
+        (await OpenAsync(Other)).Runs.Should().ContainSingle().Which.RunId.Should().Be(theirs.RunId);
+        (await OpenAsync(Seat("tenant-other", Caller(Pool).SeatId))).Runs.Should().BeEmpty();
+        foreach (var caller in new[] { Other, Seat("tenant-other", Caller(Pool).SeatId), Seat(Caller(Pool).TenantId, "") })
+        {
+            var res = await CancelAsync(mine.RunId, caller);
+            (res.StatusCode, res.Error).Should().Be((404, "unknown_instance"));
+        }
+        (await CancelAsync("run-nobody-has")).StatusCode.Should().Be(404);
+        (await CancelAsync("")).StatusCode.Should().Be(400);
+        (await OpenAsync()).Runs.Should().ContainSingle().Which.RunId.Should().Be(mine.RunId);
+    }
+
+    [Test]
+    public async Task A_run_with_no_recorded_seat_is_not_listed_to_a_caller_without_one()
+    {
+        var run = await AtAQuestionAsync();
+        await ChangeAsync(run.At.ElsaInstanceId, i => i.WorkflowState.Properties[ElsaBrainCellBridgeService.PropSeat] = "");
+
+        (await OpenAsync(Seat(Caller(Pool).TenantId, ""))).Runs.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Ending_a_run_by_its_id_is_the_same_cancel_and_safe_to_repeat()
+    {
+        var run = await AtAQuestionAsync();
+
+        var first = await CancelAsync(run.RunId);
+        var again = await CancelAsync(run.RunId);
+        var byInstance = await _cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = run.RunId, Caller = Caller(Pool), ElsaInstanceId = run.At.ElsaInstanceId,
+        }, default));
+
+        first.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        BrainCellWire.Serialize(again.Value!).Should().Be(BrainCellWire.Serialize(first.Value!));
+        BrainCellWire.Serialize(byInstance.Value!).Should().Be(BrainCellWire.Serialize(first.Value!));
+    }
+
+    [Test]
+    public async Task More_says_that_the_list_is_cut_at_its_bound()
+    {
+        var first = await StartAsync();
+        for (var i = 1; i < ElsaBrainCellBridgeService.MaxOpenRuns; i++) await StartAsync();
+        (await OpenAsync()).More.Should().BeFalse();
+        await StartAsync();
+
+        var open = await OpenAsync();
+
+        (open.Runs.Count, open.More).Should().Be((ElsaBrainCellBridgeService.MaxOpenRuns, true));
+        open.Runs[0].RunId.Should().Be(first.RunId);
+    }
+}

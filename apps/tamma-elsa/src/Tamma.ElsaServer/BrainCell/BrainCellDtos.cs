@@ -1324,6 +1324,53 @@ public sealed class ActiveRunsResponse
     [JsonPropertyName("runs")] public List<ActiveRunDto> Runs { get; init; } = new();
 }
 
+/// <summary><c>POST /workflows/open</c>: everything the seat still has open, on whatever computer it was started.</summary>
+public sealed class InternalCellOpenRunsRequest
+{
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+}
+
+/// <summary>An unfinished root run, for a person who looks for what still waits. No question, step or token.</summary>
+public sealed class OpenRunDto
+{
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
+    [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
+    [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }
+
+    /// <summary>The Brain flow the run executes; absent on runs started before flow versions.</summary>
+    [JsonPropertyName("flow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowId { get; init; }
+
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("stage_label")] public required string StageLabel { get; init; }
+
+    /// <summary>What the root is at: <c>human</c>, <c>step</c> or <c>children</c>.</summary>
+    [JsonPropertyName("waiting_for")] public required string WaitingFor { get; init; }
+
+    /// <summary>A person is asked, by the run or by a run below it.</summary>
+    [JsonPropertyName("waits_for_person")] public bool WaitsForPerson { get; init; }
+
+    /// <summary>When its oldest open question was asked; without one, when the run last moved.</summary>
+    [JsonPropertyName("waiting_since_ms")] public long WaitingSinceMs { get; init; }
+    [JsonPropertyName("started_at_ms")] public long StartedAtMs { get; init; }
+
+    [JsonPropertyName("run_context")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunContext? RunContext { get; init; }
+}
+
+public sealed class OpenRunsResponse
+{
+    [JsonPropertyName("protocol_version")] public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
+
+    /// <summary>The longest waiting first.</summary>
+    [JsonPropertyName("runs")] public List<OpenRunDto> Runs { get; init; } = new();
+
+    /// <summary>The seat has more open runs than are listed.</summary>
+    [JsonPropertyName("more")] public bool More { get; init; }
+}
+
 /// <summary>
 /// <c>POST /seats/erase</c>: the gateway erases a seat (account deletion). Deletes every run the
 /// caller's tenant + seat owns in this cell's pool, any status, roots and children.
@@ -1346,7 +1393,11 @@ public sealed class InternalCellCancelRequest
 {
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
-    [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
+
+    /// <summary>The run's instance, from its token. Left out when the seat cancels by run id: then <see cref="RunId"/> names one of its root runs.</summary>
+    [JsonPropertyName("elsa_instance_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ElsaInstanceId { get; init; }
 
     /// <summary>Protocol v3: checkout-local monotonic hygiene counter captured when stopping hygiene/onboarding.</summary>
     [JsonPropertyName("stopped_hygiene_seq")]
