@@ -262,6 +262,31 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
     }
 
     [Test]
+    public async Task ASweepThatReadsItsFill_GoesOnFromThereTheNextTime()
+    {
+        // Runs that wait for a person stay for good, in front of the parked one.
+        for (var i = 0; i < 3; i++)
+        {
+            var asking = await StartAsync($"Needs a plan decision {i}", labels: new() { "plan-approval" });
+            await SendAsync(asking, "plan", ReceiptOf("plan"));
+            await BackdateAsync(asking.ElsaInstanceId, PastDeadline + TimeSpan.FromHours(2 + i));
+        }
+        var parked = await StartAsync("Parked behind the questions");
+        await BackdateAsync(parked.ElsaInstanceId, PastDeadline);
+
+        var service = Service(pageSize: 1, maxScanned: 2);
+        (await service.SweepOnceAsync(default)).Should().Be(0);
+        (await service.SweepOnceAsync(default)).Should().Be(1);
+        Directive(await StateAsync(parked.ElsaInstanceId))!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode);
+
+        var next = await StartAsync("Parked later");
+        await BackdateAsync(next.ElsaInstanceId, PastDeadline + TimeSpan.FromHours(9));
+        await service.SweepOnceAsync(default);
+        await service.SweepOnceAsync(default);
+        Directive(await StateAsync(next.ElsaInstanceId))!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode, "it starts at the front again");
+    }
+
+    [Test]
     public async Task ARunWaitingOnAPerson_IsUntouched()
     {
         var run = await StartAsync("Needs a plan decision", labels: new() { "plan-approval" });
@@ -273,12 +298,74 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
         (await StateAsync(run.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
     }
 
+    /// <summary>A client that reports <c>needs_approval</c> when it shows the card has all the time there is, then does the action.</summary>
+    [Test]
+    public async Task ARunWaitingForAPushOrMergeApproval_IsUntouched_AndTheActionIsSentAgainAfterTheAnswer()
+    {
+        var at = await StartAsync("Push after the weekend");
+        for (var i = 0; i < 20 && StageOf(at) != "push"; i++) at = await SendAsync(at, StageOf(at)!, ReceiptOf(StageOf(at)!));
+
+        foreach (var stage in new[] { "push", "open_pull_request", "merge" })
+        {
+            StageOf(at).Should().Be(stage);
+            at = await SendAsync(at, stage, new StepReceipt { Status = ReceiptStatus.Blocked, ActionOutcome = ActionOutcome.NeedsApproval });
+            var wait = at.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>(stage).Subject.Wait;
+            wait.ExpiresAtMs.Should().Be(0, stage);
+            await BackdateAsync(at.ElsaInstanceId, TimeSpan.FromDays(60));
+            (await Sweep()).Should().Be(0, stage);
+
+            var approved = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run-1", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+                WaitId = wait.WaitId, Choice = "approve", AnsweredBy = AnsweredBy.User,
+            }, default));
+            approved.Ok.Should().BeTrue($"{approved.StatusCode} {approved.Error}");
+            StageOf(approved.Value!).Should().Be(stage, "the action is done once, now that it is approved");
+            at = await SendAsync(approved.Value!, stage, ReceiptOf(stage));
+        }
+    }
+
+    private static string? StageOf(InternalCellDirectiveResponse at) => (at.Decision as InternalCellDecision.Execute)?.Step.StageId;
+
+    /// <summary>A receipt with what the stage must carry to pass.</summary>
+    private static StepReceipt ReceiptOf(string stage)
+    {
+        var json = new System.Text.Json.Nodes.JsonObject
+        {
+            ["status"] = "succeeded",
+            ["documents"] = new System.Text.Json.Nodes.JsonArray(System.Text.Json.Nodes.JsonNode.Parse(
+                $$"""{"kind":"summary","sha256":"{{new string('a', 64)}}","byte_len":10,"summary":"s"}""")),
+        };
+        foreach (var output in DesktopCyclePolicy.OutputsOf(stage) ?? Array.Empty<StageOutput>())
+        {
+            System.Text.Json.Nodes.JsonNode at = json;
+            var path = output.Field.Split('.');
+            foreach (var level in path[..^1]) at = at[level] ??= new System.Text.Json.Nodes.JsonObject();
+            at[path[^1]] = output.Passing.DeepClone();
+        }
+        return BrainCellWire.Deserialize<StepReceipt>(json.ToJsonString())!;
+    }
+
+    private async Task<InternalCellDirectiveResponse> SendAsync(InternalCellDirectiveResponse at, string stage, StepReceipt receipt)
+    {
+        var next = await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-1", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+            StepSeq = 1, StageId = stage, Receipt = receipt,
+        }, default));
+        next.Ok.Should().BeTrue($"{stage}: {next.StatusCode} {next.Error}");
+        return next.Value!;
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private async Task<int> Sweep(int maxCandidates = BrainCellParkedRunService.DefaultMaxCandidatesPerSweep,
         int pageSize = BrainCellParkedRunService.DefaultPageSize)
-    {
-        var service = new BrainCellParkedRunService(
+        => await Service(maxCandidates, pageSize).SweepOnceAsync(CancellationToken.None);
+
+    private BrainCellParkedRunService Service(int maxCandidates = BrainCellParkedRunService.DefaultMaxCandidatesPerSweep,
+        int pageSize = BrainCellParkedRunService.DefaultPageSize, int maxScanned = BrainCellParkedRunService.DefaultMaxScannedPerSweep)
+        => new(
             _provider.GetRequiredService<IServiceScopeFactory>(),
             _provider.GetRequiredService<BrainCellOptions>(),
             _clock,
@@ -286,9 +373,8 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
         {
             MaxCandidatesPerSweep = maxCandidates,
             PageSize = pageSize,
+            MaxScannedPerSweep = maxScanned,
         };
-        return await service.SweepOnceAsync(CancellationToken.None);
-    }
 
     private async Task<(InternalCellDirectiveResponse Root, List<string> Children)> FanOutAsync(string title)
     {

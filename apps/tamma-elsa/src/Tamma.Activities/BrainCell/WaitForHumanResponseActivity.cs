@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Extensions;
@@ -202,6 +203,10 @@ public class WaitForHumanResponseActivity : Activity
             await CompleteExpiredCoreAsync(context, stage, waitId).ConfigureAwait(false);
             return;
         }
+
+        // Retention left the run alone while it waited; its age counts again from now.
+        if (expiresAtMs == 0)
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.AnsweredAtProperty] = nowMs.ToString(CultureInfo.InvariantCulture);
 
         var choice = ReadString(context.WorkflowInput, DesktopStepMailbox.InputHumanChoice);
         var answer = ReadString(context.WorkflowInput, DesktopStepMailbox.InputHumanAnswer);

@@ -47,6 +47,9 @@ public static class DesktopStepMailbox
     /// </summary>
     public const string RanOutProperty = "Tamma:BrainCell:RanOut";
 
+    /// <summary>When a wait without a deadline last ended: for a person, or for a pull request's checks (Unix milliseconds). Retention counts again from there.</summary>
+    public const string AnsweredAtProperty = "Tamma:BrainCell:AnsweredAt";
+
     /// <summary>Workflow input: the validated wire <c>run_context</c> JSON (absent when the start named none).</summary>
     public const string InputRunContext = "runContextJson";
 
