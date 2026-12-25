@@ -702,7 +702,7 @@ the run's last activity. In a Desktop-pool cell, `DesktopCellRetentionService` e
   updated more than `RunRetentionHours` (default 46) ago. The worst case is the window plus two
   sweeps (one to notice, one more if the run is busy then): 47 hours with the defaults. A run is deleted only when every instance in it is past
   the window, so a parent waiting at fan-in is kept while a child is still moving. Running and
-  suspended runs are included. A run that waits for a person without a deadline is kept until the
+  suspended runs are included. A run of any flow that waits for a person without a deadline is kept until the
   person answers or cancels it; both limits then count from the answer. The same goes for a run whose
   step waits for a pull request's checks (`forge.pr.checks.wait`): it is kept until the client reports
   or the run is cancelled, and the parked-run deadline leaves it alone too. With `deadline_minutes` that

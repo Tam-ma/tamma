@@ -220,18 +220,18 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>The level of a child a coded flow started. Apart from <see cref="PropDepth"/>, which marks a run of the catalog engine.</summary>
     public const string PropLevel = "Tamma:BrainCell:Level";
 
-    /// <summary>When a person last answered a wait without a deadline, or a wait for checks last ended (Unix milliseconds).</summary>
-    public const string PropAnsweredAt = "Tamma:BrainCell:AnsweredAt";
+    /// <inheritdoc cref="DesktopStepMailbox.AnsweredAtProperty"/>
+    public const string PropAnsweredAt = DesktopStepMailbox.AnsweredAtProperty;
 
     /// <summary>
-    /// Until when a catalog run may wait without a sign of life; null when it is at no such wait. This is the one place
+    /// Until when a run of any flow may wait without a sign of life; null when it is at no such wait. This is the one place
     /// that decides how long the sweeps spare a run: a wait for a person without a deadline, or for a pull request's
     /// checks without one, for as long as it takes (<see cref="DateTimeOffset.MaxValue"/>), so only the answer, the
     /// receipt or a cancel ends it; a wait for checks with <c>deadline_minutes</c> until that long after its step was sent.
     /// </summary>
     internal static DateTimeOffset? OpenWaitEndsAt(WorkflowState state)
     {
-        if (state.Status != WorkflowStatus.Running || PropString(state, PropCatalogFlow) != "true"
+        if (state.Status != WorkflowStatus.Running
             || DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is not { } directive) return null;
         if (directive is { Kind: DesktopDirectiveKinds.AwaitHuman, ExpiresAtMs: null }) return DateTimeOffset.MaxValue;
         if (ChecksWaitOf(directive) is not { } wait) return null;

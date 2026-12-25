@@ -56,7 +56,7 @@ public sealed record ExpiredRun(string RootId, IReadOnlyList<string> InstanceIds
 ///   interrupted-workflow restarts and heartbeats can keep a stuck instance looking fresh forever,
 ///   so freshness alone is not enough.</item>
 /// </list>
-/// <para>Running and suspended instances are included. The exception is a run in which a catalog flow
+/// <para>Running and suspended instances are included. The exception is a run in which any flow
 /// waits for a person or for a pull request's checks without a deadline: it is kept until that wait ends or
 /// the run is cancelled, and both rules count again from then. With a deadline on the wait for checks, both count from the deadline.</para>
 /// </summary>
