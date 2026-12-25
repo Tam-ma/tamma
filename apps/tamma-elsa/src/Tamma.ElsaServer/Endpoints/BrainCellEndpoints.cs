@@ -139,6 +139,7 @@ public static class BrainCellEndpoints
         signed.MapPost("/workflows/respond", Respond);
         signed.MapPost("/workflows/events", Events);
         signed.MapPost("/workflows/active", Active);
+        signed.MapPost("/workflows/open", Open);
         signed.MapPost("/workflows/catalog", Catalog);
         signed.MapPost("/workflows/cancel", Cancel);
         signed.MapPost("/workflows/intervene", Intervene);
@@ -189,6 +190,10 @@ public static class BrainCellEndpoints
     public static Task<IResult> Active(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellActiveRequest, ActiveRunsResponse>(
             http, options, r => r.Caller, r => bridge.ActiveAsync(r, ct));
+
+    public static Task<IResult> Open(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellOpenRunsRequest, OpenRunsResponse>(
+            http, options, r => r.Caller, r => bridge.OpenRunsAsync(r, ct));
 
     public static Task<IResult> Catalog(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellCatalogRequest, WorkflowCatalogResponse>(

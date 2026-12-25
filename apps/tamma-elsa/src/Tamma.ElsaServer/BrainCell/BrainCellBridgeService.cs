@@ -57,6 +57,7 @@ public interface IBrainCellBridgeService
     Task<BrainCellResult<OrcDecideResponse>> OrcDecideAsync(InternalCellOrcRequest request, CancellationToken ct);
     Task<BrainCellResult<WorkflowCatalogResponse>> CatalogAsync(InternalCellCatalogRequest request, CancellationToken ct);
     Task<BrainCellResult<ActiveRunsResponse>> ActiveAsync(InternalCellActiveRequest request, CancellationToken ct);
+    Task<BrainCellResult<OpenRunsResponse>> OpenRunsAsync(InternalCellOpenRunsRequest request, CancellationToken ct);
     Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(InternalCellCancelRequest request, CancellationToken ct);
     Task<BrainCellResult<InternalCellTriggerDecision>> FireTriggerAsync(InternalCellFireTriggerRequest request, CancellationToken ct);
     Task<BrainCellResult<PendingTriggersResponse>> PendingTriggersAsync(InternalCellPendingTriggersRequest request, CancellationToken ct);
@@ -274,6 +275,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>Most runs <c>/workflows/active</c> returns.</summary>
     public const int MaxActiveRuns = 50;
+
+    /// <summary>Most runs <c>/workflows/open</c> returns.</summary>
+    public const int MaxOpenRuns = 100;
 
     /// <summary>Brain workflow id → Elsa definition id, for workflows a client may start.</summary>
     public static readonly IReadOnlyDictionary<string, string> RootWorkflows = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -1368,6 +1372,90 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return BrainCellResult<ActiveRunsResponse>.Success(new ActiveRunsResponse { Runs = runs });
     }
 
+    /// <summary>
+    /// Every unfinished root run of the seat in this pool, the longest waiting first, for a person who wants to see
+    /// and end what still waits. Unlike <see cref="ActiveAsync"/> it leaves out no run, whatever state it is in: a run at
+    /// a question is kept until it is answered or cancelled, so one that is not listed could never be ended.
+    /// </summary>
+    public async Task<BrainCellResult<OpenRunsResponse>> OpenRunsAsync(InternalCellOpenRunsRequest request, CancellationToken ct)
+    {
+        // A run with no recorded seat is nobody's, as for a cancel.
+        if (string.IsNullOrEmpty(request.Caller.TenantId) || string.IsNullOrEmpty(request.Caller.SeatId))
+            return BrainCellResult<OpenRunsResponse>.Success(new OpenRunsResponse());
+        var running = (await _instances.FindManyAsync(new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running }, ct)
+            .ConfigureAwait(false)).Where(i => IsOwnedBy(i.WorkflowState, request.Caller)).ToList();
+        var parents = running.ToDictionary(i => i.Id, i => i.ParentWorkflowInstanceId, StringComparer.Ordinal);
+
+        // The oldest question of each run. One below a parent that has ended belongs to no open run.
+        var asked = new Dictionary<string, (DateTimeOffset At, DesktopStepDirective Wait)>(StringComparer.Ordinal);
+        foreach (var asking in running)
+        {
+            if (DirectiveOf(asking.WorkflowState) is not { Kind: DesktopDirectiveKinds.AwaitHuman } wait) continue;
+            var root = asking.Id;
+            while (parents.TryGetValue(root, out var above) && !string.IsNullOrEmpty(above)) root = above;
+            if (!asked.TryGetValue(root, out var before) || asking.UpdatedAt < before.At) asked[root] = (asking.UpdatedAt, wait);
+        }
+
+        // Ordered by what the caller sees, so that the last entry of a page says where the next one starts.
+        var after = request.After;
+        var open = running.Where(i => string.IsNullOrEmpty(i.ParentWorkflowInstanceId))
+            .Select(i => asked.TryGetValue(i.Id, out var q) ? OpenRunOf(i, q.At, q.Wait) : OpenRunOf(i, i.UpdatedAt, null))
+            .Where(r => after is null || r.WaitingSinceMs > after.WaitingSinceMs
+                        || (r.WaitingSinceMs == after.WaitingSinceMs && string.CompareOrdinal(r.RunId, after.RunId) > 0))
+            .OrderBy(r => r.WaitingSinceMs).ThenBy(r => r.RunId, StringComparer.Ordinal).ToList();
+        return BrainCellResult<OpenRunsResponse>.Success(new OpenRunsResponse
+        {
+            Runs = open.Take(MaxOpenRuns).ToList(),
+            More = open.Count > MaxOpenRuns,
+        });
+    }
+
+    private bool IsOwnedBy(WorkflowState state, InternalCaller caller)
+        => string.Equals(PropString(state, PropTenant), caller.TenantId, StringComparison.Ordinal)
+           && string.Equals(PropString(state, PropSeat), caller.SeatId, StringComparison.Ordinal)
+           && IsRunOf(state, _options.Pool);
+
+    /// <summary>What the run waits for; null for none yet and for one this engine cannot read.</summary>
+    private static DesktopStepDirective? DirectiveOf(WorkflowState state)
+    {
+        try { return DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)); }
+        catch (JsonException) { return null; }
+    }
+
+    /// <param name="since">When <paramref name="question"/> was asked; without one, when the run last moved.</param>
+    /// <param name="question">The oldest open question of the run or of a run below it.</param>
+    private OpenRunDto OpenRunOf(WorkflowInstance instance, DateTimeOffset since, DesktopStepDirective? question)
+    {
+        var state = instance.WorkflowState;
+        var directive = DirectiveOf(state);
+        var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
+        var waitingFor = directive?.Kind switch
+        {
+            DesktopDirectiveKinds.AwaitHuman => "human",
+            DesktopDirectiveKinds.AwaitChildren => "children",
+            _ when directive is not null && IsSpawningSubFlow(directive) => "children",
+            _ => "step",
+        };
+        var stageId = directive?.StageId ?? string.Empty;
+        return new OpenRunDto
+        {
+            RunId = PropString(state, PropRunId) ?? instance.CorrelationId ?? string.Empty,
+            WorkflowId = workflowId,
+            WorkflowVersion = WorkflowVersionOf(state),
+            FlowId = PropString(state, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,
+            StageId = stageId,
+            StageLabel = StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, stageId, waitingFor == "human", directive?.WaitReasonCode),
+            WaitingFor = waitingFor,
+            WaitsForPerson = question is not null,
+            WaitKind = question?.WaitKind,
+            ReasonCode = question?.WaitReasonCode,
+            ActionKey = question?.ActionKey,
+            WaitingSinceMs = since.ToUnixTimeMilliseconds(),
+            StartedAtMs = instance.CreatedAt.ToUnixTimeMilliseconds(),
+            RunContext = RunContextOf(state),
+        };
+    }
+
     private async Task<ActiveRunDto?> ActiveRunOfAsync(
         Elsa.Workflows.Management.Entities.WorkflowInstance instance, WorkflowState state, RunContext? context, bool withPrompts, CancellationToken ct)
     {
@@ -1523,10 +1611,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(
         InternalCellCancelRequest request, CancellationToken ct)
     {
-        return await WithInstanceLockAsync(request.ElsaInstanceId, ct, async () =>
+        if (string.IsNullOrEmpty(request.RunId) && request.ElsaInstanceId is null)
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_cancel");
+        // Without the run's token the seat names one of its root runs. The owner is checked below, as for any cancel.
+        var instanceId = request.ElsaInstanceId
+                         ?? (await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false))?.Id;
+        if (instanceId is null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
+        return await WithInstanceLockAsync(instanceId, ct, async () =>
         {
             var (client, state, error) = await LoadOwnedAsync(
-                    request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
+                    instanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
                 .ConfigureAwait(false);
             // A run pinned to a flow version this cell cannot run is left as it is, for a newer cell.
             if (error is null && NeedsNewerCell(state!) is { } tooOld) return tooOld;

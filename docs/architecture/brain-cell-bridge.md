@@ -60,6 +60,7 @@ Replays inside the 30 s window are harmless: `start` is idempotent per (pool, te
 | `POST /internal/brain/v1/workflows/respond` | Answers an `await_human` wait (v2). |
 | `POST /internal/brain/v1/workflows/events` | The run's event ledger. Owning seat only. |
 | `POST /internal/brain/v1/workflows/active` | The caller's unfinished root runs and what each waits for. Used to resume after a client restart. |
+| `POST /internal/brain/v1/workflows/open` | Every unfinished root run of the caller, the longest waiting first, so a person can see and end what still waits. |
 | `POST /internal/brain/v1/workflows/cancel` | The owning seat ends a run, root or fan-out child, and the children it started. |
 | `POST /internal/brain/v1/seats/erase` | Account deletion: deletes every run of the caller's tenant + seat in this pool, any status, with its children. |
 | `POST /internal/brain/v1/workflows/evaluate` | Deterministic ambiguity / plan critique / gate scoring. |
@@ -245,11 +246,42 @@ criterion. It lists the ids of the stages where they chose so, each once and in 
 in its report what was left open on purpose. It is left out when there is none. Only a flow of the catalog engine has it, on a choice with
 `accepts_open_findings`. Each child run has its own list in its own ending. The end event in the tenant's stream has the list as `acceptedOpenFindings`.
 
+### `POST /workflows/open`
+
+```json
+{ "caller": { "…": "…" }, "after": { "waiting_since_ms": 1766600000000, "run_id": "run-00" } }
+```
+
+A run at a question is kept until a person answers or cancels it, also when the computer that has its token is gone.
+So this list leaves out none of the caller's unfinished root runs, not even one that stopped while it moved or whose
+stored wait cannot be read (`active` leaves those out or only marks them). At most 100, the longest waiting first; `more` says that there are others,
+and `after` (the two values of the last run of the page before) asks for those. Leave it out for the first page.
+
+```json
+{
+  "protocol_version": "v1",
+  "runs": [
+    { "run_id": "run-01", "workflow_id": "desktop-issue-cycle", "workflow_version": "desktop-issue-cycle@1", "flow_id": "desktop-issue-cycle",
+      "stage_id": "implement", "stage_label": "Implementing", "waiting_for": "children", "waits_for_person": true,
+      "wait_kind": "action_approval", "reason_code": "action_approval_required", "action_key": "git.commit",
+      "waiting_since_ms": 1766600000000, "started_at_ms": 1766500000000, "run_context": { "…": "…" } }
+  ],
+  "more": false
+}
+```
+
+`waiting_for` is what the root is at. `waits_for_person` is also true when a run below it asks; `waiting_since_ms` is then when the
+oldest open question was asked, and without a question when the run last moved. `wait_kind`, `reason_code`
+and `action_key` are those of that question, absent without one. The list has no question text, step, token or instance id.
+
 ### `POST /workflows/cancel`
 
 ```json
 { "run_id": "run-01", "caller": { "…": "…" }, "elsa_instance_id": "…" }
 ```
+
+Without `elsa_instance_id` the seat cancels a root run by its `run_id` (from `open`): the same cancel, with the same answers and
+the same owner check. A part of a run is cancelled with its own instance only. A request with neither `run_id` nor `elsa_instance_id` is `400 invalid_cancel`.
 
 Answers the run's terminal directive:
 
