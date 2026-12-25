@@ -51,6 +51,18 @@ public class WaitPurposeTests
         }
     }
 
+    /// <summary>Without it the wait would go out with no purpose, or with the one of an earlier wait.</summary>
+    [Test]
+    public void Every_activity_that_opens_a_wait_says_what_it_is_for()
+    {
+        var dir = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "src", "Tamma.ElsaServer", "BrainCell"))) dir = dir.Parent;
+        var opening = Directory.EnumerateFiles(Path.Combine(dir!.FullName, "src", "Tamma.ElsaServer", "BrainCell"), "*Activities.cs")
+            .Where(f => File.ReadAllText(f) is var text && (text.Contains("PendingWait") || text.Contains("ApprovalActionKey.Set"))).ToList();
+        opening.Should().HaveCountGreaterThan(5);
+        opening.Should().OnlyContain(f => File.ReadAllText(f).Contains("WaitPurposes.SetOnWait("));
+    }
+
     [TestCase("desktop-issue-cycle", "push", "approve=git.push skip=git.merge.local deny")]
     [TestCase("desktop-issue-cycle", "open_pull_request", "approve=forge.pr.create skip=git.merge.local deny")]
     [TestCase("desktop-issue-cycle", "merge", "approve=forge.pr.merge.default deny")]
@@ -109,6 +121,56 @@ public class WaitPurposeTests
         Keys(Of(S.Revise).Options).Should().Be("approve=review.settle.revise escalate");
         // What the cell accepts as an answer to the wait itself stays the four keys it had.
         Of(S.Accept).ActionKey.Should().NotContain(".diff.");
+    }
+
+    /// <summary>A critical or security finding: the review's words, or the Orchestrator's own rating, whatever the category.</summary>
+    [TestCase("critical", "performance", S.ByOrchestrator)]
+    [TestCase("major", "security", S.ByOrchestrator)]
+    [TestCase("minor", "style", S.ByRiskGuard)]
+    public void What_only_the_person_may_accept_names_no_action(string severity, string category, string by)
+    {
+        var issues = new[] { new SettleIssue("f1", severity, category) };
+        foreach (var stage in new[] { "review", DesktopDebugPolicy.RootCauseReview })
+        {
+            var rounds = S.WaitFor(Settle(S.Person, null, stage, issues) with { DecidedBy = by }, "settle", 1, 60, "review");
+            Keys(rounds.Options).Should().Be("accept revise=review.settle.revise escalate");
+        }
+
+        var stuck = DesktopLoopSettle.WaitFor(Settle(S.Person, DesktopReviewProgress.StuckReason, "review", issues) with { DecidedBy = by }, "settle", 1, 60, "Stuck.", null, "");
+        stuck.Options.Where(o => o.ActionKey is not null).Select(o => o.Id).Should().Equal("retry");
+    }
+
+    [Test]
+    public void A_wait_that_is_only_for_the_person_names_no_action()
+    {
+        foreach (var decision in new[] { S.Person, S.Revise, S.Accept })
+        {
+            var settle = Settle(decision, DesktopReviewProgress.StuckReason, "review", new SettleIssue("f1", "minor", "performance"))
+                with { EmptyAnswers = DesktopLoopSettle.MaxEmptyAnswers };
+            var wait = DesktopLoopSettle.WaitFor(settle, "settle", 1, 60, "Stuck.", null, "");
+            wait.PersonOnly.Should().BeTrue();
+            wait.Options.Select(o => o.ActionKey).OfType<string>().Should().BeEmpty(decision);
+        }
+    }
+
+    /// <summary>The Orchestrator gives one direction. Its own choice can still be approved at the level of that choice.</summary>
+    [TestCase(DesktopReviewProgress.RoundCapReason, true)]
+    [TestCase(DesktopReviewProgress.StuckReason, false)]
+    public void A_direction_past_the_automatic_round_is_the_persons(string trigger, bool reviseAllowed)
+    {
+        var settle = Settle(S.Revise, trigger, "review", new SettleIssue("f1", "minor", "performance")) with { ReviseAllowed = reviseAllowed };
+        var options = DesktopLoopSettle.WaitFor(settle, "settle", 1, 60, "Stuck.", null, "").Options;
+        options.Single(o => o.Id == "retry").ActionKey.Should().BeNull();
+        options.Single(o => o.Id == "approve").ActionKey.Should().Be("review.settle.revise");
+    }
+
+    [Test]
+    public void Approving_another_action_than_the_stages_own_is_the_persons()
+    {
+        var s = DesktopCyclePolicy.Initial("""{"title":"t","labels":["tamma:docs"]}""", isChild: false, protocolVersion: "v2") with { Stage = DesktopCyclePolicy.Implement };
+        string Asked(string receipt) => Keys(DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsApproval, receipt).PendingWait!.Options);
+        Asked("""{"status":"blocked","action_key":"commit"}""").Should().Be("approve=git.commit deny");
+        Asked("""{"status":"blocked","action_key":"merge"}""").Should().Be("approve deny");
     }
 
     [Test]

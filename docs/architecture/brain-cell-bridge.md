@@ -552,6 +552,8 @@ something else: it is what the run asked for, and the answer to a settle is chec
 
 - The cell does not know which branch a merge goes to, nor whether `repo-hygiene` takes files out of Git. It names the action with the higher level.
 - No option of a denied commit or of changed red tests has an action: the person's rules said no, or only the person may say yes. Stopping never has one.
+- Accepting work with a critical or security finding has none either, nor does a direction once the one automatic round is used, nor
+  anything on a card the Orchestrator handed over for good. Only the person may do those.
 - A client that finds no `purpose` or `action_key`, or one it does not know, leaves the answer to the person. A wait that an older
   cell opened has neither.
 - Neither field changes who may answer: the marks (`orchestrator`) and the rules above stay as they are.

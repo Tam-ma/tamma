@@ -151,7 +151,7 @@ public class DesktopRequirementsVersionBridgeTests
         {
             r = await NextAsync(r, P.Assess, new() { Verdict = P.VerdictClarify });
             r = await NextAsync(r, P.Ask, Ask($"Question {round}?"));
-            WaitOf(r).ReasonCode.Should().Be("clarifying_questions");
+            (WaitOf(r).ReasonCode, WaitOf(r).Purpose).Should().Be(("clarifying_questions", "question"));
             r = Value(await AnswerAsync(r, P.ChoiceAnswer));
             r = await NextAsync(r, P.Incorporate, new() { NewQuestions = false });
         }
@@ -178,7 +178,7 @@ public class DesktopRequirementsVersionBridgeTests
         r = await NextAsync(r, P.Assess, new() { Verdict = P.VerdictClarify });
         r = await NextAsync(r, P.Ask, new() { SettledBy = "answers" });
         r = await NextAsync(r, P.Write, null, document: true);
-        (WaitOf(r).ReasonCode, WaitOf(r).Assumed).Should().Be(("requirements_review", null));
+        (WaitOf(r).ReasonCode, WaitOf(r).Assumed, WaitOf(r).Purpose).Should().Be(("requirements_review", null, "approval"));
         WaitOf(r).Options.Where(o => o.Orchestrator).Select(o => o.Id).Should().Equal(P.ChoiceApprove, P.ChoiceChange);
 
         // One automatic change, as this version says, and then the person's.

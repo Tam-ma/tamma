@@ -687,9 +687,14 @@ public static partial class DesktopReviewSettle
         _ => ActionDiffAcceptProtected,
     };
 
+    /// <summary>A critical or security finding is open, whatever the votes or the dial say.</summary>
+    internal static bool OnlyThePersonAccepts(ReviewSettle s)
+        => s.DecidedBy == ByRiskGuard || s.Issues?.Any(DesktopFindingRisk.IsCriticalByReviewer) == true;
+
     /// <summary>The action of accepting what this settle is about: a root cause is a document, tests and fixes are code.</summary>
-    private static string AcceptKeyFor(ReviewSettle s)
-        => s.ReviewStage != DesktopDebugPolicy.RootCauseReview ? DiffActionFor(s.Issues)
+    private static string? AcceptKeyFor(ReviewSettle s)
+        => OnlyThePersonAccepts(s) ? null
+            : s.ReviewStage != DesktopDebugPolicy.RootCauseReview ? DiffActionFor(s.Issues)
             : s.Issues is { Count: 0 } ? WaitActions.AcceptDiagnosis
             : ActionFor(Accept, s.Issues)!;
 

@@ -830,7 +830,7 @@ public static class DesktopCyclePolicy
                     reasonCode: "action_approval_required",
                     actionKey: actionKey,
                     question: $"Approval requested for action '{actionKey}' at stage '{s.Stage}'.",
-                    options: ActionApprovalOptionsFor(s.Stage),
+                    options: ActionApprovalOptionsFor(s.Stage, actionKey),
                     originalReason: "action_denied");
             }
 
@@ -1494,6 +1494,11 @@ public static class DesktopCyclePolicy
 
     /// <summary>A stage whose action is the commit, in a run that can ask about it.</summary>
     private static bool IsCommitStage(DesktopCycleState s) => s.ProgressRules && !s.IsChild && ActionKeyForStage(s.Stage) == "commit";
+
+    /// <summary>An answer to another action than the stage's own is the person's: "approve" allows exactly that one.</summary>
+    private static IReadOnlyList<DesktopWaitOption> ActionApprovalOptionsFor(string stage, string actionKey)
+        => actionKey == ActionKeyForStage(stage) ? ActionApprovalOptionsFor(stage)
+            : ActionApprovalOptionsFor(stage).Select(o => o with { ActionKey = null }).ToList();
 
     private static IReadOnlyList<DesktopWaitOption> ActionApprovalOptionsFor(string stage) => stage switch
     {

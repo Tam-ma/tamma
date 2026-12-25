@@ -484,7 +484,8 @@ public static partial class CatalogFlowPolicy
                 id => MayPickItself(state, stage, ask, id),
                 // The one ask that is about an action: the client says it still needs approval, and what runs the step again gives it.
                 id => approval && AskRoutes(ask)[id].Kind == CatalogRouteKind.Retry,
-                stage.HumanApprovalAction ?? stage.ActionKey ?? stage.Call?.Key),
+                // It runs the step, so the step's own action goes before the one of its gate.
+                stage.ActionKey ?? stage.Call?.Key ?? stage.HumanApprovalAction),
             ask.NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
             PurposeOf(ask),
             approval ? "action_approval" : "escalation",
