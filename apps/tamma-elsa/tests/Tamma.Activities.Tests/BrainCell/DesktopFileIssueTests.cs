@@ -89,7 +89,7 @@ public class DesktopFileIssueTests
     [TestCase(W.OutcomeDenied, null, F.Denied)]
     [TestCase(W.OutcomeBlocked, "unsupported: this client cannot file issues", F.Unsupported)]
     [TestCase(W.OutcomeFailed, null, F.Failed)]
-    [TestCase(W.OutcomeExpired, null, F.Failed)]
+    [TestCase(W.OutcomeExpired, null, F.TimedOut)]
     public void A_filing_that_did_not_happen_completes_the_run_as_deferred_not_filed(string outcome, string? notes, string reason)
     {
         var s = P.Advance(CodingDeferred("tech_debt", "backlog"), outcome,
@@ -533,7 +533,7 @@ public class DesktopFileIssueTests
     // ── helpers ─────────────────────────────────────────────────────────
 
     /// <summary>A stuck self-review loop, decided by the Orchestrator as a deferral and approved.</summary>
-    private static DesktopCodingState CodingDeferred(string kind, string when, bool fileIssue = true)
+    internal static DesktopCodingState CodingDeferred(string kind, string when, bool fileIssue = true)
     {
         var stuck = T.Stuck(category: "plan", severity: "medium") with { FileIssueSupported = fileIssue };
         var s = T.Decide(stuck, kind,

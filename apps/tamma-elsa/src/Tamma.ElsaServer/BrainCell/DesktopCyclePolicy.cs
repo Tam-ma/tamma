@@ -40,6 +40,10 @@ public sealed record PendingHumanWait
 
     /// <summary>True when an answer that is not the person's may start one more round here (<see cref="AutomaticAnswers"/>).</summary>
     public bool? AutomaticRound { get; init; }
+
+    /// <summary>Nothing here is for an automatic answer any more: the Orchestrator handed it over, or had nothing new to say (<see cref="AutomaticAnswers"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PersonOnly { get; init; }
 }
 
 /// <summary>
@@ -700,15 +704,18 @@ public static class DesktopCyclePolicy
         {
             if (outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
                 return next with { Stage = Verify };
-            // Blocked at fan-in means a child was halted: the person cancelled it (or its client went
-            // away). That stays an end, like the old v1 behaviour for any child that did not complete.
+            // Blocked at fan-in means a child was halted. "Cancel the run" there ends the issue, as the person's decision.
+            if (s.IsAtLeastV2 && ChildOf(childResultsJson, c => c is { Outcome: "halted", ReasonCode: "cancelled" }) is { } cancelled)
+                return Terminal(next, Halt, "cancelled", $"{cancelled.Message ?? "A part was cancelled."} That stopped the whole issue.");
+            // Any other halt (its deadline passed, its client went away) stays an end, like the old v1
+            // behaviour for any child that did not complete.
             if (!s.IsAtLeastV2 || outcome == WaitForDesktopStepActivity.OutcomeBlocked)
                 return Terminal(next, Escalate, "child_not_completed",
                     "At least one sub-workflow did not complete, so the parts cannot be merged.");
             // A child that escalated stopped for a reason (a check it could not run, a denied
             // action, a question it could not settle). Starting a new child would begin again at
             // design and throw away the stages it finished, so the person decides, with the reason.
-            if (EscalatedChildOf(childResultsJson) is { } escalated)
+            if (ChildOf(childResultsJson, c => c.Outcome == "escalated" && !string.IsNullOrWhiteSpace(c.ReasonCode)) is { } escalated)
                 return PauseForChildEscalation(next, escalated);
             // Otherwise (every child completed, the parent's own receipt failed): implement again.
             return NotDone(s, next with { LastNotes = ChildNotCompletedNote }, "child_not_completed");
@@ -1037,7 +1044,7 @@ public static class DesktopCyclePolicy
             LoopDirection = c.Direction,
             LoopDirectionBy = c.By,
             LastNotesBy = null,
-            Said = DesktopAuthors.Add(s.Said, "direction for the review loop", c.By, c.Direction),
+            Said = DesktopAuthors.Add(s.Said, "direction for the review loop", c.By, DesktopLoopSettle.SaidIn(c)),
             Attempts = new Dictionary<string, int>(),
             Stage = c.Replan ? Plan : Implement,
             Replanned = s.Replanned || c.Replan,
@@ -1149,13 +1156,13 @@ public static class DesktopCyclePolicy
     /// The first escalated child with a reason the cell recorded for it, or null. A child
     /// without a recorded reason (an older stored result) keeps the old route: implement again.
     /// </summary>
-    private static DesktopChildResult? EscalatedChildOf(string? childResultsJson)
+    private static DesktopChildResult? ChildOf(string? childResultsJson, Func<DesktopChildResult, bool> which)
     {
         if (string.IsNullOrWhiteSpace(childResultsJson)) return null;
         try
         {
             return JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json)?
-                .FirstOrDefault(c => c.Outcome == "escalated" && !string.IsNullOrWhiteSpace(c.ReasonCode));
+                .FirstOrDefault(which);
         }
         catch (JsonException)
         {

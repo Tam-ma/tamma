@@ -1160,9 +1160,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode) && request.AnsweredBy != AnsweredBy.User)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             // Whether the person or the Orchestrator goes on decides who is asked next, so here the client has to say. Without it
-            // the same wait would come back for ever.
+            // the same wait would come back for ever. Once the Orchestrator handed it over it is the person's, for every client.
             if (!isCatalog && workflowId == DesktopRequirementsPolicy.WorkflowId && directive.WaitReasonCode == DesktopRequirementsPolicy.ReasonUnsettled
-                && request.AnsweredBy is null)
+                && (request.AnsweredBy is null || (request.AnsweredBy != AnsweredBy.User && PropString(state, AutomaticAnswers.PersonOnlyProperty) == "true")))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             if (!isCatalog && workflowId == DesktopRequirementsPolicy.WorkflowId
                 && choice == DesktopRequirementsPolicy.ChoiceProceed
@@ -1189,6 +1189,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 && !directive.AnswerStaysLocal && !(workflowId is not null && RequestOnDeviceRoots.Contains(workflowId))
                 && !isCatalog)
                 input[DesktopStepMailbox.InputHumanAnswer] = request.Answer;
+            // A stuck fix review needs to know that a direction was given. Its words stay there.
+            else if (workflowId == DesktopDebugPolicy.WorkflowId && choice == DesktopLoopSettle.ChoiceRetry && !string.IsNullOrWhiteSpace(request.Answer))
+                input[DesktopStepMailbox.InputHumanAnswer] = DesktopLoopSettle.DirectionIsLocal;
 
             var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);
             if (resumed is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(resumed.Value.Status, resumed.Value.Code);
@@ -2045,7 +2048,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         wait = wait with { Options = WaitApprovals.Mark(wait) };
         return PropString(state, PropMarkedAnswers) != "true" ? wait.Options
             : AutomaticAnswers.Mark(PropString(state, PropWorkflowId), wait, DesktopAssumptions.Read(PropString(state, DesktopAssumptions.WaitProperty)),
-                PropString(state, AutomaticAnswers.RoundProperty) == "true");
+                PropString(state, AutomaticAnswers.RoundProperty) == "true", PropString(state, AutomaticAnswers.PersonOnlyProperty) == "true");
     }
 
     private InternalCellDecision.AwaitHuman AwaitHumanOf(WorkflowState state, DesktopStepDirective directive)
@@ -2494,16 +2497,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var claimed = JsonSerializer.Serialize(child.Outcome, BrainCellWire.Options).Trim('"');
             if (!string.Equals(actual, claimed, StringComparison.Ordinal))
                 return (new(), (409, "child_outcome_mismatch"));
-            // An escalated child: carry the reason from its own terminal directive, so the parent
-            // can ask the person with it. The cell's record, never a client-supplied reason.
-            var final = actual is "escalated" or "completed"
-                ? DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty))
-                : null;
+            // An escalated or cancelled child: carry the reason from its own terminal directive, so the parent
+            // can ask the person with it, or say who stopped it. The cell's record, never a client-supplied reason.
+            var final = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
             // A completed child's deferrals (its own and its children's) go up with it, from the
             // cell's record: the root schedules their follow-ups once it is delivered.
             var deferrals = actual == "completed" ? DesktopFileIssue.AllOf(final) : new List<DeferralResult>();
             var deferralsJson = deferrals.Count == 0 ? null : BrainCellWire.Serialize(deferrals);
-            results.Add(final is { Kind: DesktopDirectiveKinds.Escalate }
+            results.Add(actual == "escalated" && final is { Kind: DesktopDirectiveKinds.Escalate }
+                    || actual == "halted" && final is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: CancelledCode }
                 ? new DesktopChildResult(child.ElsaInstanceId, claimed, final.ReasonCode, final.Message, final.StageId)
                 : new DesktopChildResult(child.ElsaInstanceId, claimed, DeferralsJson: deferralsJson,
                     AssumptionsJson: actual == "completed" ? final?.AssumptionsJson : null));

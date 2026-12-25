@@ -33,7 +33,7 @@ public sealed record DesktopFiling
     public string Status { get; init; } = DesktopFileIssue.Pending;
 
     /// <summary>Not filed: <c>unsupported</c> | <c>denied</c> | <c>skipped</c> | <c>approval_expired</c> |
-    /// <c>cannot_ask</c> | <c>failed</c> | <c>invalid_receipt</c>.</summary>
+    /// <c>cannot_ask</c> | <c>timed_out</c> | <c>failed</c> | <c>invalid_receipt</c>.</summary>
     public string? Reason { get; init; }
 
     public long? IssueNumber { get; init; }
@@ -80,6 +80,9 @@ public static class DesktopFileIssue
 
     /// <summary>The client asked for approval in a child run, which cannot ask the person.</summary>
     public const string CannotAsk = "cannot_ask";
+
+    /// <summary>The <c>file_issue</c> step was not finished in time.</summary>
+    public const string TimedOut = "timed_out";
 
     public const string Failed = "failed";
     public const string InvalidReceipt = "invalid_receipt";
@@ -276,7 +279,7 @@ public static class DesktopFileIssue
 
     /// <summary>
     /// Where a <c>file_issue</c> receipt leads: filed (done with a valid <c>filed_issue</c>), the person
-    /// asked (needs_approval, once), or not filed (denied, blocked "unsupported", failed, or a done
+    /// asked (needs_approval, once), or not filed (denied, blocked "unsupported", out of time, failed, or a done
     /// receipt without a usable issue).
     /// </summary>
     public static (DesktopFiling Filing, bool NeedsApproval) Apply(DesktopFiling f, string outcome, StepReceipt? receipt)
@@ -298,6 +301,8 @@ public static class DesktopFileIssue
             case WaitForDesktopStepActivity.OutcomeBlocked
                 when receipt?.Notes?.Contains(Unsupported, StringComparison.OrdinalIgnoreCase) == true:
                 return (NotFiledAs(f, Unsupported), false);
+            case WaitForDesktopStepActivity.OutcomeExpired:
+                return (NotFiledAs(f, TimedOut), false);
             default:
                 return (NotFiledAs(f, Failed), false);
         }
@@ -360,13 +365,15 @@ public static class DesktopFileIssue
 
     // ── The outcome ─────────────────────────────────────────────────────
 
-    /// <summary>Plain words for the run's outcome.</summary>
+    /// <summary>Plain words for the run's outcome. An issue that was not filed is named, so the person can file it.</summary>
     public static string Summary(DesktopFiling f)
     {
         var when = f.When == DesktopFindingRisk.WhenFixNext ? "fix queued next" : "backlog";
         return f.Status == Filed
             ? $"Deferred as {Words(f.Kind)} #{f.IssueNumber?.ToString(CultureInfo.InvariantCulture)}{(f.Reused ? " (an existing issue)" : string.Empty)} ({when})."
             : $"Deferred as {Words(f.Kind)}, not filed ({f.Reason ?? Pending})."
+              + (f.Reason == TimedOut ? " The step that files it ran out of time." : string.Empty)
+              + (f.Status == NotFiled ? $" The issue would have been: \"{f.Title}\"." : string.Empty)
               + (f.When == DesktopFindingRisk.WhenFixNext ? " Fix next was chosen, but no follow-up run can start without an issue." : string.Empty);
     }
 
