@@ -379,6 +379,28 @@ public class BrainCellPrDeliveryTests
     }
 
     [Test]
+    public async Task Retention_counts_from_the_end_of_a_persons_card_when_that_was_after_the_deadline()
+    {
+        var at = await StartAsync(CellPool.Desktop, Wait("""{"deadline_minutes": 60}""", Three), S("next"), Fix);
+        async Task Card(bool open)
+        {
+            var told = await _cell!.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run-1", Caller = Caller(_pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+                ResumeState = ResumeState.Interrupted, StepWaitsForPerson = open,
+            }, default));
+            told.Ok.Should().BeTrue($"{told.StatusCode} {told.Error}");
+        }
+        await Card(true);
+        _clock.Shift = TimeSpan.FromHours(BrainCellOptions.DefaultRunMaxAgeHours + 1);
+        (await RetainAsync()).Should().Be(0, "the card is open");
+        await Card(false);
+        (await RetainAsync()).Should().Be(0, "it was closed just now");
+        _clock.Shift += TimeSpan.FromHours(BrainCellOptions.DefaultRunMaxAgeHours + 1);
+        (await RetainAsync()).Should().Be(1);
+    }
+
+    [Test]
     public async Task The_ledger_names_the_steps_own_action([Values("push", null)] string? sent)
     {
         var at = await StartAsync(CellPool.Saas, Merge, S("next"));

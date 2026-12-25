@@ -227,7 +227,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>
     /// Until when a run of any flow may wait without a sign of life; null when it is at no such wait. This is the one place
     /// that decides how long the sweeps spare a run: a wait for a person without a deadline, or for a pull request's
-    /// checks without one, for as long as it takes (<see cref="DateTimeOffset.MaxValue"/>), so only the answer, the
+    /// checks without one, or a step that waits for a person on the computer, for as long as it takes (<see cref="DateTimeOffset.MaxValue"/>), so only the answer, the
     /// receipt or a cancel ends it; a wait for checks with <c>deadline_minutes</c> until that long after its step was sent.
     /// </summary>
     internal static DateTimeOffset? OpenWaitEndsAt(WorkflowState state)
@@ -235,9 +235,36 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (state.Status != WorkflowStatus.Running
             || DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is not { } directive) return null;
         if (directive is { Kind: DesktopDirectiveKinds.AwaitHuman, ExpiresAtMs: null }) return DateTimeOffset.MaxValue;
+        if (StepWaitsSince(state, directive) is not null) return DateTimeOffset.MaxValue;
         if (ChecksWaitOf(directive) is not { } wait) return null;
         return wait.DeadlineMinutes is { } minutes && directive.SentAtMs is { } sent
             ? DateTimeOffset.FromUnixTimeMilliseconds(sent).AddMinutes(minutes) : DateTimeOffset.MaxValue;
+    }
+
+    /// <summary>Since when the step the run is at waits for a person on the computer, as its client reported; null when it does not.</summary>
+    private static long? StepWaitsSince(WorkflowState state, DesktopStepDirective? directive)
+        => directive is { Kind: DesktopDirectiveKinds.Execute, BookmarkId: { } bookmark }
+           && PropString(state, DesktopStepMailbox.StepWaitProperty)?.Split('|') is [var at, var since] && at == bookmark
+           && long.TryParse(since, NumberStyles.None, CultureInfo.InvariantCulture, out var ms) ? ms : null;
+
+    /// <summary>
+    /// Notes what the client says about its step. Safe to repeat: the first time counts. When the wait ends, both the
+    /// deadline of a quiet run and retention count again from now. A lost report of that does no harm, the receipt ends it too.
+    /// </summary>
+    private async Task<WorkflowState> NoteStepWaitAsync(IWorkflowClient client, WorkflowState state, DesktopStepDirective directive, bool waits, CancellationToken ct)
+    {
+        if (StepWaitsSince(state, directive) is not null == waits) return state;
+        // An import keeps the time the state has, and the sweeps read that.
+        state.UpdatedAt = _time.GetUtcNow();
+        var now = state.UpdatedAt.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+        if (waits) state.Properties[DesktopStepMailbox.StepWaitProperty] = $"{directive.BookmarkId}|{now}";
+        else
+        {
+            state.Properties.Remove(DesktopStepMailbox.StepWaitProperty);
+            state.Properties[PropAnsweredAt] = now;
+        }
+        await client.ImportStateAsync(state, ct).ConfigureAwait(false);
+        return state;
     }
 
     /// <summary>The run is at a wait of <see cref="OpenWaitEndsAt"/>.</summary>
@@ -1028,7 +1055,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_response");
         }
         else if (string.IsNullOrWhiteSpace(request.WaitId) || string.IsNullOrWhiteSpace(request.Choice) == request.ReasonCode is null
-                 || (request.ReasonCode is not null && request.Answer is not null))
+                 || (request.ReasonCode is not null && request.Answer is not null) || request.StepWaitsForPerson is not null)
         {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_response");
         }
@@ -1079,6 +1106,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_resumable");
                     if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
                         return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
+                    if (StepWaitsSince(state, directive) is not null)
+                        return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "awaiting_human");
                     if (BeforeChildLocksForTesting is { } hook) await hook().ConfigureAwait(false);
                     // A child's next-step and respond lock only the child. With every lock below held, no wait
                     // can open between the check and the close.
@@ -1104,7 +1133,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 }
 
                 // The client lost the answer that started a child: answer it again.
-                if (directive is { SubFlow: true, BookmarkId: not null })
+                if (directive is { SubFlow: true, BookmarkId: not null } && request.StepWaitsForPerson is null)
                     return string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal)
                         ? await RespondAsync(client!, state, ct).ConfigureAwait(false)
                         : BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
@@ -1118,6 +1147,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 _logger.LogDebug(
                     "Brain cell resuming {ResumeState} instance {InstanceId} at stage {Stage}",
                     resumeState, state.Id, directive.StageId);
+                if (request.StepWaitsForPerson is { } waits)
+                    state = await NoteStepWaitAsync(client!, state, directive, waits, ct).ConfigureAwait(false);
                 return Envelope(state, directive.BookmarkId,
                     new InternalCellDecision.Execute(await StepOfAsync(state, directive.StepJson, ct).ConfigureAwait(false)));
             }
@@ -1350,6 +1381,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }, ct).ConfigureAwait(false);
 
         var runs = new List<ActiveRunDto>();
+        var more = false;
         foreach (var instance in instances.OrderByDescending(i => i.UpdatedAt))
         {
             var state = instance.WorkflowState;
@@ -1365,11 +1397,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || (request.ProjectId is not null && context?.ProjectId != request.ProjectId))
                 continue;
 
-            if (await ActiveRunOfAsync(instance, state, context, withPrompts: false, ct).ConfigureAwait(false) is { } run) runs.Add(run);
+            if (runs.Count < MaxActiveRuns && await ActiveRunOfAsync(instance, state, context, withPrompts: false, ct).ConfigureAwait(false) is { } run)
+            {
+                runs.Add(run);
+                continue;
+            }
+            more = true;
             if (runs.Count == MaxActiveRuns) break;
         }
 
-        return BrainCellResult<ActiveRunsResponse>.Success(new ActiveRunsResponse { Runs = runs });
+        return BrainCellResult<ActiveRunsResponse>.Success(new ActiveRunsResponse { Runs = runs, More = more });
     }
 
     /// <summary>
@@ -1390,10 +1427,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var asked = new Dictionary<string, (DateTimeOffset At, DesktopStepDirective Wait)>(StringComparer.Ordinal);
         foreach (var asking in running)
         {
-            if (DirectiveOf(asking.WorkflowState) is not { Kind: DesktopDirectiveKinds.AwaitHuman } wait) continue;
+            var wait = DirectiveOf(asking.WorkflowState);
+            var since = wait?.Kind == DesktopDirectiveKinds.AwaitHuman ? asking.UpdatedAt
+                : StepWaitsSince(asking.WorkflowState, wait) is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : (DateTimeOffset?)null;
+            if (since is not { } at) continue;
             var root = asking.Id;
             while (parents.TryGetValue(root, out var above) && !string.IsNullOrEmpty(above)) root = above;
-            if (!asked.TryGetValue(root, out var before) || asking.UpdatedAt < before.At) asked[root] = (asking.UpdatedAt, wait);
+            if (!asked.TryGetValue(root, out var before) || at < before.At) asked[root] = (at, wait!);
         }
 
         // Ordered by what the caller sees, so that the last entry of a page says where the next one starts.
@@ -1423,7 +1463,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     /// <param name="since">When <paramref name="question"/> was asked; without one, when the run last moved.</param>
-    /// <param name="question">The oldest open question of the run or of a run below it.</param>
+    /// <param name="question">The oldest open question of the run or of a run below it, or the step that waits for a person on the computer.</param>
     private OpenRunDto OpenRunOf(WorkflowInstance instance, DateTimeOffset since, DesktopStepDirective? question)
     {
         var state = instance.WorkflowState;
@@ -1450,6 +1490,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             WaitKind = question?.WaitKind,
             ReasonCode = question?.WaitReasonCode,
             ActionKey = question?.ActionKey,
+            WaitId = question?.WaitId,
             WaitingSinceMs = since.ToUnixTimeMilliseconds(),
             StartedAtMs = instance.CreatedAt.ToUnixTimeMilliseconds(),
             RunContext = RunContextOf(state),
@@ -1521,6 +1562,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // A catalog version has its own stages, so the coded labels of its id do not apply.
             StageLabel = StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, directive.StageId, waitingFor == "human", directive.WaitReasonCode),
             WaitingFor = waitingFor,
+            StepWaitsSinceMs = StepWaitsSince(state, directive),
             Decision = decision,
             DecisionUnreadable = unreadable is null ? null : true,
             DecisionUnreadableReason = unreadable,
@@ -1617,7 +1659,25 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var instanceId = request.ElsaInstanceId
                          ?? (await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false))?.Id;
         if (instanceId is null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
-        return await WithInstanceLockAsync(instanceId, ct, async () =>
+        var answer = await CancelInstanceAsync(instanceId, request, ct).ConfigureAwait(false);
+        // Read after the end: nothing is added to the run from here on.
+        if (request.ElsaInstanceId is null && answer.Value is { } ended) ended.DoneActions = await DoneActionsAsync(instanceId, ct).ConfigureAwait(false);
+        return answer;
+    }
+
+    /// <summary>The actions that the receipts of the run and of the runs below it reported as done; null for none.</summary>
+    private async Task<List<string>?> DoneActionsAsync(string rootId, CancellationToken ct)
+    {
+        var done = new SortedSet<string>(StringComparer.Ordinal);
+        for (var level = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = rootId }, ct).ConfigureAwait(false)).ToList(); level.Count > 0;
+             level = await ChildrenOfAsync(level.Select(i => i.Id), ct).ConfigureAwait(false))
+            done.UnionWith(level.SelectMany(i => DesktopEventLedger.ReadEvents(i.WorkflowState))
+                .Where(e => e is { Kind: DesktopRunEventKinds.ActionOutcome, ActionOutcome: "done", ActionKey: not null }).Select(e => e.ActionKey!));
+        return done.Count > 0 ? done.ToList() : null;
+    }
+
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> CancelInstanceAsync(string instanceId, InternalCellCancelRequest request, CancellationToken ct)
+        => await WithInstanceLockAsync(instanceId, ct, async () =>
         {
             var (client, state, error) = await LoadOwnedAsync(
                     instanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
@@ -1670,7 +1730,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 isChild ? "child" : "root", cancelled.Id, stageId, children.Count);
             return CancelledEnvelope(cancelled);
         }).ConfigureAwait(false);
-    }
 
     // ── Protocol v3 triggers & intervention (D14-1) ─────────────────────
 
@@ -1834,7 +1893,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         /// <summary>No client came back to the run's step before the cell's deadline.</summary>
         public static readonly Ending Expired = new(
-            RunExpiredCode, "No client came back to this run before the cell's deadline.",
+            RunExpiredCode, "There was no news from the computer for too long, so the run was closed.",
             DesktopRunEventKinds.ParkedExpired, CellDeadlineCode, "halted");
 
         /// <summary>The run's parent passed the cell's deadline.</summary>
@@ -1859,12 +1918,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = state.Id }, ct).ConfigureAwait(false);
 
         var atMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
+        var openActions = await OpenActionsAsync(state, ct).ConfigureAwait(false);
         state.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(new DesktopStepDirective
         {
             Kind = DesktopDirectiveKinds.Halt,
             StageId = stageId,
             ReasonCode = ending.HaltCode,
             Message = ending.Message,
+            OpenActions = openActions.Count > 0 ? openActions : null,
         });
         DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
         {
@@ -1879,6 +1940,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // Saved first: the event says what the run keeps, and can go out again from there.
         await client.ImportStateAsync(state, ct).ConfigureAwait(false);
         await SendEndEventsAsync(state).ConfigureAwait(false);
+    }
+
+    /// <summary>The actions handed out and not reported back, of a run that is being ended and of the runs below it, which ended just before it.</summary>
+    private async Task<List<string>> OpenActionsAsync(WorkflowState state, CancellationToken ct)
+    {
+        IEnumerable<string> open = Array.Empty<string>();
+        // A step this engine cannot read does not stop the run from being ended.
+        try { if (DirectiveOf(state) is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } step }) open = WaitForDesktopStepActivity.ActionKeysOf(step); }
+        catch (JsonException) { }
+        // Not of one that was ended before, on its own: the run went on after that, and may have done the action since.
+        var below = (await ChildrenOfAsync(new[] { state.Id }, ct).ConfigureAwait(false))
+            .Where(c => DesktopEventLedger.ReadEvents(c.WorkflowState).Any(e => e.ReasonCode is ParentCancelledCode or ParentExpiredCode))
+            .SelectMany(c => DirectiveOf(c.WorkflowState)?.OpenActions ?? Array.Empty<string>());
+        return open.Concat(below).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
     }
 
     private static readonly TimeSpan EndEventTimeout = TimeSpan.FromSeconds(5);
@@ -2051,6 +2126,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             Code = HaltCode.Cancelled,
             Message = "Cancelled by the user.",
+            OpenActions = DirectiveOf(state)?.OpenActions?.ToList(),
         }));
 
     private static RunContext? RunContextOf(WorkflowState state) => RunContextRules.Read(Prop(state, PropRunContext));
@@ -2073,6 +2149,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 Code = HaltCode.RunExpired,
                 Message = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))?.Message ?? RunExpiredCode,
+                ReasonCode = HaltReason.NoNews,
+                OpenActions = DirectiveOf(state)?.OpenActions?.ToList(),
             }));
         if (state.Status == WorkflowStatus.Finished && state.SubStatus != WorkflowSubStatus.Finished)
             return Faulted(state);

@@ -139,7 +139,8 @@ stays tenant + seat; the context is for lookup and display only. The ledger reco
 }
 ```
 
-The three filters are optional and only narrow the list. Response (newest first, at most 50):
+The three filters are optional and only narrow the list. Response (newest first, at most 50; `"more": true` when an open run
+that fits is not in it, over the bound or because it is just moving):
 
 ```json
 {
@@ -246,6 +247,25 @@ criterion. It lists the ids of the stages where they chose so, each once and in 
 in its report what was left open on purpose. It is left out when there is none. Only a flow of the catalog engine has it, on a choice with
 `accepts_open_findings`. Each child run has its own list in its own ending. The end event in the tenant's stream has the list as `acceptedOpenFindings`.
 
+### A step that waits for a person (`step_waits_for_person`)
+
+The cell doesn't see a card on the computer, such as a permission during a coding turn. To it that is a step without
+news, and after `ParkedRunHours` (24) it closes the run. So the client says so on `respond`, with a `resume_state`, at an `execute` step:
+
+- `step_waits_for_person: true`: until it is over, no clean-up closes or deletes the run, the runs above it or the ones
+  beside it. The first `true` sets the time; `expired: true` gets `409 awaiting_human`.
+- `false`: over. The 24 hours and retention count again from now. The step's receipt does the same, so a lost `false` does no harm.
+- Reports have no order of their own: a late repeat of `true` after `false` marks the same step again, until its receipt. So
+  the client sends them one after the other, and repeats only the newest.
+
+The answer is that of any resume: the same step under the same bookmark. The run keeps only the bookmark and the time,
+no text. `active` has it as `step_waits_since_ms`, `open` as `waits_for_person` without a `wait_kind`. It is
+`409 not_resumable` at anything but a step, `409 stale_bookmark` for a step that is over, and `400 invalid_response` without a
+`resume_state`. An older cell ignores the field.
+
+A run that is closed for being quiet ends `halt`, `run_expired`, with `reason_code: "no_news"`. So do the runs below it that
+are closed with it.
+
 ### `POST /workflows/open`
 
 ```json
@@ -263,7 +283,7 @@ and `after` (the two values of the last run of the page before) asks for those. 
   "runs": [
     { "run_id": "run-01", "workflow_id": "desktop-issue-cycle", "workflow_version": "desktop-issue-cycle@1", "flow_id": "desktop-issue-cycle",
       "stage_id": "implement", "stage_label": "Implementing", "waiting_for": "children", "waits_for_person": true,
-      "wait_kind": "action_approval", "reason_code": "action_approval_required", "action_key": "git.commit",
+      "wait_kind": "action_approval", "reason_code": "action_approval_required", "action_key": "git.commit", "wait_id": "wait-ok-3",
       "waiting_since_ms": 1766600000000, "started_at_ms": 1766500000000, "run_context": { "…": "…" } }
   ],
   "more": false
@@ -271,8 +291,8 @@ and `after` (the two values of the last run of the page before) asks for those. 
 ```
 
 `waiting_for` is what the root is at. `waits_for_person` is also true when a run below it asks; `waiting_since_ms` is then when the
-oldest open question was asked, and without a question when the run last moved. `wait_kind`, `reason_code`
-and `action_key` are those of that question, absent without one. The list has no question text, step, token or instance id.
+oldest open question was asked, and without a question when the run last moved. `wait_kind`, `reason_code`,
+`action_key` and `wait_id` are those of that question, absent without one. The list has no question text, step, token or instance id.
 
 ### `POST /workflows/cancel`
 
@@ -300,6 +320,12 @@ their bookmarks and timers, and records `run.cancelled` then `run.finished`
 (`outcome: "cancelled"`). On `run.cancelled`, `reason_code` is `cancelled` when the seat asked
 and `parent_cancelled` on a child its parent's cancel ended.
 
+- **An action on its way:** `body` has `"open_actions": ["merge_pull_request"]` when a step with those actions was handed out,
+  in the run or below it, and no receipt had come. They may have been done all the same. So has a run that the cell closes
+  for being quiet (`run_expired`), and a run below one that ends like this. A part that was ended before, on its own, does not count. A receipt that comes later gets `409 instance_finished`; a resume
+  then answers the ending. Left out when there was none, and by a cell from before it.
+- **What it had done:** a cancel by `run_id` alone also answers `"done_actions": ["push"]` beside `decision`: the actions that
+  the receipts of the run and of the runs below it reported as done, whether this cancel ended it or it had ended before.
 - **Ownership:** the same as every other call: tenant, pool and seat. Anyone else gets
   `404 unknown_instance` (runs started before seats were recorded included).
 - **Idempotent:** a second cancel answers the same halt, and finishes a cancel that stopped half
