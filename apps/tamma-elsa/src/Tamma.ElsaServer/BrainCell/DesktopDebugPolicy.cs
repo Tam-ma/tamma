@@ -1332,8 +1332,6 @@ public static partial class DesktopDebugPolicy
         DesktopDebugState s, bool timedOut, string? choice, string? answer = null, string by = DesktopLoopSettle.ByPerson, bool keepCounters = false)
     {
         if (s.IsTerminal) return s;
-        if (!timedOut && s is { Stage: Fix, PendingWait: { Kind: "action_approval", ActionKey: "commit" } commit })
-            return AfterCommitAnswer(s, commit, (choice ?? string.Empty).Trim().ToLowerInvariant(), by);
         if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed) return s with { PendingWait = handed };
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
         {
@@ -1351,6 +1349,8 @@ public static partial class DesktopDebugPolicy
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
 
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        if (s is { Stage: Fix, PendingWait: { Kind: "action_approval", ActionKey: "commit" } commit })
+            return AfterCommitAnswer(s, commit, c, by);
         // A stuck loop's settle first: its "retry" is the person's direction, not a "not done" answer.
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { Trigger: not null } loopSettle
             && DesktopLoopSettle.IsLoopWait(loopSettle, s.PendingWait))

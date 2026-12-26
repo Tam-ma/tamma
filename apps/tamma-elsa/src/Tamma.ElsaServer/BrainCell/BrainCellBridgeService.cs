@@ -3517,7 +3517,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 ? dp.ResumeAt
                 : directive?.ExpiresAtMs is > 0
                     ? DateTimeOffset.FromUnixTimeMilliseconds(directive.ExpiresAtMs.Value)
-                    : (DateTimeOffset?)null;
+                    : directive?.RetryAtMs is > 0
+                        ? DateTimeOffset.FromUnixTimeMilliseconds(directive.RetryAtMs.Value)
+                        : (DateTimeOffset?)null;
             if (resumeAt is null) continue;
 
             var payload = bm.Payload as DelayPayload ?? new DelayPayload(resumeAt.Value);
