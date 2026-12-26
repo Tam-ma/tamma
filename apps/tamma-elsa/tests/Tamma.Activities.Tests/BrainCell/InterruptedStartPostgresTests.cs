@@ -94,11 +94,13 @@ public class InterruptedStartPostgresTests
             await using var conn = new NpgsqlConnection(connStr);
             await conn.OpenAsync();
             await using var cmd = new NpgsqlCommand("""
-                SELECT COUNT(*)
+                SELECT string_agg(column_name, ',' ORDER BY column_name COLLATE "C")
                 FROM information_schema.columns
                 WHERE table_schema = 'Elsa' AND table_name = 'tamma_brain_start_ledger';
                 """, conn);
-            Convert.ToInt64(await cmd.ExecuteScalarAsync()).Should().Be(12);
+            (await cmd.ExecuteScalarAsync()).Should().Be(
+                "capabilities_json,created_at,definition_version_id,ended_at,first_bookmark_id,instance_id,owner_since,"
+                + "pool,protocol_version,run_id,seat_id,start_device,start_hash,state,tenant_id,updated_at");
         });
     }
 
