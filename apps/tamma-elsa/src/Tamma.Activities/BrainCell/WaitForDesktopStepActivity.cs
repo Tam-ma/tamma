@@ -457,26 +457,231 @@ public class WaitForDesktopStepActivity : Activity
         ChildResultsJson.Set(context, (string?)null);
 
         EndWait(context, stage, outcome);
-        var (actionKey, actionOutcome) = ExtractActionFields(receipt, outcome);
-        if (actionKey is not null || actionOutcome is not null)
+        var stepJson = StepJson.GetOrDefault(context) ?? context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty);
+        if (!string.IsNullOrWhiteSpace(stepJson))
         {
-            // What the step asked for goes on record, not what the client calls it. With several actions the client says which one.
-            var own = (context.GetProperty<string>(ActionKeysProperty) ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries);
-            actionKey = own.Length == 1 ? own[0] : own.FirstOrDefault(k => k == actionKey);
+            foreach (var attributed in AttributeActionOutcomes(receipt, outcome, stepJson, context.WorkflowExecutionContext.Workflow.Identity.DefinitionId, stage))
+            {
+                DesktopEventLedger.Append(
+                    context,
+                    DesktopRunEventKinds.ActionOutcome,
+                    stageId: stage,
+                    actionKey: attributed.ActionKey,
+                    actionOutcome: attributed.ActionOutcome,
+                    reasonCode: attributed.ReasonCode);
+            }
         }
-        if (actionKey is not null || actionOutcome is not null)
+        else
         {
-            DesktopEventLedger.Append(
-                context,
-                DesktopRunEventKinds.ActionOutcome,
-                stageId: stage,
-                actionKey: actionKey,
-                actionOutcome: actionOutcome,
-                reasonCode: actionOutcome == DesktopActionOutcomes.NothingToDo && context.GetProperty<string>(TakesNothingToDoProperty) == "true" ? DesktopActionOutcomes.ReasonNothingToCommit : null);
+            var own = (context.GetProperty<string>(ActionKeysProperty) ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries);
+            var takesNothingToDo = context.GetProperty<string>(TakesNothingToDoProperty) == "true";
+            if (AttributeActionOutcome(receipt, outcome, own, takesNothingToDo) is { } attributed)
+            {
+                DesktopEventLedger.Append(
+                    context,
+                    DesktopRunEventKinds.ActionOutcome,
+                    stageId: stage,
+                    actionKey: attributed.ActionKey,
+                    actionOutcome: attributed.ActionOutcome,
+                    reasonCode: attributed.ReasonCode);
+            }
         }
 
         _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
         await context.CompleteActivityWithOutcomesAsync(outcome);
+    }
+
+    /// <summary>One attributed definite action outcome tied to a specific <c>exact_calls</c> occurrence.</summary>
+    public sealed record AttributedActionOutcome(
+        int CallIndex,
+        string ActionKey,
+        string ActionOutcome,
+        string? ReasonCode = null);
+
+    private static bool IsDefiniteActionOutcome(string? outcome)
+        => outcome is "done" or "denied" or "needs_approval" or "skipped" or DesktopActionOutcomes.NothingToDo;
+
+    /// <summary>
+    /// Attributes the action outcome event for a single-action step receipt using the actions
+    /// declared by the step itself (never trusting an arbitrary client-supplied action key).
+    /// </summary>
+    public static (string? ActionKey, string? ActionOutcome, string? ReasonCode)? AttributeActionOutcome(
+        string? receiptJson,
+        string routedOutcome,
+        IReadOnlyList<string> stepActionKeys,
+        bool takesNothingToDo)
+    {
+        var (actionKey, actionOutcome) = ExtractActionFields(receiptJson, routedOutcome);
+        if (!IsDefiniteActionOutcome(actionOutcome))
+            return null;
+
+        // What the step asked for goes on record, not what the client calls it. With several actions the client says which one.
+        actionKey = stepActionKeys.Count == 1
+            ? stepActionKeys[0]
+            : stepActionKeys.FirstOrDefault(k => k == actionKey);
+        if (string.IsNullOrEmpty(actionKey))
+            return null;
+
+        var reasonCode = actionOutcome == DesktopActionOutcomes.NothingToDo && takesNothingToDo
+            ? DesktopActionOutcomes.ReasonNothingToCommit
+            : null;
+        return (actionKey, actionOutcome, reasonCode);
+    }
+
+    /// <summary>
+    /// Single unified action attribution function shared by normal step completion and cancel
+    /// (including <c>after_calls</c> steps and coded repo-git flows):
+    /// <list type="bullet">
+    ///   <item>When <c>after_calls</c> is declared on <paramref name="stepJson"/>, ONLY checked
+    ///     <c>call-N</c> entries in <c>receipt.calls</c> count (never top-level <c>action_outcome</c>),
+    ///     closing only each exact call occurrence that reported a definite outcome.</item>
+    ///   <item>Without <c>after_calls</c>, records a definite outcome only when it uniquely
+    ///     identifies a declared call occurrence; non-definite outcomes produce no record.</item>
+    /// </list>
+    /// </summary>
+    public static IReadOnlyList<AttributedActionOutcome> AttributeActionOutcomes(
+        string? receiptJson,
+        string routedOutcome,
+        string stepJson,
+        string? workflowId = null,
+        string? stageId = null)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson) || string.IsNullOrWhiteSpace(stepJson))
+            return Array.Empty<AttributedActionOutcome>();
+
+        using var stepDoc = JsonDocument.Parse(stepJson);
+        if (stepDoc.RootElement.ValueKind != JsonValueKind.Object)
+            return Array.Empty<AttributedActionOutcome>();
+
+        var hasAfterCalls = stepDoc.RootElement.TryGetProperty("after_calls", out var afterCallsProp)
+            && afterCallsProp.ValueKind == JsonValueKind.Number
+            && afterCallsProp.TryGetInt32(out var afterCount)
+            && afterCount > 0;
+
+        if (hasAfterCalls)
+            return ExtractAfterCallOutcomes(receiptJson, stepDoc.RootElement, afterCallsProp.GetInt32());
+
+        var declared = DeclaredActionCallsOf(stepDoc.RootElement);
+        if (declared.Count == 0)
+            return Array.Empty<AttributedActionOutcome>();
+
+        var (clientKey, rawOutcome) = ExtractActionFields(receiptJson, routedOutcome);
+        if (IsDefiniteActionOutcome(rawOutcome))
+        {
+            var matched = declared.Count == 1
+                ? declared[0]
+                : declared.Where(d => string.Equals(d.ActionKey, clientKey, StringComparison.Ordinal)).ToList() is [var single]
+                    ? single
+                    : ((int CallIndex, string ActionKey)?)null;
+            if (matched is { } m)
+            {
+                var reasonCode = rawOutcome == DesktopActionOutcomes.NothingToDo && TakesNothingToDo(stepJson)
+                    ? DesktopActionOutcomes.ReasonNothingToCommit
+                    : null;
+                return new[] { new AttributedActionOutcome(m.CallIndex, m.ActionKey, rawOutcome!, reasonCode) };
+            }
+        }
+
+        // Coded repo-git workflows project receipt outcomes into `outcome` + `status` (never `action_outcome`).
+        if (workflowId is "git-commit-push" or "repo-hygiene" && declared.Count == 1
+            && TryAttributeRepoGitOutcome(stageId, receiptJson, declared[0]) is { } gitOutcome)
+        {
+            return new[] { gitOutcome };
+        }
+
+        return Array.Empty<AttributedActionOutcome>();
+    }
+
+    private static AttributedActionOutcome? TryAttributeRepoGitOutcome(
+        string? stageId, string receiptJson, (int CallIndex, string ActionKey) declared)
+    {
+        if (string.IsNullOrWhiteSpace(stageId)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            var status = root.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+            var outcome = root.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.String ? o.GetString() : null;
+            var isSecretBlock = status == "blocked" && outcome is "secret-staged" or "secret-tracked" or "blocked-secret";
+            if (status != "succeeded" && !isSecretBlock) return null;
+            return (stageId, outcome) switch
+            {
+                ("push", "pushed") or ("commit", "committed") or ("stage", "staged")
+                    or ("apply", "applied") or ("hygiene-check", "clean" or "gaps-found") or ("propose", "proposed")
+                    => new AttributedActionOutcome(declared.CallIndex, declared.ActionKey, "done"),
+                ("stage", "nothing-to-commit") or ("propose", "nothing-to-propose")
+                    => new AttributedActionOutcome(declared.CallIndex, declared.ActionKey, DesktopActionOutcomes.NothingToDo, DesktopActionOutcomes.ReasonNothingToCommit),
+                ("push", "not-requested") or ("apply", "skipped")
+                    => new AttributedActionOutcome(declared.CallIndex, declared.ActionKey, "skipped"),
+                ("push", "blocked-secret") or ("hygiene-check", "secret-staged" or "secret-tracked")
+                    => new AttributedActionOutcome(declared.CallIndex, declared.ActionKey, "denied"),
+                _ => null,
+            };
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? ActionKeyOfCallElement(JsonElement call)
+    {
+        if (call.ValueKind != JsonValueKind.Object) return null;
+        if ((call.TryGetProperty("action_key", out var key) || call.TryGetProperty("action", out key))
+            && key.ValueKind == JsonValueKind.String)
+            return key.GetString();
+        if (call.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String
+            && type.GetString() == "file_issue")
+            return "file_issue";
+        return null;
+    }
+
+    private static IReadOnlyList<AttributedActionOutcome> ExtractAfterCallOutcomes(
+        string receiptJson, JsonElement stepRoot, int afterCount)
+    {
+        if (!stepRoot.TryGetProperty("exact_calls", out var exactCallsProp)
+            || exactCallsProp.ValueKind != JsonValueKind.Array)
+            return Array.Empty<AttributedActionOutcome>();
+
+        using var receiptDoc = JsonDocument.Parse(receiptJson);
+        if (receiptDoc.RootElement.ValueKind != JsonValueKind.Object
+            || !receiptDoc.RootElement.TryGetProperty("calls", out var callsProp)
+            || callsProp.ValueKind != JsonValueKind.Array)
+            return Array.Empty<AttributedActionOutcome>();
+
+        var exactCalls = exactCallsProp.EnumerateArray().ToList();
+        if (exactCalls.Count < afterCount)
+            return Array.Empty<AttributedActionOutcome>();
+
+        var afterOffset = exactCalls.Count - afterCount;
+        var seen = new HashSet<int>();
+        var results = new List<AttributedActionOutcome>();
+        foreach (var entry in callsProp.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object) continue;
+            if (!entry.TryGetProperty("id", out var idProp) || idProp.ValueKind != JsonValueKind.String) continue;
+            if (!entry.TryGetProperty("status", out var statusProp) || statusProp.ValueKind != JsonValueKind.String) continue;
+            var id = idProp.GetString();
+            if (id is null || !id.StartsWith("call-", StringComparison.Ordinal)
+                || !int.TryParse(id.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+                || index < 0 || index >= afterCount || !seen.Add(index))
+                continue;
+
+            var status = statusProp.GetString();
+            // Only definite outcomes close that call occurrence; failed/unknown leave it open.
+            if (status is not ("done" or "denied" or "needs_approval" or "skipped"))
+                continue;
+
+            var callIndex = afterOffset + index;
+            var actionKey = ActionKeyOfCallElement(exactCalls[callIndex]);
+            if (string.IsNullOrEmpty(actionKey))
+                continue;
+
+            results.Add(new AttributedActionOutcome(callIndex, actionKey, status));
+        }
+
+        return results;
     }
 
     /// <summary>
@@ -947,21 +1152,35 @@ public class WaitForDesktopStepActivity : Activity
         return false;
     }
 
-    /// <summary>The actions a step asks for: the <c>action_key</c> or <c>action</c> of each of its calls that has one, or <c>file_issue</c> for a <c>file_issue</c> call.</summary>
-    public static IEnumerable<string> ActionKeysOf(string stepJson)
+    /// <summary>Every declared action call occurrence in <paramref name="stepJson"/> with its <c>exact_calls</c> index (preserving duplicates).</summary>
+    public static IReadOnlyList<(int CallIndex, string ActionKey)> DeclaredActionCallsOf(string stepJson)
     {
         using var doc = JsonDocument.Parse(stepJson);
-        if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("exact_calls", out var calls) || calls.ValueKind != JsonValueKind.Array)
-            return Array.Empty<string>();
-        return calls.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.Object)
-            .Select(c => (c.TryGetProperty("action_key", out var key) || c.TryGetProperty("action", out key)) && key.ValueKind == JsonValueKind.String
-                ? key.GetString()
-                : c.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "file_issue"
-                    ? "file_issue" : null)
-            .OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+        return doc.RootElement.ValueKind == JsonValueKind.Object
+            ? DeclaredActionCallsOf(doc.RootElement)
+            : Array.Empty<(int, string)>();
     }
 
-    private static bool TakesNothingToDo(string stepJson)
+    private static IReadOnlyList<(int CallIndex, string ActionKey)> DeclaredActionCallsOf(JsonElement stepRoot)
+    {
+        if (!stepRoot.TryGetProperty("exact_calls", out var calls) || calls.ValueKind != JsonValueKind.Array)
+            return Array.Empty<(int, string)>();
+        var list = new List<(int, string)>();
+        var idx = 0;
+        foreach (var c in calls.EnumerateArray())
+        {
+            if (ActionKeyOfCallElement(c) is { Length: > 0 } key)
+                list.Add((idx, key));
+            idx++;
+        }
+        return list;
+    }
+
+    /// <summary>The actions a step asks for: the <c>action_key</c> or <c>action</c> of each of its calls that has one, or <c>file_issue</c> for a <c>file_issue</c> call.</summary>
+    public static IEnumerable<string> ActionKeysOf(string stepJson)
+        => DeclaredActionCallsOf(stepJson).Select(c => c.ActionKey).Distinct(StringComparer.Ordinal).ToList();
+
+    public static bool TakesNothingToDo(string stepJson)
     {
         using var doc = JsonDocument.Parse(stepJson);
         return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("accepts_action_outcomes", out var taken)

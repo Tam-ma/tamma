@@ -117,9 +117,11 @@ builder.Services.AddSingleton(adminAuthConfig);
 // S2 — Cross-process PostgreSQL advisory lock provider shared by Elsa's runtime,
 // WorkflowSeeder, and BrainCellBridgeService so multiple cells per pool DB never race.
 var lockMaxPoolSize = Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider
-    .ResolveMaxPoolSize(builder.Configuration);
+    .ResolveMaxPoolSize(builder.Configuration, warning => Log.Warning("{Message}", warning));
+var includeLockKeyComment = Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider
+    .ResolveIncludeKeyComment(builder.Configuration);
 Medallion.Threading.IDistributedLockProvider distributedLockProvider =
-    new Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider(connectionString, lockMaxPoolSize);
+    new Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider(connectionString, lockMaxPoolSize, includeLockKeyComment);
 builder.Services.AddSingleton(distributedLockProvider);
 
 // Durable monotonic per-instance claim fence ("Elsa"."tamma_brain_run_claims" — same schema
@@ -305,7 +307,8 @@ Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler
                     lockTimeout,
                     sp.GetService<Elsa.Scheduling.IWorkflowScheduler>(),
                     logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime>>(),
-                    claimFence: sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>());
+                    claimFence: sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>(),
+                    instances: sp.GetService<Elsa.Workflows.Management.IWorkflowInstanceStore>());
             },
             runtimeDescriptor.Lifetime));
     }

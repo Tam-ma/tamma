@@ -593,12 +593,43 @@ public class BrainCellSubFlowBridgeTests
         await TryStartAsync("plan", "run-crash", Crash);
         var half = (await InstancesAsync()).Single(i => i.ParentWorkflowInstanceId is not null);
         half.WorkflowState.Properties.Remove(DesktopStepMailbox.DirectiveProperty);
+        half.WorkflowState.Properties[DesktopStepMailbox.EventsProperty] = "[]";
+        half.WorkflowState.Bookmarks.Clear();
         using (var scope = _cell.Services.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IBookmarkStore>()
+                .DeleteAsync(new BookmarkFilter { WorkflowInstanceId = half.Id });
             await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(half);
+        }
 
         var child = ChildOf(await StartAsync(runId: "run-crash"));
         child.ElsaInstanceId.Should().Be(half.Id);
         (await _cell.NextAsync(child, "look", Step("found"))).Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
+    [Test]
+    public async Task A_child_with_missing_directive_but_existing_bookmarks_or_events_is_not_deleted()
+    {
+        await CellAsync(Parent(), Child());
+        await TryStartAsync("plan", "run-crash-kept", Crash);
+        var existing = (await InstancesAsync()).Single(i => i.ParentWorkflowInstanceId is not null);
+        existing.WorkflowState.Properties.Remove(DesktopStepMailbox.DirectiveProperty);
+        using (var scope = _cell.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(existing);
+
+        var retry = await TryStartAsync("plan", "run-crash-kept");
+        retry.Ok.Should().BeFalse();
+        retry.StatusCode.Should().Be(503);
+        retry.Error.Should().Be("instance_unavailable");
+
+        (await InstancesAsync()).Should().Contain(i => i.Id == existing.Id,
+            "an existing child that already has bookmarks or events must stay intact when its directive is missing");
+        using (var scope = _cell.Services.CreateScope())
+        {
+            var bms = await scope.ServiceProvider.GetRequiredService<IBookmarkStore>()
+                .FindManyAsync(new BookmarkFilter { WorkflowInstanceId = existing.Id });
+            bms.Should().NotBeEmpty();
+        }
     }
 
     [Test]

@@ -34,32 +34,71 @@ namespace Tamma.ElsaServer.BrainCell;
 /// </summary>
 public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockProvider
 {
+    private const int MaxParallelFanOut =
+        DesktopCyclePolicy.MaxFanOutWidth > CatalogForEach.MaxFlows
+            ? DesktopCyclePolicy.MaxFanOutWidth
+            : CatalogForEach.MaxFlows;
+
+    /// <summary>
+    /// Maximum simultaneous per-instance locks one tree operation can hold:
+    /// 1 root + widest single fan-out (8) across remaining nesting depth (MaxDepth - 1 = 2) = 17.
+    /// Nested <c>for_each</c> stages are rejected by <see cref="BrainFlows.BrainFlowSubflows"/>.
+    /// </summary>
+    public const int MaxTreeLocks = 1 + MaxParallelFanOut * (BrainFlows.BrainFlowSubflows.MaxDepth - 1);
+
+    private const int LockPoolReserve = 7;
+
     public const int DefaultMaxLockPoolSize = 50;
-    public const int MinLockPoolSize = 4;
+    public const int MinLockPoolSize = MaxTreeLocks + LockPoolReserve;
     public const int MaxAllowedLockPoolSize = 200;
 
     private readonly string _lockConnectionString;
+    private readonly bool _includeKeyComment;
 
-    public PostgresAdvisoryDistributedLockProvider(string connectionString, int? maxPoolSize = null)
+    public PostgresAdvisoryDistributedLockProvider(string connectionString, int? maxPoolSize = null, bool includeKeyComment = false)
     {
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new ArgumentException("Connection string is required.", nameof(connectionString));
         _lockConnectionString = BuildLockConnectionString(connectionString, maxPoolSize);
+        _includeKeyComment = includeKeyComment;
+    }
+
+    /// <summary>
+    /// Opt-in setting (<c>Elsa:DistributedLocking:IncludeKeyComment</c> or
+    /// <c>TAMMA_LOCK_QUERY_COMMENTS=true</c>, default <c>false</c>) that appends the numeric hash
+    /// key comment to <c>pg_try_advisory_lock</c> queries for lock-overlap test harnesses.
+    /// </summary>
+    public static bool ResolveIncludeKeyComment(IConfiguration? configuration)
+    {
+        var raw = configuration?["Elsa:DistributedLocking:IncludeKeyComment"]
+            ?? configuration?["TAMMA_LOCK_QUERY_COMMENTS"]
+            ?? Environment.GetEnvironmentVariable("TAMMA_LOCK_QUERY_COMMENTS");
+        return string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(raw, "1", StringComparison.Ordinal);
     }
 
     /// <summary>
     /// Resolves the dedicated lock pool size from configuration
     /// (<c>Elsa:DistributedLocking:MaxPoolSize</c> or <c>TAMMA_LOCK_MAX_POOL_SIZE</c>),
-    /// defaulting to <see cref="DefaultMaxLockPoolSize"/>.
+    /// defaulting to <see cref="DefaultMaxLockPoolSize"/> and raising smaller values to
+    /// <see cref="MinLockPoolSize"/> so a full workflow tree operation always fits.
     /// </summary>
-    public static int ResolveMaxPoolSize(IConfiguration? configuration)
+    public static int ResolveMaxPoolSize(IConfiguration? configuration, Action<string>? onClamped = null)
     {
         var raw = configuration?["Elsa:DistributedLocking:MaxPoolSize"]
             ?? configuration?["TAMMA_LOCK_MAX_POOL_SIZE"]
             ?? Environment.GetEnvironmentVariable("TAMMA_LOCK_MAX_POOL_SIZE");
 
         if (int.TryParse(raw, out var configured) && configured > 0)
-            return Math.Clamp(configured, MinLockPoolSize, MaxAllowedLockPoolSize);
+        {
+            if (configured < MinLockPoolSize)
+            {
+                onClamped?.Invoke(
+                    $"Configured lock pool size {configured} is below the minimum {MinLockPoolSize} needed for a full workflow tree; using {MinLockPoolSize}.");
+                return MinLockPoolSize;
+            }
+            return Math.Min(configured, MaxAllowedLockPoolSize);
+        }
 
         return DefaultMaxLockPoolSize;
     }
@@ -115,7 +154,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentException("Lock name is required.", nameof(name));
-        return new PostgresAdvisoryLock(_lockConnectionString, name);
+        return new PostgresAdvisoryLock(_lockConnectionString, name, _includeKeyComment);
     }
 
     public static long ComputeAdvisoryKey(string name)
@@ -124,9 +163,12 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
         return BinaryPrimitives.ReadInt64LittleEndian(hash.AsSpan(0, 8));
     }
 
-    private sealed class PostgresAdvisoryLock(string connectionString, string name) : IDistributedLock
+    private sealed class PostgresAdvisoryLock(string connectionString, string name, bool includeKeyComment) : IDistributedLock
     {
         private readonly long _key = ComputeAdvisoryKey(name);
+        private readonly string _tryAcquireSql = includeKeyComment
+            ? $"SELECT pg_try_advisory_lock(@k) /* key:{ComputeAdvisoryKey(name).ToString(System.Globalization.CultureInfo.InvariantCulture)} */"
+            : "SELECT pg_try_advisory_lock(@k)";
 
         public string Name => name;
 
@@ -150,7 +192,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
 
                 while (true)
                 {
-                    await using (var cmd = new NpgsqlCommand("SELECT pg_try_advisory_lock(@k)", conn))
+                    await using (var cmd = new NpgsqlCommand(_tryAcquireSql, conn))
                     {
                         cmd.Parameters.AddWithValue("k", _key);
                         var acquired = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);

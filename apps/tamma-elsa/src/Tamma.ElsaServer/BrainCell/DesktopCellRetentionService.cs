@@ -18,7 +18,7 @@ namespace Tamma.ElsaServer.BrainCell;
 /// <param name="AnsweredAt">When such a wait last ended, or when the deadline of the wait for checks it is at is or was over; the later of the two.</param>
 public sealed record RetentionInstance(
     string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated, int RequiresEngine = 1,
-    bool OpenEndedWait = false, DateTimeOffset? AnsweredAt = null)
+    bool OpenEndedWait = false, DateTimeOffset? AnsweredAt = null, bool UnfinishedCancel = false)
 {
     public static RetentionInstance From(WorkflowInstance i, string rootId)
     {
@@ -32,7 +32,8 @@ public sealed record RetentionInstance(
             ElsaBrainCellBridgeService.RequiresEngineOf(i.WorkflowState),
             forever,
             // A run at a wait with a deadline is no older than that deadline, or than the end of a person's card at that step.
-            forever ? null : new[] { waitEnds, ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState) }.Max());
+            forever ? null : new[] { waitEnds, ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState) }.Max(),
+            ElsaBrainCellBridgeService.IsCancelRequested(i.WorkflowState));
     }
 }
 
@@ -76,7 +77,7 @@ public static class DesktopRunRetention
     /// <summary>Whether one run (all its instances) is past retention.</summary>
     public static bool IsExpired(IReadOnlyCollection<RetentionInstance> run, RetentionCutoffs cutoffs)
     {
-        if (run.Count == 0 || run.Any(i => i.OpenEndedWait)) return false;
+        if (run.Count == 0 || run.Any(i => i.OpenEndedWait || i.UnfinishedCancel)) return false;
         var answered = run.Max(i => i.AnsweredAt) ?? DateTimeOffset.MinValue;
         return (run.All(i => i.LastUpdated < cutoffs.Idle) && answered < cutoffs.Idle)
                || (run.Min(i => i.CreatedAt) < cutoffs.MaxAge && answered < cutoffs.MaxAge);
@@ -448,10 +449,11 @@ public sealed class DesktopCellRetentionService(
         var rootOf = rootIds.ToDictionary(id => id, id => id, StringComparer.Ordinal);
         var roots = await FindAsync(store, new WorkflowInstanceFilter { Ids = rootIds.ToList() }, ct).ConfigureAwait(false);
         var open = roots.Where(i => i.Status == WorkflowStatus.Running).Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
-        var run = roots.Select(i => RetentionInstance.From(i, i.Id)).ToList();
+        var run = roots.OrderBy(i => i.Id, StringComparer.Ordinal).Select(i => RetentionInstance.From(i, i.Id)).ToList();
         for (var parents = rootIds.ToList(); parents.Count > 0;)
         {
-            var level = await FindAsync(store, new WorkflowInstanceFilter { ParentWorkflowInstanceIds = parents }, ct).ConfigureAwait(false);
+            var level = (await FindAsync(store, new WorkflowInstanceFilter { ParentWorkflowInstanceIds = parents }, ct).ConfigureAwait(false))
+                .OrderBy(i => i.Id, StringComparer.Ordinal).ToList();
             foreach (var child in level) rootOf[child.Id] = rootOf[child.ParentWorkflowInstanceId!];
             foreach (var child in level)
             {
@@ -484,9 +486,10 @@ public sealed class DesktopCellRetentionService(
         var effectiveCt = ct;
         try
         {
-            // Root first, then everything below it in id order. Push each claim lease directly in
-            // this method's ExecutionContext (never inside async AcquireAsync) so AsyncLocal flows
-            // into BulkDeleteAsync and its EF Core fencing interceptors.
+            // Root first, then level by level (parent before child, sorted by id within each level),
+            // matching cancel's lock order. Push each claim lease directly in this method's
+            // ExecutionContext (never inside async AcquireAsync) so AsyncLocal flows into
+            // BulkDeleteAsync and its EF Core fencing interceptors.
             var rootHandle = await AcquireAsync(distributed, local, rootId, effectiveCt, claimFence: claimFence)
                 .ConfigureAwait(false);
             held.Push(rootHandle);
@@ -495,10 +498,11 @@ public sealed class DesktopCellRetentionService(
             effectiveCt = rootHandle.Token;
 
             var run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
-            var locked = run.Select(i => i.Id).Append(rootId).ToHashSet(StringComparer.Ordinal);
-            foreach (var childId in locked.Where(id => id != rootId).Order(StringComparer.Ordinal))
+            var locked = new HashSet<string>(StringComparer.Ordinal) { rootId };
+            foreach (var member in run)
             {
-                var childHandle = await AcquireAsync(distributed, local, childId, effectiveCt, claimFence: claimFence)
+                if (!locked.Add(member.Id)) continue;
+                var childHandle = await AcquireAsync(distributed, local, member.Id, effectiveCt, claimFence: claimFence)
                     .ConfigureAwait(false);
                 held.Push(childHandle);
                 if (childHandle.Lease is { } childLease)

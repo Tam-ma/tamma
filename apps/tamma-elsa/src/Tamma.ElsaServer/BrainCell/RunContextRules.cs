@@ -44,12 +44,40 @@ public static partial class RunContextRules
     public static string Serialize(RunContext ctx) => BrainCellWire.Serialize(ctx);
 
     /// <summary>Reads a stored context; null when absent or unreadable.</summary>
-    public static RunContext? Read(object? stored)
+    public static RunContext? Read(object? stored) => TryRead(stored).Context;
+
+    /// <summary>
+    /// Reads a stored context property from <paramref name="properties"/>, distinguishing absence
+    /// (the property is not present at all) from any stored value that is null, blank, malformed,
+    /// or fails <see cref="IsValid"/> so filtered listings mark the response incomplete (<c>more: true</c>).
+    /// </summary>
+    public static (RunContext? Context, bool Unreadable) TryReadProperty(
+        IDictionary<string, object>? properties, string key)
     {
+        if (properties is null || !properties.TryGetValue(key, out var stored))
+            return (null, false);
+        return stored is null ? (null, true) : TryRead(stored);
+    }
+
+    /// <summary>
+    /// Reads a stored context value. A missing value (<c>null</c>) is treated as absent; any
+    /// present value that is blank, non-string, invalid JSON, or fails <see cref="IsValid"/>
+    /// counts as unreadable.
+    /// </summary>
+    public static (RunContext? Context, bool Unreadable) TryRead(object? stored)
+    {
+        if (stored is null) return (null, false);
         var json = DesktopStepMailbox.ExtractString(stored);
-        if (string.IsNullOrWhiteSpace(json)) return null;
-        try { return BrainCellWire.Deserialize<RunContext>(json); }
-        catch (JsonException) { return null; }
+        if (string.IsNullOrWhiteSpace(json)) return (null, true);
+        try
+        {
+            var ctx = BrainCellWire.Deserialize<RunContext>(json);
+            return ctx is not null && IsValid(ctx) ? (ctx, false) : (null, true);
+        }
+        catch (JsonException)
+        {
+            return (null, true);
+        }
     }
 
     public static string OriginWire(RunOrigin origin) => origin switch

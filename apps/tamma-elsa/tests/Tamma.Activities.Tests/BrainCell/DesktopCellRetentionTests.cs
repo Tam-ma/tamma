@@ -391,7 +391,7 @@ public class DesktopCellRetentionExecutionTests
         }, default))).Ok.Should().BeTrue();
         (await Sweep()).Should().Be(0);
 
-        await BackdateAsync(start.ElsaInstanceId, TimeSpan.FromHours(47));
+        _clock.Shift = TimeSpan.FromHours(47);
         (await Sweep()).Should().Be(1);
         (await InstanceExistsAsync(start.ElsaInstanceId)).Should().BeFalse();
     }
