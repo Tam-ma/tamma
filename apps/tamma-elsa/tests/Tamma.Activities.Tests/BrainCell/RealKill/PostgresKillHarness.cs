@@ -1300,9 +1300,17 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         await upd.ExecuteNonQueryAsync().ConfigureAwait(false);
     }
 
-    /// <summary>Waits deterministically until <paramref name="instanceId"/> reaches the expected Status/SubStatus in PostgreSQL.</summary>
+    /// <summary>
+    /// Waits deterministically until <paramref name="instanceId"/> reaches the expected Status,
+    /// optional SubStatus, and optional Directive ReasonCode in the same persisted snapshot.
+    /// </summary>
     public static async Task WaitUntilInstanceStatusAsync(
-        string connStr, string instanceId, string expectedStatus, string? expectedSubStatus = null, TimeSpan? timeout = null)
+        string connStr,
+        string instanceId,
+        string expectedStatus,
+        string? expectedSubStatus = null,
+        TimeSpan? timeout = null,
+        string? expectedDirectiveReasonCode = null)
     {
         var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
         while (DateTimeOffset.UtcNow < deadline)
@@ -1310,12 +1318,205 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             var snap = await GetInstanceSnapshotAsync(connStr, instanceId).ConfigureAwait(false);
             if (snap is not null
                 && string.Equals(snap.Status, expectedStatus, StringComparison.Ordinal)
-                && (expectedSubStatus is null || string.Equals(snap.SubStatus, expectedSubStatus, StringComparison.Ordinal)))
+                && (expectedSubStatus is null || string.Equals(snap.SubStatus, expectedSubStatus, StringComparison.Ordinal))
+                && (expectedDirectiveReasonCode is null
+                    || string.Equals(snap.Directive?.ReasonCode, expectedDirectiveReasonCode, StringComparison.Ordinal)))
                 return;
             await Task.Delay(25).ConfigureAwait(false);
         }
         throw new TimeoutException(
-            $"Timed out waiting for instance '{instanceId}' to reach Status='{expectedStatus}', SubStatus='{expectedSubStatus ?? "*"}'.");
+            $"Timed out waiting for instance '{instanceId}' to reach Status='{expectedStatus}', SubStatus='{expectedSubStatus ?? "*"}', ReasonCode='{expectedDirectiveReasonCode ?? "*"}'.");
+    }
+
+    /// <summary>
+    /// Reads the live persisted <see cref="CatalogFlowState"/> from an uncompressed workflow
+    /// instance row in PostgreSQL. Returns <c>null</c> when the row is absent, compressed, or
+    /// carries no readable catalog flow state.
+    /// </summary>
+    public static async Task<CatalogFlowState?> GetCatalogFlowStateAsync(string connStr, string instanceId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("""
+            SELECT "Data", "DataCompressionAlgorithm"
+            FROM "Elsa"."WorkflowInstances"
+            WHERE "Id" = @id;
+            """, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
+        if (!await r.ReadAsync().ConfigureAwait(false))
+            return null;
+        var data = r.IsDBNull(0) ? null : r.GetString(0);
+        var compression = r.IsDBNull(1) ? null : r.GetString(1);
+        if (string.IsNullOrWhiteSpace(data) || !string.IsNullOrEmpty(compression))
+            return null;
+
+        using var doc = JsonDocument.Parse(data);
+        return ExtractCatalogFlowState(doc.RootElement);
+    }
+
+    private static CatalogFlowState? ExtractCatalogFlowState(JsonElement root)
+    {
+        CatalogFlowState? best = null;
+        var bestFromProperties = false;
+
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in root.EnumerateObject())
+                Visit(prop.Value, inProperties: string.Equals(prop.Name, "properties", StringComparison.OrdinalIgnoreCase));
+        }
+        return best;
+
+        void Visit(JsonElement el, bool inProperties)
+        {
+            switch (el.ValueKind)
+            {
+                case JsonValueKind.String:
+                {
+                    var s = el.GetString();
+                    if (s is not null && s.Length > 20 && s[0] == '{'
+                        && s.Contains("\"workflowId\"", StringComparison.Ordinal)
+                        && s.Contains("\"stageIndex\"", StringComparison.Ordinal))
+                    {
+                        try
+                        {
+                            var parsed = CatalogFlowPolicy.Deserialize(s);
+                            if (best is null
+                                || parsed.Steps > best.Steps
+                                || (parsed.Steps == best.Steps && parsed.StageIndex > best.StageIndex)
+                                || (parsed.Steps == best.Steps && parsed.StageIndex == best.StageIndex
+                                    && (parsed.Results?.Count ?? 0) > (best.Results?.Count ?? 0))
+                                || (parsed.Steps == best.Steps && parsed.StageIndex == best.StageIndex
+                                    && (parsed.Results?.Count ?? 0) == (best.Results?.Count ?? 0)
+                                    && inProperties && !bestFromProperties))
+                            {
+                                best = parsed;
+                                bestFromProperties = inProperties;
+                            }
+                        }
+                        catch (Exception)
+                        {
+                            // Ignore non-state JSON strings.
+                        }
+                    }
+                    break;
+                }
+                case JsonValueKind.Object:
+                    foreach (var prop in el.EnumerateObject())
+                        Visit(prop.Value, inProperties);
+                    break;
+                case JsonValueKind.Array:
+                    foreach (var item in el.EnumerateArray())
+                        Visit(item, inProperties);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Verifies that the PostgreSQL schema, columns, and uncompressed <c>Data</c> JSON paths read
+    /// by this harness exist and are readable for a freshly started workflow instance. Fails fast
+    /// with a clear compatibility error if an engine upgrade changes the schema or serialization
+    /// format, so a harness mismatch is never mistaken for changed workflow behavior.
+    /// </summary>
+    public static async Task VerifyHarnessCompatibilityAsync(
+        string connStr,
+        string startedInstanceId,
+        string expectedBookmarkId,
+        string expectedWorkflowId,
+        string expectedStageId)
+    {
+        static Exception Mismatch(string detail)
+            => new InvalidOperationException($"Harness compatibility check failed — harness does not fit this engine version: {detail}");
+
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+
+        var requiredColumns = new (string Table, string Column)[]
+        {
+            ("WorkflowInstances", "Id"),
+            ("WorkflowInstances", "ParentWorkflowInstanceId"),
+            ("WorkflowInstances", "Status"),
+            ("WorkflowInstances", "SubStatus"),
+            ("WorkflowInstances", "CreatedAt"),
+            ("WorkflowInstances", "UpdatedAt"),
+            ("WorkflowInstances", "Data"),
+            ("WorkflowInstances", "DataCompressionAlgorithm"),
+            ("Bookmarks", "Id"),
+            ("Bookmarks", "WorkflowInstanceId"),
+            ("tamma_brain_run_claims", "instance_id"),
+            ("tamma_brain_run_claims", "generation"),
+            ("tamma_brain_run_claims", "claimed_bookmark_id"),
+            ("tamma_brain_run_claims", "claimed_input_json"),
+        };
+
+        var existingColumns = new HashSet<(string Table, string Column)>();
+        await using (var colCmd = new NpgsqlCommand("""
+            SELECT table_name, column_name
+            FROM information_schema.columns
+            WHERE table_schema = 'Elsa';
+            """, conn))
+        await using (var r = await colCmd.ExecuteReaderAsync().ConfigureAwait(false))
+        {
+            while (await r.ReadAsync().ConfigureAwait(false))
+                existingColumns.Add((r.GetString(0), r.GetString(1)));
+        }
+
+        var missing = requiredColumns.Where(c => !existingColumns.Contains(c)).ToList();
+        if (missing.Count > 0)
+            throw Mismatch("missing required column(s): " + string.Join(", ", missing.Select(m => $"\"Elsa\".\"{m.Table}\".\"{m.Column}\"")));
+
+        string? rawData;
+        string? compression;
+        await using (var rowCmd = new NpgsqlCommand("""
+            SELECT "Data", "DataCompressionAlgorithm"
+            FROM "Elsa"."WorkflowInstances"
+            WHERE "Id" = @id;
+            """, conn))
+        {
+            rowCmd.Parameters.AddWithValue("id", startedInstanceId);
+            await using var r = await rowCmd.ExecuteReaderAsync().ConfigureAwait(false);
+            if (!await r.ReadAsync().ConfigureAwait(false))
+                throw Mismatch($"freshly started instance '{startedInstanceId}' was not found in \"Elsa\".\"WorkflowInstances\".");
+            rawData = r.IsDBNull(0) ? null : r.GetString(0);
+            compression = r.IsDBNull(1) ? null : r.GetString(1);
+        }
+
+        if (!string.IsNullOrEmpty(compression))
+            throw Mismatch($"instance Data is compressed ('{compression}'); harness expects uncompressed JSON.");
+        if (string.IsNullOrWhiteSpace(rawData))
+            throw Mismatch("instance Data column is empty.");
+
+        try
+        {
+            using var doc = JsonDocument.Parse(rawData);
+            if (!doc.RootElement.TryGetProperty("properties", out var props)
+                || props.ValueKind != JsonValueKind.Object
+                || !props.TryGetProperty(DesktopStepMailbox.DirectiveProperty, out var dirProp))
+                throw Mismatch($"instance Data JSON lacks properties['{DesktopStepMailbox.DirectiveProperty}'].");
+
+            var dirRaw = dirProp.ValueKind == JsonValueKind.String ? dirProp.GetString() : dirProp.GetRawText();
+            var directive = DesktopStepMailbox.Read(dirRaw);
+            if (directive is null
+                || directive.Kind != DesktopDirectiveKinds.Execute
+                || directive.StageId != expectedStageId
+                || directive.BookmarkId != expectedBookmarkId)
+                throw Mismatch($"instance directive could not be read as expected execute step '{expectedStageId}'.");
+
+            var flowState = ExtractCatalogFlowState(doc.RootElement);
+            if (flowState is null
+                || flowState.WorkflowId != expectedWorkflowId
+                || flowState.CurrentStageId != expectedStageId)
+                throw Mismatch($"persisted CatalogFlowState for '{expectedWorkflowId}' at '{expectedStageId}' could not be read from Data JSON.");
+        }
+        catch (JsonException ex)
+        {
+            throw Mismatch($"instance Data is not valid JSON ({ex.GetType().Name}).");
+        }
+
+        var bookmarks = await GetBookmarkIdsAsync(connStr, startedInstanceId).ConfigureAwait(false);
+        if (!bookmarks.Contains(expectedBookmarkId, StringComparer.Ordinal))
+            throw Mismatch($"expected bookmark '{expectedBookmarkId}' was not found in \"Elsa\".\"Bookmarks\".");
     }
 
     /// <summary>
