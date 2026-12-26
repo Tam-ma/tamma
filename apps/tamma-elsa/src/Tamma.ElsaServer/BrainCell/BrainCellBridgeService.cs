@@ -863,10 +863,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (error is not null || !IsAtFlow(below!, childId)) continue;
             return await WithInstanceLockAsync(parentId, ct, async () =>
             {
-                var (_, parent, gone) = await LoadOwnedAsync(parentId, caller.TenantId, caller.SeatId, ct).ConfigureAwait(false);
+                var (parentClient, parent, gone) = await LoadOwnedAsync(parentId, caller.TenantId, caller.SeatId, ct).ConfigureAwait(false);
                 // It may have moved on before the lock. A run for a newer cell stays as it is.
-                if (gone is null && IsAtFlow(parent!, childId) && NeedsNewerCell(parent!) is null && LostBy(parent!, capabilities) is var lost and not LostSupport.Nothing)
-                    await EndDisputesAsync(parentId, lost, ct).ConfigureAwait(false);
+                if (gone is null && NeedsNewerCell(parent!) is null)
+                {
+                    (parent, _) = await FinishStoredClaimAsync(parentClient!, parent!, ct).ConfigureAwait(false);
+                    if (IsAtFlow(parent, childId) && LostBy(parent, capabilities) is var lost and not LostSupport.Nothing)
+                        await EndDisputesAsync(parentId, lost, ct).ConfigureAwait(false);
+                }
                 return Unavailable(gone);
             }).ConfigureAwait(false);
         }
@@ -899,6 +903,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var client = await _runtime.CreateClientAsync(instanceId, ct).ConfigureAwait(false);
         var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
         if (state.Status == WorkflowStatus.Finished) return (state, false);
+        // Finish any already-accepted stored input BEFORE turning dispute support off or recursing
+        // into children, so an accepted choice (e.g. abort) executes under the capabilities it was accepted with.
+        var (afterStored, finishedStored) = await FinishStoredClaimAsync(client, state, ct).ConfigureAwait(false);
+        state = afterStored;
+        if (state.Status == WorkflowStatus.Finished) return (state, finishedStored is not null);
         // The ones below first, so a request that is cut off here comes back for them.
         foreach (var child in await ChildrenOfAsync(new[] { instanceId }, ct).ConfigureAwait(false))
             await WithInstanceLockAsync(child.Id, ct, () => EndDisputesAsync(child.Id, lost, ct)).ConfigureAwait(false);
@@ -908,7 +917,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         state.Properties[PropRefusalFlows] = "false";
         if (lost == LostSupport.Disputes) state.Properties[PropRefusalDispute] = "false";
         await client.ImportStateAsync(state, ct).ConfigureAwait(false);
-        if (!moves) return (state, false);
+        if (!moves) return (state, finishedStored is not null);
         AfterSupportTakenOffForTesting?.Invoke();
         _logger.LogInformation("Brain cell ends the disputed refusal of instance {InstanceId}: its client no longer supports it", instanceId);
         if (IsAtRefusalFlow(directive))

@@ -356,16 +356,10 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                     // newer state.
                     if (!string.IsNullOrEmpty(request?.BookmarkId))
                     {
-                        WorkflowState? fresh;
-                        try
-                        {
-                            fresh = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false);
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            fresh = null;
-                        }
-
+                        // Let ExportStateAsync exceptions propagate so SingleFireScheduler retries
+                        // ResumeWorkflowTask instead of skipping StoredClaimFinisher and expiring a
+                        // wait that already has a stored approval.
+                        var fresh = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false);
                         if (fresh is not null)
                             (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, fresh, bookmarks: null, lockCt)
                                 .ConfigureAwait(false);

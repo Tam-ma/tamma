@@ -160,8 +160,9 @@ public sealed class BrainCellSeatEraser(
             var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = ids }, effectiveCt).ConfigureAwait(false);
             if (claimFence is InMemoryRunClaimFence)
             {
+                var deletedIds = ids.ToHashSet(StringComparer.Ordinal);
                 foreach (var h in held)
-                    if (h.Lease is { } l)
+                    if (h.Lease is { } l && deletedIds.Contains(l.InstanceId))
                         await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
             }
             return deleted;

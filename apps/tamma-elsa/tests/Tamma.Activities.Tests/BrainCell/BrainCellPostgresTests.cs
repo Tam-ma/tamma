@@ -1725,6 +1725,229 @@ public class BrainCellPostgresTests
         });
     }
 
+    // ── (14) Round 7 Point 1: concurrent AcquireAsync sees claim committed while blocked on row lock ──
+
+    [Test]
+    public async Task AcquireAsync_returns_claim_committed_by_concurrent_transaction_while_waiting_on_row_lock()
+    {
+        var adminConnStr = RequireConnStr();
+        var caller = CallerFor(CellPool.Desktop);
+
+        await WithIsolatedDatabaseAsync(adminConnStr, "r7epq", async isoConnStr =>
+        {
+            var (sp, hosted, fence) = await BuildPgHostAsync(isoConnStr, CellPool.Desktop);
+            try
+            {
+                InternalCellDirectiveResponse s0;
+                using (var scope = sp.CreateScope())
+                {
+                    s0 = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = "run-r7-epq",
+                        Caller = caller,
+                        WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                        Issue = new IssueContext { Title = "EPQ acquire", Summary = string.Empty, Labels = new() { "tamma:chore" }, Language = "csharp" },
+                        ProtocolVersion = "v2",
+                    }, default)).Value!;
+                }
+
+                // Seed gen=1 with no claimed input yet.
+                var gen1 = (await fence.AcquireAsync(s0.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
+                gen1.Generation.Should().Be(1);
+                gen1.PreviousClaimedBookmarkId.Should().BeNull();
+
+                const string expectedBm = "bm-approve-r7";
+                const string expectedInput = """{"brainCellHumanChoice":"approve"}""";
+
+                // Connection A holds an open transaction that writes the approval claim (not yet committed).
+                await using var connA = new NpgsqlConnection(isoConnStr);
+                await connA.OpenAsync();
+                await using var txA = await connA.BeginTransactionAsync();
+                await using (var updA = new NpgsqlCommand("""
+                    UPDATE "Elsa"."tamma_brain_run_claims"
+                    SET claimed_bookmark_id = @bm,
+                        claimed_input_json  = @input,
+                        updated_at          = NOW()
+                    WHERE instance_id = @id AND generation = 1;
+                    """, connA, txA))
+                {
+                    updA.Parameters.AddWithValue("bm", expectedBm);
+                    updA.Parameters.AddWithValue("input", expectedInput);
+                    updA.Parameters.AddWithValue("id", s0.ElsaInstanceId);
+                    (await updA.ExecuteNonQueryAsync()).Should().Be(1);
+                }
+
+                // Connection B starts AcquireAsync BEFORE A commits -> B takes its statement snapshot
+                // and blocks on A's row lock in ON CONFLICT DO UPDATE.
+                var acqBTask = fence.AcquireAsync(s0.ElsaInstanceId, createIfMissing: false, CancellationToken.None);
+
+                // Wait deterministically until PostgreSQL reports B is actively blocked on the row lock.
+                await using var connObs = new NpgsqlConnection(isoConnStr);
+                await connObs.OpenAsync();
+                var waitDeadline = DateTimeOffset.UtcNow.AddSeconds(10);
+                long waiting = 0;
+                while (DateTimeOffset.UtcNow < waitDeadline)
+                {
+                    waiting = Convert.ToInt64(await ScalarAsync(connObs, """
+                        SELECT COUNT(*)
+                        FROM pg_stat_activity
+                        WHERE datname = current_database()
+                          AND pid <> pg_backend_pid()
+                          AND wait_event_type = 'Lock'
+                          AND query LIKE '%tamma_brain_run_claims%';
+                        """));
+                    if (waiting >= 1) break;
+                    await Task.Delay(25);
+                }
+                waiting.Should().BeGreaterThanOrEqualTo(1, "B's AcquireAsync must be blocked on A's row lock before A commits");
+
+                // Now A commits its approval claim; B wakes up via EvalPlanQual and MUST see A's committed claim!
+                await txA.CommitAsync();
+
+                var acqB = (await acqBTask.WaitAsync(TimeSpan.FromSeconds(10)))!;
+                acqB.Generation.Should().Be(2);
+                acqB.PreviousClaimedBookmarkId.Should().Be(expectedBm, "RETURNING must reflect A's newly committed claim, not an older CTE snapshot");
+                acqB.PreviousClaimedInputJson.Should().Be(expectedInput);
+            }
+            finally
+            {
+                await StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    // ── (15) Round 7 Point 4 + null WorkflowState save keeps stored claim ──
+
+    [Test]
+    public async Task Deleting_one_instance_under_multiple_held_leases_clears_only_the_deleted_instance_claim()
+    {
+        var adminConnStr = RequireConnStr();
+        var caller = CallerFor(CellPool.Desktop);
+
+        await WithIsolatedDatabaseAsync(adminConnStr, "r7del", async isoConnStr =>
+        {
+            var (sp, hosted, fence) = await BuildPgHostAsync(isoConnStr, CellPool.Desktop);
+            try
+            {
+                InternalCellDirectiveResponse runA, runB;
+                WorkflowInstance loadedB;
+                using (var scope = sp.CreateScope())
+                {
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    runA = (await bridge.StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = "run-r7-del-a",
+                        Caller = caller,
+                        WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                        Issue = new IssueContext { Title = "Del A", Summary = string.Empty, Labels = new() { "tamma:chore" }, Language = "csharp" },
+                        ProtocolVersion = "v2",
+                    }, default)).Value!;
+                    runB = (await bridge.StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = "run-r7-del-b",
+                        Caller = caller,
+                        WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                        Issue = new IssueContext { Title = "Del B", Summary = string.Empty, Labels = new() { "tamma:chore" }, Language = "csharp" },
+                        ProtocolVersion = "v2",
+                    }, default)).Value!;
+                    loadedB = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                        .FindAsync(new WorkflowInstanceFilter { Id = runB.ElsaInstanceId }))!;
+                }
+
+                // Store claimed inputs on both runA and runB.
+                var acqA = (await fence.AcquireAsync(runA.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
+                var acqB = (await fence.AcquireAsync(runB.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
+                (await fence.TryClaimBookmarkAsync(runA.ElsaInstanceId, acqA.Generation, runA.BookmarkToken, """{"k":"a"}""", false, null, CancellationToken.None))
+                    .Outcome.Should().Be(BookmarkClaimOutcome.ClaimedFresh);
+                (await fence.TryClaimBookmarkAsync(runB.ElsaInstanceId, acqB.Generation, runB.BookmarkToken, """{"k":"b"}""", false, null, CancellationToken.None))
+                    .Outcome.Should().Be(BookmarkClaimOutcome.ClaimedFresh);
+
+                // Saving a WorkflowInstance with WorkflowState == null (unknown live bookmarks) under a valid lease
+                // must NOT throw NullReferenceException and must NOT clear the stored claim input on either the
+                // parent lease or the null-state instance's own lease!
+                var nullStateId = "null-state-" + Guid.NewGuid().ToString("N")[..12];
+                using (WorkflowRunClaimContext.Push(new RunClaimLease(runB.ElsaInstanceId, acqB.Generation, CancellationToken.None, fence)))
+                {
+                    using var scope = sp.CreateScope();
+                    await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(new WorkflowInstance
+                    {
+                        Id = nullStateId,
+                        DefinitionId = DesktopCyclePolicy.ChildWorkflowId,
+                        DefinitionVersionId = loadedB.DefinitionVersionId,
+                        ParentWorkflowInstanceId = runB.ElsaInstanceId,
+                        Status = WorkflowStatus.Running,
+                        SubStatus = WorkflowSubStatus.Suspended,
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                    }, CancellationToken.None);
+                }
+                var acqNull = (await fence.AcquireAsync(nullStateId, createIfMissing: false, CancellationToken.None))!;
+                (await fence.TryClaimBookmarkAsync(nullStateId, acqNull.Generation, "bm-null-state", """{"k":"null"}""", true, null, CancellationToken.None))
+                    .Outcome.Should().Be(BookmarkClaimOutcome.ClaimedUnclaimedRecovery);
+                using (WorkflowRunClaimContext.Push(new RunClaimLease(nullStateId, acqNull.Generation, CancellationToken.None, fence)))
+                {
+                    using var scope = sp.CreateScope();
+                    await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(new WorkflowInstance
+                    {
+                        Id = nullStateId,
+                        DefinitionId = DesktopCyclePolicy.ChildWorkflowId,
+                        DefinitionVersionId = loadedB.DefinitionVersionId,
+                        ParentWorkflowInstanceId = runB.ElsaInstanceId,
+                        Status = WorkflowStatus.Running,
+                        SubStatus = WorkflowSubStatus.Suspended,
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                    }, CancellationToken.None);
+                }
+
+                await using (var conn = new NpgsqlConnection(isoConnStr))
+                {
+                    await conn.OpenAsync();
+                    ((string?)await ScalarAsync(conn,
+                        """SELECT claimed_input_json FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""",
+                        ("id", runB.ElsaInstanceId))).Should().Be("""{"k":"b"}""",
+                        "saving a child with null WorkflowState must keep parent's stored claim intact");
+                    ((string?)await ScalarAsync(conn,
+                        """SELECT claimed_input_json FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""",
+                        ("id", nullStateId))).Should().Be("""{"k":"null"}""",
+                        "saving an instance with null WorkflowState under its own lease must keep its stored claim intact");
+                }
+
+                // Hold BOTH leases simultaneously, delete ONLY runA -> only runA's claim is cleared; runB's stays!
+                using (WorkflowRunClaimContext.Push(new RunClaimLease(runB.ElsaInstanceId, acqB.Generation, CancellationToken.None, fence)))
+                using (WorkflowRunClaimContext.Push(new RunClaimLease(runA.ElsaInstanceId, acqA.Generation, CancellationToken.None, fence)))
+                {
+                    using var scope = sp.CreateScope();
+                    var deleted = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                        .DeleteAsync(new WorkflowInstanceFilter { Id = runA.ElsaInstanceId }, CancellationToken.None);
+                    deleted.Should().Be(1);
+                }
+
+                await using (var conn = new NpgsqlConnection(isoConnStr))
+                {
+                    await conn.OpenAsync();
+                    var inputA = await ScalarAsync(conn,
+                        """SELECT claimed_input_json FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""",
+                        ("id", runA.ElsaInstanceId));
+                    var inputB = await ScalarAsync(conn,
+                        """SELECT claimed_input_json FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""",
+                        ("id", runB.ElsaInstanceId));
+                    var bmB = await ScalarAsync(conn,
+                        """SELECT claimed_bookmark_id FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""",
+                        ("id", runB.ElsaInstanceId));
+
+                    (inputA is null or DBNull).Should().BeTrue("deleted instance's stored claim must be cleared");
+                    inputB.Should().Be("""{"k":"b"}""", "non-deleted held instance's stored claim must NOT be cleared");
+                    bmB.Should().Be(runB.BookmarkToken);
+                }
+            }
+            finally
+            {
+                await StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────
 
     private static Process StartWorkerProcess(string connStr, string cmd, string args)

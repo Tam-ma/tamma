@@ -10,6 +10,8 @@ using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
+using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.State;
 using FluentAssertions;
 using Medallion.Threading;
 using Microsoft.EntityFrameworkCore;
@@ -2212,6 +2214,277 @@ public class BrainCellResumeAfterKillTests
         attempts.Should().BeGreaterThanOrEqualTo(16);
     }
 
+    // ── (14) Round 7 Points 2 & 3: timer ExportStateAsync failure retry & start replay before EndDisputesAsync ──
+
+    [Test]
+    public async Task Timer_export_failure_retries_via_scheduler_and_stored_approval_counts()
+    {
+        var fence = new InMemoryRunClaimFence();
+        var failNextExport = false;
+        var exportFailures = 0;
+
+        await using var sp = await BuildCodedCellAsync(
+            customize: services =>
+            {
+                services.AddSingleton<IRunClaimFence>(fence);
+                var schedDesc = services.Last(d => d.ServiceType == typeof(IScheduler));
+                services.Remove(schedDesc);
+                services.AddSingleton<IScheduler>(s => new SingleFireScheduler(
+                    s.GetRequiredService<IServiceScopeFactory>(),
+                    s.GetRequiredService<ICronParser>(),
+                    s.GetRequiredService<TimeProvider>(),
+                    NullLogger<SingleFireScheduler>.Instance) { RetryDelay = TimeSpan.FromMilliseconds(25) });
+            },
+            wrapInnerRuntime: inner => new FailOnceExportWorkflowRuntime(inner, () =>
+            {
+                if (!failNextExport) return false;
+                failNextExport = false;
+                Interlocked.Increment(ref exportFailures);
+                return true;
+            }));
+
+        var caller = Caller(Pool);
+        InternalCellDirectiveResponse wait;
+        using (var scope = sp.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var start = (await bridge.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-r7-export-fail",
+                Caller = caller,
+                WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                Issue = new IssueContext
+                {
+                    Title = "Timer export failure retry",
+                    Summary = string.Empty,
+                    Labels = new() { "plan-approval", "wait-timeout:1", "tamma:chore" },
+                    Language = "csharp",
+                },
+                ProtocolVersion = "v2",
+            }, default)).Value!;
+            wait = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-r7-export-fail",
+                Caller = caller,
+                ElsaInstanceId = start.ElsaInstanceId,
+                BookmarkToken = start.BookmarkToken,
+                StepSeq = 1,
+                StageId = "plan",
+                Receipt = ValidReceipt(),
+            }, default)).Value!;
+        }
+        var humanWait = wait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+        // Snapshot committed state before claim, accept "approve" in time, abort after claim (simulating kill before save).
+        string preFailJson;
+        using (var scope = sp.CreateScope())
+        {
+            var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = wait.ElsaInstanceId }))!;
+            preFailJson = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Serialize(inst.WorkflowState);
+        }
+        using (var scope = sp.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("simulated kill after claim");
+            await FluentActions.Awaiting(() => bridge.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run-r7-export-fail",
+                Caller = caller,
+                ElsaInstanceId = wait.ElsaInstanceId,
+                BookmarkToken = wait.BookmarkToken,
+                WaitId = humanWait.WaitId,
+                Choice = "approve",
+                AnsweredBy = AnsweredBy.User,
+            }, default)).Should().ThrowAsync<InvalidOperationException>();
+        }
+        using (var scope = sp.CreateScope())
+        {
+            var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var inst = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = wait.ElsaInstanceId }))!;
+            inst.WorkflowState = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Deserialize(preFailJson);
+            await instStore.SaveAsync(inst);
+        }
+
+        // Arm a one-shot ExportStateAsync failure right before the DelayFor timer fires:
+        // attempt #1 must propagate the exception so SingleFireScheduler retries it (NOT skip StoredClaimFinisher and expire),
+        // and attempt #2 must finish the stored timely approval!
+        failNextExport = true;
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        while (DateTimeOffset.UtcNow < deadline && fence.HasStoredInput(wait.ElsaInstanceId))
+            await Task.Delay(25);
+
+        Volatile.Read(ref exportFailures).Should().Be(1, "the first timer fire must hit the transient ExportStateAsync failure and propagate it");
+        fence.HasStoredInput(wait.ElsaInstanceId).Should().BeFalse("SingleFireScheduler retry must finish the stored approval");
+
+        using (var scope = sp.CreateScope())
+        {
+            var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = wait.ElsaInstanceId }))!;
+            inst.Status.Should().Be(WorkflowStatus.Running, "stored approval must win, not expire");
+            var dir = DesktopStepMailbox.Read(inst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty]);
+            dir!.Kind.Should().Be(DesktopDirectiveKinds.Execute);
+            dir.StageId.Should().Be("implement");
+        }
+        var events = await EventsOfSpAsync(sp, wait.ElsaInstanceId);
+        events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.Resumed && e.Choice == "approve");
+        events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
+    }
+
+    [Test]
+    public async Task Accepted_abort_killed_before_save_then_start_replay_without_dispute_support_ends_run()
+    {
+        var fence = new InMemoryRunClaimFence();
+        await using var sp = await BuildCodedCellAsync(services => services.AddSingleton<IRunClaimFence>(fence));
+        var caller = Caller(Pool);
+        const string runId = "run-r7-abort-dispute";
+        var redSha = new string('1', 64);
+        var editedSha = new string('2', 64);
+        var evidenceSha = new string('e', 64);
+        var withDispute = new List<string> { BrainCellCapabilities.RedTestsEdited, BrainCellCapabilities.RefusalDispute };
+        var withoutDispute = new List<string> { BrainCellCapabilities.RedTestsEdited };
+        var runCtx = new RunContext { DeviceId = "dev-r7", ThreadId = "thr-r7", ProjectId = "prj-r7", Origin = RunOrigin.Chat };
+
+        static List<CodingCheck> ChecksFor(string stage)
+            => DesktopCodingPolicy.RequiredChecks(stage)
+                .Select(id => new CodingCheck { Id = id, Status = DesktopCodingPolicy.StatusDone, Evidence = $"ok:{id}" }).ToList();
+
+        InternalCellDirectiveResponse asked;
+        using (var scope = sp.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var r = (await bridge.StartAsync(new InternalCellStartRequest
+            {
+                RunId = runId,
+                Caller = caller,
+                WorkflowId = DesktopCodingPolicy.WorkflowId,
+                Issue = new IssueContext { Title = "Abort before dispute off", Summary = "s", Labels = new(), Language = "csharp" },
+                ProtocolVersion = "v2",
+                RunContext = runCtx,
+                Capabilities = withDispute,
+            }, default)).Value!;
+
+            r = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId, Caller = caller, ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+                StepSeq = 1, StageId = DesktopCodingPolicy.Design, Capabilities = withDispute,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Coding = new CodingReceipt { Checks = ChecksFor(DesktopCodingPolicy.Design) } },
+            }, default)).Value!;
+
+            r = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId, Caller = caller, ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+                StepSeq = 2, StageId = DesktopCodingPolicy.Red, Capabilities = withDispute,
+                Receipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded, TestsPassed = false,
+                    Documents = new() { new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = new string('d', 64), ByteLen = 10 } },
+                    Coding = new CodingReceipt
+                    {
+                        Checks = ChecksFor(DesktopCodingPolicy.Red), TestsWritten = 3, TestsFailed = 3,
+                        FailReason = DesktopCodingPolicy.FailAssertion, RedTestsSha256 = redSha,
+                    },
+                },
+            }, default)).Value!;
+
+            r = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId, Caller = caller, ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+                StepSeq = 3, StageId = DesktopCodingPolicy.Green, Capabilities = withDispute,
+                Receipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded, TestsPassed = true,
+                    Coding = new CodingReceipt
+                    {
+                        Checks = ChecksFor(DesktopCodingPolicy.Green), RedTestsSha256 = editedSha,
+                        ChangeSha256 = new string('c', 64), MeasuredSeq = 10,
+                    },
+                },
+            }, default)).Value!;
+
+            var refusalId = ((InternalCellDecision.Execute)r.Decision).Step.Refusal!.RefusalId;
+            asked = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId, Caller = caller, ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+                StepSeq = 4, StageId = DesktopCodingPolicy.Green, Capabilities = withDispute,
+                Receipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.NeedsRevision, Notes = "dispute",
+                    Dispute = new RefusalDispute
+                    {
+                        RefusalId = refusalId, DisputeId = "disp-r7", ClaimCode = "not_edited",
+                        EvidenceSha256 = evidenceSha, EvidenceCount = 1,
+                    },
+                    Verification = new RefusalVerification
+                    {
+                        RefusalId = refusalId, DisputeId = "disp-r7", Verdict = DesktopRefusals.Upheld,
+                        Facts = new() { new RefusalFact { Code = DesktopRefusals.BlobDiffers } },
+                        MeasuredSeq = 20, EvidenceSha256 = evidenceSha,
+                        AllowedOutcomes = new() { DesktopRefusals.RefusalAgreed, DesktopRefusals.Unsettled },
+                    },
+                    Coding = new CodingReceipt { ChangeSha256 = new string('c', 64) },
+                },
+            }, default)).Value!;
+        }
+
+        var disputeWait = asked.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        disputeWait.ReasonCode.Should().Be(DesktopCodingPolicy.RefusalDisputed);
+
+        // Snapshot committed state, accept "abort", abort after claim (simulating kill before save), restore state.
+        string preAbortJson;
+        using (var scope = sp.CreateScope())
+        {
+            var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = asked.ElsaInstanceId }))!;
+            preAbortJson = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Serialize(inst.WorkflowState);
+        }
+        using (var scope = sp.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("simulated kill after abort claim");
+            await FluentActions.Awaiting(() => bridge.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = runId, Caller = caller, ElsaInstanceId = asked.ElsaInstanceId, BookmarkToken = asked.BookmarkToken,
+                WaitId = disputeWait.WaitId, Choice = "abort", AnsweredBy = AnsweredBy.User, Capabilities = withDispute,
+            }, default)).Should().ThrowAsync<InvalidOperationException>();
+        }
+        using (var scope = sp.CreateScope())
+        {
+            var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var inst = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = asked.ElsaInstanceId }))!;
+            inst.WorkflowState = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Deserialize(preAbortJson);
+            await instStore.SaveAsync(inst);
+        }
+        fence.HasStoredInput(asked.ElsaInstanceId).Should().BeTrue();
+
+        // Start replay WITHOUT refusal_dispute capability: EndDisputesAsync MUST finish the stored "abort"
+        // BEFORE turning dispute support off, so the run ends as Escalate(refusal_disputed) instead of retrying!
+        using (var scope = sp.CreateScope())
+        {
+            var replay = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().StartAsync(new InternalCellStartRequest
+            {
+                RunId = runId,
+                Caller = caller,
+                WorkflowId = DesktopCodingPolicy.WorkflowId,
+                Issue = new IssueContext { Title = "Abort before dispute off", Summary = "s", Labels = new(), Language = "csharp" },
+                ProtocolVersion = "v2",
+                RunContext = runCtx,
+                Capabilities = withoutDispute,
+            }, default);
+            replay.Ok.Should().BeTrue($"{replay.StatusCode} {replay.Error}");
+            replay.Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
+                .Which.Directive.ReasonCode.Should().Be(DesktopCodingPolicy.RefusalDisputed);
+        }
+
+        fence.HasStoredInput(asked.ElsaInstanceId).Should().BeFalse();
+        using (var scope = sp.CreateScope())
+        {
+            var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = asked.ElsaInstanceId }))!;
+            inst.Status.Should().Be(WorkflowStatus.Finished, "accepted abort must end the run rather than becoming a retry");
+        }
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────
 
     private static StepReceipt ValidReceipt(bool? testsPassed = null, bool? lintPassed = null) => new()
@@ -2231,7 +2504,8 @@ public class BrainCellResumeAfterKillTests
     }
 
     private static async Task<ServiceProvider> BuildCodedCellAsync(
-        Action<IServiceCollection>? customize = null, bool enableEventPersistence = false)
+        Action<IServiceCollection>? customize = null, bool enableEventPersistence = false,
+        Func<IWorkflowRuntime, IWorkflowRuntime>? wrapInnerRuntime = null)
     {
         IServiceCollection services = new ServiceCollection();
         services.AddLogging();
@@ -2249,7 +2523,7 @@ public class BrainCellResumeAfterKillTests
             if (enableEventPersistence) elsa.UseWorkflows(w => w.UseTammaEventPersistence());
         });
         services.AddSingleFireScheduler();
-        WrapRuntimeWithDistributedLock(services);
+        WrapRuntimeWithDistributedLock(services, wrapInnerRuntime);
         services.AddSingleton(new BrainCellOptions
         {
             Enabled = true, Pool = Pool, CellId = "coded-fanout-cell",
@@ -2265,7 +2539,8 @@ public class BrainCellResumeAfterKillTests
         return sp;
     }
 
-    private static void WrapRuntimeWithDistributedLock(IServiceCollection services)
+    private static void WrapRuntimeWithDistributedLock(
+        IServiceCollection services, Func<IWorkflowRuntime, IWorkflowRuntime>? wrapInnerRuntime = null)
     {
         var runtimeDesc = services.Last(d => d.ServiceType == typeof(IWorkflowRuntime));
         services.Remove(runtimeDesc);
@@ -2280,6 +2555,8 @@ public class BrainCellResumeAfterKillTests
                     { ImplementationType: { } t } => (IWorkflowRuntime)ActivatorUtilities.CreateInstance(sp, t),
                     _ => throw new InvalidOperationException(),
                 };
+                if (wrapInnerRuntime is not null)
+                    inner = wrapInnerRuntime(inner);
                 return new DistributedLockingWorkflowRuntime(
                     inner,
                     sp.GetService<IDistributedLockProvider>(),
@@ -2290,6 +2567,47 @@ public class BrainCellResumeAfterKillTests
             },
             runtimeDesc.Lifetime));
     }
+
+#pragma warning disable CS0618
+    private sealed class FailOnceExportWorkflowRuntime(IWorkflowRuntime inner, Func<bool> shouldFailExport) : IWorkflowRuntime
+    {
+        public async ValueTask<IWorkflowClient> CreateClientAsync(CancellationToken cancellationToken = default)
+            => new Client(await inner.CreateClientAsync(cancellationToken).ConfigureAwait(false), shouldFailExport);
+
+        public async ValueTask<IWorkflowClient> CreateClientAsync(string? workflowInstanceId, CancellationToken cancellationToken = default)
+            => new Client(await inner.CreateClientAsync(workflowInstanceId, cancellationToken).ConfigureAwait(false), shouldFailExport);
+
+        public Task<CanStartWorkflowResult> CanStartWorkflowAsync(string definitionId, Elsa.Workflows.Runtime.Parameters.StartWorkflowRuntimeParams? options = null) => inner.CanStartWorkflowAsync(definitionId, options);
+        public Task<WorkflowExecutionResult> StartWorkflowAsync(string definitionId, Elsa.Workflows.Runtime.Parameters.StartWorkflowRuntimeParams? options = null) => inner.StartWorkflowAsync(definitionId, options);
+        public Task<ICollection<WorkflowExecutionResult>> StartWorkflowsAsync(string activityTypeName, object bookmarkPayload, Elsa.Workflows.Runtime.Options.TriggerWorkflowsOptions? options = null) => inner.StartWorkflowsAsync(activityTypeName, bookmarkPayload, options);
+        public Task<WorkflowExecutionResult?> TryStartWorkflowAsync(string definitionId, Elsa.Workflows.Runtime.Parameters.StartWorkflowRuntimeParams? options = null) => inner.TryStartWorkflowAsync(definitionId, options);
+        public Task<WorkflowExecutionResult?> ResumeWorkflowAsync(string workflowInstanceId, Elsa.Workflows.Runtime.Parameters.ResumeWorkflowRuntimeParams? options = null) => inner.ResumeWorkflowAsync(workflowInstanceId, options);
+        public Task<ICollection<WorkflowExecutionResult>> ResumeWorkflowsAsync(string activityTypeName, object bookmarkPayload, Elsa.Workflows.Runtime.Options.TriggerWorkflowsOptions? options = null) => inner.ResumeWorkflowsAsync(activityTypeName, bookmarkPayload, options);
+        public Task<Elsa.Workflows.Runtime.Results.TriggerWorkflowsResult> TriggerWorkflowsAsync(string activityTypeName, object bookmarkPayload, Elsa.Workflows.Runtime.Options.TriggerWorkflowsOptions? options = null) => inner.TriggerWorkflowsAsync(activityTypeName, bookmarkPayload, options);
+        public Task<WorkflowExecutionResult> ExecuteWorkflowAsync(Elsa.Workflows.Runtime.Matches.WorkflowMatch match, Elsa.Workflows.Runtime.Params.ExecuteWorkflowParams? options = null) => inner.ExecuteWorkflowAsync(match, options);
+        public Task<Elsa.Workflows.Runtime.Results.CancellationResult> CancelWorkflowAsync(string workflowInstanceId, CancellationToken cancellationToken = default) => inner.CancelWorkflowAsync(workflowInstanceId, cancellationToken);
+        public Task<IEnumerable<Elsa.Workflows.Runtime.Matches.WorkflowMatch>> FindWorkflowsAsync(Elsa.Workflows.Runtime.Filters.WorkflowsFilter filter, CancellationToken cancellationToken = default) => inner.FindWorkflowsAsync(filter, cancellationToken);
+        public Task<WorkflowState?> ExportWorkflowStateAsync(string workflowInstanceId, CancellationToken cancellationToken = default) => inner.ExportWorkflowStateAsync(workflowInstanceId, cancellationToken);
+        public Task ImportWorkflowStateAsync(WorkflowState workflowState, CancellationToken cancellationToken = default) => inner.ImportWorkflowStateAsync(workflowState, cancellationToken);
+        public Task UpdateBookmarkAsync(StoredBookmark bookmark, CancellationToken cancellationToken = default) => inner.UpdateBookmarkAsync(bookmark, cancellationToken);
+        public Task<long> CountRunningWorkflowsAsync(Elsa.Workflows.Runtime.Requests.CountRunningWorkflowsRequest request, CancellationToken cancellationToken = default) => inner.CountRunningWorkflowsAsync(request, cancellationToken);
+
+        private sealed class Client(IWorkflowClient inner, Func<bool> shouldFailExport) : IWorkflowClient
+        {
+            public string WorkflowInstanceId => inner.WorkflowInstanceId;
+            public Task<CreateWorkflowInstanceResponse> CreateInstanceAsync(CreateWorkflowInstanceRequest request, CancellationToken cancellationToken = default) => inner.CreateInstanceAsync(request, cancellationToken);
+            public Task<RunWorkflowInstanceResponse> RunInstanceAsync(RunWorkflowInstanceRequest request, CancellationToken cancellationToken = default) => inner.RunInstanceAsync(request, cancellationToken);
+            public Task<RunWorkflowInstanceResponse> CreateAndRunInstanceAsync(CreateAndRunWorkflowInstanceRequest request, CancellationToken cancellationToken = default) => inner.CreateAndRunInstanceAsync(request, cancellationToken);
+            public Task CancelAsync(CancellationToken cancellationToken = default) => inner.CancelAsync(cancellationToken);
+            public Task<WorkflowState> ExportStateAsync(CancellationToken cancellationToken = default)
+                => shouldFailExport()
+                    ? Task.FromException<WorkflowState>(new InvalidOperationException("transient export failure"))
+                    : inner.ExportStateAsync(cancellationToken);
+            public Task<bool> InstanceExistsAsync(CancellationToken cancellationToken = default) => inner.InstanceExistsAsync(cancellationToken);
+            public Task ImportStateAsync(WorkflowState workflowState, CancellationToken cancellationToken = default) => inner.ImportStateAsync(workflowState, cancellationToken);
+        }
+    }
+#pragma warning restore CS0618
 
     private sealed class MutableClock(DateTimeOffset start) : TimeProvider
     {

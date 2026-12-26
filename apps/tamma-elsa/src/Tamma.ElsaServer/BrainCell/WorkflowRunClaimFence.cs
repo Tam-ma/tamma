@@ -376,6 +376,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _storeClaimInputSql;
     private readonly string _clearClaimSql;
     private readonly string _clearConsumedClaimSql;
+    private readonly string _clearDeletedClaimsSql;
     private readonly string _checkSql;
     private readonly string _lockCheckSql;
     private readonly string _pruneSql;
@@ -398,47 +399,28 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
         // Never create a claim row for an unknown instance id: only upsert when the instance
         // exists in Elsa's WorkflowInstances table or already has a tombstone row in claims.
+        // Return directly from RETURNING (no separate CTE) so if a competing owner commits a
+        // claimed_bookmark_id/claimed_input_json while we wait on the row lock, PostgreSQL's
+        // EvalPlanQual returns the newly committed values instead of an older statement snapshot.
         _acquireExistingSql = $"""
-            WITH prev AS (
-                SELECT claimed_bookmark_id, claimed_input_json
-                FROM {_qualifiedTable}
-                WHERE instance_id = @id
-            ),
-            upserted AS (
-                INSERT INTO {_qualifiedTable} (instance_id, generation, updated_at)
-                SELECT @id, 1, NOW()
-                WHERE EXISTS (SELECT 1 FROM {_instancesTable} WHERE "Id" = @id)
-                   OR EXISTS (SELECT 1 FROM {_qualifiedTable} WHERE instance_id = @id)
-                ON CONFLICT (instance_id) DO UPDATE
-                SET generation = {_qualifiedTable}.generation + 1,
-                    updated_at = NOW()
-                RETURNING generation
-            )
-            SELECT upserted.generation,
-                   (SELECT claimed_bookmark_id FROM prev),
-                   (SELECT claimed_input_json FROM prev)
-            FROM upserted;
+            INSERT INTO {_qualifiedTable} (instance_id, generation, updated_at)
+            SELECT @id, 1, NOW()
+            WHERE EXISTS (SELECT 1 FROM {_instancesTable} WHERE "Id" = @id)
+               OR EXISTS (SELECT 1 FROM {_qualifiedTable} WHERE instance_id = @id)
+            ON CONFLICT (instance_id) DO UPDATE
+            SET generation = {_qualifiedTable}.generation + 1,
+                updated_at = NOW()
+            RETURNING generation, claimed_bookmark_id, claimed_input_json;
             """;
 
         // Used only when creating a brand-new cell-generated instance id (CreateAndRunInstanceAsync).
         _acquireCreateSql = $"""
-            WITH prev AS (
-                SELECT claimed_bookmark_id, claimed_input_json
-                FROM {_qualifiedTable}
-                WHERE instance_id = @id
-            ),
-            upserted AS (
-                INSERT INTO {_qualifiedTable} (instance_id, generation, updated_at)
-                VALUES (@id, 1, NOW())
-                ON CONFLICT (instance_id) DO UPDATE
-                SET generation = {_qualifiedTable}.generation + 1,
-                    updated_at = NOW()
-                RETURNING generation
-            )
-            SELECT upserted.generation,
-                   (SELECT claimed_bookmark_id FROM prev),
-                   (SELECT claimed_input_json FROM prev)
-            FROM upserted;
+            INSERT INTO {_qualifiedTable} (instance_id, generation, updated_at)
+            VALUES (@id, 1, NOW())
+            ON CONFLICT (instance_id) DO UPDATE
+            SET generation = {_qualifiedTable}.generation + 1,
+                updated_at = NOW()
+            RETURNING generation, claimed_bookmark_id, claimed_input_json;
             """;
 
         _lockSingleClaimSql = $"""
@@ -489,6 +471,18 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             WHERE instance_id = @id
               AND claimed_bookmark_id IS NOT NULL
               AND NOT (claimed_bookmark_id = ANY(@liveBms));
+            """;
+
+        _clearDeletedClaimsSql = $"""
+            UPDATE {_qualifiedTable} c
+            SET claimed_bookmark_id = NULL,
+                claimed_input_json  = NULL,
+                updated_at          = NOW()
+            WHERE c.instance_id = ANY(@ids)
+              AND c.claimed_bookmark_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM {_instancesTable} w WHERE w."Id" = c.instance_id
+              );
             """;
 
         _checkSql = $"""
@@ -896,6 +890,30 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         }
     }
 
+    internal static async Task ClearClaimsForDeletedInstancesAsync(
+        DbConnection connection, DbTransaction transaction, IReadOnlyList<RunClaimLease> leases, CancellationToken ct)
+    {
+        if (leases.Count == 0 || connection is not NpgsqlConnection npgsqlConn || transaction is not NpgsqlTransaction npgsqlTx)
+            return;
+        var ids = leases.Select(l => l.InstanceId).Distinct(StringComparer.Ordinal).ToArray();
+        var pgFence = leases.Select(l => l.Fence).OfType<PostgresRunClaimFence>().FirstOrDefault();
+        var sql = pgFence?._clearDeletedClaimsSql
+            ?? $"""
+                UPDATE "{DefaultSchema}"."{TableName}" c
+                SET claimed_bookmark_id = NULL,
+                    claimed_input_json  = NULL,
+                    updated_at          = NOW()
+                WHERE c.instance_id = ANY(@ids)
+                  AND c.claimed_bookmark_id IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM "{DefaultSchema}"."WorkflowInstances" w WHERE w."Id" = c.instance_id
+                  );
+                """;
+        await using var cmd = new NpgsqlCommand(sql, npgsqlConn, npgsqlTx);
+        cmd.Parameters.AddWithValue("ids", ids);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
     internal static void VerifyInTransactionSync(
         DbConnection connection, DbTransaction transaction, IReadOnlyList<RunClaimLease> leases,
         IReadOnlyDictionary<string, string[]>? liveBookmarksByInstance = null)
@@ -1034,11 +1052,19 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
         {
             if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted))
                 continue;
-            liveBookmarksByInstance ??= new Dictionary<string, string[]>(StringComparer.Ordinal);
-            var live = entry.State == EntityState.Deleted || entry.Entity.Status == WorkflowStatus.Finished
-                ? Array.Empty<string>()
-                : entry.Entity.WorkflowState.Bookmarks.Select(b => b.Id).ToArray();
-            liveBookmarksByInstance[entry.Entity.Id] = live;
+            if (entry.State == EntityState.Deleted || entry.Entity.Status == WorkflowStatus.Finished)
+            {
+                liveBookmarksByInstance ??= new Dictionary<string, string[]>(StringComparer.Ordinal);
+                liveBookmarksByInstance[entry.Entity.Id] = Array.Empty<string>();
+            }
+            else if (entry.Entity.WorkflowState?.Bookmarks is { } bookmarks)
+            {
+                liveBookmarksByInstance ??= new Dictionary<string, string[]>(StringComparer.Ordinal);
+                liveBookmarksByInstance[entry.Entity.Id] = bookmarks.Select(b => b.Id).ToArray();
+            }
+            // When WorkflowState is null (live bookmarks unknown), omit the instance from
+            // liveBookmarksByInstance so VerifyInTransactionAsync still enforces the generation
+            // lock without clearing any unfinished stored claim input.
         }
 
         IDbContextTransaction? owned = null;
@@ -1127,25 +1153,32 @@ public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
         if (conn.State != ConnectionState.Open)
             await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-        Dictionary<string, string[]>? clearClaims = IsWorkflowInstanceDelete(command.CommandText)
-            ? leases.Select(l => l.InstanceId).Distinct(StringComparer.Ordinal)
-                .ToDictionary(id => id, _ => Array.Empty<string>(), StringComparer.Ordinal)
-            : null;
+        var isInstanceDelete = IsWorkflowInstanceDelete(command.CommandText);
 
         if (command.Transaction is not null)
         {
-            await PostgresRunClaimFence.VerifyInTransactionAsync(conn, command.Transaction, leases, cancellationToken, clearClaims)
+            await PostgresRunClaimFence.VerifyInTransactionAsync(conn, command.Transaction, leases, cancellationToken)
                 .ConfigureAwait(false);
-            return result;
+            if (!isInstanceDelete)
+                return result;
+
+            var existingTxRows = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (existingTxRows > 0)
+                await PostgresRunClaimFence.ClearClaimsForDeletedInstancesAsync(conn, command.Transaction, leases, cancellationToken)
+                    .ConfigureAwait(false);
+            return InterceptionResult<int>.SuppressWithResult(existingTxRows);
         }
 
         await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await PostgresRunClaimFence.VerifyInTransactionAsync(conn, tx, leases, cancellationToken, clearClaims)
+            await PostgresRunClaimFence.VerifyInTransactionAsync(conn, tx, leases, cancellationToken)
                 .ConfigureAwait(false);
             command.Transaction = tx;
             var rows = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (isInstanceDelete && rows > 0)
+                await PostgresRunClaimFence.ClearClaimsForDeletedInstancesAsync(conn, tx, leases, cancellationToken)
+                    .ConfigureAwait(false);
             await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
             return InterceptionResult<int>.SuppressWithResult(rows);
         }
