@@ -21,7 +21,7 @@ namespace Tamma.Activities.Tests.BrainCell.RealKill;
 ///     <see cref="BrainFlowValidator"/> and <see cref="BrainFlowSubflows.Check"/> checks run by a
 ///     real <c>Tamma.ElsaServer</c> process when loading its kept flow set;
 /// (2) Every real-kill flow driver completes its full happy path in-memory against those exact
-///     kept flow files, so wiring or receipt faults fail locally in seconds without CI.
+///     kept flow files, verifying flow wiring and receipts locally in seconds.
 /// </summary>
 [TestFixture]
 public class RealKillFlowValidationTests

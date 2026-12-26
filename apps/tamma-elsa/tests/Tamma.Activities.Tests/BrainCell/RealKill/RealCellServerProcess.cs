@@ -186,6 +186,7 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         psi.Environment["TAMMA_BRAIN_CELL_ENABLE_FULL_V3"] = enableFullV3 ? "true" : "false";
         psi.Environment["TAMMA_BRAIN_CELL_RESUME_UNCLAIMED"] = resumeUnclaimed ? "true" : "false";
         psi.Environment["TAMMA_BRAIN_PACK_VERSION"] = "tamma-elsa@real-kill";
+        psi.Environment["TAMMA_LOCK_QUERY_COMMENTS"] = "true";
         // Warning and above only; never prints request/run bodies.
         psi.Environment["Serilog__MinimumLevel__Default"] = "Warning";
         psi.Environment["Serilog__MinimumLevel__Override__Microsoft"] = "Warning";

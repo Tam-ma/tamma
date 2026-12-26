@@ -141,10 +141,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     public static BrainFlowFile[] BuildAllTestFlows()
     {
         var list = new List<BrainFlowFile>();
-        // SampleFlows wires Init.waitTimeoutSeconds to a Variable expression because PrepareStep outputs
-        // waitTimeoutSeconds; BrainFlowValidator.FloorProblems requires safety-bounded inputs to be literals
-        // (or omitted so the policy uses its default). Strip non-literal waitTimeoutSeconds on Init so every
-        // sample coded flow passes the real server's BrainFlowValidator.
+        // Normalizes sample coded flow inputs for BrainFlowValidator.
         foreach (var sample in SampleFlowCell.Flows)
             list.Add(SanitizeInitSafetyInputs(sample));
 
@@ -936,9 +933,19 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         return (await cmd.ExecuteScalarAsync().ConfigureAwait(false)) as string;
     }
 
+    public static async Task CorruptInstanceDataAsync(string connStr, string instanceId, string rawData)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("""UPDATE "Elsa"."WorkflowInstances" SET "Data" = @data, "DataCompressionAlgorithm" = NULL WHERE "Id" = @id;""", conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        cmd.Parameters.AddWithValue("data", rawData);
+        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+    }
+
     /// <summary>
-    /// Simulates a run left stuck before claim fencing existed: adds an orphan bookmark row, deletes
-    /// the live bookmark row, and deletes the claim row so no stored fenced claim exists.
+    /// Prepares an unclaimed-recovery fixture: adds an orphan bookmark row and removes the live
+    /// bookmark and claim rows.
     /// </summary>
     public static async Task SimulateUnclaimedMissingBookmarkAsync(string connStr, string instanceId, string bookmarkId, string orphanId)
     {
@@ -1135,7 +1142,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         var targetKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(WorkflowInstanceLock.KeyForInstance(targetInstanceId));
         var targetHi = (long)unchecked((uint)(targetKey >> 32));
         var targetLo = (long)unchecked((uint)targetKey);
-        var keyPattern = $"%pg_try_advisory_lock%key:{targetKey.ToString(System.Globalization.CultureInfo.InvariantCulture)}%";
+        var keyPattern = $"%pg_try_advisory_lock(% /* key:{targetKey.ToString(System.Globalization.CultureInfo.InvariantCulture)} */";
 
         long? parentHi = null;
         long? parentLo = null;

@@ -1004,4 +1004,112 @@ public class UpgradeGateRealKillTests
             .Select(e => (e.ActionKey, e.ActionOutcome))
             .Should().Equal(new[] { ((string?)"push", (string?)"done") });
     }
+
+    // ── 11. Real two-process PostgreSQL list snapshot (/active and /open) ─
+
+    [Test]
+    public async Task ListSnapshot_TwoCells_ActiveAndOpenServeConsistentSnapshot()
+    {
+        await using var db = await _harness.CreateTestDbAsync("ug_2cell_ls");
+        var key = RealCellServerProcess.CreateTestCellKey();
+        const string runId = "rk-gate-two-cells-list";
+        const string otherRunId = "rk-gate-two-cells-other";
+
+        await using var serverA = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-list-a");
+        await using var serverB = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-list-b");
+        await serverA.WaitReadyAsync();
+        await serverB.WaitReadyAsync();
+
+        using var clientA = new SignedBridgeHttpClient(serverA);
+        using var clientB = new SignedBridgeHttpClient(serverB);
+
+        // Cell A starts a run and reaches its delivery step ("first_act": push).
+        var atPrep = await MustOk(clientA.StartAsync(StartCatalogRequest(
+            runId, PostgresKillHarness.CatalogDeliverPushThenPrFlowId, "t-ug-2ls", "calls_and_fill")));
+        var atPush = await MustOk(clientA.NextStepAsync(NextReq(GateCaller, runId, atPrep, "prep", WorkReceipt())));
+
+        // Hold Cell A's state save AFTER the durable bookmark claim commits in PostgreSQL.
+        await using (var trap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
+            db.ConnectionString, atPush.ElsaInstanceId))
+        {
+            var inflight = clientA.NextStepAsync(NextReq(GateCaller, runId, atPush, "first_act", ActionDoneReceipt()));
+            await trap.WaitUntilBlockedAsync(serverA);
+
+            // Cell B (a second OS process) lists /active and /open against the same PostgreSQL DB:
+            // the REPEATABLE READ READ ONLY snapshot observes the pending claim and hides first_act.
+            var activeDuring = await clientB.ActiveAsync(new InternalCellActiveRequest
+            {
+                Caller = GateCaller, DeviceId = "dev-rk-1", ThreadId = "t-ug-2ls",
+            });
+            activeDuring.Ok.Should().BeTrue(activeDuring.SafeSummary);
+            var listedDuring = activeDuring.Value!.Runs.Should().ContainSingle(r => r.RunId == runId).Subject;
+            listedDuring.Decision.Should().BeNull("second cell must hide a step with a committed claim");
+            listedDuring.DecisionUnreadable.Should().BeTrue();
+            listedDuring.DecisionUnreadableReason.Should().Be(UnreadableReason.NotReadable);
+
+            var openDuring = await clientB.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = GateCaller });
+            openDuring.Ok.Should().BeTrue(openDuring.SafeSummary);
+            var openListed = openDuring.Value!.Runs.Should().ContainSingle(r => r.RunId == runId).Subject;
+            openListed.WaitsForPerson.Should().BeFalse();
+
+            await trap.ReleaseAndDropAsync();
+            var advanced = await MustOk(inflight);
+            ExpectExecute(advanced, "second_act");
+        }
+
+        // After Cell A commits, Cell B observes the next stage cleanly with no unreadable marker.
+        var activeAfter = await clientB.ActiveAsync(new InternalCellActiveRequest
+        {
+            Caller = GateCaller, DeviceId = "dev-rk-1", ThreadId = "t-ug-2ls",
+        });
+        activeAfter.Ok.Should().BeTrue(activeAfter.SafeSummary);
+        var listedAfter = activeAfter.Value!.Runs.Should().ContainSingle(r => r.RunId == runId).Subject;
+        listedAfter.DecisionUnreadable.Should().BeNull();
+        listedAfter.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+            .Which.Step.StageId.Should().Be("second_act");
+        activeAfter.Value.More.Should().BeFalse();
+
+        // Corrupt a row belonging to another tenant: ignored by GateCaller's /active and /open (more=false).
+        var otherCaller = new InternalCaller
+        {
+            TenantId = "7d1f6a52-3a51-4a5e-9a52-0b8d1d1a7c99",
+            SeatId = "seat-rk-other",
+            SeatTier = SeatTier.Pro,
+            Pool = CellPool.Desktop,
+        };
+        var otherStart = new InternalCellStartRequest
+        {
+            RunId = otherRunId,
+            Caller = otherCaller,
+            WorkflowId = PostgresKillHarness.CatalogBasicFlowId,
+            Issue = new IssueContext { Title = "Real kill upgrade gate", Summary = string.Empty, Labels = new(), Language = "csharp" },
+            ProtocolVersion = "v3",
+            RunContext = new RunContext { DeviceId = "dev-rk-other", ThreadId = "t-ug-2ls-other", ProjectId = "proj-rk-other", Origin = RunOrigin.Chat },
+            Capabilities = new[] { BrainCellCapabilities.FullV3 }.ToList(),
+        };
+        var otherInst = await MustOk(clientA.StartAsync(otherStart));
+        await PostgresKillHarness.CorruptInstanceDataAsync(
+            db.ConnectionString, otherInst.ElsaInstanceId,
+            $"{{\"Tamma:BrainCell:TenantId\":\"{otherCaller.TenantId}\", truncated");
+
+        var activeWithOtherCorrupt = await clientB.ActiveAsync(new InternalCellActiveRequest
+        {
+            Caller = GateCaller, DeviceId = "dev-rk-1", ThreadId = "t-ug-2ls",
+        });
+        activeWithOtherCorrupt.Ok.Should().BeTrue(activeWithOtherCorrupt.SafeSummary);
+        activeWithOtherCorrupt.Value!.More.Should().BeFalse("unreadable row of another tenant must not set more=true");
+
+        // Corrupt GateCaller's own row: both /active and /open from Cell B set more=true.
+        await PostgresKillHarness.CorruptInstanceDataAsync(
+            db.ConnectionString, atPush.ElsaInstanceId,
+            $"{{\"Tamma:BrainCell:TenantId\":\"{GateCaller.TenantId}\", truncated");
+
+        var activeWithOwnCorrupt = await clientB.ActiveAsync(new InternalCellActiveRequest { Caller = GateCaller });
+        activeWithOwnCorrupt.Ok.Should().BeTrue(activeWithOwnCorrupt.SafeSummary);
+        activeWithOwnCorrupt.Value!.More.Should().BeTrue("unreadable row of caller's tenant must set more=true on /active");
+
+        var openWithOwnCorrupt = await clientB.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = GateCaller });
+        openWithOwnCorrupt.Ok.Should().BeTrue(openWithOwnCorrupt.SafeSummary);
+        openWithOwnCorrupt.Value!.More.Should().BeTrue("unreadable row of caller's tenant must set more=true on /open");
+    }
 }

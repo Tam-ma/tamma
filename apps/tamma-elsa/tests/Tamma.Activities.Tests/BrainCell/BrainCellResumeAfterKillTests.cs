@@ -2754,7 +2754,7 @@ public class BrainCellResumeAfterKillTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task Active_read_only_with_two_cells_and_barrier_never_hands_out_finished_step(bool finishesRun)
+    public async Task Active_read_only_with_concurrent_callers_and_barrier_never_hands_out_finished_step(bool finishesRun)
     {
         var fence = new InMemoryRunClaimFence();
         var barrierEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2767,7 +2767,7 @@ public class BrainCellResumeAfterKillTests
 
         await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
         {
-            SampleSubFlows.File("two-cell-flow", flowStages),
+            SampleSubFlows.File("concurrent-list-flow", flowStages),
         }, change: services =>
         {
             services.AddSingleton<IRunClaimFence>(fence);
@@ -2793,11 +2793,11 @@ public class BrainCellResumeAfterKillTests
                 desc.Lifetime));
         });
 
-        var req = StartRequest("two-cell-flow", CellPool.Desktop);
+        var req = StartRequest("concurrent-list-flow", CellPool.Desktop);
         var runId = $"run-barrier-{(finishesRun ? "end" : "next")}";
         var s0 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
         {
-            RunId = runId, Caller = req.Caller, WorkflowId = "two-cell-flow", Issue = req.Issue,
+            RunId = runId, Caller = req.Caller, WorkflowId = "concurrent-list-flow", Issue = req.Issue,
             ProtocolVersion = req.ProtocolVersion, Capabilities = req.Capabilities!.Concat(new[] { "calls_and_fill" }).ToList(),
             RunContext = req.RunContext,
         }, default))).Value!;
@@ -2816,35 +2816,35 @@ public class BrainCellResumeAfterKillTests
         }
         fence.HasStoredInput(atPush.ElsaInstanceId).Should().BeTrue();
 
-        // Cell A starts /active (reads pending claims first, then pauses at barrier before reading instances).
+        // Caller A starts /active and pauses at the store-read barrier.
         Volatile.Write(ref interceptNextFindMany, 1);
-        var cellAActiveTask = Task.Run(() => cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest
+        var callerAActiveTask = Task.Run(() => cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest
         {
             Caller = req.Caller, DeviceId = req.RunContext!.DeviceId, ThreadId = req.RunContext.ThreadId,
         }, default)));
 
         await barrierEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        // Cell B finishes the pending claim while Cell A is paused between reading claims and reading instances.
-        var cellBCont = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        // Caller B finishes the pending claim while Caller A is paused at the barrier.
+        var callerBCont = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
         {
             RunId = runId, Caller = req.Caller, ElsaInstanceId = atPush.ElsaInstanceId,
         }, default));
-        cellBCont.Ok.Should().BeTrue($"{cellBCont.StatusCode} {cellBCont.Error}");
+        callerBCont.Ok.Should().BeTrue($"{callerBCont.StatusCode} {callerBCont.Error}");
         fence.HasStoredInput(atPush.ElsaInstanceId).Should().BeFalse();
 
-        // Release Cell A so it finishes reading instances and projecting the list.
+        // Release Caller A so it completes reading instances and projecting the list.
         barrierRelease.TrySetResult();
-        var cellAActive = await cellAActiveTask.WaitAsync(TimeSpan.FromSeconds(10));
-        cellAActive.Ok.Should().BeTrue($"{cellAActive.StatusCode} {cellAActive.Error}");
+        var callerAActive = await callerAActiveTask.WaitAsync(TimeSpan.FromSeconds(10));
+        callerAActive.Ok.Should().BeTrue($"{callerAActive.StatusCode} {callerAActive.Error}");
 
         if (finishesRun)
         {
-            cellAActive.Value!.Runs.Should().BeEmpty();
+            callerAActive.Value!.Runs.Should().BeEmpty();
         }
         else
         {
-            var listed = cellAActive.Value!.Runs.Should().ContainSingle().Subject;
+            var listed = callerAActive.Value!.Runs.Should().ContainSingle().Subject;
             listed.ElsaInstanceId.Should().Be(atPush.ElsaInstanceId);
             // Single consistent snapshot observes either the post-advance "after" step or hides the pending step;
             // it must NEVER hand out the finished "push_step".
@@ -3930,13 +3930,11 @@ public class BrainCellResumeAfterKillTests
             atPush = await cell.NextAsync(s0, "prep", Done());
         }
 
-        // Exact split-read race:
-        // 1) Before the instance read: another worker claims push_step and pauses before saving.
-        // 2) The instance read sees the old push_step (already claimed!).
-        // 3) Right after the instance read: the other worker resumes, saves the new state, and clears the claim!
-        // With split claim/instance reads, pre-read claims were empty and post-read claims are empty, so
-        // the old push_step leaks out. With a single consistent snapshot, the claim is observed in the
-        // exact same snapshot as the old instance (or post-advance state is observed) — never stale push_step!
+        // Concurrent claim-and-advance during listing:
+        // 1) A concurrent caller claims push_step and pauses before saving while /active reads instances.
+        // 2) Right after the instance read, the caller finishes saving the next step and clears the claim.
+        // The single consistent snapshot must observe either the pending claim (hiding push_step) or the
+        // post-advance state, never an executable push_step.
         var claimEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseWorker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task? workerTask = null;
@@ -4336,6 +4334,668 @@ public class BrainCellResumeAfterKillTests
         listed.WaitingSinceMs.Should().Be(t2.ToUnixTimeMilliseconds());
         listed.WaitsForPerson.Should().BeFalse();
         listed.WaitId.Should().BeNull();
+    }
+
+    // ── A. Unified root cancel mark: 3-level tree with finished leaf, half-cancelled, direct child, sweep, erasure ──
+
+    [Test]
+    public async Task Cancel_three_level_tree_with_finished_newer_engine_leaf_locks_once_and_finishes_cleanly()
+    {
+        var fence = new InMemoryRunClaimFence();
+        var activeLocks = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var doubleLockDetected = false;
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
+        {
+            SampleSubFlows.File("sample-leaf", Flow("", S("leaf_work"))),
+            SampleSubFlows.File("sample-mid", Flow("", S("m1"),
+                SampleSubFlows.Sub("call_leaf", "sample-leaf", SampleSubFlows.Plain),
+                S("m_push", """ "call": {"type": "git_action", "key": "push"} """, "bookkeeping"),
+                S("m2"))),
+            SampleSubFlows.File("root-flow", Flow("", S("r1"),
+                SampleSubFlows.Sub("call_mid", "sample-mid", SampleSubFlows.Plain),
+                S("r2"))),
+        }, change: services =>
+        {
+            services.AddSingleton<IRunClaimFence>(fence);
+            services.AddSingleton<Medallion.Threading.IDistributedLockProvider>(
+                new NonReentrantTrackingLockProvider(activeLocks, () => doubleLockDetected = true));
+        });
+
+        var req = StartRequest("root-flow", CellPool.Desktop);
+        var caps = req.Capabilities!.Concat(new[] { "calls_and_fill" }).ToList();
+        const string runId = "run-cancel-3lvl-finleaf";
+        var r0 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId, Caller = req.Caller, WorkflowId = "root-flow", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = caps, RunContext = req.RunContext,
+        }, default))).Value!;
+        var rootWait = await cell.NextAsync(r0, "r1", Done());
+        var midSpawn = rootWait.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        var midWait = await cell.NextAsync(new InternalCellDirectiveResponse
+        {
+            ElsaInstanceId = midSpawn.ElsaInstanceId, BookmarkToken = midSpawn.BookmarkToken,
+            WorkflowVersion = rootWait.WorkflowVersion, PackVersion = rootWait.PackVersion,
+            Decision = new InternalCellDecision.Execute(midSpawn.Step),
+        }, "m1", Done());
+        var leafSpawn = midWait.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        var leafDone = await cell.NextAsync(new InternalCellDirectiveResponse
+        {
+            ElsaInstanceId = leafSpawn.ElsaInstanceId, BookmarkToken = leafSpawn.BookmarkToken,
+            WorkflowVersion = midWait.WorkflowVersion, PackVersion = midWait.PackVersion,
+            Decision = new InternalCellDecision.Execute(leafSpawn.Step),
+        }, "leaf_work", Done());
+        leafDone.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        // Mark the ALREADY-FINISHED leaf as needing a newer engine: cancel MUST skip finished descendants!
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var leafInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = leafSpawn.ElsaInstanceId }))!;
+            leafInst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropRequiresEngine] =
+                (Tamma.ElsaServer.BrainFlows.BrainEngine.ApiVersion + 1).ToString();
+            await store.SaveAsync(leafInst);
+        }
+
+        // Advance mid to m_push, then interrupt after claiming push=done.
+        var midAtPush = (await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = runId, Caller = req.Caller, ElsaInstanceId = midWait.ElsaInstanceId,
+            BookmarkToken = midWait.BookmarkToken, StageId = "call_leaf", StepSeq = 2,
+            Receipt = Done(),
+            Children = new() { new InternalChildResult { ElsaInstanceId = leafSpawn.ElsaInstanceId, Outcome = ChildOutcome.Completed } },
+            Capabilities = caps,
+        }, default))).Value!;
+
+        using (var scope = cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("stop after claim");
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId, Caller = req.Caller, ElsaInstanceId = midAtPush.ElsaInstanceId,
+                BookmarkToken = midAtPush.BookmarkToken, StageId = "m_push", StepSeq = 3,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done },
+                Capabilities = caps,
+            }, default)).Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        // Cancel root: must skip the finished newer-engine leaf, take every lock at most once, preserve push=done!
+        var cancelled = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = req.Caller, ElsaInstanceId = null,
+        }, default));
+        cancelled.Ok.Should().BeTrue($"{cancelled.StatusCode} {cancelled.Error}");
+        doubleLockDetected.Should().BeFalse("cancel must never acquire the same instance lock twice");
+        cancelled.Value!.DoneActions.Should().Equal(new[] { "push" });
+        cancelled.Value.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.OpenActions.Should().BeNullOrEmpty();
+    }
+
+    [Test]
+    public async Task Cancel_half_cancelled_direct_child_sweep_selection_and_erasure()
+    {
+        var fence = new InMemoryRunClaimFence();
+        var clock = new MutableClock(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
+        {
+            SampleSubFlows.File("sample-child", Flow("", S("prep"),
+                S("push_step", """ "call": {"type": "git_action", "key": "push"} """, "bookkeeping"))),
+            SampleSubFlows.File("outer", Flow("", S("start"),
+                SampleSubFlows.Sub("call_child", "sample-child", SampleSubFlows.Plain),
+                S("after"))),
+        }, clock: clock, change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+        var req = StartRequest("outer", CellPool.Desktop);
+        var caps = req.Capabilities!.Concat(new[] { "calls_and_fill" }).ToList();
+
+        // (1) Half-cancelled run (Finished/Cancelled in Elsa without terminal directive) is treated as
+        //     cancel-not-finished-yet BEFORE finished early returns, and listed in /active without a step.
+        var sHalf = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-half-cancelled", Caller = req.Caller, WorkflowId = "outer", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = caps, RunContext = req.RunContext,
+        }, default))).Value!;
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var inst = (await store.FindAsync(new WorkflowInstanceFilter { Id = sHalf.ElsaInstanceId }))!;
+            inst.Status = WorkflowStatus.Finished;
+            inst.SubStatus = WorkflowSubStatus.Cancelled;
+            inst.WorkflowState.Status = WorkflowStatus.Finished;
+            inst.WorkflowState.SubStatus = WorkflowSubStatus.Cancelled;
+            await store.SaveAsync(inst);
+        }
+
+        var activeHalf = await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = req.Caller }, default));
+        activeHalf.Ok.Should().BeTrue();
+        var listedHalf = activeHalf.Value!.Runs.Should().ContainSingle(r => r.RunId == "run-half-cancelled",
+            "half-cancelled run without terminal record must still be listed without a step").Subject;
+        listedHalf.Decision.Should().BeNull();
+        listedHalf.DecisionUnreadable.Should().BeTrue();
+
+        var contHalf = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "run-half-cancelled", Caller = req.Caller, ElsaInstanceId = sHalf.ElsaInstanceId, Capabilities = caps,
+        }, default));
+        contHalf.Ok.Should().BeTrue($"{contHalf.StatusCode} {contHalf.Error}");
+        contHalf.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+
+        // (2) Root has cancel requested -> direct child call hides step with retryable 503 (never takes parent lock),
+        //     AND BrainCellParkedRunService.SweepOnceAsync picks up the fresh run through its own selection!
+        var sTree = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-sweep-cancel", Caller = req.Caller, WorkflowId = "outer", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = caps, RunContext = req.RunContext,
+        }, default))).Value!;
+        var rootWait = await cell.NextAsync(sTree, "start", Done());
+        var childSpawn = rootWait.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+
+        // Simulate cancel requested on root (first durable write before children/root finished).
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var rInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = rootWait.ElsaInstanceId }))!;
+            rInst.WorkflowState.Properties["Tamma:BrainCell:CancelRequested"] = "cancelled";
+            await store.SaveAsync(rInst);
+        }
+
+        // Direct call to child must not hand out a step or advance child.
+        var directChildCont = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "run-sweep-cancel", Caller = req.Caller, ElsaInstanceId = childSpawn.ElsaInstanceId, Capabilities = caps,
+        }, default));
+        directChildCont.Ok.Should().BeFalse("direct call to child under a cancelling root must not hand out a step");
+        directChildCont.StatusCode.Should().Be(503);
+
+        // Parked-run sweep selects this FRESH run (UpdatedAt == now, NOT 24h old!) through SweepOnceAsync and finishes it.
+        var sweep = new BrainCellParkedRunService(
+            cell.Services.GetRequiredService<IServiceScopeFactory>(),
+            cell.Services.GetRequiredService<BrainCellOptions>(),
+            clock,
+            NullLogger<BrainCellParkedRunService>.Instance);
+        var swept = await sweep.SweepOnceAsync(default);
+        swept.Should().BeGreaterOrEqualTo(1, "parked-run sweep must select and finish runs with cancel requested");
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            (await store.FindAsync(new WorkflowInstanceFilter { Id = rootWait.ElsaInstanceId }))!.SubStatus.Should().Be(WorkflowSubStatus.Cancelled);
+            (await store.FindAsync(new WorkflowInstanceFilter { Id = childSpawn.ElsaInstanceId }))!.SubStatus.Should().Be(WorkflowSubStatus.Cancelled);
+        }
+
+        // (3) Seat erasure deletes a cancel-requested run directly without finishing cancel first.
+        var sErase = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-erase-wins", Caller = req.Caller, WorkflowId = "outer", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = caps, RunContext = req.RunContext,
+        }, default))).Value!;
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var inst = (await store.FindAsync(new WorkflowInstanceFilter { Id = sErase.ElsaInstanceId }))!;
+            inst.WorkflowState.Properties["Tamma:BrainCell:CancelRequested"] = "cancelled";
+            await store.SaveAsync(inst);
+        }
+        using (var scope = cell.Services.CreateScope())
+        {
+            var eraser = ActivatorUtilities.CreateInstance<BrainCellSeatEraser>(scope.ServiceProvider);
+            var erased = await eraser.EraseAsync(req.Caller, default);
+            erased.Ok.Should().BeTrue($"{erased.StatusCode} {erased.Error}");
+            erased.Value!.Deleted.Should().BeGreaterOrEqualTo(1);
+        }
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            (await store.FindAsync(new WorkflowInstanceFilter { Id = sErase.ElsaInstanceId })).Should().BeNull();
+        }
+    }
+
+    // ── B. Lists: unreadable/mismatched-id rows never silently dropped, unready fence returns 503 ──
+
+    [Test]
+    public async Task Lists_handle_unreadable_rows_id_mismatch_and_unready_fence()
+    {
+        var fence = new ToggleReadyClaimFence();
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
+        {
+            SampleSubFlows.File("simple", Flow("", S("step"))),
+        }, change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+        var req = StartRequest("simple", CellPool.Desktop);
+        var s0 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-list-id-mismatch", Caller = req.Caller, WorkflowId = "simple", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = req.Capabilities, RunContext = req.RunContext,
+        }, default))).Value!;
+
+        // Corrupt state.Id so it differs from the database row Id: counts as unreadable -> more=true + counter incremented!
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var inst = (await store.FindAsync(new WorkflowInstanceFilter { Id = s0.ElsaInstanceId }))!;
+            inst.WorkflowState.Id = "different-state-id";
+            await store.SaveAsync(inst);
+        }
+
+        var countBefore = BrainCellListDiagnostics.UnreadableRowCount;
+        var active = await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = req.Caller }, default));
+        active.Ok.Should().BeTrue();
+        active.Value!.More.Should().BeTrue("a row whose WorkflowState.Id differs from the database row id must set more=true");
+        BrainCellListDiagnostics.UnreadableRowCount.Should().BeGreaterThan(countBefore);
+
+        var open = await cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = req.Caller }, default));
+        open.Ok.Should().BeTrue();
+        open.Value!.More.Should().BeTrue("an unreadable row must also mark /open incomplete");
+
+        // Another tenant does NOT have its more flag set by this tenant's unreadable row.
+        var otherCaller = new InternalCaller { TenantId = "tenant-other", SeatId = "seat-other", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+        var countBeforeOther = BrainCellListDiagnostics.UnreadableRowCount;
+        var activeOther = await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = otherCaller }, default));
+        activeOther.Ok.Should().BeTrue();
+        activeOther.Value!.More.Should().BeFalse("an unreadable row whose tenant is known to be another tenant must be ignored");
+        BrainCellListDiagnostics.UnreadableRowCount.Should().Be(countBeforeOther);
+
+        // Unready claim fence -> retryable 503 without running schema work.
+        fence.Ready = false;
+        var activeUnready = await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = req.Caller }, default));
+        activeUnready.StatusCode.Should().Be(503);
+        var openUnready = await cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = req.Caller }, default));
+        openUnready.StatusCode.Should().Be(503);
+    }
+
+    // ── C. Parent /continue reads child state and claim from ONE snapshot AFTER last reconcile ──
+
+    [Test]
+    public async Task Parent_continue_reads_child_state_and_claim_from_one_post_reconcile_snapshot()
+    {
+        var fence = new InMemoryRunClaimFence();
+        var claimChildOnRead = false;
+        var childFindCalls = 0;
+        Func<Task>? claimChildAction = null;
+
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
+        {
+            SampleSubFlows.File("sample-child", Flow("", S("prep"),
+                S("push_step", """ "call": {"type": "git_action", "key": "push"} """, "bookkeeping"))),
+            SampleSubFlows.File("outer", Flow("", S("start"),
+                SampleSubFlows.Sub("call_child", "sample-child", SampleSubFlows.Plain),
+                S("after"))),
+        }, change: services =>
+        {
+            services.AddSingleton<IRunClaimFence>(fence);
+            var desc = services.Last(d => d.ServiceType == typeof(IWorkflowInstanceStore));
+            services.Remove(desc);
+            services.Add(new ServiceDescriptor(
+                typeof(IWorkflowInstanceStore),
+                sp =>
+                {
+                    var inner = desc.ImplementationFactory is not null
+                        ? (IWorkflowInstanceStore)desc.ImplementationFactory(sp)
+                        : (IWorkflowInstanceStore)ActivatorUtilities.CreateInstance(sp, desc.ImplementationType!);
+                    return SaveGateInstanceStoreProxy.Wrap(inner,
+                        onFindManyAsync: async () =>
+                        {
+                            if (!claimChildOnRead) return;
+                            // Fire AFTER the reconcile pre-load/claim check, right as the child state is loaded.
+                            if (Interlocked.Increment(ref childFindCalls) == 2)
+                            {
+                                claimChildOnRead = false;
+                                if (claimChildAction is not null)
+                                    await claimChildAction().ConfigureAwait(false);
+                            }
+                        });
+                },
+                desc.Lifetime));
+        });
+
+        var req = StartRequest("outer", CellPool.Desktop);
+        var caps = req.Capabilities!.Concat(new[] { "calls_and_fill" }).ToList();
+        const string runId = "run-parent-post-reconcile";
+        var s0 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId, Caller = req.Caller, WorkflowId = "outer", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = caps, RunContext = req.RunContext,
+        }, default))).Value!;
+        var parentWait = await cell.NextAsync(s0, "start", Done());
+        var childSpawn = parentWait.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        var childAtPush = await cell.NextAsync(new InternalCellDirectiveResponse
+        {
+            ElsaInstanceId = childSpawn.ElsaInstanceId, BookmarkToken = childSpawn.BookmarkToken,
+            WorkflowVersion = parentWait.WorkflowVersion, PackVersion = parentWait.PackVersion,
+            Decision = new InternalCellDecision.Execute(childSpawn.Step),
+        }, "prep", Done());
+
+        // When parent /continue reaches the child read after its last claim check, accept the child's push receipt
+        // (committing a durable claim before save). The post-reconcile snapshot must see the pending claim and
+        // NEVER hand out push_step in SpawnSubWorkflows.Body.Children!
+        claimChildAction = async () =>
+        {
+            using var scope = cell.Services.CreateScope();
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("claim committed before save");
+            try
+            {
+                await bridge.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = runId, Caller = req.Caller, ElsaInstanceId = childAtPush.ElsaInstanceId,
+                    BookmarkToken = childAtPush.BookmarkToken, StageId = "push_step", StepSeq = 2,
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done },
+                    Capabilities = caps,
+                }, default);
+            }
+            catch (OperationCanceledException) { }
+        };
+
+        claimChildOnRead = true;
+        var cont = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId, Caller = req.Caller, ElsaInstanceId = parentWait.ElsaInstanceId, Capabilities = caps,
+        }, default));
+        cont.Ok.Should().BeTrue($"{cont.StatusCode} {cont.Error}");
+        var body = cont.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
+        body.Children.Should().BeEmpty("child with a claim accepted after reconcile must be shown as pending, never as an executable step");
+        body.ChildStates.Should().ContainSingle(s => s.ChildRunId == childAtPush.ElsaInstanceId && s.State == ChildRunState.Running);
+    }
+
+    // ── D. Child ownership across all tree walks + never delete existing child with unreadable directive ──
+
+    [Test]
+    public async Task Child_ownership_guards_all_tree_walks_and_never_deletes_unreadable_child()
+    {
+        var fence = new InMemoryRunClaimFence();
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
+        {
+            SampleSubFlows.File("sample-leaf", Flow("", S("l1"), Gate("leaf_ask", """ "timeout": "none" """), S("l2"))),
+            SampleSubFlows.File("sample-mid", Flow("", S("m1"),
+                SampleSubFlows.Sub("call_leaf", "sample-leaf", SampleSubFlows.Plain),
+                S("m2"))),
+            SampleSubFlows.File("root-flow", Flow("", S("r1"),
+                SampleSubFlows.Sub("call_mid", "sample-mid", SampleSubFlows.Plain),
+                S("r2"))),
+        }, change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+        var req = StartRequest("root-flow", CellPool.Desktop);
+        var caps = req.Capabilities!.Concat(new[] { "calls_and_fill" }).ToList();
+        const string runId = "run-child-d-checks";
+        var r0 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId, Caller = req.Caller, WorkflowId = "root-flow", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = caps, RunContext = req.RunContext,
+        }, default))).Value!;
+        var rootWait = await cell.NextAsync(r0, "r1", Done());
+        var midSpawn = rootWait.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        var midWait = await cell.NextAsync(new InternalCellDirectiveResponse
+        {
+            ElsaInstanceId = midSpawn.ElsaInstanceId, BookmarkToken = midSpawn.BookmarkToken,
+            WorkflowVersion = rootWait.WorkflowVersion, PackVersion = rootWait.PackVersion,
+            Decision = new InternalCellDecision.Execute(midSpawn.Step),
+        }, "m1", Done());
+        var leafSpawn = midWait.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        var leafAtAsk = await cell.NextAsync(new InternalCellDirectiveResponse
+        {
+            ElsaInstanceId = leafSpawn.ElsaInstanceId, BookmarkToken = leafSpawn.BookmarkToken,
+            WorkflowVersion = midWait.WorkflowVersion, PackVersion = midWait.PackVersion,
+            Decision = new InternalCellDecision.Execute(leafSpawn.Step),
+        }, "l1", Done());
+        leafAtAsk.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
+
+        // (1) An intermediate ancestor (mid) requiring a newer engine hides leaf's question in /open.
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var midInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = midWait.ElsaInstanceId }))!;
+            midInst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropRequiresEngine] =
+                (Tamma.ElsaServer.BrainFlows.BrainEngine.ApiVersion + 1).ToString();
+            await store.SaveAsync(midInst);
+        }
+        var openHidden = await cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = req.Caller }, default));
+        openHidden.Ok.Should().BeTrue();
+        var openRow = openHidden.Value!.Runs.Should().ContainSingle(r => r.RunId == runId).Subject;
+        openRow.WaitsForPerson.Should().BeFalse("a newer-engine ancestor on the way up must hide the descendant question in /open");
+        openRow.WaitId.Should().BeNull();
+
+        // (2) ActiveRunDto.ChildInstanceIds must not include an unowned child id.
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var midInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = midWait.ElsaInstanceId }))!;
+            midInst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropRequiresEngine] =
+                Tamma.ElsaServer.BrainFlows.BrainEngine.ApiVersion.ToString();
+            midInst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropSeat] = "other-seat";
+            await store.SaveAsync(midInst);
+        }
+        var active = await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = req.Caller }, default));
+        active.Ok.Should().BeTrue();
+        var listed = active.Value!.Runs.Single(r => r.RunId == runId);
+        listed.ChildInstanceIds.Should().BeNullOrEmpty("unowned child id must not be exposed in ChildInstanceIds");
+
+        // (3) StartSubFlowAsync must NEVER delete an existing child whose directive property is unreadable/corrupt.
+        string expectedSpawnChildId;
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var rInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = rootWait.ElsaInstanceId }))!;
+            var midInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = midWait.ElsaInstanceId }))!;
+            var curDir = DesktopStepMailbox.Read(rInst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!;
+
+            // Compute the exact deterministic SubFlowChildId for curDir.BookmarkId and store an owned child
+            // row with a corrupt directive at that id so SpawnSubFlowAsync encounters it directly.
+            expectedSpawnChildId = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes($"{rootWait.ElsaInstanceId}:{curDir.BookmarkId}")))[..32].ToLowerInvariant();
+            var corruptChild = new Elsa.Workflows.Management.Entities.WorkflowInstance
+            {
+                Id = expectedSpawnChildId,
+                DefinitionId = midInst.DefinitionId,
+                DefinitionVersionId = midInst.DefinitionVersionId,
+                Version = midInst.Version,
+                ParentWorkflowInstanceId = rootWait.ElsaInstanceId,
+                CorrelationId = midInst.CorrelationId,
+                Status = WorkflowStatus.Running,
+                SubStatus = WorkflowSubStatus.Suspended,
+                CreatedAt = midInst.CreatedAt,
+                UpdatedAt = midInst.UpdatedAt,
+                WorkflowState = new Elsa.Workflows.State.WorkflowState
+                {
+                    Id = expectedSpawnChildId,
+                    DefinitionId = midInst.DefinitionId,
+                    DefinitionVersionId = midInst.DefinitionVersionId,
+                    DefinitionVersion = midInst.Version,
+                    CorrelationId = midInst.CorrelationId,
+                    Status = WorkflowStatus.Running,
+                    SubStatus = WorkflowSubStatus.Suspended,
+                    Properties = new Dictionary<string, object>(midInst.WorkflowState.Properties, StringComparer.Ordinal)
+                    {
+                        [ElsaBrainCellBridgeService.PropSeat] = req.Caller.SeatId,
+                        [DesktopStepMailbox.DirectiveProperty] = "{corrupt-directive",
+                    },
+                },
+            };
+            await store.SaveAsync(corruptChild);
+
+            rInst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(new DesktopStepDirective
+            {
+                Kind = DesktopDirectiveKinds.SpawnRequest,
+                StageId = curDir.StageId,
+                BookmarkId = curDir.BookmarkId,
+                SubFlow = true,
+                AwaitAll = true,
+                ChildRequests = curDir.ChildRequests,
+                ChildInstanceIds = curDir.ChildInstanceIds,
+            });
+            await store.SaveAsync(rInst);
+        }
+
+        var spawnRetry = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId, Caller = req.Caller, ElsaInstanceId = rootWait.ElsaInstanceId, Capabilities = caps,
+        }, default));
+        spawnRetry.Ok.Should().BeFalse("unreadable existing child must return a retryable error");
+        spawnRetry.StatusCode.Should().Be(503);
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            (await store.FindAsync(new WorkflowInstanceFilter { Id = expectedSpawnChildId }))
+                .Should().NotBeNull("existing child with unreadable directive must NEVER be deleted");
+        }
+    }
+
+    // ── E. Actions: per-occurrence closing, no top-level outcome with after_calls, shared by completion & cancel ──
+
+    [Test]
+    public async Task Action_attribution_is_per_occurrence_ignores_top_level_on_after_calls_and_shared_by_completion_and_cancel()
+    {
+        var fence = new InMemoryRunClaimFence();
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
+        {
+            SampleSubFlows.File("dup-after-flow", Flow("",
+                S("work_dup", """ "after": [{"type": "git_action", "key": "push"}, {"type": "git_action", "key": "push"}] """),
+                S("after"))),
+        }, change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+        var req = StartRequest("dup-after-flow", CellPool.Desktop);
+        var caps = req.Capabilities!.Concat(new[] { "calls_and_fill" }).ToList();
+
+        // (1) Two calls with the same action ("push"): call-0 done, call-1 unknown -> push MUST stay in OpenActions!
+        var s1 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-dup-push-partial", Caller = req.Caller, WorkflowId = "dup-after-flow", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = caps, RunContext = req.RunContext,
+        }, default))).Value!;
+        using (var scope = cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("stop after claim");
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-dup-push-partial", Caller = req.Caller, ElsaInstanceId = s1.ElsaInstanceId,
+                BookmarkToken = s1.BookmarkToken, StageId = "work_dup", StepSeq = 1,
+                Receipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.Failed,
+                    ActionOutcome = ActionOutcome.Done, // top-level must NOT count when after_calls is declared!
+                    Calls = new()
+                    {
+                        new StepReceiptCall { Id = "call-0", Status = "done" },
+                        new StepReceiptCall { Id = "call-1", Status = "unknown" },
+                    },
+                },
+                Capabilities = caps,
+            }, default)).Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        var c1 = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = "run-dup-push-partial", Caller = req.Caller, ElsaInstanceId = null,
+        }, default));
+        c1.Ok.Should().BeTrue($"{c1.StatusCode} {c1.Error}");
+        c1.Value!.DoneActions.Should().Equal(new[] { "push" });
+        c1.Value.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.OpenActions
+            .Should().Equal(new[] { "push" }, "second push call had unknown status so push must remain open");
+
+        // (2) With after_calls declared and NO calls in receipt: top-level action_outcome MUST NOT record anything!
+        var s2 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-after-no-calls", Caller = req.Caller, WorkflowId = "dup-after-flow", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = caps, RunContext = req.RunContext,
+        }, default))).Value!;
+        using (var scope = cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("stop after claim");
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-after-no-calls", Caller = req.Caller, ElsaInstanceId = s2.ElsaInstanceId,
+                BookmarkToken = s2.BookmarkToken, StageId = "work_dup", StepSeq = 1,
+                Receipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    ActionOutcome = ActionOutcome.Done,
+                    Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "s" } },
+                },
+                Capabilities = caps,
+            }, default)).Should().ThrowAsync<OperationCanceledException>();
+        }
+        var c2 = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = "run-after-no-calls", Caller = req.Caller, ElsaInstanceId = null,
+        }, default));
+        c2.Ok.Should().BeTrue($"{c2.StatusCode} {c2.Error}");
+        c2.Value!.DoneActions.Should().BeNull("top-level action_outcome must not count when after_calls is declared");
+        c2.Value.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.OpenActions.Should().Equal(new[] { "push" });
+
+        // (3) Normal completion records the exact same per-call outcomes via the shared function.
+        var s3 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-after-normal-complete", Caller = req.Caller, WorkflowId = "dup-after-flow", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = caps, RunContext = req.RunContext,
+        }, default))).Value!;
+        var next3 = await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-after-normal-complete", Caller = req.Caller, ElsaInstanceId = s3.ElsaInstanceId,
+            BookmarkToken = s3.BookmarkToken, StageId = "work_dup", StepSeq = 1,
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "s" } },
+                Calls = new()
+                {
+                    new StepReceiptCall { Id = "call-0", Status = "done" },
+                    new StepReceiptCall { Id = "call-1", Status = "done" },
+                },
+            },
+            Capabilities = caps,
+        }, default));
+        next3.Ok.Should().BeTrue($"{next3.StatusCode} {next3.Error}");
+        (await EventsOfAsync(cell, s3.ElsaInstanceId))
+            .Where(e => e.Kind == DesktopRunEventKinds.ActionOutcome)
+            .Select(e => (e.ActionKey, e.ActionOutcome))
+            .Should().Equal(new[] { ((string?)"push", (string?)"done"), ((string?)"push", (string?)"done") });
+    }
+
+    private sealed class NonReentrantTrackingLockProvider(
+        System.Collections.Concurrent.ConcurrentDictionary<string, int> active, Action onDoubleLock) : Medallion.Threading.IDistributedLockProvider
+    {
+        public Medallion.Threading.IDistributedLock CreateLock(string name) => new TrackingLock(name, active, onDoubleLock);
+
+        private sealed class TrackingLock(
+            string name, System.Collections.Concurrent.ConcurrentDictionary<string, int> active, Action onDoubleLock) : Medallion.Threading.IDistributedLock
+        {
+            public string Name => name;
+            public Medallion.Threading.IDistributedSynchronizationHandle? TryAcquire(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+                => Acquire(timeout, cancellationToken);
+            public ValueTask<Medallion.Threading.IDistributedSynchronizationHandle?> TryAcquireAsync(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+                => new(Acquire(timeout, cancellationToken));
+            public Medallion.Threading.IDistributedSynchronizationHandle Acquire(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+            {
+                if (active.AddOrUpdate(name, 1, (_, c) => c + 1) > 1) onDoubleLock();
+                return new Handle(name, active);
+            }
+            public ValueTask<Medallion.Threading.IDistributedSynchronizationHandle> AcquireAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+                => new(Acquire(timeout, cancellationToken));
+        }
+
+        private sealed class Handle(string name, System.Collections.Concurrent.ConcurrentDictionary<string, int> active) : Medallion.Threading.IDistributedSynchronizationHandle
+        {
+            public CancellationToken HandleLostToken => CancellationToken.None;
+            public void Dispose() => active.AddOrUpdate(name, 0, (_, c) => Math.Max(0, c - 1));
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+        }
+    }
+
+    private sealed class ToggleReadyClaimFence : IRunClaimFence
+    {
+        private readonly InMemoryRunClaimFence _inner = new();
+        public bool Ready { get; set; } = true;
+        public bool IsReady => Ready;
+        public string? FailureReason => Ready ? null : "claim_fence_failed";
+        public Task EnsureSchemaAsync(CancellationToken ct = default) => _inner.EnsureSchemaAsync(ct);
+        public Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct) => _inner.AcquireAsync(instanceId, createIfMissing, ct);
+        public Task<BookmarkClaimResult> TryClaimBookmarkAsync(string instanceId, long generation, string bookmarkId, string inputJson, bool allowUnclaimedRecovery, Func<CancellationToken, Task<bool>>? deleteBookmarkFallback, CancellationToken ct)
+            => _inner.TryClaimBookmarkAsync(instanceId, generation, bookmarkId, inputJson, allowUnclaimedRecovery, deleteBookmarkFallback, ct);
+        public Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct) => _inner.ClearBookmarkClaimAsync(instanceId, generation, ct);
+        public Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct) => _inner.IsCurrentAsync(instanceId, generation, ct);
+        public Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct) => _inner.PruneExpiredTombstonesAsync(olderThan, ct);
+        public Task<IReadOnlySet<string>> FindPendingClaimIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => _inner.FindPendingClaimIdsAsync(instanceIds, ct);
+        public Task<RunningInstanceSnapshot> ReadRunningSnapshotAsync(IWorkflowInstanceStore instances, IWorkflowStateSerializer? serializer, Elsa.Common.ICompressionCodecResolver? compressionResolver, CancellationToken ct)
+            => _inner.ReadRunningSnapshotAsync(instances, serializer, compressionResolver, ct);
     }
 
     public class SaveGateInstanceStoreProxy : System.Reflection.DispatchProxy

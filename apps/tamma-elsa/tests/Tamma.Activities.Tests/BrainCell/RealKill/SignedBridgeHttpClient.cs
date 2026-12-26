@@ -67,6 +67,9 @@ internal sealed class SignedBridgeHttpClient : IBridgeClient, IDisposable
     public Task<BridgeHttpResponse<ActiveRunsResponse>> ActiveAsync(InternalCellActiveRequest req, CancellationToken ct = default)
         => PostAsync<InternalCellActiveRequest, ActiveRunsResponse>("/internal/brain/v1/workflows/active", req.Caller.TenantId, req, ct);
 
+    public Task<BridgeHttpResponse<OpenRunsResponse>> OpenRunsAsync(InternalCellOpenRunsRequest req, CancellationToken ct = default)
+        => PostAsync<InternalCellOpenRunsRequest, OpenRunsResponse>("/internal/brain/v1/workflows/open", req.Caller.TenantId, req, ct);
+
     public Task<BridgeHttpResponse<RunEventsResponse>> EventsAsync(InternalCellEventsRequest req, CancellationToken ct = default)
         => PostAsync<InternalCellEventsRequest, RunEventsResponse>("/internal/brain/v1/workflows/events", req.Caller.TenantId, req, ct);
 
