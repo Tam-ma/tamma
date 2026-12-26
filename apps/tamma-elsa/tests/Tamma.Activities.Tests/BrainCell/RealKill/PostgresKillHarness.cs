@@ -204,7 +204,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             },
         });
 
-        // 2-level nested catalog sub-flows (root -> mid -> leaf with a human question).
+        // Nested catalog sub-flows two levels down (started run -> child -> grandchild asking a question).
         const string noInputsContract = """
         {
           "inputs": [],
@@ -430,6 +430,43 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             CREATE FUNCTION "Elsa"."{fn}"() RETURNS trigger AS $$
             BEGIN
                 IF NEW."Id" = '{EscapeLiteral(instanceId)}' THEN
+                    PERFORM pg_advisory_xact_lock({TriggerAdvisoryClassId}, {objId});
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER "{trig}"
+                BEFORE UPDATE ON "Elsa"."WorkflowInstances"
+                FOR EACH ROW EXECUTE FUNCTION "Elsa"."{fn}"();
+            """;
+        var dropSql = $"""
+            DROP TRIGGER IF EXISTS "{trig}" ON "Elsa"."WorkflowInstances";
+            DROP FUNCTION IF EXISTS "Elsa"."{fn}"();
+            """;
+        return TriggerTrap.InstallAsync(connStr, TriggerAdvisoryClassId, objId, createSql, dropSql);
+    }
+
+    /// <summary>
+    /// Installs a <c>BEFORE UPDATE</c> trigger on <c>"Elsa"."WorkflowInstances"</c> that blocks
+    /// <paramref name="parentId"/>'s row save only once at least one child row already exists under
+    /// it — hitting the exact save where a sub-flow child was created and committed, while the
+    /// parent's state update recording that child is still mid-transaction.
+    /// </summary>
+    public static Task<TriggerTrap> InstallBeforeInstanceUpdateWhenChildExistsTrapAsync(string connStr, string parentId)
+    {
+        var objId = Interlocked.Increment(ref s_nextTrapObjId);
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var fn = $"tamma_rk_wi_upd_ch_{suffix}";
+        var trig = $"trg_rk_wi_upd_ch_{suffix}";
+        var escaped = EscapeLiteral(parentId);
+        var createSql = $"""
+            CREATE FUNCTION "Elsa"."{fn}"() RETURNS trigger AS $$
+            BEGIN
+                IF NEW."Id" = '{escaped}'
+                   AND EXISTS (
+                       SELECT 1 FROM "Elsa"."WorkflowInstances"
+                       WHERE "ParentWorkflowInstanceId" = '{escaped}'
+                   ) THEN
                     PERFORM pg_advisory_xact_lock({TriggerAdvisoryClassId}, {objId});
                 END IF;
                 RETURN NEW;
