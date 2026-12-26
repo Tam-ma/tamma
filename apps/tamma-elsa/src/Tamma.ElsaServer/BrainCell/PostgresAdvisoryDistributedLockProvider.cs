@@ -155,7 +155,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
                         cmd.Parameters.AddWithValue("k", _key);
                         var acquired = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
                         if (acquired is true)
-                            return new PostgresAdvisoryHandle(conn, _key);
+                            return new PostgresAdvisoryHandle(conn, _key, connectionString);
                     }
 
                     if (DateTime.UtcNow >= deadline)
@@ -192,7 +192,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
                     await using var cmd = new NpgsqlCommand("SELECT pg_advisory_lock(@k)", conn);
                     cmd.Parameters.AddWithValue("k", _key);
                     await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                    return new PostgresAdvisoryHandle(conn, _key);
+                    return new PostgresAdvisoryHandle(conn, _key, connectionString);
                 }
                 catch
                 {
@@ -211,17 +211,50 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
     {
         private readonly NpgsqlConnection _connection;
         private readonly long _key;
+        private readonly string _connectionString;
+        private readonly int _backendPid;
         private readonly CancellationTokenSource _handleLostCts = new();
+        private readonly CancellationTokenSource _watcherCts = new();
+        private readonly Task _watcherTask;
         private int _disposed;
 
-        public PostgresAdvisoryHandle(NpgsqlConnection connection, long key)
+        public PostgresAdvisoryHandle(NpgsqlConnection connection, long key, string connectionString)
         {
             _connection = connection;
             _key = key;
+            _connectionString = connectionString;
+            _backendPid = connection.ProcessID;
             _connection.StateChange += OnConnectionStateChange;
+            _watcherTask = WatchConnectionAsync();
         }
 
         public CancellationToken HandleLostToken => _handleLostCts.Token;
+
+        private async Task WatchConnectionAsync()
+        {
+            // Keep an async read pending on the otherwise-idle advisory lock connection so
+            // PostgreSQL backend termination (pg_terminate_backend / 57P01) or TCP EOF fires
+            // HandleLostToken immediately instead of going unnoticed until Dispose.
+            try
+            {
+                while (!_watcherCts.IsCancellationRequested && _connection.State == ConnectionState.Open)
+                    await _connection.WaitAsync(_watcherCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_watcherCts.IsCancellationRequested)
+            {
+                return;
+            }
+            catch
+            {
+                // Server terminated the backend or the socket broke: the advisory lock is gone.
+            }
+
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                try { _handleLostCts.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+        }
 
         private void OnConnectionStateChange(object sender, StateChangeEventArgs e)
         {
@@ -233,26 +266,97 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
             }
         }
 
+        private bool StopWatcherSync()
+        {
+            try { _watcherCts.Cancel(); } catch (ObjectDisposedException) { }
+            try { return _watcherTask.Wait(TimeSpan.FromSeconds(2)); } catch { return true; }
+        }
+
+        private async Task<bool> StopWatcherAsync()
+        {
+            try { _watcherCts.Cancel(); } catch (ObjectDisposedException) { }
+            try
+            {
+                await _watcherTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// When the watcher did not stop cleanly within 2 s or <c>pg_advisory_unlock</c> failed,
+        /// terminate this backend session so the physical connection is closed instead of reused
+        /// in the pool (with a potentially busy socket or held session lock).
+        /// </summary>
+        private void TerminateStaleBackendSync()
+        {
+            if (_backendPid <= 0) return;
+            try
+            {
+                using var killConn = new NpgsqlConnection(_connectionString);
+                killConn.Open();
+                using var cmd = new NpgsqlCommand("SELECT pg_terminate_backend(@pid)", killConn) { CommandTimeout = 2 };
+                cmd.Parameters.AddWithValue("pid", _backendPid);
+                cmd.ExecuteNonQuery();
+            }
+            catch
+            {
+                // Best-effort: backend may already be gone.
+            }
+        }
+
+        private async Task TerminateStaleBackendAsync()
+        {
+            if (_backendPid <= 0) return;
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await using var killConn = new NpgsqlConnection(_connectionString);
+                await killConn.OpenAsync(cts.Token).ConfigureAwait(false);
+                await using var cmd = new NpgsqlCommand("SELECT pg_terminate_backend(@pid)", killConn) { CommandTimeout = 2 };
+                cmd.Parameters.AddWithValue("pid", _backendPid);
+                await cmd.ExecuteNonQueryAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort: backend may already be gone.
+            }
+        }
+
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             _connection.StateChange -= OnConnectionStateChange;
+            var watcherStopped = StopWatcherSync();
+            var unlocked = false;
             try
             {
-                if (_connection.State == ConnectionState.Open)
+                if (watcherStopped && _connection.State == ConnectionState.Open)
                 {
                     using var cmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", _connection);
                     cmd.Parameters.AddWithValue("k", _key);
                     cmd.ExecuteNonQuery();
+                    unlocked = true;
                 }
             }
             catch
             {
-                // If the connection broke, Postgres already dropped the session lock.
+                // If the connection broke or was busy, force-close the backend below.
             }
             finally
             {
+                if (!unlocked)
+                    TerminateStaleBackendSync();
+                try { _connection.Close(); } catch { }
                 _connection.Dispose();
+                _watcherCts.Dispose();
                 _handleLostCts.Dispose();
             }
         }
@@ -261,22 +365,29 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             _connection.StateChange -= OnConnectionStateChange;
+            var watcherStopped = await StopWatcherAsync().ConfigureAwait(false);
+            var unlocked = false;
             try
             {
-                if (_connection.State == ConnectionState.Open)
+                if (watcherStopped && _connection.State == ConnectionState.Open)
                 {
                     await using var cmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", _connection);
                     cmd.Parameters.AddWithValue("k", _key);
                     await cmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                    unlocked = true;
                 }
             }
             catch
             {
-                // If the connection broke, Postgres already dropped the session lock.
+                // If the connection broke or was busy, force-close the backend below.
             }
             finally
             {
+                if (!unlocked)
+                    await TerminateStaleBackendAsync().ConfigureAwait(false);
+                try { await _connection.CloseAsync().ConfigureAwait(false); } catch { }
                 await _connection.DisposeAsync().ConfigureAwait(false);
+                _watcherCts.Dispose();
                 _handleLostCts.Dispose();
             }
         }

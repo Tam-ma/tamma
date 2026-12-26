@@ -550,14 +550,17 @@ public class WaitForDesktopStepActivity : Activity
         return false;
     }
 
-    /// <summary>The actions a step asks for: the <c>action_key</c> or <c>action</c> of each of its calls that has one.</summary>
+    /// <summary>The actions a step asks for: the <c>action_key</c> or <c>action</c> of each of its calls that has one, or <c>file_issue</c> for a <c>file_issue</c> call.</summary>
     public static IEnumerable<string> ActionKeysOf(string stepJson)
     {
         using var doc = JsonDocument.Parse(stepJson);
         if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("exact_calls", out var calls) || calls.ValueKind != JsonValueKind.Array)
             return Array.Empty<string>();
         return calls.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.Object)
-            .Select(c => (c.TryGetProperty("action_key", out var key) || c.TryGetProperty("action", out key)) && key.ValueKind == JsonValueKind.String ? key.GetString() : null)
+            .Select(c => (c.TryGetProperty("action_key", out var key) || c.TryGetProperty("action", out key)) && key.ValueKind == JsonValueKind.String
+                ? key.GetString()
+                : c.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "file_issue"
+                    ? "file_issue" : null)
             .OfType<string>().Distinct(StringComparer.Ordinal).ToList();
     }
 
@@ -596,8 +599,11 @@ public class WaitForDesktopStepActivity : Activity
     }
 
     private static void WriteDirective(ActivityExecutionContext context, DesktopStepDirective directive)
-        => context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
+    {
+        DesktopEventLedger.AnchorTurn(context);
+        context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
             DesktopStepMailbox.Serialize(directive);
+    }
 
     private static string? ReadString(IDictionary<string, object>? input, string key)
         => input is not null && input.TryGetValue(key, out var v)

@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Workflows;
@@ -106,6 +109,9 @@ public static class DesktopStepMailbox
 
     /// <summary>Resume input for human wait: audit-only attribution ("auto" | "user").</summary>
     public const string InputHumanAnsweredBy = "brainCellHumanAnsweredBy";
+
+    /// <summary>Resume input for human wait: Unix ms when the cell first accepted the answer (judges deadline on replay).</summary>
+    public const string InputHumanAcceptedAtMs = "brainCellHumanAcceptedAtMs";
 
     /// <summary>Workflow output on a finished instance: <c>completed</c> | <c>escalated</c> | <c>halted</c>.</summary>
     public const string OutcomeOutput = "brainOutcome";
@@ -537,8 +543,14 @@ public static class DesktopEventLedger
         // How long the wait lasted: the event stream only (the Desktop ledger shape is unchanged).
         if (waitedMs is not null) data["waitedMs"] = waitedMs;
 
-        AddToEventStream(context, $"BRAIN.{kind.ToUpperInvariant()}",
-            outcome is "escalated" or "halted" ? "warning" : "info", now, stageId ?? toStage, data);
+        var eventType = $"BRAIN.{kind.ToUpperInvariant()}";
+        var anchor = TurnAnchor(context);
+        var id = LedgerEventId(
+            context.WorkflowExecutionContext.Id, anchor, eventType,
+            stageId, fromStage, toStage, actionKey, actionOutcome,
+            waitId, choice, answeredBy, outcome, reasonCode, origin, acceptance);
+        AddToEventStream(context, eventType,
+            outcome is "escalated" or "halted" ? "warning" : "info", now, stageId ?? toStage, data, id);
     }
 
     /// <summary>
@@ -550,7 +562,101 @@ public static class DesktopEventLedger
         string status = "info")
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        AddToEventStream(context, eventType, status, time.GetUtcNow(), stageId, new Dictionary<string, object?>(data));
+        var anchor = TurnAnchor(context);
+        AddToEventStream(context, eventType, status, time.GetUtcNow(), stageId, new Dictionary<string, object?>(data),
+            StreamEventId(context.WorkflowExecutionContext.Id, anchor, eventType, stageId, status, data));
+    }
+
+    private const string TurnAnchorKey = "Tamma:BrainCell:TurnAnchor";
+
+    /// <summary>
+    /// Captures the pre-turn saved bookmark id (or <c>"start"</c>) into transient properties
+    /// before a wait activity writes a fresh bookmark into <see cref="DesktopStepMailbox.DirectiveProperty"/>.
+    /// Because the anchor comes from the saved state before this turn, neither wall-clock time nor
+    /// <c>run.continued</c> sequence increments affect event ids across retries.
+    /// </summary>
+    public static string AnchorTurn(ActivityExecutionContext context)
+        => TurnAnchor(context);
+
+    private static string TurnAnchor(ActivityExecutionContext context)
+    {
+        var transient = context.WorkflowExecutionContext.TransientProperties;
+        if (transient.TryGetValue(TurnAnchorKey, out var existing) && existing is string cached)
+            return cached;
+
+        var props = context.WorkflowExecutionContext.Properties;
+        var anchor = props.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw)
+            && DesktopStepMailbox.Read(raw) is { BookmarkId: { Length: > 0 } bm }
+            ? bm
+            : "start";
+        transient[TurnAnchorKey] = anchor;
+        return anchor;
+    }
+
+    /// <summary>
+    /// Deterministic UUID v5-style id derived from run, turn anchor (saved wait/step bookmark),
+    /// event type, and meaningful content (choice, answeredBy, outcome, stage, etc.) — without
+    /// timestamps or sequence counters. Replaying the exact same event produces the same id
+    /// (dropped by the store); changing the answer after a kill (e.g. approve -&gt; decline)
+    /// produces a distinct id so the effective answer is never silently dropped.
+    /// </summary>
+    public static Guid LedgerEventId(
+        string instanceId,
+        string turnAnchor,
+        string eventType,
+        string? stageId = null,
+        string? fromStage = null,
+        string? toStage = null,
+        string? actionKey = null,
+        string? actionOutcome = null,
+        string? waitId = null,
+        string? choice = null,
+        string? answeredBy = null,
+        string? outcome = null,
+        string? reasonCode = null,
+        string? origin = null,
+        string? acceptance = null)
+        => DeterministicGuid(string.Join('|',
+            "ledger", instanceId, turnAnchor, eventType,
+            stageId ?? "", fromStage ?? "", toStage ?? "",
+            actionKey ?? "", actionOutcome ?? "",
+            waitId ?? "", choice ?? "", answeredBy ?? "",
+            outcome ?? "", reasonCode ?? "", origin ?? "", acceptance ?? ""));
+
+    /// <summary>
+    /// Deterministic UUID v5-style id for a stream-only brain event derived from run, turn anchor,
+    /// event type, stage, status, and non-timing content keys (excluding <c>seq</c> and <c>*Ms</c>).
+    /// </summary>
+    public static Guid StreamEventId(
+        string instanceId,
+        string turnAnchor,
+        string eventType,
+        string? stageId = null,
+        string? status = null,
+        IReadOnlyDictionary<string, object?>? data = null)
+    {
+        var sb = new StringBuilder();
+        sb.Append("stream|").Append(instanceId).Append('|').Append(turnAnchor)
+          .Append('|').Append(eventType).Append('|').Append(stageId ?? "").Append('|').Append(status ?? "");
+        if (data is { Count: > 0 })
+        {
+            foreach (var kv in data.OrderBy(k => k.Key, StringComparer.Ordinal))
+            {
+                if (kv.Key is "seq" or "waitedMs" or "timestamp" or "atMs"
+                    || kv.Key.EndsWith("Ms", StringComparison.Ordinal))
+                    continue;
+                sb.Append('|').Append(kv.Key).Append('=').Append(kv.Value is null ? "" : JsonSerializer.Serialize(kv.Value, WireJson));
+            }
+        }
+        return DeterministicGuid(sb.ToString());
+    }
+
+    private static Guid DeterministicGuid(string input)
+    {
+        var g = SHA256.HashData(Encoding.UTF8.GetBytes(input))[..16];
+        g[7] = (byte)((g[7] & 0x0F) | 0x50); // version 5-style (name-based)
+        g[8] = (byte)((g[8] & 0x3F) | 0x80); // RFC 4122 variant
+        return new Guid(g);
     }
 
     /// <summary>
@@ -583,10 +689,11 @@ public static class DesktopEventLedger
 
     private static void AddToEventStream(
         ActivityExecutionContext context, string eventType, string status, DateTimeOffset now, string? stage,
-        Dictionary<string, object?> data)
+        Dictionary<string, object?> data, Guid id)
     {
         AddToEventStream(context, new TammaEvent
         {
+            Id = id,
             EventType = eventType,
             Status = status,
             Timestamp = now.UtcDateTime,

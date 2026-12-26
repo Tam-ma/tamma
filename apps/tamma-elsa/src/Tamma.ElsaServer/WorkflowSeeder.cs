@@ -25,17 +25,21 @@ public sealed class WorkflowSeedReadiness
 {
     private volatile bool _ready;
     private volatile bool _failed;
+    private volatile string? _failureReason;
     public bool IsReady => _ready;
     public bool HasFailed => _failed;
+    public string? FailureReason => _failureReason;
     public void MarkReady()
     {
         _failed = false;
+        _failureReason = null;
         _ready = true;
     }
-    public void MarkFailed()
+    public void MarkFailed(string? reason = null)
     {
         _ready = false;
         _failed = true;
+        _failureReason = reason;
     }
 }
 
@@ -64,6 +68,8 @@ public class WorkflowSeeder : BackgroundService
     private readonly IDistributedLockProvider? _distributedLocks;
     private readonly BrainFlowStoreReader? _flowStore;
     private readonly TimeProvider _time;
+    private readonly IRunClaimFence? _claimFence;
+    private volatile bool _permanentFailure;
 
     public WorkflowSeeder(
         IServiceScopeFactory scopeFactory,
@@ -73,10 +79,12 @@ public class WorkflowSeeder : BackgroundService
         WorkflowSeedReadiness? readiness = null,
         IDistributedLockProvider? distributedLocks = null,
         BrainFlowStoreReader? flowStore = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        IRunClaimFence? claimFence = null)
     {
         _flowStore = flowStore;
         _time = time ?? TimeProvider.System;
+        _claimFence = claimFence;
         _scopeFactory = scopeFactory;
         _config = config;
         _logger = logger;
@@ -91,17 +99,27 @@ public class WorkflowSeeder : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         await RunSeedLoopAsync(maxAttempts: 15, retryDelay: TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
-        while (_flowStore is { Missing.Count: 0 } && !ct.IsCancellationRequested)
+        while (!ct.IsCancellationRequested)
         {
-            // Seeding may just have checked (no kept set); otherwise check now, the cell is already ready.
-            if (_flowStore.State.Last is not null)
+            var hasFlowStore = _flowStore is { Missing.Count: 0 };
+            var retryStartup = _readiness is { HasFailed: true } && !_permanentFailure;
+            if (!hasFlowStore && !retryStartup)
+                return;
+
+            var delay = hasFlowStore && _flowStore!.State.Last is not null
+                ? _flowStore.Refresh
+                : hasFlowStore ? TimeSpan.Zero : TimeSpan.FromSeconds(30);
+            if (delay > TimeSpan.Zero)
             {
-                try { await Task.Delay(_flowStore.Refresh, _time, ct).ConfigureAwait(false); }
+                try { await Task.Delay(delay, _time, ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return; }
             }
-            await CheckFlowStoreAsync(ct).ConfigureAwait(false);
-            // Seeding gave up at startup, and the cell has flows now: finish it.
-            if (_readiness is { HasFailed: true } && _flowStore.State.Active is not null)
+
+            if (hasFlowStore)
+                await CheckFlowStoreAsync(ct).ConfigureAwait(false);
+            // Retry transient startup failures (e.g. DB momentarily unavailable) even without a flow store.
+            if (_readiness is { HasFailed: true } && !_permanentFailure
+                && (!hasFlowStore || _flowStore!.State.Active is not null || _claimFence is { IsReady: false }))
                 await RunSeedLoopAsync(maxAttempts: 1, retryDelay: TimeSpan.Zero, ct).ConfigureAwait(false);
         }
     }
@@ -269,17 +287,28 @@ public class WorkflowSeeder : BackgroundService
             {
                 return;
             }
+            catch (Npgsql.PostgresException ex) when (ex.SqlState == "42501" && _claimFence is { IsReady: false })
+            {
+                _permanentFailure = true;
+                _logger.LogError(ex,
+                    "Brain cell claim-fence schema initialization failed in schema \"Elsa\" (permission denied, SQLSTATE 42501); cell will remain unhealthy (503) so rollout stops");
+                _readiness?.MarkFailed("claim_fence_failed");
+                return;
+            }
             catch (Exception ex) when (attempt < maxAttempts)
             {
                 _logger.LogWarning(ex,
                     "Workflow seeding attempt {Attempt}/{Max} failed; retrying in {DelayMs}ms",
                     attempt, maxAttempts, (int)retryDelay.TotalMilliseconds);
-                await Task.Delay(retryDelay, ct).ConfigureAwait(false);
+                await Task.Delay(retryDelay, _time, ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Workflow seeding failed after {Max} attempts; cell will remain not-ready (503)", maxAttempts);
-                _readiness?.MarkFailed();
+                var reason = _claimFence is { IsReady: false } ? (_claimFence.FailureReason ?? "claim_fence_failed") : null;
+                _logger.LogError(ex,
+                    "Workflow seeding failed after {Max} attempts (reason={Reason}); cell will remain not-ready (503)",
+                    maxAttempts, reason ?? "seeding_failed");
+                _readiness?.MarkFailed(reason);
                 return;
             }
         }
@@ -288,6 +317,9 @@ public class WorkflowSeeder : BackgroundService
     /// <summary>Seeds the cell's first flow set, and the JSON workflows on hosts other than Desktop cells.</summary>
     public async Task SeedAllAsync(bool force = false, CancellationToken ct = default)
     {
+        if (_claimFence is not null)
+            await _claimFence.EnsureSchemaAsync(ct).ConfigureAwait(false);
+
         if (_flowStore is not null)
             await SeedFirstFlowSetAsync(ct).ConfigureAwait(false);
 

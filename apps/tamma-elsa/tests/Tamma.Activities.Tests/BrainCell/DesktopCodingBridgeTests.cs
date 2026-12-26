@@ -247,6 +247,7 @@ public class DesktopCodingBridgeTests
             Status = ReceiptStatus.Succeeded,
             Settle = new SettleReceipt { Decision = "revise", Reason = "because", Direction = "Sort by the raw value.", Rationale = "the reason" },
         });
+        WaitOf(c).Options.Single(o => o.Id == "abort").Label.Should().Be("Stop the whole issue");
         c = (await AnswerAsync(c, "abort", AnsweredBy.User)).Value!;
         c.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
 
