@@ -307,17 +307,23 @@ public static class BrainCellEndpoints
             return Results.Json(new { error = check.Reason }, statusCode: check.StatusCode);
 
         var result = await run(request).ConfigureAwait(false);
-        return result.Ok
-            ? Results.Text(BrainCellWire.Serialize(result.Value), "application/json", System.Text.Encoding.UTF8, 200)
-            : result.RequiredEngine is { } requiredEngine
-                ? Results.Json(new
-                {
-                    error = result.Error,
-                    required_engine = requiredEngine,
-                    message = $"needs a cell with engine {requiredEngine} or later",
-                }, statusCode: result.StatusCode)
-                : result.Reason is { } reason
-                    ? Results.Json(new { error = result.Error, reason }, statusCode: result.StatusCode)
-                    : Results.Json(new { error = result.Error }, statusCode: result.StatusCode);
+        if (result.Ok)
+            return Results.Text(BrainCellWire.Serialize(result.Value), "application/json", System.Text.Encoding.UTF8, 200);
+        if (result.RequiredEngine is { } requiredEngine)
+            return Results.Json(new
+            {
+                error = result.Error,
+                required_engine = requiredEngine,
+                message = $"needs a cell with engine {requiredEngine} or later",
+            }, statusCode: result.StatusCode);
+        if (result.Repeated is { } repeated)
+        {
+            var err = new Dictionary<string, object?> { ["error"] = result.Error, ["repeated"] = repeated };
+            if (result.StartDevice is { Length: > 0 } startDevice) err["start_device"] = startDevice;
+            return Results.Json(err, statusCode: result.StatusCode);
+        }
+        return result.Reason is { } reason
+            ? Results.Json(new { error = result.Error, reason }, statusCode: result.StatusCode)
+            : Results.Json(new { error = result.Error }, statusCode: result.StatusCode);
     }
 }

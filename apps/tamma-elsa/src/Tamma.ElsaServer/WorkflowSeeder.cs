@@ -69,6 +69,7 @@ public class WorkflowSeeder : BackgroundService
     private readonly BrainFlowStoreReader? _flowStore;
     private readonly TimeProvider _time;
     private readonly IRunClaimFence? _claimFence;
+    private readonly IWorkflowStartLedger? _startLedger;
     private volatile bool _permanentFailure;
 
     public WorkflowSeeder(
@@ -80,11 +81,13 @@ public class WorkflowSeeder : BackgroundService
         IDistributedLockProvider? distributedLocks = null,
         BrainFlowStoreReader? flowStore = null,
         TimeProvider? time = null,
-        IRunClaimFence? claimFence = null)
+        IRunClaimFence? claimFence = null,
+        IWorkflowStartLedger? startLedger = null)
     {
         _flowStore = flowStore;
         _time = time ?? TimeProvider.System;
         _claimFence = claimFence;
+        _startLedger = startLedger;
         _scopeFactory = scopeFactory;
         _config = config;
         _logger = logger;
@@ -295,6 +298,14 @@ public class WorkflowSeeder : BackgroundService
                 _readiness?.MarkFailed("claim_fence_failed");
                 return;
             }
+            catch (Npgsql.PostgresException ex) when (ex.SqlState == "42501" && _startLedger is { IsReady: false })
+            {
+                _permanentFailure = true;
+                _logger.LogError(ex,
+                    "Brain cell start-ledger schema initialization failed in schema \"Elsa\" (permission denied, SQLSTATE 42501); cell will remain unhealthy (503) so rollout stops");
+                _readiness?.MarkFailed("start_ledger_failed");
+                return;
+            }
             catch (Exception ex) when (attempt < maxAttempts)
             {
                 _logger.LogWarning(ex,
@@ -304,7 +315,11 @@ public class WorkflowSeeder : BackgroundService
             }
             catch (Exception ex)
             {
-                var reason = _claimFence is { IsReady: false } ? (_claimFence.FailureReason ?? "claim_fence_failed") : null;
+                var reason = _claimFence is { IsReady: false }
+                    ? (_claimFence.FailureReason ?? "claim_fence_failed")
+                    : _startLedger is { IsReady: false }
+                        ? (_startLedger.FailureReason ?? "start_ledger_failed")
+                        : null;
                 _logger.LogError(ex,
                     "Workflow seeding failed after {Max} attempts (reason={Reason}); cell will remain not-ready (503)",
                     maxAttempts, reason ?? "seeding_failed");
@@ -319,6 +334,8 @@ public class WorkflowSeeder : BackgroundService
     {
         if (_claimFence is not null)
             await _claimFence.EnsureSchemaAsync(ct).ConfigureAwait(false);
+        if (_startLedger is not null)
+            await _startLedger.EnsureSchemaAsync(ct).ConfigureAwait(false);
 
         if (_flowStore is not null)
             await SeedFirstFlowSetAsync(ct).ConfigureAwait(false);

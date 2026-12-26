@@ -203,6 +203,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     private readonly TimeSpan _timeoutRescheduleDelay;
     private readonly ILogger<DistributedLockingWorkflowRuntime>? _logger;
     private readonly IRunClaimFence? _claimFence;
+    private readonly IWorkflowStartLedger? _startLedger;
 
     public DistributedLockingWorkflowRuntime(
         IWorkflowRuntime inner,
@@ -212,7 +213,8 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         IWorkflowScheduler? workflowScheduler = null,
         TimeSpan? timeoutRescheduleDelay = null,
         ILogger<DistributedLockingWorkflowRuntime>? logger = null,
-        IRunClaimFence? claimFence = null)
+        IRunClaimFence? claimFence = null,
+        IWorkflowStartLedger? startLedger = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
@@ -224,6 +226,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
             : WorkflowInstanceLock.DefaultTimeoutRescheduleDelay;
         _logger = logger;
         _claimFence = claimFence;
+        _startLedger = startLedger;
     }
 
     /// <summary>
@@ -245,7 +248,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     private IWorkflowClient Wrap(IWorkflowClient inner)
         => new DistributedLockingWorkflowClient(
             inner, _distributedLocks, _localLocks, _lockTimeout,
-            _workflowScheduler, _timeoutRescheduleDelay, _logger, _claimFence);
+            _workflowScheduler, _timeoutRescheduleDelay, _logger, _claimFence, _startLedger);
 
     public Task<CanStartWorkflowResult> CanStartWorkflowAsync(string definitionId, StartWorkflowRuntimeParams? options = null)
         => _inner.CanStartWorkflowAsync(definitionId, options);
@@ -310,6 +313,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
     private readonly TimeSpan _timeoutRescheduleDelay;
     private readonly ILogger? _logger;
     private readonly IRunClaimFence? _claimFence;
+    private readonly IWorkflowStartLedger? _startLedger;
 
     public DistributedLockingWorkflowClient(
         IWorkflowClient inner,
@@ -319,7 +323,8 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         IWorkflowScheduler? workflowScheduler = null,
         TimeSpan? timeoutRescheduleDelay = null,
         ILogger? logger = null,
-        IRunClaimFence? claimFence = null)
+        IRunClaimFence? claimFence = null,
+        IWorkflowStartLedger? startLedger = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
@@ -329,6 +334,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         _timeoutRescheduleDelay = timeoutRescheduleDelay ?? WorkflowInstanceLock.DefaultTimeoutRescheduleDelay;
         _logger = logger;
         _claimFence = claimFence;
+        _startLedger = startLedger;
     }
 
     public string WorkflowInstanceId => _inner.WorkflowInstanceId;
@@ -368,6 +374,9 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                         if (fresh.Status == WorkflowStatus.Finished
                             || !fresh.Bookmarks.Any(b => string.Equals(b.Id, request.BookmarkId, StringComparison.Ordinal)))
                         {
+                            if (fresh.Status == WorkflowStatus.Finished)
+                                await ElsaBrainCellBridgeService.TryMarkEndedBestEffortAsync(
+                                    _startLedger, new[] { WorkflowInstanceId }, _logger, lockCt).ConfigureAwait(false);
                             return new RunWorkflowInstanceResponse
                             {
                                 WorkflowInstanceId = WorkflowInstanceId,
@@ -377,8 +386,52 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                             };
                         }
                     }
+                    else if (request?.ActivityHandle is null
+                             && string.IsNullOrEmpty(request?.TriggerActivityId)
+                             && (request?.Input is null || request.Input.Count == 0))
+                    {
+                        // Guard untargeted interrupted-workflow restarts: do not disturb an already
+                        // suspended/finished run, a deleted run, or an incomplete brain-cell start
+                        // (which lacks transient start inputs and is finished by the next StartAsync).
+                        WorkflowState? fresh;
+                        try
+                        {
+                            fresh = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false);
+                        }
+                        catch (Elsa.Workflows.Runtime.Exceptions.WorkflowInstanceNotFoundException)
+                        {
+                            return new RunWorkflowInstanceResponse
+                            {
+                                WorkflowInstanceId = WorkflowInstanceId,
+                                Status = WorkflowStatus.Finished,
+                                SubStatus = WorkflowSubStatus.Cancelled,
+                            };
+                        }
 
-                    return await _inner.RunInstanceAsync(request!, lockCt).ConfigureAwait(false);
+                        if (fresh is null
+                            || fresh.Status == WorkflowStatus.Finished
+                            || fresh.SubStatus == WorkflowSubStatus.Suspended
+                            || (ElsaBrainCellBridgeService.IsHalfMade(fresh)
+                                && ElsaBrainCellBridgeService.PropString(fresh, ElsaBrainCellBridgeService.PropRunId) is not null))
+                        {
+                            if (fresh is { Status: WorkflowStatus.Finished })
+                                await ElsaBrainCellBridgeService.TryMarkEndedBestEffortAsync(
+                                    _startLedger, new[] { WorkflowInstanceId }, _logger, lockCt).ConfigureAwait(false);
+                            return new RunWorkflowInstanceResponse
+                            {
+                                WorkflowInstanceId = WorkflowInstanceId,
+                                Status = fresh?.Status ?? WorkflowStatus.Finished,
+                                SubStatus = fresh?.SubStatus ?? WorkflowSubStatus.Cancelled,
+                                Incidents = fresh?.Incidents ?? [],
+                            };
+                        }
+                    }
+
+                    var response = await _inner.RunInstanceAsync(request!, lockCt).ConfigureAwait(false);
+                    if (response.Status == WorkflowStatus.Finished)
+                        await ElsaBrainCellBridgeService.TryMarkEndedBestEffortAsync(
+                            _startLedger, new[] { WorkflowInstanceId }, _logger, lockCt).ConfigureAwait(false);
+                    return response;
                 }, _claimFence).ConfigureAwait(false);
         }
         catch (TimeoutException ex) when (!string.IsNullOrEmpty(request?.BookmarkId) && _workflowScheduler is not null)

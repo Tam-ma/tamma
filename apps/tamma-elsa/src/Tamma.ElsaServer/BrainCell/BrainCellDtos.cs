@@ -1114,6 +1114,25 @@ public sealed record InternalCellStartRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, string>? Inputs { get; init; }
 
+    /// <summary>Optional SHA-256 of the start request without capabilities and protocol version.</summary>
+    [JsonPropertyName("start_hash")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StartHash { get; init; }
+
+    /// <summary>Optional opaque tag of the device that originated the start (never a raw device id).</summary>
+    [JsonPropertyName("start_device")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StartDevice { get; init; }
+
+    /// <summary>
+    /// Optional: when <c>true</c>, only answer an already-known start (including finishing an interrupted
+    /// <c>creating</c> record); return 404 <c>unknown_start</c> without writing a record or creating a run
+    /// when the start is unknown.
+    /// </summary>
+    [JsonPropertyName("only_existing")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? OnlyExisting { get; init; }
+
     /// <summary><c>desktop-debug</c> only: the measured failure of the coding run that handed over. A start without it is fine.</summary>
     [JsonPropertyName("measured_failure")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -2678,6 +2697,19 @@ public sealed class InternalCellDirectiveResponse
     [JsonPropertyName("delivers_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? DeliversChanges { get; set; }
+
+    /// <summary>
+    /// On the answer to a start with <c>start_hash</c>: <c>false</c> when this call moved the start
+    /// record from creating to created, <c>true</c> on repeats of an already-created start.
+    /// </summary>
+    [JsonPropertyName("repeated")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Repeated { get; set; }
+
+    /// <summary>On the answer to a start with <c>start_hash</c>: the opaque device tag stored with the start record.</summary>
+    [JsonPropertyName("start_device")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StartDevice { get; set; }
 
     /// <summary>On the answer to a start only: true when the run opted into <c>approval_changes</c>; left out otherwise.</summary>
     [JsonPropertyName("approval_changes")]

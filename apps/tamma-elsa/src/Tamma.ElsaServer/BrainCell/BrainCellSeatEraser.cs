@@ -51,6 +51,14 @@ public sealed class BrainCellSeatEraser(
             else deleted += result.Value;
         }
 
+        if (busy == 0)
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            if (scope.ServiceProvider.GetService<IWorkflowStartLedger>() is { } startLedger)
+                await startLedger.EraseSeatRecordsAsync(options.Pool.ToWire(), caller.TenantId, caller.SeatId, ct)
+                    .ConfigureAwait(false);
+        }
+
         logger.LogInformation("Seat erase deleted {Count} workflow instance(s); {Busy} run(s) were busy.", deleted, busy);
         return busy > 0
             ? BrainCellResult<EraseSeatResponse>.Fail(503, BusyError)
@@ -155,6 +163,10 @@ public sealed class BrainCellSeatEraser(
             var ids = children.Where(c => Owns(c, caller)).Select(c => c.Id).ToList();
             if (root is not null && Owns(root, caller)) ids.Add(root.Id);
             if (ids.Count == 0) return 0;
+
+            // Keep start records permanently as 'ended' with seat and start_device emptied, marked before deletion.
+            if (sp.GetService<IWorkflowStartLedger>() is { } startLedger)
+                await startLedger.EraseSeatRecordsByInstanceIdsAsync(ids, effectiveCt).ConfigureAwait(false);
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
             var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = ids }, effectiveCt).ConfigureAwait(false);

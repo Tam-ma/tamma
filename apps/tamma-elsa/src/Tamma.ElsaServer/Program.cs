@@ -128,10 +128,13 @@ builder.Services.AddSingleton(distributedLockProvider);
 // transactions so a cell whose advisory lock dropped cannot write stale state, bookmarks,
 // child instances, or events after another cell took over.
 var runClaimFence = new Tamma.ElsaServer.BrainCell.PostgresRunClaimFence(connectionString);
-var runClaimSaveInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingSaveChangesInterceptor();
-var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingCommandInterceptor();
+var startLedger = new Tamma.ElsaServer.BrainCell.PostgresWorkflowStartLedger(connectionString);
+var runClaimSaveInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingSaveChangesInterceptor(startLedger);
+var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingCommandInterceptor(startLedger);
 builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IRunClaimFence>(runClaimFence);
 builder.Services.AddSingleton(runClaimFence);
+builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IWorkflowStartLedger>(startLedger);
+builder.Services.AddSingleton(startLedger);
 
 // Add ELSA services
 builder.Services.AddElsa(elsa =>
@@ -305,7 +308,8 @@ Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler
                     lockTimeout,
                     sp.GetService<Elsa.Scheduling.IWorkflowScheduler>(),
                     logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime>>(),
-                    claimFence: sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>());
+                    claimFence: sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>(),
+                    startLedger: sp.GetService<Tamma.ElsaServer.BrainCell.IWorkflowStartLedger>());
             },
             runtimeDescriptor.Lifetime));
     }
@@ -710,7 +714,12 @@ builder.Services.AddHealthChecks()
         !brainCell.Enabled || runClaimFence.IsReady
             ? Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy()
             : Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(
-                runClaimFence.FailureReason ?? "Claim fence schema is not initialized."));
+                runClaimFence.FailureReason ?? "Claim fence schema is not initialized."))
+    .AddCheck("start-ledger", () =>
+        !brainCell.Enabled || startLedger.IsReady
+            ? Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy()
+            : Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(
+                startLedger.FailureReason ?? "Start ledger schema is not initialized."));
 
 // Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)
 builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();

@@ -112,7 +112,8 @@ public class BrainCellPostgresTests
         IInterceptor? extraSaveInterceptor = null,
         BrainFlowFile[]? extraCatalogFlows = null,
         bool resumeUnclaimed = false,
-        bool recordEffects = false)
+        bool recordEffects = false,
+        bool extraInterceptorFirst = false)
     {
         IServiceCollection services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
@@ -133,10 +134,13 @@ public class BrainCellPostgresTests
         services.AddSingleton(distLock);
 
         var fence = new PostgresRunClaimFence(connStr);
-        var saveInterceptor = new RunClaimFencingSaveChangesInterceptor();
-        var cmdInterceptor = new RunClaimFencingCommandInterceptor();
+        var startLedger = new PostgresWorkflowStartLedger(connStr);
+        var saveInterceptor = new RunClaimFencingSaveChangesInterceptor(startLedger);
+        var cmdInterceptor = new RunClaimFencingCommandInterceptor(startLedger);
         services.AddSingleton<IRunClaimFence>(fence);
         services.AddSingleton(fence);
+        services.AddSingleton<IWorkflowStartLedger>(startLedger);
+        services.AddSingleton(startLedger);
 
         if (eventHandler is not null)
         {
@@ -159,7 +163,12 @@ public class BrainCellPostgresTests
                 {
                     orig(sp, db);
                     if (extraSaveInterceptor is not null)
-                        db.AddInterceptors(saveInterceptor, cmdInterceptor, extraSaveInterceptor);
+                    {
+                        if (extraInterceptorFirst)
+                            db.AddInterceptors(extraSaveInterceptor, saveInterceptor, cmdInterceptor);
+                        else
+                            db.AddInterceptors(saveInterceptor, cmdInterceptor, extraSaveInterceptor);
+                    }
                     else
                         db.AddInterceptors(saveInterceptor, cmdInterceptor);
                 };
@@ -207,7 +216,8 @@ public class BrainCellPostgresTests
                     sp.GetRequiredService<BrainCellInstanceLocks>(),
                     TimeSpan.FromSeconds(15),
                     sp.GetService<IWorkflowScheduler>(),
-                    claimFence: sp.GetRequiredService<IRunClaimFence>());
+                    claimFence: sp.GetRequiredService<IRunClaimFence>(),
+                    startLedger: sp.GetService<IWorkflowStartLedger>());
             },
             runtimeDesc.Lifetime));
 
@@ -237,6 +247,7 @@ public class BrainCellPostgresTests
         foreach (var h in hosted) await h.StartAsync(CancellationToken.None);
 
         await fence.EnsureSchemaAsync(CancellationToken.None);
+        await startLedger.EnsureSchemaAsync(CancellationToken.None);
         if (extraCatalogFlows is { Length: > 0 })
         {
             var seeder = new WorkflowSeeder(
@@ -2035,7 +2046,7 @@ public class BrainCellPostgresTests
         return await cmd.ExecuteScalarAsync();
     }
 
-    private static async Task WithIsolatedDatabaseAsync(string adminConnStr, string label, Func<string, Task> test)
+    internal static async Task WithIsolatedDatabaseAsync(string adminConnStr, string label, Func<string, Task> test)
     {
         var dbName = $"tamma_r5_{label}_{Guid.NewGuid():N}"[..36];
         var isoConnStr = new NpgsqlConnectionStringBuilder(adminConnStr) { Database = dbName }.ConnectionString;

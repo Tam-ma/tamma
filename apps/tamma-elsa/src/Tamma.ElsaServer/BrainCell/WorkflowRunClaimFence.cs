@@ -1038,7 +1038,7 @@ internal static class StoredClaimFinisher
 /// atomically clears stored claim input ONLY once the saved <see cref="WorkflowInstance"/>
 /// no longer contains the claimed bookmark (or is finished/deleted).
 /// </summary>
-public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesInterceptor
+public sealed class RunClaimFencingSaveChangesInterceptor(PostgresWorkflowStartLedger? startLedger = null) : SaveChangesInterceptor
 {
     private readonly ConditionalWeakTable<DbContext, IDbContextTransaction> _ownedTransactions = new();
 
@@ -1048,9 +1048,10 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
         if (result.HasResult || eventData.Context is not { } db) return result;
         if (_ownedTransactions.TryGetValue(db, out _)) return result;
         var leases = WorkflowRunClaimContext.CurrentLeases;
-        if (leases.Count == 0 || !db.ChangeTracker.HasChanges()) return result;
+        if (!db.ChangeTracker.HasChanges()) return result;
 
         Dictionary<string, string[]>? liveBookmarksByInstance = null;
+        List<string>? endedInstanceIds = null;
         foreach (var entry in db.ChangeTracker.Entries<WorkflowInstance>())
         {
             if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted))
@@ -1059,6 +1060,11 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
             {
                 liveBookmarksByInstance ??= new Dictionary<string, string[]>(StringComparer.Ordinal);
                 liveBookmarksByInstance[entry.Entity.Id] = Array.Empty<string>();
+                if (string.IsNullOrEmpty(entry.Entity.ParentWorkflowInstanceId))
+                {
+                    endedInstanceIds ??= new List<string>();
+                    endedInstanceIds.Add(entry.Entity.Id);
+                }
             }
             else if (entry.Entity.WorkflowState?.Bookmarks is { } bookmarks)
             {
@@ -1070,6 +1076,9 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
             // lock without clearing any unfinished stored claim input.
         }
 
+        var markLedgerEnded = startLedger is { IsReady: true } && endedInstanceIds is { Count: > 0 };
+        if (leases.Count == 0 && !markLedgerEnded) return result;
+
         IDbContextTransaction? owned = null;
         if (db.Database.CurrentTransaction is null)
         {
@@ -1080,8 +1089,12 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
         try
         {
             var tx = (db.Database.CurrentTransaction ?? owned)!.GetDbTransaction();
-            await PostgresRunClaimFence.VerifyInTransactionAsync(tx.Connection!, tx, leases, cancellationToken, liveBookmarksByInstance)
-                .ConfigureAwait(false);
+            if (leases.Count > 0)
+                await PostgresRunClaimFence.VerifyInTransactionAsync(tx.Connection!, tx, leases, cancellationToken, liveBookmarksByInstance)
+                    .ConfigureAwait(false);
+            if (markLedgerEnded)
+                await startLedger!.MarkEndedInTransactionAsync(tx.Connection!, tx, endedInstanceIds!, cancellationToken)
+                    .ConfigureAwait(false);
         }
         catch
         {
@@ -1140,7 +1153,7 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
 /// <c>ExecuteUpdateAsync</c>): checks <c>"Elsa"."tamma_brain_run_claims" ... FOR UPDATE</c>
 /// inside the same PostgreSQL transaction.
 /// </summary>
-public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
+public sealed class RunClaimFencingCommandInterceptor(PostgresWorkflowStartLedger? startLedger = null) : DbCommandInterceptor
 {
     public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
         DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
@@ -1167,8 +1180,13 @@ public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
 
             var existingTxRows = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             if (existingTxRows > 0)
+            {
                 await PostgresRunClaimFence.ClearClaimsForDeletedInstancesAsync(conn, command.Transaction, leases, cancellationToken)
                     .ConfigureAwait(false);
+                if (startLedger is { IsReady: true })
+                    await startLedger.MarkDeletedInstancesEndedInTransactionAsync(conn, command.Transaction, leases, cancellationToken)
+                        .ConfigureAwait(false);
+            }
             return InterceptionResult<int>.SuppressWithResult(existingTxRows);
         }
 
@@ -1180,8 +1198,13 @@ public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
             command.Transaction = tx;
             var rows = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             if (isInstanceDelete && rows > 0)
+            {
                 await PostgresRunClaimFence.ClearClaimsForDeletedInstancesAsync(conn, tx, leases, cancellationToken)
                     .ConfigureAwait(false);
+                if (startLedger is { IsReady: true })
+                    await startLedger.MarkDeletedInstancesEndedInTransactionAsync(conn, tx, leases, cancellationToken)
+                        .ConfigureAwait(false);
+            }
             await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
             return InterceptionResult<int>.SuppressWithResult(rows);
         }

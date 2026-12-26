@@ -514,9 +514,14 @@ public sealed class DesktopCellRetentionService(
             // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
             if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
 
+            var idsToDelete = run.Select(i => i.Id).ToList();
+            if (sp.GetService<IWorkflowStartLedger>() is { } startLedger)
+                await ElsaBrainCellBridgeService.TryMarkEndedBestEffortAsync(startLedger, idsToDelete, logger, effectiveCt)
+                    .ConfigureAwait(false);
+
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
             var deleted = await manager.BulkDeleteAsync(
-                new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, effectiveCt).ConfigureAwait(false);
+                new WorkflowInstanceFilter { Ids = idsToDelete }, effectiveCt).ConfigureAwait(false);
             if (claimFence is InMemoryRunClaimFence)
             {
                 foreach (var h in held)
