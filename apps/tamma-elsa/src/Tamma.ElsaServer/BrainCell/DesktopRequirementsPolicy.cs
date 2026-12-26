@@ -395,13 +395,32 @@ public static partial class DesktopRequirementsPolicy
 
     // ── Where a receipt leads ───────────────────────────────────────────
 
-    public static DesktopRequirementsState Advance(DesktopRequirementsState s, string outcome, string? receiptJson)
+    public static DesktopRequirementsState Advance(
+        DesktopRequirementsState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null, IsRevision = false };
 
+        if (abortedByPerson)
+            return Terminal(next, Escalate, "needs_person", "A person needs to decide on this request.");
+
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
+        if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
+        {
+            var result = $"{s.Stage}|{AutomaticAnswers.TempRetryErrorKey}";
+            var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+            var autoUsed = retryAutoRoundUsed ?? (s.SameResultAutoAnswered == result);
+            var tracked = next with
+            {
+                LastResultCode = s.KeepCountsOnAutoRetry ? result : s.LastResultCode,
+                AnsweredResultCode = same ? result : null,
+                SameResultAutoAnswered = autoUsed ? result : null,
+            };
+            return AskWait(tracked, s.Stage, same ? SameResultAfterAnswer : lastingErrorReason,
+                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                personOnly: autoUsed, automaticRound: !autoUsed, originalReason: lastingErrorReason);
+        }
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
         {
             if (!s.KeepCountsOnAutoRetry)
@@ -567,7 +586,9 @@ public static partial class DesktopRequirementsPolicy
         {
             if (!s.KeepCountsOnAutoRetry)
                 return cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() };
-            var answeredResult = s.PendingWait.ReasonCode is "step_failed" or "blocked" or SameResultAfterAnswer ? s.LastResultCode : null;
+            var answeredResult = s.PendingWait.ReasonCode is "step_failed" or "blocked" or SameResultAfterAnswer
+                                 or StepErrorClassifier.TemporaryErrorExhausted or StepErrorClassifier.RetryAfterExceedsWindow
+                ? s.LastResultCode : null;
             return by == DesktopLoopSettle.ByPerson
                 ? cleared with { IsRevision = true, Attempts = new Dictionary<string, int>(), AnsweredResultCode = answeredResult, SameResultAutoAnswered = null }
                 : cleared with { IsRevision = true, AnsweredResultCode = answeredResult, SameResultAutoAnswered = answeredResult };
@@ -713,7 +734,8 @@ public static partial class DesktopRequirementsPolicy
         => AskWait(s, resumeAt, reason, question);
 
     private static DesktopRequirementsState AskWait(
-        DesktopRequirementsState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null)
+        DesktopRequirementsState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null,
+        string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -733,7 +755,7 @@ public static partial class DesktopRequirementsPolicy
                     new DesktopWaitOption(ChoiceStop, "Stop this work"),
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
-                OriginalReasonCode = reason,
+                OriginalReasonCode = originalReason ?? reason,
                 PersonOnly = personOnly,
                 AutomaticRound = automaticRound,
             },

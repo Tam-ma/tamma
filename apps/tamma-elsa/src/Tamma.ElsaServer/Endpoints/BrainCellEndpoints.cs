@@ -174,31 +174,31 @@ public static class BrainCellEndpoints
 
     public static Task<IResult> Start(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellStartRequest, InternalCellDirectiveResponse>(
-            http, options, r => r.Caller, r => bridge.StartAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.StartAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> NextStep(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellNextStepRequest, InternalCellDirectiveResponse>(
-            http, options, r => r.Caller, r => bridge.NextStepAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.NextStepAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Respond(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellRespondRequest, InternalCellDirectiveResponse>(
-            http, options, r => r.Caller, r => bridge.RespondAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.RespondAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Events(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellEventsRequest, RunEventsResponse>(
-            http, options, r => r.Caller, r => bridge.EventsAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.EventsAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Active(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellActiveRequest, ActiveRunsResponse>(
-            http, options, r => r.Caller, r => bridge.ActiveAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.ActiveAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Open(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellOpenRunsRequest, OpenRunsResponse>(
-            http, options, r => r.Caller, r => bridge.OpenRunsAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.OpenRunsAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Catalog(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellCatalogRequest, WorkflowCatalogResponse>(
-            http, options, r => r.Caller, r => bridge.CatalogAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.CatalogAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Cancel(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellCancelRequest, InternalCellDirectiveResponse>(
@@ -206,7 +206,7 @@ public static class BrainCellEndpoints
 
     public static Task<IResult> Continue(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellContinueRequest, InternalCellDirectiveResponse>(
-            http, options, r => r.Caller, r => bridge.ContinueAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.ContinueAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Intervene(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellInterveneRequest, InternalCellDirectiveResponse>(
@@ -231,6 +231,57 @@ public static class BrainCellEndpoints
     public static Task<IResult> OrcDecide(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellOrcRequest, OrcDecideResponse>(
             http, options, r => r.Caller, r => bridge.OrcDecideAsync(r, ct));
+
+    /// <summary>Merges comma-separated capabilities from the per-request <c>x-tamma-client-capabilities</c> header when present.</summary>
+    internal static List<string>? MergeHeaderCapabilities(HttpContext http, List<string>? existing)
+    {
+        if (!http.Request.Headers.TryGetValue(BrainCellWire.HeaderClientCapabilities, out var raw) || raw.Count == 0)
+            return existing;
+        var extra = raw.SelectMany(v => (v ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Where(s => s.Length > 0).ToList();
+        if (extra.Count == 0) return existing;
+        return existing is null ? extra : existing.Concat(extra).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static InternalCellStartRequest WithHeaderCapabilities(HttpContext http, InternalCellStartRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? r with { Capabilities = caps }
+            : r;
+
+    private static InternalCellNextStepRequest WithHeaderCapabilities(HttpContext http, InternalCellNextStepRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? r with { Capabilities = caps }
+            : r;
+
+    private static InternalCellRespondRequest WithHeaderCapabilities(HttpContext http, InternalCellRespondRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? r with { Capabilities = caps }
+            : r;
+
+    private static InternalCellCatalogRequest WithHeaderCapabilities(HttpContext http, InternalCellCatalogRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? r with { Capabilities = caps }
+            : r;
+
+    private static InternalCellContinueRequest WithHeaderCapabilities(HttpContext http, InternalCellContinueRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? r with { Capabilities = caps }
+            : r;
+
+    private static InternalCellActiveRequest WithHeaderCapabilities(HttpContext http, InternalCellActiveRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? r with { Capabilities = caps }
+            : r;
+
+    private static InternalCellOpenRunsRequest WithHeaderCapabilities(HttpContext http, InternalCellOpenRunsRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? r with { Capabilities = caps }
+            : r;
+
+    private static InternalCellEventsRequest WithHeaderCapabilities(HttpContext http, InternalCellEventsRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? r with { Capabilities = caps }
+            : r;
 
     private static async Task<IResult> Handle<TRequest, TResponse>(
         HttpContext http, BrainCellOptions options, Func<TRequest, InternalCaller> caller,

@@ -453,10 +453,14 @@ public static class DesktopTriagePolicy
 
     // ── Where a receipt leads ───────────────────────────────────────────
 
-    public static DesktopTriageState Advance(DesktopTriageState s, string outcome, string? receiptJson)
+    public static DesktopTriageState Advance(
+        DesktopTriageState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null };
+
+        if (abortedByPerson)
+            return AbortStage(next);
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
         {
@@ -464,6 +468,29 @@ public static class DesktopTriagePolicy
             return s.Stage == Unmark
                 ? Terminal(next, Escalate, "marker_not_removed", "Triage could not remove the tracker marker.")
                 : Go(next with { ReasonCode = reason }, Unmark);
+        }
+
+        if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
+        {
+            var result = $"{s.Stage}|{AutomaticAnswers.TempRetryErrorKey}";
+            var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+            var autoUsed = retryAutoRoundUsed ?? (s.SameResultAutoAnswered == result);
+            var tracked = next with
+            {
+                LastResultCode = s.KeepCountsOnAutoRetry ? result : s.LastResultCode,
+                AnsweredResultCode = same ? result : null,
+                SameResultAutoAnswered = autoUsed ? result : null,
+            };
+            if (s.IsAtLeastV2)
+                return AskStepWait(tracked, same ? SameResultAfterAnswer : lastingErrorReason,
+                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                    personOnly: autoUsed, automaticRound: !autoUsed, originalReason: lastingErrorReason);
+            return s.Stage switch
+            {
+                Unmark => Terminal(tracked, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
+                WriteLabels => Go(tracked with { ReasonCode = "labels_not_written" }, Unmark),
+                _ => Fail(tracked, lastingErrorReason),
+            };
         }
 
         // v1 only: v2+ triage has no step cap.
@@ -611,28 +638,27 @@ public static class DesktopTriagePolicy
         if (timedOut || s.PendingWait is null)
             return Go(cleared with { Assumed = true }, Criteria);
 
-        return (choice ?? "").Trim().ToLowerInvariant() switch
+        var remembered = s.PendingWait.ReasonCode is "step_failed" or "blocked" or SameResultAfterAnswer
+                         or StepErrorClassifier.TemporaryErrorExhausted or StepErrorClassifier.RetryAfterExceedsWindow
+            ? s.LastResultCode : null;
+        var normalized = (choice ?? "").Trim().ToLowerInvariant();
+        return normalized switch
         {
             // Only the person's retry starts the counts over (#910); an automatic retry keeps them.
             "retry" when !s.KeepCountsOnAutoRetry => cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() },
             "retry" when by == DesktopLoopSettle.ByPerson => cleared with
             {
                 IsRevision = true, Attempts = new Dictionary<string, int>(),
-                AnsweredResultCode = s.PendingWait.ReasonCode is "step_failed" or "blocked" or SameResultAfterAnswer ? s.LastResultCode : null,
+                AnsweredResultCode = remembered,
                 SameResultAutoAnswered = null,
             },
             "retry" => cleared with
             {
                 IsRevision = true,
-                AnsweredResultCode = s.PendingWait.ReasonCode is "step_failed" or "blocked" or SameResultAfterAnswer ? s.LastResultCode : null,
-                SameResultAutoAnswered = s.PendingWait.ReasonCode is "step_failed" or "blocked" or SameResultAfterAnswer ? s.LastResultCode : null,
+                AnsweredResultCode = remembered,
+                SameResultAutoAnswered = remembered,
             },
-            "abort" => s.Stage switch
-            {
-                Unmark => Terminal(cleared, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
-                WriteLabels => Go(cleared with { ReasonCode = "labels_not_written" }, Unmark),
-                _ => Fail(cleared, "step_failed"),
-            },
+            "abort" => AbortStage(cleared),
             "answer" or "answered" => Go(cleared with { Said = DesktopAuthors.Add(s.Said, "answers to the clarifying questions", by) }, Fold),
             "needs-human" or "needs_human" => ToLabels(cleared, "user_asked_for_human"),
             // skip (and anything else): carry on with the issue as written and note it.
@@ -777,7 +803,8 @@ public static class DesktopTriagePolicy
     private static DesktopTriageState AskStepFailing(DesktopTriageState s) => AskStepWait(s, "step_failed", null);
 
     private static DesktopTriageState AskStepWait(
-        DesktopTriageState s, string reason, string? question, bool personOnly = false, bool? automaticRound = null)
+        DesktopTriageState s, string reason, string? question, bool personOnly = false, bool? automaticRound = null,
+        string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -796,12 +823,19 @@ public static class DesktopTriagePolicy
                     new DesktopWaitOption("abort", "Stop triage"),
                 },
                 TimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
-                OriginalReasonCode = reason,
+                OriginalReasonCode = originalReason ?? reason,
                 PersonOnly = personOnly,
                 AutomaticRound = automaticRound,
             },
         };
     }
+
+    private static DesktopTriageState AbortStage(DesktopTriageState s) => s.Stage switch
+    {
+        Unmark => Terminal(s, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
+        WriteLabels => Go(s with { ReasonCode = "labels_not_written" }, Unmark),
+        _ => Fail(s, "step_failed"),
+    };
 
     private static DesktopTriageState Fail(DesktopTriageState s, string reason)
         => ToLabels(s, reason);

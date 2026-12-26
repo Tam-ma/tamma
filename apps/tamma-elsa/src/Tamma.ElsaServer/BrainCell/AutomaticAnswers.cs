@@ -20,6 +20,9 @@ public static class AutomaticAnswers
     /// <summary>Set to <c>true</c> while the open wait was handed to the person (<see cref="PendingHumanWait.HandedOver"/>): only an explicit person answers it, for every client.</summary>
     public const string HandedOverProperty = "Tamma:BrainCell:WaitHandedOver";
 
+    /// <summary>Shared result-code suffix for temporary-retry lasting errors so changing reasons share one automatic retry budget per step.</summary>
+    public const string TempRetryErrorKey = "temp_retry_error";
+
     /// <summary>Stopping the work is always the person's.</summary>
     public const string Abort = "abort";
 
@@ -81,6 +84,7 @@ public static class AutomaticAnswers
 
     private static bool MayPick(string? workflowId, DesktopStepDirective wait, string option, IReadOnlyList<Assumption>? assumptions, bool roundLeft)
         => (roundLeft && wait.WaitReasonCode == DesktopCyclePolicy.SameResultAfterAnswer && option == DesktopLoopSettle.ChoiceRetry)
+        || (roundLeft && IsRetryableLastingErrorReason(wait.WaitReasonCode) && option == DesktopLoopSettle.ChoiceRetry)
         || workflowId switch
         {
             DesktopRequirementsPolicy.WorkflowId => (wait.WaitReasonCode, option) switch
@@ -103,6 +107,11 @@ public static class AutomaticAnswers
             _ => false,
         };
 
+    private static bool IsRetryableLastingErrorReason(string? reasonCode)
+        => reasonCode is StepErrorClassifier.TemporaryErrorExhausted
+            or StepErrorClassifier.RetryAfterExceedsWindow
+            or StepErrorClassifier.AccountLimit;
+
     /// <summary>One each: past a blocked step, where the counters stay (<see cref="KeepsCounters"/>), until a step succeeds; and in a stuck review.</summary>
     private static bool MayRetry(DesktopStepDirective wait, bool roundLeft)
         => roundLeft && wait.WaitReasonCode is ("blocked" or DesktopReviewProgress.StuckReason or DesktopReviewSettle.ReasonApproval);
@@ -118,11 +127,82 @@ public static class AutomaticAnswers
         else context.WorkflowExecutionContext.Properties.Remove(HandedOverProperty);
     }
 
+    /// <summary>
+    /// Updates the per-step temporary-retry automatic-round marker after a policy resolves a human wait:
+    /// a person's answer clears it; an automatic answer that resolved to non-terminal work (not a handover
+    /// or stop, regardless of the choice id) spends it ONLY when the wait's real underlying cause was a
+    /// temporary-retry error (<see cref="DesktopStepRetryState.IsTempRetryWaitReason"/>).
+    /// </summary>
+    public static void RecordHumanAnswerForTempRetry(
+        ActivityExecutionContext context,
+        string stageId,
+        string? realCause,
+        bool timedOut,
+        string by,
+        bool resolvedToWork)
+    {
+        if (timedOut) return;
+        var props = context.WorkflowExecutionContext.Properties;
+        if (by == DesktopLoopSettle.ByPerson)
+            DesktopStepRetryState.ClearTempRetryAutoRound(props);
+        else if (resolvedToWork && DesktopStepRetryState.IsTempRetryWaitReason(realCause))
+            DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, stageId);
+    }
+
+    /// <summary>
+    /// Removes <paramref name="stageId"/> from the unresolved temp-retry automatic-round set ONLY after
+    /// the policy has accepted a <c>succeeded</c> receipt so that the run really moves on from that stage
+    /// (never when the policy rejects/revises/retries the receipt for missing role, evidence, hash, output,
+    /// proof, or votes).
+    /// </summary>
+    public static void RecordStepResultForTempRetry(
+        ActivityExecutionContext context,
+        string? stageId,
+        string? outcome,
+        bool accepted)
+    {
+        if (accepted && string.Equals(outcome, WaitForDesktopStepActivity.OutcomeSucceeded, StringComparison.Ordinal))
+            DesktopStepRetryState.ClearTempRetryAutoRoundForStage(context.WorkflowExecutionContext.Properties, stageId);
+    }
+
     /// <summary>True when the answer that resumed the run is not the person's and its client declared <c>marked_answers</c>. An older client's answers count as before.</summary>
     public static bool KeepsCounters(ActivityExecutionContext context)
         => context.WorkflowExecutionContext.Properties.TryGetValue(ElsaBrainCellBridgeService.PropMarkedAnswers, out var marked)
            && DesktopStepMailbox.ExtractString(marked) == "true"
            && DesktopAuthors.Of(context) != DesktopLoopSettle.ByPerson;
+
+    /// <summary>Reads and clears any lasting-error reason recorded by <see cref="WaitForDesktopStepActivity"/> for this step.</summary>
+    public static string? ConsumeLastingErrorReason(ActivityExecutionContext context)
+    {
+        if (!context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.LastingErrorReasonProperty, out var raw))
+            return null;
+        context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty);
+        return DesktopStepMailbox.ExtractString(raw);
+    }
+
+    /// <summary>
+    /// Reads once and clears the person-abort marker set by <see cref="WaitForDesktopStepActivity"/> when a person
+    /// chooses stop/abort on an <c>account_limit</c> wait, so the flow runs its existing person-abort path once
+    /// without retrying the step or asking a second question.
+    /// </summary>
+    public static bool ConsumeStepAbortedByPerson(ActivityExecutionContext context)
+    {
+        if (!context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.StepAbortedByPersonProperty, out var raw))
+            return false;
+        context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepAbortedByPersonProperty);
+        return string.Equals(DesktopStepMailbox.ExtractString(raw), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Builds a concise question when a reading-only step stops retrying temporary errors on a coded flow.</summary>
+    public static string FormatLastingErrorQuestion(string stage, string reasonCode) => reasonCode switch
+    {
+        StepErrorClassifier.RetryAfterExceedsWindow =>
+            $"The {stage} step was asked to wait longer than its retry window allows. Fix what stops it or wait and continue, or stop?",
+        StepErrorClassifier.TemporaryErrorExhausted =>
+            $"The {stage} step still hit a temporary error after all automatic retries. Fix what stops it and continue, or stop?",
+        _ =>
+            $"The {stage} step stopped with error '{reasonCode}'. Fix what stops it and continue, or stop?",
+    };
 
     /// <summary>Also when the run went on with assumptions and none was listed: nobody said that they are harmless.</summary>
     private static bool MayChangeExisting(DesktopStepDirective wait, IReadOnlyList<Assumption>? assumptions)

@@ -903,11 +903,12 @@ public static partial class DesktopDebugPolicy
 
     // ── Where a receipt leads ───────────────────────────────────────────
 
-    public static DesktopDebugState Advance(DesktopDebugState s, string outcome, string? receiptJson)
+    public static DesktopDebugState Advance(
+        DesktopDebugState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
-        if (s.IsTerminal || !s.ApprovalChanges || s.Stage != Fix) return AdvanceResult(s, outcome, receiptJson);
+        if (s.IsTerminal || !s.ApprovalChanges || s.Stage != Fix) return AdvanceResult(s, outcome, receiptJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
         var rework = s.Rework is { Answered: false } open ? open : null;
-        var next = AdvanceResult(s with { Rework = s.Rework is { } r ? r with { Answered = true } : null, CommitApproved = false }, outcome, receiptJson);
+        var next = AdvanceResult(s with { Rework = s.Rework is { } r ? r with { Answered = true } : null, CommitApproved = false }, outcome, receiptJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
         if (rework is not null && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
             && outcome is WaitForDesktopStepActivity.OutcomeSucceeded or WaitForDesktopStepActivity.OutcomeNeedsApproval)
         {
@@ -946,7 +947,8 @@ public static partial class DesktopDebugPolicy
         return denied ? Terminal(cleared, Escalate, DesktopCyclePolicy.CommitDenied, "The person stopped this work at the fix's commit.") : CommitWait(cleared, denied: true);
     }
 
-    private static DesktopDebugState AdvanceResult(DesktopDebugState s, string outcome, string? receiptJson)
+    private static DesktopDebugState AdvanceResult(
+        DesktopDebugState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
         if (s.IsTerminal) return s;
         var next = s with
@@ -954,6 +956,8 @@ public static partial class DesktopDebugPolicy
             Steps = s.Steps + 1, PendingWait = null, IsRevision = false,
             AutoRetriedStages = outcome == WaitForDesktopStepActivity.OutcomeSucceeded ? Array.Empty<string>() : s.AutoRetriedStages,
         };
+        if (abortedByPerson)
+            return Terminal(next, Escalate, "needs_person", "A person needs to look at this bug.");
         if (DesktopAssumptions.Of(receiptJson) is { Count: > 0 } assumed)
             next = next with { Assumptions = DesktopAssumptions.Merge(s.Assumptions, assumed) };
 
@@ -968,6 +972,21 @@ public static partial class DesktopDebugPolicy
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
+        if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
+        {
+            var result = $"{s.Stage}|{AutomaticAnswers.TempRetryErrorKey}";
+            var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+            var autoUsed = retryAutoRoundUsed ?? (s.SameResultAutoAnswered == result);
+            var tracked = next with
+            {
+                LastResultCode = result,
+                AnsweredResultCode = same ? result : null,
+                SameResultAutoAnswered = autoUsed ? result : null,
+            };
+            return AskWait(tracked, s.Stage, same ? SameResultAfterAnswer : lastingErrorReason,
+                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                personOnly: autoUsed, automaticRound: !autoUsed, originalReason: lastingErrorReason);
+        }
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
         {
             if (!s.KeepCountsOnAutoRetry)
@@ -1341,7 +1360,8 @@ public static partial class DesktopDebugPolicy
         };
         var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
         var remembered = s.PendingWait.ReasonCode is "step_failed" or "evidence_missing" or SameResultAfterAnswer
-                         || (s.KeepCountsOnAutoRetry && s.PendingWait.ReasonCode == "blocked")
+                         || (s.KeepCountsOnAutoRetry && s.PendingWait.ReasonCode is "blocked"
+                             or StepErrorClassifier.TemporaryErrorExhausted or StepErrorClassifier.RetryAfterExceedsWindow)
             ? s.LastResultCode : null;
         if (keep && c == ChoiceRetry)
             return cleared with
@@ -1507,7 +1527,8 @@ public static partial class DesktopDebugPolicy
         => AskWait(s, resumeAt, reason, question);
 
     private static DesktopDebugState AskWait(
-        DesktopDebugState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null)
+        DesktopDebugState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null,
+        string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -1527,7 +1548,7 @@ public static partial class DesktopDebugPolicy
                     new DesktopWaitOption(ChoiceStop, "Stop this work"),
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
-                OriginalReasonCode = reason,
+                OriginalReasonCode = originalReason ?? reason,
                 AutomaticRound = automaticRound ?? (reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null),
                 PersonOnly = personOnly,
             },

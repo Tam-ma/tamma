@@ -170,9 +170,11 @@ public class BrainCellUnknownFieldTests
                 S("last", """ "finally": true """)),
         };
         foreach (var spec in specs) ProblemsAt(17, spec).Should().BeEmpty();
+        var engine27 = Flow(""" "retry_backoff_seconds": [10, 30], "retry_time_limit_seconds": 1200 """, S("retryable", """ "retry_backoff_seconds": [5, 15], "retry_time_limit_seconds": 600, "safe_to_repeat": false """));
+        ProblemsAt(BrainEngine.ApiVersion, engine27).Should().BeEmpty();
 
         // action_key is known, and refused from engine 14 on with its own words.
-        var all = specs.Select(s => JsonNode.Parse(s)!.AsObject()).ToList();
+        var all = specs.Append(engine27).Select(s => JsonNode.Parse(s)!.AsObject()).ToList();
         all.SelectMany(s => s.Select(f => f.Key)).Distinct().Should().BeEquivalentTo(Known(typeof(CatalogFlowSpec)), "each field needs a place in the flows above");
         all.SelectMany(s => s["stages"]!.AsArray()).SelectMany(s => s!.AsObject().Select(f => f.Key)).Distinct().Append("action_key")
             .Should().BeEquivalentTo(Known(typeof(CatalogStageSpec)), "each field needs a place in the flows above");

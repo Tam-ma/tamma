@@ -318,6 +318,10 @@ public sealed record CatalogPendingAsk
     public required string Key { get; init; }
     public required string ReasonCode { get; init; }
 
+    /// <summary>The underlying cause reason before any <c>ask.reason</c> display override (used to distinguish used-up temporary retries).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CauseReasonCode { get; init; }
+
     /// <summary>The flow's own choices; null means the built-in ones for <see cref="Key"/>.</summary>
     public Dictionary<string, CatalogRoute>? Choices { get; init; }
 

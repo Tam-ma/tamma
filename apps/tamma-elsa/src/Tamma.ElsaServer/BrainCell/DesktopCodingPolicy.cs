@@ -928,20 +928,43 @@ public static partial class DesktopCodingPolicy
     // ── Where a receipt leads ───────────────────────────────────────────
 
     /// <summary>A receipt, or the debug child's outcome. What is about a disputed refusal is in <c>DesktopCodingPolicy.Refusals.cs</c>.</summary>
-    public static DesktopCodingState Advance(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null)
+    public static DesktopCodingState Advance(
+        DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
         if (s.IsTerminal) return s;
+        if (abortedByPerson)
+            return Terminal(s with { PendingWait = null }, Escalate, "user_aborted", "The person stopped this work.");
         s = s with { CommitApproved = false, CommitNote = null };
+        if (!IsDebugFanOut(s) && s.Stage != FileIssue
+            && outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
+        {
+            var result = $"{s.Stage}|{AutomaticAnswers.TempRetryErrorKey}";
+            var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+            var autoUsed = retryAutoRoundUsed ?? (s.SameResultAutoAnswered == result);
+            var next = s with
+            {
+                Steps = s.Steps + 1,
+                PendingWait = null,
+                LastResultCode = result,
+                AnsweredResultCode = same ? result : null,
+                SameResultAutoAnswered = autoUsed ? result : null,
+            };
+            if (!CanAsk(s))
+                return Terminal(next, Escalate, lastingErrorReason, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason));
+            return AskWait(next, s.Stage, same ? SameResultAfterAnswer : lastingErrorReason,
+                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                personOnly: autoUsed, automaticRound: !autoUsed, originalReason: lastingErrorReason);
+        }
         if (s.Rework is not { } rework) return AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
-        var next = AdvanceWithDisputes(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson);
-        if (!rework.Answered && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
+        var advanced = AdvanceWithDisputes(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson);
+        if (!rework.Answered && !advanced.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
             && outcome is WaitForDesktopStepActivity.OutcomeSucceeded or WaitForDesktopStepActivity.OutcomeNeedsApproval)
         {
-            var back = s with { Steps = next.Steps, IssueJson = next.IssueJson, Rework = null };
+            var back = s with { Steps = advanced.Steps, IssueJson = advanced.IssueJson, Rework = null };
             var asked = rework.Denied ? DeniedCommitWait(back) : ApproveCommitWait(back);
             return asked with { PendingWait = asked.PendingWait! with { Question = ApprovalChanges.UnchangedNote + asked.PendingWait.Question } };
         }
-        return next.Stage == s.Stage ? next : next with { Rework = null };
+        return advanced.Stage == s.Stage ? advanced : advanced with { Rework = null };
     }
 
     private static DesktopCodingState AdvanceResult(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null)
@@ -1206,7 +1229,8 @@ public static partial class DesktopCodingPolicy
         var (oldNotes, oldNotesBy) = commitDenied ? (null, null) : (s.LastNotes, s.LastNotesBy);
         var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
         var remembered = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
-                         || (s.KeepCountsOnAutoRetry && s.PendingWait.ReasonCode == "blocked")
+                         || (s.KeepCountsOnAutoRetry && s.PendingWait.ReasonCode is "blocked"
+                             or StepErrorClassifier.TemporaryErrorExhausted or StepErrorClassifier.RetryAfterExceedsWindow)
             ? s.LastResultCode : null;
         var isNeedsDebugWait = s.PendingWait.ReasonCode == "needs_debug" || s.PendingWait.OriginalReasonCode == "needs_debug";
         if (keep && c == "retry" && !isNeedsDebugWait)
@@ -1984,7 +2008,8 @@ public static partial class DesktopCodingPolicy
         => AskWait(s, resumeAt, reason, question);
 
     private static DesktopCodingState AskWait(
-        DesktopCodingState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null)
+        DesktopCodingState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null,
+        string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -2004,7 +2029,7 @@ public static partial class DesktopCodingPolicy
                     new DesktopWaitOption("abort", "Stop this work"),
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
-                OriginalReasonCode = reason,
+                OriginalReasonCode = originalReason ?? reason,
                 AutomaticRound = automaticRound ?? (reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null),
                 PersonOnly = personOnly,
             },

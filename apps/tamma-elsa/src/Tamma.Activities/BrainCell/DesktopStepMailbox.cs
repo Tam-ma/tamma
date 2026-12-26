@@ -66,6 +66,24 @@ public static class DesktopStepMailbox
     /// </summary>
     public const string KeepCountsOnAutoRetryProperty = "Tamma:BrainCell:KeepCountsOnAutoRetry";
 
+    /// <summary>Optional JSON schedule (pauses + time_limit_seconds) overriding <see cref="RetryBackoffSchedule.Default"/>.</summary>
+    public const string RetryBackoffSecondsProperty = "Tamma:BrainCell:RetryBackoffSeconds";
+
+    /// <summary>Closed lasting-error reason recorded when a reading-only step exhausts temporary retries or hits a <c>Retry-After</c> cutoff.</summary>
+    public const string LastingErrorReasonProperty = "Tamma:BrainCell:LastingErrorReason";
+
+    /// <summary>Optional flow-declared safety override (<c>"false"</c>) forbidding automatic temporary-error retries on the active stage.</summary>
+    public const string StepSafeToRepeatProperty = "Tamma:BrainCell:StepSafeToRepeat";
+
+    /// <summary>One-shot marker set when a person chooses <c>abort</c> on a step-level <c>account_limit</c> wait; read and cleared once by each flow's Advance activity.</summary>
+    public const string StepAbortedByPersonProperty = "Tamma:BrainCell:StepAbortedByPerson";
+
+    /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>
+    public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";
+
+    /// <summary>Resume input for step receipts (when temporary_error_retry is active): Unix ms when the cell first accepted the receipt (anchors the retry window on kill recovery).</summary>
+    public const string InputReceiptAcceptedAtMs = "brainCellReceiptAcceptedAtMs";
+
     /// <summary>Workflow input: the validated wire <c>run_context</c> JSON (absent when the start named none).</summary>
     public const string InputRunContext = "runContextJson";
 
@@ -117,6 +135,9 @@ public static class DesktopStepMailbox
     /// <summary>Resume input for human wait: audit-only attribution ("auto" | "user").</summary>
     public const string InputHumanAnsweredBy = "brainCellHumanAnsweredBy";
 
+    /// <summary>Workflow input key carrying pre-shortening <see cref="StepErrorClassification"/> JSON computed from the full wire receipt.</summary>
+    public const string InputPreClassifiedError = "brainCellPreClassifiedError";
+
     /// <summary>Resume input for human wait: Unix ms when the cell first accepted the answer (judges deadline on replay).</summary>
     public const string InputHumanAcceptedAtMs = "brainCellHumanAcceptedAtMs";
 
@@ -165,6 +186,9 @@ public static class DesktopDirectiveKinds
 
     /// <summary>Suspended on a durable human-wait bookmark awaiting <c>/internal/brain/v1/workflows/respond</c>.</summary>
     public const string AwaitHuman = "await_human";
+
+    /// <summary>Suspended on a durable Elsa backoff timer waiting to retry a step after a temporary error.</summary>
+    public const string RetryWait = "retry_wait";
 
     public const string Complete = "complete";
     public const string NotDelivered = "not_delivered";
@@ -241,6 +265,18 @@ public sealed record DesktopStepDirective
 
     /// <summary>Complete or escalate of a catalog flow: the outcome it declared, when it ended on one.</summary>
     public string? FlowOutcome { get; init; }
+
+    /// <summary><see cref="DesktopDirectiveKinds.RetryWait"/>: when the durable backoff timer will fire (Unix milliseconds).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? RetryAtMs { get; init; }
+
+    /// <summary><see cref="DesktopDirectiveKinds.RetryWait"/>: 1-based retry pause number.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RetryAttempt { get; init; }
+
+    /// <summary><see cref="DesktopDirectiveKinds.RetryWait"/>: total retry pauses in the schedule.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RetryMaxAttempts { get; init; }
 
     /// <summary><see cref="DesktopDirectiveKinds.AwaitHuman"/> fields.</summary>
     public string? WaitId { get; init; }
@@ -478,6 +514,15 @@ public static class DesktopRunEventKinds
 
     /// <summary>The events before this one could not be read. The cell keeps them, and goes on in a new list that starts here.</summary>
     public const string HistoryIncomplete = "run.history_incomplete";
+
+    /// <summary>A step hit a temporary error and is waiting on a durable backoff timer before retrying.</summary>
+    public const string RetryScheduled = "step.retry_scheduled";
+
+    /// <summary>The durable backoff timer fired and the step is ready for the client to retry.</summary>
+    public const string RetryReady = "step.retry_ready";
+
+    /// <summary>Automatic retries for a temporary error stopped (exhausted or Retry-After exceeded window).</summary>
+    public const string RetryExhausted = "step.retry_exhausted";
 }
 
 /// <summary>
