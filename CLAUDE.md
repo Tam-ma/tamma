@@ -655,6 +655,10 @@ POST  /api/admin/tenants/{tenantId}/deprovision
 - **Documentation**: Update docs when adding new providers, platforms, or features.
 - **No migration anxiety**: App is not in production with users. All data stores can be replaced without migration.
 
+## Flows
+
+Before you design, build, change or document a flow, read `docs/guides/flows.md`.
+
 ## Agent trail and benchmark rules
 
 This repository keeps an agent trail (see `AGENTS.md` and `.trail.toml`): run
