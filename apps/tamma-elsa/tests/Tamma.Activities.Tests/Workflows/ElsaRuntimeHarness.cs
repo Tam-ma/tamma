@@ -123,11 +123,16 @@ internal static class ElsaRuntimeHarness
 
     internal sealed class DrainingTestScheduler(IScheduler inner) : IScheduler
     {
+        public static readonly TimeSpan DefaultDrainTimeout = TimeSpan.FromSeconds(30);
+
         private readonly object _gate = new();
         private readonly HashSet<string> _names = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _inFlightTypes = new(StringComparer.Ordinal);
         private bool _stopping;
         private int _inFlight;
         private TaskCompletionSource? _drained;
+
+        internal TimeSpan DrainTimeout { get; set; } = DefaultDrainTimeout;
 
         public ValueTask ScheduleAsync(string name, ITask task, ISchedule schedule, CancellationToken cancellationToken = default)
             => ScheduleAsync(name, task, schedule, null, cancellationToken);
@@ -177,24 +182,47 @@ internal static class ElsaRuntimeHarness
                 disposable.Dispose();
 
             if (wait is not null)
-                await wait.ConfigureAwait(false);
+            {
+                try
+                {
+                    await wait.WaitAsync(DrainTimeout).ConfigureAwait(false);
+                }
+                catch (TimeoutException ex)
+                {
+                    string active;
+                    lock (_gate)
+                    {
+                        active = string.Join(", ", _inFlightTypes
+                            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                            .Select(kv => $"{kv.Key} x{kv.Value}"));
+                    }
+                    throw new TimeoutException(
+                        $"Timed out after {DrainTimeout.TotalSeconds:0.###}s waiting for scheduled test-host task(s) to drain: [{active}].", ex);
+                }
+            }
         }
 
-        private bool TryEnterRun()
+        private bool TryEnterRun(string taskType)
         {
             lock (_gate)
             {
                 if (_stopping) return false;
                 _inFlight++;
+                _inFlightTypes[taskType] = _inFlightTypes.GetValueOrDefault(taskType) + 1;
                 return true;
             }
         }
 
-        private void ExitRun()
+        private void ExitRun(string taskType)
         {
             lock (_gate)
             {
                 _inFlight--;
+                if (_inFlightTypes.TryGetValue(taskType, out var count))
+                {
+                    if (count <= 1) _inFlightTypes.Remove(taskType);
+                    else _inFlightTypes[taskType] = count - 1;
+                }
                 if (_stopping && _inFlight == 0)
                     _drained?.TrySetResult();
             }
@@ -205,14 +233,15 @@ internal static class ElsaRuntimeHarness
         {
             async ValueTask ITask.ExecuteAsync(TaskExecutionContext context)
             {
-                if (!owner.TryEnterRun()) return;
+                var taskType = innerTask.GetType().Name;
+                if (!owner.TryEnterRun(taskType)) return;
                 try
                 {
                     await innerTask.ExecuteAsync(context).ConfigureAwait(false);
                 }
                 finally
                 {
-                    owner.ExitRun();
+                    owner.ExitRun(taskType);
                 }
             }
         }
@@ -221,14 +250,15 @@ internal static class ElsaRuntimeHarness
         {
             public async ValueTask ExecuteAsync(TaskExecutionContext context)
             {
-                if (!owner.TryEnterRun()) return;
+                var taskType = innerTask.GetType().Name;
+                if (!owner.TryEnterRun(taskType)) return;
                 try
                 {
                     await innerTask.ExecuteAsync(context).ConfigureAwait(false);
                 }
                 finally
                 {
-                    owner.ExitRun();
+                    owner.ExitRun(taskType);
                 }
             }
         }

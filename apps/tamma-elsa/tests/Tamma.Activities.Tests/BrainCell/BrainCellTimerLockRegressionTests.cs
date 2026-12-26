@@ -620,9 +620,10 @@ public class BrainCellTimerLockRegressionTests
     [Test]
     public async Task TestHost_Disposal_CancelsScheduledTimersAndWaitsForInFlightCallbacks()
     {
+        var clock = new ControlledTimerClock(new DateTimeOffset(2026, 7, 1, 12, 0, 0, TimeSpan.Zero));
         IServiceCollection services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<TimeProvider>(clock);
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowManagement();
@@ -638,39 +639,160 @@ public class BrainCellTimerLockRegressionTests
         var allowInflightFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var scopeCreatedWhileDraining = false;
 
-        await scheduler.ScheduleAsync(
-            "pending-future",
-            new CallbackTask(_ =>
+        try
+        {
+            await scheduler.ScheduleAsync(
+                "pending-future",
+                new CallbackTask(_ =>
+                {
+                    Interlocked.Increment(ref futureFired);
+                    return ValueTask.CompletedTask;
+                }),
+                new Elsa.Scheduling.Schedules.SpecificInstantSchedule(clock.GetUtcNow().AddSeconds(30)),
+                CancellationToken.None);
+
+            await scheduler.ScheduleAsync(
+                "running-now",
+                new CallbackTask(async ctx =>
+                {
+                    inflightStarted.TrySetResult();
+                    await allowInflightFinish.Task.ConfigureAwait(false);
+                    using var scope = ctx.ServiceProvider.CreateScope();
+                    scopeCreatedWhileDraining = scope.ServiceProvider is not null;
+                }),
+                new Elsa.Scheduling.Schedules.SpecificInstantSchedule(clock.GetUtcNow().AddMilliseconds(20)),
+                CancellationToken.None);
+
+            clock.Advance(TimeSpan.FromMilliseconds(25));
+            await inflightStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var disposeTask = host.DisposeAsync().AsTask();
+            disposeTask.IsCompleted.Should().BeFalse("disposal must wait for an already-running timer callback before disposing the provider");
+
+            allowInflightFinish.TrySetResult();
+            await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Advance the controlled clock well past the cancelled pending timer's due time.
+            clock.Advance(TimeSpan.FromSeconds(60));
+            clock.PendingTimerCount.Should().Be(0, "all scheduled timers must be cleared on host disposal");
+            scopeCreatedWhileDraining.Should().BeTrue("provider must stay live until the in-flight callback finishes");
+            Volatile.Read(ref futureFired).Should().Be(0, "pending timers must not fire even after their due time passes");
+            FluentActions.Invoking(() => host.CreateScope()).Should().Throw<ObjectDisposedException>();
+        }
+        finally
+        {
+            allowInflightFinish.TrySetResult();
+        }
+    }
+
+    [Test]
+    public async Task TestHost_Disposal_TimesOutClearlyWhenInFlightTaskDoesNotFinish()
+    {
+        var clock = new ControlledTimerClock(new DateTimeOffset(2026, 7, 1, 13, 0, 0, TimeSpan.Zero));
+        IServiceCollection services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.UseScheduling();
+        });
+
+        var host = await ElsaRuntimeHarness.StartHostAsync(services);
+        var scheduler = host.GetRequiredService<Elsa.Scheduling.IScheduler>();
+        ((ElsaRuntimeHarness.DrainingTestScheduler)scheduler).DrainTimeout = TimeSpan.FromMilliseconds(150);
+        var inflightStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStuckTask = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
+        {
+            await scheduler.ScheduleAsync(
+                "stuck-task",
+                new CallbackTask(async _ =>
+                {
+                    inflightStarted.TrySetResult();
+                    await releaseStuckTask.Task.ConfigureAwait(false);
+                }),
+                new Elsa.Scheduling.Schedules.SpecificInstantSchedule(clock.GetUtcNow().AddMilliseconds(10)),
+                CancellationToken.None);
+
+            clock.Advance(TimeSpan.FromMilliseconds(15));
+            await inflightStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var ex = await FluentActions.Invoking(() => host.DisposeAsync().AsTask())
+                .Should().ThrowAsync<TimeoutException>();
+            ex.Which.Message.Should().Contain(nameof(CallbackTask),
+                "drain timeout must throw a clear TimeoutException naming the in-flight scheduled task type");
+        }
+        finally
+        {
+            releaseStuckTask.TrySetResult();
+        }
+    }
+
+    private sealed class ControlledTimerClock(DateTimeOffset start) : TimeProvider
+    {
+        private readonly object _gate = new();
+        private readonly List<ControlledTimer> _timers = new();
+        private DateTimeOffset _now = start;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_gate) return _now;
+        }
+
+        public int PendingTimerCount
+        {
+            get { lock (_gate) return _timers.Count; }
+        }
+
+        public void Advance(TimeSpan by)
+        {
+            var end = GetUtcNow() + by;
+            while (true)
             {
-                Interlocked.Increment(ref futureFired);
-                return ValueTask.CompletedTask;
-            }),
-            new Elsa.Scheduling.Schedules.SpecificInstantSchedule(DateTimeOffset.UtcNow.AddSeconds(30)),
-            CancellationToken.None);
+                ControlledTimer? next;
+                lock (_gate)
+                {
+                    next = _timers.Where(t => t.Due <= end).MinBy(t => t.Due);
+                    if (next is null)
+                    {
+                        if (end > _now) _now = end;
+                        return;
+                    }
+                    _timers.Remove(next);
+                    if (next.Due > _now) _now = next.Due;
+                }
+                next.Tick();
+            }
+        }
 
-        await scheduler.ScheduleAsync(
-            "running-now",
-            new CallbackTask(async ctx =>
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            lock (_gate)
             {
-                inflightStarted.TrySetResult();
-                await allowInflightFinish.Task.ConfigureAwait(false);
-                using var scope = ctx.ServiceProvider.CreateScope();
-                scopeCreatedWhileDraining = scope.ServiceProvider is not null;
-            }),
-            new Elsa.Scheduling.Schedules.SpecificInstantSchedule(DateTimeOffset.UtcNow.AddMilliseconds(20)),
-            CancellationToken.None);
+                var due = dueTime <= TimeSpan.Zero ? _now : _now + dueTime;
+                var timer = new ControlledTimer(this, due, () => callback(state));
+                _timers.Add(timer);
+                return timer;
+            }
+        }
 
-        await inflightStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        private void Remove(ControlledTimer timer)
+        {
+            lock (_gate) _timers.Remove(timer);
+        }
 
-        var disposeTask = host.DisposeAsync().AsTask();
-        disposeTask.IsCompleted.Should().BeFalse("disposal must wait for an already-running timer callback before disposing the provider");
-
-        allowInflightFinish.TrySetResult();
-        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
-
-        scopeCreatedWhileDraining.Should().BeTrue("provider must stay live until the in-flight callback finishes");
-        Volatile.Read(ref futureFired).Should().Be(0, "pending timers must be cancelled on host disposal");
-        FluentActions.Invoking(() => host.CreateScope()).Should().Throw<ObjectDisposedException>();
+        private sealed class ControlledTimer(ControlledTimerClock owner, DateTimeOffset due, Action tick) : ITimer
+        {
+            private int _disposed;
+            public DateTimeOffset Due => due;
+            public void Tick() { if (Volatile.Read(ref _disposed) == 0) tick(); }
+            public void Dispose() { if (Interlocked.Exchange(ref _disposed, 1) == 0) owner.Remove(this); }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+        }
     }
 
     private sealed class CallbackTask(Func<Elsa.Scheduling.TaskExecutionContext, ValueTask> run) : Elsa.Scheduling.ITask
