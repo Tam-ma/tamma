@@ -1263,6 +1263,11 @@ public sealed class InternalCellActiveRequest
     [JsonPropertyName("project_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProjectId { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request; absent from a rolled-back gateway.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 /// <summary>One unfinished run, with what it is waiting for, so a restarted client can pick it up.</summary>
@@ -1364,6 +1369,11 @@ public sealed class InternalCellOpenRunsRequest
     [JsonPropertyName("after")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OpenRunsAfter? After { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request; absent from a rolled-back gateway.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 /// <summary>Where a page of open runs starts: behind the run with these two values.</summary>
@@ -2598,6 +2608,11 @@ public sealed class InternalCellDirectiveResponse
     [JsonPropertyName("delivers_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? DeliversChanges { get; set; }
+
+    /// <summary>On the answer to a start only: true when the run opted into <c>approval_changes</c>; left out otherwise.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; set; }
 
     /// <summary>The run's device, thread, project and request, when the start named them.</summary>
     [JsonPropertyName("run_context")]

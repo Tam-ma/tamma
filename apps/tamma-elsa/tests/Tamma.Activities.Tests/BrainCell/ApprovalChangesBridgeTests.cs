@@ -213,6 +213,121 @@ public class ApprovalChangesBridgeTests
         (await Bridge(b => b.NextStepAsync(Next(old, C.Plan, Good(C.Plan), null), default))).Ok.Should().BeTrue();
     }
 
+    [Test]
+    public async Task Start_reports_approval_changes_only_when_the_cell_opted_the_run_in()
+    {
+        var opted = await StartAsync(Capable);
+        opted.ApprovalChanges.Should().BeTrue();
+        var next = await StepAsync(opted, C.Plan);
+        next.ApprovalChanges.Should().BeNull("only start answers report opt-in");
+
+        var old = await StartAsync(Older);
+        old.ApprovalChanges.Should().BeNull();
+
+        var triage = await Saved(await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-triage-" + Guid.NewGuid().ToString("N")[..8],
+            Caller = Caller(),
+            WorkflowId = DesktopTriagePolicy.WorkflowId,
+            ProtocolVersion = "v2",
+            Capabilities = Capable,
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "th-1", Origin = RunOrigin.Chat },
+            Issue = new IssueContext { Title = "t", Summary = string.Empty, Labels = new(), Language = "csharp" },
+        }, default)));
+        triage.ApprovalChanges.Should().BeNull("a non-opting flow never marks approval_changes");
+    }
+
+    [Test]
+    public async Task Active_and_open_runs_hide_approval_changes_details_without_an_explicit_true()
+    {
+        // 1. Start both an opted-in run and a non-opted-in run, and bring both to push approval.
+        var optedStart = StartRequest("run-opted-list", Capable);
+        var opted = await Saved(await Bridge(b => b.StartAsync(optedStart, default)));
+        foreach (var stage in new[] { C.Plan, C.Implement, C.Verify, C.Sync, C.Review }) opted = await StepAsync(opted, stage);
+        var optedWait = await StepAsync(opted, C.Push, Approval("push"));
+
+        var plainStart = StartRequest("run-plain-list", Older);
+        var plain = await Saved(await Bridge(b => b.StartAsync(plainStart, default)));
+        foreach (var stage in new[] { C.Plan, C.Implement, C.Verify, C.Sync, C.Review }) plain = await StepAsync(plain, stage, capabilities: Older);
+        _ = await StepAsync(plain, C.Push, Approval("push"), Older);
+
+        // ActiveAsync with null (rolled-back gateway) or false (older client):
+        // opted-in run stays listed in a released-Desktop-readable form, without request_changes/wait/purpose.
+        foreach (var declared in new bool?[] { null, false })
+        {
+            var active = (await Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(), ApprovalChanges = declared }, default))).Value!;
+            var optedEntry = active.Runs.Should().ContainSingle(r => r.RunId == "run-opted-list").Subject;
+            optedEntry.WaitingFor.Should().Be("human");
+            optedEntry.Decision.Should().BeNull($"declared={declared}");
+            optedEntry.DecisionUnreadable.Should().BeNull();
+            var optedJson = BrainCellWire.Serialize(optedEntry);
+            optedJson.Should().NotContain("request_changes").And.NotContain("changes_requested").And.NotContain("\"purpose\"");
+
+            var plainEntry = active.Runs.Should().ContainSingle(r => r.RunId == "run-plain-list").Subject;
+            plainEntry.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
+
+            var open = (await Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = Caller(), ApprovalChanges = declared }, default))).Value!;
+            var openOpted = open.Runs.Should().ContainSingle(r => r.RunId == "run-opted-list").Subject;
+            openOpted.WaitsForPerson.Should().BeTrue();
+            openOpted.WaitKind.Should().BeNull();
+            openOpted.ReasonCode.Should().BeNull();
+            openOpted.ActionKey.Should().BeNull();
+            openOpted.WaitId.Should().BeNull();
+
+            var openPlain = open.Runs.Should().ContainSingle(r => r.RunId == "run-plain-list").Subject;
+            openPlain.WaitKind.Should().Be("action_approval");
+            openPlain.ActionKey.Should().Be("push");
+        }
+
+        // ActiveAsync and OpenRunsAsync with explicit true show the full wait and option.
+        var activeCapable = (await Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(), ApprovalChanges = true }, default))).Value!;
+        var optedFull = activeCapable.Runs.Single(r => r.RunId == "run-opted-list");
+        optedFull.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>()
+            .Subject.Wait.Options.Select(o => o.Id).Should().Contain("request_changes");
+        var openCapable = (await Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = Caller(), ApprovalChanges = true }, default))).Value!;
+        openCapable.Runs.Single(r => r.RunId == "run-opted-list").WaitKind.Should().Be("action_approval");
+
+        // 2. Move opted-in run to rework step: active list without explicit true hides the rework decision too.
+        _ = await AnswerAsync(optedWait, "request_changes");
+        foreach (var declared in new bool?[] { null, false })
+        {
+            var active = (await Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(), ApprovalChanges = declared }, default))).Value!;
+            var entry = active.Runs.Single(r => r.RunId == "run-opted-list");
+            entry.WaitingFor.Should().Be("step");
+            entry.Decision.Should().BeNull();
+            BrainCellWire.Serialize(entry).Should().NotContain("rework").And.NotContain("changes_requested");
+        }
+        var activeReworkCapable = (await Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(), ApprovalChanges = true }, default))).Value!;
+        activeReworkCapable.Runs.Single(r => r.RunId == "run-opted-list").Decision
+            .Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.Rework.Should().NotBeNull();
+
+        // 3. Opted-in fanned-out run with a child waiting at commit approval: child decision is also hidden without explicit true.
+        var parentStart = StartRequest("run-parent-list", Capable, "fanout:2", "tamma:chore");
+        var parent = await Saved(await Bridge(b => b.StartAsync(parentStart, default)));
+        parent = await StepAsync(parent, C.Plan);
+        var child = At(parent.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children[0]);
+        _ = await StepAsync(child, C.Implement, Approval("commit"));
+
+        foreach (var declared in new bool?[] { null, false })
+        {
+            var active = (await Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(), ApprovalChanges = declared }, default))).Value!;
+            var parentEntry = active.Runs.Single(r => r.RunId == "run-parent-list");
+            parentEntry.WaitingFor.Should().Be("children");
+            parentEntry.Children.Should().NotBeNullOrEmpty();
+            parentEntry.Children!.Should().OnlyContain(ch => ch.Decision == null);
+            BrainCellWire.Serialize(parentEntry).Should().NotContain("request_changes").And.NotContain("\"purpose\"");
+
+            var open = (await Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = Caller(), ApprovalChanges = declared }, default))).Value!;
+            var openParent = open.Runs.Single(r => r.RunId == "run-parent-list");
+            openParent.WaitsForPerson.Should().BeTrue();
+            openParent.WaitKind.Should().BeNull();
+            openParent.ActionKey.Should().BeNull();
+        }
+        var activeParentCapable = (await Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(), ApprovalChanges = true }, default))).Value!;
+        activeParentCapable.Runs.Single(r => r.RunId == "run-parent-list").Children!
+            .Should().Contain(ch => ch.Decision is InternalCellDecision.AwaitHuman);
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private static StepReceipt Good(string stage) => new()
