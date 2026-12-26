@@ -4,8 +4,12 @@ import './styles.css';
 import type { WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
 import { arrowTip } from './edges';
 import { hotSteps, routeKey, sameRoute, touchesRoute, useFocusTracking, type Focus, type RouteRef } from './highlight';
-import { entryStep, hasFailureRoutes, roundedPath, shiftAt, shownRoutes, type RoutedLayout, type RoutedPoint } from './routedLayout';
+import { entryStep, failureRouteCount, roundedPath, shiftAt, shownRoutes, type RoutedLayout, type RoutedPoint } from './routedLayout';
 import { BackLegend } from './BackLegend';
+import { FlowPath } from './FlowPath';
+import { FailureSwitch } from './FailureSwitch';
+import { findWorkflow, isEnd, oneLevel, targetOf } from './oneLevel';
+import { StepNote, stepWords } from './StepNote';
 import { RouteMarkers } from './RouteMarkers';
 import { useRoutedLayout } from './useRoutedLayout';
 import { StationDetailPopup } from './StationDetailPopup';
@@ -82,18 +86,23 @@ export function WorkflowMap({
 }: WorkflowMapProps) {
   const workflows = useMemo(() => normalizeDataset(metadata), [metadata]);
 
+  // One level only: what this flow opens is a box on its map, never more.
   const workflow = useMemo<WorkflowMetadata | undefined>(() => {
-    if (workflowId) {
-      const byId = workflows.find(
-        (w) => w.id === workflowId || w.inventoryId === workflowId,
-      );
-      if (byId) return byId;
-    }
-    return workflows[0];
+    const found = findWorkflow(workflows, workflowId) ?? workflows[0];
+    return found !== undefined ? oneLevel(workflows, found) : undefined;
   }, [workflows, workflowId]);
+  /** The flow that a click on this step or marker opens, when the page can go there. */
+  const opens = useCallback(
+    (node: WorkflowNode): string | undefined => {
+      const id = node.goTo ?? (node.stepCount !== undefined ? targetOf(workflows, node)?.id : undefined);
+      return id !== undefined && onNavigate !== undefined && (subWorkflowHref === undefined || subWorkflowHref(id) !== undefined) ? id : undefined;
+    },
+    [workflows, onNavigate, subWorkflowHref],
+  );
 
   const [showFailures, setShowFailures] = useState(false);
-  const canHide = workflow !== undefined && hasFailureRoutes(workflow);
+  const failureCount = workflow !== undefined ? failureRouteCount(workflow) : 0;
+  const canHide = failureCount > 0;
   const { layout, failed } = useRoutedLayout(workflow, { failureRoutes: showFailures && canHide, compact: true });
   // The routes the reader can see: details and highlights never speak of a hidden one.
   const routes = useMemo(() => (workflow ? shownRoutes(workflow, showFailures && canHide) : []), [workflow, showFailures, canHide]);
@@ -160,7 +169,7 @@ export function WorkflowMap({
 
   const selectedNode = useMemo<WorkflowNode | undefined>(() => {
     if (!stepId || !workflow) return undefined;
-    return workflow.nodes.find((n) => n.id === stepId);
+    return workflow.nodes.find((n) => n.id === stepId && !isEnd(n));
   }, [stepId, workflow]);
 
   // Key the open transition popup by stable (workflowId, from, to) identity so
@@ -253,9 +262,11 @@ export function WorkflowMap({
     (id: string) => {
       // Preserve originFocusRef (the original route line) across popup handoff!
       setSelectedRoute(null);
-      onStepChange?.(id);
+      const node = workflow?.nodes.find((n) => n.id === id);
+      if (node === undefined || !isEnd(node)) onStepChange?.(id);
+      else if (opens(node) !== undefined) onNavigate?.(opens(node)!);
     },
-    [onStepChange],
+    [onStepChange, workflow, opens, onNavigate],
   );
   const handleOpenSub = useCallback(
     (targetId: string) => onNavigate?.(targetId),
@@ -307,6 +318,7 @@ export function WorkflowMap({
           {workflow.note}
         </div>
       )}
+      <FlowPath workflows={workflows} workflow={workflow} onOpen={onNavigate} top={regionRef} />
       <div className="twv-map-scroll" ref={wrapRef} onScroll={handleScroll}>
         {layout === undefined && (
           <div className="twv-wait" role="status">
@@ -383,10 +395,12 @@ export function WorkflowMap({
               const node = stepById.get(box.id);
               if (node === undefined) return null;
               const k = kindOf(node.kind);
+              const target = opens(node);
+              const end = isEnd(node);
               return (
                 <div
                   key={box.id}
-                  className="twv-station-box"
+                  className={end ? 'twv-station-box twv-pill' : 'twv-station-box'}
                   data-hot={hot.has(box.id) ? 'true' : undefined}
                   style={{ left: box.x, top: box.y, width: box.width, height: box.height, '--twv-accent': k.color } as React.CSSProperties}
                 >
@@ -397,8 +411,9 @@ export function WorkflowMap({
                     data-kind={node.kind}
                     data-selected={box.id === stepId ? 'true' : 'false'}
                     data-sub={node.kind === 'dispatch-subworkflow' || Boolean(node.subWorkflowId) ? 'true' : 'false'}
-                    onClick={(e) => handleStationClick(box.id, e.currentTarget)}
-                    aria-label={`${node.name} (${k.label})`}
+                    disabled={end && target === undefined}
+                    onClick={(e) => (target !== undefined ? onNavigate?.(target) : handleStationClick(box.id, e.currentTarget))}
+                    aria-label={end ? (target !== undefined ? `${node.name} (open this part)` : node.name) : `${node.name} (${k.label}${stepWords(node.stepCount)})`}
                     title={node.name}
                   >
                     <span className="twv-station-label" dir="auto">
@@ -407,6 +422,7 @@ export function WorkflowMap({
                       ))}
                     </span>
                   </button>
+                  <StepNote node={node} opens={target !== undefined} onDetails={handleStationClick} />
                   <RouteMarkers box={box} names={names} onOpen={handleRailOpen} />
                 </div>
               );
@@ -417,10 +433,7 @@ export function WorkflowMap({
 
       <div className="twv-map-legend">
         {canHide && (
-          <label className="twv-switch">
-            <input type="checkbox" checked={showFailures} onChange={(e) => setShowFailures(e.target.checked)} />
-            Show failure and stop routes
-          </label>
+          <FailureSwitch count={failureCount} shown={showFailures} onChange={setShowFailures} />
         )}
         {KIND_ORDER.filter((k) => kindsPresent.has(k)).map((k) => (
           <span key={k} className="twv-legend-item">

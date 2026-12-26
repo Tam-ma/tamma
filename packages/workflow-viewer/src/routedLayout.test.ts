@@ -6,6 +6,7 @@ import ELK from 'elkjs/lib/elk.bundled.js';
 import { describe, expect, it } from 'vitest';
 import { checkLayout } from './layoutChecks';
 import { entryStep, hasFailureRoutes, layoutKey, layoutWorkflow, readingOrder, roundedPath, shiftAt, shownRoutes, textWidth, wrapText, type LayoutEngine, type RoutedLayout } from './routedLayout';
+import { oneLevel } from './oneLevel';
 import type { WorkflowDataset, WorkflowEdge, WorkflowMetadata, WorkflowNode } from './types';
 
 const engine = new ELK() as unknown as LayoutEngine;
@@ -105,13 +106,14 @@ function faultsOf(wf: WorkflowMetadata, options: { failureRoutes?: boolean; comp
     if (!at(first, a) || !at(last, b)) found.push(`line does not reach its steps: ${e.from} -> ${e.to}`);
   }
   const [font, room] = options.compact === true ? [12, ROOM.compact] : [13, ROOM.normal];
-  for (const n of layout.nodes) for (const l of n.lines) if (textWidth(l, font) > n.width - room) found.push(`name wider than its box: ${n.id}`);
+  const small = new Set(wf.nodes.filter((n) => n.kind === 'entry' || n.kind === 'exit').map((n) => n.id));
+  for (const n of layout.nodes) for (const l of n.lines) if (small.has(n.id) ? textWidth(l, 12) > n.width - 24 : textWidth(l, font) > n.width - room) found.push(`name wider than its box: ${n.id}`);
   return found.map((f) => `${wf.id}: ${f}`);
 }
 
 async function faultsOfAll(workflows: WorkflowMetadata[]): Promise<string[]> {
   const found: string[] = [];
-  for (const wf of workflows) {
+  for (const wf of workflows.map((w) => oneLevel(workflows, w))) {
     if (wf.nodes.length === 0) continue;
     for (const failureRoutes of hasFailureRoutes(wf) ? [false, true] : [false]) {
       for (const compact of [false, true]) found.push(...faultsOf(wf, { failureRoutes, compact }, await layoutWorkflow(wf, engine, { failureRoutes, compact })));

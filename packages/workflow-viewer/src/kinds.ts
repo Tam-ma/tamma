@@ -70,13 +70,15 @@ export const KIND_DESCRIPTORS: Record<WorkflowNodeKind, KindDescriptor> = {
     bg: 'rgba(239,68,68,0.12)',
     icon: 'M5.636 5.636a9 9 0 1012.728 0M12 3v9',
   },
+  entry: { kind: 'entry', label: 'Comes from another part', color: '#a1a1aa', bg: 'transparent', icon: '' },
+  exit: { kind: 'exit', label: 'Leads to another part', color: '#a1a1aa', bg: 'transparent', icon: '' },
 };
 
 export function kindOf(kind: string | undefined): KindDescriptor {
   return KIND_DESCRIPTORS[(kind as WorkflowNodeKind)] ?? KIND_DESCRIPTORS.activity;
 }
 
-/** Ordered list for legends. */
+/** Ordered list for legends. The small markers of a part explain themselves. */
 export const KIND_ORDER: WorkflowNodeKind[] = [
   'activity',
   'decision',

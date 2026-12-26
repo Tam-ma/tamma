@@ -103,6 +103,15 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
     [dataset, navigate],
   );
 
+  // A flow without a page of its own opens its details instead.
+  const subWorkflowHref = useCallback(
+    (id: string) => {
+      const target = dataset?.workflows.find((w) => w.id === id || w.inventoryId === id);
+      return target && (workflowRoute(target) ?? undefined);
+    },
+    [dataset],
+  );
+
   if (failed || (dataset && !workflow?.nodes.length)) {
     // No graph for this slug — render nothing (the page shows other sections).
     return null;
@@ -127,6 +136,7 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
           stepId={stepId}
           onStepChange={handleStepChange}
           onNavigate={handleNavigate}
+          subWorkflowHref={subWorkflowHref}
           fill
         />
       </div>

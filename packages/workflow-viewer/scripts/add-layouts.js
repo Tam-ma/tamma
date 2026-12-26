@@ -10,6 +10,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import ELK from 'elkjs/lib/elk.bundled.js';
+import { oneLevel } from '../src/oneLevel.ts';
 import { hasFailureRoutes, layoutName, layoutWorkflow } from '../src/routedLayout.ts';
 
 /** Adds `layouts` to every workflow that has steps. Changes the dataset it is given. */
@@ -17,11 +18,13 @@ export async function addLayouts(dataset) {
   const engine = new ELK();
   for (const workflow of dataset.workflows) {
     if (workflow.nodes.length === 0) continue;
+    // The map that is drawn: one level, with step counts and the markers of a part.
+    const map = oneLevel(dataset.workflows, workflow);
     workflow.layouts = {};
-    for (const failureRoutes of hasFailureRoutes(workflow) ? [false, true] : [false]) {
+    for (const failureRoutes of hasFailureRoutes(map) ? [false, true] : [false]) {
       for (const compact of [false, true]) {
         const options = { failureRoutes, compact };
-        workflow.layouts[layoutName(options)] = await layoutWorkflow(workflow, engine, options);
+        workflow.layouts[layoutName(options)] = await layoutWorkflow(map, engine, options);
       }
     }
   }
