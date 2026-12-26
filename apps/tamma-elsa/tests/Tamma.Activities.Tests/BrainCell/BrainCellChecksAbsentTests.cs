@@ -519,8 +519,10 @@ public class BrainCellChecksAbsentTests
 
         var flow = SampleSubFlows.File("verify-flags", Flow("", S("v", """ "call": {"type": "verify_gate", "checks": ["build", "tests", "lint"]} """, "bookkeeping"), S("after")));
         await using var cell = await BuildCellAsync(CellPool.Saas, new[] { flow });
-        var started = await cell.Bridge(b => b.StartAsync(StartRequest("verify-flags", CellPool.Saas), default));
-        started.Ok.Should().BeTrue();
+        var startReq = StartRequest("verify-flags", CellPool.Saas);
+        startReq.Capabilities!.Add(BrainCellCapabilities.CallsAndFill);
+        var started = await cell.Bridge(b => b.StartAsync(startReq, default));
+        started.Ok.Should().BeTrue(started.Error);
         var runtime = cell.Services.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>();
         var client = await runtime.CreateClientAsync(started.Value!.ElsaInstanceId);
         var state = await client.ExportStateAsync();
@@ -559,11 +561,11 @@ public class BrainCellChecksAbsentTests
 
         // Same for desktop-issue-cycle: engine-27 verify step with lint_passed: true + checks_absent: ["lint"]
         // passes without contradiction, records no absence, and adds no note to the review brief.
-        await using var desktop = await BuildCellAsync(CellPool.Desktop, Array.Empty<BrainFlowFile>());
+        await using var desktop = await BuildCellAsync(CellPool.Desktop, BrainFlows.SampleFlowCell.Flows);
         var startReq = StartRequest(DesktopCyclePolicy.RootWorkflowId, CellPool.Desktop);
         startReq.Issue.Labels.Add("tamma:chore");
         var dStart = await desktop.Bridge(b => b.StartAsync(startReq, default));
-        dStart.Ok.Should().BeTrue();
+        dStart.Ok.Should().BeTrue(dStart.Error);
         var atImpl = await desktop.NextAsync(dStart.Value!, DesktopCyclePolicy.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded });
         var atVerify = await desktop.NextAsync(atImpl, DesktopCyclePolicy.Implement, new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done });
 
