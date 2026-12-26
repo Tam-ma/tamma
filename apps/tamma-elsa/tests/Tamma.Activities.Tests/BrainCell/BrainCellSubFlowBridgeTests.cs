@@ -608,6 +608,7 @@ public class BrainCellSubFlowBridgeTests
             BrainCellCapabilities.FullV3,
             BrainCellCapabilities.FileIssue,
             BrainCellCapabilities.MarkedAnswers,
+            BrainCellCapabilities.SettleChoices,
             BrainCellCapabilities.TemporaryErrorRetry,
             BrainCellCapabilities.ApprovalChanges,
             BrainCellCapabilities.RefusalDispute,
@@ -652,6 +653,7 @@ public class BrainCellSubFlowBridgeTests
         createdRow.WorkflowState.Properties.Should().ContainKey(ElsaBrainCellBridgeService.PropTemporaryErrorRetryEligible);
         createdRow.WorkflowState.Properties.Should().ContainKey(ElsaBrainCellBridgeService.PropFileIssue);
         createdRow.WorkflowState.Properties.Should().ContainKey(ElsaBrainCellBridgeService.PropMarkedAnswers);
+        createdRow.WorkflowState.Properties.Should().ContainKey(ElsaBrainCellBridgeService.PropSettleChoices);
         createdRow.WorkflowState.Properties.Should().ContainKey(ElsaBrainCellBridgeService.PropRefusalDispute);
 
         var resumed = await BridgeAsync(b => b.ContinueAsync(new InternalCellContinueRequest

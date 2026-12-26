@@ -152,6 +152,17 @@ public class DebugFixRunTests
     }
 
     [Test]
+    public void LoggingNotApplicable_IsStillRejected_BySaasFixEvaluation()
+    {
+        var v = DebugFixRun.EvaluateFix(true, FixSha, Files,
+            Receipt(overrideCheck: c => c == "logging" ? Check(c, DebugChecklist.NotApplicable, commands: 1) : null), null);
+
+        v.Accepted.Should().BeFalse();
+        v.Reason.Should().Be(DebugFixRun.Reason.EvidenceMissing);
+        v.Missing.Should().Contain("check:logging");
+    }
+
+    [Test]
     public void AFailedCheck_RejectsTheFix()
     {
         var v = DebugFixRun.EvaluateFix(true, FixSha, Files,
