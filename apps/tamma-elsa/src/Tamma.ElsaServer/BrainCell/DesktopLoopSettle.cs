@@ -28,6 +28,8 @@ public static class DesktopLoopSettle
 {
     public const string ChoiceRetry = "retry";
     public const string ChoiceAbort = "abort";
+    /// <summary>The label of an <c>abort</c> option in a part of an issue cycle, where choosing it ends the parent too.</summary>
+    public const string AbortWholeIssueLabel = "Stop the whole issue";
     public const string ChoiceKnownIssue = DesktopFindingRisk.KnownIssue;
     public const string ChoiceKnownIssueFixNext = DesktopFindingRisk.KnownIssue + "_" + DesktopFindingRisk.WhenFixNext;
     public const string ChoiceTechDebt = DesktopFindingRisk.TechDebt;
@@ -46,8 +48,65 @@ public static class DesktopLoopSettle
     public const string PersonsWordsAreLocal =
         "Go on. If the person wrote something about it in the thread on this computer, follow that; otherwise try another way than before";
 
-    /// <summary>A direction whose words stay on the computer (<c>desktop-debug</c>).</summary>
+    /// <summary>A direction whose words stay on the computer.</summary>
     public const string DirectionIsLocal = "Follow the answer given for this in the thread on this computer";
+
+    /// <summary>Leading prefix marking a direction-document reference (never allowed as automatic text outside a coding/debug stuck review loop).</summary>
+    public const string DirectionDocumentLeadingPrefix = "direction document ";
+
+    /// <summary>Closed wire prefix for a salted direction-document reference (<c>direction document sha256:&lt;64 lowercase hex&gt;</c>).</summary>
+    public const string DirectionDocumentPrefix = "direction document sha256:";
+
+    /// <summary>True when <paramref name="answer"/> begins with <see cref="DirectionDocumentLeadingPrefix"/>.</summary>
+    public static bool StartsWithDirectionDocumentPrefix(string? answer)
+        => answer is not null && answer.StartsWith(DirectionDocumentLeadingPrefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// True ONLY for the exact closed form <c>direction document sha256:&lt;64 lowercase hex&gt;</c>
+    /// (no extra whitespace, no uppercase hex, no trailing text).
+    /// </summary>
+    public static bool IsDirectionDocument(string? answer)
+    {
+        if (answer is null || answer.Length != DirectionDocumentPrefix.Length + 64)
+            return false;
+        if (!answer.StartsWith(DirectionDocumentPrefix, StringComparison.Ordinal))
+            return false;
+        for (var i = DirectionDocumentPrefix.Length; i < answer.Length; i++)
+        {
+            var c = answer[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// True when <paramref name="directive"/> is a stuck (or capped) review loop's settle wait
+    /// in <c>desktop-coding</c> or <c>desktop-debug</c> (the cycle never accepts automatic answers here).
+    /// </summary>
+    public static bool IsLoopDirectionWait(string? workflowId, DesktopStepDirective directive)
+        => workflowId is DesktopCodingPolicy.WorkflowId or DesktopDebugPolicy.WorkflowId
+           && directive.StageId == DesktopReviewSettle.OrchestratorStage
+           && directive.WaitReasonCode is DesktopReviewProgress.StuckReason
+               or DesktopReviewProgress.RoundCapReason
+               or DesktopReviewSettle.ReasonApproval;
+
+    /// <summary>
+    /// Shared direction resolver for <see cref="ChoiceRetry"/> in a coding or debug stuck review loop.
+    /// Person answers are NEVER replaced or refused (even if they look like a direction document).
+    /// Automatic answers must use exact <c>direction document sha256:&lt;64 lowercase hex&gt;</c>, which maps to
+    /// <see cref="DirectionIsLocal"/> without keeping the hash; other non-empty automatic text returns <c>Invalid = true</c>.
+    /// </summary>
+    public static (string? Direction, bool Invalid) ResolveDirectionAnswer(string? answer, string by)
+    {
+        if (string.IsNullOrWhiteSpace(answer))
+            return (null, false);
+        if (by == ByPerson)
+            return (DesktopReviewSettle.Text(answer), false);
+        if (IsDirectionDocument(answer) || string.Equals(answer, DirectionIsLocal, StringComparison.Ordinal))
+            return (DirectionIsLocal, false);
+        return (null, true);
+    }
 
     /// <summary>What the author said, for the later briefs; null when the direction is Tamma's own sentence.</summary>
     public static string? SaidIn(LoopAnswer.Continue c) => IsTammasSentence(c.Direction) ? null : c.Direction;
@@ -61,7 +120,7 @@ public static class DesktopLoopSettle
     /// Orchestrator has the authority (the client approves on its own within it). person, the risk
     /// guard, or an unusable answer: an escalation the person answers.
     /// </summary>
-    public static PendingHumanWait WaitFor(ReviewSettle settle, string stage, int seq, int timeoutSeconds, string stopMessage, string? tried, string prefix)
+    public static PendingHumanWait WaitFor(ReviewSettle settle, string stage, int seq, int timeoutSeconds, string stopMessage, string? tried, string prefix, bool isPart = false)
     {
         var loop = settle.Loop;
         var open = settle.Issues is null
@@ -84,7 +143,7 @@ public static class DesktopLoopSettle
                 ReasonCode = settle.Trigger,
                 Question = question + " " + WhyPerson(settle) + rationale
                            + " Give the agents a direction, record it as a known issue, or defer it as tech debt?",
-                Options = PersonOptions(settle),
+                Options = PersonOptions(settle, isPart),
                 TimeoutSeconds = timeoutSeconds,
                 OriginalReasonCode = settle.Trigger,
                 AutomaticRound = HasAutomaticRound(settle),
@@ -97,7 +156,7 @@ public static class DesktopLoopSettle
               + (loop?.DoneKind == DesktopFindingRisk.TechDebt ? $", suggested fix: \"{loop.SuggestedFix}\"" : string.Empty);
         var options = new List<DesktopWaitOption> { new(DesktopReviewSettle.ChoiceApprove, "Go with the Orchestrator's choice",
             ActionKey: settle.Decision != DesktopReviewSettle.Revise ? AcceptKeyOf(settle) : IsPersonOnly(settle) ? null : DesktopReviewSettle.ActionRevise) };
-        options.AddRange(PersonOptions(settle));
+        options.AddRange(PersonOptions(settle, isPart));
         return new PendingHumanWait
         {
             WaitId = id,
@@ -140,8 +199,9 @@ public static class DesktopLoopSettle
                || (wait.ReasonCode == DesktopReviewSettle.ReasonApproval && wait.OriginalReasonCode == trigger));
 
     /// <summary>The answer to a loop settle's wait, given by <paramref name="by"/>. An approved choice stays the Orchestrator's.</summary>
+    /// <param name="requireDirectionDocument">When true (coding and debug), non-empty automatic <c>retry</c> answers must use the closed direction-document hash form.</param>
     public static LoopAnswer Answer(
-        ReviewSettle settle, PendingHumanWait wait, string? choice, string? answer, string by = ByPerson)
+        ReviewSettle settle, PendingHumanWait wait, string? choice, string? answer, string by = ByPerson, bool requireDirectionDocument = false)
     {
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         switch (c)
@@ -158,6 +218,17 @@ public static class DesktopLoopSettle
                     SettleOutcome.AskAgain => new LoopAnswer.AskAgain(updated, string.Empty),
                     _ => new LoopAnswer.AskAgain(updated with { Decision = DesktopReviewSettle.Person }, string.Empty),
                 };
+            }
+            case ChoiceRetry when requireDirectionDocument:
+            {
+                var (direction, invalid) = ResolveDirectionAnswer(answer, by);
+                if (direction is not null)
+                    return new LoopAnswer.Continue(settle, direction, Replan: false, by);
+                if (by == ByPerson)
+                    return new LoopAnswer.Continue(settle, PersonsWordsAreLocal, Replan: false, by);
+                if (invalid)
+                    return new LoopAnswer.AskAgain(settle, "An automatic direction must use the direction document hash form. ");
+                return new LoopAnswer.AskAgain(settle with { EmptyAnswers = settle.EmptyAnswers + 1 }, "A direction needs text: write it as the answer. ");
             }
             case ChoiceRetry when DesktopReviewSettle.Text(answer) is { } direction:
                 return new LoopAnswer.Continue(settle, direction, Replan: false, by);
@@ -211,7 +282,7 @@ public static class DesktopLoopSettle
 
     /// <summary>The person's four choices (continue, known issue, tech debt, cancel), the recommended one first;
     /// known issue and tech debt each with "backlog" and "fix next".</summary>
-    private static List<DesktopWaitOption> PersonOptions(ReviewSettle settle)
+    private static List<DesktopWaitOption> PersonOptions(ReviewSettle settle, bool isPart = false)
     {
         var recommended = settle.Loop?.Recommended;
         var accept = AcceptKeyOf(settle);
@@ -229,7 +300,7 @@ public static class DesktopLoopSettle
         var order = new[] { recommended ?? DesktopReviewSettle.Revise, DesktopReviewSettle.Revise, DesktopFindingRisk.TechDebt, DesktopFindingRisk.KnownIssue }
             .Distinct(StringComparer.Ordinal);
         var options = order.Where(groups.ContainsKey).SelectMany(k => groups[k]).ToList();
-        options.Add(new DesktopWaitOption(ChoiceAbort, "Cancel the run"));
+        options.Add(new DesktopWaitOption(ChoiceAbort, isPart ? AbortWholeIssueLabel : "Cancel the run"));
         return options;
 
         static List<DesktopWaitOption> Pair(DesktopWaitOption backlog, DesktopWaitOption fixNext, bool fixNextFirst)

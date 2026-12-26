@@ -555,7 +555,10 @@ public sealed class StepReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ActionKey { get; init; }
 
-    /// <summary>Sync stage: true when the branch got new commits from its base (verify runs again).</summary>
+    /// <summary>
+    /// Sync stage: true when the branch got new commits from its base (verify runs again). On a step with <c>rework</c>: false
+    /// when the work came back as it was, so the person is told and asked again.
+    /// </summary>
     [JsonPropertyName("changed")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Changed { get; init; }
@@ -1131,14 +1134,7 @@ public sealed record InternalCellNextStepRequest
     [JsonPropertyName("bookmark_token")] public required string BookmarkToken { get; init; }
     [JsonPropertyName("step_seq")] public required uint StepSeq { get; init; }
     [JsonPropertyName("stage_id")] public required string StageId { get; init; }
-    [JsonPropertyName("receipt")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public StepReceipt? Receipt { get; init; }
-
-    /// <summary>Dedicated answer payload when the run is waiting on <c>check_effect</c> (NOT a step receipt).</summary>
-    [JsonPropertyName("effect_check_result")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public EffectCheckResult? EffectCheckResult { get; init; }
+    [JsonPropertyName("receipt")] public required StepReceipt Receipt { get; init; }
 
     /// <summary>Rust: <c>skip_serializing_if = "Vec::is_empty"</c> — keep <c>null</c> for "empty".</summary>
     [JsonPropertyName("children")]
@@ -1149,6 +1145,12 @@ public sealed record InternalCellNextStepRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request. A run that has it answers <c>false</c> with 422 <c>client_update_required</c>
+    /// and takes nothing. Null: nobody asked, and it goes on.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 public sealed record InternalCellRespondRequest
@@ -1200,6 +1202,12 @@ public sealed record InternalCellRespondRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request. A run that has it answers <c>false</c> with 422 <c>client_update_required</c>
+    /// and takes nothing. Null: nobody asked, and it goes on.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 public sealed record InternalCellEventsRequest
@@ -1275,6 +1283,11 @@ public sealed record InternalCellActiveRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request; absent from a rolled-back gateway.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 /// <summary>One unfinished run, with what it is waiting for, so a restarted client can pick it up.</summary>
@@ -1381,6 +1394,11 @@ public sealed record InternalCellOpenRunsRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request; absent from a rolled-back gateway.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 /// <summary>Where a page of open runs starts: behind the run with these two values.</summary>
@@ -1496,6 +1514,12 @@ public sealed record InternalCellContinueRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request. A run that has it answers <c>false</c> with 422 <c>client_update_required</c>
+    /// and takes nothing. Null: nobody asked, and it goes on.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 public sealed class RunEventDto
@@ -1553,11 +1577,6 @@ public sealed class RunEventDto
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
-
-    /// <summary><c>step.effect_check_requested</c> only: external check kind (<c>commit</c> | <c>push</c> | <c>pull_request</c> | <c>merge</c> | <c>issue</c> | <c>comment</c> | <c>deploy</c> | <c>external</c>).</summary>
-    [JsonPropertyName("check_kind")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? CheckKind { get; init; }
 
     /// <summary><c>run.context_bound</c> only: <c>chat</c> | <c>issue</c> | <c>connector</c>.</summary>
     [JsonPropertyName("origin")]
@@ -2047,6 +2066,11 @@ public sealed class InternalStep
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StepRefusal? Refusal { get; set; }
 
+    /// <summary>The person asked for a change at an approval (<see cref="ApprovalChanges"/>), and this step makes it. Left out otherwise.</summary>
+    [JsonPropertyName("rework")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StepRework? Rework { get; init; }
+
     // Protocol v3 & D15-2 optional fields (omitted when null so v1/v2 wire snapshots stay identical).
 
     [JsonPropertyName("step_kind")]
@@ -2178,17 +2202,17 @@ public sealed class ChildStateDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Target { get; init; }
 
-    /// <summary>When <c>temporary_error_retry</c> is active and this child waits on <c>retry_wait</c> or <c>check_effect</c>.</summary>
+    /// <summary>When <c>temporary_error_retry</c> is active and this child waits on <c>retry_wait</c>.</summary>
     [JsonPropertyName("waiting_for")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WaitingFor { get; init; }
 
-    /// <summary>Current bookmark token of a child waiting on <c>retry_wait</c> or <c>check_effect</c>.</summary>
+    /// <summary>Current bookmark token of a child waiting on <c>retry_wait</c>.</summary>
     [JsonPropertyName("bookmark_token")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? BookmarkToken { get; init; }
 
-    /// <summary>Current <c>wait_retry</c> or <c>check_effect</c> decision of a waiting child.</summary>
+    /// <summary>Current <c>wait_retry</c> decision of a waiting child.</summary>
     [JsonPropertyName("decision")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public InternalCellDecision? Decision { get; init; }
@@ -2474,7 +2498,6 @@ public abstract record InternalCellDecision
     public const string KindSpawnSubWorkflows = "spawn_sub_workflows";
     public const string KindAwaitHuman = "await_human";
     public const string KindWaitRetry = "wait_retry";
-    public const string KindCheckEffect = "check_effect";
 
     [JsonIgnore] public abstract string Kind { get; }
 
@@ -2519,15 +2542,6 @@ public abstract record InternalCellDecision
     {
         public override string Kind => KindWaitRetry;
     }
-
-    /// <summary>
-    /// Non-terminal read-only check asking Desktop whether a risky external action already happened
-    /// before the cell repeats it (<see cref="BrainCellCapabilities.TemporaryErrorRetry"/>).
-    /// </summary>
-    public sealed record CheckEffect(EffectCheckBody Check) : InternalCellDecision
-    {
-        public override string Kind => KindCheckEffect;
-    }
 }
 
 /// <summary>Body of a <c>wait_retry</c> decision: visible while the cell waits on a durable backoff timer.</summary>
@@ -2538,17 +2552,6 @@ public sealed class RetryWaitBody
     [JsonPropertyName("retry_at_ms")] public required long RetryAtMs { get; init; }
     [JsonPropertyName("attempt")] public required int Attempt { get; init; }
     [JsonPropertyName("max_attempts")] public required int MaxAttempts { get; init; }
-}
-
-/// <summary>
-/// Body of a <c>check_effect</c> decision: asks Desktop to run a read-only external state check for each
-/// ordered action in <see cref="Actions"/> and answer with <see cref="EffectCheckResult"/> (NOT a step receipt).
-/// </summary>
-public sealed class EffectCheckBody
-{
-    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
-    [JsonPropertyName("reason_code")] public required string ReasonCode { get; init; }
-    [JsonPropertyName("actions")] public List<EffectCheckAction> Actions { get; init; } = new();
 }
 
 /// <summary>serde <c>#[serde(tag = "kind", content = "body", rename_all = "snake_case")]</c>.</summary>
@@ -2579,7 +2582,6 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             InternalCellDecision.KindSpawnSubWorkflows => new InternalCellDecision.SpawnSubWorkflows(Body<SpawnSubWorkflowsBody>()),
             InternalCellDecision.KindAwaitHuman => new InternalCellDecision.AwaitHuman(Body<InternalAwaitHuman>()),
             InternalCellDecision.KindWaitRetry => new InternalCellDecision.WaitRetry(Body<RetryWaitBody>()),
-            InternalCellDecision.KindCheckEffect => new InternalCellDecision.CheckEffect(Body<EffectCheckBody>()),
             _ => throw new JsonException("unknown decision kind"),
         };
     }
@@ -2613,10 +2615,6 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             case InternalCellDecision.WaitRetry r:
                 writer.WritePropertyName("body");
                 JsonSerializer.Serialize(writer, r.Retry, options);
-                break;
-            case InternalCellDecision.CheckEffect c:
-                writer.WritePropertyName("body");
-                JsonSerializer.Serialize(writer, c.Check, options);
                 break;
             case InternalCellDecision.Complete { Body: { } completeBody }:
                 writer.WritePropertyName("body");
@@ -2680,6 +2678,11 @@ public sealed class InternalCellDirectiveResponse
     [JsonPropertyName("delivers_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? DeliversChanges { get; set; }
+
+    /// <summary>On the answer to a start only: true when the run opted into <c>approval_changes</c>; left out otherwise.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; set; }
 
     /// <summary>The run's device, thread, project and request, when the start named them.</summary>
     [JsonPropertyName("run_context")]
@@ -2877,17 +2880,18 @@ public static class BrainCellCapabilities
     public const string RequirementsSettledBy = "requirements_settled_by";
 
     /// <summary>
-    /// The client reports structured temporary-error codes (and optional <c>retry_after_ms</c> / <c>effect_status</c>)
+    /// The client reports structured temporary-error codes (and optional <c>retry_after_ms</c>)
     /// on failed receipts and handles the <c>wait_retry</c> decision while the cell waits on a durable backoff timer.
     /// Without it the client gets today's behaviour.
     /// </summary>
     public const string TemporaryErrorRetry = "temporary_error_retry";
 
     /// <summary>
-    /// Part 2 capability (split out of #912): client handles <c>check_effect</c>, <c>effect_check_result</c>,
-    /// structured proofs, <c>check_again</c>, and <c>confirm_done</c> before repeating mutating external steps.
+    /// The person can answer <c>request_changes</c> at the approval of a commit, push, pull request or merge, the client does the
+    /// work of a step with <c>rework</c> anew, and a child run can ask for an approval of its own. Fixed for a run at its start:
+    /// a client without it cannot go on with such a run, which stays as it is.
     /// </summary>
-    public const string CheckBeforeRepeat = "check_before_repeat";
+    public const string ApprovalChanges = "approval_changes";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;

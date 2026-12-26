@@ -306,7 +306,7 @@ public class DesktopVerifyProgressTests
     [Test]
     public void Only_a_person_answers_a_denied_commit_whatever_the_client()
     {
-        foreach (var flow in new[] { P.WorkflowId, C.RootWorkflowId })
+        foreach (var flow in new[] { P.WorkflowId, C.RootWorkflowId, C.ChildWorkflowId, DesktopDebugPolicy.WorkflowId })
             C.OnlyAPersonAnswers(flow, "action_denied").Should().BeTrue();
     }
 

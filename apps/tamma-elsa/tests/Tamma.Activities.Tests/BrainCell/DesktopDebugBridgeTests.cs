@@ -285,22 +285,36 @@ public class DesktopDebugBridgeTests
         System.Text.Json.JsonSerializer.Serialize(stored).Should().NotContain("private-acct").And.NotContain("private-reason");
     }
 
-    /// <summary>The words of a direction stay on the computer, but the run knows that there was one and goes on.</summary>
+    /// <summary>The words of a direction stay on the computer, but the run knows that there was one and goes on.
+    /// Automatic directions must use the closed <c>direction document sha256:&lt;64 lowercase hex&gt;</c> form.</summary>
     [TestCase(AnsweredBy.Auto)]
     [TestCase(AnsweredBy.User)]
     public async Task A_direction_for_a_stuck_fix_review_is_taken_without_its_words(AnsweredBy by)
     {
+        const string hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         var r = await StuckAsync();
+        var waitId = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId;
+        if (by == AnsweredBy.Auto)
+        {
+            var refused = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+                WaitId = waitId, Choice = DesktopLoopSettle.ChoiceRetry, Answer = "private-direction", AnsweredBy = by,
+            }, default));
+            refused.StatusCode.Should().Be(400);
+            refused.Error.Should().Be("invalid_direction_answer");
+        }
+        var sent = by == AnsweredBy.Auto ? $"direction document sha256:{hash}" : "private-direction";
+        var secret = by == AnsweredBy.Auto ? hash : "private-direction";
         r = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
-            WaitId = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId,
-            Choice = DesktopLoopSettle.ChoiceRetry, Answer = "private-direction", AnsweredBy = by,
+            WaitId = waitId, Choice = DesktopLoopSettle.ChoiceRetry, Answer = sent, AnsweredBy = by,
         }, default))).Value!;
-        Execute(r, P.Fix).Brief.Should().Contain(DesktopLoopSettle.DirectionIsLocal).And.NotContain("private-direction");
-        System.Text.Json.JsonSerializer.Serialize(await StoredStateAsync(r.ElsaInstanceId)).Should().NotContain("private-direction");
+        Execute(r, P.Fix).Brief.Should().Contain(DesktopLoopSettle.DirectionIsLocal).And.NotContain(secret);
+        System.Text.Json.JsonSerializer.Serialize(await StoredStateAsync(r.ElsaInstanceId)).Should().NotContain(secret);
         var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest { RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId }, default));
-        System.Text.Json.JsonSerializer.Serialize(events.Value).Should().NotContain("private-direction");
+        System.Text.Json.JsonSerializer.Serialize(events.Value).Should().NotContain(secret);
     }
 
     /// <summary>A stuck fix review whose decision the Orchestrator left to the person.</summary>

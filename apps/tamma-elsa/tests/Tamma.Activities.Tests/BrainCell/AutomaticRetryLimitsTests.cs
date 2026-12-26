@@ -1126,13 +1126,400 @@ public class AutomaticRetryLimitsBridgeTests
         var handedWait = handed.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         handedWait.ReasonCode.Should().Be(C.SameResultAfterAnswer);
 
-        // The person answers and the run continues on Green!
+        // The person answers and the run continues on Green with the person's text in the next brief!
         var resumed = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
             RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = handed.ElsaInstanceId,
             BookmarkToken = handed.BookmarkToken, WaitId = handedWait.WaitId, Choice = "retry",
             Answer = "Include tenant_id in the Redis key prefix", AnsweredBy = AnsweredBy.User,
         }, default))).Value!;
-        resumed.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(C.Green);
+        var nextStep = resumed.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step;
+        nextStep.StageId.Should().Be(C.Green);
+        nextStep.Brief.Should().Contain("Include tenant_id in the Redis key prefix");
+    }
+
+    [Test]
+    public void Upgrade_and_projection_apply_only_to_exhausted_coding_needs_debug_waits()
+    {
+        var nonExhausted = new PendingHumanWait
+        {
+            WaitId = "wait-green-1", Kind = "escalation", Purpose = WaitPurposes.TechnicalStop,
+            ReasonCode = "needs_debug", OriginalReasonCode = "needs_debug",
+            Question = "The implementation failed 3 times against its tests. " + C.NeedsDebugPromptSuffix,
+            Options = new[] { new DesktopWaitOption("retry", "Retry with the root cause"), new DesktopWaitOption("abort", "Stop the run") },
+            PersonOnly = false,
+        };
+        C.UpgradeExhaustedNeedsDebug(nonExhausted).Should().BeSameAs(nonExhausted);
+
+        var blocked = nonExhausted with { ReasonCode = "blocked", OriginalReasonCode = "blocked", PersonOnly = true };
+        C.UpgradeExhaustedNeedsDebug(blocked).Should().BeSameAs(blocked);
+
+        var exhausted = nonExhausted with { PersonOnly = true };
+        var upgraded = C.UpgradeExhaustedNeedsDebug(exhausted);
+        upgraded.WaitId.Should().Be("wait-green-1");
+        upgraded.ReasonCode.Should().Be(C.SameResultAfterAnswer);
+        upgraded.OriginalReasonCode.Should().Be("needs_debug");
+        upgraded.Question.Should().EndWith(C.ExhaustedNeedsDebugPromptSuffix);
+        upgraded.Options.Select(o => (o.Id, o.Label)).Should().Equal(("retry", "Continue with my answer"), ("abort", "Stop the run"));
+        upgraded.AutomaticRound.Should().BeFalse();
+
+        // Projection: only desktop-coding + personOnly + needs_debug.
+        var dir = new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.AwaitHuman, StageId = C.Green, WaitId = "wait-green-1",
+            WaitReasonCode = "needs_debug", Question = exhausted.Question, Options = exhausted.Options,
+        };
+        C.ProjectExhaustedNeedsDebug(C.WorkflowId, personOnly: false, dir).Should().BeSameAs(dir);
+        C.ProjectExhaustedNeedsDebug(D.WorkflowId, personOnly: true, dir).Should().BeSameAs(dir);
+        C.ProjectExhaustedNeedsDebug(C.WorkflowId, personOnly: true, dir with { WaitReasonCode = "blocked" }).WaitReasonCode.Should().Be("blocked");
+        var projected = C.ProjectExhaustedNeedsDebug(C.WorkflowId, personOnly: true, dir);
+        projected.WaitId.Should().Be("wait-green-1");
+        projected.WaitReasonCode.Should().Be(C.SameResultAfterAnswer);
+        projected.Question.Should().Be(upgraded.Question);
+        projected.Options.Should().Equal(upgraded.Options);
+    }
+
+    [Test]
+    public async Task Pre_upgrade_exhausted_needs_debug_wait_projects_on_reads_upgrades_on_handover_and_continues_on_person_retry()
+    {
+        const string runId = "run-preupgrade-needs-debug";
+        const string threadId = "thread-preupgrade-nd";
+        var cur = (await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId, Caller = Caller, WorkflowId = C.WorkflowId,
+            Issue = new IssueContext { Title = "Fix cache key" }, ProtocolVersion = "v2",
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = threadId, Origin = RunOrigin.Chat },
+        }, default))).Value!;
+
+        static List<CodingCheck> AllDone(string stage)
+            => C.RequiredChecks(stage)
+                .Select(id => new CodingCheck { Id = id, Status = C.StatusDone, Evidence = $"ran {id}: ok" })
+                .ToList();
+
+        uint seq = 0;
+        cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = C.Design,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Coding = new CodingReceipt { Checks = AllDone(C.Design) } },
+        }, default))).Value!;
+
+        cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = C.Red,
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                TestsPassed = false,
+                Documents = new() { new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = new string('d', 64), ByteLen = 10 } },
+                Coding = new CodingReceipt
+                {
+                    Checks = AllDone(C.Red), TestsWritten = 2, TestsFailed = 2,
+                    FailReason = C.FailAssertion, RedTestsSha256 = new string('a', 64),
+                },
+            },
+        }, default))).Value!;
+
+        async Task<InternalCellDirectiveResponse> FailGreenAsync(InternalCellDirectiveResponse state)
+        {
+            var r = state;
+            for (var i = 0; i < C.DefaultMaxGreenAttempts; i++)
+            {
+                r = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = runId, Caller = Caller, ElsaInstanceId = r.ElsaInstanceId,
+                    BookmarkToken = r.BookmarkToken, StepSeq = ++seq, StageId = C.Green,
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = false },
+                }, default))).Value!;
+            }
+            return r;
+        }
+
+        // Reach exhausted needs_debug wait (EmptyDebugAnswers = 2, PersonOnly = true).
+        cur = await FailGreenAsync(cur);
+        var w1 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        cur = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = w1.WaitId, Choice = "retry",
+            Answer = "Cache key ignores tenant id", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        cur = await FailGreenAsync(cur);
+        var w2 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        cur = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = w2.WaitId, Choice = "retry",
+            Answer = "Cache key ignores tenant id", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        var w3 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        cur = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = w3.WaitId, Choice = "retry",
+            Answer = "Cache key ignores tenant id", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        var exhaustedWait = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        var savedWaitId = exhaustedWait.WaitId;
+        var instanceId = cur.ElsaInstanceId;
+
+        // Rewind persisted state to the OLD pre-upgrade saved form: PersonOnly = true with ReasonCode = "needs_debug",
+        // old debug prompt suffix, old option label, HandedOver = false.
+        var oldQuestion = "That root cause was tried already. The implementation failed 3 times against its tests. " + C.NeedsDebugPromptSuffix;
+        var oldOptions = new[]
+        {
+            new DesktopWaitOption("retry", "Retry with the root cause"),
+            new DesktopWaitOption("abort", "Stop the run"),
+        };
+        string rawSavedDirectiveBeforeReads;
+        using (var scope = _provider.CreateScope())
+        {
+            var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+            var wfState = await client.ExportStateAsync();
+
+            var oldDir = DesktopStepMailbox.Read(wfState.Properties[DesktopStepMailbox.DirectiveProperty])! with
+            {
+                WaitReasonCode = "needs_debug",
+                Question = oldQuestion,
+                Options = oldOptions,
+            };
+            rawSavedDirectiveBeforeReads = DesktopStepMailbox.Serialize(oldDir);
+            wfState.Properties[DesktopStepMailbox.DirectiveProperty] = rawSavedDirectiveBeforeReads;
+            wfState.Properties[AutomaticAnswers.PersonOnlyProperty] = "true";
+            wfState.Properties.Remove(AutomaticAnswers.HandedOverProperty);
+
+            var edited = 0;
+            foreach (var bag in wfState.ActivityExecutionContexts.SelectMany(c => c.Properties.Values).OfType<System.Collections.IDictionary>())
+                foreach (var key in bag.Keys.Cast<object>().ToList())
+                {
+                    if (bag[key]?.ToString() is not { } text || !text.StartsWith('{') || !text.Contains("\"emptyDebugAnswers\"", StringComparison.Ordinal)) continue;
+                    var codingState = C.Deserialize(text);
+                    codingState = codingState with
+                    {
+                        PendingWait = codingState.PendingWait! with
+                        {
+                            ReasonCode = "needs_debug",
+                            OriginalReasonCode = "needs_debug",
+                            Question = oldQuestion,
+                            Options = oldOptions,
+                            PersonOnly = true,
+                            HandedOver = false,
+                        },
+                    };
+                    bag[key] = JsonValue.Create(C.Serialize(codingState));
+                    edited++;
+                }
+            edited.Should().BePositive();
+            await client.ImportStateAsync(wfState);
+        }
+
+        // 1. Read paths (/active, /open, /continue, start replay) project the new form WITHOUT mutating saved state!
+        var active = (await Bridge(b => b.ActiveAsync(new InternalCellActiveRequest
+        {
+            Caller = Caller, DeviceId = "dev-1", ThreadId = threadId,
+        }, default))).Value!;
+        var activeWait = active.Runs.Single().Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        activeWait.WaitId.Should().Be(savedWaitId);
+        activeWait.ReasonCode.Should().Be(C.SameResultAfterAnswer);
+        activeWait.Question.Should().EndWith(C.ExhaustedNeedsDebugPromptSuffix);
+        activeWait.Options.Select(o => (o.Id, o.Label)).Should().Equal(("retry", "Continue with my answer"), ("abort", "Stop the run"));
+
+        var open = (await Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = Caller }, default))).Value!;
+        open.Runs.Single().WaitId.Should().Be(savedWaitId);
+        open.Runs.Single().ReasonCode.Should().Be(C.SameResultAfterAnswer);
+
+        var continued = (await Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = instanceId,
+        }, default))).Value!;
+        var contWait = continued.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        contWait.WaitId.Should().Be(savedWaitId);
+        contWait.ReasonCode.Should().Be(C.SameResultAfterAnswer);
+        contWait.Question.Should().EndWith(C.ExhaustedNeedsDebugPromptSuffix);
+        contWait.Options.Select(o => (o.Id, o.Label)).Should().Equal(("retry", "Continue with my answer"), ("abort", "Stop the run"));
+
+        var replay = (await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId, Caller = Caller, WorkflowId = C.WorkflowId,
+            Issue = new IssueContext { Title = "Fix cache key" }, ProtocolVersion = "v2",
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = threadId, Origin = RunOrigin.Chat },
+        }, default))).Value!;
+        var replayWait = replay.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        replayWait.WaitId.Should().Be(savedWaitId);
+        replayWait.ReasonCode.Should().Be(C.SameResultAfterAnswer);
+        replayWait.Question.Should().EndWith(C.ExhaustedNeedsDebugPromptSuffix);
+
+        // Reads must NOT mutate saved state!
+        using (var scope = _provider.CreateScope())
+        {
+            var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+            var afterReads = await client.ExportStateAsync();
+            DesktopStepMailbox.ExtractString(afterReads.Properties[DesktopStepMailbox.DirectiveProperty])
+                .Should().Be(rawSavedDirectiveBeforeReads, "read paths must not mutate saved state");
+        }
+
+        // 2. Automatic answer on the old saved wait hands it over in the new person-question form (same WaitId)!
+        var handed = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = savedWaitId, Choice = "retry",
+            Answer = "Cache key ignores tenant id", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        var handedWait = handed.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        handedWait.WaitId.Should().Be(savedWaitId);
+        handedWait.ReasonCode.Should().Be(C.SameResultAfterAnswer);
+        handedWait.Question.Should().EndWith(C.ExhaustedNeedsDebugPromptSuffix);
+        handedWait.Options.Select(o => (o.Id, o.Label)).Should().Equal(("retry", "Continue with my answer"), ("abort", "Stop the run"));
+
+        // 3. Person answers with guidance -> run continues on Green and carries the person's text into the next brief!
+        var resumed = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = handed.ElsaInstanceId,
+            BookmarkToken = handed.BookmarkToken, WaitId = handedWait.WaitId, Choice = "retry",
+            Answer = "Flush cache by tenant_id", AnsweredBy = AnsweredBy.User,
+        }, default))).Value!;
+        var nextStep = resumed.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step;
+        nextStep.StageId.Should().Be(C.Green);
+        nextStep.Brief.Should().Contain("Flush cache by tenant_id");
+    }
+
+    [TestCase("retry")]
+    [TestCase("abort")]
+    public async Task Pre_upgrade_exhausted_needs_debug_wait_accepts_direct_person_answer_before_handover(string choice)
+    {
+        var runId = $"run-preupgrade-direct-{choice}";
+        var threadId = $"thread-preupgrade-direct-{choice}";
+        var cur = (await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId, Caller = Caller, WorkflowId = C.WorkflowId,
+            Issue = new IssueContext { Title = "Fix cache key" }, ProtocolVersion = "v2",
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = threadId, Origin = RunOrigin.Chat },
+        }, default))).Value!;
+
+        static List<CodingCheck> AllDone(string stage)
+            => C.RequiredChecks(stage)
+                .Select(id => new CodingCheck { Id = id, Status = C.StatusDone, Evidence = $"ran {id}: ok" })
+                .ToList();
+
+        uint seq = 0;
+        cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = C.Design,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Coding = new CodingReceipt { Checks = AllDone(C.Design) } },
+        }, default))).Value!;
+        cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = C.Red,
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded, TestsPassed = false,
+                Documents = new() { new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = new string('d', 64), ByteLen = 10 } },
+                Coding = new CodingReceipt
+                {
+                    Checks = AllDone(C.Red), TestsWritten = 2, TestsFailed = 2,
+                    FailReason = C.FailAssertion, RedTestsSha256 = new string('a', 64),
+                },
+            },
+        }, default))).Value!;
+
+        async Task<InternalCellDirectiveResponse> FailGreenAsync(InternalCellDirectiveResponse state)
+        {
+            var r = state;
+            for (var i = 0; i < C.DefaultMaxGreenAttempts; i++)
+                r = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = runId, Caller = Caller, ElsaInstanceId = r.ElsaInstanceId,
+                    BookmarkToken = r.BookmarkToken, StepSeq = ++seq, StageId = C.Green,
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = false },
+                }, default))).Value!;
+            return r;
+        }
+
+        cur = await FailGreenAsync(cur);
+        var w1 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        cur = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = w1.WaitId, Choice = "retry",
+            Answer = "Cache key ignores tenant id", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        cur = await FailGreenAsync(cur);
+        var w2 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        cur = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = w2.WaitId, Choice = "retry",
+            Answer = "Cache key ignores tenant id", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        var w3 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        cur = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = w3.WaitId, Choice = "retry",
+            Answer = "Cache key ignores tenant id", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        var savedWaitId = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId;
+        var instanceId = cur.ElsaInstanceId;
+
+        // Rewind persisted state to the OLD pre-upgrade saved form (PersonOnly = true, ReasonCode = "needs_debug", HandedOver = false).
+        var oldQuestion = "That root cause was tried already. The implementation failed 3 times against its tests. " + C.NeedsDebugPromptSuffix;
+        var oldOptions = new[]
+        {
+            new DesktopWaitOption("retry", "Retry with the root cause"),
+            new DesktopWaitOption("abort", "Stop the run"),
+        };
+        using (var scope = _provider.CreateScope())
+        {
+            var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+            var wfState = await client.ExportStateAsync();
+            var oldDir = DesktopStepMailbox.Read(wfState.Properties[DesktopStepMailbox.DirectiveProperty])! with
+            {
+                WaitReasonCode = "needs_debug", Question = oldQuestion, Options = oldOptions,
+            };
+            wfState.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(oldDir);
+            wfState.Properties[AutomaticAnswers.PersonOnlyProperty] = "true";
+            wfState.Properties.Remove(AutomaticAnswers.HandedOverProperty);
+
+            foreach (var bag in wfState.ActivityExecutionContexts.SelectMany(c => c.Properties.Values).OfType<System.Collections.IDictionary>())
+                foreach (var key in bag.Keys.Cast<object>().ToList())
+                {
+                    if (bag[key]?.ToString() is not { } text || !text.StartsWith('{') || !text.Contains("\"emptyDebugAnswers\"", StringComparison.Ordinal)) continue;
+                    var codingState = C.Deserialize(text);
+                    codingState = codingState with
+                    {
+                        PendingWait = codingState.PendingWait! with
+                        {
+                            ReasonCode = "needs_debug", OriginalReasonCode = "needs_debug",
+                            Question = oldQuestion, Options = oldOptions,
+                            PersonOnly = true, HandedOver = false,
+                        },
+                    };
+                    bag[key] = JsonValue.Create(C.Serialize(codingState));
+                }
+            await client.ImportStateAsync(wfState);
+        }
+
+        // Person answers directly BEFORE any handover!
+        var answered = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = savedWaitId, Choice = choice,
+            Answer = choice == "retry" ? "Flush cache by tenant_id" : null,
+            AnsweredBy = AnsweredBy.User,
+        }, default))).Value!;
+
+        if (choice == "retry")
+        {
+            var nextStep = answered.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step;
+            nextStep.StageId.Should().Be(C.Green);
+            nextStep.Brief.Should().Contain("Flush cache by tenant_id");
+        }
+        else
+        {
+            answered.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be("needs_debug");
+        }
     }
 }

@@ -17,10 +17,29 @@
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
 }
 
+.twv-main-col {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
 .twv-canvas-wrap {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   height: 100%;
+}
+
+.twv-notice {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.12);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.35);
 }
 
 .twv-empty {
@@ -297,15 +316,25 @@
 .twv-rail-hit {
   stroke: transparent;
   stroke-width: 16;
-  pointer-events: stroke;
+  pointer-events: all;
   cursor: pointer;
+  outline: none;
 }
-.twv-rail:hover .twv-rail-line { opacity: 1; stroke-width: 4.5; }
+.twv-rail:hover .twv-rail-line,
+.twv-rail:has(.twv-rail-hit:focus-visible) .twv-rail-line {
+  opacity: 1;
+  stroke-width: 5;
+  filter: drop-shadow(0 0 4px currentColor);
+}
 /* Selected rail: keep it lit while its transition panel is open. */
 .twv-rail-hit[data-selected='true'] + .twv-rail-line,
 .twv-rail:has(.twv-rail-hit[data-selected='true']) .twv-rail-line {
   opacity: 1;
   stroke-width: 5;
+}
+.react-flow__edge:focus-visible .react-flow__edge-path {
+  stroke: #93c5fd !important;
+  stroke-width: 3 !important;
 }
 
 /* Transition (link) panel — source → target flow + trigger. */
@@ -362,7 +391,8 @@
   border: 1px solid #27272a;
   color: #d4d4d8;
   white-space: nowrap;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
   max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;

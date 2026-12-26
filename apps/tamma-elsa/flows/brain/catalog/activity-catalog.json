@@ -414,7 +414,10 @@
       ],
       "activities_added": [],
       "inputs_added": [],
-      "spec_fields_added": []
+      "spec_fields_added": [],
+      "coded_rules_added": [
+        "desktop cycles request_changes"
+      ]
     },
     {
       "engine": 27,
@@ -427,7 +430,8 @@
       "inputs_added": [],
       "spec_fields_added": [
         "retry_backoff_seconds",
-        "retry_time_limit_seconds"
+        "retry_time_limit_seconds",
+        "stages.safe_to_repeat"
       ]
     }
   ],

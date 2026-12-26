@@ -14,6 +14,8 @@ flows/brain/
   catalog/activity-catalog.json    generated: activities and engine versions
 ```
 
+How detailed a flow must be, how to split it and how to show it: [How to build and document a flow](../../../../docs/guides/flows.md).
+
 ## A definition file
 
 `<flow-id>/<major.minor.patch>.json`: an Elsa 3 workflow definition, in the shape Elsa Studio exports (the root is a `Elsa.Flowchart`).

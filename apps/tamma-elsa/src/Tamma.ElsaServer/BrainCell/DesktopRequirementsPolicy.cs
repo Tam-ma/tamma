@@ -121,10 +121,6 @@ public sealed record DesktopRequirementsState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SameResultAutoAnswered { get; init; }
 
-    /// <summary>True when the next visit to the current stage must run <c>check_effect</c> instead of blindly executing the step.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool ForceEffectCheck { get; init; }
-
     [JsonIgnore] public bool IsTerminal => DesktopRequirementsPolicy.IsTerminalStage(Stage);
     [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
     [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
@@ -400,39 +396,30 @@ public static partial class DesktopRequirementsPolicy
     // ── Where a receipt leads ───────────────────────────────────────────
 
     public static DesktopRequirementsState Advance(
-        DesktopRequirementsState s, string outcome, string? receiptJson, string? lastingErrorReason = null)
+        DesktopRequirementsState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null, IsRevision = false };
+
+        if (abortedByPerson)
+            return Terminal(next, Escalate, "needs_person", "A person needs to decide on this request.");
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
-            var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
-            var result = $"{s.Stage}|{route.ReasonCode}";
+            var result = $"{s.Stage}|{AutomaticAnswers.TempRetryErrorKey}";
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+            var autoUsed = retryAutoRoundUsed ?? (s.SameResultAutoAnswered == result);
             var tracked = next with
             {
-                ForceEffectCheck = false,
                 LastResultCode = s.KeepCountsOnAutoRetry ? result : s.LastResultCode,
                 AnsweredResultCode = same ? result : null,
-                SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
+                SameResultAutoAnswered = autoUsed ? result : null,
             };
-            if (route.Target == LastingErrorTarget.Stop)
-                return Terminal(tracked, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
-            var isRiskyStop = route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
-            var options = isRiskyStop ? AutomaticAnswers.RiskyUnverifiedOptions() : null;
-            if (same)
-            {
-                var personOnly = s.SameResultAutoAnswered == result;
-                return AskWait(tracked, s.Stage, SameResultAfterAnswer,
-                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                    personOnly: personOnly, automaticRound: !personOnly, options: options, originalReason: route.ReasonCode);
-            }
-            return AskWait(tracked, s.Stage, route.ReasonCode,
-                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                options: options, originalReason: route.ReasonCode);
+            return AskWait(tracked, s.Stage, same ? SameResultAfterAnswer : lastingErrorReason,
+                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                personOnly: autoUsed, automaticRound: !autoUsed, originalReason: lastingErrorReason);
         }
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
         {
@@ -595,37 +582,13 @@ public static partial class DesktopRequirementsPolicy
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
 
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
-        var isRiskyWait = s.PendingWait.OriginalReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
-            || s.PendingWait.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
-        if (isRiskyWait)
-        {
-            if (c == AutomaticAnswers.ChoiceCheckAgain)
-                return cleared with
-                {
-                    ForceEffectCheck = true,
-                    AnsweredResultCode = s.LastResultCode,
-                    SameResultAutoAnswered = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson ? s.LastResultCode : null,
-                };
-            if (c == AutomaticAnswers.ChoiceConfirmDone && by == DesktopLoopSettle.ByPerson)
-            {
-                var confirmNote = $"Person confirmed external action at '{s.Stage}' already completed without automated verification.";
-                return cleared with
-                {
-                    ForceEffectCheck = false,
-                    IsRevision = true,
-                    Said = DesktopAuthors.Add(cleared.Said, confirmNote, by),
-                    AnsweredResultCode = null,
-                    SameResultAutoAnswered = null,
-                };
-            }
-            return Terminal(cleared, Escalate, s.PendingWait.OriginalReasonCode ?? s.PendingWait.ReasonCode ?? "needs_person",
-                "A person needs to decide on this request.");
-        }
         if (c == ChoiceRetry)
         {
             if (!s.KeepCountsOnAutoRetry)
                 return cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() };
-            var answeredResult = s.PendingWait.Purpose == WaitPurposes.TechnicalStop ? s.LastResultCode : null;
+            var answeredResult = s.PendingWait.ReasonCode is "step_failed" or "blocked" or SameResultAfterAnswer
+                                 or StepErrorClassifier.TemporaryErrorExhausted or StepErrorClassifier.RetryAfterExceedsWindow
+                ? s.LastResultCode : null;
             return by == DesktopLoopSettle.ByPerson
                 ? cleared with { IsRevision = true, Attempts = new Dictionary<string, int>(), AnsweredResultCode = answeredResult, SameResultAutoAnswered = null }
                 : cleared with { IsRevision = true, AnsweredResultCode = answeredResult, SameResultAutoAnswered = answeredResult };
@@ -772,7 +735,7 @@ public static partial class DesktopRequirementsPolicy
 
     private static DesktopRequirementsState AskWait(
         DesktopRequirementsState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null,
-        IReadOnlyList<DesktopWaitOption>? options = null, string? originalReason = null)
+        string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -786,7 +749,7 @@ public static partial class DesktopRequirementsPolicy
                 Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = reason,
                 Question = question,
-                Options = options ?? new[]
+                Options = new[]
                 {
                     new DesktopWaitOption(ChoiceRetry, "Continue: I added what is needed on this computer"),
                     new DesktopWaitOption(ChoiceStop, "Stop this work"),

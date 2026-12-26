@@ -514,6 +514,32 @@ hands over, as above. One more rule holds for every client: the `desktop-issue-c
 `desktop-coding` question `red_tests_edited`, take only `answered_by: user`. The question `refusal_disputed` always has
 its marks, and they always hold.
 
+### "Change something first" (`approval_changes`, engine 26)
+
+A client that lists `approval_changes` in `capabilities` on `start` can answer the approval of a commit, push, pull request or
+merge with `request_changes`: the work goes back with what the person wrote, and the approval is asked again for the new version.
+This holds for `desktop-issue-cycle`, `desktop-subtask`, `desktop-coding` and `desktop-debug`, also below a catalog flow. The run keeps it, its child runs have it
+too, and it then needs engine 26, since an older cell would take the choice for a "no".
+
+- `request_changes` ("Change something first") comes after `approve`. At the question about a denied commit it replaces `retry`. It
+  has no `action_key` and no `orchestrator`; anything but `answered_by: user` is `400 approval_requires_user`. An `answer` with it is
+  dropped before anything is stored: the words stay on the computer.
+- The step that does the work again has `rework`: `reason` (`changes_requested`) and the `wait_id` of that approval. It is the same when
+  the step is handed out again, and gone once a result came back. For a commit that is the stage that asked; for a push,
+  pull request or merge it is `repair`, then verify, sync, review and accept as after any repair, and the approval again.
+- It counts nowhere: no attempt, no review round, and every count starts over. It can be asked any number of times. An
+  approval from before does not hold for the changed work.
+- `changed: false` on that step's receipt says that nothing changed. The approval then comes back at once, with
+  "The work came back without a change. What was tried and why nothing changed is in the thread on this computer." before its
+  question. The step's brief asks for that explanation. It is about the person's own words, so the client shows it and does not send it.
+  Left out, the run goes on.
+- A subtask asks for its own approvals, on its own instance, while the parent waits; neither is closed for it. `abort` at a denied commit in a
+  child ends the parent too, without a second question.
+- `approval_changes` on `next-step`, `respond` and `continue` says whether the client of that request declares it. `false` is
+  `422 client_update_required`, before anything is taken; left out means that nobody asked. `cancel` needs nothing.
+
+Without the capability nothing changes: no option, and a child run ends at an action that needs approval, as before.
+
 ### Which option is an approval (`approves`)
 
 An option with `"approves": true` approves the action the wait asks about. It is left out otherwise, and left out means that it is
@@ -563,6 +589,9 @@ something else: it is what the run asked for, and the answer to a settle is chec
 - No option of a denied commit or of changed red tests has an action: the person's rules said no, or only the person may say yes. Stopping never has one.
 - Accepting work with a critical or security finding has none either, nor does a direction once the one automatic round is used, nor
   anything on a card the Orchestrator handed over for good. Only the person may do those.
+- `purpose` never lowers what an option's key requires. A `technical_stop` can offer to accept something: that option is judged by
+  its own key, on any card. One that accepts something and has no key is the person's, so a missing key is never a sign that an option
+  is harmless.
 - A client that finds no `purpose` or `action_key`, or one it does not know, leaves the answer to the person. A wait that an older
   cell opened has neither.
 - Neither field changes who may answer: the marks (`orchestrator`) and the rules above stay as they are.
@@ -798,9 +827,9 @@ Of a receipt with a dispute the cell keeps no text: no notes, evidence texts or 
 counts and the hash from the test process and the files on disk, not from the model's text. At
 `red` the cell drops the top-level `tests_passed`. A revision child (label `tamma:revision`) may
 report `tests_written: 0` when the findings change no behaviour. A `null` document entry is
-refused (`400`). The `action_outcome` of a commit is kept. In a child or a v1 run `needs_approval` or `denied` escalates
+refused (`400`). The `action_outcome` of a commit is kept. In a child without `approval_changes`, or a v1 run, `needs_approval` or `denied` escalates
 (`action_needs_approval`, `action_denied`). A v2 root asks: `denied` is an `await_human` of kind `action_approval` with action key `commit`,
-reason `action_denied` and the options `approve` (commit it as it is), `retry` (change something) and `abort`, which only
+reason `action_denied` and the options `approve` (commit it as it is), `retry` (change something; `request_changes` with `approval_changes`) and `abort`, which only
 `answered_by: user` may answer. The issue cycle asks the same for its own commits and for a child that ended with it.
 
 At `verify` the cell reads two more fields. `coding.fail_reason: environment` says that the machine or the network failed: the same

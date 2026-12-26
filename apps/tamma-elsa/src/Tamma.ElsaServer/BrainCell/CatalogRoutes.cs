@@ -318,6 +318,10 @@ public sealed record CatalogPendingAsk
     public required string Key { get; init; }
     public required string ReasonCode { get; init; }
 
+    /// <summary>The underlying cause reason before any <c>ask.reason</c> display override (used to distinguish used-up temporary retries).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CauseReasonCode { get; init; }
+
     /// <summary>The flow's own choices; null means the built-in ones for <see cref="Key"/>.</summary>
     public Dictionary<string, CatalogRoute>? Choices { get; init; }
 
@@ -338,13 +342,6 @@ public sealed record CatalogPendingAsk
     /// <summary>The Orchestrator may pick a choice that keeps the run going.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Orchestrator { get; init; }
-
-    /// <summary>
-    /// True when an external risky action is unverified or already applied: saved independently of the flow's route
-    /// so custom route reasons/choices can never restore blind <c>retry</c> (only <c>check_again</c>, <c>confirm_done</c>, <c>abort</c>).
-    /// </summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool RiskyDoubt { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CatalogQuestionsFrom? QuestionsFrom { get; init; }

@@ -142,14 +142,17 @@ public static class BrainEngine
     /// <summary>Where a commit stage goes when there was nothing to commit.</summary>
     public const string SpecNothingToDo = "stages.routes.nothing_to_do";
 
-    /// <summary>Engine version introducing durable temporary-error retry with backoff, time limit, and effect checks.</summary>
+    /// <summary>Engine version introducing durable temporary-error retry with backoff and time limit for safe-to-repeat steps.</summary>
     public const int EngineTemporaryErrorRetry = 27;
 
     /// <summary>Flow- or stage-level pause schedule (seconds) for automatic retries of temporary errors.</summary>
     public const string SpecRetryBackoff = "retry_backoff_seconds";
 
-    /// <summary>Flow- or stage-level wall-clock retry time limit (seconds, default 1200) counted from first failure.</summary>
+    /// <summary>Flow- or stage-level wall-clock retry time limit (seconds, default max(1200, sum)) counted from first failure.</summary>
     public const string SpecRetryTimeLimit = "retry_time_limit_seconds";
+
+    /// <summary>Stage-level opt-out (<c>false</c> only) forbidding automatic retries of temporary errors on that stage.</summary>
+    public const string SpecSafeToRepeat = "stages.safe_to_repeat";
 
     /// <summary>
     /// The engine version that introduced a field of the declarative catalog spec. An older cell
@@ -206,6 +209,7 @@ public static class BrainEngine
         // Engine 26 is claimed by PR #909; temporary-error retry fields land in engine 27.
         [SpecRetryBackoff] = EngineTemporaryErrorRetry,
         [SpecRetryTimeLimit] = EngineTemporaryErrorRetry,
+        [SpecSafeToRepeat] = EngineTemporaryErrorRetry,
     };
 
     /// <summary>A push, pull request or merge of <c>desktop-issue-cycle</c> with <c>needs_revision</c> goes back to verify.</summary>
@@ -235,6 +239,9 @@ public static class BrainEngine
     /// <summary>A tool an agent said can be used, and that is missing again, is the person's to decide (<c>refusal.flow_skipped</c>).</summary>
     public const string RuleVouchedTools = "desktop-coding tool_vouched_for";
 
+    /// <summary>The person can want a change first at the approval of a commit, push, pull request or merge, and a subtask asks for its own (<c>ApprovalChanges</c>).</summary>
+    public const string RuleApprovalChanges = "desktop cycles request_changes";
+
     /// <summary>
     /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
     /// a version of the flow that counts on the rule declares the engine.
@@ -250,6 +257,7 @@ public static class BrainEngine
         [RuleRefusalFlows] = 22,
         [RuleInstallRequested] = 23,
         [RuleVouchedTools] = 23,
+        [RuleApprovalChanges] = 26,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>

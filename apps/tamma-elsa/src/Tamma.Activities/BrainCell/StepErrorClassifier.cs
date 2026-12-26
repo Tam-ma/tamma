@@ -24,7 +24,8 @@ public enum StepErrorKind
 /// <param name="Kind">Error category.</param>
 /// <param name="ReasonCode">Closed canonical reason code (or null when <see cref="StepErrorKind.None"/>).</param>
 /// <param name="RetryAfterMs">Optional server-requested wait in milliseconds when reported by a temporary error.</param>
-public sealed record StepErrorClassification(StepErrorKind Kind, string? ReasonCode, long? RetryAfterMs = null);
+/// <param name="HasDoneCalls">True when the full receipt reported <c>action_outcome: "done"</c> or any entry in <c>calls[]</c> with <c>status: "done"</c>.</param>
+public sealed record StepErrorClassification(StepErrorKind Kind, string? ReasonCode, long? RetryAfterMs = null, bool HasDoneCalls = false);
 
 /// <summary>
 /// Fail-closed classifier for step receipts (Round-3 closed contract).
@@ -89,9 +90,9 @@ public static class StepErrorClassifier
     public static bool IsTemporaryCode(string? code)
         => !string.IsNullOrEmpty(code) && s_temporaryCodes.Contains(code);
 
-    /// <summary>True when <paramref name="code"/> is one of the 4 cell-only wait reason codes.</summary>
+    /// <summary>True when <paramref name="code"/> is one of the cell-only wait reason codes.</summary>
     public static bool IsCellOnlyWaitReason(string? code)
-        => code is TemporaryErrorExhausted or RetryAfterExceedsWindow or RiskyActionUnverified or ActionAlreadyApplied;
+        => code is TemporaryErrorExhausted or RetryAfterExceedsWindow;
 
     /// <summary>
     /// Classifies a step receipt JSON string using strictly structured fields.
@@ -113,7 +114,6 @@ public static class StepErrorClassifier
             if (status == "succeeded")
                 return new StepErrorClassification(StepErrorKind.None, null);
 
-            // Refusals and unapproved actions (top-level or per-call in calls[]) are never temporary.
             var actionOutcome = ReadString(root, "action_outcome");
             if (actionOutcome == "denied")
                 return new StepErrorClassification(StepErrorKind.Lasting, ActionDenied);
@@ -125,7 +125,25 @@ public static class StepErrorClassifier
             if (HasCallWithStatus(root, "needs_approval"))
                 return new StepErrorClassification(StepErrorKind.Lasting, ApprovalMissing);
 
-            // Only a "failed" receipt can ever be a temporary error, account limit, or missing tool.
+            var hasDoneCalls = actionOutcome == "done" || HasCallWithStatus(root, "done");
+            var reasonCode = ReadString(root, "reason_code");
+
+            // Refusals or failed checks/proofs (including failed calls in calls[]) take precedence over
+            // account_limit and temporary errors so failed checks never trigger an automatic retry.
+            if (HasFailedCheckOrRefusal(root))
+                return new StepErrorClassification(StepErrorKind.Lasting, CheckFailed, HasDoneCalls: hasDoneCalls);
+
+            // account_limit on a failed receipt (with no failed check or refusal) is classified as AccountLimit
+            // even if earlier calls in the step reported done; WaitForDesktopStepActivity uses HasDoneCalls to
+            // warn the person and forbid automatic retry.
+            if (status == "failed" && reasonCode == AccountLimit)
+                return new StepErrorClassification(StepErrorKind.AccountLimit, AccountLimit, HasDoneCalls: hasDoneCalls);
+
+            // Once an action has reported done, it must never be treated as a retryable error.
+            if (actionOutcome == "done")
+                return new StepErrorClassification(StepErrorKind.None, null, HasDoneCalls: true);
+
+            // Only a "failed" receipt can ever be a temporary error or missing tool.
             // "needs_revision" and "blocked" are never retried by backoff.
             if (status == "needs_revision")
                 return new StepErrorClassification(StepErrorKind.Lasting, WrongResult);
@@ -134,17 +152,8 @@ public static class StepErrorClassifier
             if (status != "failed")
                 return new StepErrorClassification(StepErrorKind.Lasting, StepFailed);
 
-            // Refusals or failed checks/proofs (including single calls in calls[]) are NEVER temporary,
-            // even if reason_code claims a transient error.
-            if (HasFailedCheckOrRefusal(root))
-                return new StepErrorClassification(StepErrorKind.Lasting, CheckFailed);
-
-            var reasonCode = ReadString(root, "reason_code");
             if (reasonCode is not null)
             {
-                if (reasonCode == AccountLimit)
-                    return new StepErrorClassification(StepErrorKind.AccountLimit, AccountLimit);
-
                 if (reasonCode == ToolMissing)
                     return new StepErrorClassification(StepErrorKind.MissingTool, ToolMissing);
 

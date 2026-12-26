@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Workflows;
@@ -66,17 +69,20 @@ public static class DesktopStepMailbox
     /// <summary>Optional JSON schedule (pauses + time_limit_seconds) overriding <see cref="RetryBackoffSchedule.Default"/>.</summary>
     public const string RetryBackoffSecondsProperty = "Tamma:BrainCell:RetryBackoffSeconds";
 
-    /// <summary>Closed lasting-error reason recorded when a step exhausts temporary retries, hits a <c>Retry-After</c> cutoff, fails a risky-action check, or reports <c>tool_missing</c> / <c>account_limit</c>.</summary>
+    /// <summary>Closed lasting-error reason recorded when a reading-only step exhausts temporary retries or hits a <c>Retry-After</c> cutoff.</summary>
     public const string LastingErrorReasonProperty = "Tamma:BrainCell:LastingErrorReason";
 
-    /// <summary>Set to <c>"true"</c> when <c>check_again</c> is chosen on <c>risky_action_unverified</c> so the next step visit immediately emits <c>check_effect</c> instead of blindly repeating the mutating step.</summary>
-    public const string ForceEffectCheckProperty = "Tamma:BrainCell:ForceEffectCheck";
+    /// <summary>Optional flow-declared safety override (<c>"false"</c>) forbidding automatic temporary-error retries on the active stage.</summary>
+    public const string StepSafeToRepeatProperty = "Tamma:BrainCell:StepSafeToRepeat";
+
+    /// <summary>One-shot marker set when a person chooses <c>abort</c> on a step-level <c>account_limit</c> wait; read and cleared once by each flow's Advance activity.</summary>
+    public const string StepAbortedByPersonProperty = "Tamma:BrainCell:StepAbortedByPerson";
 
     /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>
     public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";
 
-    /// <summary>Resume input: dedicated <see cref="EffectCheckResult"/> JSON answering a <c>check_effect</c> decision (NOT a step receipt).</summary>
-    public const string InputEffectCheckResult = "brainCellEffectCheckResult";
+    /// <summary>Resume input for step receipts (when temporary_error_retry is active): Unix ms when the cell first accepted the receipt (anchors the retry window on kill recovery).</summary>
+    public const string InputReceiptAcceptedAtMs = "brainCellReceiptAcceptedAtMs";
 
     /// <summary>Workflow input: the validated wire <c>run_context</c> JSON (absent when the start named none).</summary>
     public const string InputRunContext = "runContextJson";
@@ -132,6 +138,9 @@ public static class DesktopStepMailbox
     /// <summary>Workflow input key carrying pre-shortening <see cref="StepErrorClassification"/> JSON computed from the full wire receipt.</summary>
     public const string InputPreClassifiedError = "brainCellPreClassifiedError";
 
+    /// <summary>Resume input for human wait: Unix ms when the cell first accepted the answer (judges deadline on replay).</summary>
+    public const string InputHumanAcceptedAtMs = "brainCellHumanAcceptedAtMs";
+
     /// <summary>Workflow output on a finished instance: <c>completed</c> | <c>escalated</c> | <c>halted</c>.</summary>
     public const string OutcomeOutput = "brainOutcome";
 
@@ -180,9 +189,6 @@ public static class DesktopDirectiveKinds
 
     /// <summary>Suspended on a durable Elsa backoff timer waiting to retry a step after a temporary error.</summary>
     public const string RetryWait = "retry_wait";
-
-    /// <summary>Suspended asking Desktop to verify whether a risky external action already happened before retrying.</summary>
-    public const string CheckEffect = "check_effect";
 
     public const string Complete = "complete";
     public const string NotDelivered = "not_delivered";
@@ -271,10 +277,6 @@ public sealed record DesktopStepDirective
     /// <summary><see cref="DesktopDirectiveKinds.RetryWait"/>: total retry pauses in the schedule.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? RetryMaxAttempts { get; init; }
-
-    /// <summary><see cref="DesktopDirectiveKinds.CheckEffect"/>: ordered external actions ({action_id, action_key, check_kind}) Desktop must inspect.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<EffectCheckAction>? EffectCheckActions { get; init; }
 
     /// <summary><see cref="DesktopDirectiveKinds.AwaitHuman"/> fields.</summary>
     public string? WaitId { get; init; }
@@ -437,11 +439,6 @@ public sealed record DesktopRunEvent
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
 
-    /// <summary><c>step.effect_check_requested</c> only: external check kind (<c>commit</c> | <c>push</c> | <c>pull_request</c> | <c>merge</c> | <c>issue</c> | <c>comment</c> | <c>deploy</c> | <c>external</c>).</summary>
-    [JsonPropertyName("check_kind")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? CheckKind { get; init; }
-
     [JsonPropertyName("origin")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Origin { get; init; }
@@ -524,11 +521,8 @@ public static class DesktopRunEventKinds
     /// <summary>The durable backoff timer fired and the step is ready for the client to retry.</summary>
     public const string RetryReady = "step.retry_ready";
 
-    /// <summary>Automatic retries for a temporary error stopped (exhausted, Retry-After exceeded window, or unverified risky action).</summary>
+    /// <summary>Automatic retries for a temporary error stopped (exhausted or Retry-After exceeded window).</summary>
     public const string RetryExhausted = "step.retry_exhausted";
-
-    /// <summary>Cell asked Desktop to verify whether a risky external action already happened before repeating it.</summary>
-    public const string EffectCheckRequested = "step.effect_check_requested";
 }
 
 /// <summary>
@@ -560,8 +554,7 @@ public static class DesktopEventLedger
         string? reasonCode = null,
         string? origin = null,
         long? waitedMs = null,
-        string? acceptance = null,
-        string? checkKind = null)
+        string? acceptance = null)
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var now = time.GetUtcNow();
@@ -579,7 +572,6 @@ public static class DesktopEventLedger
             AnsweredBy = answeredBy,
             Outcome = outcome,
             ReasonCode = reasonCode,
-            CheckKind = checkKind,
             Origin = origin,
             Acceptance = acceptance,
         }, LoggerOf(context), context.WorkflowExecutionContext.Id);
@@ -596,7 +588,6 @@ public static class DesktopEventLedger
         if (answeredBy is not null) data["answeredBy"] = answeredBy;
         if (outcome is not null) data["outcome"] = outcome;
         if (reasonCode is not null) data["reasonCode"] = reasonCode;
-        if (checkKind is not null) data["checkKind"] = checkKind;
         if (origin is not null) data["origin"] = origin;
         if (acceptance is not null) data["acceptance"] = acceptance;
         if (PropertyText(context.WorkflowExecutionContext.Properties, DesktopStepMailbox.FlowIdProperty) is { } flowId) data["flowId"] = flowId;
@@ -604,8 +595,14 @@ public static class DesktopEventLedger
         // How long the wait lasted: the event stream only (the Desktop ledger shape is unchanged).
         if (waitedMs is not null) data["waitedMs"] = waitedMs;
 
-        AddToEventStream(context, $"BRAIN.{kind.ToUpperInvariant()}",
-            outcome is "escalated" or "halted" ? "warning" : "info", now, stageId ?? toStage, data);
+        var eventType = $"BRAIN.{kind.ToUpperInvariant()}";
+        var anchor = TurnAnchor(context);
+        var id = LedgerEventId(
+            context.WorkflowExecutionContext.Id, anchor, eventType,
+            stageId, fromStage, toStage, actionKey, actionOutcome,
+            waitId, choice, answeredBy, outcome, reasonCode, origin, acceptance);
+        AddToEventStream(context, eventType,
+            outcome is "escalated" or "halted" ? "warning" : "info", now, stageId ?? toStage, data, id);
     }
 
     /// <summary>
@@ -617,7 +614,101 @@ public static class DesktopEventLedger
         string status = "info")
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        AddToEventStream(context, eventType, status, time.GetUtcNow(), stageId, new Dictionary<string, object?>(data));
+        var anchor = TurnAnchor(context);
+        AddToEventStream(context, eventType, status, time.GetUtcNow(), stageId, new Dictionary<string, object?>(data),
+            StreamEventId(context.WorkflowExecutionContext.Id, anchor, eventType, stageId, status, data));
+    }
+
+    private const string TurnAnchorKey = "Tamma:BrainCell:TurnAnchor";
+
+    /// <summary>
+    /// Captures the pre-turn saved bookmark id (or <c>"start"</c>) into transient properties
+    /// before a wait activity writes a fresh bookmark into <see cref="DesktopStepMailbox.DirectiveProperty"/>.
+    /// Because the anchor comes from the saved state before this turn, neither wall-clock time nor
+    /// <c>run.continued</c> sequence increments affect event ids across retries.
+    /// </summary>
+    public static string AnchorTurn(ActivityExecutionContext context)
+        => TurnAnchor(context);
+
+    private static string TurnAnchor(ActivityExecutionContext context)
+    {
+        var transient = context.WorkflowExecutionContext.TransientProperties;
+        if (transient.TryGetValue(TurnAnchorKey, out var existing) && existing is string cached)
+            return cached;
+
+        var props = context.WorkflowExecutionContext.Properties;
+        var anchor = props.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw)
+            && DesktopStepMailbox.Read(raw) is { BookmarkId: { Length: > 0 } bm }
+            ? bm
+            : "start";
+        transient[TurnAnchorKey] = anchor;
+        return anchor;
+    }
+
+    /// <summary>
+    /// Deterministic UUID v5-style id derived from run, turn anchor (saved wait/step bookmark),
+    /// event type, and meaningful content (choice, answeredBy, outcome, stage, etc.) — without
+    /// timestamps or sequence counters. Replaying the exact same event produces the same id
+    /// (dropped by the store); changing the answer after a kill (e.g. approve -&gt; decline)
+    /// produces a distinct id so the effective answer is never silently dropped.
+    /// </summary>
+    public static Guid LedgerEventId(
+        string instanceId,
+        string turnAnchor,
+        string eventType,
+        string? stageId = null,
+        string? fromStage = null,
+        string? toStage = null,
+        string? actionKey = null,
+        string? actionOutcome = null,
+        string? waitId = null,
+        string? choice = null,
+        string? answeredBy = null,
+        string? outcome = null,
+        string? reasonCode = null,
+        string? origin = null,
+        string? acceptance = null)
+        => DeterministicGuid(string.Join('|',
+            "ledger", instanceId, turnAnchor, eventType,
+            stageId ?? "", fromStage ?? "", toStage ?? "",
+            actionKey ?? "", actionOutcome ?? "",
+            waitId ?? "", choice ?? "", answeredBy ?? "",
+            outcome ?? "", reasonCode ?? "", origin ?? "", acceptance ?? ""));
+
+    /// <summary>
+    /// Deterministic UUID v5-style id for a stream-only brain event derived from run, turn anchor,
+    /// event type, stage, status, and non-timing content keys (excluding <c>seq</c> and <c>*Ms</c>).
+    /// </summary>
+    public static Guid StreamEventId(
+        string instanceId,
+        string turnAnchor,
+        string eventType,
+        string? stageId = null,
+        string? status = null,
+        IReadOnlyDictionary<string, object?>? data = null)
+    {
+        var sb = new StringBuilder();
+        sb.Append("stream|").Append(instanceId).Append('|').Append(turnAnchor)
+          .Append('|').Append(eventType).Append('|').Append(stageId ?? "").Append('|').Append(status ?? "");
+        if (data is { Count: > 0 })
+        {
+            foreach (var kv in data.OrderBy(k => k.Key, StringComparer.Ordinal))
+            {
+                if (kv.Key is "seq" or "waitedMs" or "timestamp" or "atMs"
+                    || kv.Key.EndsWith("Ms", StringComparison.Ordinal))
+                    continue;
+                sb.Append('|').Append(kv.Key).Append('=').Append(kv.Value is null ? "" : JsonSerializer.Serialize(kv.Value, WireJson));
+            }
+        }
+        return DeterministicGuid(sb.ToString());
+    }
+
+    private static Guid DeterministicGuid(string input)
+    {
+        var g = SHA256.HashData(Encoding.UTF8.GetBytes(input))[..16];
+        g[7] = (byte)((g[7] & 0x0F) | 0x50); // version 5-style (name-based)
+        g[8] = (byte)((g[8] & 0x3F) | 0x80); // RFC 4122 variant
+        return new Guid(g);
     }
 
     /// <summary>
@@ -650,10 +741,11 @@ public static class DesktopEventLedger
 
     private static void AddToEventStream(
         ActivityExecutionContext context, string eventType, string status, DateTimeOffset now, string? stage,
-        Dictionary<string, object?> data)
+        Dictionary<string, object?> data, Guid id)
     {
         AddToEventStream(context, new TammaEvent
         {
+            Id = id,
             EventType = eventType,
             Status = status,
             Timestamp = now.UtcDateTime,

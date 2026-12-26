@@ -248,6 +248,7 @@ public class DesktopCodingBridgeTests
             Status = ReceiptStatus.Succeeded,
             Settle = new SettleReceipt { Decision = "revise", Reason = "because", Direction = "Sort by the raw value.", Rationale = "the reason" },
         });
+        WaitOf(c).Options.Single(o => o.Id == "abort").Label.Should().Be("Stop the whole issue");
         c = (await AnswerAsync(c, "abort", AnsweredBy.User)).Value!;
         c.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
 
@@ -307,7 +308,7 @@ public class DesktopCodingBridgeTests
         var r = await BlockAsync((await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(), marked: marked), default))).Value!);
         r = await BlockAsync((await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!);
         var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        wait.ReasonCode.Should().Be(P.SameResultAfterAnswer);
+        wait.ReasonCode.Should().Be("blocked");
         wait.Options.Should().NotContain(o => o.Orchestrator);
         if (marked)
         {

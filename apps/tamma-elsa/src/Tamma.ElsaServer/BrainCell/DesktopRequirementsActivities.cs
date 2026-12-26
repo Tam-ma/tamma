@@ -98,11 +98,6 @@ public class DesktopRequirementsPrepareStepActivity : Activity
             return;
         }
 
-        if (state.ForceEffectCheck)
-            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.ForceEffectCheckProperty] = "true";
-        else
-            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.ForceEffectCheckProperty);
-
         if (state.PendingWait is { } wait)
         {
             StepJson.Set(context, (string?)null);
@@ -141,7 +136,15 @@ public class DesktopRequirementsAdvanceActivity : CodeActivity
     {
         var current = DesktopRequirementsPolicy.Deserialize(RequirementsStateJson.Get(context));
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
-        var next = DesktopRequirementsPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingError);
+        var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
+        var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
+        var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
+        var next = DesktopRequirementsPolicy.Advance(current, outcome, ReceiptJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
+        AutomaticAnswers.RecordStepResultForTempRetry(
+            context, current.Stage, outcome,
+            accepted: next.PendingWait is null
+                && (next.Stage == DesktopRequirementsPolicy.Complete
+                    || (!next.IsTerminal && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal))));
         NextRequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(next));
         StageChanged(context, current.Stage, next);
     }
@@ -168,8 +171,12 @@ public class DesktopRequirementsApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopRequirementsPolicy.Deserialize(RequirementsStateJson.Get(context));
-        var next = DesktopRequirementsPolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), DesktopAuthors.Of(context));
+        var timedOut = TimedOut.GetOrDefault(context);
+        var by = DesktopAuthors.Of(context);
+        var next = DesktopRequirementsPolicy.ApplyHumanResponse(current, timedOut, Choice.GetOrDefault(context), by);
+        AutomaticAnswers.RecordHumanAnswerForTempRetry(
+            context, current.Stage, current.PendingWait?.OriginalReasonCode, timedOut, by,
+            resolvedToWork: !next.IsTerminal && next.PendingWait is null);
         NextRequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(next));
         DesktopRequirementsAdvanceActivity.StageChanged(context, current.Stage, next);
     }

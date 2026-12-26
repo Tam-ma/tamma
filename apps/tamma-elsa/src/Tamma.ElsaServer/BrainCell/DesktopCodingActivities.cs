@@ -65,6 +65,7 @@ public class DesktopCodingInitActivity : CodeActivity
             context.TryGetWorkflowInput<bool>(DesktopStepMailbox.InputRefusalFlowsSupported, out var flows) && flows,
             context.WorkflowExecutionContext.Properties.TryGetValue(ElsaBrainCellBridgeService.PropRunId, out var run) ? DesktopStepMailbox.ExtractString(run) : null,
             context.TryGetWorkflowInput<bool>(DesktopStepMailbox.InputMissingToolRulesSupported, out var toolRules) && toolRules,
+            ApprovalChanges.IsSupported(context),
             keepCountsOnAutoRetry: AutomaticAnswers.KeepCountsOnAutoRetry(context));
         CodingStateJson.Set(context, DesktopCodingPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
@@ -115,11 +116,6 @@ public class DesktopCodingPrepareStepActivity : Activity
             return;
         }
 
-        if (state.ForceEffectCheck)
-            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.ForceEffectCheckProperty] = "true";
-        else
-            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.ForceEffectCheckProperty);
-
         if (state.PendingWait is { } wait)
         {
             StepJson.Set(context, (string?)null);
@@ -159,8 +155,20 @@ public class DesktopCodingAdvanceActivity : CodeActivity
     {
         var current = DesktopRefusalEvents.WithClientSupport(context, DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context)));
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
-        var next = DesktopCodingPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context),
-            ChildResultsJson.GetOrDefault(context), lastingError);
+        var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
+        var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
+        var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
+        var next = DesktopCodingPolicy.Advance(current, outcome, ReceiptJson.GetOrDefault(context),
+            ChildResultsJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
+        AutomaticAnswers.RecordStepResultForTempRetry(
+            context, current.Stage, outcome,
+            accepted: next.PendingWait is null
+                && (next.Stage == DesktopCodingPolicy.Complete
+                    || (!next.IsTerminal
+                        && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal)
+                        && next.Stage != DesktopCodingPolicy.Debug
+                        && !DesktopReviewSettle.IsSettleStage(next.Stage)
+                        && (!next.IsRevision || current.Stage == DesktopCodingPolicy.Design))));
         next = next with { ChildDeferrals = DesktopFileIssue.Carry(next.ChildDeferrals, ChildResultsJson.GetOrDefault(context)) };
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, current.SelfReviewLoop, next.SelfReviewLoop);
@@ -193,9 +201,14 @@ public class DesktopCodingApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopRefusalEvents.WithClientSupport(context, DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context)));
+        var timedOut = TimedOut.GetOrDefault(context);
+        var by = DesktopAuthors.Of(context);
         var next = DesktopCodingPolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context), DesktopAuthors.Of(context),
+            current, timedOut, Choice.GetOrDefault(context), Answer.GetOrDefault(context), by,
             keepCounters: AutomaticAnswers.KeepsCounters(context));
+        AutomaticAnswers.RecordHumanAnswerForTempRetry(
+            context, current.Stage, current.PendingWait?.OriginalReasonCode, timedOut, by,
+            resolvedToWork: !next.IsTerminal && next.PendingWait is null);
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopRefusalEvents.Record(context, next.RefusalEvents);
         DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);

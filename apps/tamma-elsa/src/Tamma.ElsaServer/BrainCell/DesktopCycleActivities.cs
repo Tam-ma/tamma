@@ -66,6 +66,7 @@ public class DesktopCycleInitActivity : CodeActivity
             fanOutDefaultWidth: FanOutDefaultWidth.GetOrDefault(context),
             fanOutLabels: DesktopFlowSettings.ReadLabels(FanOutLabelsJson.GetOrDefault(context), nameof(FanOutLabelsJson)),
             stageRetries: DesktopFlowSettings.ReadBudgets(StageRetriesJson.GetOrDefault(context), nameof(StageRetriesJson)),
+            approvalChanges: ApprovalChanges.IsSupported(context),
             keepCountsOnAutoRetry: AutomaticAnswers.KeepCountsOnAutoRetry(context));
         CycleStateJson.Set(context, DesktopCyclePolicy.Serialize(initial));
 
@@ -148,11 +149,6 @@ public class DesktopCyclePrepareStepActivity : Activity
             return;
         }
 
-        if (state.ForceEffectCheck)
-            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.ForceEffectCheckProperty] = "true";
-        else
-            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.ForceEffectCheckProperty);
-
         if (state.PendingWait is { } wait)
         {
             StepJson.Set(context, (string?)null);
@@ -208,8 +204,18 @@ public class DesktopCycleAdvanceActivity : CodeActivity
         var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
         var receipt = ReceiptJson.GetOrDefault(context);
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
+        var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
+        var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
 
-        var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context), lastingError);
+        var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
+        AutomaticAnswers.RecordStepResultForTempRetry(
+            context, current.Stage, outcome,
+            accepted: next.PendingWait is null
+                && !next.IsRevision
+                && (next.Stage == DesktopCyclePolicy.Complete
+                    || (!next.IsTerminal
+                        && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal)
+                        && !(current.Stage == DesktopCyclePolicy.Sync && next.Stage == DesktopCyclePolicy.Verify))));
         next = next with { ChildDeferrals = DesktopFileIssue.Carry(next.ChildDeferrals, ChildResultsJson.GetOrDefault(context)) };
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Review, current.ReviewLoop, next.ReviewLoop);
@@ -275,7 +281,11 @@ public class DesktopCycleApplyHumanResponseActivity : CodeActivity
         var choice = Choice.GetOrDefault(context);
         var answer = Answer.GetOrDefault(context);
 
-        var next = DesktopCyclePolicy.ApplyHumanResponse(current, timedOut, choice, answer, DesktopAuthors.Of(context));
+        var by = DesktopAuthors.Of(context);
+        var next = DesktopCyclePolicy.ApplyHumanResponse(current, timedOut, choice, answer, by);
+        AutomaticAnswers.RecordHumanAnswerForTempRetry(
+            context, current.Stage, current.PendingWait?.OriginalReasonCode, timedOut, by,
+            resolvedToWork: !next.IsTerminal && next.PendingWait is null);
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopCyclePolicy.RootWorkflowId, current.Settle, next.Settle);
         DesktopFileIssue.Record(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.FileIssue, current.Filing, next.Filing);

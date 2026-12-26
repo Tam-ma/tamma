@@ -10,20 +10,13 @@ namespace Tamma.Activities.Tests.BrainCell;
 [TestFixture]
 public class TemporaryErrorRetryUnitTests
 {
-    private const string ShaA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    private const string ShaB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    private const string ShaC = "cccccccccccccccccccccccccccccccccccccccc";
-
-    private static IReadOnlyDictionary<string, JsonElement> JsonParams(string json)
-    {
-        using var doc = JsonDocument.Parse(json);
-        return doc.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal);
-    }
-
     private static string StepJson(params ExactCall[] calls)
+        => StepJsonFor("work", calls);
+
+    private static string StepJsonFor(string stageId, params ExactCall[] calls)
         => BrainCellWire.Serialize(new InternalStep
         {
-            StageId = "deliver",
+            StageId = stageId,
             Role = BrainRole.Developer,
             RecommendedTier = ModelTier.Balanced,
             Brief = "Run calls",
@@ -81,8 +74,6 @@ public class TemporaryErrorRetryUnitTests
 
     [TestCase("temporary_error")]
     [TestCase("retry_after_exceeds_window")]
-    [TestCase("risky_action_unverified")]
-    [TestCase("action_already_applied")]
     public void Cell_only_wait_reasons_are_not_accepted_as_receipt_reason_codes(string code)
     {
         StepErrorClassifier.IsCellOnlyWaitReason(code).Should().BeTrue();
@@ -120,73 +111,188 @@ public class TemporaryErrorRetryUnitTests
         StepErrorClassifier.Classify(receipt).Kind.Should().Be(StepErrorKind.Lasting);
     }
 
-    // ── Round-4 Point 3: Real ExactCall wire shape, call indices, NO Distinct ─
-
-    [Test]
-    public void BuildCheckActions_reads_real_ExactCall_wire_shape_keeps_call_indices_targets_and_duplicates()
+    [TestCase("""{"status":"failed","reason_code":"account_limit","tests_passed":false}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","review_approved":false}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","lint_passed":false}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","refusal":{"code":"cannot_comply"}}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","calls":[{"id":"call-0","status":"failed"}]}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","coding":{"tests_failed":1}}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","review_issues":[{"id":"r1","severity":"major"}]}""")]
+    public void Failed_checks_or_refusals_with_account_limit_are_lasting_not_account_limit(string receipt)
     {
-        // Built via the real BrainCellWire converter (NEVER hand-typed JSON!).
-        var step = StepJson(
-            new ExactCall.GitAction("commit", Params: JsonParams($$"""{"expected_parent_id":"{{ShaA}}","expected_tree_id":"{{ShaB}}"}""")),
-            new ExactCall.GitAction("push", Params: JsonParams("""{"repository":"Tam-ma/tamma","remote_ref":"refs/heads/feat/x"}""")),
-            new ExactCall.GitAction("push", Params: JsonParams("""{"repository":"Tam-ma/tamma","remote_ref":"refs/heads/feat/y"}""")),
-            new ExactCall.ForgeAction("open_pull_request", Params: JsonParams("""{"repository":"Tam-ma/tamma","base_ref":"main","head_ref":"feat/x"}""")),
-            new ExactCall.TrackerAction("post_comment", Params: JsonParams("""{"repository":"Tam-ma/tamma","issue_id":"910"}""")));
+        var cls = StepErrorClassifier.Classify(receipt);
+        cls.Kind.Should().Be(StepErrorKind.Lasting);
+        cls.ReasonCode.Should().Be(StepErrorClassifier.CheckFailed);
+    }
 
-        var actions = RiskyActionRetryGuard.BuildCheckActions(step, (t, k) => CatalogCalls.Find(t, k)?.Changes);
-        actions.Should().HaveCount(5, "duplicate push calls stay distinct entries with their own call_index");
-
-        actions[0].ActionId.Should().Be("call-0");
-        actions[0].CallIndex.Should().Be(0);
-        actions[0].ActionKey.Should().Be("commit");
-        actions[0].CheckKind.Should().Be(RiskyActionRetryGuard.CheckCommit);
-        actions[0].Target!.ExpectedParentId.Should().Be(ShaA);
-        actions[0].Target!.ExpectedTreeId.Should().Be(ShaB);
-
-        actions[1].ActionId.Should().Be("call-1");
-        actions[1].CallIndex.Should().Be(1);
-        actions[1].ActionKey.Should().Be("push");
-        actions[1].CheckKind.Should().Be(RiskyActionRetryGuard.CheckPush);
-        actions[1].Target!.RemoteRef.Should().Be("refs/heads/feat/x");
-
-        actions[2].ActionId.Should().Be("call-2");
-        actions[2].CallIndex.Should().Be(2);
-        actions[2].ActionKey.Should().Be("push");
-        actions[2].CheckKind.Should().Be(RiskyActionRetryGuard.CheckPush);
-        actions[2].Target!.RemoteRef.Should().Be("refs/heads/feat/y");
-
-        actions[3].ActionId.Should().Be("call-3");
-        actions[3].CallIndex.Should().Be(3);
-        actions[3].ActionKey.Should().Be("open_pull_request");
-        actions[3].CheckKind.Should().Be(RiskyActionRetryGuard.CheckPullRequest);
-        actions[3].Target!.BaseRef.Should().Be("main");
-        actions[3].Target!.HeadRef.Should().Be("feat/x");
-
-        actions[4].ActionId.Should().Be("call-4");
-        actions[4].CallIndex.Should().Be(4);
-        actions[4].ActionKey.Should().Be("post_comment");
-        actions[4].CheckKind.Should().Be(RiskyActionRetryGuard.CheckComment);
-        actions[4].Target!.IssueId.Should().Be("910");
+    [TestCase("""{"status":"succeeded"}""")]
+    [TestCase("""{"status":"failed","action_outcome":"done","reason_code":"network"}""")]
+    [TestCase("""{"status":"failed","calls":[{"id":"call-0","status":"done"}],"reason_code":"timeout"}""")]
+    public void Receipts_reporting_done_or_succeeded_are_never_retried(string receipt)
+    {
+        SafeStepRetryPolicy.HasReportedDone(receipt).Should().BeTrue();
     }
 
     [Test]
-    public void BuildCheckActions_reads_allowed_tools_inside_provider_turn_and_never_flags_read_only_work()
+    public void Account_limit_with_done_calls_still_classifies_as_account_limit_with_has_done_calls()
     {
-        var readOnlyStep = StepJson(
-            new ExactCall.ProviderTurn(BrainRole.Architect, ModelTier.Balanced, new[] { "read", "grep", "glob", "edit", "write" }),
-            new ExactCall.VerifyGate("tests", new[] { "tests" }));
-        RiskyActionRetryGuard.BuildCheckActions(readOnlyStep).Should().BeEmpty("read-only and worktree-only provider turns need no check_effect");
+        var withCallDone = StepErrorClassifier.Classify("""{"status":"failed","reason_code":"account_limit","calls":[{"id":"call-0","status":"done"}]}""");
+        withCallDone.Kind.Should().Be(StepErrorKind.AccountLimit);
+        withCallDone.HasDoneCalls.Should().BeTrue();
 
-        var externalToolStep = StepJson(
-            new ExactCall.ProviderTurn(BrainRole.Developer, ModelTier.Balanced, new[] { "read", "git_push" }));
-        var actions = RiskyActionRetryGuard.BuildCheckActions(externalToolStep);
-        actions.Should().ContainSingle();
-        actions[0].CallIndex.Should().Be(0);
-        actions[0].ActionKey.Should().Be("tool:git_push");
-        actions[0].CheckKind.Should().Be(RiskyActionRetryGuard.CheckPush);
+        var withActionDone = StepErrorClassifier.Classify("""{"status":"failed","reason_code":"account_limit","action_outcome":"done"}""");
+        withActionDone.Kind.Should().Be(StepErrorKind.AccountLimit);
+        withActionDone.HasDoneCalls.Should().BeTrue();
+
+        var withoutDone = StepErrorClassifier.Classify("""{"status":"failed","reason_code":"account_limit"}""");
+        withoutDone.Kind.Should().Be(StepErrorKind.AccountLimit);
+        withoutDone.HasDoneCalls.Should().BeFalse();
     }
 
-    // ── Independent retry_time_limit_seconds ────────────────────────────
+    // ── Part 1 SafeStepRetryPolicy: pure reading AI steps only (no catalog calls) ─
+
+    [Test]
+    public void Only_pure_reading_ai_steps_count_as_safe_to_repeat_and_no_catalog_calls_ever_do()
+    {
+        var readOnlyTurn = StepJson(new ExactCall.ProviderTurn(BrainRole.Architect, ModelTier.Balanced, new[] { "read", "grep", "glob" }));
+        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyTurn).Should().BeTrue();
+
+        var extendedReadTurn = StepJson(new ExactCall.ProviderTurn(BrainRole.Architect, ModelTier.Balanced, new[] { "read", "git_read", "forge_read", "tracker_read" }));
+        SafeStepRetryPolicy.IsSafeToRepeat(extendedReadTurn).Should().BeTrue();
+
+        // NO catalog calls are retried automatically in Part 1 (verify_gate & project_probe execute project code;
+        // local_flow.run prepares worktrees; hygiene/git/forge/tracker actions are catalog calls).
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.ProjectProbe(new[] { ProjectProbeKind.GitStatus }))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.HygieneAction(HygieneOp.Scan))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.TrackerAction(CatalogCalls.LocalFlowRun))).Should().BeFalse();
+
+        // Desktop-dispatched mutating stage names are excluded even if carrying a reading-only provider_turn.
+        foreach (var excluded in new[] { "sync", "triage.mark", "triage.unmark", "labels.write", "split.create" })
+        {
+            var step = StepJsonFor(excluded, new ExactCall.ProviderTurn(BrainRole.Architect, ModelTier.Balanced, new[] { "read", "grep", "glob" }));
+            SafeStepRetryPolicy.IsSafeToRepeat(step).Should().BeFalse($"Desktop dispatches stage '{excluded}' specially");
+        }
+
+        // On the wire after_calls is a whole number (> 0 means post-turn calls exist -> NOT reading-only).
+        var withAfterCalls = BrainCellWire.Serialize(new InternalStep
+        {
+            StageId = "work",
+            Role = BrainRole.Architect,
+            RecommendedTier = ModelTier.Balanced,
+            Brief = "With after calls",
+            AfterCalls = 1,
+            ExactCalls = new() { new ExactCall.ProviderTurn(BrainRole.Architect, ModelTier.Balanced, new[] { "read", "grep", "glob" }) },
+        });
+        SafeStepRetryPolicy.IsSafeToRepeat(withAfterCalls).Should().BeFalse("steps with after_calls > 0 are never reading-only");
+    }
+
+    [Test]
+    public void Edit_write_bash_push_empty_and_unknown_calls_never_count_as_safe_even_with_read_only_flag()
+    {
+        // edit and write are NEVER safe to repeat in Part 1 (reading-only only).
+        var editTurn = StepJson(new ExactCall.ProviderTurn(BrainRole.Developer, ModelTier.Balanced, new[] { "read", "edit" }));
+        SafeStepRetryPolicy.IsSafeToRepeat(editTurn).Should().BeFalse("edit is not reading-only");
+
+        var writeTurn = StepJson(new ExactCall.ProviderTurn(BrainRole.Developer, ModelTier.Balanced, new[] { "read", "write" }));
+        SafeStepRetryPolicy.IsSafeToRepeat(writeTurn).Should().BeFalse("write is not reading-only");
+
+        // read_only flag on InternalStep NEVER bypasses the allowed_tools check!
+        var readOnlyWithBash = BrainCellWire.Serialize(new InternalStep
+        {
+            StageId = "review",
+            Role = BrainRole.Reviewer,
+            RecommendedTier = ModelTier.Frontier,
+            Brief = "Review",
+            ReadOnly = true,
+            ExactCalls = new() { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, new[] { "read", "bash" }) },
+        });
+        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyWithBash)
+            .Should().BeFalse("read_only must still check every tool; bash is never safe");
+
+        var readOnlyEmptyTools = BrainCellWire.Serialize(new InternalStep
+        {
+            StageId = "review",
+            Role = BrainRole.Reviewer,
+            RecommendedTier = ModelTier.Frontier,
+            Brief = "Review",
+            ReadOnly = true,
+            ExactCalls = new() { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, Array.Empty<string>()) },
+        });
+        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyEmptyTools).Should().BeFalse();
+
+        // Triage creates issues / writes labels / unmarks with empty exact_calls (DesktopTriagePolicy.cs:358-396).
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson())
+            .Should().BeFalse("empty exact_calls must NEVER count as safe");
+
+        // Cycle implements, repairs, and merges/commits via bash (DesktopCyclePolicy.cs:595-605).
+        var bashStep = StepJson(new ExactCall.ProviderTurn(
+            BrainRole.Implementer, ModelTier.Balanced, new[] { "read", "grep", "glob", "edit", "write", "bash" }));
+        SafeStepRetryPolicy.IsSafeToRepeat(bashStep)
+            .Should().BeFalse("bash tool can run git commit/push/merge and must NEVER count as safe");
+
+        // Mutating git/forge/hygiene/tracker calls.
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.GitAction("push"))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.GitAction("commit"))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.ForgeAction("open_pull_request"))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.HygieneAction(HygieneOp.Apply))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.TrackerAction("unknown.mutating.call"))).Should().BeFalse();
+
+        // Real coded policy steps: Cycle Sync (excluded stage + bash), Cycle Verify (catalog verify_gate),
+        // and Triage CreateChildren (excluded stage + empty calls) are NOT safe; Cycle Plan (pure reading AI) IS safe.
+        var cycleSync = DesktopCyclePolicy.StepFor(DesktopCyclePolicy.Initial("""{"title":"Fix"}""", false, protocolVersion: "v2") with { Stage = DesktopCyclePolicy.Sync });
+        SafeStepRetryPolicy.IsSafeToRepeat(BrainCellWire.Serialize(cycleSync)).Should().BeFalse();
+
+        var cycleVerify = DesktopCyclePolicy.StepFor(DesktopCyclePolicy.Initial("""{"title":"Fix"}""", false, protocolVersion: "v2") with { Stage = DesktopCyclePolicy.Verify });
+        SafeStepRetryPolicy.IsSafeToRepeat(BrainCellWire.Serialize(cycleVerify)).Should().BeFalse("verify_gate runs project code");
+
+        var cyclePlan = DesktopCyclePolicy.StepFor(DesktopCyclePolicy.Initial("""{"title":"Fix"}""", false, protocolVersion: "v2") with { Stage = DesktopCyclePolicy.Plan });
+        SafeStepRetryPolicy.IsSafeToRepeat(BrainCellWire.Serialize(cyclePlan)).Should().BeTrue();
+
+        var triageCreate = DesktopTriagePolicy.StepFor(DesktopTriagePolicy.Initial("""{"title":"Epic"}""", "v2") with { Stage = DesktopTriagePolicy.CreateChildren });
+        SafeStepRetryPolicy.IsSafeToRepeat(BrainCellWire.Serialize(triageCreate)).Should().BeFalse();
+    }
+
+    [Test]
+    public void Safe_to_repeat_stays_only_as_false_and_true_is_rejected_on_every_stage()
+    {
+        var readOnlyTurn = StepJson(new ExactCall.ProviderTurn(BrainRole.Architect, ModelTier.Balanced, new[] { "read", "grep", "glob" }));
+        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyTurn, stageDeclaredSafe: false).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyTurn, stageDeclaredSafe: null).Should().BeTrue();
+
+        // Flow loader validation refuses safe_to_repeat: true on EVERY stage (even reading-only stages).
+        var readWithTrue = """
+        {
+          "stages": [
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "safe_to_repeat": true }
+          ]
+        }
+        """;
+        CatalogFlowPolicy.ValidateSpec(readWithTrue).Should().Contain(e => e.Contains("safe_to_repeat is false or left out"));
+
+        var editWithTrue = """
+        {
+          "stages": [
+            { "stage_id": "code", "title": "Code", "role": "developer", "kind": "work",
+              "allowed_tools": ["read", "edit"], "safe_to_repeat": true }
+          ]
+        }
+        """;
+        CatalogFlowPolicy.ValidateSpec(editWithTrue).Should().Contain(e => e.Contains("safe_to_repeat is false or left out"));
+
+        var forbidFlow = """
+        {
+          "stages": [
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "safe_to_repeat": false }
+          ]
+        }
+        """;
+        CatalogFlowPolicy.ValidateSpec(forbidFlow).Should().BeEmpty();
+    }
+
+    // ── Independent retry_time_limit_seconds & schedule limits ──────────
 
     [Test]
     public void Default_schedule_time_limit_allows_all_five_pauses_even_with_step_work_between_them()
@@ -194,7 +300,7 @@ public class TemporaryErrorRetryUnitTests
         var sched = RetryBackoffSchedule.Default;
         sched.PausesSeconds.Should().Equal(10, 30, 60, 180, 300);
         sched.TotalPauseMs.Should().Be(580_000);
-        sched.TimeLimitMs.Should().Be(1_200_000, "default retry_time_limit_seconds is 1200s, separate from 580s pause sum");
+        sched.TimeLimitMs.Should().Be(1_200_000, "default retry_time_limit_seconds is max(1200, sum)");
 
         long now = 1_000_000;
         long deadline = now + sched.TimeLimitMs;
@@ -206,6 +312,17 @@ public class TemporaryErrorRetryUnitTests
             now += dec.PauseMs + 30_000;
         }
         sched.NextDecisionWithDeadline(5, now, deadline).ShouldRetry.Should().BeFalse();
+    }
+
+    [Test]
+    public void Default_time_limit_uses_max_of_1200_and_pause_sum_and_caps_total_pauses_at_3600s()
+    {
+        var larger = RetryBackoffSchedule.FromData(new[] { 600, 600, 600 });
+        larger.TotalPauseMs.Should().Be(1_800_000);
+        larger.TimeLimitMs.Should().Be(1_800_000, "default time limit is max(1200, sum)");
+
+        RetryBackoffSchedule.Validate(new[] { 1800, 1801 }).Should().NotBeEmpty("total pauses > 3600s rejected");
+        RetryBackoffSchedule.Validate(new[] { 1800, 1800 }).Should().BeEmpty("3600s total pauses allowed");
     }
 
     [Test]
@@ -251,156 +368,128 @@ public class TemporaryErrorRetryUnitTests
         parsed.TimeLimitMs.Should().Be(300_000);
     }
 
-    // ── Round-4 Point 4: Exact proof matching, not_applied contradictions, external=unknown ─
+    // ── Centralized DesktopStepRetryState markers ───────────────────────
 
     [Test]
-    public void Effect_check_not_applied_rejects_failed_check_contradicting_proof_or_prior_done_receipt()
-    {
-        var actions = new[]
-        {
-            new EffectCheckAction("call-0", 0, "push", RiskyActionRetryGuard.CheckPush,
-                new EffectCheckTarget { Repository = "Tam-ma/tamma", RemoteRef = "refs/heads/feat/x" }),
-        };
-
-        // Failed check reporting not_applied -> CannotVerify.
-        RiskyActionRetryGuard.EvaluateEffectCheckResult(actions, new EffectCheckResult
-        {
-            Status = RiskyActionRetryGuard.StatusFailed,
-            Actions = new() { new() { ActionId = "call-0", EffectStatus = RiskyActionRetryGuard.EffectNotApplied } },
-        }).Verdict.Should().Be(RiskyRetryVerdict.CannotVerify);
-
-        // Succeeded check reporting not_applied WITH contradicting proof -> CannotVerify (Point 4)!
-        RiskyActionRetryGuard.EvaluateEffectCheckResult(actions, new EffectCheckResult
-        {
-            Status = RiskyActionRetryGuard.StatusSucceeded,
-            Actions = new()
-            {
-                new()
-                {
-                    ActionId = "call-0",
-                    EffectStatus = RiskyActionRetryGuard.EffectNotApplied,
-                    Proof = new EffectCheckProof { Repository = "Tam-ma/tamma", RemoteRef = "refs/heads/feat/x", HeadSha = ShaA },
-                },
-            },
-        }).Verdict.Should().Be(RiskyRetryVerdict.CannotVerify, "not_applied with contradicting proof must count as unknown");
-
-        // Original receipt already said action_outcome: done -> not_applied rejected (Point 4)!
-        RiskyActionRetryGuard.EvaluateEffectCheckResult(actions, new EffectCheckResult
-        {
-            Status = RiskyActionRetryGuard.StatusSucceeded,
-            Actions = new() { new() { ActionId = "call-0", EffectStatus = RiskyActionRetryGuard.EffectNotApplied } },
-        }, originalReceiptJson: """{"status":"failed","action_outcome":"done"}""")
-            .Verdict.Should().Be(RiskyRetryVerdict.CannotVerify, "not_applied cannot override an original receipt that already reported done");
-
-        // Clean succeeded not_applied with no contradicting proof and no prior done -> VerifiedNotApplied!
-        RiskyActionRetryGuard.EvaluateEffectCheckResult(actions, new EffectCheckResult
-        {
-            Status = RiskyActionRetryGuard.StatusSucceeded,
-            Actions = new() { new() { ActionId = "call-0", EffectStatus = RiskyActionRetryGuard.EffectNotApplied } },
-        }, originalReceiptJson: """{"status":"failed","reason_code":"network"}""")
-            .Verdict.Should().Be(RiskyRetryVerdict.VerifiedNotApplied);
-    }
-
-    [Test]
-    public void Already_applied_proof_must_match_exact_target_and_external_never_proves_success()
-    {
-        // commit: full 40-char SHA + exact expected parent & tree
-        var commitAct = new EffectCheckAction("call-0", 0, "commit", RiskyActionRetryGuard.CheckCommit,
-            new EffectCheckTarget { ExpectedParentId = ShaA, ExpectedTreeId = ShaB });
-        RiskyActionRetryGuard.IsValidProof(commitAct, new EffectCheckProof { CommitId = ShaC, ParentId = ShaA, TreeId = ShaB }).Should().BeTrue();
-        RiskyActionRetryGuard.IsValidProof(commitAct, new EffectCheckProof { CommitId = "abcdef1", ParentId = ShaA, TreeId = ShaB }).Should().BeFalse("short SHA rejected");
-        RiskyActionRetryGuard.IsValidProof(commitAct, new EffectCheckProof { CommitId = ShaC, ParentId = ShaC, TreeId = ShaB }).Should().BeFalse("wrong parent rejected");
-
-        // push: repository + remote_ref + full head_sha matching target
-        var pushAct = new EffectCheckAction("call-1", 1, "push", RiskyActionRetryGuard.CheckPush,
-            new EffectCheckTarget { Repository = "Tam-ma/tamma", RemoteRef = "refs/heads/feat/x" });
-        RiskyActionRetryGuard.IsValidProof(pushAct, new EffectCheckProof { Repository = "Tam-ma/tamma", RemoteRef = "refs/heads/feat/x", HeadSha = ShaC }).Should().BeTrue();
-        RiskyActionRetryGuard.IsValidProof(pushAct, new EffectCheckProof { Repository = "Other/repo", RemoteRef = "refs/heads/feat/x", HeadSha = ShaC }).Should().BeFalse("wrong repo rejected");
-
-        // pull_request: repository + pr_number + base_ref + head_ref + head_sha
-        var prAct = new EffectCheckAction("call-2", 2, "open_pull_request", RiskyActionRetryGuard.CheckPullRequest,
-            new EffectCheckTarget { Repository = "Tam-ma/tamma", BaseRef = "main", HeadRef = "feat/x" });
-        RiskyActionRetryGuard.IsValidProof(prAct, new EffectCheckProof { Repository = "Tam-ma/tamma", PrNumber = 912, BaseRef = "main", HeadRef = "feat/x", HeadSha = ShaC }).Should().BeTrue();
-        RiskyActionRetryGuard.IsValidProof(prAct, new EffectCheckProof { Repository = "Tam-ma/tamma", PrNumber = 912, BaseRef = "dev", HeadRef = "feat/x", HeadSha = ShaC }).Should().BeFalse("wrong base_ref rejected");
-
-        // merge: repository + pr_number + merge_commit_sha
-        var mergeAct = new EffectCheckAction("call-3", 3, "merge", RiskyActionRetryGuard.CheckMerge,
-            new EffectCheckTarget { Repository = "Tam-ma/tamma", PrNumber = 912 });
-        RiskyActionRetryGuard.IsValidProof(mergeAct, new EffectCheckProof { Repository = "Tam-ma/tamma", PrNumber = 912, MergeCommitSha = ShaC }).Should().BeTrue();
-        RiskyActionRetryGuard.IsValidProof(mergeAct, new EffectCheckProof { Repository = "Tam-ma/tamma", PrNumber = 999, MergeCommitSha = ShaC }).Should().BeFalse("wrong PR number rejected");
-
-        // issue: repository + issue_id
-        var issueAct = new EffectCheckAction("call-4", 4, "file_issue", RiskyActionRetryGuard.CheckIssue,
-            new EffectCheckTarget { Repository = "Tam-ma/tamma", IssueId = "910" });
-        RiskyActionRetryGuard.IsValidProof(issueAct, new EffectCheckProof { Repository = "Tam-ma/tamma", IssueId = "910" }).Should().BeTrue();
-
-        // comment: repository + issue_id + comment_id
-        var commentAct = new EffectCheckAction("call-5", 5, "post_comment", RiskyActionRetryGuard.CheckComment,
-            new EffectCheckTarget { Repository = "Tam-ma/tamma", IssueId = "910" });
-        RiskyActionRetryGuard.IsValidProof(commentAct, new EffectCheckProof { Repository = "Tam-ma/tamma", IssueId = "910", CommentId = "cmt-77" }).Should().BeTrue();
-
-        // deploy: environment + deployment_id + head_sha
-        var deployAct = new EffectCheckAction("call-6", 6, "deploy", RiskyActionRetryGuard.CheckDeploy,
-            new EffectCheckTarget { Environment = "production" });
-        RiskyActionRetryGuard.IsValidProof(deployAct, new EffectCheckProof { Environment = "production", DeploymentId = "dep-42", HeadSha = ShaC }).Should().BeTrue();
-        RiskyActionRetryGuard.IsValidProof(deployAct, new EffectCheckProof { Environment = "staging", DeploymentId = "dep-42", HeadSha = ShaC }).Should().BeFalse("wrong environment rejected");
-
-        // external: NEVER proves success (Contract!)
-        var extAct = new EffectCheckAction("call-7", 7, "mcp:custom:run", RiskyActionRetryGuard.CheckExternal);
-        RiskyActionRetryGuard.IsValidProof(extAct, new EffectCheckProof { DeploymentId = "x", IssueId = "y", HeadSha = ShaC }).Should().BeFalse("external can never prove success");
-    }
-
-    // ── Round-4 Point 8: account_limit waits as a lasting error with retry ─
-
-    [Test]
-    public void Account_limit_routes_as_waiting_lasting_error_to_orchestrator_or_person_not_stop()
-    {
-        var withAuth = LastingErrorRouter.Route(StepErrorClassifier.AccountLimit, orchestratorAuthorized: true);
-        withAuth.Target.Should().Be(LastingErrorTarget.Orchestrator);
-        withAuth.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
-
-        var withoutAuth = LastingErrorRouter.Route(StepErrorClassifier.AccountLimit, orchestratorAuthorized: false);
-        withoutAuth.Target.Should().Be(LastingErrorTarget.Person);
-
-        var afterAuto = LastingErrorRouter.Route(StepErrorClassifier.AccountLimit, orchestratorAuthorized: true, sameResultAlreadyAutoAnswered: true);
-        afterAuto.Target.Should().Be(LastingErrorTarget.Person);
-    }
-
-    [TestCase(LastingErrorRouter.ToolOutcomeAvailable, false, ToolAvailabilityAction.RepeatStep)]
-    [TestCase(LastingErrorRouter.ToolOutcomeAlternative, false, ToolAvailabilityAction.RepeatStep)]
-    [TestCase(LastingErrorRouter.ToolOutcomeProceedWithout, false, ToolAvailabilityAction.RepeatStep)]
-    [TestCase(LastingErrorRouter.ToolOutcomeInstallRequested, true, ToolAvailabilityAction.RepeatStep)]
-    [TestCase(LastingErrorRouter.ToolOutcomeInstallRequested, false, ToolAvailabilityAction.AskPerson)]
-    [TestCase(LastingErrorRouter.ToolOutcomeNotAvailable, true, ToolAvailabilityAction.AskPerson)]
-    [TestCase(LastingErrorRouter.ToolOutcomeStoppedByPerson, true, ToolAvailabilityAction.StopRun)]
-    [TestCase(LastingErrorRouter.ToolOutcomeStoppedByPerson, false, ToolAvailabilityAction.AskPerson)]
-    public void Tool_availability_outcomes_route_as_specified(string outcome, bool endedByPerson, ToolAvailabilityAction expected)
-    {
-        var route = LastingErrorRouter.RouteToolAvailabilityResult(outcome, endedByPerson);
-        route.Action.Should().Be(expected);
-    }
-
-    // ── Round-4 Point 9: Centralized DesktopStepRetryState markers ───────
-
-    [Test]
-    public void ClearAllRetryAndAnswerMarkers_removes_retry_force_check_counters_and_answer_markers_in_one_call()
+    public void ClearAllRetryAndAnswerMarkers_removes_retry_counters_and_answer_markers_in_one_call()
     {
         var props = new Dictionary<string, object>
         {
             [DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.TemporaryErrorExhausted,
-            [DesktopStepMailbox.ForceEffectCheckProperty] = "true",
-            [DesktopStepRetryState.RetryStageIdProperty] = "push",
+            [DesktopStepMailbox.StepSafeToRepeatProperty] = "true",
+            [DesktopStepRetryState.RetryStageIdProperty] = "scan",
             [DesktopStepRetryState.RetryCountProperty] = "2",
             [DesktopStepRetryState.RetryDeadlineMsProperty] = "123456789",
-            [DesktopStepRetryState.RetryFirstReceiptProperty] = """{"status":"failed"}""",
             [DesktopStepRetryState.RetryLastReceiptProperty] = """{"status":"failed"}""",
             [AutomaticAnswers.RoundProperty] = "true",
             [AutomaticAnswers.PersonOnlyProperty] = "true",
             [AutomaticAnswers.HandedOverProperty] = "true",
             ["unrelated"] = "keep",
         };
+        DesktopStepRetryState.ClearStepRetryCounters(props);
+        props.ContainsKey(DesktopStepMailbox.LastingErrorReasonProperty).Should().BeTrue("ClearStepRetryCounters preserves LastingErrorReasonProperty for Advance");
+        props.ContainsKey(DesktopStepRetryState.RetryCountProperty).Should().BeFalse();
+
         DesktopStepRetryState.ClearAllRetryAndAnswerMarkers(props);
         props.Keys.Should().Equal("unrelated");
+    }
+
+    [Test]
+    public void TempRetryAutoRound_stores_deduplicated_stage_set_reads_legacy_single_value_and_clears_only_succeeded_stage()
+    {
+        // Legacy saved state: plain single stage id string is read as a set of one.
+        var props = new Dictionary<string, object>
+        {
+            [DesktopStepRetryState.RetryAutoRoundStageProperty] = "stage_a",
+        };
+        DesktopStepRetryState.HasUsedTempRetryAutoRound(props, "stage_a").Should().BeTrue();
+        DesktopStepRetryState.HasUsedTempRetryAutoRound(props, "stage_b").Should().BeFalse();
+
+        // Marking a second stage preserves the legacy stage and keeps the set deduplicated/bounded.
+        DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, "stage_b");
+        DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, "stage_a");
+        DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, "stage_b");
+        DesktopStepRetryState.ReadTempRetryAutoRoundStages(props).Should().BeEquivalentTo(new[] { "stage_a", "stage_b" });
+
+        // Removing stage_b (stage_b succeeded) keeps stage_a intact.
+        DesktopStepRetryState.ClearTempRetryAutoRoundForStage(props, "stage_b");
+        DesktopStepRetryState.HasUsedTempRetryAutoRound(props, "stage_a").Should().BeTrue();
+        DesktopStepRetryState.HasUsedTempRetryAutoRound(props, "stage_b").Should().BeFalse();
+
+        // Removing the last stage removes the property completely.
+        DesktopStepRetryState.ClearTempRetryAutoRoundForStage(props, "stage_a");
+        props.ContainsKey(DesktopStepRetryState.RetryAutoRoundStageProperty).Should().BeFalse();
+
+        // Full clear (person's answer) clears all unresolved stages.
+        DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, "stage_a");
+        DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, "stage_b");
+        DesktopStepRetryState.ClearTempRetryAutoRound(props);
+        props.ContainsKey(DesktopStepRetryState.RetryAutoRoundStageProperty).Should().BeFalse();
+    }
+
+    // ── Round-6 Point 4: Same receipt with/without reason_code takes exact same route across every policy ─
+
+    [Test]
+    public void Non_account_limit_reason_code_never_changes_route_across_all_six_policies()
+    {
+        const string plain = """{"status":"failed"}""";
+        const string withReason = """{"status":"failed","reason_code":"rate_limit","retry_after_ms":5000}""";
+        const string withToolMissing = """{"status":"failed","reason_code":"tool_missing"}""";
+
+        // 1. DesktopCodingPolicy
+        var codingInit = DesktopCodingPolicy.Initial("""{"title":"Fix"}""", isChild: false, protocolVersion: "v2");
+        var codingA = DesktopCodingPolicy.Advance(codingInit, WaitForDesktopStepActivity.OutcomeFailed, plain);
+        var codingB = DesktopCodingPolicy.Advance(codingInit, WaitForDesktopStepActivity.OutcomeFailed, withReason);
+        var codingC = DesktopCodingPolicy.Advance(codingInit, WaitForDesktopStepActivity.OutcomeFailed, withToolMissing);
+        (codingB.Stage, codingB.IsTerminal, codingB.PendingWait?.ReasonCode, codingB.Attempts.GetValueOrDefault(codingInit.Stage))
+            .Should().Be((codingA.Stage, codingA.IsTerminal, codingA.PendingWait?.ReasonCode, codingA.Attempts.GetValueOrDefault(codingInit.Stage)));
+        (codingC.Stage, codingC.IsTerminal, codingC.PendingWait?.ReasonCode)
+            .Should().Be((codingA.Stage, codingA.IsTerminal, codingA.PendingWait?.ReasonCode));
+
+        // 2. DesktopCyclePolicy
+        var cycleInit = DesktopCyclePolicy.Initial("""{"title":"Fix"}""", isChild: false, protocolVersion: "v2");
+        var cycleA = DesktopCyclePolicy.Advance(cycleInit, WaitForDesktopStepActivity.OutcomeFailed, plain);
+        var cycleB = DesktopCyclePolicy.Advance(cycleInit, WaitForDesktopStepActivity.OutcomeFailed, withReason);
+        (cycleB.Stage, cycleB.IsTerminal, cycleB.PendingWait?.ReasonCode, cycleB.Attempts.GetValueOrDefault(cycleInit.Stage))
+            .Should().Be((cycleA.Stage, cycleA.IsTerminal, cycleA.PendingWait?.ReasonCode, cycleA.Attempts.GetValueOrDefault(cycleInit.Stage)));
+
+        // 3. DesktopDebugPolicy
+        var debugInit = DesktopDebugPolicy.Initial();
+        var debugA = DesktopDebugPolicy.Advance(debugInit, WaitForDesktopStepActivity.OutcomeFailed, plain);
+        var debugB = DesktopDebugPolicy.Advance(debugInit, WaitForDesktopStepActivity.OutcomeFailed, withReason);
+        (debugB.Stage, debugB.IsTerminal, debugB.PendingWait?.ReasonCode, debugB.Attempts.GetValueOrDefault(debugInit.Stage))
+            .Should().Be((debugA.Stage, debugA.IsTerminal, debugA.PendingWait?.ReasonCode, debugA.Attempts.GetValueOrDefault(debugInit.Stage)));
+
+        // 4. DesktopRequirementsPolicy
+        var reqInit = DesktopRequirementsPolicy.Initial();
+        var reqA = DesktopRequirementsPolicy.Advance(reqInit, WaitForDesktopStepActivity.OutcomeFailed, plain);
+        var reqB = DesktopRequirementsPolicy.Advance(reqInit, WaitForDesktopStepActivity.OutcomeFailed, withReason);
+        (reqB.Stage, reqB.IsTerminal, reqB.PendingWait?.ReasonCode, reqB.Attempts.GetValueOrDefault(reqInit.Stage))
+            .Should().Be((reqA.Stage, reqA.IsTerminal, reqA.PendingWait?.ReasonCode, reqA.Attempts.GetValueOrDefault(reqInit.Stage)));
+
+        // 5. DesktopTriagePolicy (must keep its retry counter & failure route!)
+        var triageInit = DesktopTriagePolicy.Initial("""{"title":"Bug"}""", "v2");
+        var triageA = DesktopTriagePolicy.Advance(triageInit, WaitForDesktopStepActivity.OutcomeFailed, plain);
+        var triageB = DesktopTriagePolicy.Advance(triageInit, WaitForDesktopStepActivity.OutcomeFailed, withReason);
+        (triageB.Stage, triageB.IsTerminal, triageB.PendingWait?.ReasonCode, triageB.Attempts.GetValueOrDefault(triageInit.Stage))
+            .Should().Be((triageA.Stage, triageA.IsTerminal, triageA.PendingWait?.ReasonCode, triageA.Attempts.GetValueOrDefault(triageInit.Stage)));
+
+        // 6. CatalogFlowPolicy
+        const string spec = """
+        {
+          "stages": [
+            { "stage_id": "push_it", "title": "Push", "role": "developer", "kind": "bookkeeping",
+              "call": { "type": "git_action", "key": "push" }, "max_retries": 1,
+              "routes": { "pass": "complete", "failed": { "ask": { "timeout": "none", "choices": { "retry": "retry", "abort": "escalate" } } } }
+            }
+          ]
+        }
+        """;
+        var catInit = CatalogFlowPolicy.Initial("sample-push", spec, "v2");
+        var catA = CatalogFlowPolicy.Advance(catInit, WaitForDesktopStepActivity.OutcomeFailed, plain);
+        var catB = CatalogFlowPolicy.Advance(catInit, WaitForDesktopStepActivity.OutcomeFailed, withReason);
+        (catB.StageIndex, catB.IsTerminal, catB.PendingAsk?.ReasonCode, catB.Attempts.GetValueOrDefault("push_it"))
+            .Should().Be((catA.StageIndex, catA.IsTerminal, catA.PendingAsk?.ReasonCode, catA.Attempts.GetValueOrDefault("push_it")));
     }
 
     // ── Contract doc JSON examples validated directly against wire DTOs ──
@@ -427,57 +516,99 @@ public class TemporaryErrorRetryUnitTests
         foreach (Match m in Regex.Matches(md, @"<!--\s*example:([a-z0-9_]+)\s*-->\s*```json\s*(.*?)\s*```", RegexOptions.Singleline))
             examples[m.Groups[1].Value] = m.Groups[2].Value;
 
-        examples.Keys.Should().Contain(new[]
+        examples.Keys.Should().BeEquivalentTo(new[]
         {
+            "public_start_request",
+            "public_next_step_request",
+            "public_next_step_wait_retry_response",
+            "public_continue_request",
+            "public_continue_wait_retry_response",
             "next_step_temporary_failure",
             "decision_wait_retry",
-            "decision_check_effect",
-            "next_step_effect_check_result",
-            "decision_await_human_risky_doubt",
+            "decision_await_human_account_limit",
             "child_state_retry_wait",
-            "event_effect_check_requested",
+            "event_retry_scheduled",
         });
 
-        // 1. Temporary failure next-step request
+        // Public gateway examples
+        using (var pubStart = JsonDocument.Parse(examples["public_start_request"]))
+        {
+            pubStart.RootElement.GetProperty("client_request_id").GetString().Should().Be("req-start-001");
+            var caps = pubStart.RootElement.GetProperty("capabilities").EnumerateArray().Select(e => e.GetString()).ToList();
+            caps.Should().Contain("optional_max_turns");
+            caps.Should().Contain(BrainCellCapabilities.TemporaryErrorRetry);
+        }
+
+        using (var pubNextReq = JsonDocument.Parse(examples["public_next_step_request"]))
+        {
+            pubNextReq.RootElement.GetProperty("run_token").GetString().Should().NotBeNullOrEmpty();
+            pubNextReq.RootElement.GetProperty("step_seq").GetUInt32().Should().Be(1);
+            pubNextReq.RootElement.TryGetProperty("capabilities", out _).Should().BeFalse("public next-step carries capabilities in header only");
+            var receipt = BrainCellWire.Deserialize<StepReceipt>(pubNextReq.RootElement.GetProperty("receipt").GetRawText());
+            receipt.ReasonCode.Should().Be("rate_limit");
+            receipt.RetryAfterMs.Should().Be(15000);
+        }
+
+        using (var pubNextResp = JsonDocument.Parse(examples["public_next_step_wait_retry_response"]))
+        {
+            pubNextResp.RootElement.GetProperty("run_token").GetString().Should().NotBeNullOrEmpty();
+            var dec = BrainCellWire.Deserialize<InternalCellDecision>(pubNextResp.RootElement.GetProperty("decision").GetRawText())
+                .Should().BeOfType<InternalCellDecision.WaitRetry>().Subject.Retry;
+            (dec.StageId, dec.ReasonCode, dec.Attempt, dec.MaxAttempts).Should().Be(("scan", "rate_limit", 1, 5));
+        }
+
+        using (var pubContReq = JsonDocument.Parse(examples["public_continue_request"]))
+        {
+            Guid.TryParse(pubContReq.RootElement.GetProperty("run_id").GetString(), out _).Should().BeTrue();
+        }
+
+        using (var pubContResp = JsonDocument.Parse(examples["public_continue_wait_retry_response"]))
+        {
+            pubContResp.RootElement.GetProperty("outcome").GetString().Should().Be("continued");
+            var nextEl = pubContResp.RootElement.GetProperty("next");
+            nextEl.GetProperty("run_token").GetString().Should().NotBeNullOrEmpty();
+            var dec = BrainCellWire.Deserialize<InternalCellDecision>(nextEl.GetProperty("decision").GetRawText())
+                .Should().BeOfType<InternalCellDecision.WaitRetry>().Subject.Retry;
+            dec.StageId.Should().Be("scan");
+        }
+
+        // Internal cell examples
         var tempReq = BrainCellWire.Deserialize<InternalCellNextStepRequest>(examples["next_step_temporary_failure"]);
-        tempReq.Receipt.Should().NotBeNull();
-        tempReq.EffectCheckResult.Should().BeNull();
-        tempReq.Receipt!.ReasonCode.Should().Be("rate_limit");
+        tempReq.Receipt.ReasonCode.Should().Be("rate_limit");
         tempReq.Receipt.RetryAfterMs.Should().Be(15000);
 
-        // 2. wait_retry decision
         var waitRetry = BrainCellWire.Deserialize<InternalCellDecision>(examples["decision_wait_retry"])
             .Should().BeOfType<InternalCellDecision.WaitRetry>().Subject.Retry;
         waitRetry.StageId.Should().Be("scan");
         waitRetry.Attempt.Should().Be(1);
 
-        // 3. check_effect decision + matching effect_check_result request
-        var checkDecision = BrainCellWire.Deserialize<InternalCellDecision>(examples["decision_check_effect"])
-            .Should().BeOfType<InternalCellDecision.CheckEffect>().Subject.Check;
-        checkDecision.Actions.Should().HaveCount(2);
-
-        var checkReq = BrainCellWire.Deserialize<InternalCellNextStepRequest>(examples["next_step_effect_check_result"]);
-        checkReq.Receipt.Should().BeNull();
-        checkReq.EffectCheckResult.Should().NotBeNull();
-        RiskyActionRetryGuard.EvaluateEffectCheckResult(checkDecision.Actions, checkReq.EffectCheckResult)
-            .Verdict.Should().Be(RiskyRetryVerdict.AlreadyApplied, "doc's effect_check_result example must pass real proof validation against doc's check_effect actions");
-
-        // 4. Risky doubt await_human decision
-        var doubt = BrainCellWire.Deserialize<InternalCellDecision>(examples["decision_await_human_risky_doubt"])
+        var acctWait = BrainCellWire.Deserialize<InternalCellDecision>(examples["decision_await_human_account_limit"])
             .Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        doubt.ReasonCode.Should().Be(StepErrorClassifier.RiskyActionUnverified);
-        doubt.Options.Select(o => o.Id).Should().Equal("check_again", "confirm_done", "abort");
+        acctWait.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
+        acctWait.ExpiresAtMs.Should().Be(0);
+        acctWait.Options.Select(o => o.Id).Should().Equal("retry", "abort");
+        using (var acctDoc = JsonDocument.Parse(examples["decision_await_human_account_limit"]))
+        {
+            var opts = acctDoc.RootElement.GetProperty("body").GetProperty("options").EnumerateArray().ToList();
+            opts[0].GetProperty("orchestrator").GetBoolean().Should().BeTrue();
+            opts[1].TryGetProperty("orchestrator", out _).Should().BeFalse("orchestrator: false is omitted on the wire");
+        }
 
-        // 5. Parent /continue waiting child state
         var childState = BrainCellWire.Deserialize<ChildStateDto>(examples["child_state_retry_wait"]);
         childState.WaitingFor.Should().Be("retry_wait");
         childState.BookmarkToken.Should().Be("bm-child-retry-1");
         childState.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
 
-        // 6. step.effect_check_requested event with dedicated check_kind field
-        var ev = BrainCellWire.Deserialize<RunEventDto>(examples["event_effect_check_requested"]);
-        ev.Kind.Should().Be(DesktopRunEventKinds.EffectCheckRequested);
-        ev.CheckKind.Should().Be(RiskyActionRetryGuard.CheckPush);
-        ev.ReasonCode.Should().BeNull();
+        var ev = BrainCellWire.Deserialize<RunEventDto>(examples["event_retry_scheduled"]);
+        ev.Kind.Should().Be(DesktopRunEventKinds.RetryScheduled);
+        ev.StageId.Should().Be("scan");
+        ev.ReasonCode.Should().Be("rate_limit");
+
+        // Round-9/10 contract doc accuracy assertions
+        md.Should().Contain("`answered_by`");
+        md.Should().Contain("ONLY on pure reading AI steps");
+        md.Should().Contain("`done_actions` and `open_actions`");
+        md.Should().NotContain("and `/start` replay (including for subtasks)",
+            "public /start replays the original StartRunResponse rather than returning the current account_limit wait");
     }
 }
