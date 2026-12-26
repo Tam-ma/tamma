@@ -452,6 +452,29 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (!string.Equals(existing.DefinitionId, definitionId, StringComparison.Ordinal)
                     || !string.Equals(PropString(existing.WorkflowState, PropSeat), request.Caller.SeatId, StringComparison.Ordinal))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
+
+                // Elsa 3.11+ persists a Running/Pending row before Init runs. If the cell was killed
+                // before the first step committed, delete that half-made row under its instance lock
+                // (serializing with BrainCellWorkflowRestarter) and start cleanly with the caller's input.
+                if (IsUnstartedBrainRun(existing))
+                {
+                    existing = await WithInstanceLockAsync(existing.Id, ct, async () =>
+                    {
+                        var fresh = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = existing.Id }, ct).ConfigureAwait(false))
+                            .FirstOrDefault();
+                        if (fresh is null) return null;
+                        if (IsUnstartedBrainRun(fresh))
+                        {
+                            await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = fresh.Id }, ct).ConfigureAwait(false);
+                            await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = fresh.Id }, ct).ConfigureAwait(false);
+                            return null;
+                        }
+                        return fresh;
+                    }).ConfigureAwait(false);
+                }
+            }
+            if (existing is not null)
+            {
                 var existingClient = await _runtime.CreateClientAsync(existing.Id, ct).ConfigureAwait(false);
                 var existingState = await existingClient.ExportStateAsync(ct).ConfigureAwait(false);
                 if (NeedsNewerCell(existingState) is { } tooOld) return tooOld;
@@ -608,13 +631,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (flow.File is { } offering && BrainFlowSubflows.NextFlowsOf(offering) is { Count: > 0 } next)
                 properties[PropNextFlows] = JsonSerializer.Serialize(next.ToDictionary(n => n.Key, n => n.Value.ToString()));
             var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
-            await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
-            {
-                WorkflowDefinitionHandle = handle,
-                CorrelationId = request.RunId,
-                Input = input,
-                Properties = properties,
-            }, ct).ConfigureAwait(false);
+            await WithInstanceLockAsync(client.WorkflowInstanceId, ct, () =>
+                client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+                {
+                    WorkflowDefinitionHandle = handle,
+                    CorrelationId = request.RunId,
+                    Input = input,
+                    Properties = properties,
+                }, ct)).ConfigureAwait(false);
 
             var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
             _logger.LogDebug(
@@ -1367,6 +1391,23 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         => PropString(state, PropTenant) is { Length: > 0 }
            && string.Equals(PropString(state, PropPool), pool.ToWire(), StringComparison.Ordinal);
 
+    /// <summary>True when the properties bag belongs to any BrainCell run (root or child, any pool).</summary>
+    internal static bool IsBrainRunProperties(IDictionary<string, object>? properties)
+        => properties is not null
+           && properties.TryGetValue(PropTenant, out var tenant) && !string.IsNullOrEmpty(DesktopStepMailbox.ExtractString(tenant))
+           && properties.TryGetValue(PropPool, out var pool) && !string.IsNullOrEmpty(DesktopStepMailbox.ExtractString(pool));
+
+    /// <summary>
+    /// True when <paramref name="instance"/> is a half-made BrainCell instance written by Elsa 3.11+'s
+    /// <c>WorkflowStartPersistence</c> that never reached its first directive commit (e.g. process killed
+    /// during <c>StartAsync</c> or child spawn). Never treated as active/open or restarted without input.
+    /// </summary>
+    internal static bool IsUnstartedBrainRun(Elsa.Workflows.Management.Entities.WorkflowInstance instance)
+        => instance.Status == WorkflowStatus.Running
+           && instance.SubStatus == WorkflowSubStatus.Pending
+           && IsBrainRunProperties(instance.WorkflowState?.Properties)
+           && DesktopStepMailbox.Read(Prop(instance.WorkflowState!, DesktopStepMailbox.DirectiveProperty)) is null;
+
     // ── active runs (resume after a client restart) ─────────────────────
 
     /// <summary>
@@ -1393,6 +1434,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             var state = instance.WorkflowState;
             if (!string.IsNullOrEmpty(instance.ParentWorkflowInstanceId)
+                || IsUnstartedBrainRun(instance)
                 || !string.Equals(PropString(state, PropTenant), request.Caller.TenantId, StringComparison.Ordinal)
                 || !string.Equals(PropString(state, PropSeat), request.Caller.SeatId, StringComparison.Ordinal)
                 || !IsRunOf(state, _options.Pool))
@@ -1427,7 +1469,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (string.IsNullOrEmpty(request.Caller.TenantId) || string.IsNullOrEmpty(request.Caller.SeatId))
             return BrainCellResult<OpenRunsResponse>.Success(new OpenRunsResponse());
         var running = (await _instances.FindManyAsync(new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running }, ct)
-            .ConfigureAwait(false)).Where(i => IsOwnedBy(i.WorkflowState, request.Caller)).ToList();
+            .ConfigureAwait(false)).Where(i => IsOwnedBy(i.WorkflowState, request.Caller) && !IsUnstartedBrainRun(i)).ToList();
         var parents = running.ToDictionary(i => i.Id, i => i.ParentWorkflowInstanceId, StringComparer.Ordinal);
 
         // The oldest question of each run. One below a parent that has ended belongs to no open run.
@@ -2368,6 +2410,22 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var started = new List<IWorkflowClient>();
         try
         {
+            // Clean up any half-made Pending children left by a killed earlier fan-out attempt.
+            var priorChildren = await ChildrenOfAsync(new[] { parentState.Id }, ct).ConfigureAwait(false);
+            foreach (var orphan in priorChildren.Where(IsUnstartedBrainRun))
+            {
+                await WithInstanceLockAsync(orphan.Id, ct, async () =>
+                {
+                    var fresh = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = orphan.Id }, ct).ConfigureAwait(false))
+                        .FirstOrDefault();
+                    if (fresh is not null && IsUnstartedBrainRun(fresh))
+                    {
+                        await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = fresh.Id }, ct).ConfigureAwait(false);
+                        await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = fresh.Id }, ct).ConfigureAwait(false);
+                    }
+                }).ConfigureAwait(false);
+            }
+
             foreach (var child in directive.ChildRequests!)
             {
                 if (!ChildWorkflows.TryGetValue(child.WorkflowId, out var definitionId)
@@ -2376,7 +2434,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
                 var childClient = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
                 started.Add(childClient);
-                await childClient.CreateAndRunInstanceAsync(ChildRequestOf(parentState, child, definitionId), ct).ConfigureAwait(false);
+                await WithInstanceLockAsync(childClient.WorkflowInstanceId, ct, () =>
+                    childClient.CreateAndRunInstanceAsync(ChildRequestOf(parentState, child, definitionId), ct)).ConfigureAwait(false);
 
                 var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
                 var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
@@ -2568,24 +2627,27 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         async Task StartOrFindAsync(DesktopChildRequest child, string childId)
         {
-            var existing = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
-            if (existing is not null && DesktopStepMailbox.Read(Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty)) is null)
+            await WithInstanceLockAsync(childId, ct, async () =>
             {
-                // Cut off before its first step was saved, so no client was ever given anything of it.
-                await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
-                await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
-                existing = null;
-            }
-            if (existing is null)
-            {
-                var request = ChildRequestOf(parentState, child, child.WorkflowId);
-                request.Properties![PropDepth] = (DepthOf(parentState.Properties) + 1).ToString(CultureInfo.InvariantCulture);
-                var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
-                await childClient.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
-                var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
-                if (DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty)) is null)
-                    throw new InvalidOperationException("child did not reach a first step");
-            }
+                var existing = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
+                if (existing is not null && DesktopStepMailbox.Read(Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty)) is null)
+                {
+                    // Cut off before its first step was saved, so no client was ever given anything of it.
+                    await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
+                    await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
+                    existing = null;
+                }
+                if (existing is null)
+                {
+                    var request = ChildRequestOf(parentState, child, child.WorkflowId);
+                    request.Properties![PropDepth] = (DepthOf(parentState.Properties) + 1).ToString(CultureInfo.InvariantCulture);
+                    var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
+                    await childClient.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
+                    var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
+                    if (DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty)) is null)
+                        throw new InvalidOperationException("child did not reach a first step");
+                }
+            }).ConfigureAwait(false);
         }
     }
 

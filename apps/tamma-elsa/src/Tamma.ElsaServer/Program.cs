@@ -287,6 +287,11 @@ Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler
     }
 }
 
+// Guard Elsa 3.11+ interrupted-start recovery: remove abandoned unstarted BrainCell Pending rows
+// instead of restarting them with Input=null, and preserve Input on transient Pending rows of
+// non-BrainCell DispatchWorkflow child runs whose start is never repeated by a client.
+Tamma.ElsaServer.BrainCell.BrainCellStartRecoveryExtensions.AddBrainCellStartRecovery(builder.Services, builder.Configuration);
+
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
     .TryAddSingleton<TimeProvider>(builder.Services, _ => TimeProvider.System);
 
