@@ -138,7 +138,7 @@ public static class WorkflowInstanceLock
         {
             // Only translate cancellation caused by the distributed lock handle being lost into
             // RunClaimLostException; genuine caller/request cancellation propagates untouched.
-            // Never embed raw lockKey (which can carry tenant/run ids for non-instance locks).
+            // Use the instance id only.
             throw new RunClaimLostException(claimedInstanceId ?? "lock", claimedGeneration);
         }
         finally
@@ -394,15 +394,6 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
 
                     return await _inner.RunInstanceAsync(request!, lockCt).ConfigureAwait(false);
                 }, _claimFence).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
-        {
-            return new RunWorkflowInstanceResponse
-            {
-                WorkflowInstanceId = WorkflowInstanceId,
-                Status = WorkflowStatus.Finished,
-                SubStatus = WorkflowSubStatus.Cancelled,
-            };
         }
         catch (TimeoutException ex) when (!string.IsNullOrEmpty(request?.BookmarkId) && _workflowScheduler is not null)
         {

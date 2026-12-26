@@ -1,15 +1,19 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Data;
+using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Filters;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
+using Tamma.Activities.BrainCell;
 
 namespace Tamma.ElsaServer.BrainCell;
 
@@ -19,10 +23,10 @@ public sealed class SeatErasedException(string message) : InvalidOperationExcept
 /// <summary>Thrown when an existing owner row conflicts with the caller's pool, tenant, seat, parent, or definition.</summary>
 public sealed class SeatOwnerConflictException(string message) : InvalidOperationException(message);
 
-/// <summary>Thrown when a seat lock or database operation exceeds the request deadline.</summary>
+/// <summary>Thrown when a seat lock, trigger check, or database operation cannot complete within the request.</summary>
 public sealed class SeatBusyException(string message, Exception? inner = null) : TimeoutException(message, inner);
 
-/// <summary>SQLSTATE and exception helpers for database-enforced erased-instance refusals.</summary>
+/// <summary>SQLSTATE and exception helpers for database-enforced erased-instance refusals and retryable conflicts.</summary>
 public static class SeatErasureErrors
 {
     /// <summary>Custom PostgreSQL SQLSTATE raised by <c>tamma_guard_erased_instance()</c>.</summary>
@@ -51,6 +55,43 @@ public static class SeatErasureErrors
         for (var cur = ex; cur is not null; cur = cur.InnerException)
             if (cur is SeatBusyException) return true;
         return false;
+    }
+
+    public static bool IsRetryableDbConflict(Exception ex)
+    {
+        for (var cur = ex; cur is not null; cur = cur.InnerException)
+            if (cur is PostgresException pg && pg.SqlState is "40P01" or "40001")
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Returns true when the serialized <c>WorkflowInstances.Data</c> JSON has no saved
+    /// <see cref="DesktopStepMailbox.DirectiveProperty"/> entry (i.e. the child never reached its
+    /// first step). Fails closed (returns false) if non-empty JSON cannot be parsed.
+    /// </summary>
+    internal static bool IsHalfStartedInstanceData(string? data)
+    {
+        if (string.IsNullOrWhiteSpace(data)) return true;
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            JsonElement props;
+            if (!root.TryGetProperty("properties", out props) && !root.TryGetProperty("Properties", out props))
+                return true;
+            if (props.ValueKind != JsonValueKind.Object) return true;
+            if (!props.TryGetProperty(DesktopStepMailbox.DirectiveProperty, out var raw))
+                return true;
+            if (raw.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+                return true;
+            return DesktopStepMailbox.Read(raw.ValueKind == JsonValueKind.String ? raw.GetString() : raw.GetRawText()) is null;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 }
 
@@ -82,7 +123,9 @@ public interface ISeatErasureStore
     Task<bool> VerifyTriggersEnabledAsync(CancellationToken ct = default);
 
     Task ReserveOwnerAsync(
-        string instanceId, string rootId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct);
+        string instanceId, string rootId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct,
+        string? parentId = null,
+        Func<DbConnection?, DbTransaction?, CancellationToken, Task>? onReservedInTx = null);
     Task<string?> TryGetRootIdAsync(string instanceId, CancellationToken ct);
     Task CleanupHalfStartedChildAsync(
         string childId, string parentId, string rootId, string expectedDefinitionId,
@@ -99,9 +142,12 @@ public interface ISeatErasureStore
         bool deleteClaimRows,
         bool deleteOwnerRows,
         CancellationToken ct,
-        IServiceProvider? services = null);
+        IServiceProvider? services = null,
+        bool preserveErasedOwners = false,
+        IList<string>? deletedBookmarkIds = null);
     Task<bool> AnyInstanceRowsExistAsync(
-        IReadOnlyCollection<string> instanceIds, CancellationToken ct, IServiceProvider? services = null);
+        IReadOnlyCollection<string> instanceIds, CancellationToken ct, IServiceProvider? services = null,
+        IReadOnlyCollection<string>? bookmarkIds = null);
     Task ClearErasedOwnerIdentifiersAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct);
 
     Task<int> RunSecondPassBatchAsync(
@@ -144,11 +190,15 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
     }
 
     public async Task ReserveOwnerAsync(
-        string instanceId, string rootId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct)
+        string instanceId, string rootId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct,
+        string? parentId = null,
+        Func<DbConnection?, DbTransaction?, CancellationToken, Task>? onReservedInTx = null)
     {
         if (string.IsNullOrWhiteSpace(instanceId) || string.IsNullOrWhiteSpace(rootId)
             || string.IsNullOrWhiteSpace(pool) || string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(seatId))
             throw new SeatOwnerConflictException("Ownership identifiers must be non-empty.");
+        if (!TriggersHealthy)
+            throw new SeatBusyException("Seat erasure database triggers are missing or disabled.");
 
         var hash = SeatErasureKeys.ComputeSeatHash(pool, tenantId, seatId);
         var gate = GateFor(hash);
@@ -159,8 +209,26 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
             if (IsMarkActive(hash))
                 throw new SeatErasedException("Seat erasure mark is active.");
 
+            var isChild = !string.Equals(instanceId, rootId, StringComparison.Ordinal) || !string.IsNullOrWhiteSpace(parentId);
             lock (_ownerLock)
             {
+                if (isChild)
+                {
+                    var ancestors = new HashSet<string>(StringComparer.Ordinal) { rootId };
+                    if (!string.IsNullOrWhiteSpace(parentId)) ancestors.Add(parentId);
+                    foreach (var ancestorId in ancestors.OrderBy(x => x, StringComparer.Ordinal))
+                    {
+                        if (!_owners.TryGetValue(ancestorId, out var anc))
+                            throw new SeatOwnerConflictException("Parent or root owner row is missing.");
+                        if (anc.ErasedAt is not null)
+                            throw new SeatErasedException("Parent or root owner row is erased.");
+                        if (!string.Equals(anc.Pool, pool, StringComparison.Ordinal)
+                            || !string.Equals(anc.TenantId, tenantId, StringComparison.Ordinal)
+                            || !string.Equals(anc.SeatId, seatId, StringComparison.Ordinal))
+                            throw new SeatOwnerConflictException("Parent or root owner row does not match caller.");
+                    }
+                }
+
                 if (_owners.TryGetValue(instanceId, out var existing))
                 {
                     if (existing.ErasedAt is not null)
@@ -170,10 +238,15 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
                         || !string.Equals(existing.SeatId, seatId, StringComparison.Ordinal)
                         || !string.Equals(existing.RootId, rootId, StringComparison.Ordinal))
                         throw new SeatOwnerConflictException("Existing owner row does not match caller.");
-                    return;
                 }
-                _owners[instanceId] = new OwnerRow(instanceId, rootId, pool, tenantId, seatId, hash, _time.GetUtcNow(), null);
+                else
+                {
+                    _owners[instanceId] = new OwnerRow(instanceId, rootId, pool, tenantId, seatId, hash, _time.GetUtcNow(), null);
+                }
             }
+
+            if (onReservedInTx is not null)
+                await onReservedInTx(null, null, ct).ConfigureAwait(false);
         }
         finally { gate.Release(); }
     }
@@ -185,26 +258,44 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
         string childId, string parentId, string rootId, string expectedDefinitionId,
         string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct, IServiceProvider? services = null)
     {
-        lock (_ownerLock)
+        if (string.IsNullOrWhiteSpace(childId) || string.IsNullOrWhiteSpace(parentId) || string.IsNullOrWhiteSpace(rootId)
+            || string.IsNullOrWhiteSpace(expectedDefinitionId) || string.IsNullOrWhiteSpace(pool)
+            || string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(seatId))
+            throw new SeatOwnerConflictException("Child cleanup identifiers must be non-empty.");
+
+        if (services?.GetService<IRunClaimFence>() is InMemoryRunClaimFence memFence)
         {
-            if (!_owners.TryGetValue(childId, out var existing))
-                throw new SeatOwnerConflictException("Child instance has no active owner row.");
-            if (existing.ErasedAt is not null)
-                throw new SeatErasedException("Child instance owner is erased.");
-            if (!string.Equals(existing.Pool, pool, StringComparison.Ordinal)
-                || !string.Equals(existing.TenantId, tenantId, StringComparison.Ordinal)
-                || !string.Equals(existing.SeatId, seatId, StringComparison.Ordinal)
-                || !string.Equals(existing.RootId, rootId, StringComparison.Ordinal))
-                throw new SeatOwnerConflictException("Child instance owner does not match.");
+            foreach (var lease in WorkflowRunClaimContext.CurrentLeases)
+                if (!await memFence.IsCurrentAsync(lease.InstanceId, lease.Generation, ct).ConfigureAwait(false))
+                    throw new RunClaimLostException(lease.InstanceId, lease.Generation, -1);
         }
 
         if (services?.GetService<IWorkflowInstanceStore>() is { } instStore)
         {
             var inst = await instStore.FindAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
-            if (inst is not null
-                && (!string.Equals(inst.ParentWorkflowInstanceId, parentId, StringComparison.Ordinal)
-                    || !string.Equals(inst.DefinitionId, expectedDefinitionId, StringComparison.Ordinal)))
-                throw new SeatOwnerConflictException("Child instance parent or definition does not match.");
+            if (inst is not null)
+            {
+                if (!string.Equals(inst.ParentWorkflowInstanceId, parentId, StringComparison.Ordinal)
+                    || !string.Equals(inst.DefinitionId, expectedDefinitionId, StringComparison.Ordinal))
+                    throw new SeatOwnerConflictException("Child instance parent or definition does not match.");
+                if (inst.WorkflowState?.Properties is { } props
+                    && props.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var rawDir)
+                    && DesktopStepMailbox.Read(rawDir) is not null)
+                    throw new SeatOwnerConflictException("Child instance already saved its first step.");
+            }
+        }
+
+        lock (_ownerLock)
+        {
+            if (!_owners.TryGetValue(childId, out var owner))
+                throw new SeatOwnerConflictException("Child instance has no active owner row.");
+            if (owner.ErasedAt is not null)
+                throw new SeatErasedException("Child instance owner is erased.");
+            if (!string.Equals(owner.RootId, rootId, StringComparison.Ordinal)
+                || !string.Equals(owner.Pool, pool, StringComparison.Ordinal)
+                || !string.Equals(owner.TenantId, tenantId, StringComparison.Ordinal)
+                || !string.Equals(owner.SeatId, seatId, StringComparison.Ordinal))
+                throw new SeatOwnerConflictException("Child instance owner does not match.");
         }
 
         await DeleteInstancesByIdsAsync(new[] { childId }, deleteClaimRows: true, deleteOwnerRows: false, ct, services).ConfigureAwait(false);
@@ -216,8 +307,8 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
     public Task MarkSeatErasedAsync(string pool, string tenantId, string seatId, TimeSpan grace, CancellationToken ct)
     {
         var key = SeatErasureKeys.SeatMarkKey(SeatErasureKeys.ComputeSeatHash(pool, tenantId, seatId));
-        var expiresAt = _time.GetUtcNow() + grace;
-        _marks.AddOrUpdate(key, expiresAt, (_, old) => old > expiresAt ? old : expiresAt);
+        var next = _time.GetUtcNow() + grace;
+        _marks.AddOrUpdate(key, next, (_, cur) => cur > next ? cur : next);
         return Task.CompletedTask;
     }
 
@@ -238,8 +329,10 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
         var ids = new List<string>();
         lock (_ownerLock)
         {
-            foreach (var row in _owners.Values.Where(o => string.Equals(o.SeatHash, hash, StringComparison.Ordinal))
-                         .OrderBy(o => o.InstanceId, StringComparer.Ordinal).ToList())
+            foreach (var row in _owners.Values
+                .Where(o => string.Equals(o.SeatHash, hash, StringComparison.Ordinal))
+                .OrderBy(o => o.InstanceId, StringComparer.Ordinal)
+                .ToList())
             {
                 _owners[row.InstanceId] = row with { ErasedAt = now };
                 ids.Add(row.InstanceId);
@@ -250,7 +343,8 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
 
     public async Task<long> DeleteInstancesByIdsAsync(
         IReadOnlyCollection<string> instanceIds, bool deleteClaimRows, bool deleteOwnerRows,
-        CancellationToken ct, IServiceProvider? services = null)
+        CancellationToken ct, IServiceProvider? services = null,
+        bool preserveErasedOwners = false, IList<string>? deletedBookmarkIds = null)
     {
         if (instanceIds.Count == 0) return 0;
         var ids = instanceIds.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList();
@@ -262,12 +356,36 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
                     throw new RunClaimLostException(lease.InstanceId, lease.Generation, -1);
         }
 
+        if (deleteOwnerRows && preserveErasedOwners)
+        {
+            lock (_ownerLock)
+            {
+                foreach (var id in ids)
+                    if (_owners.TryGetValue(id, out var row) && row.ErasedAt is not null)
+                        throw new SeatErasedException("Instance owner row is erased; leaving run to seat eraser.");
+            }
+        }
+
         long deleted = 0;
         if (services is not null)
         {
+            var bmIds = new List<string>();
+            if (services.GetService<IBookmarkStore>() is { } bmStore)
+            {
+                var foundBms = await bmStore.FindManyAsync(new BookmarkFilter { WorkflowInstanceIds = ids }, ct).ConfigureAwait(false);
+                foreach (var b in foundBms)
+                {
+                    bmIds.Add(b.Id);
+                    deletedBookmarkIds?.Add(b.Id);
+                }
+            }
             if (services.GetService<IBookmarkQueueStore>() is { } q)
+            {
                 foreach (var id in ids)
                     await q.DeleteAsync(new BookmarkQueueFilter { WorkflowInstanceId = id }, ct).ConfigureAwait(false);
+                foreach (var bmId in bmIds)
+                    await q.DeleteAsync(new BookmarkQueueFilter { BookmarkId = bmId }, ct).ConfigureAwait(false);
+            }
             if (services.GetService<IBookmarkStore>() is { } bm)
                 await bm.DeleteAsync(new BookmarkFilter { WorkflowInstanceIds = ids }, ct).ConfigureAwait(false);
             if (services.GetService<IActivityExecutionStore>() is { } act)
@@ -293,13 +411,24 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
         }
 
         if (deleteOwnerRows)
-            foreach (var id in ids) _owners.TryRemove(id, out _);
+        {
+            lock (_ownerLock)
+            {
+                foreach (var id in ids)
+                {
+                    if (preserveErasedOwners && _owners.TryGetValue(id, out var row) && row.ErasedAt is not null)
+                        continue;
+                    _owners.TryRemove(id, out _);
+                }
+            }
+        }
 
         return deleted;
     }
 
     public async Task<bool> AnyInstanceRowsExistAsync(
-        IReadOnlyCollection<string> instanceIds, CancellationToken ct, IServiceProvider? services = null)
+        IReadOnlyCollection<string> instanceIds, CancellationToken ct, IServiceProvider? services = null,
+        IReadOnlyCollection<string>? bookmarkIds = null)
     {
         if (instanceIds.Count == 0 || services is null) return false;
         var ids = instanceIds.ToList();
@@ -320,8 +449,8 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
         lock (_ownerLock)
         {
             foreach (var id in instanceIds)
-                if (_owners.TryGetValue(id, out var cur))
-                    _owners[id] = cur with { TenantId = null, SeatId = null };
+                if (_owners.TryGetValue(id, out var row))
+                    _owners[id] = row with { TenantId = null, SeatId = null };
         }
         return Task.CompletedTask;
     }
@@ -334,13 +463,14 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
         {
             ids = _owners.Values
                 .Where(o => string.Equals(o.Pool, pool, StringComparison.Ordinal)
-                            && o.ErasedAt is { } at && at <= erasedBefore)
+                            && o.ErasedAt is { } ea && ea <= erasedBefore)
                 .OrderBy(o => o.InstanceId, StringComparer.Ordinal)
                 .Take(limit)
                 .Select(o => o.InstanceId)
                 .ToList();
         }
         if (ids.Count == 0) return 0;
+
         await DeleteInstancesByIdsAsync(ids, deleteClaimRows: true, deleteOwnerRows: true, ct, services).ConfigureAwait(false);
         return ids.Count;
     }
@@ -349,27 +479,38 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
     {
         var now = _time.GetUtcNow();
         var pruned = 0;
-        foreach (var kv in _marks)
-            if (kv.Value <= now && _marks.TryRemove(kv.Key, out _)) pruned++;
+        foreach (var (key, exp) in _marks.ToArray())
+            if (exp <= now && _marks.TryRemove(key, out _)) pruned++;
         return Task.FromResult(pruned);
     }
 
     public async Task<long> CountUnownedBrainInstancesAsync(
         IReadOnlyCollection<string> brainDefinitionIds, CancellationToken ct, IServiceProvider? services = null)
     {
-        if (brainDefinitionIds.Count == 0 || services?.GetService<IWorkflowInstanceStore>() is not { } store)
+        if (services?.GetService<IWorkflowInstanceStore>() is not { } store || brainDefinitionIds.Count == 0)
             return 0;
-        var defSet = brainDefinitionIds.ToHashSet(StringComparer.Ordinal);
-        var summaries = await store.SummarizeManyAsync(new WorkflowInstanceFilter(), ct).ConfigureAwait(false);
-        return summaries.LongCount(s => defSet.Contains(s.DefinitionId) && !_owners.ContainsKey(s.Id));
+        var all = await store.SummarizeManyAsync(new WorkflowInstanceFilter(), ct).ConfigureAwait(false);
+        return all.Count(s => brainDefinitionIds.Contains(s.DefinitionId) && !_owners.ContainsKey(s.Id));
     }
 }
 
 /// <summary>
-/// PostgreSQL store for <c>"Elsa"."tamma_brain_run_owners"</c>,
+/// PostgreSQL implementation backing <c>"Elsa"."tamma_brain_run_owners"</c>,
 /// <c>"Elsa"."tamma_brain_seat_erasures"</c>, and the database-level
 /// <c>BEFORE INSERT OR UPDATE</c> write-guard triggers on all per-instance Elsa tables and
 /// <c>tamma_brain_run_claims</c>.
+///
+/// <para><b>Canonical row-lock order across all write, cleanup, retention, and erase transactions:</b>
+/// <list type="number">
+///   <item><c>"Elsa"."tamma_brain_run_claims"</c> (<c>ORDER BY instance_id FOR UPDATE</c>)</item>
+///   <item><c>"Elsa"."WorkflowInstances"</c> (<c>ORDER BY "Id" FOR UPDATE</c>)</item>
+///   <item><c>"Elsa"."Bookmarks"</c> (<c>ORDER BY "Id" FOR UPDATE</c> / <c>FOR SHARE</c> in bookmark-only queue trigger)</item>
+///   <item><c>"Elsa"."tamma_brain_run_owners"</c> (<c>ORDER BY instance_id FOR UPDATE</c> / <c>FOR SHARE</c> in guard trigger)</item>
+/// </list>
+/// Elsa's own <c>SaveChanges</c> transactions lock <c>claims -&gt; instances/bookmarks -&gt; owners</c>
+/// (via <see cref="RunClaimFencingSaveChangesInterceptor"/> and <c>tamma_guard_erased_instance</c>).
+/// Every multi-table transaction here acquires locks in that exact order so concurrent writes,
+/// cleanup, retention, and erase never invert row lock order.</para>
 /// </summary>
 public sealed class PostgresSeatErasureStore : ISeatErasureStore
 {
@@ -378,7 +519,10 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     public const string OwnersTableName = "tamma_brain_run_owners";
     public const string GuardFunctionName = "tamma_guard_erased_instance";
     public const string GuardTriggerName = "trg_tamma_guard_erased_instance";
+    public const string GuardFunctionVersionMarker = "tamma_guard_version=2";
     public const string SchemaLockName = "tamma:seat-erasure:schema";
+
+    private const int StartupDdlLockTimeoutMs = 5_000;
 
     public static readonly IReadOnlyList<string> GuardedTables = new[]
     {
@@ -398,12 +542,17 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     private readonly string _erasuresTable, _ownersTable, _instancesTable, _bookmarksTable;
     private readonly string _bookmarkQueueItemsTable, _inboxMessagesTable, _activityRecordsTable, _executionLogsTable, _claimsTable;
     private readonly TimeProvider _time;
+    private readonly ILogger<PostgresSeatErasureStore>? _logger;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private volatile bool _initialized;
     private volatile bool _triggersHealthy;
     private volatile string? _failureReason;
 
-    public PostgresSeatErasureStore(string connectionString, string schema = DefaultSchema, TimeProvider? time = null)
+    public PostgresSeatErasureStore(
+        string connectionString,
+        string schema = DefaultSchema,
+        TimeProvider? time = null,
+        ILogger<PostgresSeatErasureStore>? logger = null)
     {
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new ArgumentException("Connection string is required.", nameof(connectionString));
@@ -422,6 +571,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         _executionLogsTable = $"\"{schema}\".\"WorkflowExecutionLogRecords\"";
         _claimsTable = $"\"{schema}\".\"{PostgresRunClaimFence.TableName}\"";
         _time = time ?? TimeProvider.System;
+        _logger = logger;
     }
 
     public string Schema => _schema;
@@ -429,6 +579,11 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     public bool TriggersHealthy => _triggersHealthy;
     public string? FailureReason => _failureReason;
 
+    /// <summary>
+    /// Startup-only setup: ensures tables, versioned guard function, and all 7 triggers exist and
+    /// are enabled (re-enabling a disabled trigger with a warning, under a bounded lock timeout).
+    /// Request-path methods never call this; they check readiness and fail closed with 503.
+    /// </summary>
     public async Task EnsureSchemaAsync(CancellationToken ct = default)
     {
         if (_initialized && _triggersHealthy) return;
@@ -440,7 +595,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             await conn.OpenAsync(ct).ConfigureAwait(false);
 
             if (await TablesReadyAsync(conn, ct).ConfigureAwait(false)
-                && await CheckTriggersOnConnAsync(conn, ct).ConfigureAwait(false))
+                && await CheckTriggersAndFunctionCurrentOnConnAsync(conn, null, ct).ConfigureAwait(false))
             {
                 await VerifyWriteAccessAsync(conn, ct).ConfigureAwait(false);
                 _triggersHealthy = true;
@@ -450,7 +605,8 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             }
 
             var lockKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey($"{SchemaLockName}:{_schema}");
-            await ExecAsync(conn, null, "SELECT pg_advisory_lock(@k)", ct, ("k", lockKey)).ConfigureAwait(false);
+            await ExecAsync(conn, null, $"SET lock_timeout = '{StartupDdlLockTimeoutMs}ms'; SELECT pg_advisory_lock(@k);", ct, ("k", lockKey))
+                .ConfigureAwait(false);
             try
             {
                 if (await ScalarAsync(conn, null,
@@ -482,7 +638,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
 
                 await InstallGuardTriggersAsync(conn, ct).ConfigureAwait(false);
 
-                if (!await CheckTriggersOnConnAsync(conn, ct).ConfigureAwait(false))
+                if (!await CheckTriggersAndFunctionCurrentOnConnAsync(conn, null, ct).ConfigureAwait(false))
                 {
                     _triggersHealthy = false;
                     _initialized = false;
@@ -497,7 +653,12 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             }
             finally
             {
-                try { if (conn.State == ConnectionState.Open) await ExecAsync(conn, null, "SELECT pg_advisory_unlock(@k)", CancellationToken.None, ("k", lockKey)).ConfigureAwait(false); }
+                try
+                {
+                    if (conn.State == ConnectionState.Open)
+                        await ExecAsync(conn, null, "RESET lock_timeout; SELECT pg_advisory_unlock(@k);", CancellationToken.None, ("k", lockKey))
+                            .ConfigureAwait(false);
+                }
                 catch { }
             }
         }
@@ -514,6 +675,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         await ExecAsync(conn, null, $"""
             CREATE OR REPLACE FUNCTION "{_schema}".{GuardFunctionName}()
             RETURNS trigger AS $$
+            -- {GuardFunctionVersionMarker}
             DECLARE
                 v_id text;
                 v_erased_at timestamptz;
@@ -527,7 +689,11 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                     IF (v_id IS NULL OR v_id = '') AND NEW."BookmarkId" IS NOT NULL AND NEW."BookmarkId" <> '' THEN
                         SELECT b."WorkflowInstanceId" INTO v_id
                         FROM "{_schema}"."Bookmarks" b
-                        WHERE b."Id" = NEW."BookmarkId";
+                        WHERE b."Id" = NEW."BookmarkId"
+                        FOR SHARE;
+                        IF NOT FOUND THEN
+                            RAISE EXCEPTION 'tamma_instance_erased' USING ERRCODE = '{SeatErasureErrors.ErasedSqlState}';
+                        END IF;
                     END IF;
                 ELSE
                     v_id := NEW."WorkflowInstanceId";
@@ -561,15 +727,16 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                 """, ct, ("s", _schema), ("t", table)).ConfigureAwait(false) is true;
             if (!tableExists) continue;
 
-            var triggerExists = await ScalarAsync(conn, null, """
-                SELECT EXISTS (
-                    SELECT 1 FROM pg_trigger t
-                    INNER JOIN pg_class c ON c.oid = t.tgrelid
-                    INNER JOIN pg_namespace n ON n.oid = c.relnamespace
-                    WHERE n.nspname = @s AND c.relname = @t AND t.tgname = @trg AND NOT t.tgisinternal
-                );
-                """, ct, ("s", _schema), ("t", table), ("trg", GuardTriggerName)).ConfigureAwait(false) is true;
-            if (!triggerExists)
+            var enabledState = await ScalarAsync(conn, null, """
+                SELECT t.tgenabled::text
+                FROM pg_trigger t
+                INNER JOIN pg_class c ON c.oid = t.tgrelid
+                INNER JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = @s AND c.relname = @t AND t.tgname = @trg AND NOT t.tgisinternal
+                LIMIT 1;
+                """, ct, ("s", _schema), ("t", table), ("trg", GuardTriggerName)).ConfigureAwait(false) as string;
+
+            if (enabledState is null)
             {
                 await ExecAsync(conn, null, $"""
                     CREATE TRIGGER {GuardTriggerName}
@@ -577,21 +744,49 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                     FOR EACH ROW EXECUTE FUNCTION "{_schema}".{GuardFunctionName}();
                     """, ct).ConfigureAwait(false);
             }
+            else if (enabledState is not ("O" or "A"))
+            {
+                _logger?.LogWarning(
+                    "Seat erasure trigger on {Table} was disabled (state={State}); re-enabling at startup.",
+                    table, enabledState);
+                await ExecAsync(conn, null, $"""
+                    ALTER TABLE "{_schema}"."{table}" ENABLE TRIGGER {GuardTriggerName};
+                    """, ct).ConfigureAwait(false);
+            }
         }
     }
 
     public async Task<bool> VerifyTriggersEnabledAsync(CancellationToken ct = default)
     {
-        await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(ct).ConfigureAwait(false);
-        var ok = await CheckTriggersOnConnAsync(conn, ct).ConfigureAwait(false);
-        _triggersHealthy = ok;
-        _failureReason = ok ? null : "seat_erasure_triggers_missing";
+        bool ok;
+        try
+        {
+            await using var conn = new NpgsqlConnection(_connectionString);
+            await conn.OpenAsync(ct).ConfigureAwait(false);
+            ok = await CheckTriggersAndFunctionCurrentOnConnAsync(conn, null, ct).ConfigureAwait(false);
+        }
+        catch (PostgresException ex) when (ex.SqlState is "42501" or "42P01")
+        {
+            ok = false;
+        }
+
+        await SetTriggerHealthAsync(ok, ct).ConfigureAwait(false);
         return ok;
     }
 
-    private async Task<bool> CheckTriggersOnConnAsync(NpgsqlConnection conn, CancellationToken ct)
-        => await ScalarAsync(conn, null, """
+    private async Task SetTriggerHealthAsync(bool ok, CancellationToken ct)
+    {
+        await _initGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _triggersHealthy = ok;
+            _failureReason = ok ? null : "seat_erasure_triggers_missing";
+        }
+        finally { _initGate.Release(); }
+    }
+
+    private Task<bool> CheckTriggersOnConnAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, CancellationToken ct)
+        => ScalarAsync(conn, tx, """
             SELECT COUNT(*) = @expected
             FROM pg_trigger t
             INNER JOIN pg_class c ON c.oid = t.tgrelid
@@ -605,7 +800,27 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             ("expected", GuardedTables.Count),
             ("s", _schema),
             ("tables", GuardedTables.ToArray()),
-            ("trg", GuardTriggerName)).ConfigureAwait(false) is true;
+            ("trg", GuardTriggerName)).ContinueWith(t => t.GetAwaiter().GetResult() is true, TaskContinuationOptions.ExecuteSynchronously);
+
+    private async Task<bool> CheckTriggersAndFunctionCurrentOnConnAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, CancellationToken ct)
+    {
+        if (!await CheckTriggersOnConnAsync(conn, tx, ct).ConfigureAwait(false))
+            return false;
+
+        return await ScalarAsync(conn, tx, """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_proc p
+                INNER JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = @s
+                  AND p.proname = @fn
+                  AND p.prosrc LIKE @ver
+            );
+            """, ct,
+            ("s", _schema),
+            ("fn", GuardFunctionName),
+            ("ver", $"%{GuardFunctionVersionMarker}%")).ConfigureAwait(false) is true;
+    }
 
     private async Task<bool> TablesReadyAsync(NpgsqlConnection conn, CancellationToken ct)
         => await ScalarAsync(conn, null, """
@@ -634,60 +849,127 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         finally { try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { } }
     }
 
+    private void EnsureReadyForRequest()
+    {
+        if (!_initialized || !_triggersHealthy)
+            throw new SeatBusyException(_failureReason ?? "Seat erasure store is not initialized or triggers are unavailable.");
+    }
+
     public async Task ReserveOwnerAsync(
-        string instanceId, string rootId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct)
+        string instanceId, string rootId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct,
+        string? parentId = null,
+        Func<DbConnection?, DbTransaction?, CancellationToken, Task>? onReservedInTx = null)
     {
         if (string.IsNullOrWhiteSpace(instanceId) || string.IsNullOrWhiteSpace(rootId)
             || string.IsNullOrWhiteSpace(pool) || string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(seatId))
             throw new SeatOwnerConflictException("Ownership identifiers must be non-empty.");
 
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        EnsureReadyForRequest();
         var seatHash = SeatErasureKeys.ComputeSeatHash(pool, tenantId, seatId);
         var lockKey = SeatErasureKeys.ComputeAdvisoryLockKey(pool, tenantId, seatId);
         var now = _time.GetUtcNow().UtcDateTime;
+        var isChild = !string.Equals(instanceId, rootId, StringComparison.Ordinal) || !string.IsNullOrWhiteSpace(parentId);
+        var triggersFailed = false;
 
-        await RunTimedTxAsync(timeout, ct, async (conn, tx, opCt) =>
+        try
         {
-            await ExecAsync(conn, tx, $"SET LOCAL lock_timeout = '{ClampMs(timeout)}ms'; SELECT pg_advisory_xact_lock_shared(@k);", opCt, ("k", lockKey))
-                .ConfigureAwait(false);
-
-            if (await ScalarAsync(conn, tx, $"SELECT EXISTS (SELECT 1 FROM {_erasuresTable} WHERE entry_key = @k AND expires_at > @now);", opCt,
-                    ("k", SeatErasureKeys.SeatMarkKey(seatHash)), ("now", now)).ConfigureAwait(false) is true)
-                throw new SeatErasedException("Seat erasure mark is active.");
-
-            await using (var checkCmd = BuildCmd(conn, tx, $"""
-                SELECT root_id, pool, tenant_id, seat_id, erased_at
-                FROM {_ownersTable}
-                WHERE instance_id = @id
-                FOR UPDATE;
-                """, ("id", instanceId)))
-            await using (var r = await checkCmd.ExecuteReaderAsync(opCt).ConfigureAwait(false))
+            await RunTimedTxAsync(timeout, ct, async (conn, tx, opCt) =>
             {
-                if (await r.ReadAsync(opCt).ConfigureAwait(false))
-                {
-                    var curRoot = r.GetString(0);
-                    var curPool = r.GetString(1);
-                    var curTenant = r.IsDBNull(2) ? null : r.GetString(2);
-                    var curSeat = r.IsDBNull(3) ? null : r.GetString(3);
-                    var erasedAtNull = r.IsDBNull(4);
-                    if (!erasedAtNull)
-                        throw new SeatErasedException("Instance owner row is erased.");
-                    if (!string.Equals(curRoot, rootId, StringComparison.Ordinal)
-                        || !string.Equals(curPool, pool, StringComparison.Ordinal)
-                        || !string.Equals(curTenant, tenantId, StringComparison.Ordinal)
-                        || !string.Equals(curSeat, seatId, StringComparison.Ordinal))
-                        throw new SeatOwnerConflictException("Existing owner row does not match caller.");
-                    return;
-                }
-            }
+                await ExecAsync(conn, tx, $"SET LOCAL lock_timeout = '{ClampMs(timeout)}ms'; SELECT pg_advisory_xact_lock_shared(@k);", opCt, ("k", lockKey))
+                    .ConfigureAwait(false);
 
-            await ExecAsync(conn, tx, $"""
-                INSERT INTO {_ownersTable} (instance_id, root_id, pool, tenant_id, seat_id, seat_hash, created_at)
-                VALUES (@id, @rootId, @pool, @tenant, @seat, @hash, @now);
-                """, opCt,
-                ("id", instanceId), ("rootId", rootId), ("pool", pool), ("tenant", tenantId), ("seat", seatId), ("hash", seatHash), ("now", now))
-                .ConfigureAwait(false);
-        }).ConfigureAwait(false);
+                if (!await CheckTriggersOnConnAsync(conn, tx, opCt).ConfigureAwait(false))
+                {
+                    triggersFailed = true;
+                    throw new SeatBusyException("One or more seat-erasure database triggers are missing or disabled.");
+                }
+
+                if (await ScalarAsync(conn, tx, $"SELECT EXISTS (SELECT 1 FROM {_erasuresTable} WHERE entry_key = @k AND expires_at > @now);", opCt,
+                        ("k", SeatErasureKeys.SeatMarkKey(seatHash)), ("now", now)).ConfigureAwait(false) is true)
+                    throw new SeatErasedException("Seat erasure mark is active.");
+
+                if (isChild)
+                {
+                    var ancestors = new HashSet<string>(StringComparer.Ordinal) { rootId };
+                    if (!string.IsNullOrWhiteSpace(parentId)) ancestors.Add(parentId);
+                    var orderedAncestors = ancestors.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+                    var foundAncestors = 0;
+                    await using (var ancCmd = BuildCmd(conn, tx, $"""
+                        SELECT instance_id, pool, tenant_id, seat_id, erased_at
+                        FROM {_ownersTable}
+                        WHERE instance_id = ANY(@anc)
+                        ORDER BY instance_id
+                        FOR SHARE;
+                        """, ("anc", orderedAncestors)))
+                    await using (var ar = await ancCmd.ExecuteReaderAsync(opCt).ConfigureAwait(false))
+                    {
+                        while (await ar.ReadAsync(opCt).ConfigureAwait(false))
+                        {
+                            foundAncestors++;
+                            var ancPool = ar.GetString(1);
+                            var ancTenant = ar.IsDBNull(2) ? null : ar.GetString(2);
+                            var ancSeat = ar.IsDBNull(3) ? null : ar.GetString(3);
+                            var ancErasedNull = ar.IsDBNull(4);
+                            if (!ancErasedNull)
+                                throw new SeatErasedException("Parent or root owner row is erased.");
+                            if (!string.Equals(ancPool, pool, StringComparison.Ordinal)
+                                || !string.Equals(ancTenant, tenantId, StringComparison.Ordinal)
+                                || !string.Equals(ancSeat, seatId, StringComparison.Ordinal))
+                                throw new SeatOwnerConflictException("Parent or root owner row does not match caller.");
+                        }
+                    }
+
+                    if (foundAncestors != orderedAncestors.Length)
+                        throw new SeatOwnerConflictException("Parent or root owner row is missing.");
+                }
+
+                var exists = false;
+                await using (var checkCmd = BuildCmd(conn, tx, $"""
+                    SELECT root_id, pool, tenant_id, seat_id, erased_at
+                    FROM {_ownersTable}
+                    WHERE instance_id = @id
+                    FOR UPDATE;
+                    """, ("id", instanceId)))
+                await using (var r = await checkCmd.ExecuteReaderAsync(opCt).ConfigureAwait(false))
+                {
+                    if (await r.ReadAsync(opCt).ConfigureAwait(false))
+                    {
+                        exists = true;
+                        var curRoot = r.GetString(0);
+                        var curPool = r.GetString(1);
+                        var curTenant = r.IsDBNull(2) ? null : r.GetString(2);
+                        var curSeat = r.IsDBNull(3) ? null : r.GetString(3);
+                        var erasedAtNull = r.IsDBNull(4);
+                        if (!erasedAtNull)
+                            throw new SeatErasedException("Instance owner row is erased.");
+                        if (!string.Equals(curRoot, rootId, StringComparison.Ordinal)
+                            || !string.Equals(curPool, pool, StringComparison.Ordinal)
+                            || !string.Equals(curTenant, tenantId, StringComparison.Ordinal)
+                            || !string.Equals(curSeat, seatId, StringComparison.Ordinal))
+                            throw new SeatOwnerConflictException("Existing owner row does not match caller.");
+                    }
+                }
+
+                if (!exists)
+                {
+                    await ExecAsync(conn, tx, $"""
+                        INSERT INTO {_ownersTable} (instance_id, root_id, pool, tenant_id, seat_id, seat_hash, created_at)
+                        VALUES (@id, @rootId, @pool, @tenant, @seat, @hash, @now);
+                        """, opCt,
+                        ("id", instanceId), ("rootId", rootId), ("pool", pool), ("tenant", tenantId), ("seat", seatId), ("hash", seatHash), ("now", now))
+                        .ConfigureAwait(false);
+                }
+
+                if (onReservedInTx is not null)
+                    await onReservedInTx(conn, tx, opCt).ConfigureAwait(false);
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (triggersFailed)
+                await SetTriggerHealthAsync(false, CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     public Task<string?> TryGetRootIdAsync(string instanceId, CancellationToken ct)
@@ -704,9 +986,37 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             || string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(seatId))
             throw new SeatOwnerConflictException("Child cleanup identifiers must be non-empty.");
 
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        EnsureReadyForRequest();
+        var leases = WorkflowRunClaimContext.CurrentLeases;
         await RunTimedTxAsync(timeout, ct, async (conn, tx, opCt) =>
         {
+            // Canonical lock order: claims -> instances -> bookmarks -> owners.
+            if (leases.Count > 0)
+                await PostgresRunClaimFence.VerifyInTransactionAsync(conn, tx, leases, opCt).ConfigureAwait(false);
+
+            await using (var instCmd = BuildCmd(conn, tx, $"""
+                SELECT "ParentWorkflowInstanceId", "DefinitionId", "Data"
+                FROM {_instancesTable}
+                WHERE "Id" = @id
+                FOR UPDATE;
+                """, ("id", childId)))
+            await using (var r = await instCmd.ExecuteReaderAsync(opCt).ConfigureAwait(false))
+            {
+                if (await r.ReadAsync(opCt).ConfigureAwait(false))
+                {
+                    var curParent = r.IsDBNull(0) ? null : r.GetString(0);
+                    var curDef = r.IsDBNull(1) ? null : r.GetString(1);
+                    var data = r.IsDBNull(2) ? null : r.GetString(2);
+                    if (!string.Equals(curParent, parentId, StringComparison.Ordinal)
+                        || !string.Equals(curDef, expectedDefinitionId, StringComparison.Ordinal))
+                        throw new SeatOwnerConflictException("Child instance parent or definition does not match.");
+                    if (!SeatErasureErrors.IsHalfStartedInstanceData(data))
+                        throw new SeatOwnerConflictException("Child instance already saved its first step.");
+                }
+            }
+
+            var bmIds = await LockBookmarkIdsAsync(conn, tx, new[] { childId }, opCt).ConfigureAwait(false);
+
             await using (var ownerCmd = BuildCmd(conn, tx, $"""
                 SELECT root_id, pool, tenant_id, seat_id, erased_at
                 FROM {_ownersTable}
@@ -726,25 +1036,9 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                     throw new SeatOwnerConflictException("Child instance owner does not match.");
             }
 
-            await using (var instCmd = BuildCmd(conn, tx, $"""
-                SELECT "ParentWorkflowInstanceId", "DefinitionId"
-                FROM {_instancesTable}
-                WHERE "Id" = @id
-                FOR UPDATE;
-                """, ("id", childId)))
-            await using (var r = await instCmd.ExecuteReaderAsync(opCt).ConfigureAwait(false))
-            {
-                if (await r.ReadAsync(opCt).ConfigureAwait(false))
-                {
-                    var curParent = r.IsDBNull(0) ? null : r.GetString(0);
-                    var curDef = r.IsDBNull(1) ? null : r.GetString(1);
-                    if (!string.Equals(curParent, parentId, StringComparison.Ordinal)
-                        || !string.Equals(curDef, expectedDefinitionId, StringComparison.Ordinal))
-                        throw new SeatOwnerConflictException("Child instance parent or definition does not match.");
-                }
-            }
-
-            await DeleteTablesInTxAsync(conn, tx, new[] { childId }, deleteClaimRows: true, deleteOwnerRows: false, opCt).ConfigureAwait(false);
+            await DeleteTablesLockedInTxAsync(
+                conn, tx, new[] { childId }, bmIds,
+                deleteClaimRows: true, deleteOwnerRows: false, preserveErasedOwners: false, opCt).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
 
@@ -766,7 +1060,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     public async Task AcquireAndReleaseExclusiveSeatBarrierAsync(
         string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        EnsureReadyForRequest();
         var lockKey = SeatErasureKeys.ComputeAdvisoryLockKey(pool, tenantId, seatId);
         await RunTimedTxAsync(timeout, ct, (conn, tx, opCt) =>
             ExecAsync(conn, tx, $"SET LOCAL lock_timeout = '{ClampMs(timeout)}ms'; SELECT pg_advisory_xact_lock(@k);", opCt, ("k", lockKey)))
@@ -776,7 +1070,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     public async Task<IReadOnlyList<string>> MarkSeatOwnersErasedAndListIdsAsync(
         string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        EnsureReadyForRequest();
         var hash = SeatErasureKeys.ComputeSeatHash(pool, tenantId, seatId);
         var now = _time.GetUtcNow().UtcDateTime;
         var ids = new List<string>();
@@ -784,8 +1078,6 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         await RunTimedTxAsync(timeout, ct, async (conn, tx, opCt) =>
         {
             await ExecAsync(conn, tx, $"SET LOCAL lock_timeout = '{ClampMs(timeout)}ms';", opCt).ConfigureAwait(false);
-            // Lock all owner rows for this seat in ascending id order (waiting for any in-flight
-            // trigger FOR SHARE holders to commit) and set erased_at to now (moving the 24h window).
             await using var cmd = BuildCmd(conn, tx, $"""
                 WITH locked AS (
                     SELECT instance_id
@@ -811,10 +1103,11 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
 
     public async Task<long> DeleteInstancesByIdsAsync(
         IReadOnlyCollection<string> instanceIds, bool deleteClaimRows, bool deleteOwnerRows,
-        CancellationToken ct, IServiceProvider? services = null)
+        CancellationToken ct, IServiceProvider? services = null,
+        bool preserveErasedOwners = false, IList<string>? deletedBookmarkIds = null)
     {
         if (instanceIds.Count == 0) return 0;
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        EnsureReadyForRequest();
         var ids = instanceIds.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
         var leases = WorkflowRunClaimContext.CurrentLeases;
 
@@ -823,25 +1116,88 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
         try
         {
+            // Canonical lock order: claims -> instances -> bookmarks -> owners.
             if (!deleteClaimRows && leases.Count > 0)
                 await PostgresRunClaimFence.VerifyInTransactionAsync(conn, tx, leases, ct).ConfigureAwait(false);
 
-            var deleted = await DeleteTablesInTxAsync(conn, tx, ids, deleteClaimRows, deleteOwnerRows, ct).ConfigureAwait(false);
+            await ExecAsync(conn, tx, $"""
+                SELECT "Id" FROM {_instancesTable} WHERE "Id" = ANY(@ids) ORDER BY "Id" FOR UPDATE;
+                """, ct, ("ids", ids)).ConfigureAwait(false);
+
+            var bmIds = await LockBookmarkIdsAsync(conn, tx, ids, ct).ConfigureAwait(false);
+            if (deletedBookmarkIds is not null)
+                foreach (var b in bmIds) deletedBookmarkIds.Add(b);
+
+            if (deleteOwnerRows)
+            {
+                await using var ownerCmd = BuildCmd(conn, tx, $"""
+                    SELECT instance_id, erased_at
+                    FROM {_ownersTable}
+                    WHERE instance_id = ANY(@ids)
+                    ORDER BY instance_id
+                    FOR UPDATE;
+                    """, ("ids", ids));
+                await using var or = await ownerCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await or.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    if (preserveErasedOwners && !or.IsDBNull(1))
+                        throw new SeatErasedException("Instance owner row is erased; leaving run to seat eraser.");
+                }
+            }
+
+            var deleted = await DeleteTablesLockedInTxAsync(
+                conn, tx, ids, bmIds, deleteClaimRows, deleteOwnerRows, preserveErasedOwners, ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
             return deleted;
+        }
+        catch (PostgresException ex) when (ex.SqlState is "42501" or "42P01" or "55P03" or "40P01" or "40001")
+        {
+            try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            throw new SeatBusyException("PostgreSQL delete could not complete cleanly.", ex);
         }
         catch { try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { } throw; }
     }
 
-    private async Task<long> DeleteTablesInTxAsync(
-        NpgsqlConnection conn, NpgsqlTransaction tx, string[] ids, bool deleteClaimRows, bool deleteOwnerRows, CancellationToken ct)
+    private async Task<string[]> LockBookmarkIdsAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, string[] instanceIds, CancellationToken ct)
     {
-        // Delete queue items attached directly or via one of the run's bookmarks BEFORE deleting bookmarks.
+        var bmIds = new List<string>();
+        await using var cmd = BuildCmd(conn, tx, $"""
+            SELECT "Id"
+            FROM {_bookmarksTable}
+            WHERE "WorkflowInstanceId" = ANY(@ids)
+            ORDER BY "Id"
+            FOR UPDATE;
+            """, ("ids", instanceIds));
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+            bmIds.Add(r.GetString(0));
+        return bmIds.ToArray();
+    }
+
+    private async Task<long> DeleteTablesLockedInTxAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, string[] ids, string[] bmIds,
+        bool deleteClaimRows, bool deleteOwnerRows, bool preserveErasedOwners, CancellationToken ct)
+    {
+        // Delete queue items attached directly or via one of the run's bookmarks, and verify none
+        // remain in this same transaction BEFORE deleting the bookmarks.
         await ExecAsync(conn, tx, $"""
             DELETE FROM {_bookmarkQueueItemsTable}
             WHERE "WorkflowInstanceId" = ANY(@ids)
-               OR "BookmarkId" IN (SELECT "Id" FROM {_bookmarksTable} WHERE "WorkflowInstanceId" = ANY(@ids));
-            """, ct, ("ids", ids)).ConfigureAwait(false);
+               OR (cardinality(@bmIds::text[]) > 0 AND "BookmarkId" = ANY(@bmIds));
+            """, ct, ("ids", ids), ("bmIds", bmIds)).ConfigureAwait(false);
+
+        if (await ScalarAsync(conn, tx, $"""
+            SELECT EXISTS (
+                SELECT 1 FROM {_bookmarkQueueItemsTable}
+                WHERE "WorkflowInstanceId" = ANY(@ids)
+                   OR (cardinality(@bmIds::text[]) > 0 AND "BookmarkId" = ANY(@bmIds))
+            );
+            """, ct, ("ids", ids), ("bmIds", bmIds)).ConfigureAwait(false) is true)
+        {
+            throw new SeatBusyException("Bookmark queue items remained before bookmark deletion.");
+        }
+
         await ExecAsync(conn, tx, $"""DELETE FROM {_bookmarksTable} WHERE "WorkflowInstanceId" = ANY(@ids);""", ct, ("ids", ids)).ConfigureAwait(false);
         await ExecAsync(conn, tx, $"""DELETE FROM {_inboxMessagesTable} WHERE "WorkflowInstanceId" = ANY(@ids);""", ct, ("ids", ids)).ConfigureAwait(false);
         await ExecAsync(conn, tx, $"""DELETE FROM {_activityRecordsTable} WHERE "WorkflowInstanceId" = ANY(@ids);""", ct, ("ids", ids)).ConfigureAwait(false);
@@ -861,21 +1217,31 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         }
 
         if (deleteOwnerRows)
-            await ExecAsync(conn, tx, $"DELETE FROM {_ownersTable} WHERE instance_id = ANY(@ids);", ct, ("ids", ids)).ConfigureAwait(false);
+        {
+            var ownerSql = preserveErasedOwners
+                ? $"DELETE FROM {_ownersTable} WHERE instance_id = ANY(@ids) AND erased_at IS NULL;"
+                : $"DELETE FROM {_ownersTable} WHERE instance_id = ANY(@ids);";
+            await ExecAsync(conn, tx, ownerSql, ct, ("ids", ids)).ConfigureAwait(false);
+        }
 
         return deleted;
     }
 
-    public Task<bool> AnyInstanceRowsExistAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct, IServiceProvider? services = null)
+    public Task<bool> AnyInstanceRowsExistAsync(
+        IReadOnlyCollection<string> instanceIds, CancellationToken ct, IServiceProvider? services = null,
+        IReadOnlyCollection<string>? bookmarkIds = null)
         => instanceIds.Count == 0 ? Task.FromResult(false) : WithConnAsync(async conn => await ScalarAsync(conn, null, $"""
             SELECT EXISTS (SELECT 1 FROM {_instancesTable} WHERE "Id" = ANY(@ids))
                 OR EXISTS (SELECT 1 FROM {_bookmarksTable} WHERE "WorkflowInstanceId" = ANY(@ids))
-                OR EXISTS (SELECT 1 FROM {_bookmarkQueueItemsTable} WHERE "WorkflowInstanceId" = ANY(@ids))
+                OR EXISTS (SELECT 1 FROM {_bookmarkQueueItemsTable} WHERE "WorkflowInstanceId" = ANY(@ids)
+                    OR (cardinality(@bmIds::text[]) > 0 AND "BookmarkId" = ANY(@bmIds)))
                 OR EXISTS (SELECT 1 FROM {_inboxMessagesTable} WHERE "WorkflowInstanceId" = ANY(@ids))
                 OR EXISTS (SELECT 1 FROM {_activityRecordsTable} WHERE "WorkflowInstanceId" = ANY(@ids))
                 OR EXISTS (SELECT 1 FROM {_executionLogsTable} WHERE "WorkflowInstanceId" = ANY(@ids))
                 OR EXISTS (SELECT 1 FROM {_claimsTable} WHERE instance_id = ANY(@ids));
-            """, ct, ("ids", instanceIds.ToArray())).ConfigureAwait(false) is true, ct);
+            """, ct,
+            ("ids", instanceIds.ToArray()),
+            ("bmIds", bookmarkIds?.ToArray() ?? Array.Empty<string>())).ConfigureAwait(false) is true, ct);
 
     public Task ClearErasedOwnerIdentifiersAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
         => instanceIds.Count == 0 ? Task.CompletedTask : WithConnAsync(conn => ExecAsync(conn, null,
@@ -885,7 +1251,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     public async Task<int> RunSecondPassBatchAsync(
         string pool, DateTimeOffset erasedBefore, int limit, CancellationToken ct, IServiceProvider? services = null)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        EnsureReadyForRequest();
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
@@ -909,7 +1275,11 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                 return 0;
             }
 
-            await DeleteTablesInTxAsync(conn, tx, ids.ToArray(), deleteClaimRows: true, deleteOwnerRows: true, ct).ConfigureAwait(false);
+            var idArr = ids.ToArray();
+            var bmIds = await LockBookmarkIdsAsync(conn, tx, idArr, ct).ConfigureAwait(false);
+            await DeleteTablesLockedInTxAsync(
+                conn, tx, idArr, bmIds,
+                deleteClaimRows: true, deleteOwnerRows: true, preserveErasedOwners: false, ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
             return ids.Count;
         }
@@ -935,10 +1305,17 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
 
     private async Task<T> WithConnAsync<T>(Func<NpgsqlConnection, Task<T>> work, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        EnsureReadyForRequest();
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        return await work(conn).ConfigureAwait(false);
+        try
+        {
+            return await work(conn).ConfigureAwait(false);
+        }
+        catch (PostgresException ex) when (ex.SqlState is "42501" or "42P01" or "55P03" or "40P01" or "40001")
+        {
+            throw new SeatBusyException("PostgreSQL seat operation could not complete.", ex);
+        }
     }
 
     private async Task RunTimedTxAsync(TimeSpan timeout, CancellationToken ct, Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task> work)
@@ -957,10 +1334,10 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             await work(conn, tx, opCt).ConfigureAwait(false);
             await tx.CommitAsync(opCt).ConfigureAwait(false);
         }
-        catch (PostgresException ex) when (ex.SqlState == "55P03")
+        catch (PostgresException ex) when (ex.SqlState is "55P03" or "40P01" or "40001" or "42501" or "42P01")
         {
             try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
-            throw new SeatBusyException("Timed out waiting for PostgreSQL transaction lock.", ex);
+            throw new SeatBusyException("PostgreSQL transaction could not complete.", ex);
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && deadlineCts.IsCancellationRequested)
         {

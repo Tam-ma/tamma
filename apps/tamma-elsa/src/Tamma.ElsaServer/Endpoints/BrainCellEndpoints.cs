@@ -147,7 +147,7 @@ public static class BrainCellEndpoints
         group.MapGet("/manifest", (BrainFlowStoreState flows) => Results.Ok(BrainReleaseManifest.For(options, flows)));
 
         // Readiness probe for the cell orchestrator; carries no secrets.
-        group.MapGet("/health", Health);
+        group.MapGet("/health", HealthAsync);
 
         var signed = group.MapGroup(string.Empty).AddEndpointFilter<BrainCellAuthFilter>();
         signed.MapPost("/workflows/start", Start);
@@ -166,6 +166,22 @@ public static class BrainCellEndpoints
         signed.MapPost("/workflows/evaluate", Evaluate);
         signed.MapPost("/orc/decide", OrcDecide);
         return app;
+    }
+
+    /// <summary>
+    /// Live readiness check used by <c>GET /internal/brain/v1/health</c>: verifies database triggers
+    /// on every probe when seat erasure is configured so health never stays on a stale cached state.
+    /// </summary>
+    public static async Task<IResult> HealthAsync(
+        BrainCellOptions options,
+        BrainFlowStoreState flows,
+        Tamma.ElsaServer.WorkflowSeedReadiness seeding,
+        ISeatErasureStore? seatErasureStore = null,
+        CancellationToken ct = default)
+    {
+        if (options.Enabled && seeding.IsReady && seatErasureStore is { IsReady: true })
+            await seatErasureStore.VerifyTriggersEnabledAsync(ct).ConfigureAwait(false);
+        return Health(options, flows, seeding, seatErasureStore);
     }
 
     /// <summary>

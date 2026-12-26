@@ -1,6 +1,7 @@
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Filters;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.BrainCell;
@@ -62,8 +63,12 @@ public sealed class BrainCellSeatEraser(
                 return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
 
             var brainDefs = await LoadBrainDefinitionIdsAsync(sp, deadlineCt).ConfigureAwait(false);
-            if (await seatStore.CountUnownedBrainInstancesAsync(brainDefs, deadlineCt, sp).ConfigureAwait(false) > 0)
+            var unownedCount = await seatStore.CountUnownedBrainInstancesAsync(brainDefs, deadlineCt, sp).ConfigureAwait(false);
+            if (unownedCount > 0)
+            {
+                logger.LogWarning("Seat erase deferred: {Count} Brain workflow instance(s) have no owner row.", unownedCount);
                 return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+            }
 
             // (a) Commit the short-lived hashed erasure mark before the barrier.
             await seatStore.MarkSeatErasedAsync(
@@ -84,18 +89,23 @@ public sealed class BrainCellSeatEraser(
             var instanceIds = await seatStore.MarkSeatOwnersErasedAndListIdsAsync(
                 poolWire, caller.TenantId, caller.SeatId, remaining, deadlineCt).ConfigureAwait(false);
 
-            // (d) Delete across all per-instance tables (claims included) in fixed batches.
+            // (d) Delete across all per-instance tables (claims included) in fixed batches,
+            // capturing each batch's bookmark ids before deletion so step (e) verifies bookmark-only queue items too.
             long deleted = 0;
+            var batchBookmarks = new List<(string[] Batch, List<string> BookmarkIds)>();
             foreach (var batch in instanceIds.Chunk(BatchSize))
             {
+                var bmIds = new List<string>();
                 deleted += await seatStore.DeleteInstancesByIdsAsync(
-                    batch, deleteClaimRows: true, deleteOwnerRows: false, deadlineCt, sp).ConfigureAwait(false);
+                    batch, deleteClaimRows: true, deleteOwnerRows: false, deadlineCt, sp,
+                    preserveErasedOwners: false, deletedBookmarkIds: bmIds).ConfigureAwait(false);
+                batchBookmarks.Add((batch, bmIds));
             }
 
-            // (e) Verify by instance id that nothing remains in any table (claims included).
-            foreach (var batch in instanceIds.Chunk(BatchSize))
+            // (e) Verify by instance id (and bookmark ids) that nothing remains in any table (claims included).
+            foreach (var (batch, bmIds) in batchBookmarks)
             {
-                if (await seatStore.AnyInstanceRowsExistAsync(batch, deadlineCt, sp).ConfigureAwait(false))
+                if (await seatStore.AnyInstanceRowsExistAsync(batch, deadlineCt, sp, bmIds).ConfigureAwait(false))
                     return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
             }
 
@@ -108,6 +118,10 @@ public sealed class BrainCellSeatEraser(
             return BrainCellResult<EraseSeatResponse>.Success(new EraseSeatResponse { Deleted = deleted });
         }
         catch (SeatBusyException)
+        {
+            return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsRetryableDbConflict(ex))
         {
             return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
         }
@@ -247,4 +261,13 @@ public sealed class BrainCellSeatErasureMaintenanceService(
         await seatStore.PruneExpiredMarksAsync(ct).ConfigureAwait(false);
         return removed;
     }
+}
+
+/// <summary>Live health check verifying seat-erasure schema readiness and enabled database triggers.</summary>
+public sealed class SeatErasureHealthCheck(ISeatErasureStore seatStore) : IHealthCheck
+{
+    public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
+        => seatStore.IsReady && await seatStore.VerifyTriggersEnabledAsync(cancellationToken).ConfigureAwait(false)
+            ? HealthCheckResult.Healthy()
+            : HealthCheckResult.Unhealthy(seatStore.FailureReason ?? "Seat erasure schema or triggers are not ready.");
 }

@@ -521,7 +521,7 @@ public sealed class DesktopCellRetentionService(
             if (seatStore is not null)
             {
                 return await seatStore.DeleteInstancesByIdsAsync(
-                    ids, deleteClaimRows: false, deleteOwnerRows: true, effectiveCt, sp).ConfigureAwait(false);
+                    ids, deleteClaimRows: false, deleteOwnerRows: true, effectiveCt, sp, preserveErasedOwners: true).ConfigureAwait(false);
             }
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();

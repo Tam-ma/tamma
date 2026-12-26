@@ -484,14 +484,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     private async Task ReserveOwnerOrThrowAsync(
-        string instanceId, string rootId, string? tenantId, string? seatId, CancellationToken ct)
+        string instanceId, string rootId, string? tenantId, string? seatId, CancellationToken ct, string? parentId = null)
     {
         if (_seatErasureStore is null)
             throw new InvalidOperationException("Brain cell requires a configured ISeatErasureStore before writing runs.");
         if (string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(seatId))
-            throw new SeatErasedException("Caller tenant and seat are required.");
+            throw new InvalidOperationException("Owner tenant and seat properties are required.");
         await _seatErasureStore.ReserveOwnerAsync(
-            instanceId, rootId, _options.Pool.ToWire(), tenantId, seatId, SeatLockTimeout, ct).ConfigureAwait(false);
+            instanceId, rootId, _options.Pool.ToWire(), tenantId, seatId, SeatLockTimeout, ct, parentId: parentId).ConfigureAwait(false);
     }
 
     private async Task<string> ResolveRootIdForChildAsync(string parentId, CancellationToken ct)
@@ -781,10 +781,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
         }
         catch (Exception ex) when (SeatErasureErrors.IsSeatBusy(ex))
-        {
-            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
-        }
-        catch (TimeoutException)
         {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         }
@@ -2995,7 +2991,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 {
                     var rootId = await ResolveRootIdForChildAsync(parentState.Id, ct).ConfigureAwait(false);
                     await ReserveOwnerOrThrowAsync(
-                        childId, rootId, PropString(parentState, PropTenant), PropString(parentState, PropSeat), ct).ConfigureAwait(false);
+                        childId, rootId, PropString(parentState, PropTenant), PropString(parentState, PropSeat), ct, parentId: parentState.Id).ConfigureAwait(false);
                     var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
                     await childClient.CreateAndRunInstanceAsync(ChildRequestOf(parentState, child, definitionId), ct).ConfigureAwait(false);
                     childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
@@ -3250,7 +3246,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 request.Properties![PropDepth] = (DepthOf(parentState.Properties) + 1).ToString(CultureInfo.InvariantCulture);
                 var rootId = await ResolveRootIdForChildAsync(parentState.Id, ct).ConfigureAwait(false);
                 await ReserveOwnerOrThrowAsync(
-                    childId, rootId, PropString(parentState, PropTenant), PropString(parentState, PropSeat), ct).ConfigureAwait(false);
+                    childId, rootId, PropString(parentState, PropTenant), PropString(parentState, PropSeat), ct, parentId: parentState.Id).ConfigureAwait(false);
                 var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
                 await childClient.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
                 var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);

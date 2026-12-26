@@ -135,12 +135,13 @@ builder.Services.AddSingleton(runClaimFence);
 
 // Per-run ownership ("Elsa"."tamma_brain_run_owners") and short-lived hashed erasure marks
 // ("Elsa"."tamma_brain_seat_erasures") — registered only when the Brain cell is enabled.
-Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore? seatErasureStore = null;
 if (brainCell.Enabled)
 {
-    seatErasureStore = new Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore(connectionString);
-    builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.ISeatErasureStore>(seatErasureStore);
-    builder.Services.AddSingleton(seatErasureStore);
+    builder.Services.AddSingleton(sp => new Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore(
+        connectionString,
+        logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore>>()));
+    builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.ISeatErasureStore>(
+        sp => sp.GetRequiredService<Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore>());
     builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellSeatErasureMaintenanceService>();
 }
 
@@ -724,12 +725,7 @@ var healthChecks = builder.Services.AddHealthChecks()
                 runClaimFence.FailureReason ?? "Claim fence schema is not initialized."));
 if (brainCell.Enabled)
 {
-    healthChecks.AddAsyncCheck("seat-erasure", async ct =>
-        seatErasureStore is { IsReady: true }
-        && await seatErasureStore.VerifyTriggersEnabledAsync(ct).ConfigureAwait(false)
-            ? Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy()
-            : Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(
-                seatErasureStore?.FailureReason ?? "Seat erasure schema or triggers are not ready."));
+    healthChecks.AddTypeActivatedCheck<Tamma.ElsaServer.BrainCell.SeatErasureHealthCheck>("seat-erasure");
 }
 
 // Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)
