@@ -1,4 +1,6 @@
 using System.Text.Json.Nodes;
+using Elsa.Workflows;
+using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
 
 namespace Tamma.ElsaServer.BrainCell;
@@ -39,6 +41,27 @@ public static class StageOutputs
         return types
             .Select(type => ByPrepareActivity.TryGetValue(type, out var of) ? of(stage) : null)
             .FirstOrDefault(outputs => outputs is not null);
+    }
+
+    /// <summary>True when <paramref name="outputs"/> requests <c>action_outcome</c>.</summary>
+    public static bool RequestsActionOutcome(IReadOnlyList<StageOutput>? outputs)
+        => outputs is not null && outputs.Any(o => string.Equals(o.Field, ActionDone.Field, StringComparison.Ordinal));
+
+    /// <summary>Clears the active step's <see cref="DesktopStepMailbox.StepRequestsActionOutcomeProperty"/> marker.</summary>
+    public static void ClearStepRequestsActionOutcome(ActivityExecutionContext context)
+        => context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepRequestsActionOutcomeProperty);
+
+    /// <summary>Records on the workflow instance that step <paramref name="stageId"/> asks for <c>action_outcome</c>, if its requested outputs do.</summary>
+    public static void SetStepRequestsActionOutcome(ActivityExecutionContext context, string stageId, IReadOnlyList<StageOutput>? outputs)
+        => SetStepRequestsActionOutcome(context, stageId, RequestsActionOutcome(outputs));
+
+    /// <summary>Records on the workflow instance that step <paramref name="stageId"/> asks for <c>action_outcome</c>, if it does.</summary>
+    public static void SetStepRequestsActionOutcome(ActivityExecutionContext context, string stageId, bool requestsActionOutcome)
+    {
+        if (requestsActionOutcome)
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.StepRequestsActionOutcomeProperty] = stageId;
+        else
+            ClearStepRequestsActionOutcome(context);
     }
 
     private static string TypeOf(string activity) => "Tamma.BrainCell." + activity;

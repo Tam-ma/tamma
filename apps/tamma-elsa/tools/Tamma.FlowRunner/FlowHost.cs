@@ -83,6 +83,7 @@ public sealed class FlowHost : IAsyncDisposable
         });
         services.AddBrainFlowState(new BrainFlowStoreOptions());
         services.AddSingleton<BrainCellInstanceLocks>();
+        services.AddSingleton<ISeatErasureStore, InMemorySeatErasureStore>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         var provider = services.BuildServiceProvider();
         try

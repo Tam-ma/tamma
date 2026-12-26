@@ -138,7 +138,7 @@ internal static class WorkflowDelayDeadline
     {
         if (state is null || state.Status != WorkflowStatus.Running)
             return null;
-        if (!ElsaBrainCellBridgeService.IsBrainCellRun(state))
+        if (!SeatErasureKeys.IsBrainInstanceId(state.Id))
             return null;
 
         DateTimeOffset? earliest = null;
@@ -183,6 +183,9 @@ public interface IRunClaimFence
     bool IsReady { get; }
     string? FailureReason { get; }
     Task EnsureSchemaAsync(CancellationToken ct = default);
+
+    /// <summary>Waits until startup schema initialization has completed.</summary>
+    Task WaitUntilReadyAsync(CancellationToken ct = default) => Task.CompletedTask;
     Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct);
     Task<BookmarkClaimResult> TryClaimBookmarkAsync(
         string instanceId,
@@ -629,7 +632,15 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
     public DateTimeOffset? NextTryAtOf(string instanceId) => _entries.TryGetValue(instanceId, out var e) ? e.NextTryAt : null;
     public int TriesOf(string instanceId) => _entries.TryGetValue(instanceId, out var e) ? e.Tries : 0;
 
+    internal void RemoveClaimsForTesting(IEnumerable<string> instanceIds)
+    {
+        foreach (var id in instanceIds) _entries.TryRemove(id, out _);
+    }
+
+    internal IReadOnlyCollection<string> ClaimIdsForTesting => _entries.Keys.ToList();
+
     public Task EnsureSchemaAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public Task WaitUntilReadyAsync(CancellationToken ct = default) => Task.CompletedTask;
 
     public Task<IReadOnlySet<string>> FindPendingClaimIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
     {
@@ -1153,6 +1164,9 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
 public sealed class PostgresRunClaimFence : IRunClaimFence
 {
     public const string DefaultSchema = "Elsa";
+    /// <summary>The id of the row the start-up check writes and rolls back. Never a run.</summary>
+    public const string ProbeInstanceId = "__tamma_claim_probe__";
+
     public const string TableName = "tamma_brain_run_claims";
     public const string ReceiptsIndexName = "idx_tamma_brain_run_claims_receipts_v2";
     public const string DueIndexName = "idx_tamma_brain_run_claims_due";
@@ -1169,6 +1183,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _bookmarksTable;
     private readonly string _acquireExistingSql;
     private readonly string _acquireCreateSql;
+    private readonly string _updateExistingClaimSql;
     private readonly string _lockSingleClaimSql;
     private readonly string _deleteBookmarkSql;
     private readonly string _pruneOrphanBookmarksSql;
@@ -1197,10 +1212,12 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _orderedSweepCountSql;
     private readonly string _orderedSweepOffsetSql;
     private readonly SemaphoreSlim _initGate = new(1, 1);
+    private readonly TaskCompletionSource _readyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly bool _allowLazyInit;
     private volatile bool _initialized;
     private volatile string? _failureReason;
 
-    public PostgresRunClaimFence(string connectionString, string schema = DefaultSchema)
+    public PostgresRunClaimFence(string connectionString, string schema = DefaultSchema, bool allowLazyInit = false)
     {
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new ArgumentException("Connection string is required.", nameof(connectionString));
@@ -1209,6 +1226,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
         _connectionString = connectionString;
         _schema = schema;
+        _allowLazyInit = allowLazyInit;
         _qualifiedTable = $"\"{schema}\".\"{TableName}\"";
         _instancesTable = $"\"{schema}\".\"WorkflowInstances\"";
         _bookmarksTable = $"\"{schema}\".\"Bookmarks\"";
@@ -1237,10 +1255,22 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             RETURNING generation, claimed_bookmark_id, claimed_input_json, NOW();
             """;
 
-        // Read clock_timestamp() after acquiring FOR UPDATE so the acceptance time reflects
-        // the exact database instant the claim transaction holds the row lock.
+        // Used after _lockSingleClaimSql has already locked the existing claim row FOR UPDATE.
+        // Preserves updated_at when the workflow instance is already missing (unless creating) so
+        // missing-instance rows continue aging out into tombstone pruning.
+        _updateExistingClaimSql = $"""
+            UPDATE {_qualifiedTable}
+            SET generation = generation + 1,
+                updated_at = CASE
+                    WHEN @createIfMissing OR EXISTS (SELECT 1 FROM {_instancesTable} WHERE "Id" = @id) THEN NOW()
+                    ELSE {_qualifiedTable}.updated_at
+                END
+            WHERE instance_id = @id
+            RETURNING generation, claimed_bookmark_id, claimed_input_json, NOW();
+            """;
+
         _lockSingleClaimSql = $"""
-            SELECT generation, claimed_bookmark_id, claimed_input_json, clock_timestamp()
+            SELECT generation, claimed_bookmark_id, claimed_input_json
             FROM {_qualifiedTable}
             WHERE instance_id = @id
             FOR UPDATE;
@@ -1630,12 +1660,14 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     public string Schema => _schema;
     public bool IsReady => _initialized;
     public string? FailureReason => _failureReason;
+    public Task WaitUntilReadyAsync(CancellationToken ct = default)
+        => _initialized ? Task.CompletedTask : _readyTcs.Task.WaitAsync(ct);
 
     public async Task<IReadOnlySet<string>> FindPendingClaimIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
     {
         if (instanceIds.Count == 0)
             return ImmutableHashSet<string>.Empty;
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_findPendingSql, conn);
@@ -1908,6 +1940,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 await VerifyWriteAccessAsync(conn, ct).ConfigureAwait(false);
                 _failureReason = null;
                 _initialized = true;
+                _readyTcs.TrySetResult();
                 return;
             }
 
@@ -1925,6 +1958,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                     await VerifyWriteAccessAsync(conn, ct).ConfigureAwait(false);
                     _failureReason = null;
                     _initialized = true;
+                    _readyTcs.TrySetResult();
                     return;
                 }
 
@@ -1982,6 +2016,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 await VerifyWriteAccessAsync(conn, ct).ConfigureAwait(false);
                 _failureReason = null;
                 _initialized = true;
+                _readyTcs.TrySetResult();
             }
             finally
             {
@@ -2016,7 +2051,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             await using var cmd = new NpgsqlCommand($"""
                 INSERT INTO {_qualifiedTable}
                     (instance_id, generation, claimed_bookmark_id, claimed_input_json, due_at, accepted_at, next_try_at, tries, updated_at)
-                VALUES ('__tamma_claim_probe__', 1, NULL, NULL, NULL, NULL, NULL, 0, NOW())
+                VALUES ('{ProbeInstanceId}', 1, NULL, NULL, NULL, NULL, NULL, 0, NOW())
                 ON CONFLICT (instance_id) DO UPDATE
                 SET generation = {_qualifiedTable}.generation + 1,
                     due_at = EXCLUDED.due_at,
@@ -2024,7 +2059,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                     next_try_at = EXCLUDED.next_try_at,
                     tries = EXCLUDED.tries,
                     updated_at = NOW();
-                DELETE FROM {_qualifiedTable} WHERE instance_id = '__tamma_claim_probe__';
+                DELETE FROM {_qualifiedTable} WHERE instance_id = '{ProbeInstanceId}';
                 """, conn, tx);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
@@ -2081,21 +2116,63 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
     }
 
+    private Task EnsureReadyForRequestAsync(CancellationToken ct)
+    {
+        if (_initialized) return Task.CompletedTask;
+        if (_allowLazyInit) return EnsureSchemaAsync(ct);
+        throw new InvalidOperationException("Run claim fence is not initialized; call EnsureSchemaAsync at startup.");
+    }
+
     public async Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(createIfMissing ? _acquireCreateSql : _acquireExistingSql, conn);
-        cmd.Parameters.AddWithValue("id", instanceId);
-        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
-            return null;
-        var gen = reader.GetInt64(0);
-        var prevBm = reader.IsDBNull(1) ? null : reader.GetString(1);
-        var prevInput = reader.IsDBNull(2) ? null : reader.GetString(2);
-        var dbNow = reader.GetFieldValue<DateTimeOffset>(3);
-        return new RunClaimAcquisition(gen, prevBm, prevInput, dbNow);
+        await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+        try
+        {
+            // Lock any existing claim row FOR UPDATE BEFORE running the UPDATE / UPSERT so, when a claim
+            // row exists, the BEFORE trigger's owner lock (FOR SHARE) is acquired AFTER the claim row lock
+            // (matching the canonical lock order: claims -> instances -> bookmarks -> owners).
+            bool exists;
+            await using (var lockCmd = new NpgsqlCommand(_lockSingleClaimSql, conn, tx))
+            {
+                lockCmd.Parameters.AddWithValue("id", instanceId);
+                await using var lockReader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                exists = await lockReader.ReadAsync(ct).ConfigureAwait(false);
+            }
+
+            var sql = exists
+                ? _updateExistingClaimSql
+                : createIfMissing
+                    ? _acquireCreateSql
+                    : _acquireExistingSql;
+
+            RunClaimAcquisition? result = null;
+            await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("id", instanceId);
+                if (exists)
+                    cmd.Parameters.AddWithValue("createIfMissing", createIfMissing);
+                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                if (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    var gen = reader.GetInt64(0);
+                    var prevBm = reader.IsDBNull(1) ? null : reader.GetString(1);
+                    var prevInput = reader.IsDBNull(2) ? null : reader.GetString(2);
+                    var dbNow = reader.GetFieldValue<DateTimeOffset>(3);
+                    result = new RunClaimAcquisition(gen, prevBm, prevInput, dbNow);
+                }
+            }
+
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return result;
+        }
+        catch
+        {
+            try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            throw;
+        }
     }
 
     public async Task<BookmarkClaimResult> TryClaimBookmarkAsync(
@@ -2108,7 +2185,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         CancellationToken ct,
         string? acceptedAtInputKey = null)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
@@ -2127,10 +2204,18 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 currentGen = reader.GetInt64(0);
                 existingBm = reader.IsDBNull(1) ? null : reader.GetString(1);
                 existingInput = reader.IsDBNull(2) ? null : reader.GetString(2);
-                dbNow = reader.GetFieldValue<DateTimeOffset>(3);
             }
             if (currentGen != generation)
                 throw new RunClaimLostException(instanceId, generation, currentGen);
+
+            // Read clock_timestamp() in its own statement AFTER FOR UPDATE returns: PostgreSQL
+            // evaluates SELECT target expressions before LockRows blocks on a contended row.
+            await using (var clockCmd = new NpgsqlCommand("SELECT clock_timestamp();", conn, tx))
+            await using (var clockReader = await clockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
+            {
+                await clockReader.ReadAsync(ct).ConfigureAwait(false);
+                dbNow = clockReader.GetFieldValue<DateTimeOffset>(0);
+            }
 
             int deleted;
             await using (var delCmd = new NpgsqlCommand(_deleteBookmarkSql, conn, tx))
@@ -2193,7 +2278,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     internal async Task PruneOrphanBookmarksAsync(
         string instanceId, long generation, string[] liveBookmarkIds, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_pruneOrphanBookmarksSql, conn);
@@ -2205,18 +2290,43 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_clearClaimSql, conn);
-        cmd.Parameters.AddWithValue("id", instanceId);
-        cmd.Parameters.AddWithValue("gen", generation);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+        try
+        {
+            // Lock the existing claim row before UPDATE so triggers lock owners after claims.
+            await using (var lockCmd = new NpgsqlCommand(_lockSingleClaimSql, conn, tx))
+            {
+                lockCmd.Parameters.AddWithValue("id", instanceId);
+                await using var lockReader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                if (!await lockReader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    await tx.CommitAsync(ct).ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            await using (var cmd = new NpgsqlCommand(_clearClaimSql, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("id", instanceId);
+                cmd.Parameters.AddWithValue("gen", generation);
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            throw;
+        }
     }
 
     public async Task ClearMissingInstanceClaimAsync(string instanceId, long generation, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_clearMissingInstanceClaimSql, conn);
@@ -2227,7 +2337,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_checkSql, conn);
@@ -2238,7 +2348,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task<bool> HasStoredInputAsync(string instanceId, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_hasStoredInputSql, conn);
@@ -2248,7 +2358,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_pruneSql, conn);
@@ -2258,7 +2368,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task<DateTimeOffset> GetCurrentTimeAsync(CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand("SELECT NOW();", conn);
@@ -2269,7 +2379,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task<int> DeleteBookmarkRowDirectAsync(string instanceId, string bookmarkId, long generation, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
@@ -2309,7 +2419,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         CancellationToken ct)
     {
         if (limit <= 0) return Array.Empty<ClaimedSweepItem>();
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_claimBatchReceiptsSql, conn);
@@ -2332,7 +2442,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         CancellationToken ct)
     {
         if (limit <= 0) return Array.Empty<ClaimedSweepItem>();
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_claimBatchDeadlinesSql, conn);
@@ -2350,7 +2460,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     public async Task RecordSweepBackoffAsync(
         string instanceId, DateTimeOffset expectedLeaseUntil, TimeSpan baseDelay, TimeSpan maxDelay, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_recordBackoffSql, conn);
@@ -2363,7 +2473,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task ReleaseSweepLeaseAsync(string instanceId, DateTimeOffset leaseUntil, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_releaseLeaseSql, conn);
@@ -2374,7 +2484,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task SyncDueAtAsync(string instanceId, long generation, DateTimeOffset? dueAt, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_syncDueAtSql, conn);
@@ -2386,7 +2496,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task BackfillDueAtAsync(string instanceId, DateTimeOffset dueAt, CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_backfillDueAtSql, conn);
@@ -2397,7 +2507,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task BackfillAcceptedAtAsync(CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_backfillAcceptedAtSql, conn);
@@ -2406,7 +2516,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_backlogSnapshotSql, conn);
@@ -2585,11 +2695,13 @@ internal static class ClaimInputCodec
         var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(storedJson) ?? new();
         stored.Remove(DesktopStepMailbox.InputHumanAcceptedAtMs);
         stored.Remove(DesktopStepMailbox.InputReceiptAcceptedAtMs);
+        stored.Remove(DesktopStepMailbox.InputRequestFingerprint);
         var normalized = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (key, value) in incoming)
         {
             if (string.Equals(key, DesktopStepMailbox.InputHumanAcceptedAtMs, StringComparison.Ordinal)
-                || string.Equals(key, DesktopStepMailbox.InputReceiptAcceptedAtMs, StringComparison.Ordinal))
+                || string.Equals(key, DesktopStepMailbox.InputReceiptAcceptedAtMs, StringComparison.Ordinal)
+                || string.Equals(key, DesktopStepMailbox.InputRequestFingerprint, StringComparison.Ordinal))
                 continue;
             normalized[key] = value?.ToString() ?? string.Empty;
         }
@@ -2694,7 +2806,7 @@ internal static class StoredReceiptSettler
 
         // Verify cancellation ancestry before settling so a pending receipt never runs under a
         // cancel-requested, half-cancelled, ended, or unresolved ancestor.
-        if (instances is not null && ElsaBrainCellBridgeService.IsBrainCellRun(state))
+        if (instances is not null && SeatErasureKeys.IsBrainInstanceId(state.Id))
         {
             var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(instances, state, ct).ConfigureAwait(false);
             if (ancestry.Outcome != ElsaBrainCellBridgeService.AncestryOutcome.Clear)
@@ -2849,18 +2961,28 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
     public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
         => SavedChangesAsync(eventData, result, CancellationToken.None).AsTask().GetAwaiter().GetResult();
 
-    public override async Task SaveChangesFailedAsync(
-        DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+    private async Task RollbackOwnedTransactionAsync(DbContext? db)
     {
-        if (eventData.Context is { } db && _ownedTransactions.TryGetValue(db, out var owned) && _ownedTransactions.Remove(db))
+        if (db is not null && _ownedTransactions.TryGetValue(db, out var owned) && _ownedTransactions.Remove(db))
         {
             try { await owned.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
             await owned.DisposeAsync().ConfigureAwait(false);
         }
     }
 
+    public override Task SaveChangesFailedAsync(
+        DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+        => RollbackOwnedTransactionAsync(eventData.Context);
+
     public override void SaveChangesFailed(DbContextErrorEventData eventData)
         => SaveChangesFailedAsync(eventData, CancellationToken.None).GetAwaiter().GetResult();
+
+    public override Task SaveChangesCanceledAsync(
+        DbContextEventData eventData, CancellationToken cancellationToken = default)
+        => RollbackOwnedTransactionAsync(eventData.Context);
+
+    public override void SaveChangesCanceled(DbContextEventData eventData)
+        => SaveChangesCanceledAsync(eventData, CancellationToken.None).GetAwaiter().GetResult();
 }
 
 /// <summary>

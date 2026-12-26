@@ -241,6 +241,24 @@ public sealed class DesktopCellRetentionService(
                 EffectiveMaxAge(options).TotalHours, options.RunMaxAgeHours, options.RetentionSweepMinutes, PromisedMaxAgeHours);
         }
 
+        WorkflowSeedReadiness? readiness;
+        try
+        {
+            await using var readyScope = scopeFactory.CreateAsyncScope();
+            await StartupSchemaReadiness.WaitAsync(readyScope.ServiceProvider, stoppingToken).ConfigureAwait(false);
+            readiness = readyScope.ServiceProvider.GetService<WorkflowSeedReadiness>();
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        while (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
+        {
+            try { await Task.Delay(TimeSpan.FromMilliseconds(200), time, stoppingToken).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+        }
+
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.RetentionSweepMinutes), time);
         do
         {
@@ -274,6 +292,12 @@ public sealed class DesktopCellRetentionService(
     public async Task<long> SweepOnceAsync(CancellationToken ct)
     {
         if (!AppliesTo(options)) return 0;
+        await using (var readyScope = scopeFactory.CreateAsyncScope())
+        {
+            if (!StartupSchemaReadiness.IsReady(readyScope.ServiceProvider)
+                || !DistributedLockingWorkflowRuntime.IsCellReady(options, readyScope.ServiceProvider.GetService<WorkflowSeedReadiness>()))
+                return 0;
+        }
 
         var cutoffs = DesktopRunRetention.Cutoffs(time.GetUtcNow(), options.RunRetentionHours, options.RunMaxAgeHours);
         var candidateIds = await SnapshotCandidatesAsync(cutoffs, ct).ConfigureAwait(false);
@@ -425,6 +449,7 @@ public sealed class DesktopCellRetentionService(
 
         return old.Select(s => (At: s.CreatedAt, s.Id))
             .Concat(idle.Select(s => (At: s.UpdatedAt ?? s.CreatedAt, s.Id)))
+            .Where(c => SeatErasureKeys.IsBrainInstanceId(c.Id))
             .OrderBy(c => c.At)
             .ThenBy(c => c.Id, StringComparer.Ordinal)
             .Select(c => c.Id)
@@ -436,7 +461,7 @@ public sealed class DesktopCellRetentionService(
 
     private async Task<List<WorkflowInstance>> FindAsync(IWorkflowInstanceStore store, WorkflowInstanceFilter filter, CancellationToken ct)
         => (await store.FindManyAsync(filter, ct).ConfigureAwait(false))
-            .Where(i => ElsaBrainCellBridgeService.IsRunOf(i.WorkflowState, options.Pool)).ToList();
+            .Where(i => SeatErasureKeys.IsBrainInstanceId(i.Id) && ElsaBrainCellBridgeService.IsRunOf(i.WorkflowState, options.Pool)).ToList();
 
     /// <summary>The roots of the runs these instances are in. When a parent is gone, its id still names the run.</summary>
     private async Task<HashSet<string>> RootsOfAsync(IWorkflowInstanceStore store, IReadOnlyCollection<string> ids, CancellationToken ct)
@@ -446,7 +471,11 @@ public sealed class DesktopCellRetentionService(
         while (level.Count > 0)
         {
             roots.UnionWith(level.Where(i => string.IsNullOrEmpty(i.ParentWorkflowInstanceId)).Select(i => i.Id));
-            var parentIds = level.Select(i => i.ParentWorkflowInstanceId).OfType<string>().Where(p => p.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+            var parentIds = level.Select(i => i.ParentWorkflowInstanceId)
+                .OfType<string>()
+                .Where(p => p.Length > 0 && SeatErasureKeys.IsBrainInstanceId(p))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
             if (parentIds.Count == 0) break;
             level = await FindAsync(store, new WorkflowInstanceFilter { Ids = parentIds }, ct).ConfigureAwait(false);
             roots.UnionWith(parentIds.Except(level.Select(i => i.Id), StringComparer.Ordinal));
@@ -505,6 +534,7 @@ public sealed class DesktopCellRetentionService(
         var bookmarkStore = sp.GetService<IBookmarkStore>();
         var readiness = sp.GetService<WorkflowSeedReadiness>();
         var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
+        var seatStore = sp.GetService<ISeatErasureStore>();
 
         if (innerRuntime is null)
             return new DeleteRunResult(0, Busy: false, ExceededLockLimit: false);
@@ -524,6 +554,33 @@ public sealed class DesktopCellRetentionService(
                 action: async rootRun =>
                 {
                     var effectiveCt = rootRun.LockToken;
+                    (string Pool, string TenantId, string SeatId)? seatBarrier = null;
+                    if (seatStore is not null)
+                    {
+                        var rootInst = await store.FindAsync(new WorkflowInstanceFilter { Id = rootId }, effectiveCt).ConfigureAwait(false);
+                        if (rootInst?.WorkflowState is { } rootState)
+                        {
+                            var tenantId = ElsaBrainCellBridgeService.PropString(rootState, ElsaBrainCellBridgeService.PropTenant);
+                            var seatId = ElsaBrainCellBridgeService.PropString(rootState, ElsaBrainCellBridgeService.PropSeat);
+                            if (!string.IsNullOrWhiteSpace(tenantId) && !string.IsNullOrWhiteSpace(seatId))
+                                seatBarrier = (options.Pool.ToWire(), tenantId, seatId);
+                        }
+                    }
+
+                    async Task<long> DeleteBatchAsync(List<string> ids, CancellationToken opCt)
+                    {
+                        if (seatStore is not null)
+                        {
+                            return await seatStore.DeleteInstancesByIdsAsync(
+                                ids, deleteOwnerRows: true, opCt, sp,
+                                preserveErasedOwners: true, seatBarrier: seatBarrier).ConfigureAwait(false);
+                        }
+                        var count = await manager.BulkDeleteAsync(
+                            new WorkflowInstanceFilter { Ids = ids }, opCt).ConfigureAwait(false);
+                        await ClearInMemoryClaimsAsync(claimFence, ids).ConfigureAwait(false);
+                        return count;
+                    }
+
                     while (true)
                     {
                         var run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
@@ -555,9 +612,7 @@ public sealed class DesktopCellRetentionService(
                                     return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false);
 
                                 var idsToDelete = freshRun.Select(i => i.Id).ToList();
-                                var deleted = await manager.BulkDeleteAsync(
-                                    new WorkflowInstanceFilter { Ids = idsToDelete }, childLockCt).ConfigureAwait(false);
-                                await ClearInMemoryClaimsAsync(claimFence, idsToDelete).ConfigureAwait(false);
+                                var deleted = await DeleteBatchAsync(idsToDelete, childLockCt).ConfigureAwait(false);
                                 return new DeleteRunResult(totalDeleted + deleted, Busy: false, ExceededLockLimit: false);
                             }).ConfigureAwait(false);
                         }
@@ -589,9 +644,7 @@ public sealed class DesktopCellRetentionService(
                                 return new DeleteRunResult(0, Busy: true, ExceededLockLimit: false);
 
                             var verifiedIds = verify.Select(i => i.Id).ToList();
-                            var batchDeleted = await manager.BulkDeleteAsync(
-                                new WorkflowInstanceFilter { Ids = verifiedIds }, batchLockCt).ConfigureAwait(false);
-                            await ClearInMemoryClaimsAsync(claimFence, verifiedIds).ConfigureAwait(false);
+                            var batchDeleted = await DeleteBatchAsync(verifiedIds, batchLockCt).ConfigureAwait(false);
                             return new DeleteRunResult(batchDeleted, Busy: batchDeleted == 0, ExceededLockLimit: false);
                         }).ConfigureAwait(false);
 
@@ -615,6 +668,14 @@ public sealed class DesktopCellRetentionService(
         catch (WorkflowInstanceLockBusyException)
         {
             return new DeleteRunResult(totalDeleted, Busy: totalDeleted == 0, ExceededLockLimit: false);
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+        {
+            return new DeleteRunResult(0, Busy: false, ExceededLockLimit: false);
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsSeatBusy(ex) || SeatErasureErrors.IsRetryableDbConflict(ex))
+        {
+            return new DeleteRunResult(0, Busy: true, ExceededLockLimit: false);
         }
         catch (TimeoutException)
         {

@@ -1,3 +1,4 @@
+using System.Reflection;
 using Elsa.Scheduling;
 using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Tasks;
@@ -65,6 +66,9 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
     /// <summary>Maximum pause between retries of a deferred Brain run.</summary>
     public TimeSpan MaxDeferDelay { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>Maximum retries for a bookmark resume whose workflow instance cannot be found and is not confirmed erased.</summary>
+    public int MaxMissingInstanceRetries { get; init; } = 5;
+
     private sealed class Job(string name, ITask task, ISchedule schedule, IReadOnlyCollection<string> keys)
     {
         public string Name => name;
@@ -73,6 +77,7 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
         public IReadOnlyCollection<string> Keys => keys;
         public ITimer? Timer { get; set; }
         public int Failures { get; set; }
+        public int MissingFailures { get; set; }
         public int Defers { get; set; }
     }
 
@@ -211,6 +216,33 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
         _ = RunTrackedAsync(job, shutdownToken, tcs);
     }
 
+    private static readonly FieldInfo? ResumeRequestField =
+        typeof(ResumeWorkflowTask).GetField("_request", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    private static string? TryGetResumeInstanceId(ITask task)
+        => task is ResumeWorkflowTask
+            && ResumeRequestField?.GetValue(task) is ScheduleExistingWorkflowInstanceRequest req
+                ? req.WorkflowInstanceId
+                : null;
+
+    private static async Task<bool> IsPositivelyErasedBrainRunAsync(IServiceProvider sp, ITask task)
+    {
+        var instanceId = TryGetResumeInstanceId(task);
+        if (!SeatErasureKeys.IsBrainInstanceId(instanceId))
+            return false;
+        var seatStore = sp.GetService<ISeatErasureStore>();
+        if (seatStore is null)
+            return false;
+        try
+        {
+            return await seatStore.IsInstanceErasedAsync(instanceId!, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private async Task RunTrackedAsync(Job job, CancellationToken shutdownToken, TaskCompletionSource tcs)
     {
         try
@@ -232,7 +264,50 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
         try
         {
             await using var scope = scopes.CreateAsyncScope();
-            await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, shutdownToken)).ConfigureAwait(false);
+            await StartupSchemaReadiness.WaitAsync(scope.ServiceProvider, shutdownToken).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (_disposed || _jobs.GetValueOrDefault(job.Name) != job)
+                    return;
+                startedAt = time.GetUtcNow();
+            }
+            try
+            {
+                await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, shutdownToken)).ConfigureAwait(false);
+            }
+            catch (MissingWorkflowInstanceStateException ex)
+            {
+                if (await IsPositivelyErasedBrainRunAsync(scope.ServiceProvider, job.Task).ConfigureAwait(false))
+                {
+                    gone = true;
+                    logger.LogInformation("Scheduled task stopped: its run no longer exists.");
+                }
+                else if (job.Task is ResumeWorkflowTask && job.MissingFailures < MaxMissingInstanceRetries)
+                {
+                    job.MissingFailures++;
+                    retry = true;
+                    logger.LogError("Scheduled task {Name} failed ({ErrorType}); it will be tried again\n{Stack}",
+                        job.Name, ex.GetType().Name, ex.StackTrace);
+                }
+                else
+                {
+                    drop = true;
+                    logger.LogWarning("Scheduled task {Name} stopped after {Attempts} missing-instance attempt(s).",
+                        job.Name, job.MissingFailures + 1);
+                }
+            }
+            catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+            {
+                if (await IsPositivelyErasedBrainRunAsync(scope.ServiceProvider, job.Task).ConfigureAwait(false))
+                {
+                    gone = true;
+                    logger.LogInformation("Scheduled task stopped: its run no longer exists.");
+                }
+                else
+                {
+                    throw;
+                }
+            }
         }
         catch (OperationCanceledException) when (shutdownToken.IsCancellationRequested)
         {
@@ -241,7 +316,7 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
         catch (WorkflowInstanceNotFoundException)
         {
             gone = true;
-            logger.LogInformation("Scheduled task {Name}: its run no longer exists", job.Name);
+            logger.LogInformation("Scheduled task stopped: its run no longer exists.");
         }
         catch (BrainRunDeferredException deferred)
         {
@@ -299,6 +374,7 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
             }
             if (current is null) return;
             job.Failures = 0;
+            job.MissingFailures = 0;
             job.Defers = 0;
             // As with Elsa's scheduler, a cron wait another cell settled keeps ticking here, doing nothing, until a restart.
             if (!gone && NextAfter(job.Schedule, startedAt) is { } next) Arm(job, next);

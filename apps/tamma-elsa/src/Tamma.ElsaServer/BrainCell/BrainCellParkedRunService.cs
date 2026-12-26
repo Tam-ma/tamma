@@ -87,6 +87,16 @@ public sealed class BrainCellParkedRunService(
             "Brain cell cancel-recovery sweep on: sweeping every {SweepMinutes} min.",
             options.RetentionSweepMinutes);
 
+        try
+        {
+            await using var readyScope = scopeFactory.CreateAsyncScope();
+            await StartupSchemaReadiness.WaitAsync(readyScope.ServiceProvider, stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+
         while (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
         {
             try { await Task.Delay(TimeSpan.FromMilliseconds(200), time, stoppingToken).ConfigureAwait(false); }
@@ -358,6 +368,11 @@ public sealed class BrainCellParkedRunService(
     public async Task<int> SweepOnceAsync(CancellationToken ct)
     {
         if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness)) return 0;
+        await using (var readyScope = scopeFactory.CreateAsyncScope())
+        {
+            if (!StartupSchemaReadiness.IsReady(readyScope.ServiceProvider))
+                return 0;
+        }
 
         var cancelSeen = new HashSet<string>(StringComparer.Ordinal);
         var cancelIds = new List<string>();
@@ -369,7 +384,8 @@ public sealed class BrainCellParkedRunService(
         var finishedQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep - runningQuota);
 
         string? SelectCancelCandidate(WorkflowInstance instance)
-            => instance.WorkflowState is not null
+            => SeatErasureKeys.IsBrainInstanceId(instance.Id)
+               && instance.WorkflowState is not null
                && ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
                && ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) <= BrainFlows.BrainEngine.ApiVersion
                && ElsaBrainCellBridgeService.IsCancelRequested(instance.WorkflowState)
@@ -420,6 +436,10 @@ public sealed class BrainCellParkedRunService(
                     return closed;
                 if (await bridge.FinishInterruptedCancelAsync(instanceId, ct).ConfigureAwait(false))
                     closed++;
+            }
+            catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+            {
+                // Run was erased concurrently; treat as gone without failing the sweep.
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {

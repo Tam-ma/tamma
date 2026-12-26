@@ -1644,6 +1644,10 @@ public static partial class CatalogFlowPolicy
         _ => "escalated",
     };
 
+    /// <summary>True when <paramref name="stage"/> asks for <c>action_outcome</c> in its requested outputs.</summary>
+    public static bool RequestsActionOutcome(CatalogStageSpec? stage)
+        => stage is not null && (stage.ProofKind == CatalogProofKinds.ActionDone || stage.Call is not null);
+
     /// <summary>
     /// Dry-run <see cref="StageOutputs"/> for a declarative catalog flow: derives the passing
     /// receipt fields directly from the flow's <see cref="CatalogFlowSpec"/> so

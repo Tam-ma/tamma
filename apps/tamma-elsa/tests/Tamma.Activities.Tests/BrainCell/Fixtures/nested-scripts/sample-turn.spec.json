@@ -1,0 +1,130 @@
+{
+ "workflow_id": "sample-turn",
+ "max_steps": 60,
+ "loops": {
+  "person": {}
+ },
+ "outcomes": {
+  "finished": "complete"
+ },
+ "stages": [
+  {
+   "stage_id": "get_prompt",
+   "title": "Get the prompt",
+   "role": "developer",
+   "kind": "work",
+   "max_retries": 0,
+   "brief": "Made-up step \"Get the prompt\".",
+   "routes": {
+    "pass": "next",
+    "failed": {
+     "ask": {
+      "timeout": "none",
+      "reason": "step_failed",
+      "choices": {
+       "retry": {
+        "goto": "get_prompt",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    }
+   }
+  },
+  {
+   "stage_id": "work",
+   "title": "Work",
+   "role": "developer",
+   "kind": "work",
+   "max_retries": 0,
+   "brief": "Made-up step \"Work\".",
+   "result": [
+    "done",
+    "question"
+   ],
+   "routes": {
+    "done": {
+     "goto": "save_usage"
+    },
+    "question": {
+     "ask": {
+      "timeout": "none",
+      "reason": "needs_answer",
+      "choices": {
+       "answer": {
+        "goto": "work_on"
+       },
+       "stop": "halt"
+      }
+     }
+    },
+    "failed": {
+     "ask": {
+      "timeout": "none",
+      "reason": "step_failed",
+      "choices": {
+       "retry": {
+        "goto": "work",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    }
+   }
+  },
+  {
+   "stage_id": "work_on",
+   "title": "Work on with the answer",
+   "role": "developer",
+   "kind": "work",
+   "max_retries": 0,
+   "brief": "Made-up step \"Work on with the answer\".",
+   "routes": {
+    "pass": {
+     "goto": "save_usage"
+    },
+    "failed": {
+     "ask": {
+      "timeout": "none",
+      "reason": "step_failed",
+      "choices": {
+       "retry": {
+        "goto": "work_on",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    }
+   }
+  },
+  {
+   "stage_id": "save_usage",
+   "title": "Save the usage",
+   "role": "developer",
+   "kind": "work",
+   "max_retries": 0,
+   "brief": "Made-up step \"Save the usage\".",
+   "routes": {
+    "pass": {
+     "end": "finished"
+    },
+    "failed": {
+     "ask": {
+      "timeout": "none",
+      "reason": "step_failed",
+      "choices": {
+       "retry": {
+        "goto": "save_usage",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    }
+   }
+  }
+ ]
+}

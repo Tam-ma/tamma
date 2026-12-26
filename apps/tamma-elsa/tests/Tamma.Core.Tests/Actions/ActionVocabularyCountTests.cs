@@ -177,7 +177,8 @@ public class ActionVocabularyCountTests
         // 41 → 40 (2026-12-22: - automation:agent-seeder, prompts live in the prompt store).
         // 40 → 41 (2026-12-26: + automation:brain-cell-overdue-timer-service — machinery).
         // 41 → 42 (2026-12-26: + automation:single-fire-scheduler — machinery).
-        Enum.GetValues<BackgroundActor>().Should().HaveCount(42);
+        // 42 → 43 (2026-12-26: + automation:brain-cell-seat-erasure-maintenance-service — machinery).
+        Enum.GetValues<BackgroundActor>().Should().HaveCount(43);
     }
 
     [Test]
@@ -292,7 +293,8 @@ public class ActionVocabularyCountTests
         // 335 → 340 — agent-action 111 → 116 (prompts from the store).
         // 340 → 341 (2026-12-26: + automation:brain-cell-overdue-timer-service).
         // 341 → 342 (2026-12-26: + automation:single-fire-scheduler).
-        ActionCatalog.All.Should().HaveCount(342);
-        ActionCatalog.ByKey.Should().HaveCount(342);
+        // 342 → 343 (2026-12-26: + automation:brain-cell-seat-erasure-maintenance-service — machinery).
+        ActionCatalog.All.Should().HaveCount(343);
+        ActionCatalog.ByKey.Should().HaveCount(343);
     }
 }

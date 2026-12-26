@@ -168,6 +168,8 @@ public class MachineryInventoryTests
         "automation:brain-cell-overdue-timer-service",
         // 2026-12-26: runs scheduled tasks and drains them during host shutdown, no human in the loop.
         "automation:single-fire-scheduler",
+        // Register the scheduled seat-erasure maintenance service.
+        "automation:brain-cell-seat-erasure-maintenance-service",
 
         // ── Task handlers — all 10 platform-task:* ─────────────────────────
         "platform-task:RETIRE_SECRET_VERSION",
@@ -221,7 +223,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(99, "98 + automation:single-fire-scheduler = 99");
+        MachineryInventory.Should().HaveCount(100, "99 + automation:brain-cell-seat-erasure-maintenance-service = 100");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

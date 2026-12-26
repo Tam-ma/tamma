@@ -1113,6 +1113,8 @@ public static partial class ActionCatalog
             "Tamma.ElsaServer.BrainCell.BrainCellOverdueTimerService", reversible: false),
         Automation(BackgroundActor.SingleFireScheduler, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Single-fire scheduler", "Runs scheduled workflow timers and drains active tasks during host shutdown.",
             "Tamma.ElsaServer.Scheduling.SingleFireScheduler", reversible: false),
+        Automation(BackgroundActor.BrainCellSeatErasureMaintenanceService, ActionGroup.PlatformAutomation, ActionRisk.Destructive, "Seat erasure maintenance", "Runs the scheduled second cleanup pass and expires completed marks.",
+            "Tamma.ElsaServer.BrainCell.BrainCellSeatErasureMaintenanceService", reversible: false),
 
         // ── platform-task (8) — all platform-automation ──────────────────────
 

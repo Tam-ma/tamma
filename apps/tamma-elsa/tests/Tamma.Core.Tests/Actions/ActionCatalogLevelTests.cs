@@ -428,7 +428,8 @@ public class ActionCatalogLevelTests
         // 98 → 97 (2026-12-22: - automation:agent-seeder).
         // 97 → 98 (2026-12-26: + automation:brain-cell-overdue-timer-service — machinery).
         // 98 → 99 (2026-12-26: + automation:single-fire-scheduler — machinery).
-        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(99); // 98 → 99: automation:single-fire-scheduler
+        // 99 → 100 (2026-12-26: + automation:brain-cell-seat-erasure-maintenance-service — machinery).
+        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(100);
         // + effect:onboarding.installation-settings.set, + effect:compliance.transcripts.policy.set (#440), + effect:account.self.erase, + the three #438 account self-service effects
         ActionCatalog.All.Where(d => d.IsMachinery).Select(d => d.Key.ToWire())
             .Should().OnlyContain(k => !LevelTable.ContainsKey(k));

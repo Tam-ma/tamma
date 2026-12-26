@@ -56,9 +56,6 @@ public static class BrainCellRunClock
 /// <summary>Helpers for reading <see cref="BrainCellRunClock"/> and arming absolute <c>Elsa.Delay</c> bookmarks.</summary>
 public static class BrainCellClockExtensions
 {
-    /// <summary>Metadata marker stamped on Brain <c>Elsa.Delay</c> bookmarks so resumer filtering identifies them without loading workflow instances.</summary>
-    public const string BrainBookmarkMetadataKey = "tamma.brain";
-
     /// <summary>
     /// Returns the authoritative Brain UTC time from the active run scope's anchored database clock
     /// (<c>dbNow + monotonicElapsed</c>), falling back to <see cref="TimeProvider"/> outside a claim scope.
@@ -86,7 +83,6 @@ public static class BrainCellClockExtensions
             Stimulus = new DelayPayload(resumeAt),
             Callback = callback,
             AutoBurn = true,
-            Metadata = new Dictionary<string, string> { [BrainBookmarkMetadataKey] = "1" },
         });
 }
 
@@ -158,6 +154,13 @@ public static class DesktopStepMailbox
     /// <summary>Optional flow-declared safety override (<c>"false"</c>) forbidding automatic temporary-error retries on the active stage.</summary>
     public const string StepSafeToRepeatProperty = "Tamma:BrainCell:StepSafeToRepeat";
 
+    /// <summary>
+    /// The id of the active step when its requested outputs include <c>action_outcome</c>; cleared otherwise.
+    /// It counts only for the step it names. Allows <see cref="WaitForDesktopStepActivity.AttributeActionOutcomes"/> to
+    /// attribute a definite stage-level outcome when the step declares no action call in <c>exact_calls</c>.
+    /// </summary>
+    public const string StepRequestsActionOutcomeProperty = "Tamma:BrainCell:StepRequestsActionOutcome";
+
     /// <summary>One-shot marker set when a person chooses <c>abort</c> on a step-level <c>account_limit</c> wait; read and cleared once by each flow's Advance activity.</summary>
     public const string StepAbortedByPersonProperty = "Tamma:BrainCell:StepAbortedByPerson";
 
@@ -166,6 +169,16 @@ public static class DesktopStepMailbox
     /// step's <c>accepts_checks_absent</c> and the receipt's <c>checks_absent</c>.
     /// </summary>
     public const string AcceptedChecksAbsentProperty = "Tamma:BrainCell:AcceptedChecksAbsent";
+
+    /// <summary>
+    /// Deterministic fingerprint of the request that transitioned this run to a <c>SpawnRequest</c>
+    /// directive; cleared as soon as the spawn moves to <c>AwaitChildren</c> so retrying the exact
+    /// same request after a retryable fan-out conflict completes the spawn instead of returning 409.
+    /// </summary>
+    public const string SpawnRequestFingerprintProperty = "Tamma:BrainCell:SpawnRequestFingerprint";
+
+    /// <summary>Per-call resume input: deterministic fingerprint of the incoming request.</summary>
+    public const string InputRequestFingerprint = "brainCellRequestFingerprint";
 
     /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>
     public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";

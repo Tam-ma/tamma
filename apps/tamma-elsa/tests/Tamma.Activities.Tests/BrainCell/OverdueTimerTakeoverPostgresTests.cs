@@ -821,6 +821,34 @@ public class OverdueTimerTakeoverPostgresTests
                 await BrainCellPostgresTests.StopPgHostAsync(spA, hostedA);
                 hostedA = null!;
 
+                // CatalogFlowPolicy clamps gate timeout_seconds to >= 60 s; shift both due timestamps
+                // into the past so peer cell B's takeover sweep exercises expiry immediately.
+                var past = DateTimeOffset.UtcNow.AddSeconds(-5);
+                using (var shiftScope = spB.CreateScope())
+                {
+                    var store = shiftScope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+                    foreach (var targetId in new[] { rootId, childId })
+                    {
+                        var inst = (await store.FindAsync(new WorkflowInstanceFilter { Id = targetId }))!;
+                        var oldDelay = inst.WorkflowState.Bookmarks.Single(b => b.Name == WorkflowDelayDeadline.DelayBookmarkName);
+                        inst.WorkflowState.Bookmarks.Remove(oldDelay);
+                        inst.WorkflowState.Bookmarks.Add(oldDelay with { Payload = new Elsa.Scheduling.Bookmarks.DelayPayload(past) });
+                        await store.SaveAsync(inst);
+                    }
+                }
+                await using (var shiftConn = new NpgsqlConnection(connStr))
+                {
+                    await shiftConn.OpenAsync();
+                    await using var shiftCmd = new NpgsqlCommand("""
+                        UPDATE "Elsa"."tamma_brain_run_claims"
+                        SET due_at = @past
+                        WHERE instance_id = ANY(@ids);
+                        """, shiftConn);
+                    shiftCmd.Parameters.AddWithValue("past", past.UtcDateTime);
+                    shiftCmd.Parameters.AddWithValue("ids", new[] { rootId, childId });
+                    await shiftCmd.ExecuteNonQueryAsync();
+                }
+
                 await ElsaRuntimeHarness.UntilAsync(async () =>
                 {
                     using var scope = spB.CreateScope();
@@ -886,8 +914,8 @@ public class OverdueTimerTakeoverPostgresTests
                     SET "SerializedMetadata" = '{broken-json'
                     WHERE "WorkflowInstanceId" = @id AND "Name" = 'Elsa.Delay';
 
-                    INSERT INTO "Elsa"."Bookmarks" ("Id", "Name", "Hash", "WorkflowInstanceId", "ActivityInstanceId", "CreatedAt")
-                    VALUES ('bm-other-keep', 'Custom.Keep', 'hash-keep', @id, 'act-keep', NOW());
+                    INSERT INTO "Elsa"."Bookmarks" ("Id", "Name", "ActivityTypeName", "Hash", "WorkflowInstanceId", "ActivityInstanceId", "CreatedAt")
+                    VALUES ('bm-other-keep', 'Custom.Keep', 'Custom.Keep', 'hash-keep', @id, 'act-keep', NOW());
                     """, conn);
                 corruptCmd.Parameters.AddWithValue("id", instanceId);
                 await corruptCmd.ExecuteNonQueryAsync();
@@ -940,18 +968,13 @@ public class OverdueTimerTakeoverPostgresTests
             var allFlows = SampleSubFlows.WithEngines(SampleFlowCell.Flows.Concat([flow, stepFlow])).ToArray();
             var caller = new InternalCaller { TenantId = "tenant-pg", SeatId = "seat-pg", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
 
-            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+            var (spA, hostedA, _) = await BrainCellPostgresTests.BuildPgHostAsync(
                 connStr, CellPool.Desktop,
                 extraCatalogFlows: allFlows,
-                customize: services =>
-                {
-                    services.AddSingleton<Medallion.Threading.IDistributedLockProvider>(
-                        new PostgresAdvisoryDistributedLockProvider(connStr, PostgresAdvisoryDistributedLockProvider.MinLockPoolSize));
-                    AddTakeoverService(TimeSpan.FromMinutes(30), TimeSpan.FromMilliseconds(50))(services);
-                });
+                customize: AddTakeoverService(TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(30)));
             try
             {
-                using (var scope = sp.CreateScope())
+                using (var scope = spA.CreateScope())
                 {
                     var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
                     for (var i = 0; i < 6; i++)
@@ -972,8 +995,25 @@ public class OverdueTimerTakeoverPostgresTests
                         }, default)).Value!.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
                     }
                 }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(spA, hostedA);
+            }
 
-                await Task.Delay(1200);
+            await Task.Delay(1200);
+
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                connStr, CellPool.Desktop,
+                extraCatalogFlows: allFlows,
+                customize: services =>
+                {
+                    services.AddSingleton<Medallion.Threading.IDistributedLockProvider>(
+                        new PostgresAdvisoryDistributedLockProvider(connStr, PostgresAdvisoryDistributedLockProvider.MinLockPoolSize));
+                    AddTakeoverService(TimeSpan.FromMinutes(30), TimeSpan.FromMilliseconds(50))(services);
+                });
+            try
+            {
                 var sweep = sp.GetServices<IHostedService>().OfType<BrainCellOverdueTimerService>().Single();
                 var sweepTask = sweep.SweepOnceAsync(default);
 
@@ -1065,8 +1105,8 @@ public class OverdueTimerTakeoverPostgresTests
             // from inside the claim transaction after acquiring FOR UPDATE, and replay reuses it.
             var acqStamp = (await fence.AcquireAsync("inst-pg-stamp", createIfMissing: true, default))!;
             await using (var insBm = new NpgsqlCommand("""
-                INSERT INTO "Elsa"."Bookmarks" ("Id", "Name", "Hash", "WorkflowInstanceId", "ActivityInstanceId", "CreatedAt")
-                VALUES ('bm-pg-stamp', 'tamma-brain-human-wait', 'hash-stamp', 'inst-pg-stamp', 'act-stamp', NOW());
+                INSERT INTO "Elsa"."Bookmarks" ("Id", "Name", "ActivityTypeName", "Hash", "WorkflowInstanceId", "ActivityInstanceId", "CreatedAt")
+                VALUES ('bm-pg-stamp', 'tamma-brain-human-wait', 'tamma-brain-human-wait', 'hash-stamp', 'inst-pg-stamp', 'act-stamp', NOW());
                 """, conn))
                 await insBm.ExecuteNonQueryAsync();
 
@@ -1190,6 +1230,96 @@ public class OverdueTimerTakeoverPostgresTests
         => inst is not null && inst.WorkflowState.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw)
             ? DesktopStepMailbox.Read(raw)
             : null;
+
+    [Test]
+    public async Task Erased_brain_run_missing_instance_timer_stops_quietly_and_external_import_is_refused_on_postgres()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_erased_timer", async connStr =>
+        {
+            var flow = RetryFlow("pg-erased-timer-flow", pauseSeconds: 60);
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                connStr, CellPool.Desktop, extraCatalogFlows: [flow]);
+            try
+            {
+                var caller = new InternalCaller
+                {
+                    TenantId = "tenant-pg-erased",
+                    SeatId = "seat-pg-erased",
+                    SeatTier = SeatTier.Pro,
+                    Pool = CellPool.Desktop,
+                };
+                InternalCellDirectiveResponse paused;
+                using (var scope = sp.CreateScope())
+                {
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var start = (await bridge.StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = "pg-run-erased-timer",
+                        Caller = caller,
+                        WorkflowId = "pg-erased-timer-flow",
+                        Issue = new IssueContext { Title = "Erased timer" },
+                        ProtocolVersion = "v2",
+                        RunContext = new RunContext { DeviceId = "dev-pg", ThreadId = "th-pg-erased", Origin = RunOrigin.Chat },
+                        Capabilities = RetryCaps,
+                    }, default)).Value!;
+
+                    paused = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = "pg-run-erased-timer",
+                        Caller = caller,
+                        ElsaInstanceId = start.ElsaInstanceId,
+                        BookmarkToken = start.BookmarkToken,
+                        StepSeq = 1,
+                        StageId = "scan",
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+                        Capabilities = RetryCaps,
+                    }, default)).Value!;
+                    paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+                }
+
+                var instanceId = paused.ElsaInstanceId;
+                var seatStore = sp.GetRequiredService<ISeatErasureStore>();
+
+                // External import of a prefixed Brain run is refused at the shared boundary on Postgres.
+                using (var scope = sp.CreateScope())
+                {
+                    var rt = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+                    var exported = (await rt.ExportWorkflowStateAsync(instanceId, default))!;
+                    await FluentActions.Awaiting(() => rt.ImportWorkflowStateAsync(exported, default))
+                        .Should().ThrowAsync<InvalidOperationException>();
+                    var client = await rt.CreateClientAsync(instanceId, default);
+                    await FluentActions.Awaiting(() => client.ImportStateAsync(exported, default))
+                        .Should().ThrowAsync<InvalidOperationException>();
+                }
+
+                // Erase the seat so the instance row is deleted while the owner tombstone remains marked erased.
+                using (var scope = sp.CreateScope())
+                {
+                    var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
+                    var erased = await eraser.EraseAsync(caller, default);
+                    erased.Ok.Should().BeTrue($"{erased.StatusCode} {erased.Error}");
+                }
+                (await seatStore.IsInstanceErasedAsync(instanceId, default)).Should().BeTrue();
+
+                // Firing a resume for the erased missing instance through DistributedLockingWorkflowRuntime
+                // throws WorkflowInstanceNotFoundException (quiet stop) instead of MissingWorkflowInstanceStateException.
+                using (var scope = sp.CreateScope())
+                {
+                    var rt = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+                    var client = await rt.CreateClientAsync(instanceId, default);
+                    await FluentActions.Awaiting(() => client.RunInstanceAsync(new RunWorkflowInstanceRequest
+                    {
+                        BookmarkId = "bm-erased-delay",
+                    }, default)).Should().ThrowAsync<Elsa.Workflows.Runtime.Exceptions.WorkflowInstanceNotFoundException>();
+                }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
 
     private static async Task<long> CountDelayBookmarksAsync(string connStr, string instanceId)
     {

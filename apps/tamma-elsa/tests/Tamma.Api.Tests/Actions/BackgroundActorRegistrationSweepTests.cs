@@ -114,6 +114,8 @@ public class BackgroundActorRegistrationSweepTests
             // 2026-12-26 — single-fire scheduler shutdown drain, registered in Tamma.ElsaServer/Program.cs
             // in every pool.
             BackgroundActor.SingleFireScheduler,
+            // Register scheduled seat-erasure maintenance.
+            BackgroundActor.BrainCellSeatErasureMaintenanceService,
         };
 
     /// <summary>
@@ -342,8 +344,9 @@ public class BackgroundActorRegistrationSweepTests
         // 11 → 10 (2026-12-22): - AgentSeeder.
         // 10 → 11 (2026-12-26): + BrainCellOverdueTimerService (every enabled cell).
         // 11 → 12 (2026-12-26): + SingleFireScheduler (every pool).
-        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(12,
-            "Tamma.ElsaServer/Program.cs has exactly twelve hosted service registrations. A change means "
+        // 12 → 13 (2026-12-26): + BrainCellSeatErasureMaintenanceService (every enabled cell).
+        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(13,
+            "Tamma.ElsaServer/Program.cs has exactly thirteen hosted service registrations. A change means "
             + "the un-swept blind spot grew or shrank — say so explicitly rather than letting it "
             + "drift.");
     }

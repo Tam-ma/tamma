@@ -447,7 +447,8 @@ public class ActionGroupMembershipTests
         // 99 → 98 (2026-12-22: - automation:agent-seeder).
         // 98 → 99 (2026-12-26: + automation:brain-cell-overdue-timer-service — machinery).
         // 99 → 100 (2026-12-26: + automation:single-fire-scheduler — machinery).
-        expected.Should().HaveCount(100, "1 rollback-approval effect + 1 installation-settings effect + 1 transcript-policy effect + 3 account self-service effects + 1 account-erase effect + 1 runner-channel effect + 1 agent-run re-run effect + 1 approval-memory-remove effect + 1 tenant-workflow-start effect + 1 tool + 6 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 2 project-setup effects + 6 billing effects + 41 automation + 11 platform tasks");
+        // 100 → 101 (2026-12-26: + automation:brain-cell-seat-erasure-maintenance-service — machinery).
+        expected.Should().HaveCount(101, "1 rollback-approval effect + 1 installation-settings effect + 1 transcript-policy effect + 3 account self-service effects + 1 account-erase effect + 1 runner-channel effect + 1 agent-run re-run effect + 1 approval-memory-remove effect + 1 tenant-workflow-start effect + 1 tool + 6 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 2 project-setup effects + 6 billing effects + 42 automation + 11 platform tasks");
         // 95 → 96 (emergency rollback, Story 41-31: + effect:rollback.approval.resume).
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
@@ -530,7 +531,8 @@ public class ActionGroupMembershipTests
             // 99 → 98 (2026-12-22: - automation:agent-seeder).
             // 98 → 99 (2026-12-26: + automation:brain-cell-overdue-timer-service).
             // 99 → 100 (2026-12-26: + automation:single-fire-scheduler).
-            [ActionGroup.PlatformAutomation] = 100, // + automation:single-fire-scheduler (2026-12-26)
+            // 100 → 101 (2026-12-26: + automation:brain-cell-seat-erasure-maintenance-service).
+            [ActionGroup.PlatformAutomation] = 101,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -580,7 +582,8 @@ public class ActionGroupMembershipTests
         // 335 → 340: agent-action 111 → 116 (prompts from the store).
         // 340 → 341 (2026-12-26: + automation:brain-cell-overdue-timer-service).
         // 341 → 342 (2026-12-26: + automation:single-fire-scheduler).
-        counts.Values.Sum().Should().Be(342);
+        // 342 → 343 (2026-12-26: + automation:brain-cell-seat-erasure-maintenance-service).
+        counts.Values.Sum().Should().Be(343);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

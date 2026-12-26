@@ -230,7 +230,9 @@ public class ActionWirePinTests
             // 2026-12-26 — reconciles pending receipts and overdue deadlines.
             "brain-cell-overdue-timer-service",
             // 2026-12-26 — runs scheduled tasks and drains them during host shutdown.
-            "single-fire-scheduler");
+            "single-fire-scheduler",
+            // Register scheduled seat-erasure maintenance.
+            "brain-cell-seat-erasure-maintenance-service");
     }
 
     [Test]

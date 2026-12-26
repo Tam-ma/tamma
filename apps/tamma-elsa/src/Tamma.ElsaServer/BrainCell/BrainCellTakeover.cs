@@ -148,7 +148,8 @@ internal sealed class BrainCellTakeover(
 
         await using var initScope = scopeFactory.CreateAsyncScope();
         var claimFence = initScope.ServiceProvider.GetService<IRunClaimFence>();
-        if (claimFence is null || !claimFence.IsReady) return (0, false);
+        if (claimFence is null || !claimFence.IsReady || !StartupSchemaReadiness.IsReady(initScope.ServiceProvider))
+            return (0, false);
 
         await claimFence.BackfillAcceptedAtAsync(ct).ConfigureAwait(false);
 
@@ -166,7 +167,9 @@ internal sealed class BrainCellTakeover(
                 await using (var db = await managementDbFactory.CreateDbContextAsync(ct).ConfigureAwait(false))
                 {
                     var query = db.WorkflowInstances.AsNoTracking()
-                        .Where(w => w.Status == WorkflowStatus.Running && w.SubStatus == WorkflowSubStatus.Suspended);
+                        .Where(w => w.Status == WorkflowStatus.Running
+                            && w.SubStatus == WorkflowSubStatus.Suspended
+                            && w.Id.StartsWith(SeatErasureKeys.BrainInstanceIdPrefix));
                     if (afterId is not null)
                         query = query.Where(w => string.Compare(w.Id, afterId) > 0);
                     pageIds = await query
@@ -266,6 +269,8 @@ internal sealed class BrainCellTakeover(
         foreach (var inst in loaded)
         {
             ct.ThrowIfCancellationRequested();
+            if (!SeatErasureKeys.IsBrainInstanceId(inst.Id))
+                continue;
             try
             {
                 if (inst.WorkflowState is null)
@@ -314,6 +319,10 @@ internal sealed class BrainCellTakeover(
                     onRefused: _ => 0).ConfigureAwait(false);
                 filled += recorded;
             }
+            catch (Exception rowEx) when (SeatErasureErrors.IsInstanceErased(rowEx))
+            {
+                // Run was erased concurrently; skip cleanly without counting it as unreadable.
+            }
             catch (StoredClaimBlockedByCancelException)
             {
                 skippedBusy++;
@@ -358,6 +367,8 @@ internal sealed class BrainCellTakeover(
         IDistributedLockProvider? distributedLocks;
         await using (var initScope = scopeFactory.CreateAsyncScope())
         {
+            if (!StartupSchemaReadiness.IsReady(initScope.ServiceProvider))
+                return 0;
             claimFence = initScope.ServiceProvider.GetService<IRunClaimFence>();
             var rawRuntime = initScope.ServiceProvider.GetService<IWorkflowRuntime>();
             distributedLocks = rawRuntime is DistributedLockingWorkflowRuntime wrapped
@@ -570,7 +581,7 @@ internal sealed class BrainCellTakeover(
                         return 0;
                     }
 
-                    if (store is not null && ElsaBrainCellBridgeService.IsBrainCellRun(run.State))
+                    if (store is not null && SeatErasureKeys.IsBrainInstanceId(run.State.Id))
                     {
                         var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(store, run.State, lockCt).ConfigureAwait(false);
                         if (ancestry.Outcome != ElsaBrainCellBridgeService.AncestryOutcome.Clear)
@@ -625,6 +636,10 @@ internal sealed class BrainCellTakeover(
         {
             await SafeReleaseLeaseAsync(claimFence, instanceId, leaseUntil).ConfigureAwait(false);
             throw;
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+        {
+            return 0;
         }
         catch (BrainRunDeferredException deferred) when (deferred.Kind == BrainRunDeferKind.Ineligible)
         {

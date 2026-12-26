@@ -2367,6 +2367,7 @@ public class OverdueTimerTakeoverTests
         builder.Services.AddSingleton(disk.Definitions);
         builder.Services.AddSingleton(disk.Instances);
         builder.Services.AddSingleton(disk.Bookmarks);
+        builder.Services.AddSingleton<ISeatErasureStore>(new InMemorySeatErasureStore(TimeProvider.System));
         builder.Services.AddElsa(elsa =>
         {
             elsa.UseWorkflowManagement(m => m.UseWorkflowInstances(f => f.WorkflowInstanceStore = sp =>
@@ -2395,8 +2396,9 @@ public class OverdueTimerTakeoverTests
             brainCellOptions: sp.GetRequiredService<BrainCellOptions>(),
             readiness: sp.GetRequiredService<WorkflowSeedReadiness>(),
             flowState: sp.GetService<BrainFlowStoreState>(),
-            instances: sp.GetService<IWorkflowInstanceStore>()), elsaRuntime.Lifetime));
-        builder.Services.DecorateWorkflowResumerForBrainCell();
+            instances: sp.GetService<IWorkflowInstanceStore>(),
+            seatErasureStore: sp.GetService<ISeatErasureStore>()), elsaRuntime.Lifetime));
+        builder.Services.AddErasedRunSkippingWorkflowResumer();
         builder.Services.AddSampleFlows();
         builder.Services.AddSingleton<BrainCellInstanceLocks>();
         builder.Services.AddSingleton<BrainCellTakeoverMetrics>();
@@ -2549,7 +2551,7 @@ public class OverdueTimerTakeoverTests
         fence.DueAtOf(instId).Should().BeNull();
         disk.Instances.Add(new WorkflowInstance
         {
-            Id = "000-unreadable-backfill", DefinitionId = "sample-backfill", DefinitionVersionId = "v1",
+            Id = "tbr-00000000000000000000000000000098", DefinitionId = "sample-backfill", DefinitionVersionId = "v1",
             Status = WorkflowStatus.Running, SubStatus = WorkflowSubStatus.Suspended,
             WorkflowState = null!, CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
             UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
@@ -3187,10 +3189,10 @@ public class OverdueTimerTakeoverTests
         using var scope = cell.CreateScope();
         var runtime = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
         await FluentActions.Awaiting(() => runtime.ImportWorkflowStateAsync(replacement))
-            .Should().ThrowAsync<BrainRunDeferredException>("ImportWorkflowStateAsync must defer on a deferred run");
+            .Should().ThrowAsync<InvalidOperationException>("ImportWorkflowStateAsync must refuse Brain-prefixed state at the shared save boundary");
         var client = await runtime.CreateClientAsync(start.ElsaInstanceId);
         await FluentActions.Awaiting(() => client.ImportStateAsync(replacement))
-            .Should().ThrowAsync<BrainRunDeferredException>("ImportStateAsync must defer on a deferred run");
+            .Should().ThrowAsync<InvalidOperationException>("ImportStateAsync must refuse Brain-prefixed state at the shared save boundary");
 
         var instAfter = disk.Instances.List().Single(i => i.Id == start.ElsaInstanceId);
         instAfter.Status.Should().Be(WorkflowStatus.Running);
@@ -3643,9 +3645,13 @@ public class OverdueTimerTakeoverTests
         // and ids[1], ids[2] are always on page 2.
         ids.Sort(StringComparer.Ordinal);
 
+        const string malformedId = "tbr-00000000000000000000000000000001";
+        const string badTsId = "tbr-00000000000000000000000000000002";
+        const string badReceiptId = "tbr-00000000000000000000000000000003";
+
         disk.Instances.Add(new WorkflowInstance
         {
-            Id = "000-malformed-p1", DefinitionId = "sample-backfill-retry", DefinitionVersionId = "v1",
+            Id = malformedId, DefinitionId = "sample-backfill-retry", DefinitionVersionId = "v1",
             Status = WorkflowStatus.Running, SubStatus = WorkflowSubStatus.Suspended,
             WorkflowState = null!, CreatedAt = clock.GetUtcNow().AddMinutes(-5), UpdatedAt = clock.GetUtcNow().AddMinutes(-5),
         }, i => i.Id);
@@ -3653,7 +3659,7 @@ public class OverdueTimerTakeoverTests
         // Row on page 1 with an invalid stored timestamp (out-of-range Unix ms) so EarliestDueAt throws.
         var badTsState = new Elsa.Workflows.State.WorkflowState
         {
-            Id = "001-bad-ts-p1",
+            Id = badTsId,
             DefinitionId = "sample-backfill-retry",
             DefinitionVersionId = "v1",
             Status = WorkflowStatus.Running,
@@ -3677,7 +3683,7 @@ public class OverdueTimerTakeoverTests
         };
         disk.Instances.Add(new WorkflowInstance
         {
-            Id = "001-bad-ts-p1", DefinitionId = "sample-backfill-retry", DefinitionVersionId = "v1",
+            Id = badTsId, DefinitionId = "sample-backfill-retry", DefinitionVersionId = "v1",
             Status = WorkflowStatus.Running, SubStatus = WorkflowSubStatus.Suspended,
             WorkflowState = badTsState, CreatedAt = clock.GetUtcNow().AddMinutes(-5), UpdatedAt = clock.GetUtcNow().AddMinutes(-5),
         }, i => i.Id);
@@ -3685,12 +3691,12 @@ public class OverdueTimerTakeoverTests
         // Row on page 1 with a malformed pending receipt in the claim table so EnterRunAsync throws under the lock.
         var badReceiptInst = disk.Instances.List().Single(i => i.Id == ids[0]);
         var badReceiptClone = JsonSerializer.Deserialize<WorkflowInstance>(JsonSerializer.Serialize(badReceiptInst))!;
-        badReceiptClone.Id = "002-bad-receipt-p1";
-        badReceiptClone.WorkflowState.Id = "002-bad-receipt-p1";
+        badReceiptClone.Id = badReceiptId;
+        badReceiptClone.WorkflowState.Id = badReceiptId;
         disk.Instances.Add(badReceiptClone, i => i.Id);
-        var badReceiptAcq = (await fence.AcquireAsync("002-bad-receipt-p1", createIfMissing: true, default))!;
+        var badReceiptAcq = (await fence.AcquireAsync(badReceiptId, createIfMissing: true, default))!;
         await fence.TryClaimBookmarkAsync(
-            "002-bad-receipt-p1",
+            badReceiptId,
             badReceiptAcq.Generation,
             badReceiptClone.WorkflowState.Bookmarks.First().Id,
             "{not-valid-json",
@@ -3939,8 +3945,16 @@ public class OverdueTimerTakeoverTests
             var rt = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
             await FluentActions.Awaiting(() => rt.ImportWorkflowStateAsync(oldState1))
                 .Should().ThrowAsync<InvalidOperationException>(
-                    "importing older state after a pending receipt moved the run on must conflict");
+                    "external import of a Brain-prefixed run must be refused immediately");
         }
+
+        // Pending receipt remains intact after the refused external import and settles cleanly via Continue.
+        var c1 = await Bridge(cell, b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "run-import-1", Caller = Caller, ElsaInstanceId = s1.ElsaInstanceId,
+            Capabilities = RetryCaps,
+        }, default));
+        c1.Ok.Should().BeTrue();
 
         var live1 = disk.Instances.List().Single(i => i.Id == s1.ElsaInstanceId).WorkflowState;
         DesktopStepMailbox.Read(live1.Properties[DesktopStepMailbox.DirectiveProperty])!.StageId.Should().Be("step_two",
@@ -3978,8 +3992,15 @@ public class OverdueTimerTakeoverTests
             var cl = await rt.CreateClientAsync(s2.ElsaInstanceId);
             await FluentActions.Awaiting(() => cl.ImportStateAsync(oldState2))
                 .Should().ThrowAsync<InvalidOperationException>(
-                    "client ImportStateAsync with older state after settlement must conflict");
+                    "client ImportStateAsync on a Brain-prefixed run must be refused immediately");
         }
+
+        var c2 = await Bridge(cell, b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "run-import-2", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
+            Capabilities = RetryCaps,
+        }, default));
+        c2.Ok.Should().BeTrue();
 
         var live2 = disk.Instances.List().Single(i => i.Id == s2.ElsaInstanceId).WorkflowState;
         DesktopStepMailbox.Read(live2.Properties[DesktopStepMailbox.DirectiveProperty])!.StageId.Should().Be("step_two");
@@ -3987,19 +4008,25 @@ public class OverdueTimerTakeoverTests
     }
 
     [Test]
-    public async Task Non_brain_filter_with_multiple_matches_delegates_directly_to_inner_resumer()
+    public async Task Non_brain_filter_with_multiple_matches_loads_once_under_filter_lock_and_resumes_by_bookmark_id()
     {
         var bm1 = new StoredBookmark { Id = "adl-bm-1", WorkflowInstanceId = "adl-inst-1", Name = "AdlSignal", Hash = "adl-hash" };
         var bm2 = new StoredBookmark { Id = "adl-bm-2", WorkflowInstanceId = "adl-inst-2", Name = "AdlSignal", Hash = "adl-hash" };
 
-        var inner = new Mock<IWorkflowResumer>();
-        var expected = new[]
-        {
-            new RunWorkflowInstanceResponse { WorkflowInstanceId = "adl-inst-1", Status = WorkflowStatus.Running },
-            new RunWorkflowInstanceResponse { WorkflowInstanceId = "adl-inst-2", Status = WorkflowStatus.Running },
-        };
-        inner.Setup(r => r.ResumeAsync(It.IsAny<BookmarkFilter>(), It.IsAny<ResumeBookmarkOptions?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(expected);
+        var resumed = new List<(string InstanceId, string? BookmarkId)>();
+        var runtime = new Mock<IWorkflowRuntime>();
+        runtime.Setup(r => r.CreateClientAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string? id, CancellationToken _) =>
+            {
+                var client = new Mock<IWorkflowClient>();
+                client.Setup(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync((RunWorkflowInstanceRequest req, CancellationToken _) =>
+                    {
+                        resumed.Add((id ?? "", req.BookmarkId));
+                        return new RunWorkflowInstanceResponse { WorkflowInstanceId = id ?? "", Status = WorkflowStatus.Running };
+                    });
+                return client.Object;
+            });
 
         var bookmarks = new Mock<IBookmarkStore>();
         bookmarks.Setup(b => b.FindManyAsync(It.IsAny<BookmarkFilter>(), It.IsAny<CancellationToken>()))
@@ -4007,27 +4034,21 @@ public class OverdueTimerTakeoverTests
 
         var instances = new Mock<IWorkflowInstanceStore>(MockBehavior.Strict);
         var hasher = new Mock<IStimulusHasher>();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var lockOptions = Microsoft.Extensions.Options.Options.Create(
+            new Elsa.Common.DistributedHosting.DistributedLockingOptions { LockAcquisitionTimeout = TimeSpan.FromSeconds(5) });
 
-        var services = new ServiceCollection();
-        services.AddSingleton(inner.Object);
-        services.AddSingleton(bookmarks.Object);
-        services.AddSingleton(hasher.Object);
-        services.AddSingleton(instances.Object);
-        services.DecorateWorkflowResumerForBrainCell();
+        var resumer = new ErasedRunSkippingWorkflowResumer(
+            runtime.Object, bookmarks.Object, hasher.Object, locks, lockOptions);
 
-        await using var sp = services.BuildServiceProvider();
-        var resumer = sp.GetRequiredService<IWorkflowResumer>();
         var broadFilter = new BookmarkFilter { Name = "AdlSignal", Hash = "adl-hash" };
         var opts = new ResumeBookmarkOptions { Input = new Dictionary<string, object> { ["k"] = "v" } };
 
         var actual = (await resumer.ResumeAsync(broadFilter, opts)).ToList();
         actual.Should().HaveCount(2);
-        inner.Verify(r => r.ResumeAsync(
-            It.Is<BookmarkFilter>(f => f.Name == "AdlSignal" && f.Hash == "adl-hash" && f.BookmarkId == null && f.WorkflowInstanceId == null),
-            opts,
-            It.IsAny<CancellationToken>()), Times.Once,
-            "non-Brain (ADL) filters with multiple matches must pass straight through to Elsa's inner resumer once with the original filter");
-        inner.VerifyNoOtherCalls();
+        resumed.Should().Equal(("adl-inst-1", "adl-bm-1"), ("adl-inst-2", "adl-bm-2"));
+        bookmarks.Verify(b => b.FindManyAsync(broadFilter, It.IsAny<CancellationToken>()), Times.Once,
+            "the resumer must load matching bookmarks once under Elsa's filter lock");
         instances.VerifyNoOtherCalls();
     }
 
@@ -4389,18 +4410,17 @@ public class OverdueTimerTakeoverTests
     }
 
     [Test]
-    public async Task Resumer_skips_brain_bookmarks_and_passes_non_brain_without_loading_instances()
+    public async Task Resumer_skips_brain_bookmarks_by_prefix_and_passes_non_brain_without_loading_instances()
     {
         var brainStepBm = new StoredBookmark
         {
-            Id = "brain-bm-1", WorkflowInstanceId = "brain-inst-1",
+            Id = "brain-bm-1", WorkflowInstanceId = "tbr-00000000000000000000000000000901",
             Name = WaitForDesktopStepActivity.StepBookmarkName, Hash = "h-brain",
         };
         var brainDelayBm = new StoredBookmark
         {
-            Id = "brain-delay-1", WorkflowInstanceId = "brain-inst-2",
+            Id = "brain-delay-1", WorkflowInstanceId = "tbr-00000000000000000000000000000902",
             Name = WorkflowDelayDeadline.DelayBookmarkName,
-            Metadata = new Dictionary<string, string> { [BrainCellClockExtensions.BrainBookmarkMetadataKey] = "1" },
             Hash = "h-delay",
         };
         var adlBm = new StoredBookmark
@@ -4408,43 +4428,65 @@ public class OverdueTimerTakeoverTests
             Id = "adl-bm-1", WorkflowInstanceId = "adl-inst-1",
             Name = "AdlSignal", Hash = "h-mixed",
         };
+        var brainActBm = new StoredBookmark
+        {
+            Id = "brain-act-bm", WorkflowInstanceId = "tbr-00000000000000000000000000000903",
+            Name = "AnyActivity", ActivityInstanceId = "act-mixed-1",
+        };
+        var adlActBm = new StoredBookmark
+        {
+            Id = "adl-act-bm", WorkflowInstanceId = "adl-inst-2",
+            Name = "AnyActivity", ActivityInstanceId = "act-mixed-1",
+        };
 
-        var inner = new Mock<IWorkflowResumer>();
-        inner.Setup(r => r.ResumeAsync(It.IsAny<BookmarkFilter>(), It.IsAny<ResumeBookmarkOptions?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((BookmarkFilter f, ResumeBookmarkOptions? _, CancellationToken _) => new[]
+        var resumed = new List<(string InstanceId, string? BookmarkId)>();
+        var runtime = new Mock<IWorkflowRuntime>();
+        runtime.Setup(r => r.CreateClientAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string? id, CancellationToken _) =>
             {
-                new RunWorkflowInstanceResponse { WorkflowInstanceId = f.WorkflowInstanceId ?? "adl-inst-1", Status = WorkflowStatus.Running },
+                var client = new Mock<IWorkflowClient>();
+                client.Setup(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync((RunWorkflowInstanceRequest req, CancellationToken _) =>
+                    {
+                        resumed.Add((id ?? "", req.BookmarkId));
+                        return new RunWorkflowInstanceResponse { WorkflowInstanceId = id ?? "", Status = WorkflowStatus.Running };
+                    });
+                return client.Object;
             });
 
         var bookmarks = new Mock<IBookmarkStore>();
         var instances = new Mock<IWorkflowInstanceStore>(MockBehavior.Strict);
         var hasher = new Mock<IStimulusHasher>();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var lockOptions = Microsoft.Extensions.Options.Options.Create(
+            new Elsa.Common.DistributedHosting.DistributedLockingOptions { LockAcquisitionTimeout = TimeSpan.FromSeconds(5) });
 
-        var services = new ServiceCollection();
-        services.AddSingleton(inner.Object);
-        services.AddSingleton(bookmarks.Object);
-        services.AddSingleton(hasher.Object);
-        services.AddSingleton(instances.Object);
-        services.DecorateWorkflowResumerForBrainCell();
+        var resumer = new ErasedRunSkippingWorkflowResumer(
+            runtime.Object, bookmarks.Object, hasher.Object, locks, lockOptions);
 
-        await using var sp = services.BuildServiceProvider();
-        var resumer = sp.GetRequiredService<IWorkflowResumer>();
-
-        // 1. Brain-only filter (step + Brain delay) -> returns empty, never calls inner, never loads instances.
+        // 1. Brain-only filter (prefix only, no bookmark metadata) -> returns empty, never calls runtime, never loads instances.
         bookmarks.Setup(b => b.FindManyAsync(It.Is<BookmarkFilter>(f => f.Hash == "h-brain"), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { brainStepBm, brainDelayBm });
         var brainOnly = (await resumer.ResumeAsync(new BookmarkFilter { Hash = "h-brain" })).ToList();
         brainOnly.Should().BeEmpty("Elsa resumer/queue must never resume Brain runs");
-        inner.Verify(r => r.ResumeAsync(It.IsAny<BookmarkFilter>(), It.IsAny<ResumeBookmarkOptions?>(), It.IsAny<CancellationToken>()), Times.Never);
+        resumed.Should().BeEmpty();
 
-        // 2. Mixed filter (1 Brain + 1 non-Brain) -> resumes only the non-Brain match, never loads instances.
+        // 2. Mixed filter (1 Brain + 1 non-Brain) -> single lookup, resumes only the non-Brain match by bookmark id.
         bookmarks.Setup(b => b.FindManyAsync(It.Is<BookmarkFilter>(f => f.Hash == "h-mixed"), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { brainStepBm, adlBm });
         var mixed = (await resumer.ResumeAsync(new BookmarkFilter { Hash = "h-mixed" })).ToList();
         mixed.Should().ContainSingle(r => r.WorkflowInstanceId == "adl-inst-1");
-        inner.Verify(r => r.ResumeAsync(
-            It.Is<BookmarkFilter>(f => f.BookmarkId == "adl-bm-1" && f.WorkflowInstanceId == "adl-inst-1"),
-            It.IsAny<ResumeBookmarkOptions?>(), It.IsAny<CancellationToken>()), Times.Once);
+        resumed.Should().Equal(("adl-inst-1", "adl-bm-1"));
+        bookmarks.Verify(b => b.FindManyAsync(It.Is<BookmarkFilter>(f => f.Hash == "h-mixed"), It.IsAny<CancellationToken>()), Times.Once);
+
+        // 3. Activity-instance-only ResumeBookmarkRequest -> takes the same path: single lookup, skips Brain, resumes non-Brain by bookmark id.
+        resumed.Clear();
+        bookmarks.Setup(b => b.FindManyAsync(It.Is<BookmarkFilter>(f => f.ActivityInstanceId == "act-mixed-1"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { brainActBm, adlActBm });
+        var actOnly = (await resumer.ResumeAsync(new ResumeBookmarkRequest { ActivityInstanceId = "act-mixed-1" })).ToList();
+        actOnly.Should().ContainSingle(r => r.WorkflowInstanceId == "adl-inst-2");
+        resumed.Should().Equal(("adl-inst-2", "adl-act-bm"));
+        bookmarks.Verify(b => b.FindManyAsync(It.Is<BookmarkFilter>(f => f.ActivityInstanceId == "act-mixed-1"), It.IsAny<CancellationToken>()), Times.Once);
 
         instances.VerifyNoOtherCalls();
     }
@@ -5277,9 +5319,10 @@ public class OverdueTimerTakeoverTests
         await fence.AcquireAsync("maint-orphan-claim", createIfMissing: true, default);
 
         // Malformed row with null WorkflowState initially.
+        const string maintMalformedId = "tbr-00000000000000000000000000000099";
         disk.Instances.Add(new WorkflowInstance
         {
-            Id = "000-maint-malformed",
+            Id = maintMalformedId,
             DefinitionId = "sample-periodic-maint",
             DefinitionVersionId = "v1",
             Status = WorkflowStatus.Running,
@@ -5422,13 +5465,13 @@ public class OverdueTimerTakeoverTests
         // it must be seen again and backfilled rather than silently left out.
         var fixedState = JsonSerializer.Deserialize<Elsa.Workflows.State.WorkflowState>(
             JsonSerializer.Serialize(bfInst.WorkflowState))!;
-        fixedState.Id = "000-maint-malformed";
-        var malformedInst = disk.Instances.List().Single(i => i.Id == "000-maint-malformed");
+        fixedState.Id = maintMalformedId;
+        var malformedInst = disk.Instances.List().Single(i => i.Id == maintMalformedId);
         malformedInst.WorkflowState = fixedState;
         disk.Instances.Save(malformedInst, i => i.Id);
 
         await svc.BackfillAsync(default);
-        fence.DueAtOf("000-maint-malformed").Should().NotBeNull(
+        fence.DueAtOf(maintMalformedId).Should().NotBeNull(
             "a previously malformed row must be revisited on subsequent backfill passes once valid");
         metrics.BackfillUnreadable.Should().Be(0, "unreadable count updates when the malformed row is resolved");
     }
@@ -5770,9 +5813,482 @@ public class OverdueTimerTakeoverTests
         await FluentActions.Awaiting(() => call(bridge)).Should().ThrowAsync<InvalidOperationException>();
     }
 
+    [Test]
+    public async Task Prefix_detection_governs_resumer_runtime_and_deadlines_without_delay_bookmark_metadata()
+    {
+        var clock = new MutableClock(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+        var retryFlow = RetryFlow("sample-prefix-meta", pauseSeconds: 10);
+        var disk = new OverdueWaitRestartTests.Stores();
+        var sharedLocks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence(clock);
+
+        await using var cell = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-prefix",
+            sweepInterval: TimeSpan.FromMinutes(30), overdueGrace: TimeSpan.FromMinutes(30),
+            claimFence: fence, clock: clock, registerSweep: false, extraFlows: [retryFlow]);
+
+        // 1. Real Brain retry delay bookmark carries no metadata marker; instance id carries the tbr- prefix.
+        var started = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-prefix-meta", Caller = Caller, WorkflowId = "sample-prefix-meta",
+            Issue = new IssueContext { Title = "Prefix meta" }, ProtocolVersion = "v2",
+            RunContext = Context("th-prefix-meta"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        SeatErasureKeys.IsBrainInstanceId(started.ElsaInstanceId).Should().BeTrue();
+        var paused = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-prefix-meta", Caller = Caller, ElsaInstanceId = started.ElsaInstanceId,
+            BookmarkToken = started.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+
+        var liveInst = disk.Instances.List().Single(i => i.Id == started.ElsaInstanceId);
+        var delayBm = liveInst.WorkflowState.Bookmarks.Single(b => b.Name == WorkflowDelayDeadline.DelayBookmarkName);
+        delayBm.Metadata.Should().BeNullOrEmpty("Brain delay bookmarks must not carry a separate metadata marker");
+
+        // 2. Unprefixed workflow state with forged Brain properties is NOT treated as a Brain run by runtime eligibility or deadline extraction.
+        var forgedNonBrain = new Elsa.Workflows.State.WorkflowState
+        {
+            Id = "non-brain-forged-1",
+            DefinitionId = "sample-prefix-meta",
+            DefinitionVersionId = "v1",
+            Status = WorkflowStatus.Running,
+            SubStatus = WorkflowSubStatus.Suspended,
+            Properties = new Dictionary<string, object>
+            {
+                [ElsaBrainCellBridgeService.PropTenant] = "other-tenant",
+                [ElsaBrainCellBridgeService.PropPool] = CellPool.Saas.ToWire(),
+                [DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(new DesktopStepDirective
+                {
+                    Kind = DesktopDirectiveKinds.AwaitHuman,
+                    StageId = "ask",
+                    BookmarkId = "bm-forged",
+                    ExpiresAtMs = clock.GetUtcNow().AddSeconds(30).ToUnixTimeMilliseconds(),
+                }),
+            },
+            Bookmarks =
+            [
+                new Elsa.Workflows.Models.Bookmark("bm-forged", WorkflowDelayDeadline.DelayBookmarkName, "h", null, "a1", "ai1", null, clock.GetUtcNow()),
+            ],
+        };
+        var opts = cell.GetRequiredService<BrainCellOptions>();
+        DistributedLockingWorkflowRuntime.CheckBrainRunEligibility(forgedNonBrain, opts, readiness: null)
+            .Should().BeNull("an unprefixed run is non-Brain regardless of forged properties");
+        WorkflowDelayDeadline.EarliestDueAt(forgedNonBrain)
+            .Should().BeNull("deadline extraction applies only to tbr- prefixed Brain runs");
+
+        // 3. Single resumer handles filter-with-id, filter-without-id, and ActivityHandle-only requests in one bookmark lookup.
+        var resumed = new List<(string InstanceId, string? BookmarkId)>();
+        var runtimeMock = new Mock<IWorkflowRuntime>();
+        runtimeMock.Setup(r => r.CreateClientAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string? id, CancellationToken _) =>
+            {
+                var c = new Mock<IWorkflowClient>();
+                c.Setup(x => x.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync((RunWorkflowInstanceRequest req, CancellationToken _) =>
+                    {
+                        resumed.Add((id ?? "", req.BookmarkId));
+                        return new RunWorkflowInstanceResponse { WorkflowInstanceId = id ?? "", Status = WorkflowStatus.Running };
+                    });
+                return c.Object;
+            });
+        var bmStore = new Mock<IBookmarkStore>();
+        bmStore.Setup(b => b.FindManyAsync(It.Is<BookmarkFilter>(f => f.ActivityInstanceId == "act-handle-1"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new StoredBookmark { Id = "bm-b", WorkflowInstanceId = started.ElsaInstanceId, Name = "X", ActivityInstanceId = "act-handle-1" },
+                new StoredBookmark { Id = "bm-a", WorkflowInstanceId = "adl-handle-1", Name = "X", ActivityInstanceId = "act-handle-1" },
+            });
+        var lockOptions = Microsoft.Extensions.Options.Options.Create(
+            new Elsa.Common.DistributedHosting.DistributedLockingOptions { LockAcquisitionTimeout = TimeSpan.FromSeconds(5) });
+        var resumer = new ErasedRunSkippingWorkflowResumer(
+            runtimeMock.Object, bmStore.Object, Mock.Of<IStimulusHasher>(), sharedLocks, lockOptions);
+
+        (await resumer.ResumeAsync(new BookmarkFilter { WorkflowInstanceId = started.ElsaInstanceId })).Should().BeEmpty();
+        bmStore.Verify(b => b.FindManyAsync(It.Is<BookmarkFilter>(f => f.WorkflowInstanceId == started.ElsaInstanceId), It.IsAny<CancellationToken>()), Times.Never);
+
+#pragma warning disable CS0618
+        var handleRes = (await resumer.ResumeAsync(new ResumeBookmarkRequest
+        {
+            ActivityHandle = Elsa.Workflows.Models.ActivityHandle.FromActivityInstanceId("act-handle-1"),
+        })).ToList();
+#pragma warning restore CS0618
+        handleRes.Should().ContainSingle(r => r.WorkflowInstanceId == "adl-handle-1");
+        resumed.Should().Equal(("adl-handle-1", "bm-a"));
+        bmStore.Verify(b => b.FindManyAsync(It.Is<BookmarkFilter>(f => f.ActivityInstanceId == "act-handle-1"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task Shared_external_import_boundary_refuses_prefixed_ids_and_client_state_mismatches()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        var sharedLocks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+
+        await using var cell = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-import-guard",
+            sweepInterval: TimeSpan.FromMinutes(30), overdueGrace: TimeSpan.FromMinutes(30),
+            claimFence: fence, registerSweep: false);
+
+        using var scope = cell.CreateScope();
+        var rt = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+
+        // 1. Prefixed state id with empty properties on nonexistent instance -> refused on both runtime and client.
+        const string nonexistentBrainId = "tbr-00000000000000000000000000000991";
+        var bareBrainState = new Elsa.Workflows.State.WorkflowState
+        {
+            Id = nonexistentBrainId,
+            DefinitionId = "any-def",
+            DefinitionVersionId = "v1",
+            Status = WorkflowStatus.Running,
+            SubStatus = WorkflowSubStatus.Suspended,
+        };
+        await FluentActions.Awaiting(() => rt.ImportWorkflowStateAsync(bareBrainState))
+            .Should().ThrowAsync<InvalidOperationException>("prefixed state id must be refused even without Brain properties");
+        var brainClient = await rt.CreateClientAsync(nonexistentBrainId);
+        await FluentActions.Awaiting(() => brainClient.ImportStateAsync(bareBrainState))
+            .Should().ThrowAsync<InvalidOperationException>("client ImportStateAsync must refuse prefixed state id");
+        disk.Instances.List().Should().NotContain(i => i.Id == nonexistentBrainId);
+
+        // 2. Prefixed client id with non-prefixed state id -> refused.
+        var ordinaryState = new Elsa.Workflows.State.WorkflowState
+        {
+            Id = "adl-ordinary-1",
+            DefinitionId = "adl-def",
+            DefinitionVersionId = "v1",
+            Status = WorkflowStatus.Running,
+            SubStatus = WorkflowSubStatus.Suspended,
+        };
+        await FluentActions.Awaiting(() => brainClient.ImportStateAsync(ordinaryState))
+            .Should().ThrowAsync<InvalidOperationException>("prefixed client id with non-prefixed state id must be refused");
+
+        // 3. Non-prefixed client id with prefixed state id -> refused.
+        var adlClient = await rt.CreateClientAsync("adl-ordinary-1");
+        await FluentActions.Awaiting(() => adlClient.ImportStateAsync(bareBrainState))
+            .Should().ThrowAsync<InvalidOperationException>("non-prefixed client id with prefixed state id must be refused");
+
+        // 4. Mismatched non-Brain client id vs state id -> refused.
+        var otherAdlState = new Elsa.Workflows.State.WorkflowState
+        {
+            Id = "adl-ordinary-2",
+            DefinitionId = "adl-def",
+            DefinitionVersionId = "v1",
+            Status = WorkflowStatus.Running,
+            SubStatus = WorkflowSubStatus.Suspended,
+        };
+        await FluentActions.Awaiting(() => adlClient.ImportStateAsync(otherAdlState))
+            .Should().ThrowAsync<InvalidOperationException>("mismatched client id and state id must be refused");
+        disk.Instances.List().Should().NotContain(i => i.Id == "adl-ordinary-1" || i.Id == "adl-ordinary-2");
+
+        // 5. Matching non-Brain client id and state id -> succeeds.
+        disk.Instances.Save(new WorkflowInstance
+        {
+            Id = "adl-ordinary-1", DefinitionId = "adl-def", DefinitionVersionId = "v1",
+            Status = WorkflowStatus.Running, SubStatus = WorkflowSubStatus.Suspended,
+            WorkflowState = ordinaryState,
+        }, i => i.Id);
+        ordinaryState.Properties["saved"] = "yes";
+        await adlClient.ImportStateAsync(ordinaryState);
+        disk.Instances.List().Single(i => i.Id == "adl-ordinary-1").WorkflowState.Properties["saved"].Should().Be("yes");
+    }
+
+    [Test]
+    public async Task Missing_instance_timer_stops_quietly_when_erased_and_caps_retries_when_unconfirmed()
+    {
+        const string erasedBrainId = "tbr-00000000000000000000000000000951";
+        const string missingBrainId = "tbr-00000000000000000000000000000952";
+        const string missingOrdinaryId = "ordinary-missing-953";
+
+        var seatStore = new InMemorySeatErasureStore(TimeProvider.System);
+        await seatStore.ReserveOwnerAsync(erasedBrainId, erasedBrainId, CellPool.Desktop.ToWire(), "t-miss", "s-miss", TimeSpan.FromSeconds(5), default);
+        await seatStore.MarkSeatOwnersErasedAndListIdsAsync(CellPool.Desktop.ToWire(), "t-miss", "s-miss", TimeSpan.FromSeconds(5), default);
+
+        var attempts = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var innerRuntime = new Mock<IWorkflowRuntime>();
+        innerRuntime
+            .Setup(r => r.CreateClientAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string? id, CancellationToken _) =>
+            {
+                var c = new Mock<IWorkflowClient>();
+                c.SetupGet(x => x.WorkflowInstanceId).Returns(id ?? "");
+                c.Setup(x => x.ExportStateAsync(It.IsAny<CancellationToken>()))
+                    .Returns(() =>
+                    {
+                        attempts.AddOrUpdate(id ?? "", 1, (_, n) => n + 1);
+                        return Task.FromException<Elsa.Workflows.State.WorkflowState>(
+                            new Elsa.Workflows.Runtime.Exceptions.WorkflowInstanceNotFoundException("missing", id ?? ""));
+                    });
+                return c.Object;
+            });
+
+        var wrappedRuntime = new DistributedLockingWorkflowRuntime(
+            innerRuntime.Object,
+            distributedLocks: null,
+            localLocks: new BrainCellInstanceLocks(),
+            lockTimeout: TimeSpan.FromSeconds(5),
+            seatErasureStore: seatStore);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<ISeatErasureStore>(seatStore);
+        services.AddSingleton<IWorkflowRuntime>(wrappedRuntime);
+        await using var sp = services.BuildServiceProvider();
+
+        var logMessages = new ConcurrentQueue<string>();
+        var loggerMock = new Mock<ILogger<SingleFireScheduler>>();
+        loggerMock.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
+        loggerMock.Setup(l => l.Log(
+            It.IsAny<LogLevel>(), It.IsAny<EventId>(), It.IsAny<It.IsAnyType>(),
+            It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()))
+            .Callback(new InvocationAction(inv =>
+            {
+                var state = inv.Arguments[2];
+                var ex = inv.Arguments[3] as Exception;
+                var formatter = (Delegate)inv.Arguments[4];
+                if (formatter.DynamicInvoke(state, ex) is string msg)
+                    logMessages.Enqueue(msg);
+            }));
+
+        using var scheduler = new SingleFireScheduler(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            TimeProvider.System,
+            loggerMock.Object)
+        {
+            RetryDelay = TimeSpan.FromMilliseconds(15),
+            MaxMissingInstanceRetries = 2,
+        };
+        await scheduler.StartAsync(default);
+        try
+        {
+            var fireAt = DateTimeOffset.UtcNow;
+            await scheduler.ScheduleAsync("job-erased",
+                new Elsa.Scheduling.Tasks.ResumeWorkflowTask(new ScheduleExistingWorkflowInstanceRequest
+                {
+                    WorkflowInstanceId = erasedBrainId,
+                    BookmarkId = "bm-erased",
+                }),
+                new Elsa.Scheduling.Schedules.SpecificInstantSchedule(fireAt));
+
+            await scheduler.ScheduleAsync("job-missing-brain",
+                new Elsa.Scheduling.Tasks.ResumeWorkflowTask(new ScheduleExistingWorkflowInstanceRequest
+                {
+                    WorkflowInstanceId = missingBrainId,
+                    BookmarkId = "bm-missing-brain",
+                }),
+                new Elsa.Scheduling.Schedules.SpecificInstantSchedule(fireAt));
+
+            await scheduler.ScheduleAsync("job-missing-ordinary",
+                new Elsa.Scheduling.Tasks.ResumeWorkflowTask(new ScheduleExistingWorkflowInstanceRequest
+                {
+                    WorkflowInstanceId = missingOrdinaryId,
+                    BookmarkId = "bm-missing-ordinary",
+                }),
+                new Elsa.Scheduling.Schedules.SpecificInstantSchedule(fireAt));
+
+            await ElsaRuntimeHarness.UntilAsync(
+                () => attempts.GetValueOrDefault(erasedBrainId) >= 1
+                    && attempts.GetValueOrDefault(missingBrainId) >= 3
+                    && attempts.GetValueOrDefault(missingOrdinaryId) >= 3,
+                "missing-instance timers to run and reach their retry cap",
+                TimeSpan.FromSeconds(5));
+
+            // Wait past another retry window to prove none of them re-arm past their cap or erase stop.
+            await Task.Delay(200);
+
+            attempts.GetValueOrDefault(erasedBrainId).Should().Be(1,
+                "confirmed erased Brain instance must stop quietly on the first tick with zero retries");
+            attempts.GetValueOrDefault(missingBrainId).Should().Be(3,
+                "unconfirmed missing Brain instance must retry up to MaxMissingInstanceRetries and then stop");
+            attempts.GetValueOrDefault(missingOrdinaryId).Should().Be(3,
+                "missing ordinary instance must retry up to MaxMissingInstanceRetries and then stop");
+            logMessages.Should().Contain("Scheduled task stopped: its run no longer exists.");
+        }
+        finally
+        {
+            await scheduler.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Test]
+    public async Task Overdue_timer_service_waits_for_startup_schema_readiness_before_first_sweep_and_backfill()
+    {
+        var clock = new MutableClock(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+        var retryFlow = RetryFlow("sample-schema-gate", pauseSeconds: 2);
+        var disk = new OverdueWaitRestartTests.Stores();
+        var sharedLocks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence(clock);
+        var seatStore = new InMemorySeatErasureStore(clock);
+
+        string instanceId;
+        await using (var cellA = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-a",
+            sweepInterval: TimeSpan.FromMinutes(30), overdueGrace: TimeSpan.FromMinutes(30),
+            claimFence: fence, clock: clock, registerSweep: false, seatErasureStore: seatStore, extraFlows: [retryFlow]))
+        {
+            var start = (await Bridge(cellA, b => b.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-schema-gate", Caller = Caller, WorkflowId = "sample-schema-gate",
+                Issue = new IssueContext { Title = "Schema gate" }, ProtocolVersion = "v2",
+                RunContext = Context("th-schema-gate"), Capabilities = RetryCaps,
+            }, default))).Value!;
+            (await Bridge(cellA, b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-schema-gate", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+                BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "scan",
+                Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+                Capabilities = RetryCaps,
+            }, default))).Value!.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+            instanceId = start.ElsaInstanceId;
+            await StopCellAsync(cellA);
+        }
+
+        // Advance past pause + grace, and hold schema readiness closed on cell B.
+        clock.Advance(TimeSpan.FromSeconds(10));
+        var gatedSeatStore = new InMemorySeatErasureStore(clock) { IsReady = false };
+        foreach (var kv in seatStore.OwnersForTesting)
+        {
+            gatedSeatStore.IsReady = true;
+            await gatedSeatStore.ReserveOwnerAsync(kv.Key, kv.Value.RootId, kv.Value.Pool, kv.Value.TenantId, kv.Value.SeatId, TimeSpan.FromSeconds(5), default);
+        }
+        gatedSeatStore.IsReady = false;
+
+        await using var cellB = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-b",
+            sweepInterval: TimeSpan.FromMilliseconds(50), overdueGrace: TimeSpan.FromSeconds(1),
+            claimFence: fence, clock: clock, registerSweep: false, seatErasureStore: gatedSeatStore, extraFlows: [retryFlow]);
+
+        using var svc = new BrainCellOverdueTimerService(
+            cellB.GetRequiredService<IServiceScopeFactory>(),
+            cellB.GetRequiredService<BrainCellOptions>(),
+            TimeProvider.System,
+            NullLogger<BrainCellOverdueTimerService>.Instance,
+            cellB.GetRequiredService<WorkflowSeedReadiness>())
+        {
+            SweepInterval = TimeSpan.FromMilliseconds(50),
+            OverdueGrace = TimeSpan.FromSeconds(1),
+        };
+
+        // Direct calls while schema is unready do nothing.
+        (await svc.BackfillAsync(default)).Should().Be(0);
+        (await svc.SweepOnceAsync(default)).Should().Be(0);
+
+        await svc.StartAsync(default);
+        try
+        {
+            await Task.Delay(150);
+            svc.BackfillComplete.Should().BeFalse("background loop must wait for StartupSchemaReadiness before first backfill/sweep");
+            var beforeDir = DesktopStepMailbox.Read(
+                disk.Instances.List().Single(i => i.Id == instanceId).WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!;
+            beforeDir.Kind.Should().Be(DesktopDirectiveKinds.RetryWait);
+
+            // Opening StartupSchemaReadiness immediately unblocks backfill + sweep.
+            gatedSeatStore.IsReady = true;
+            await ElsaRuntimeHarness.UntilAsync(() =>
+            {
+                var st = disk.Instances.List().Single(i => i.Id == instanceId).WorkflowState;
+                var dir = DesktopStepMailbox.Read(st.Properties[DesktopStepMailbox.DirectiveProperty]);
+                return svc.BackfillComplete && dir?.Kind == DesktopDirectiveKinds.Execute;
+            }, "overdue timer service to backfill and fire once schema readiness opens", TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await svc.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Test]
+    public async Task Owner_reservation_runs_on_root_fanout_and_subflow_creation_paths()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        var sharedLocks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var seatStore = new InMemorySeatErasureStore(TimeProvider.System);
+
+        var subChild = SampleSubFlows.File("sample-own-sub-child", """
+        {
+          "stages": [
+            { "stage_id": "c1", "title": "C1", "role": "architect", "kind": "work",
+              "allowed_tools": ["read"], "max_retries": 0,
+              "routes": { "pass": "complete", "failed": "escalate" } }
+          ]
+        }
+        """, contract: SampleSubFlows.NoInputs);
+        var subParent = SampleSubFlows.File("sample-own-sub-parent", """
+        {
+          "stages": [
+            { "stage_id": "prep", "title": "Prep", "role": "architect", "kind": "work",
+              "allowed_tools": ["read"], "max_retries": 0,
+              "routes": { "pass": {"goto": "run_sub"}, "failed": "escalate" } },
+            { "stage_id": "run_sub", "title": "Run sub", "role": "architect", "kind": "work",
+              "sub_flow": { "workflow_id": "sample-own-sub-child", "version": "1.0.0", "inputs": {} },
+              "routes": { "completed": "complete", "escalated": "escalate", "halted": "halt" } }
+          ]
+        }
+        """, contract: null);
+
+        await using var cell = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-owners",
+            sweepInterval: TimeSpan.FromMinutes(30), overdueGrace: TimeSpan.FromMinutes(30),
+            claimFence: fence, registerSweep: false, seatErasureStore: seatStore, extraFlows: [subChild, subParent]);
+
+        // 1. Sub-flow parent (root) + spawned sub-flow child both reserve owner rows.
+        var pStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-own-sub", Caller = Caller, WorkflowId = "sample-own-sub-parent",
+            Issue = new IssueContext { Title = "Own sub" }, ProtocolVersion = "v2",
+            RunContext = Context("th-own-sub"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        seatStore.OwnersForTesting.Should().ContainKey(pStart.ElsaInstanceId);
+
+        var pSpawn = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-own-sub", Caller = Caller, ElsaInstanceId = pStart.ElsaInstanceId,
+            BookmarkToken = pStart.BookmarkToken, StepSeq = 1, StageId = "prep",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var subChildId = disk.Instances.List().Single(i => i.ParentWorkflowInstanceId == pStart.ElsaInstanceId).Id;
+        subChildId.Should().NotBe(pStart.ElsaInstanceId);
+        seatStore.OwnersForTesting.Should().ContainKey(subChildId);
+        seatStore.OwnersForTesting[subChildId].RootId.Should().Be(pStart.ElsaInstanceId);
+
+        // 2. Fan-out root + spawned child instances all reserve owner rows.
+        var fStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-own-fan", Caller = Caller, WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+            Issue = new IssueContext { Title = "Own fanout", Summary = string.Empty, Labels = new() { "fanout:2" }, Language = "csharp" },
+            ProtocolVersion = "v2",
+            RunContext = Context("th-own-fan"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        seatStore.OwnersForTesting.Should().ContainKey(fStart.ElsaInstanceId);
+
+        var fNext = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-own-fan", Caller = Caller, ElsaInstanceId = fStart.ElsaInstanceId,
+            BookmarkToken = fStart.BookmarkToken, StepSeq = 1, StageId = "plan",
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "s" } },
+            },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        fNext.Should().NotBeNull();
+        var fanChildren = disk.Instances.List().Where(i => i.ParentWorkflowInstanceId == fStart.ElsaInstanceId).ToList();
+        fanChildren.Count.Should().Be(2);
+        foreach (var child in fanChildren)
+        {
+            seatStore.OwnersForTesting.Should().ContainKey(child.Id, "every fan-out child must reserve an owner row");
+            seatStore.OwnersForTesting[child.Id].RootId.Should().Be(fStart.ElsaInstanceId);
+        }
+    }
+
     // ── multi-cell test harness ─────────────────────────────────────────
 
     private static readonly ConditionalWeakTable<OverdueWaitRestartTests.Stores, InMemoryRunClaimFence> DefaultFences = new();
+    private static readonly ConditionalWeakTable<OverdueWaitRestartTests.Stores, InMemorySeatErasureStore> DefaultSeatStores = new();
 
     private static async Task<ServiceProvider> StartCellAsync(
         OverdueWaitRestartTests.Stores disk,
@@ -5790,6 +6306,7 @@ public class OverdueTimerTakeoverTests
         TimeProvider? clock = null,
         bool failInstanceSave = false,
         CellPool pool = CellPool.Desktop,
+        ISeatErasureStore? seatErasureStore = null,
         params BrainFlowFile[] extraFlows)
     {
         IServiceCollection services = new ServiceCollection();
@@ -5800,6 +6317,7 @@ public class OverdueTimerTakeoverTests
         services.AddSingleton<WorkflowSeedReadiness>();
         services.AddSingleton(sharedLocks);
         services.AddSingleton<IRunClaimFence>(claimFence ?? DefaultFences.GetValue(disk, _ => new InMemoryRunClaimFence()));
+        services.AddSingleton<ISeatErasureStore>(seatErasureStore ?? DefaultSeatStores.GetValue(disk, _ => new InMemorySeatErasureStore(clock ?? TimeProvider.System)));
         services.AddSingleton(disk.Definitions);
         services.AddSingleton(disk.Instances);
         services.AddSingleton(disk.Bookmarks);
@@ -5837,8 +6355,9 @@ public class OverdueTimerTakeoverTests
             brainCellOptions: sp.GetRequiredService<BrainCellOptions>(),
             readiness: sp.GetRequiredService<WorkflowSeedReadiness>(),
             flowState: sp.GetService<BrainFlowStoreState>(),
-            instances: sp.GetService<IWorkflowInstanceStore>()), elsaRuntime.Lifetime));
-        services.DecorateWorkflowResumerForBrainCell();
+            instances: sp.GetService<IWorkflowInstanceStore>(),
+            seatErasureStore: sp.GetService<ISeatErasureStore>()), elsaRuntime.Lifetime));
+        services.AddErasedRunSkippingWorkflowResumer();
 
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();

@@ -199,6 +199,12 @@ public class TemporaryErrorRetryPostgresTests
             Enabled = true, Pool = CellPool.Desktop, CellId = cellId,
             Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
         });
+        var fence = new PostgresRunClaimFence(connectionString);
+        var seatStore = new PostgresSeatErasureStore(connectionString);
+        services.AddSingleton<IRunClaimFence>(fence);
+        services.AddSingleton(fence);
+        services.AddSingleton<ISeatErasureStore>(seatStore);
+        services.AddSingleton(seatStore);
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
@@ -211,6 +217,8 @@ public class TemporaryErrorRetryPostgresTests
             await scope.ServiceProvider.GetRequiredService<IDbContextFactory<RuntimeElsaDbContext>>().CreateDbContext().Database.MigrateAsync();
         }
         await ElsaRuntimeHarness.StartAsync(cell);
+        await fence.EnsureSchemaAsync(CancellationToken.None);
+        await seatStore.EnsureSchemaAsync(CancellationToken.None);
         await SampleFlowCell.SeedAsync(cell, SampleFlowCell.Flows.Concat(extraFlows).ToArray());
         return cell;
     }

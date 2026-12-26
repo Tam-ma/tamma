@@ -237,6 +237,9 @@ public enum BackgroundActor
     /// every pool. Runs scheduled tasks once per occurrence and drains running tasks during
     /// host shutdown.</summary>
     [Wire("single-fire-scheduler")] SingleFireScheduler,
+
+    /// <summary>Runs the scheduled second cleanup pass and expires completed marks.</summary>
+    [Wire("brain-cell-seat-erasure-maintenance-service")] BrainCellSeatErasureMaintenanceService,
 }
 
 /// <summary><see cref="BackgroundActor"/> wire helper.</summary>

@@ -79,11 +79,23 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         @"Now listening on:\s*http://127\.0\.0\.1:(?<port>\d+)\b",
         RegexOptions.Compiled);
 
+    private static readonly Regex RetentionSweepSummaryPattern = new(
+        @"Desktop run retention deleted (?<deleted>\d+) workflow instance\(s\); (?<busy>\d+) expired run\(s\) were busy and (?<failed>\d+) failed, left for the next sweep\.",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ParkedSweepSummaryPattern = new(
+        @"Brain cell cancel-recovery sweep finished (?<closed>\d+) interrupted cancel\(s\); (?<failed>\d+) failed, left for the next sweep\.",
+        RegexOptions.Compiled);
+
     private readonly Process _process;
     private readonly string _workDir;
     private readonly List<string> _sanitizedLogs = new();
     private readonly object _logLock = new();
     private readonly TaskCompletionSource<int> _boundPortTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<(long Deleted, long Busy, long Failed)> _retentionSweepTcs =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<(int Closed, int Failed)> _parkedSweepTcs =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _port;
     private bool _disposed;
 
@@ -148,7 +160,8 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         bool resumeUnclaimed = true,
         string cellId = "real-kill-cell-1",
         CellPool pool = CellPool.Desktop,
-        bool enableFullV3 = true)
+        bool enableFullV3 = true,
+        bool captureSweepSummaries = false)
     {
         var serverDll = ResolveServerDllPath();
         var workDir = Path.Combine(Path.GetTempPath(), $"tamma-cell-proc-{Guid.NewGuid():N}");
@@ -167,6 +180,11 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         };
         psi.ArgumentList.Add(serverDll);
         psi.ArgumentList.Add("--Serilog:MinimumLevel:Override:Microsoft.Hosting.Lifetime=Information");
+        if (captureSweepSummaries)
+        {
+            psi.ArgumentList.Add("--Serilog:MinimumLevel:Override:Tamma.ElsaServer.BrainCell.DesktopCellRetentionService=Information");
+            psi.ArgumentList.Add("--Serilog:MinimumLevel:Override:Tamma.ElsaServer.BrainCell.BrainCellParkedRunService=Information");
+        }
 
         var safeId = Regex.Replace(cellId, "[^A-Za-z0-9_-]", "");
         if (safeId.Length > 24) safeId = safeId[..24];
@@ -198,6 +216,11 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         psi.Environment["Serilog__MinimumLevel__Override__Microsoft"] = "Warning";
         psi.Environment["Serilog__MinimumLevel__Override__Microsoft.Hosting.Lifetime"] = "Information";
         psi.Environment["Serilog__MinimumLevel__Override__Elsa"] = "Warning";
+        if (captureSweepSummaries)
+        {
+            psi.Environment["Serilog__MinimumLevel__Override__Tamma.ElsaServer.BrainCell.DesktopCellRetentionService"] = "Information";
+            psi.Environment["Serilog__MinimumLevel__Override__Tamma.ElsaServer.BrainCell.BrainCellParkedRunService"] = "Information";
+        }
         psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
 
         var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch Tamma.ElsaServer process.");
@@ -220,6 +243,63 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         return false;
     }
 
+    internal static bool TryParseRetentionSweepSummary(string line, out long deleted, out long busy, out long failed)
+    {
+        var match = RetentionSweepSummaryPattern.Match(line);
+        if (match.Success
+            && long.TryParse(match.Groups["deleted"].Value, out deleted)
+            && long.TryParse(match.Groups["busy"].Value, out busy)
+            && long.TryParse(match.Groups["failed"].Value, out failed))
+            return true;
+        deleted = busy = failed = 0;
+        return false;
+    }
+
+    internal static bool TryParseParkedSweepSummary(string line, out int closed, out int failed)
+    {
+        var match = ParkedSweepSummaryPattern.Match(line);
+        if (match.Success
+            && int.TryParse(match.Groups["closed"].Value, out closed)
+            && int.TryParse(match.Groups["failed"].Value, out failed))
+            return true;
+        closed = failed = 0;
+        return false;
+    }
+
+    /// <summary>Waits for the Desktop retention sweep summary log line (requires <c>captureSweepSummaries: true</c>).</summary>
+    public Task<(long Deleted, long Busy, long Failed)> WaitForRetentionSweepSummaryAsync(TimeSpan? timeout = null)
+        => WaitForSummaryAsync(_retentionSweepTcs.Task, "Desktop retention sweep summary", timeout ?? TimeSpan.FromSeconds(30));
+
+    /// <summary>Waits for the parked-run sweep summary log line (requires <c>captureSweepSummaries: true</c>).</summary>
+    public Task<(int Closed, int Failed)> WaitForParkedSweepSummaryAsync(TimeSpan? timeout = null)
+        => WaitForSummaryAsync(_parkedSweepTcs.Task, "parked-run sweep summary", timeout ?? TimeSpan.FromSeconds(30));
+
+    private Task<T> WaitForSummaryAsync<T>(Task<T> summaryTask, string label, TimeSpan timeout)
+        => WaitForSummaryCoreAsync(summaryTask, label, timeout, () => _process.HasExited ? _process.ExitCode : (int?)null, GetSafeDiagnostics);
+
+    internal static async Task<T> WaitForSummaryCoreAsync<T>(
+        Task<T> summaryTask,
+        string label,
+        TimeSpan timeout,
+        Func<int?> getExitCode,
+        Func<string> getDiagnostics)
+    {
+        var deadline = DateTimeOffset.UtcNow + timeout;
+        while (!summaryTask.IsCompleted)
+        {
+            if (getExitCode() is { } exitCode)
+                throw new InvalidOperationException(
+                    $"Cell server exited early with code {exitCode} before emitting {label}. Diagnostics: {getDiagnostics()}");
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+                throw new TimeoutException(
+                    $"Cell server did not emit {label} within {timeout.TotalSeconds:F0}s. Diagnostics: {getDiagnostics()}");
+            var step = remaining < TimeSpan.FromMilliseconds(100) ? remaining : TimeSpan.FromMilliseconds(100);
+            await Task.WhenAny(summaryTask, Task.Delay(step)).ConfigureAwait(false);
+        }
+        return await summaryTask.ConfigureAwait(false);
+    }
+
     private void CaptureLine(string? data, bool fromStderr)
     {
         if (string.IsNullOrWhiteSpace(data)) return;
@@ -227,6 +307,16 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         {
             Interlocked.CompareExchange(ref _port, parsedPort, 0);
             _boundPortTcs.TrySetResult(parsedPort);
+            return;
+        }
+        if (!fromStderr && TryParseRetentionSweepSummary(data, out var deleted, out var busy, out var retFailed))
+        {
+            _retentionSweepTcs.TrySetResult((deleted, busy, retFailed));
+            return;
+        }
+        if (!fromStderr && TryParseParkedSweepSummary(data, out var closed, out var parkedFailed))
+        {
+            _parkedSweepTcs.TrySetResult((closed, parkedFailed));
             return;
         }
         if (!fromStderr && !WarningOrAbovePattern.IsMatch(data)) return;

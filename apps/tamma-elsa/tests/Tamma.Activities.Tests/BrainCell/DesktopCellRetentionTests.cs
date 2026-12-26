@@ -420,15 +420,16 @@ public class DesktopCellRetentionExecutionTests
     public async Task Sweep_KeepsAWaitForAPerson_WhereverItIsInTheRun_ButNotWhenTheRunHasEnded()
     {
         var old = _clock.GetUtcNow().AddDays(-60);
-        await SaveInstanceAsync("asks", "desktop-coding", null, old, old, finished: false, directive: Asks());
-        await SaveInstanceAsync("root", "desktop-issue-cycle", null, old, old, finished: false);
-        await SaveInstanceAsync("child", "desktop-coding", "root", old, old, finished: false, directive: Asks());
-        await SaveInstanceAsync("finished", "desktop-coding", null, old, old, finished: true, directive: Asks());
-        await SaveInstanceAsync("failed", "desktop-issue-cycle", null, old, old, finished: true);
-        await SaveInstanceAsync("left-behind", "desktop-coding", "failed", old, old, finished: true, directive: Asks());
+        await SaveInstanceAsync("tbr-asks", "desktop-coding", null, old, old, finished: false, directive: Asks());
+        await SaveInstanceAsync("tbr-root", "desktop-issue-cycle", null, old, old, finished: false);
+        await SaveInstanceAsync("tbr-child", "desktop-coding", "tbr-root", old, old, finished: false, directive: Asks());
+        await SaveInstanceAsync("tbr-finished", "desktop-coding", null, old, old, finished: true, directive: Asks());
+        // The parent failed and left its child behind: nobody can get to that question.
+        await SaveInstanceAsync("tbr-failed", "desktop-issue-cycle", null, old, old, finished: true);
+        await SaveInstanceAsync("tbr-left-behind", "desktop-coding", "tbr-failed", old, old, finished: true, directive: Asks());
 
         (await Sweep()).Should().Be(3);
-        foreach (var id in new[] { "asks", "root", "child" }) (await InstanceExistsAsync(id)).Should().BeTrue(id);
+        foreach (var id in new[] { "tbr-asks", "tbr-root", "tbr-child" }) (await InstanceExistsAsync(id)).Should().BeTrue(id);
     }
 
     private static DesktopStepDirective Asks() => new() { Kind = DesktopDirectiveKinds.AwaitHuman, StageId = "review", WaitId = "w-1", BookmarkId = "b-1" };
@@ -448,27 +449,27 @@ public class DesktopCellRetentionExecutionTests
     public async Task Sweep_DeletesAFinishedRunOfAnyFlow_WithEveryLevelBelowIt_AndNothingElse(bool finished, int createdHoursAgo, int updatedHoursAgo)
     {
         DateTimeOffset now = _clock.GetUtcNow(), created = now.AddHours(-createdHoursAgo), updated = now.AddHours(-updatedHoursAgo);
-        await SaveInstanceAsync("root", "sample-gone", null, created, updated, finished: finished);
-        await SaveInstanceAsync("child", "sample-gone-child", "root", created, updated, finished: finished);
-        await SaveInstanceAsync("grandchild", "sample-gone-leaf", "child", created, updated, finished: finished);
-        await SaveInstanceAsync("still-running", "sample-gone", null, created, updated, finished: false);
+        await SaveInstanceAsync("tbr-root", "sample-gone", null, created, updated, finished: finished);
+        await SaveInstanceAsync("tbr-child", "sample-gone-child", "tbr-root", created, updated, finished: finished);
+        await SaveInstanceAsync("tbr-grandchild", "sample-gone-leaf", "tbr-child", created, updated, finished: finished);
+        await SaveInstanceAsync("tbr-still-running", "sample-gone", null, created, updated, finished: false);
         await SaveInstanceAsync("not-a-brain-run", "other-workflow", null, created, updated, pool: null, finished: finished);
-        await SaveInstanceAsync("other-pool", "sample-gone", null, created, updated, pool: "saas", finished: finished);
+        await SaveInstanceAsync("tbr-other-pool", "sample-gone", null, created, updated, pool: "saas", finished: finished);
 
         (await Sweep()).Should().Be(3);
-        foreach (var id in new[] { "root", "child", "grandchild" }) (await InstanceExistsAsync(id)).Should().BeFalse(id);
-        foreach (var id in new[] { "still-running", "not-a-brain-run", "other-pool" }) (await InstanceExistsAsync(id)).Should().BeTrue(id);
+        foreach (var id in new[] { "tbr-root", "tbr-child", "tbr-grandchild" }) (await InstanceExistsAsync(id)).Should().BeFalse(id);
+        foreach (var id in new[] { "tbr-still-running", "not-a-brain-run", "tbr-other-pool" }) (await InstanceExistsAsync(id)).Should().BeTrue(id);
     }
 
     [Test]
     public async Task Sweep_KeepsTheWholeRunWhileAGrandchildIsRecent()
     {
         var now = _clock.GetUtcNow();
-        await SaveInstanceAsync("root", "sample-gone", null, now.AddHours(-60), now.AddHours(-60), finished: true);
-        await SaveInstanceAsync("child", "sample-gone-child", "root", now.AddHours(-60), now.AddHours(-60), finished: true);
-        await SaveInstanceAsync("grandchild", "sample-gone-leaf", "child", now.AddHours(-60), now.AddHours(-1), finished: true);
+        await SaveInstanceAsync("tbr-root", "sample-gone", null, now.AddHours(-60), now.AddHours(-60), finished: true);
+        await SaveInstanceAsync("tbr-child", "sample-gone-child", "tbr-root", now.AddHours(-60), now.AddHours(-60), finished: true);
+        await SaveInstanceAsync("tbr-grandchild", "sample-gone-leaf", "tbr-child", now.AddHours(-60), now.AddHours(-1), finished: true);
         (await Sweep()).Should().Be(0);
-        (await InstanceExistsAsync("root")).Should().BeTrue();
+        (await InstanceExistsAsync("tbr-root")).Should().BeTrue();
     }
 
     [Test]
@@ -482,11 +483,11 @@ public class DesktopCellRetentionExecutionTests
         var gone = new List<string>();
         for (var i = 0; i < roots; i++)
         {
-            var rootId = $"r{i:000}";
+            var rootId = $"tbr-r{i:000}";
             await SaveInstanceAsync(rootId, DesktopCyclePolicy.RootWorkflowId, parentId: null, idle, idle, finished: true);
             if (i % 4 == 0)
             {
-                var childId = $"c{i:000}";
+                var childId = $"tbr-c{i:000}";
                 await SaveInstanceAsync(childId, DesktopCyclePolicy.ChildWorkflowId, rootId, idle, _clock.GetUtcNow().AddHours(-1), finished: true);
                 kept.Add(rootId);
                 kept.Add(childId);
@@ -509,11 +510,11 @@ public class DesktopCellRetentionExecutionTests
     {
         var now = _clock.GetUtcNow();
         // The poisoned run is the oldest, so it comes first in every sweep.
-        await SaveInstanceAsync("poison", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-60), now.AddHours(-60), finished: true);
-        await SaveInstanceAsync("later", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-50), now.AddHours(-50), finished: true);
+        await SaveInstanceAsync("tbr-poison", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-60), now.AddHours(-60), finished: true);
+        await SaveInstanceAsync("tbr-later", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-50), now.AddHours(-50), finished: true);
 
         var real = _provider.GetRequiredService<IServiceScopeFactory>();
-        var failing = new FailingDeleteScopeFactory(real, "poison");
+        var failing = new FailingDeleteScopeFactory(real, "tbr-poison");
         var service = new DesktopCellRetentionService(
             failing,
             _provider.GetRequiredService<BrainCellOptions>(),
@@ -522,27 +523,27 @@ public class DesktopCellRetentionExecutionTests
             NullLogger<DesktopCellRetentionService>.Instance);
 
         (await service.SweepOnceAsync(CancellationToken.None)).Should().Be(1);
-        (await InstanceExistsAsync("later")).Should().BeFalse("a failing run is skipped, not a stop");
-        (await InstanceExistsAsync("poison")).Should().BeTrue();
+        (await InstanceExistsAsync("tbr-later")).Should().BeFalse("a failing run is skipped, not a stop");
+        (await InstanceExistsAsync("tbr-poison")).Should().BeTrue();
     }
 
     [Test]
     public async Task Sweep_ARunThatCannotBeRead_DoesNotBlockTheRunsInItsBatch()
     {
         var now = _clock.GetUtcNow();
-        await SaveInstanceAsync("poison", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-60), now.AddHours(-60), finished: true);
-        await SaveInstanceAsync("later", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-50), now.AddHours(-50), finished: true);
+        await SaveInstanceAsync("tbr-poison", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-60), now.AddHours(-60), finished: true);
+        await SaveInstanceAsync("tbr-later", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-50), now.AddHours(-50), finished: true);
 
         var reads = 0;
         var service = WithFailingReads(f =>
         {
             Interlocked.Increment(ref reads);
-            return Mentions(f, "poison");
+            return Mentions(f, "tbr-poison");
         });
 
         (await service.SweepOnceAsync(CancellationToken.None)).Should().Be(1);
-        (await InstanceExistsAsync("later")).Should().BeFalse("the batch is retried one id at a time");
-        (await InstanceExistsAsync("poison")).Should().BeTrue();
+        (await InstanceExistsAsync("tbr-later")).Should().BeFalse("the batch is retried one id at a time");
+        (await InstanceExistsAsync("tbr-poison")).Should().BeTrue();
     }
 
     [Test]
@@ -552,15 +553,15 @@ public class DesktopCellRetentionExecutionTests
         var size = DesktopCellRetentionService.BatchSize;
         // The oldest full batch cannot be read; the run behind it can.
         for (var i = 0; i < size; i++)
-            await SaveInstanceAsync($"bad-{i:D4}", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-90), now.AddHours(-90), finished: true);
-        await SaveInstanceAsync("good", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-50), now.AddHours(-50), finished: true);
+            await SaveInstanceAsync($"tbr-bad-{i:D4}", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-90), now.AddHours(-90), finished: true);
+        await SaveInstanceAsync("tbr-good", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-50), now.AddHours(-50), finished: true);
 
         var service = WithFailingReads(f =>
-            (f.Ids?.Any(id => id.StartsWith("bad-", StringComparison.Ordinal)) ?? false)
-            || (f.ParentWorkflowInstanceIds?.Any(id => id.StartsWith("bad-", StringComparison.Ordinal)) ?? false));
+            (f.Ids?.Any(id => id.StartsWith("tbr-bad-", StringComparison.Ordinal)) ?? false)
+            || (f.ParentWorkflowInstanceIds?.Any(id => id.StartsWith("tbr-bad-", StringComparison.Ordinal)) ?? false));
 
         (await service.SweepOnceAsync(CancellationToken.None)).Should().Be(1);
-        (await InstanceExistsAsync("good")).Should().BeFalse();
+        (await InstanceExistsAsync("tbr-good")).Should().BeFalse();
     }
 
     [Test]
@@ -570,7 +571,7 @@ public class DesktopCellRetentionExecutionTests
         var size = DesktopCellRetentionService.BatchSize;
         var batches = DesktopCellRetentionService.MaxUnreadableBatchesInARow + 1;
         for (var i = 0; i < size * batches; i++)
-            await SaveInstanceAsync($"run-{i:D4}", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-60), now.AddHours(-60), finished: true);
+            await SaveInstanceAsync($"tbr-run-{i:D4}", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-60), now.AddHours(-60), finished: true);
 
         var reads = 0;
         var service = WithFailingReads(_ =>
@@ -693,8 +694,19 @@ public class DesktopCellRetentionExecutionTests
     private async Task BackdateAsync(string instanceId, TimeSpan age)
     {
         using var scope = _provider.CreateScope();
-        await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
-            .UpdateUpdatedTimestampAsync(instanceId, _clock.GetUtcNow() - age);
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        var target = _clock.GetUtcNow() - age;
+        var instance = await store.FindAsync(new WorkflowInstanceFilter { Id = instanceId });
+        if (instance?.WorkflowState?.Properties is not null
+            && instance.WorkflowState.Properties.ContainsKey(ElsaBrainCellBridgeService.PropAnsweredAt))
+        {
+            instance.WorkflowState.Properties[ElsaBrainCellBridgeService.PropAnsweredAt] =
+                target.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+            instance.UpdatedAt = target;
+            await store.SaveAsync(instance);
+            return;
+        }
+        await store.UpdateUpdatedTimestampAsync(instanceId, target);
     }
 
     private async Task SetCreatedAsync(string instanceId, TimeSpan age)
@@ -702,8 +714,15 @@ public class DesktopCellRetentionExecutionTests
         using var scope = _provider.CreateScope();
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
         var instance = (await store.FindAsync(new WorkflowInstanceFilter { Id = instanceId }))!;
-        instance.CreatedAt = _clock.GetUtcNow() - age;
+        var created = _clock.GetUtcNow() - age;
+        instance.CreatedAt = created;
         instance.UpdatedAt = _clock.GetUtcNow();
+        if (instance.WorkflowState?.Properties is not null
+            && instance.WorkflowState.Properties.ContainsKey(ElsaBrainCellBridgeService.PropAnsweredAt))
+        {
+            instance.WorkflowState.Properties[ElsaBrainCellBridgeService.PropAnsweredAt] =
+                created.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         await store.SaveAsync(instance);
     }
 

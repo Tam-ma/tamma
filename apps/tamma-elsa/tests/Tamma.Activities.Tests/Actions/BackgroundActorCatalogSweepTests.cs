@@ -78,7 +78,7 @@ public class BackgroundActorCatalogSweepTests
     }
 
     [Test]
-    public void The_hosted_service_count_is_pinned_at_40()
+    public void The_hosted_service_count_is_pinned_at_41()
     {
         // 33 → 35 (autonomous-loop liveness, 2026-08-18): + AdlLoopWatchdogService and
         // + OrphanedCycleRecoveryService (Tamma.ElsaServer.Workflows) — the out-of-band
@@ -118,6 +118,7 @@ public class BackgroundActorCatalogSweepTests
         // 41 → 40 (2026-12-22: - AgentSeeder (Tamma.ElsaServer), prompts live in the prompt store.)
         // 40 → 41 (2026-12-26: + BrainCellOverdueTimerService (Tamma.ElsaServer.BrainCell), reconciles pending receipts and overdue deadlines — every enabled cell.)
         // 41 → 42 (2026-12-26: + SingleFireScheduler (Tamma.ElsaServer.Scheduling), drains scheduled tasks during host shutdown — every pool.)
-        HostedServiceTypes().Should().HaveCount(42);
+        // 42 → 43 (2026-12-26: + BrainCellSeatErasureMaintenanceService (Tamma.ElsaServer.BrainCell), scheduled seat-erasure maintenance.)
+        HostedServiceTypes().Should().HaveCount(43);
     }
 }

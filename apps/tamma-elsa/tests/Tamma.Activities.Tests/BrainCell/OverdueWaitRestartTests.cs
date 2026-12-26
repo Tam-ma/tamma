@@ -117,6 +117,7 @@ public class OverdueWaitRestartTests
         public MemoryStore<WorkflowDefinition> Definitions { get; } = new();
         public MemoryStore<WorkflowInstance> Instances { get; } = new();
         public MemoryStore<StoredBookmark> Bookmarks { get; } = new();
+        public InMemorySeatErasureStore SeatErasure { get; } = new();
     }
 
     private static async Task<ElsaRuntimeHarness.Host> StartCellAsync(
@@ -131,6 +132,7 @@ public class OverdueWaitRestartTests
         services.AddSingleton(disk.Definitions);
         services.AddSingleton(disk.Instances);
         services.AddSingleton(disk.Bookmarks);
+        services.AddSingleton<ISeatErasureStore>(disk.SeatErasure);
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowManagement(m => m.UseWorkflowInstances(f => f.WorkflowInstanceStore = sp =>

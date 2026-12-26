@@ -97,6 +97,18 @@ public sealed class BrainCellOverdueTimerService(
             "Brain cell reconciliation service on: grace={GraceSeconds}s, interval={IntervalSeconds}s, concurrency={Concurrency}.",
             (int)OverdueGrace.TotalSeconds, (int)SweepInterval.TotalSeconds, MaxConcurrency);
 
+        await using (var waitScope = scopeFactory.CreateAsyncScope())
+        {
+            try
+            {
+                await StartupSchemaReadiness.WaitAsync(waitScope.ServiceProvider, stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+        }
+
         while (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
         {
             if (stoppingToken.IsCancellationRequested) return;
@@ -109,7 +121,7 @@ public sealed class BrainCellOverdueTimerService(
         do
         {
             if (stoppingToken.IsCancellationRequested) return;
-            if (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
+            if (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness) || !IsSchemaReady())
                 continue;
 
             await RunMaintenanceIfDueAsync(stoppingToken).ConfigureAwait(false);
@@ -134,7 +146,7 @@ public sealed class BrainCellOverdueTimerService(
 
     private async Task RunMaintenanceIfDueAsync(CancellationToken ct)
     {
-        if (ct.IsCancellationRequested || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
+        if (ct.IsCancellationRequested || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness) || !IsSchemaReady())
             return;
         if (Interlocked.CompareExchange(ref _maintenanceRunning, 1, 0) != 0)
             return;
@@ -189,7 +201,7 @@ public sealed class BrainCellOverdueTimerService(
     /// <summary>Runs the repeatable deadline backfill and returns how many open deadlines were recorded.</summary>
     public async Task<int> BackfillAsync(CancellationToken ct)
     {
-        if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
+        if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness) || !IsSchemaReady())
             return 0;
         _lastBackfillAttemptAt = time.GetUtcNow();
         var (filled, complete) = await CreateTakeover().BackfillAsync(ct, BackfillPageSize).ConfigureAwait(false);
@@ -204,6 +216,8 @@ public sealed class BrainCellOverdueTimerService(
         if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
             return 0;
         await using var scope = scopeFactory.CreateAsyncScope();
+        if (!StartupSchemaReadiness.IsReady(scope.ServiceProvider))
+            return 0;
         var claimFence = scope.ServiceProvider.GetService<IRunClaimFence>();
         if (claimFence is null || !claimFence.IsReady)
             return 0;
@@ -219,13 +233,19 @@ public sealed class BrainCellOverdueTimerService(
 
     private Task<int> SweepOnceCoreAsync(CancellationToken ct, Func<CancellationToken, Task>? onPeriodicMaintenance)
     {
-        if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
+        if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness) || !IsSchemaReady())
             return Task.FromResult(0);
         return CreateTakeover().SweepOnceAsync(
             OverdueGrace, LockTimeout, PerRunTimeout, BatchSize, MaxConcurrency, BackoffBase, BackoffMax, ct,
             BeforeLockForTesting,
             onPeriodicMaintenance: onPeriodicMaintenance,
             maintenanceInterval: MaintenanceCheckInterval);
+    }
+
+    private bool IsSchemaReady()
+    {
+        using var scope = scopeFactory.CreateScope();
+        return StartupSchemaReadiness.IsReady(scope.ServiceProvider);
     }
 
     private BrainCellTakeover CreateTakeover()
