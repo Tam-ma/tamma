@@ -59,23 +59,31 @@ public class RequirementsRealKillTests
         },
         FinishAfterQuestionAsync = async (client, runId, atIncorp) =>
         {
-            ExpectExecute(atIncorp, P.Incorporate);
-            var atAssess2 = await MustOk(client.NextStepAsync(NextReq(ReqCaller, runId, atIncorp, P.Incorporate, NewQuestions(false))));
-            ExpectExecute(atAssess2, P.Assess);
-            var atWrite = await MustOk(client.NextStepAsync(NextReq(ReqCaller, runId, atAssess2, P.Assess, Verdict(P.VerdictProceed))));
-            ExpectExecute(atWrite, P.Write);
-            var atApprove = await MustOk(client.NextStepAsync(NextReq(ReqCaller, runId, atWrite, P.Write, new StepReceipt
-            {
-                Status = ReceiptStatus.Succeeded,
-                Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('c', 64), ByteLen = 42 } },
-            })));
-            var approveWait = ExpectAwaitHuman(atApprove, P.Approve);
-            var done = await MustOk(client.RespondAsync(RespondReq(ReqCaller, runId, atApprove, approveWait.WaitId, P.ChoiceApprove, AnsweredBy.User)));
-            done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+            _ = await FinishRequirementsAsync(client, runId, atIncorp);
         },
+        FinishAfterQuestionWithResumesAsync = FinishRequirementsAsync,
         ExpectedStagesInOrder = new[] { P.Assess, P.Ask, P.Incorporate, P.Assess, P.Write, P.Approve },
         ExpectedHumanResumes = 2,
     };
+
+    private static async Task<IReadOnlyList<(string WaitId, string Choice, AnsweredBy By)>> FinishRequirementsAsync(
+        IBridgeClient client, string runId, InternalCellDirectiveResponse atIncorp)
+    {
+        ExpectExecute(atIncorp, P.Incorporate);
+        var atAssess2 = await MustOk(client.NextStepAsync(NextReq(ReqCaller, runId, atIncorp, P.Incorporate, NewQuestions(false))));
+        ExpectExecute(atAssess2, P.Assess);
+        var atWrite = await MustOk(client.NextStepAsync(NextReq(ReqCaller, runId, atAssess2, P.Assess, Verdict(P.VerdictProceed))));
+        ExpectExecute(atWrite, P.Write);
+        var atApprove = await MustOk(client.NextStepAsync(NextReq(ReqCaller, runId, atWrite, P.Write, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('c', 64), ByteLen = 42 } },
+        })));
+        var approveWait = ExpectAwaitHuman(atApprove, P.Approve);
+        var done = await MustOk(client.RespondAsync(RespondReq(ReqCaller, runId, atApprove, approveWait.WaitId, P.ChoiceApprove, AnsweredBy.User)));
+        done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        return new[] { (approveWait.WaitId, P.ChoiceApprove, AnsweredBy.User) };
+    }
 
     [OneTimeSetUp]
     public async Task OneTimeSetUp() => _harness = await PostgresKillHarness.CreateTemplateAsync();

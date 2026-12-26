@@ -364,6 +364,8 @@ public class CatalogNestedSubFlowRealKillTests
                 RunId = runId, Caller = NestedCaller, ElsaInstanceId = stack.MidWaitingLeaf.ElsaInstanceId,
             }));
             ExpectExecute(midAtDone, "mid_done");
+            (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, stack.MidWaitingLeaf.ElsaInstanceId))
+                .Should().NotContain(stack.MidWaitingLeaf.BookmarkToken, "consumed mid fan-in bookmark must be deleted");
             var midDup = await client2.NextStepAsync(NextReq(NestedCaller, runId, stack.MidWaitingLeaf, "call_leaf", WorkReceipt(),
                 new() { new InternalChildResult { ElsaInstanceId = stack.LeafAtAsk.ElsaInstanceId, Outcome = ChildOutcome.Completed } }));
             (midDup.StatusCode, midDup.ErrorCode).Should().Be((409, "stale_bookmark"));
@@ -392,6 +394,8 @@ public class CatalogNestedSubFlowRealKillTests
             RunId = runId, Caller = NestedCaller, ElsaInstanceId = stack.RootWaitingMid.ElsaInstanceId,
         }));
         ExpectExecute(rootAtDone, "root_done");
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, stack.RootWaitingMid.ElsaInstanceId))
+            .Should().NotContain(stack.RootWaitingMid.BookmarkToken, "consumed root fan-in bookmark must be deleted");
         var rootDup = await client3.NextStepAsync(NextReq(NestedCaller, runId, stack.RootWaitingMid, "call_mid", WorkReceipt(),
             new() { new InternalChildResult { ElsaInstanceId = stack.MidWaitingLeaf.ElsaInstanceId, Outcome = ChildOutcome.Completed } }));
         (rootDup.StatusCode, rootDup.ErrorCode).Should().Be((409, "stale_bookmark"));
@@ -433,8 +437,11 @@ public class CatalogNestedSubFlowRealKillTests
             cancelled.Decision.Should().BeOfType<InternalCellDecision.Halt>()
                 .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
 
-            var lateAnswer = await client1.RespondAsync(RespondReq(NestedCaller, runId, stack.LeafAtAsk, stack.LeafWait.WaitId, "approve"));
-            (lateAnswer.StatusCode, lateAnswer.ErrorCode).Should().Be((409, "instance_finished"));
+            // A late human answer to a cancelled run returns 200 with Halt(Cancelled) and EndedByCell=true.
+            var lateAnswer = await MustOk(client1.RespondAsync(RespondReq(NestedCaller, runId, stack.LeafAtAsk, stack.LeafWait.WaitId, "approve")));
+            lateAnswer.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+                .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+            lateAnswer.EndedByCell.Should().BeTrue();
 
             var lateMid = await client1.NextStepAsync(NextReq(NestedCaller, runId, stack.MidWaitingLeaf, "call_leaf", WorkReceipt(),
                 new() { new InternalChildResult { ElsaInstanceId = stack.LeafAtAsk.ElsaInstanceId, Outcome = ChildOutcome.Halted } }));
@@ -497,8 +504,11 @@ public class CatalogNestedSubFlowRealKillTests
         cancelled.Decision.Should().BeOfType<InternalCellDecision.Halt>()
             .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
 
-        var lateAnswer = await client2.RespondAsync(RespondReq(NestedCaller, runId, stack.LeafAtAsk, stack.LeafWait.WaitId, "approve"));
-        (lateAnswer.StatusCode, lateAnswer.ErrorCode).Should().Be((409, "instance_finished"));
+        // A late human answer to a cancelled run returns 200 with Halt(Cancelled) and EndedByCell=true.
+        var lateAnswer = await MustOk(client2.RespondAsync(RespondReq(NestedCaller, runId, stack.LeafAtAsk, stack.LeafWait.WaitId, "approve")));
+        lateAnswer.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        lateAnswer.EndedByCell.Should().BeTrue();
 
         var lateMid = await client2.NextStepAsync(NextReq(NestedCaller, runId, stack.MidWaitingLeaf, "call_leaf", WorkReceipt(),
             new() { new InternalChildResult { ElsaInstanceId = stack.LeafAtAsk.ElsaInstanceId, Outcome = ChildOutcome.Halted } }));
@@ -642,8 +652,10 @@ public class CatalogNestedSubFlowRealKillTests
                 ElsaInstanceId = midWaitingLeaf.ElsaInstanceId,
             });
 
-            // Observe real overlap: parent /continue sees leaf's pending claim and waits on leaf's lock until leaf's save completes.
-            await Task.WhenAny(midContinueTask, Task.Delay(300));
+            // Observe real overlap in PostgreSQL: parent /continue holds mid's lock and actively contends
+            // for leaf's lock while leaf's final save is trapped (no sleep-based synchronization).
+            await PostgresKillHarness.WaitUntilCompetingLockWaiterObservedAsync(
+                db.ConnectionString, server2, midWaitingLeaf.ElsaInstanceId, createdLeafId);
             midContinueTask.IsCompleted.Should().BeFalse(
                 "parent /continue must wait on the in-flight grandchild save instead of projecting its finished step");
 

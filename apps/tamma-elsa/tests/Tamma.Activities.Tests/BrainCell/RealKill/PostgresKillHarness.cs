@@ -47,6 +47,10 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     public const string CatalogDeliverLeafMergeFlowId = "sample-kill-deliver-merge";
     public const string CatalogDeliverParentPrFlowId = "kill-catalog-deliver-parent-pr";
     public const string CatalogDeliverParentMergeFlowId = "kill-catalog-deliver-parent-merge";
+    public const string CatalogDeliverPushThenPrFlowId = "kill-catalog-push-then-pr";
+    public const string CatalogDeliverPrThenMergeFlowId = "kill-catalog-pr-then-merge";
+    public const string CatalogDeliverChildPushThenPrFlowId = "sample-kill-push-then-pr";
+    public const string CatalogDeliverParentPushThenPrFlowId = "kill-catalog-parent-push-then-pr";
 
     private const int TriggerAdvisoryClassId = 71916;
     private static int s_nextTrapObjId = 1000;
@@ -415,6 +419,28 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
             {
                 [CatalogDeliverLeafMergeFlowId] = FlowSemVer.Parse("1.0.0"),
+            },
+        });
+
+        // Multi-step delivery chains (push -> open_pull_request, open_pull_request -> merge) for cancel tests.
+        static string ChainedDeliverySpec(string firstAction, string secondAction) => $$"""
+        {
+          "stages": [
+            { "stage_id": "prep", "title": "Prep", "role": "developer", "kind": "work", "max_retries": 0 },
+            { "stage_id": "first_act", "title": "First deliver", "role": "developer", "kind": "bookkeeping", "max_retries": 0, "call": { "type": "git_action", "key": "{{firstAction}}" } },
+            { "stage_id": "second_act", "title": "Second deliver", "role": "developer", "kind": "bookkeeping", "max_retries": 0, "call": { "type": "git_action", "key": "{{secondAction}}" } },
+            { "stage_id": "after", "title": "After", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(CatalogDeliverPushThenPrFlowId, ChainedDeliverySpec("push", "open_pull_request")));
+        list.Add(MakeCatalogFlow(CatalogDeliverPrThenMergeFlowId, ChainedDeliverySpec("open_pull_request", "merge")));
+        list.Add(MakeCatalogFlow(CatalogDeliverChildPushThenPrFlowId, ChainedDeliverySpec("push", "open_pull_request"), subflowContract: noInputsContract));
+        list.Add(MakeCatalogFlow(CatalogDeliverParentPushThenPrFlowId, MakeSingleParentSpec(CatalogDeliverChildPushThenPrFlowId)) with
+        {
+            Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
+            {
+                [CatalogDeliverChildPushThenPrFlowId] = FlowSemVer.Parse("1.0.0"),
             },
         });
 
@@ -986,7 +1012,9 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         int expectedHumanResumedCount,
         string expectedFinishedOutcome = "completed",
         (string WaitId, string Choice, AnsweredBy By)? expectedResume = null,
-        IEnumerable<string>? expectedDoneActions = null)
+        IEnumerable<string>? expectedDoneActions = null,
+        IReadOnlyList<(string WaitId, string Choice, AnsweredBy By)>? expectedResumes = null,
+        IReadOnlyList<(string ActionKey, string ActionOutcome)>? expectedActionOutcomes = null)
     {
         events.HistoryIncomplete.Should().NotBe(true, "event ledger must be complete");
         events.Events.Count(e => e.Kind == DesktopRunEventKinds.RunStarted).Should().Be(1, "run must start once");
@@ -995,24 +1023,53 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         var resumed = events.Events.Where(e => e.Kind == DesktopRunEventKinds.Resumed).ToList();
         resumed.Should().HaveCount(expectedHumanResumedCount, "human answers must be recorded once each");
 
-        if (expectedResume is { } exp)
+        // Every human resume event MUST carry an explicit AnsweredBy (null is a failure).
+        resumed.Should().OnlyContain(e => e.AnsweredBy.HasValue, "every human resume event must record AnsweredBy");
+
+        var actualResumes = resumed
+            .Select(e => (WaitId: e.WaitId ?? string.Empty, Choice: (e.Choice ?? string.Empty).ToLowerInvariant(), By: e.AnsweredBy!.Value))
+            .ToList();
+        if (expectedResumes is not null)
         {
-            resumed.Should().ContainSingle(
-                e => e.WaitId == exp.WaitId
-                     && string.Equals(e.Choice, exp.Choice, StringComparison.OrdinalIgnoreCase)
-                     && (e.AnsweredBy == null || e.AnsweredBy == exp.By),
-                "accepted wait_id, choice, and author must be preserved in the ledger");
+            actualResumes.Should().Equal(
+                expectedResumes.Select(x => (x.WaitId, x.Choice.ToLowerInvariant(), x.By)),
+                "the complete ordered list of human answers must match without drops, duplicates, or missing authors");
+        }
+        else if (expectedResume is { } exp)
+        {
+            if (expectedHumanResumedCount == 1)
+            {
+                actualResumes.Should().Equal(
+                    new[] { (exp.WaitId, exp.Choice.ToLowerInvariant(), exp.By) },
+                    "the complete ordered list of human answers must match");
+            }
+            else
+            {
+                actualResumes.Should().ContainSingle(
+                    x => x.WaitId == exp.WaitId && x.Choice == exp.Choice.ToLowerInvariant() && x.By == exp.By,
+                    "accepted wait_id, choice, and author must be preserved in the ledger");
+            }
         }
 
-        if (expectedDoneActions is not null)
+        var actualActions = events.Events
+            .Where(e => e.Kind == DesktopRunEventKinds.ActionOutcome)
+            .Select(e => (ActionKey: e.ActionKey ?? string.Empty, ActionOutcome: e.ActionOutcome ?? string.Empty))
+            .ToList();
+        if (expectedActionOutcomes is not null)
         {
-            foreach (var action in expectedDoneActions)
-            {
-                events.Events.Count(e => e.Kind == DesktopRunEventKinds.ActionOutcome
-                                         && e.ActionKey == action
-                                         && e.ActionOutcome == "done")
-                    .Should().Be(1, $"completed action '{action}' must be recorded once");
-            }
+            actualActions.Should().Equal(
+                expectedActionOutcomes,
+                "the complete ordered list of action outcomes must match without duplicates or missing records");
+        }
+        else if (expectedDoneActions is not null)
+        {
+            actualActions.Should().Equal(
+                expectedDoneActions.Select(a => (a, "done")),
+                "the complete ordered list of completed actions must match");
+        }
+        else
+        {
+            actualActions.Should().BeEmpty("no unexpected action outcomes may be recorded");
         }
 
         var stages = events.Events
@@ -1020,6 +1077,113 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             .Select(e => e.ToStage)
             .ToList();
         stages.Should().Equal(expectedStagesInOrder, "no step hand-out may be duplicated or skipped");
+    }
+
+    public static async Task TerminateBackendAsync(string connStr, int backendPid)
+    {
+        await using var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connStr) { Pooling = false }.ConnectionString);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("SELECT pg_terminate_backend(@pid);", conn);
+        cmd.Parameters.AddWithValue("pid", backendPid);
+        await cmd.ExecuteScalarAsync().ConfigureAwait(false);
+    }
+
+    public static async Task WaitUntilBackendGoneAsync(string connStr, int backendPid, TimeSpan? timeout = null)
+    {
+        var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
+        await using var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connStr) { Pooling = false }.ConnectionString);
+        await conn.OpenAsync().ConfigureAwait(false);
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            await using var cmd = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = @pid);", conn);
+            cmd.Parameters.AddWithValue("pid", backendPid);
+            if (await cmd.ExecuteScalarAsync().ConfigureAwait(false) is false)
+                return;
+            await Task.Delay(25).ConfigureAwait(false);
+        }
+
+        throw new TimeoutException($"Timed out waiting for PostgreSQL backend PID {backendPid} to exit.");
+    }
+
+    /// <summary>
+    /// Proves genuine overlap between a parent <c>/continue</c> and an in-flight child save in
+    /// PostgreSQL: observes <paramref name="childInstanceId"/>'s advisory lock granted on one
+    /// backend, <paramref name="parentInstanceId"/>'s advisory lock granted on a second backend,
+    /// and a third <c>tamma-locks</c> backend actively polling <c>pg_try_advisory_lock</c> while
+    /// waiting to acquire the child's lock.
+    /// </summary>
+    public static async Task WaitUntilCompetingLockWaiterObservedAsync(
+        string connStr, RealCellServerProcess server, string parentInstanceId, string childInstanceId, TimeSpan? timeout = null)
+    {
+        var parentKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(WorkflowInstanceLock.KeyForInstance(parentInstanceId));
+        var childKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(WorkflowInstanceLock.KeyForInstance(childInstanceId));
+        var parentHi = (long)unchecked((uint)(parentKey >> 32));
+        var parentLo = (long)unchecked((uint)parentKey);
+        var childHi = (long)unchecked((uint)(childKey >> 32));
+        var childLo = (long)unchecked((uint)childKey);
+
+        var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
+        await using var observer = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connStr) { Pooling = false }.ConnectionString);
+        await observer.OpenAsync().ConfigureAwait(false);
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (server.HasExited)
+                throw new InvalidOperationException(
+                    $"Server exited early while observing lock overlap (diagnostics: {server.GetSafeDiagnostics()}).");
+
+            await using var cmd = new NpgsqlCommand("""
+                WITH db AS (SELECT oid FROM pg_database WHERE datname = current_database()),
+                child_holder AS (
+                    SELECT l.pid
+                    FROM pg_locks l, db
+                    WHERE l.locktype = 'advisory'
+                      AND l.database = db.oid
+                      AND l.objsubid = 1
+                      AND l.classid = @childHi::bigint::oid
+                      AND l.objid = @childLo::bigint::oid
+                      AND l.granted = TRUE
+                ),
+                parent_holder AS (
+                    SELECT l.pid
+                    FROM pg_locks l, db
+                    WHERE l.locktype = 'advisory'
+                      AND l.database = db.oid
+                      AND l.objsubid = 1
+                      AND l.classid = @parentHi::bigint::oid
+                      AND l.objid = @parentLo::bigint::oid
+                      AND l.granted = TRUE
+                )
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM child_holder ch, parent_holder ph, pg_stat_activity a
+                    WHERE ch.pid <> ph.pid
+                      AND a.datname = current_database()
+                      AND a.pid <> ch.pid
+                      AND a.pid <> ph.pid
+                      AND a.application_name LIKE '%tamma-locks%'
+                      AND a.query LIKE '%pg_try_advisory_lock%'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM pg_locks gl, db
+                          WHERE gl.locktype = 'advisory'
+                            AND gl.database = db.oid
+                            AND gl.pid = a.pid
+                            AND gl.granted = TRUE
+                      )
+                );
+                """, observer);
+            cmd.Parameters.AddWithValue("childHi", childHi);
+            cmd.Parameters.AddWithValue("childLo", childLo);
+            cmd.Parameters.AddWithValue("parentHi", parentHi);
+            cmd.Parameters.AddWithValue("parentLo", parentLo);
+            if (await cmd.ExecuteScalarAsync().ConfigureAwait(false) is true)
+                return;
+
+            await Task.Delay(25).ConfigureAwait(false);
+        }
+
+        throw new TimeoutException($"Timed out waiting to observe competing lock waiter on child '{childInstanceId}' under parent '{parentInstanceId}'.");
     }
 
     internal static string WithDatabase(string connStr, string database)
@@ -1164,6 +1328,13 @@ internal sealed class TriggerTrap : IAsyncDisposable
     /// advisory lock while our holder connection holds the granted lock.
     /// </summary>
     public async Task WaitUntilBlockedAsync(RealCellServerProcess server, TimeSpan? timeout = null)
+        => _ = await WaitUntilBlockedAndGetPidAsync(server, timeout).ConfigureAwait(false);
+
+    /// <summary>
+    /// Same as <see cref="WaitUntilBlockedAsync"/> and returns the PostgreSQL backend PID blocked
+    /// on this trap's advisory lock.
+    /// </summary>
+    public async Task<int> WaitUntilBlockedAndGetPidAsync(RealCellServerProcess server, TimeSpan? timeout = null)
     {
         var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
         await using var observer = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(_connStr) { Pooling = false }.ConnectionString);
@@ -1176,7 +1347,7 @@ internal sealed class TriggerTrap : IAsyncDisposable
                     $"Server exited early while waiting for trigger trap (diagnostics: {server.GetSafeDiagnostics()}).");
 
             await using var cmd = new NpgsqlCommand("""
-                SELECT COUNT(*)
+                SELECT w.pid
                 FROM pg_locks w
                 WHERE w.locktype = 'advisory'
                   AND w.database = (SELECT oid FROM pg_database WHERE datname = current_database())
@@ -1195,13 +1366,15 @@ internal sealed class TriggerTrap : IAsyncDisposable
                         AND h.objid = w.objid
                         AND h.pid = @holderPid
                         AND h.granted = TRUE
-                  );
+                  )
+                LIMIT 1;
                 """, observer);
             cmd.Parameters.AddWithValue("c", _classId);
             cmd.Parameters.AddWithValue("o", _objId);
             cmd.Parameters.AddWithValue("holderPid", _holderPid);
-            if (Convert.ToInt64(await cmd.ExecuteScalarAsync().ConfigureAwait(false)) >= 1)
-                return;
+            var pid = await cmd.ExecuteScalarAsync().ConfigureAwait(false);
+            if (pid is not null and not DBNull)
+                return Convert.ToInt32(pid);
 
             await Task.Delay(25).ConfigureAwait(false);
         }

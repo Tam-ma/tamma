@@ -69,7 +69,54 @@ public class RealKillFlowValidationTests
             PostgresKillHarness.CatalogDeliverLeafMergeFlowId,
             PostgresKillHarness.CatalogDeliverParentPrFlowId,
             PostgresKillHarness.CatalogDeliverParentMergeFlowId,
+            PostgresKillHarness.CatalogDeliverPushThenPrFlowId,
+            PostgresKillHarness.CatalogDeliverPrThenMergeFlowId,
+            PostgresKillHarness.CatalogDeliverChildPushThenPrFlowId,
+            PostgresKillHarness.CatalogDeliverParentPushThenPrFlowId,
         });
+    }
+
+    [Test]
+    public void RealCellServerProcess_FormatAllowedFields_keeps_only_allowlisted_structured_tokens()
+    {
+        var raw = "[06:10:53 ERR] Request failed Password=supersecret Host=10.0.0.1 User=\"alice\" body={\"answer\":\"private\"} NpgsqlException 503 instance_unavailable";
+        var safe = RealCellServerProcess.FormatAllowedFields(raw, fromStderr: false);
+        safe.Should().Be("ts=06:10:53 level=ERR exception=NpgsqlException status=503 code=instance_unavailable");
+        safe.Should().NotContain("supersecret").And.NotContain("10.0.0.1").And.NotContain("alice").And.NotContain("private");
+
+        RealCellServerProcess.FormatAllowedFields("raw stderr line with secret=abc123", fromStderr: true)
+            .Should().BeNull("lines with no allowlisted fields must be dropped completely");
+    }
+
+    [Test]
+    public async Task Kept_fanout_flow_completes_in_memory_with_exact_zero_based_target_index_pairs()
+    {
+        await using var sp = await BuildInMemoryCellAsync();
+        var client = new InProcessBridgeClient(sp);
+        var caller = new InternalCaller
+        {
+            TenantId = "7d1f6a52-3a51-4a5e-9a52-0b8d1d1a7c01",
+            SeatId = "seat-local-fanout",
+            SeatTier = SeatTier.Pro,
+            Pool = CellPool.Desktop,
+        };
+        var runId = $"local-fanout-{Guid.NewGuid():N}";
+        var atList = await MustOk(client.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId,
+            Caller = caller,
+            WorkflowId = PostgresKillHarness.CatalogFanOutFlowId,
+            Issue = new IssueContext { Title = "Local fanout check", Summary = string.Empty, Labels = new(), Language = "csharp" },
+            ProtocolVersion = "v3",
+            RunContext = new RunContext { DeviceId = "dev-rk-1", ThreadId = "t-local-fanout", ProjectId = "proj-rk-1", Origin = RunOrigin.Chat },
+            Capabilities = new() { BrainCellCapabilities.FullV3, BrainCellCapabilities.ForEachFlows },
+        }));
+        var spawned = await MustOk(client.NextStepAsync(NextReq(caller, runId, atList, "list",
+            new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Targets = 2 })));
+        var body = spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
+        body.Children.Select(c => (c.Target, Index: c.Inputs?["index"])).Should().BeEquivalentTo(
+            new[] { ("target-0", "0"), ("target-1", "1") });
+        body.Children.Should().OnlyContain(c => c.Inputs != null && c.Inputs["count"] == "2");
     }
 
     [TestCase("desktop-coding")]
@@ -100,7 +147,7 @@ public class RealKillFlowValidationTests
         var afterAnswer = await MustOk(client.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
         flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
-        await flow.FinishAfterQuestionAsync(client, runId, afterAnswer);
+        var resumes = await FinishFlowAsync(flow, client, runId, afterAnswer, (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
 
         var evs = await client.EventsAsync(new InternalCellEventsRequest
         {
@@ -111,7 +158,7 @@ public class RealKillFlowValidationTests
         evs.Ok.Should().BeTrue(evs.SafeSummary);
         PostgresKillHarness.AssertCleanLedger(
             evs.Value!, flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes,
-            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
+            expectedResumes: resumes);
     }
 
     private static async Task<ServiceProvider> BuildInMemoryCellAsync()

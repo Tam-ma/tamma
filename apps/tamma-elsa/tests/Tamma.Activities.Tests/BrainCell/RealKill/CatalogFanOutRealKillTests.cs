@@ -66,12 +66,11 @@ public class CatalogFanOutRealKillTests
         var body = spawnResp.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         body.Children.Should().HaveCount(2);
 
-        // Verify distinct target-to-child mappings and per-target inputs.
+        // Verify distinct target-to-child mappings and exact 0-based per-target inputs.
         body.Children.Select(c => c.ElsaInstanceId).Distinct(StringComparer.Ordinal).Should().HaveCount(2);
-        body.Children.Select(c => c.Target).Distinct(StringComparer.Ordinal).Should().HaveCount(2)
-            .And.NotContainNulls();
-        body.Children.Select(c => c.Inputs?["index"]).Should().BeEquivalentTo(new[] { "1", "2" },
-            "each for_each child must receive its distinct target index input");
+        body.Children.Select(c => (c.Target, Index: c.Inputs?["index"])).Should().BeEquivalentTo(
+            new[] { ("target-0", "0"), ("target-1", "1") },
+            "each for_each child must receive its exact 0-based target and index pair");
         body.Children.Should().OnlyContain(c => c.Inputs != null && c.Inputs["count"] == "2");
 
         var items = new List<StepReceiptItem>();
@@ -205,6 +204,8 @@ public class CatalogFanOutRealKillTests
 
         var done = await MustOk(client2.NextStepAsync(NextReq(FanOutCaller, runId, atAfter, "after", WorkReceipt())));
         done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atAfter.ElsaInstanceId))
+            .Should().NotContain(atAfter.BookmarkToken, "replayed bookmark must be consumed");
 
         var dup = await client2.NextStepAsync(NextReq(FanOutCaller, runId, atAfter, "after", WorkReceipt()));
         (dup.StatusCode, dup.ErrorCode).Should().Be((409, "instance_finished"));
@@ -257,6 +258,8 @@ public class CatalogFanOutRealKillTests
             ElsaInstanceId = atAfter.ElsaInstanceId,
         }));
         done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atAfter.ElsaInstanceId))
+            .Should().NotContain(atAfter.BookmarkToken, "claimed bookmark must be consumed after recovery");
 
         var dup = await client2.NextStepAsync(NextReq(FanOutCaller, runId, atAfter, "after", WorkReceipt()));
         (dup.StatusCode, dup.ErrorCode).Should().Be((409, "instance_finished"));
@@ -401,6 +404,8 @@ public class CatalogFanOutRealKillTests
             Caller = FanOutCaller,
             ElsaInstanceId = atApprove.ElsaInstanceId,
         }));
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atApprove.ElsaInstanceId))
+            .Should().NotContain(atApprove.BookmarkToken, "claimed wait bookmark must be consumed after recovery");
         await FinishAfterQuestionAsync(client2, runId, atAfter);
         await AssertFanOutFinishedCleanlyAsync(client2, db.ConnectionString, runId, atApprove.ElsaInstanceId, (wait.WaitId, "approve", AnsweredBy.User));
     }
@@ -457,8 +462,14 @@ public class CatalogFanOutRealKillTests
         var reusedChild = body.Children.Should().ContainSingle(c => c.ElsaInstanceId == firstChildId,
             "existing for_each sub_flow child must be reused").Subject;
         reusedChild.BookmarkToken.Should().Be(firstChildBookmarkBefore, "reused child must keep its original bookmark token");
+        reusedChild.Target.Should().Be("target-0", "reused first child must stay bound to target-0");
+        reusedChild.Inputs.Should().NotBeNull();
+        reusedChild.Inputs!["index"].Should().Be("0");
+        reusedChild.Inputs["count"].Should().Be("2");
         (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, firstChildId))!.CreatedAt
             .Should().Be(firstChildSnapBefore.CreatedAt, "reused child row must not be deleted and recreated");
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atList.ElsaInstanceId))
+            .Should().NotContain(atList.BookmarkToken, "parent list bookmark must be consumed after fan-out recovery");
 
         var repeat = await client2.NextStepAsync(NextReq(FanOutCaller, runId, atList, "list", ListTwoTargetsReceipt()));
         (repeat.StatusCode, repeat.ErrorCode).Should().Be((409, "stale_bookmark"));
@@ -515,6 +526,8 @@ public class CatalogFanOutRealKillTests
             ElsaInstanceId = spawned.ElsaInstanceId,
         }));
         var wait = ExpectAwaitHuman(atApprove, "approve");
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, spawned.ElsaInstanceId))
+            .Should().NotContain(spawned.BookmarkToken, "fan-in bookmark must be consumed after recovery");
 
         var dup = await client2.NextStepAsync(NextReq(FanOutCaller, runId, spawned, "parts", fanInReceipt, childResults));
         (dup.StatusCode, dup.ErrorCode).Should().Be((409, "awaiting_human"));

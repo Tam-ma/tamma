@@ -92,7 +92,7 @@ jobs:
             expected_count: 7
           - suite: upgrade-gate
             filter: TestCategory=RealKillUpgradeGate
-            expected_count: 8
+            expected_count: 9
     services:
       postgres:
         image: postgres:16-alpine
@@ -161,6 +161,16 @@ jobs:
               sys.exit(f"ERROR: real-kill suite count/pass check failed (expected={expected}, total={total}, passed={passed}, failed={failed}, skipped={skipped}, notExecuted={not_executed})")
           PY
 
+          mkdir -p suite-status
+          printf '%s=%s\n' "$SUITE" "$EXPECTED_COUNT" > "suite-status/${SUITE}.ok"
+
+      - name: Upload suite pass marker
+        uses: actions/upload-artifact@v4
+        with:
+          name: cell-real-kill-pass-${{ matrix.suite }}
+          path: suite-status/${{ matrix.suite }}.ok
+          retention-days: 1
+
       - name: Upload test results on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -168,3 +178,52 @@ jobs:
           name: cell-real-kill-results-${{ matrix.suite }}
           path: TestResults/**
           if-no-files-found: ignore
+
+  real-kill-summary:
+    name: Real Kill Summary
+    if: always()
+    needs: [build, real-kill]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download suite pass markers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cell-real-kill-pass-*
+          path: suite-markers
+          merge-multiple: true
+        continue-on-error: true
+
+      - name: Verify build and all 9 real-kill suites passed
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          MATRIX_RESULT: ${{ needs.real-kill.result }}
+        run: |
+          set -euo pipefail
+          echo "build=${BUILD_RESULT} real-kill=${MATRIX_RESULT}"
+          required=(
+            "issue-cycle=10"
+            "coding=7"
+            "debug=7"
+            "requirements=7"
+            "triage=7"
+            "catalog-basic=7"
+            "catalog-fanout=9"
+            "nested-subflow=7"
+            "upgrade-gate=9"
+          )
+          missing=0
+          for entry in "${required[@]}"; do
+            suite="${entry%%=*}"
+            marker="suite-markers/${suite}.ok"
+            if [ ! -f "$marker" ] || [ "$(cat "$marker")" != "$entry" ]; then
+              echo "MISSING OR MISMATCHED SUITE: expected ${entry}, got $(cat "$marker" 2>/dev/null || echo 'absent')"
+              missing=1
+            else
+              echo "OK: ${entry}"
+            fi
+          done
+          if [ "${BUILD_RESULT}" != "success" ] || [ "${MATRIX_RESULT}" != "success" ] || [ "$missing" -ne 0 ]; then
+            echo "ERROR: Real Kill Summary failed (build=${BUILD_RESULT}, real-kill=${MATRIX_RESULT}, missing=${missing})."
+            exit 1
+          fi

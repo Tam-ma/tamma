@@ -41,6 +41,14 @@ internal sealed record RealKillFlowSpec
     /// <summary>Finishes the run from the directive returned by answering the question to <c>Complete</c>.</summary>
     public required Func<IBridgeClient, string, InternalCellDirectiveResponse, Task> FinishAfterQuestionAsync { get; init; }
 
+    /// <summary>
+    /// Optional finisher that returns any additional human resumes answered after the primary question
+    /// (for example, <c>desktop-requirements</c> final <c>approve</c> gate), so the complete ordered list
+    /// of resumes is verified in the ledger.
+    /// </summary>
+    public Func<IBridgeClient, string, InternalCellDirectiveResponse, Task<IReadOnlyList<(string WaitId, string Choice, AnsweredBy By)>>>?
+        FinishAfterQuestionWithResumesAsync { get; init; }
+
     public required string[] ExpectedStagesInOrder { get; init; }
     public required int ExpectedHumanResumes { get; init; }
     public int ExpectedChildren { get; init; }
@@ -140,12 +148,26 @@ internal static class RealKillScenarioRunner
         AnsweredBy = by,
     };
 
+    public static async Task<IReadOnlyList<(string WaitId, string Choice, AnsweredBy By)>> FinishFlowAsync(
+        RealKillFlowSpec flow, IBridgeClient client, string runId, InternalCellDirectiveResponse afterAnswer,
+        (string WaitId, string Choice, AnsweredBy By) primaryResume)
+    {
+        var resumes = new List<(string WaitId, string Choice, AnsweredBy By)> { primaryResume };
+        if (flow.FinishAfterQuestionWithResumesAsync is not null)
+            resumes.AddRange(await flow.FinishAfterQuestionWithResumesAsync(client, runId, afterAnswer).ConfigureAwait(false));
+        else
+            await flow.FinishAfterQuestionAsync(client, runId, afterAnswer).ConfigureAwait(false);
+        return resumes;
+    }
+
     public static async Task AssertFinishedCleanlyAsync(
         SignedBridgeHttpClient client, string connStr, InternalCaller caller, string runId, string instanceId,
         string[] expectedStages, int expectedHumanResumes, int expectedChildren = 0,
         (string WaitId, string Choice, AnsweredBy By)? expectedResume = null,
         IEnumerable<string>? expectedDoneActions = null,
-        IReadOnlyCollection<string>? expectedAllInstancesInDb = null)
+        IReadOnlyCollection<string>? expectedAllInstancesInDb = null,
+        IReadOnlyList<(string WaitId, string Choice, AnsweredBy By)>? expectedResumes = null,
+        IReadOnlyList<(string ActionKey, string ActionOutcome)>? expectedActionOutcomes = null)
     {
         var evs = await client.EventsAsync(new InternalCellEventsRequest
         {
@@ -156,7 +178,10 @@ internal static class RealKillScenarioRunner
         evs.Ok.Should().BeTrue($"events failed: {evs.SafeSummary}");
         PostgresKillHarness.AssertCleanLedger(
             evs.Value!, expectedStages, expectedHumanResumes,
-            expectedResume: expectedResume, expectedDoneActions: expectedDoneActions);
+            expectedResume: expectedResume,
+            expectedDoneActions: expectedDoneActions,
+            expectedResumes: expectedResumes,
+            expectedActionOutcomes: expectedActionOutcomes);
 
         var snap = await PostgresKillHarness.GetInstanceSnapshotAsync(connStr, instanceId).ConfigureAwait(false);
         snap.Should().NotBeNull("finished instance row must exist");
@@ -224,6 +249,8 @@ internal static class RealKillScenarioRunner
 
         var atWait = await MustOk(client2.NextStepAsync(NextReq(flow.Caller, runId, atStep, stageId, receipt)));
         atWait.ElsaInstanceId.Should().Be(rootId);
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atStep.ElsaInstanceId))
+            .Should().NotContain(atStep.BookmarkToken, "replayed step bookmark must be consumed");
         var wait = ExpectAwaitHuman(atWait, flow.QuestionStageId);
         flow.AssertQuestion?.Invoke(wait);
 
@@ -233,10 +260,10 @@ internal static class RealKillScenarioRunner
         var afterAnswer = await MustOk(client2.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
         flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
-        await flow.FinishAfterQuestionAsync(client2, runId, afterAnswer);
+        var resumes = await FinishFlowAsync(flow, client2, runId, afterAnswer, (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
         await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, rootId,
             flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
-            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedResumes: resumes,
             expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { rootId } : null);
     }
 
@@ -301,10 +328,10 @@ internal static class RealKillScenarioRunner
         var afterAnswer = await MustOk(client2.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
         flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
-        await flow.FinishAfterQuestionAsync(client2, runId, afterAnswer);
+        var resumes = await FinishFlowAsync(flow, client2, runId, afterAnswer, (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
         await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, rootId,
             flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
-            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedResumes: resumes,
             expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { rootId } : null);
     }
 
@@ -365,10 +392,10 @@ internal static class RealKillScenarioRunner
         var afterAnswer = await MustOk(client2.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
         flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
-        await flow.FinishAfterQuestionAsync(client2, runId, afterAnswer);
+        var resumes = await FinishFlowAsync(flow, client2, runId, afterAnswer, (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
         await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, rootId,
             flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
-            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedResumes: resumes,
             expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { rootId } : null);
     }
 
@@ -427,16 +454,18 @@ internal static class RealKillScenarioRunner
 
         var afterAnswer = await MustOk(client2.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atWait.ElsaInstanceId))
+            .Should().NotContain(atWait.BookmarkToken, "answered question bookmark must be consumed");
         flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
         var dup = await client2.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText));
         dup.StatusCode.Should().Be(409);
         dup.ErrorCode.Should().BeOneOf("not_awaiting_human", "stale_bookmark", "instance_finished");
 
-        await flow.FinishAfterQuestionAsync(client2, runId, afterAnswer);
+        var resumes = await FinishFlowAsync(flow, client2, runId, afterAnswer, (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
         await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, atWait.ElsaInstanceId,
             flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
-            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedResumes: resumes,
             expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { atWait.ElsaInstanceId } : null);
     }
 
@@ -485,6 +514,8 @@ internal static class RealKillScenarioRunner
             Caller = flow.Caller,
             ElsaInstanceId = atWait.ElsaInstanceId,
         }));
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atWait.ElsaInstanceId))
+            .Should().NotContain(atWait.BookmarkToken, "claimed wait bookmark must be consumed after recovery");
         flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
 
         var dup = await client2.RespondAsync(
@@ -492,10 +523,10 @@ internal static class RealKillScenarioRunner
         dup.StatusCode.Should().Be(409);
         dup.ErrorCode.Should().BeOneOf("not_awaiting_human", "stale_bookmark", "instance_finished");
 
-        await flow.FinishAfterQuestionAsync(client2, runId, afterAnswer);
+        var resumes = await FinishFlowAsync(flow, client2, runId, afterAnswer, (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
         await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, atWait.ElsaInstanceId,
             flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
-            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedResumes: resumes,
             expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { atWait.ElsaInstanceId } : null);
 
         // If the question has a conflicting choice, also prove a conflicting answer after SIGKILL is refused
@@ -540,11 +571,13 @@ internal static class RealKillScenarioRunner
                 Caller = flow.Caller,
                 ElsaInstanceId = atWait2.ElsaInstanceId,
             }));
+            (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atWait2.ElsaInstanceId))
+                .Should().NotContain(atWait2.BookmarkToken, "claimed wait bookmark must be consumed after recovery");
             flow.AssertDirectiveAfterQuestion?.Invoke(cont);
-            await flow.FinishAfterQuestionAsync(client4, runId2, cont);
+            var resumes2 = await FinishFlowAsync(flow, client4, runId2, cont, (wait2.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
             await AssertFinishedCleanlyAsync(client4, db.ConnectionString, flow.Caller, runId2, atWait2.ElsaInstanceId,
                 flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
-                expectedResume: (wait2.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
+                expectedResumes: resumes2);
         }
     }
 
@@ -596,10 +629,10 @@ internal static class RealKillScenarioRunner
         var afterAnswer = await MustOk(clientNew.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
         flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
-        await flow.FinishAfterQuestionAsync(clientNew, runId, afterAnswer);
+        var resumes = await FinishFlowAsync(flow, clientNew, runId, afterAnswer, (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
         await AssertFinishedCleanlyAsync(clientNew, db.ConnectionString, flow.Caller, runId, atStep.ElsaInstanceId,
             flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
-            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedResumes: resumes,
             expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { atStep.ElsaInstanceId } : null);
     }
 
@@ -646,19 +679,21 @@ internal static class RealKillScenarioRunner
                 ElsaInstanceId = atWait.ElsaInstanceId,
             }));
         flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atWait.ElsaInstanceId))
+            .Should().NotContain(atWait.BookmarkToken, "recovered wait bookmark must be consumed");
 
         var dup = await client.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText));
         dup.StatusCode.Should().Be(409);
         dup.ErrorCode.Should().BeOneOf("not_awaiting_human", "stale_bookmark", "instance_finished");
 
-        await flow.FinishAfterQuestionAsync(client, runId, afterAnswer);
+        var resumes = await FinishFlowAsync(flow, client, runId, afterAnswer, (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
         server.HasExited.Should().BeFalse();
         server.Pid.Should().Be(originalPid);
 
         await AssertFinishedCleanlyAsync(client, db.ConnectionString, flow.Caller, runId, atWait.ElsaInstanceId,
             flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
-            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedResumes: resumes,
             expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { atWait.ElsaInstanceId } : null);
     }
 }

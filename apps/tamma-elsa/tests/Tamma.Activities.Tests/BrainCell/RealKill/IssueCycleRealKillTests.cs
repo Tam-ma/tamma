@@ -26,7 +26,13 @@ public class IssueCycleRealKillTests
     };
 
     private static readonly string[] ExpectedSubtaskStages = { "implement", "verify" };
-    private static readonly string[] ExpectedCycleDoneActions = { "push", "open_pull_request", "merge" };
+    private static readonly (string ActionKey, string ActionOutcome)[] ExpectedCycleActionOutcomes =
+    {
+        ("push", "needs_approval"),
+        ("push", "done"),
+        ("open_pull_request", "done"),
+        ("merge", "done"),
+    };
 
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
@@ -192,7 +198,7 @@ public class IssueCycleRealKillTests
     }
 
     /// <summary>Finishes the cycle from <c>verify</c> through <c>push</c> approval, <c>open_pull_request</c>, and <c>merge</c>.</summary>
-    private static async Task FinishFromVerifyAsync(
+    private static async Task<(string WaitId, string Choice, AnsweredBy By)?> FinishFromVerifyAsync(
         SignedBridgeHttpClient client, string runId, InternalCellDirectiveResponse atVerify, bool askPushApproval = true)
     {
         ExpectExecute(atVerify, "verify");
@@ -205,6 +211,7 @@ public class IssueCycleRealKillTests
         var atPush = await MustOk(client.NextStepAsync(NextReq(runId, atAccept, "accept", AcceptedReceipt())));
         ExpectExecute(atPush, "push");
 
+        (string WaitId, string Choice, AnsweredBy By)? pushResume = null;
         if (askPushApproval)
         {
             var waitPush = await MustOk(client.NextStepAsync(
@@ -212,6 +219,7 @@ public class IssueCycleRealKillTests
             var pw = ExpectAwaitHuman(waitPush, "push");
             atPush = await MustOk(client.RespondAsync(RespondReq(runId, waitPush, pw.WaitId, "approve")));
             ExpectExecute(atPush, "push");
+            pushResume = (pw.WaitId, "approve", AnsweredBy.User);
         }
 
         var atPr = await MustOk(client.NextStepAsync(
@@ -223,12 +231,13 @@ public class IssueCycleRealKillTests
         var done = await MustOk(client.NextStepAsync(
             NextReq(runId, atMerge, "merge", ActionReceipt(ReceiptStatus.Succeeded, ActionOutcome.Done, "merge"))));
         done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        return pushResume;
     }
 
     private static async Task AssertCycleFinishedCleanlyAsync(
         SignedBridgeHttpClient client, string connStr, string runId, string rootId,
         int expectedChildren, int expectedHumanResumes,
-        (string WaitId, string Choice, AnsweredBy By)? expectedResume = null)
+        params (string WaitId, string Choice, AnsweredBy By)[] expectedResumes)
     {
         var childIds = await PostgresKillHarness.GetChildInstanceIdsAsync(connStr, rootId);
         childIds.Should().HaveCount(expectedChildren, "exact child count must be preserved with no duplicates");
@@ -239,8 +248,8 @@ public class IssueCycleRealKillTests
         await AssertFinishedCleanlyAsync(
             client, connStr, Caller(), runId, rootId,
             ExpectedFullCycleStages, expectedHumanResumes, expectedChildren,
-            expectedResume: expectedResume,
-            expectedDoneActions: ExpectedCycleDoneActions,
+            expectedResumes: expectedResumes,
+            expectedActionOutcomes: ExpectedCycleActionOutcomes,
             expectedAllInstancesInDb: expectedTree);
 
         foreach (var childId in childIds)
@@ -288,6 +297,8 @@ public class IssueCycleRealKillTests
         using var client2 = new SignedBridgeHttpClient(server2);
 
         var atWait = await MustOk(client2.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt())));
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atPlan.ElsaInstanceId))
+            .Should().NotContain(atPlan.BookmarkToken, "replayed plan bookmark must be consumed");
         var planWait = ExpectAwaitHuman(atWait, "plan");
 
         var duplicate = await client2.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt()));
@@ -296,9 +307,10 @@ public class IssueCycleRealKillTests
         var spawned = await MustOk(client2.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve")));
         var childResults = await CompleteSubtasksAsync(client2, runId, spawned);
         var atVerify = await MustOk(client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
-        await FinishFromVerifyAsync(client2, runId, atVerify);
+        var pushResume = (await FinishFromVerifyAsync(client2, runId, atVerify))!.Value;
         await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId,
-            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (planWait.WaitId, "approve", AnsweredBy.User));
+            expectedChildren: 2, expectedHumanResumes: 2,
+            (planWait.WaitId, "approve", AnsweredBy.User), pushResume);
     }
 
     // ── 2. During the save ──────────────────────────────────────────────
@@ -357,9 +369,10 @@ public class IssueCycleRealKillTests
         var spawned = await MustOk(client2.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve")));
         var childResults = await CompleteSubtasksAsync(client2, runId, spawned);
         var atVerify = await MustOk(client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
-        await FinishFromVerifyAsync(client2, runId, atVerify);
+        var pushResume = (await FinishFromVerifyAsync(client2, runId, atVerify))!.Value;
         await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId,
-            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (planWait.WaitId, "approve", AnsweredBy.User));
+            expectedChildren: 2, expectedHumanResumes: 2,
+            (planWait.WaitId, "approve", AnsweredBy.User), pushResume);
     }
 
     // ── 3. After the save but before the client gets the reply ──────────
@@ -417,9 +430,10 @@ public class IssueCycleRealKillTests
         var spawned = await MustOk(client2.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve")));
         var childResults = await CompleteSubtasksAsync(client2, runId, spawned);
         var atVerify = await MustOk(client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
-        await FinishFromVerifyAsync(client2, runId, atVerify);
+        var pushResume = (await FinishFromVerifyAsync(client2, runId, atVerify))!.Value;
         await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId,
-            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (planWait.WaitId, "approve", AnsweredBy.User));
+            expectedChildren: 2, expectedHumanResumes: 2,
+            (planWait.WaitId, "approve", AnsweredBy.User), pushResume);
     }
 
     // ── 4. While waiting for a question ─────────────────────────────────
@@ -474,9 +488,10 @@ public class IssueCycleRealKillTests
 
         var childResults = await CompleteSubtasksAsync(client2, runId, spawned);
         var atVerify = await MustOk(client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
-        await FinishFromVerifyAsync(client2, runId, atVerify);
+        var pushResume = (await FinishFromVerifyAsync(client2, runId, atVerify))!.Value;
         await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, atWait.ElsaInstanceId,
-            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (planWait.WaitId, "approve", AnsweredBy.User));
+            expectedChildren: 2, expectedHumanResumes: 2,
+            (planWait.WaitId, "approve", AnsweredBy.User), pushResume);
     }
 
     // ── 5. Just after an answer was accepted ────────────────────────────
@@ -530,6 +545,8 @@ public class IssueCycleRealKillTests
             }));
             spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
                 .Which.Body.Children.Should().HaveCount(2);
+            (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atWait.ElsaInstanceId))
+                .Should().NotContain(atWait.BookmarkToken, "consumed plan-approval bookmark must be deleted");
 
             var duplicate = await client2.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve"));
             (duplicate.StatusCode, duplicate.ErrorCode).Should().Be((409, "not_awaiting_human"));
@@ -578,7 +595,8 @@ public class IssueCycleRealKillTests
         done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
         await AssertCycleFinishedCleanlyAsync(client3, db.ConnectionString, runId, atWait.ElsaInstanceId,
-            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (pushWait.WaitId, "approve", AnsweredBy.User));
+            expectedChildren: 2, expectedHumanResumes: 2,
+            (planWait.WaitId, "approve", AnsweredBy.User), (pushWait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 6. During fan-out (some children started) ───────────────────────
@@ -648,8 +666,9 @@ public class IssueCycleRealKillTests
 
         var childResults = await CompleteSubtasksAsync(client2, runId, spawned);
         var atVerify = await MustOk(client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
-        await FinishFromVerifyAsync(client2, runId, atVerify);
-        await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 1);
+        var pushResume = (await FinishFromVerifyAsync(client2, runId, atVerify))!.Value;
+        await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId,
+            expectedChildren: 2, expectedHumanResumes: 1, pushResume);
     }
 
     // ── 7. When children come back (fan-in) ─────────────────────────────
@@ -697,12 +716,15 @@ public class IssueCycleRealKillTests
             ElsaInstanceId = spawned.ElsaInstanceId,
         }));
         ExpectExecute(atVerify, "verify");
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, spawned.ElsaInstanceId))
+            .Should().NotContain(spawned.BookmarkToken, "consumed fan-in bookmark must be deleted");
 
         var duplicate = await client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults));
         (duplicate.StatusCode, duplicate.ErrorCode).Should().Be((409, "stale_bookmark"));
 
-        await FinishFromVerifyAsync(client2, runId, atVerify);
-        await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, spawned.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 1);
+        var pushResume = (await FinishFromVerifyAsync(client2, runId, atVerify))!.Value;
+        await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, spawned.ElsaInstanceId,
+            expectedChildren: 2, expectedHumanResumes: 1, pushResume);
     }
 
     // ── 8. During a deploy (old process SIGTERM while new process starts) ─
@@ -768,7 +790,8 @@ public class IssueCycleRealKillTests
             NextReq(runId, atMerge, "merge", ActionReceipt(ReceiptStatus.Succeeded, ActionOutcome.Done, "merge"))));
         done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
-        await AssertCycleFinishedCleanlyAsync(clientNew, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 1);
+        await AssertCycleFinishedCleanlyAsync(clientNew, db.ConnectionString, runId, atPlan.ElsaInstanceId,
+            expectedChildren: 2, expectedHumanResumes: 1, (pw.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 9. Database restart while the cell keeps running ────────────────
@@ -817,12 +840,13 @@ public class IssueCycleRealKillTests
 
         var childResults = await CompleteSubtasksAsync(client, runId, spawned);
         var atVerify = await MustOk(client.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
-        await FinishFromVerifyAsync(client, runId, atVerify);
+        var pushResume = (await FinishFromVerifyAsync(client, runId, atVerify))!.Value;
 
         server.HasExited.Should().BeFalse();
         server.Pid.Should().Be(originalPid);
         await AssertCycleFinishedCleanlyAsync(client, db.ConnectionString, runId, atPlan.ElsaInstanceId,
-            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (planWait.WaitId, "approve", AnsweredBy.User));
+            expectedChildren: 2, expectedHumanResumes: 2,
+            (planWait.WaitId, "approve", AnsweredBy.User), pushResume);
     }
 
     // ── 10. TAMMA_BRAIN_CELL_RESUME_UNCLAIMED=false refusal + recovery ──
@@ -883,7 +907,9 @@ public class IssueCycleRealKillTests
         var spawned = await MustOk(clientOn2.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve")));
         var childResults = await CompleteSubtasksAsync(clientOn2, runId, spawned);
         var atVerify = await MustOk(clientOn2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
-        await FinishFromVerifyAsync(clientOn2, runId, atVerify);
-        await AssertCycleFinishedCleanlyAsync(clientOn2, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 2);
+        var pushResume = (await FinishFromVerifyAsync(clientOn2, runId, atVerify))!.Value;
+        await AssertCycleFinishedCleanlyAsync(clientOn2, db.ConnectionString, runId, atPlan.ElsaInstanceId,
+            expectedChildren: 2, expectedHumanResumes: 2,
+            (planWait.WaitId, "approve", AnsweredBy.User), pushResume);
     }
 }

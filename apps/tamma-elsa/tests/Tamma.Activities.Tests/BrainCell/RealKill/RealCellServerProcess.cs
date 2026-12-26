@@ -56,12 +56,24 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
 {
     public const string ServerDllEnvVar = "TAMMA_CELL_SERVER_DLL";
 
-    private static readonly Regex RedactSecretPattern = new(
-        @"(Password|Pwd|Key|Secret|Token|Authorization|Sig|Host|Username|User Id)\s*[=:]\s*[^\s;,""]+",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex SerilogHeaderPattern = new(
+        @"^\[(?<ts>\d{2}:\d{2}:\d{2})\s+(?<lvl>WRN|ERR|FTL)\]",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ExceptionTypePattern = new(
+        @"\b(?<ex>(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Z][A-Za-z0-9_]*Exception)\b",
+        RegexOptions.Compiled);
+
+    private static readonly Regex HttpErrorStatusPattern = new(
+        @"\b(?<status>[45]\d{2})\b",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ClosedErrorCodePattern = new(
+        @"\b(?<code>instance_unavailable|subflow_unavailable|flow_unavailable|claim_fence_failed|seeding_failed|bookmark_claimed|stale_bookmark|needs_newer_cell|run_unreadable|fan_out_failed|start_without_step|payload_too_large|instance_finished|awaiting_human|not_awaiting_human|client_update_required|invalid_body|unauthenticated)\b",
+        RegexOptions.Compiled);
 
     private static readonly Regex WarningOrAbovePattern = new(
-        @"\[(WRN|ERR|FTL)\]|^\s*(warn|fail|crit|error|Unhandled exception)",
+        @"^\[(?:\d{2}:\d{2}:\d{2})\s+(?:WRN|ERR|FTL)\]|^\s*(?:warn|fail|crit|error|Unhandled exception)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly Process _process;
@@ -184,7 +196,8 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
     {
         if (string.IsNullOrWhiteSpace(data)) return;
         if (!fromStderr && !WarningOrAbovePattern.IsMatch(data)) return;
-        var safe = SanitizeLine(data);
+        var safe = FormatAllowedFields(data, fromStderr);
+        if (safe is null) return;
         lock (_logLock)
         {
             if (_sanitizedLogs.Count >= 60)
@@ -273,10 +286,30 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
             return _sanitizedLogs.Count == 0 ? "(no warning/error logs)" : string.Join(" | ", _sanitizedLogs.TakeLast(12));
     }
 
-    private static string SanitizeLine(string line)
+    /// <summary>
+    /// Extracts ONLY explicitly allowlisted structured fields (timestamp, severity level, exception
+    /// type name, 4xx/5xx HTTP status, and closed bridge error codes). Never retains arbitrary raw
+    /// log messages, headers, connection strings, or run content.
+    /// </summary>
+    internal static string? FormatAllowedFields(string line, bool fromStderr)
     {
-        var redacted = RedactSecretPattern.Replace(line, "$1=[REDACTED]");
-        return redacted.Length > 240 ? redacted[..240] : redacted;
+        var header = SerilogHeaderPattern.Match(line);
+        var ts = header.Success ? header.Groups["ts"].Value : null;
+        var level = header.Success ? header.Groups["lvl"].Value : (fromStderr ? "STDERR" : "WRN");
+        var exType = ExceptionTypePattern.Match(line) is { Success: true } exm ? exm.Groups["ex"].Value : null;
+        var status = HttpErrorStatusPattern.Match(line) is { Success: true } sm ? sm.Groups["status"].Value : null;
+        var code = ClosedErrorCodePattern.Match(line) is { Success: true } cm ? cm.Groups["code"].Value : null;
+
+        if (!header.Success && exType is null && status is null && code is null)
+            return null;
+
+        var parts = new List<string>(5);
+        if (ts is not null) parts.Add($"ts={ts}");
+        parts.Add($"level={level}");
+        if (exType is not null) parts.Add($"exception={exType}");
+        if (status is not null) parts.Add($"status={status}");
+        if (code is not null) parts.Add($"code={code}");
+        return string.Join(' ', parts);
     }
 
     private static int AllocateFreeLoopbackPort()
