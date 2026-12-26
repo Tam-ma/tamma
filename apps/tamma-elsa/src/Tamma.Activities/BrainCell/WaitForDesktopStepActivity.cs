@@ -225,14 +225,13 @@ public class WaitForDesktopStepActivity : Activity
             return;
         }
 
-        // Once a step succeeds or reports a completed action, never retry or hold it back; a succeeded step also resets the per-step auto-retry budget.
+        // Once a step succeeds or reports a completed action, never retry or hold it back.
+        // Removing the stage from the temp-retry auto-round set happens AFTER the policy accepts the result.
         var classification = ReadClassification(context, receipt);
         if (outcome == OutcomeSucceeded || classification.HasDoneCalls || SafeStepRetryPolicy.HasReportedDone(receipt))
         {
             DesktopStepRetryState.ClearStepRetryCounters(context.WorkflowExecutionContext.Properties);
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty);
-            if (outcome == OutcomeSucceeded)
-                DesktopStepRetryState.ClearTempRetryAutoRoundForStage(context.WorkflowExecutionContext.Properties, stage);
             await CompleteStepAsync(context, stage, receipt, outcome);
             return;
         }

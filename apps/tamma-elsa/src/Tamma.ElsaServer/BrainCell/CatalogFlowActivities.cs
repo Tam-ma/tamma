@@ -236,13 +236,20 @@ public class AdvanceCatalogFlow : CodeActivity
         var retryAutoRoundUsed = !answered && DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.CurrentStage?.StageId);
         var timedOut = TimedOut.GetOrDefault(context);
         var author = DesktopAuthors.Of(context);
+        var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
         var next = answered
             ? CatalogFlowPolicy.ApplyHumanResponse(current, timedOut, Choice.GetOrDefault(context), author)
-            : CatalogFlowPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
+            : CatalogFlowPolicy.Advance(current, outcome, ReceiptJson.GetOrDefault(context), lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
         if (answered)
             AutomaticAnswers.RecordHumanAnswerForTempRetry(
                 context, current.CurrentStageId, current.PendingAsk?.CauseReasonCode, timedOut, author,
                 resolvedToWork: !next.IsTerminal && !CatalogFlowPolicy.IsAwaitingApproval(next));
+        else
+            AutomaticAnswers.RecordStepResultForTempRetry(
+                context, current.CurrentStageId, outcome,
+                accepted: next.StageAccepted
+                    && next.PendingAsk is null
+                    && (next.StageIndex != current.StageIndex || next.IsTerminal || next.PendingEnd is not null));
 
         NextStateJson.Set(context, CatalogFlowPolicy.Serialize(next));
         // Kept apart from the directive, which a cancel or an expiry replaces.

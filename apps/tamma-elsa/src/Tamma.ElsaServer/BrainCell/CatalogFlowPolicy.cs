@@ -413,6 +413,9 @@ public sealed record CatalogFlowState
     /// <summary>The counts this one receipt reported, for the event at the end of the run. Not saved here.</summary>
     [JsonIgnore] public CatalogStageCounts? JustReported { get; init; }
 
+    /// <summary>True on the one transition where <see cref="CatalogFlowPolicy.Advance"/> accepted a succeeded step receipt after every check (role, proof, hash, output, votes). Not saved.</summary>
+    [JsonIgnore] public bool StageAccepted { get; init; }
+
     /// <summary>Non-null once the run reached a terminal state (<c>complete</c> | <c>not_delivered</c> | <c>escalate</c> | <c>halt</c>).</summary>
     public string? TerminalKind { get; init; }
     public string? TerminalStageId { get; init; }
@@ -1380,12 +1383,13 @@ public static partial class CatalogFlowPolicy
                 return FailOrRetry(progressed, stage, hashProblem, $"Stage '{stage.StageId}' did not report its hash.", mayRetry);
 
             progressed = WithLock(progressed, stage, receipt);
-            return stage.Result is null
+            var accepted = stage.Result is null
                 ? Take(progressed, stage, CatalogRouteKeys.Pass)
                 : Take(WithResultOf(progressed, stage, result!), stage, result!);
+            return accepted with { StageAccepted = true };
         }
 
-        return AdvanceToNextStage(progressed);
+        return AdvanceToNextStage(progressed) with { StageAccepted = true };
     }
 
     private enum ProofOutcome { Passed, NeedsRevision, Failed }

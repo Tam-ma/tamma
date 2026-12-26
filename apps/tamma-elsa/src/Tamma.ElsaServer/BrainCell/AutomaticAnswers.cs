@@ -149,6 +149,22 @@ public static class AutomaticAnswers
             DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, stageId);
     }
 
+    /// <summary>
+    /// Removes <paramref name="stageId"/> from the unresolved temp-retry automatic-round set ONLY after
+    /// the policy has accepted a <c>succeeded</c> receipt so that the run really moves on from that stage
+    /// (never when the policy rejects/revises/retries the receipt for missing role, evidence, hash, output,
+    /// proof, or votes).
+    /// </summary>
+    public static void RecordStepResultForTempRetry(
+        ActivityExecutionContext context,
+        string? stageId,
+        string? outcome,
+        bool accepted)
+    {
+        if (accepted && string.Equals(outcome, WaitForDesktopStepActivity.OutcomeSucceeded, StringComparison.Ordinal))
+            DesktopStepRetryState.ClearTempRetryAutoRoundForStage(context.WorkflowExecutionContext.Properties, stageId);
+    }
+
     /// <summary>True when the answer that resumed the run is not the person's and its client declared <c>marked_answers</c>. An older client's answers count as before.</summary>
     public static bool KeepsCounters(ActivityExecutionContext context)
         => context.WorkflowExecutionContext.Properties.TryGetValue(ElsaBrainCellBridgeService.PropMarkedAnswers, out var marked)

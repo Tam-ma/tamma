@@ -138,7 +138,13 @@ public class DesktopRequirementsAdvanceActivity : CodeActivity
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
         var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
         var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
-        var next = DesktopRequirementsPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
+        var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
+        var next = DesktopRequirementsPolicy.Advance(current, outcome, ReceiptJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
+        AutomaticAnswers.RecordStepResultForTempRetry(
+            context, current.Stage, outcome,
+            accepted: next.PendingWait is null
+                && (next.Stage == DesktopRequirementsPolicy.Complete
+                    || (!next.IsTerminal && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal))));
         NextRequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(next));
         StageChanged(context, current.Stage, next);
     }

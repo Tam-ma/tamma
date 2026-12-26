@@ -143,7 +143,17 @@ public class DesktopDebugAdvanceActivity : CodeActivity
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
         var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
         var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
-        var next = DesktopDebugPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
+        var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
+        var next = DesktopDebugPolicy.Advance(current, outcome, ReceiptJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
+        AutomaticAnswers.RecordStepResultForTempRetry(
+            context, current.Stage, outcome,
+            accepted: next.PendingWait is null
+                && (next.Stage == DesktopDebugPolicy.Complete
+                    || (!next.IsTerminal
+                        && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal)
+                        && !next.RootCauseRejected
+                        && next.Rejection.Count == 0
+                        && !DesktopReviewSettle.IsSettleStage(next.Stage))));
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Review, current.ReviewLoop, next.ReviewLoop);
         DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);

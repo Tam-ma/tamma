@@ -208,6 +208,14 @@ public class DesktopCycleAdvanceActivity : CodeActivity
         var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
 
         var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
+        AutomaticAnswers.RecordStepResultForTempRetry(
+            context, current.Stage, outcome,
+            accepted: next.PendingWait is null
+                && !next.IsRevision
+                && (next.Stage == DesktopCyclePolicy.Complete
+                    || (!next.IsTerminal
+                        && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal)
+                        && !(current.Stage == DesktopCyclePolicy.Sync && next.Stage == DesktopCyclePolicy.Verify))));
         next = next with { ChildDeferrals = DesktopFileIssue.Carry(next.ChildDeferrals, ChildResultsJson.GetOrDefault(context)) };
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Review, current.ReviewLoop, next.ReviewLoop);
