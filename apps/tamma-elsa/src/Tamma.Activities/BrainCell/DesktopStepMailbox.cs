@@ -72,6 +72,12 @@ public static class DesktopStepMailbox
     /// <summary>Optional flow-declared safety override (<c>"false"</c>) forbidding automatic temporary-error retries on the active stage.</summary>
     public const string StepSafeToRepeatProperty = "Tamma:BrainCell:StepSafeToRepeat";
 
+    /// <summary>One-shot marker set when a person chooses <c>abort</c> on a step-level <c>account_limit</c> wait; read and cleared once by each flow's Advance activity.</summary>
+    public const string StepAbortedByPersonProperty = "Tamma:BrainCell:StepAbortedByPerson";
+
+    /// <summary>Set once a run enters abort cleanup after a person stop on <c>account_limit</c>, so cleanup steps that also hit <c>account_limit</c> fail directly instead of asking again.</summary>
+    public const string AbortingCleanupProperty = "Tamma:BrainCell:AbortingCleanup";
+
     /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>
     public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";
 

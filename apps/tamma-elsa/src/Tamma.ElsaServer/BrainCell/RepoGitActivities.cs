@@ -99,9 +99,12 @@ public class RepoGitAdvanceActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var s = RepoGitPolicy.Deserialize(RepoGitStateJson.Get(context));
-        var r = s.Step == RepoGitPolicy.Approve
-            ? new RepoGitReceipt(RepoGitPolicy.ApprovalOutcome(Choice.GetOrDefault(context), TimedOut.GetOrDefault(context)))
-            : RepoGitPolicy.ReadReceipt(ReceiptJson.GetOrDefault(context));
+        var abortedByPerson = s.Step != RepoGitPolicy.Approve && AutomaticAnswers.ConsumeStepAbortedByPerson(context);
+        var r = abortedByPerson
+            ? new RepoGitReceipt("failed")
+            : s.Step == RepoGitPolicy.Approve
+                ? new RepoGitReceipt(RepoGitPolicy.ApprovalOutcome(Choice.GetOrDefault(context), TimedOut.GetOrDefault(context)))
+                : RepoGitPolicy.ReadReceipt(ReceiptJson.GetOrDefault(context));
         NextRepoGitStateJson.Set(context, RepoGitPolicy.Serialize(RepoGitPolicy.Advance(s, r)));
     }
 }

@@ -487,8 +487,9 @@ public class TemporaryErrorRetryUnitTests
         using (var pubStart = JsonDocument.Parse(examples["public_start_request"]))
         {
             pubStart.RootElement.GetProperty("client_request_id").GetString().Should().Be("req-start-001");
-            pubStart.RootElement.GetProperty("capabilities").EnumerateArray().Select(e => e.GetString())
-                .Should().Contain(BrainCellCapabilities.TemporaryErrorRetry);
+            var caps = pubStart.RootElement.GetProperty("capabilities").EnumerateArray().Select(e => e.GetString()).ToList();
+            caps.Should().Contain("optional_max_turns");
+            caps.Should().Contain(BrainCellCapabilities.TemporaryErrorRetry);
         }
 
         using (var pubNextReq = JsonDocument.Parse(examples["public_next_step_request"]))
@@ -539,6 +540,12 @@ public class TemporaryErrorRetryUnitTests
         acctWait.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
         acctWait.ExpiresAtMs.Should().Be(0);
         acctWait.Options.Select(o => o.Id).Should().Equal("retry", "abort");
+        using (var acctDoc = JsonDocument.Parse(examples["decision_await_human_account_limit"]))
+        {
+            var opts = acctDoc.RootElement.GetProperty("body").GetProperty("options").EnumerateArray().ToList();
+            opts[0].GetProperty("orchestrator").GetBoolean().Should().BeTrue();
+            opts[1].TryGetProperty("orchestrator", out _).Should().BeFalse("orchestrator: false is omitted on the wire");
+        }
 
         var childState = BrainCellWire.Deserialize<ChildStateDto>(examples["child_state_retry_wait"]);
         childState.WaitingFor.Should().Be("retry_wait");

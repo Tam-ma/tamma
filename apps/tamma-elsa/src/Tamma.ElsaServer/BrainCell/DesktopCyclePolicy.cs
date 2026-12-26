@@ -689,9 +689,12 @@ public static class DesktopCyclePolicy
     /// <see cref="WaitForDesktopStepActivity"/> outcome.
     /// </summary>
     public static DesktopCycleState Advance(
-        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null)
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false)
     {
         if (s.IsTerminal) return s;
+        if (abortedByPerson)
+            return Terminal(s with { Steps = s.Steps + 1, PendingWait = null }, Escalate, "user_aborted",
+                $"Escalation at stage '{s.Stage}' ended with choice 'abort'.");
         if (s.Stage == FileIssue && s.Filing is { } filing)
             return AfterFiling(s with { Steps = s.Steps + 1, PendingWait = null, LastNotes = null, LastNotesBy = null }, filing, outcome, receiptJson);
         var wasFanOut = IsFanOutStage(s);

@@ -380,6 +380,33 @@ public static partial class CatalogFlowPolicy
             : End(state, DesktopDirectiveKinds.Halt, reason, $"Step budget ({state.Spec.MaxSteps}) exhausted.");
     }
 
+    /// <summary>
+    /// Person chose stop/abort on an <c>account_limit</c> wait held by <see cref="WaitForDesktopStepActivity"/>:
+    /// never retries the current stage and never asks a second question; enters the stage's undo path (if any)
+    /// and runs <c>finally</c> stages just like an explicit person abort.
+    /// </summary>
+    private static CatalogFlowState AbortCurrentStage(CatalogFlowState state)
+    {
+        if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
+        var msg = $"Stage '{stage.StageId}' was stopped by a person after account limit.";
+        var cleared = state with { PendingAsk = null };
+        if (state.Spec.UsesRoutes)
+        {
+            if (cleared.PendingEnd is not null)
+            {
+                var next = NextFinally(cleared.Spec.Stages, cleared.StageIndex);
+                return next == TheEnd ? Finish(cleared) : MoveTo(cleared, next);
+            }
+            if (cleared.FailedStageId is not null)
+                return TakeInUndo(cleared, stage, new Cause(CatalogRouteKeys.Failed, ReasonAborted, msg, ByPerson: true), route: null);
+            var undo = UndoOf(cleared.Spec.Stages, stage);
+            if (undo != TheEnd)
+                return EnterUndo(cleared with { StagesWithResult = WithResult(cleared, stage) }, stage, undo, ReasonAborted);
+            return End(cleared, DesktopDirectiveKinds.Escalate, ReasonAborted, msg);
+        }
+        return Fail(cleared, stage, ReasonAborted, msg);
+    }
+
     /// <summary>The first undo stage a stage's failed route can lead to.</summary>
     private static int UndoOf(List<CatalogStageSpec> stages, CatalogStageSpec stage)
     {

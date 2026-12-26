@@ -1167,8 +1167,11 @@ public static partial class CatalogFlowPolicy
             $"Approval declined at stage '{stage.StageId}'.");
     }
 
-    public static CatalogFlowState Advance(CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null)
-        => Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson, lastingErrorReason), state.CurrentStage));
+    public static CatalogFlowState Advance(
+        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false)
+        => abortedByPerson
+            ? Settled(AbortCurrentStage(state))
+            : Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson, lastingErrorReason), state.CurrentStage));
 
     private static CatalogFlowState Budgeted(CatalogFlowState state, CatalogStageSpec? last)
         => state.Spec.UsesRoutes ? RouteBudget(state, last) : WithinBudget(state, last);

@@ -881,7 +881,7 @@ public static partial class DesktopDebugPolicy
     // ── Where a receipt leads ───────────────────────────────────────────
 
     public static DesktopDebugState Advance(
-        DesktopDebugState s, string outcome, string? receiptJson, string? lastingErrorReason = null)
+        DesktopDebugState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false)
     {
         if (s.IsTerminal) return s;
         var next = s with
@@ -889,6 +889,8 @@ public static partial class DesktopDebugPolicy
             Steps = s.Steps + 1, PendingWait = null, IsRevision = false,
             AutoRetriedStages = outcome == WaitForDesktopStepActivity.OutcomeSucceeded ? Array.Empty<string>() : s.AutoRetriedStages,
         };
+        if (abortedByPerson)
+            return Terminal(next, Escalate, "needs_person", "A person needs to look at this bug.");
         if (DesktopAssumptions.Of(receiptJson) is { Count: > 0 } assumed)
             next = next with { Assumptions = DesktopAssumptions.Merge(s.Assumptions, assumed) };
 

@@ -139,6 +139,19 @@ public static class AutomaticAnswers
         return DesktopStepMailbox.ExtractString(raw);
     }
 
+    /// <summary>
+    /// Reads once and clears the person-abort marker set by <see cref="WaitForDesktopStepActivity"/> when a person
+    /// chooses stop/abort on an <c>account_limit</c> wait, so the flow runs its existing person-abort path once
+    /// without retrying the step or asking a second question.
+    /// </summary>
+    public static bool ConsumeStepAbortedByPerson(ActivityExecutionContext context)
+    {
+        if (!context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.StepAbortedByPersonProperty, out var raw))
+            return false;
+        context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepAbortedByPersonProperty);
+        return string.Equals(DesktopStepMailbox.ExtractString(raw), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Builds a concise question when a reading-only step stops retrying temporary errors on a coded flow.</summary>
     public static string FormatLastingErrorQuestion(string stage, string reasonCode) => reasonCode switch
     {

@@ -154,8 +154,9 @@ public class DesktopCodingAdvanceActivity : CodeActivity
     {
         var current = DesktopRefusalEvents.WithClientSupport(context, DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context)));
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
+        var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
         var next = DesktopCodingPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context),
-            ChildResultsJson.GetOrDefault(context), lastingError);
+            ChildResultsJson.GetOrDefault(context), lastingError, abortedByPerson);
         next = next with { ChildDeferrals = DesktopFileIssue.Carry(next.ChildDeferrals, ChildResultsJson.GetOrDefault(context)) };
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, current.SelfReviewLoop, next.SelfReviewLoop);

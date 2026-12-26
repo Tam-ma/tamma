@@ -396,10 +396,13 @@ public static partial class DesktopRequirementsPolicy
     // ── Where a receipt leads ───────────────────────────────────────────
 
     public static DesktopRequirementsState Advance(
-        DesktopRequirementsState s, string outcome, string? receiptJson, string? lastingErrorReason = null)
+        DesktopRequirementsState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false)
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null, IsRevision = false };
+
+        if (abortedByPerson)
+            return Terminal(next, Escalate, "needs_person", "A person needs to decide on this request.");
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");

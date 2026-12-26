@@ -454,10 +454,13 @@ public static class DesktopTriagePolicy
     // ── Where a receipt leads ───────────────────────────────────────────
 
     public static DesktopTriageState Advance(
-        DesktopTriageState s, string outcome, string? receiptJson, string? lastingErrorReason = null)
+        DesktopTriageState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false)
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null };
+
+        if (abortedByPerson)
+            return AbortStage(next);
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
         {
@@ -659,12 +662,7 @@ public static class DesktopTriagePolicy
                 AnsweredResultCode = s.PendingWait.Purpose == WaitPurposes.TechnicalStop ? s.LastResultCode : null,
                 SameResultAutoAnswered = s.PendingWait.Purpose == WaitPurposes.TechnicalStop ? s.LastResultCode : null,
             },
-            "abort" => s.Stage switch
-            {
-                Unmark => Terminal(cleared, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
-                WriteLabels => Go(cleared with { ReasonCode = "labels_not_written" }, Unmark),
-                _ => Fail(cleared, "step_failed"),
-            },
+            "abort" => AbortStage(cleared),
             "answer" or "answered" => Go(cleared with { Said = DesktopAuthors.Add(s.Said, "answers to the clarifying questions", by) }, Fold),
             "needs-human" or "needs_human" => ToLabels(cleared, "user_asked_for_human"),
             // skip (and anything else): carry on with the issue as written and note it.
@@ -835,6 +833,13 @@ public static class DesktopTriagePolicy
             },
         };
     }
+
+    private static DesktopTriageState AbortStage(DesktopTriageState s) => s.Stage switch
+    {
+        Unmark => Terminal(s, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
+        WriteLabels => Go(s with { ReasonCode = "labels_not_written" }, Unmark),
+        _ => Fail(s, "step_failed"),
+    };
 
     private static DesktopTriageState Fail(DesktopTriageState s, string reason)
         => ToLabels(s, reason);

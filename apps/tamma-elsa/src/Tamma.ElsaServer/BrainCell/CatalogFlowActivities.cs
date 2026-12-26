@@ -227,9 +227,10 @@ public class AdvanceCatalogFlow : CodeActivity
         string? lastingErrorReason = null;
         if (!answered && context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty, out var rawLasting))
             lastingErrorReason = DesktopStepMailbox.ExtractString(rawLasting);
+        var abortedByPerson = !answered && AutomaticAnswers.ConsumeStepAbortedByPerson(context);
         var next = answered
             ? CatalogFlowPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), DesktopAuthors.Of(context))
-            : CatalogFlowPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingErrorReason);
+            : CatalogFlowPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingErrorReason, abortedByPerson);
 
         NextStateJson.Set(context, CatalogFlowPolicy.Serialize(next));
         // Kept apart from the directive, which a cancel or an expiry replaces.
@@ -237,7 +238,7 @@ public class AdvanceCatalogFlow : CodeActivity
             context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropDeliveryRefused] = refusal;
         if (next.AcceptedOpenFindings is { } accepted)
             context.WorkflowExecutionContext.Properties[BrainRunEndEvent.AcceptedOpenFindingsProperty] = JsonSerializer.Serialize(accepted);
-        if (answered && !TimedOut.GetOrDefault(context)
+        if ((abortedByPerson || (answered && !TimedOut.GetOrDefault(context)))
             && context.WorkflowInput.TryGetValue(DesktopStepMailbox.InputHumanAnsweredBy, out var by) && DesktopStepMailbox.ExtractString(by) == "user")
         {
             context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropAnsweredByPerson] = "true";

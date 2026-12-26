@@ -2,33 +2,35 @@
 
 This document is the single source of truth for **Part 1** of temporary-error retry with durable backoff timers (`Tam-ma/tamma#912`, engine `27`). Part 1 automatically retries **pure reading AI steps only** (`provider_turn` with reading-only tools). Steps that edit, write, run `bash`, invoke catalog calls (`verify_gate`, `project_probe`, `local_flow.run`, git/forge/tracker/hygiene actions), have `after_calls`, or use Desktop-dispatched mutating stage names are never repeated automatically in Part 1 (external-effect checks live in Part 2 under a separate capability).
 
+> **Rollout gate:** **No Desktop client may declare `"temporary_error_retry"` before all Part 2 gateway changes in `Tam-ma/tamma-brain` are live.** Today's gateway (`tamma-brain` `origin/main`) filters unknown capabilities at `/start`, omits capabilities for children, waiting parents, and `/continue`, and does not seal `"temporary_error_retry"` in `run_token`.
+
 This contract is split into two distinct sections:
-- **Part 1 — Works today** (implemented in the Elsa cell in this PR and supported by `tamma-brain` `origin/main`), and
-- **Part 2 — Must still be built in the gateway** (`Tam-ma/tamma-brain` changes required before turning `temporary_error_retry` on end-to-end).
+- **Part 1 — Works today** (implemented in the Elsa cell in this PR, plus the existing public gateway mechanics on `tamma-brain` `origin/main`), and
+- **Part 2 — Must still be built in the gateway** (`Tam-ma/tamma-brain` changes required before any Desktop may declare `"temporary_error_retry"`).
 
 Every JSON example in this file (both public gateway examples and internal cell examples) is parsed and validated by `TemporaryErrorRetryUnitTests.Contract_doc_json_examples_deserialize_and_validate_against_wire_dtos`.
 
 ---
 
-## Part 1 — Works Today (Cell + Current `tamma-brain` Gateway)
+## Part 1 — Works Today (Cell + Existing Gateway Mechanics)
 
-### 1.1 Public Gateway Routes (`/v1/workflows/*`) & Capabilities
+### 1.1 Public Gateway Routes (`/v1/workflows/*`) & Cell Capability Rules
 
 Desktop talks **only** to the `tamma-brain` gateway under `/v1/workflows` and never sees `elsa_instance_id` or `bookmark_token`.
 
-| Route | Request body | Capabilities today (`tamma-brain` `origin/main`) |
+| Route | Request body | Status on `tamma-brain` `origin/main` |
 |---|---|---|
-| `POST /v1/workflows/start` | `workflow_id`, `issue`, optional `client_request_id` (1–128 chars), `protocol_version`, `run_context`, `capabilities[]`, `inputs`, `measured_failure` | Body `capabilities[]` and/or `X-Tamma-Client-Capabilities` header(s) (merged by `negotiate`, `routes.rs:557-634`) |
-| `POST /v1/workflows/next-step` | `run_token`, `step_seq`, `stage_id`, `receipt` (no `capabilities` field in body) | `X-Tamma-Client-Capabilities` header(s) forwarded to cell (`routes.rs:985`) |
-| `POST /v1/workflows/respond` | `run_token`, `wait_id` / `choice` / `resume_state`, optional `client_request_id` (no `capabilities` field in body) | `X-Tamma-Client-Capabilities` header(s) forwarded to cell (`routes.rs:1114`) |
-| `POST /v1/workflows/continue` | `{"run_id": "<uuid>"}` (root or subtask `run_id`) | `X-Tamma-Client-Capabilities` header(s) forwarded to cell (`routes.rs:1468`) |
+| `POST /v1/workflows/start` | `workflow_id`, `issue`, optional `client_request_id` (1–128 chars), `protocol_version`, `run_context`, `capabilities[]` (must include `"optional_max_turns"`), `inputs`, `measured_failure` | Body `capabilities[]` and `X-Tamma-Client-Capabilities` are negotiated, then **filtered** by `tamma_brain_protocol::known_capabilities` (`backend.rs:3691`) — `"temporary_error_retry"` is dropped today (Part 2) |
+| `POST /v1/workflows/next-step` | `run_token`, `step_seq`, `stage_id`, `receipt` (no `capabilities` field in body) | `X-Tamma-Client-Capabilities` is filtered by `capabilities_for_cell` (`backend.rs:1177`) — returns `None` for non-coding children and parents waiting on children (Part 2) |
+| `POST /v1/workflows/respond` | `run_token`, `wait_id` / `choice` / `resume_state`, optional `client_request_id` (no `capabilities` field in body) | Same `capabilities_for_cell` filter (`backend.rs:1177`) and `SEALED_STEP_CAPABILITIES` (`v1.rs:857`) lacks `"temporary_error_retry"` (Part 2) |
+| `POST /v1/workflows/continue` | `{"run_id": "<uuid>"}` (root or subtask `run_id`) | `InternalCellContinueRequest` sends **no** `capabilities` field today (`backend.rs:4700`) (Part 2) |
 | `POST /v1/workflows/cancel` | `run_token` | Always allowed even without `temporary_error_retry` |
 | `POST /v1/workflows/active`, `/open`, `/events` | See Part 2 | Cell supports optional `capabilities` and never fails with `422`; gateway forwarding is still to be built (Part 2) |
 
 - **Capability name:** `"temporary_error_retry"` (v2+ runs only; covers Part 1 only).
-- **Fixed at start:** A run is eligible **only** if `"temporary_error_retry"` is declared on `POST /v1/workflows/start` (on an engine `>= 27` cell). Eligibility and `requires_engine >= 27` propagate to every child run in the tree. Runs started without it never opt in later.
-- **Sealed on every drive call:** The gateway seals declared capabilities into `run_token` (`require_sealed_capabilities`, `routes.rs:1007, 1139`) and the cell checks `temporary_error_retry` on every `/start` replay, `/next-step`, `/respond`, and `/continue`. Calling without `"temporary_error_retry"` on an eligible run returns HTTP `422` (`client_update_required`) **before any state change**.
-- **Idempotent start (`client_request_id`):** Sending `POST /v1/workflows/start` again with the same `client_request_id` and identical request within 15 minutes returns the cached `StartRunResponse` with `X-Tamma-Idempotent-Replay: true`; reusing the key with a different request returns `409 Conflict`.
+- **Fixed at start (cell rule):** A run is eligible **only** if `"temporary_error_retry"` reaches the cell on start (engine `>= 27`). Eligibility and `requires_engine >= 27` propagate to every child run in the tree. Runs started without it never opt in later.
+- **Per-call check (cell rule):** Once a run is eligible, the cell checks `"temporary_error_retry"` on every `/start` replay, `/next-step`, `/respond`, and `/continue`. Calling without `"temporary_error_retry"` on an eligible run returns HTTP `422` (`client_update_required`) **before any state change** (including before cancelling a refusal child or accepting an old resume bookmark).
+- **Idempotent public `/start` (`client_request_id`):** Sending `POST /v1/workflows/start` again with the same `client_request_id` and identical request within 15 minutes replays the **original** `StartRunResponse` (`v1.rs:542-545`) with `X-Tamma-Idempotent-Replay: true` (it does not fetch the run's current state; use `/continue` for current state). Reusing the key with a different request returns `409 Conflict`.
 
 ### 1.2 Token Replacement vs 15-Minute Idempotency Replay & Late Results
 
@@ -38,7 +40,7 @@ Desktop talks **only** to the `tamma-brain` gateway under `/v1/workflows` and ne
    - **Before `/continue` is called:** Repeating the exact same `POST /v1/workflows/next-step` (`run_token = T1`, `step_seq = N`, identical receipt) within 15 minutes hits the gateway's idempotency cache (`routes.rs:1014`) and returns the cached response with `X-Tamma-Idempotent-Replay: true`. Sending a **different** receipt for `step_seq = N` returns `409 Conflict`.
 3. **Token replacement on `POST /v1/workflows/continue`:**
    - Calling `POST /v1/workflows/continue` (`backend.rs:4830, 4850`) runs `head_renew` on the run (and `replace_below` on children below it), issuing a fresh `next.run_token` and **immediately replacing all earlier tokens**.
-   - On `/next-step` (`routes.rs:1006`) and `/respond` (`routes.rs:1136`), `require_not_replaced(&claims)` runs **before** `st.idem.lookup`. Therefore, once `/continue` has replaced `T1` (or `T2`), there is **no** idempotent cache replay for the replaced token: any repeated `/next-step` or `/respond` carrying a replaced token returns **`409 Conflict` (`TokenReplaced`)**.
+   - On `/next-step` (`routes.rs:1006`) and `/respond` (`routes.rs:1136`), `require_not_replaced(&claims)` runs **before** `st.idem.lookup`. Therefore, once `/continue` has replaced `T1` (or `T2`), there is **no** idempotent cache replay for the replaced token: any repeated `/next-step` or `/respond` carrying a replaced token returns **`409 Conflict` with `reason: "token_replaced"`** (`crates/tamma-brain-core/src/error.rs:20, 278`).
    - **Before the timer fires:** `/continue` returns `outcome: "continued"` with `next.decision.kind = "wait_retry"` (same `retry_at_ms`, never restarts the timer) and renewed `next.run_token` at `step_seq = N + 1`.
    - **After the timer fires:** The cell has created a new step bookmark (`execute`) and emitted `step.retry_ready`. `/continue` detects the new bookmark (`backend.rs:4732-4768`), advances `step_seq` to `N + 2`, seals `next.run_token = T3` with `step_seq = N + 2`, and returns `outcome: "continued"` with `next.decision.kind = "execute"`.
    - **If the wall-clock time limit passed while offline/restarting:** The timer stops retrying on wake, emits `step.retry_exhausted`, and `/continue` returns `await_human` (or `already_ended` if the flow escalated) — never `execute`.
@@ -79,14 +81,14 @@ The wall-clock deadline (`first_failure_at_ms + retry_time_limit_seconds * 1000`
 - **Cell-only wait reasons** (rejected on receipts with `400 invalid_reason_code`): `temporary_error`, `retry_after_exceeds_window`.
 - **`account_limit` (handled in `WaitForDesktopStepActivity` for EVERY step, including subtasks):**
   - Means **all** usable accounts are exhausted (Desktop switches accounts and retries locally before reporting it, `crates/tamma-providers/src/hub.rs:10077`).
-  - The receipt is held back inside the step activity so **no policy counters, budgets (`max_steps`), `PendingEnd`, undo stage, commit marker, or subtask state are touched**.
+  - The receipt is held back inside the step activity so **no policy counters, budgets (`max_steps`), `PendingEnd`, undo stage, commit marker, or subtask state are touched**. Any `action_outcome: "done"` on the held receipt is recorded **once** when held (so `/cancel` sees `done_actions` immediately, including on subtasks, and stopping does not record it twice); unconfirmed actions stay visible to `/cancel` as `open_actions`.
   - The step stays open in `await_human` (`kind: "escalation"`, `reason_code: "account_limit"`, `expires_at_ms: 0`) with choices `retry` and `abort` — visible on `/respond`, `/active`, `/open`, `/continue`, and `/start` replay (including for subtasks).
-  - **Automatic answers:** At most **one** automatic `retry` per step (`orchestrator: true` on round 1), then person-only (`orchestrator: false`). If the receipt already reported any `done` call (`HasReportedDone`), the question explicitly warns the person and disallows automatic retry (`orchestrator: false` immediately).
-  - **`retry`** re-emits the exact same step (same stage, same brief, new bookmark token). **`abort`** delivers the held receipt to the policy, which follows its exact normal route.
+  - **Automatic answers:** Uses the **same safe-to-repeat check** (`SafeStepRetryPolicy.IsSafeToRepeat`) as automatic temporary retries. Pure reading AI steps allow at most **one** automatic `retry` per step (`orchestrator: true` on round 1), then person-only (`orchestrator` omitted). Every other step asks the person at once (`orchestrator` omitted) and warns that the last action may already have happened. If any attempt of the step reported a `done` call (`HasReportedDone`), that fact is remembered across all attempts of the step, the question explicitly warns the person, and automatic retry is disallowed.
+  - **`retry`** re-emits the exact same step (same stage, same brief, new bookmark token). **`abort`** runs the flow's existing person-abort path and cleanup (e.g., Triage `WriteLabels`→`Unmark`, Catalog `undo`→`finally`, subtask `escalated`) without retrying the step or asking a second question; if a cleanup step itself later hits `account_limit`, it does not ask again and is treated as an ordinary failed cleanup step.
 
 ### 1.6 Going Back to an Older Desktop (Downgrade / Second Computer)
 
-If a seat switches to an older Desktop that does not declare `temporary_error_retry`, drive calls (`/start` replay, `/next-step`, `/respond`, `/continue`) return `422` (`client_update_required`) before changing anything, while `/cancel` still works. Read-only views never return `422`: the cell projects a `retry_wait` run as `waiting_for: "step"` (omitting `decision` and retry reason codes) and omits `step.retry_scheduled`, `step.retry_ready`, and `step.retry_exhausted` from `/events`. Because Part 1 automatically retries only pure reading AI steps, even if an older or resumed Desktop ends up running a reading step once more after wake-up, doing so is harmless and the first accepted report counts.
+If a seat switches to an older Desktop that does not declare `temporary_error_retry`, drive calls (`/start` replay, `/next-step`, `/respond`, `/continue`) return `422` (`client_update_required`) before changing anything, while `/cancel` still works. Read-only views never return `422`: the cell projects a `retry_wait` run as `waiting_for: "step"` (omitting `decision`), projects retry-only reason codes (`account_limit`, `temporary_error`, `retry_after_exceeds_window`) on waits and events to `stage_failed` (catalog) or `step_failed` (coded), and omits `step.retry_scheduled`, `step.retry_ready`, and `step.retry_exhausted` from `/events`. Because Part 1 automatically retries only pure reading AI steps, even if an older or resumed Desktop ends up running a reading step once more after wake-up, doing so is harmless and the first accepted report counts.
 
 ### 1.7 Run Events
 
@@ -98,22 +100,28 @@ If a seat switches to an older Desktop that does not declare `temporary_error_re
 
 ## Part 2 — Must Still Be Built in the Gateway (`Tam-ma/tamma-brain`)
 
-The following items are **not** yet implemented on `tamma-brain` `origin/main` and must be built in the gateway before Desktop enables `temporary_error_retry`:
+The following items are **not** yet implemented on `tamma-brain` `origin/main` and **must all be live in the gateway before any Desktop client declares `"temporary_error_retry"`**:
 
-1. **Forwarding `X-Tamma-Client-Capabilities` on read endpoints (`/active`, `/open`, `/events`):**
+1. **Allow and forward `"temporary_error_retry"` on `/start`, `/next-step`, `/respond`, and `/continue`, and seal it in `run_token`:**
+   - Today `POST /v1/workflows/start` filters capabilities through `tamma_brain_protocol::known_capabilities` (`backend.rs:3691`), dropping `"temporary_error_retry"`.
+   - Today `capabilities_for_cell` (`backend.rs:1177`) returns `None` for non-coding child runs and for parents waiting on children, so `/next-step` and `/respond` do not pass `"temporary_error_retry"` for those runs.
+   - Today `POST /v1/workflows/continue` builds `InternalCellContinueRequest` with **no** `capabilities` field at all (`backend.rs:4700`).
+   - Today `SEALED_STEP_CAPABILITIES` (`v1.rs:857`) contains only `read_only_steps`, `pr_delivery`, `preview_teardown`, and `local_flows` — it does not include `"temporary_error_retry"`.
+   - **To build:** Register `"temporary_error_retry"` in `known_capabilities`, append it to `SEALED_STEP_CAPABILITIES` (preserving existing bit order), forward it on `/start`, `/next-step`, `/respond` (including children and waiting parents), and add `capabilities` forwarding on `InternalCellContinueRequest`.
+2. **Forward `X-Tamma-Client-Capabilities` on read endpoints (`/active`, `/open`, `/events`):**
    - Today `open_runs` (`routes.rs:1409-1424`, `backend.rs:4472-4482`) and `events` (`backend.rs:4262-4275`) do not read or forward `X-Tamma-Client-Capabilities`, and `active` (`routes.rs:1400`, `backend.rs:4388-4402`) reads headers locally (`disputes`) without sending `capabilities` in `InternalCellActiveRequest`.
-   - **To build:** Parse `X-Tamma-Client-Capabilities` on `/v1/workflows/active`, `/v1/workflows/open`, and `/v1/workflows/events` and forward it to the cell (body `capabilities` and/or `X-Tamma-Client-Capabilities` header) so capable clients see `waiting_for: "retry_wait"`, `decision: wait_retry`, and `step.retry_*` events while older clients receive the downgraded view without `422`.
-2. **Protocol decoding for Part 1 wire shapes (`tamma-brain-protocol`):**
+   - **To build:** Parse `X-Tamma-Client-Capabilities` on `/v1/workflows/active`, `/v1/workflows/open`, and `/v1/workflows/events` and forward it to the cell (body `capabilities` and/or `X-Tamma-Client-Capabilities` header) so capable clients see `waiting_for: "retry_wait"`, `decision: wait_retry`, retry-specific reason codes, and `step.retry_*` events while older clients receive the downgraded view without `422`.
+3. **Protocol decoding for Part 1 wire shapes (`tamma-brain-protocol`):**
    - Add `Decision::WaitRetry` (`stage_id`, `reason_code`, `retry_at_ms`, `attempt`, `max_attempts`), `waiting_for: "retry_wait"`, `409 retry_waiting`, `step.retry_scheduled` / `step.retry_ready` / `step.retry_exhausted`, `receipt.retry_after_ms`, and the 12 closed `receipt.reason_code` values (keeping `temporary_error_retry` gated on capability).
-3. **Child token fields on `public_child_states` (`backend.rs:444-456`):**
+4. **Child token fields on `public_child_states` (`backend.rs:444-456`):**
    - Today `public_child_states` constructs `ChildState::new(id, s.state, s.target)` and strips all other fields returned by the cell.
    - When a child is parked in `retry_wait`, the cell returns `child_states[]` with `child_run_id` (internal instance id), `state`, `target`, `waiting_for: "retry_wait"`, `bookmark_token` (raw Elsa bookmark), and `decision` (`wait_retry`).
    - **To build:** Map `child_run_id` to the child's public UUID, preserve `waiting_for` and `decision`, and seal `bookmark_token` into a public child `run_token` field (with the child's own `run_id`, `elsa_instance_id`, `step_seq`, sealed `capabilities`, and `bookmark_token`) — never exposing `bookmark_token` or `elsa_instance_id` to Desktop.
-4. **When a new token replaces the old one, and what a repeated request gets then:**
+5. **When a new token replaces the old one, and what a repeated request gets then:**
    - Today `POST /v1/workflows/continue` unconditionally calls `head_renew` (`backend.rs:4830`) on the target run and every child in `children[]`, plus `replace_below` (`backend.rs:4850`) on children below it, and `require_not_replaced` (`routes.rs:1006, 1136`) runs **before** the 15-minute idempotency cache lookup (`routes.rs:1014`).
    - **To build / align:**
-     - Any `/next-step` or `/respond` carrying a token replaced by `/continue` receives **`409 Conflict` (`TokenReplaced`)** rather than a 15-minute cache replay; document and test this on both root and child `wait_retry` polling.
-     - When `public_child_states` seals a new child `run_token` for a child in `retry_wait` during a parent `/continue`, call `head_renew` on that child (consistent with `children[]` at `backend.rs:4843-4848`) so stale child tokens return `409 TokenReplaced`, or leave child token renewal to direct `POST /v1/workflows/continue { "run_id": "<child_run_id>" }` calls.
+     - Any `/next-step` or `/respond` carrying a token replaced by `/continue` receives **`409 Conflict` with `reason: "token_replaced"`** (`error.rs:20, 278`) rather than a 15-minute cache replay; document and test this on both root and child `wait_retry` polling.
+     - When `public_child_states` seals a new child `run_token` for a child in `retry_wait` during a parent `/continue`, call `head_renew` on that child (consistent with `children[]` at `backend.rs:4843-4848`) so stale child tokens return `409` with `reason: "token_replaced"`, or leave child token renewal to direct `POST /v1/workflows/continue { "run_id": "<child_run_id>" }` calls.
 
 ---
 
@@ -131,7 +139,7 @@ The following items are **not** yet implemented on `tamma-brain` `origin/main` a
   "client_request_id": "req-start-001",
   "protocol_version": "v2",
   "run_context": { "device_id": "dev-1", "thread_id": "thread-1", "origin": "chat" },
-  "capabilities": ["calls_and_fill", "temporary_error_retry"]
+  "capabilities": ["optional_max_turns", "calls_and_fill", "temporary_error_retry"]
 }
 ```
 
@@ -223,7 +231,7 @@ Between `tamma-brain` and the Elsa cell, the gateway forwards `elsa_instance_id`
     "retry_after_ms": 15000,
     "executed_role": "architect"
   },
-  "capabilities": ["calls_and_fill", "temporary_error_retry"]
+  "capabilities": ["optional_max_turns", "calls_and_fill", "temporary_error_retry"]
 }
 ```
 
@@ -254,7 +262,7 @@ Between `tamma-brain` and the Elsa cell, the gateway forwards `elsa_instance_id`
     "question": "All usable accounts for the scan step hit their account limit. Restore or add an account and retry, or stop?",
     "options": [
       { "id": "retry", "label": "Retry this step", "orchestrator": true },
-      { "id": "abort", "label": "Stop this work", "orchestrator": false }
+      { "id": "abort", "label": "Stop this work" }
     ],
     "expires_at_ms": 0
   }

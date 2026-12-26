@@ -119,7 +119,8 @@ public class DesktopTriageAdvanceActivity : CodeActivity
     {
         var current = DesktopTriagePolicy.Deserialize(TriageStateJson.Get(context));
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
-        var next = DesktopTriagePolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingError);
+        var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
+        var next = DesktopTriagePolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingError, abortedByPerson);
         NextTriageStateJson.Set(context, DesktopTriagePolicy.Serialize(next));
         StageChanged(context, current.Stage, next);
     }

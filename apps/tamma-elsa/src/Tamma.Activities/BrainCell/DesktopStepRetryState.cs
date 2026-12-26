@@ -30,6 +30,8 @@ public static class DesktopStepRetryState
     {
         DesktopStepMailbox.LastingErrorReasonProperty,
         DesktopStepMailbox.StepSafeToRepeatProperty,
+        DesktopStepMailbox.StepAbortedByPersonProperty,
+        DesktopStepMailbox.AbortingCleanupProperty,
         RetryStageIdProperty,
         RetryCountProperty,
         RetryDeadlineMsProperty,

@@ -904,8 +904,10 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>A receipt, or the debug child's outcome. What is about a disputed refusal is in <c>DesktopCodingPolicy.Refusals.cs</c>.</summary>
     public static DesktopCodingState Advance(
-        DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null)
+        DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false)
     {
+        if (abortedByPerson && !s.IsTerminal)
+            return Terminal(s with { PendingWait = null }, Escalate, "user_aborted", "The person stopped this work.");
         if (!s.IsTerminal && !IsDebugFanOut(s) && s.Stage != FileIssue
             && outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {

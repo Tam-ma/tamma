@@ -68,6 +68,7 @@ public class WaitForDesktopStepActivity : Activity
     private const string AccountLimitWaitIdProperty = "Tamma:BrainCell:AccountLimitWaitId";
     private const string AccountLimitPersonOnlyProperty = "Tamma:BrainCell:AccountLimitPersonOnly";
     private const string AccountLimitHasDoneCallsProperty = "Tamma:BrainCell:AccountLimitHasDoneCalls";
+    private const string AccountLimitStepSafeProperty = "Tamma:BrainCell:AccountLimitStepSafe";
     private const string AccountLimitWaitStartedAtMsProperty = "Tamma:BrainCell:AccountLimitWaitStartedAtMs";
     private const string WaitPurposeProperty = "Tamma:BrainCell:WaitPurpose";
     private const string WaitPurposeTechnicalStop = "technical_stop";
@@ -177,6 +178,7 @@ public class WaitForDesktopStepActivity : Activity
         context.SetProperty(AccountLimitWaitIdProperty, string.Empty);
         context.SetProperty(AccountLimitPersonOnlyProperty, string.Empty);
         context.SetProperty(AccountLimitHasDoneCallsProperty, string.Empty);
+        context.SetProperty(AccountLimitStepSafeProperty, string.Empty);
         context.SetProperty(
             RequiredFlagsProperty,
             string.Join(",", RequiredFlagsFor(stepJson, context.WorkflowExecutionContext.Workflow.Identity.DefinitionId)));
@@ -222,19 +224,23 @@ public class WaitForDesktopStepActivity : Activity
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var outcome = OutcomeForReceipt(receipt, required);
 
-        // account_limit is held back here for EVERY step (not only reading ones) so policies never see it:
-        // retry hands out the exact same step without touching counters/budgets/PendingEnd; abort hands the held receipt to the policy.
+        // account_limit is held back here unless the run is already in abort cleanup after a person stop:
+        // pure reading AI steps allow at most 1 automatic retry; all other steps ask the person at once.
+        var inAbortCleanup = context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.AbortingCleanupProperty, out var rawCleanup)
+            && string.Equals(DesktopStepMailbox.ExtractString(rawCleanup), "true", StringComparison.OrdinalIgnoreCase);
         var classification = tempRetryOn ? ReadClassification(context, receipt) : null;
-        if (tempRetryOn && outcome != OutcomeSucceeded && classification?.Kind == StepErrorKind.AccountLimit)
+        if (tempRetryOn && !inAbortCleanup && outcome != OutcomeSucceeded && classification?.Kind == StepErrorKind.AccountLimit)
         {
             SuspendForAccountLimit(context, stage, receipt, outcome, classification.HasDoneCalls);
             return;
         }
 
         // Once a step reports success or an action as done, never retry or hand it out again.
+        // Preserve AbortingCleanupProperty so a subsequent finally stage after a succeeding undo stage still skips account_limit waits.
         if (outcome == OutcomeSucceeded || classification?.HasDoneCalls == true || SafeStepRetryPolicy.HasReportedDone(receipt))
         {
-            DesktopStepRetryState.ClearWorkflowMarkers(context.WorkflowExecutionContext.Properties);
+            DesktopStepRetryState.ClearStepRetryCounters(context.WorkflowExecutionContext.Properties);
+            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty);
             await CompleteStepAsync(context, stage, receipt, outcome);
             return;
         }
@@ -265,6 +271,16 @@ public class WaitForDesktopStepActivity : Activity
         return StepErrorClassifier.Classify(receiptJson);
     }
 
+    private bool IsStepSafeToRepeat(ActivityExecutionContext context)
+    {
+        var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
+        bool? declaredSafe = null;
+        if (context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.StepSafeToRepeatProperty, out var rawSafe)
+            && string.Equals(DesktopStepMailbox.ExtractString(rawSafe), "false", StringComparison.OrdinalIgnoreCase))
+            declaredSafe = false;
+        return SafeStepRetryPolicy.IsSafeToRepeat(stepJson, declaredSafe);
+    }
+
     private void SuspendForAccountLimit(
         ActivityExecutionContext context,
         string stage,
@@ -272,9 +288,13 @@ public class WaitForDesktopStepActivity : Activity
         string outcome,
         bool preClassifiedHasDoneCalls)
     {
-        var hasDoneCalls = preClassifiedHasDoneCalls || SafeStepRetryPolicy.HasReportedDone(receiptJson);
+        // Remember any call reported done across ALL attempts of this step so a subsequent attempt never forgets it.
+        var everDone = string.Equals(context.GetProperty<string>(AccountLimitHasDoneCallsProperty), "true", StringComparison.Ordinal)
+            || preClassifiedHasDoneCalls
+            || SafeStepRetryPolicy.HasReportedDone(receiptJson);
+        var stepSafe = IsStepSafeToRepeat(context);
         var autoRetries = context.GetProperty<int>(AccountLimitAutoRetriesProperty);
-        var personOnly = hasDoneCalls || autoRetries >= 1;
+        var personOnly = !stepSafe || everDone || autoRetries >= 1;
         var waitSeq = context.GetProperty<int>(AccountLimitWaitSeqProperty) + 1;
         var waitId = $"wait-{stage}-account-limit-{waitSeq}";
 
@@ -282,12 +302,17 @@ public class WaitForDesktopStepActivity : Activity
         context.SetProperty(AccountLimitOutcomeProperty, outcome);
         context.SetProperty(AccountLimitWaitSeqProperty, waitSeq);
         context.SetProperty(AccountLimitWaitIdProperty, waitId);
-        context.SetProperty(AccountLimitHasDoneCallsProperty, hasDoneCalls ? "true" : "false");
+        context.SetProperty(AccountLimitHasDoneCallsProperty, everDone ? "true" : "false");
+        context.SetProperty(AccountLimitStepSafeProperty, stepSafe ? "true" : "false");
 
-        OpenAccountLimitWait(context, stage, waitId, hasDoneCalls, personOnly, handedOver: false, appendEvent: true);
+        // Record any action_outcome on the held receipt ONCE right now so cancel/DoneActionsAsync sees completed actions
+        // (including on subtasks); OnAccountLimitResponseAsync does not record it again on stop.
+        RecordActionOutcome(context, stage, receiptJson, outcome);
+
+        OpenAccountLimitWait(context, stage, waitId, everDone, stepSafe, personOnly, handedOver: false, appendEvent: true);
         _logger?.LogInformation(
-            "Brain step {Stage}: account_limit held back in step activity (wait={WaitId}, personOnly={PersonOnly}, hasDoneCalls={HasDoneCalls})",
-            stage, waitId, personOnly, hasDoneCalls);
+            "Brain step {Stage}: account_limit held back in step activity (wait={WaitId}, stepSafe={StepSafe}, personOnly={PersonOnly}, hasDoneCalls={HasDoneCalls})",
+            stage, waitId, stepSafe, personOnly, everDone);
     }
 
     private void OpenAccountLimitWait(
@@ -295,6 +320,7 @@ public class WaitForDesktopStepActivity : Activity
         string stage,
         string waitId,
         bool hasDoneCalls,
+        bool stepSafe,
         bool personOnly,
         bool handedOver,
         bool appendEvent)
@@ -324,13 +350,18 @@ public class WaitForDesktopStepActivity : Activity
 
         var question = hasDoneCalls
             ? $"All usable accounts for the {stage} step hit their account limit, and this step already reported completed calls. Check what was done, restore or add an account, and choose whether to retry or stop."
-            : $"All usable accounts for the {stage} step hit their account limit. Restore or add an account and retry, or stop?";
+            : !stepSafe
+                ? $"All usable accounts for the {stage} step hit their account limit, and the last action may already have happened. Check its state, restore or add an account, and choose whether to retry or stop."
+                : $"All usable accounts for the {stage} step hit their account limit. Restore or add an account and retry, or stop?";
 
+        var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
         WriteDirective(context, new DesktopStepDirective
         {
             Kind = DesktopDirectiveKinds.AwaitHuman,
             StageId = stage,
             BookmarkId = bookmark.Id,
+            // Kept while unconfirmed (not done) so cancel/OpenActionsAsync still knows which action may have run.
+            StepJson = hasDoneCalls ? null : stepJson,
             WaitId = waitId,
             WaitKind = "escalation",
             WaitReasonCode = StepErrorClassifier.AccountLimit,
@@ -363,13 +394,14 @@ public class WaitForDesktopStepActivity : Activity
         var isUser = string.Equals(answeredBy, "user", StringComparison.OrdinalIgnoreCase);
         var personOnly = string.Equals(context.GetProperty<string>(AccountLimitPersonOnlyProperty), "true", StringComparison.Ordinal);
         var hasDoneCalls = string.Equals(context.GetProperty<string>(AccountLimitHasDoneCallsProperty), "true", StringComparison.Ordinal);
+        var stepSafe = string.Equals(context.GetProperty<string>(AccountLimitStepSafeProperty), "true", StringComparison.Ordinal);
         var isRetry = string.Equals(choice, "retry", StringComparison.Ordinal);
 
         // Unmarked client attempting an automatic answer on a person-only wait or an automatic stop:
         // hand the wait over to the person, keeping the same waitId and leaving the run open.
         if (!isUser && (personOnly || !isRetry))
         {
-            OpenAccountLimitWait(context, stage, waitId, hasDoneCalls, personOnly: true, handedOver: true, appendEvent: false);
+            OpenAccountLimitWait(context, stage, waitId, hasDoneCalls, stepSafe, personOnly: true, handedOver: true, appendEvent: false);
             _logger?.LogInformation("Brain step {Stage}: account_limit wait {WaitId} handed over to person", stage, waitId);
             return;
         }
@@ -422,24 +454,42 @@ public class WaitForDesktopStepActivity : Activity
             return;
         }
 
-        // Stop/abort: hand the held receipt straight to the policy so it follows its exact normal route.
+        // Stop/abort: set the one-shot person-abort marker + cleanup guard so the flow runs its own abort/cleanup
+        // without retrying the step, asking a second question, or recording the held receipt's action_outcome twice.
         var heldReceipt = context.GetProperty<string>(AccountLimitReceiptProperty);
         var heldOutcome = context.GetProperty<string>(AccountLimitOutcomeProperty);
         DesktopStepRetryState.ClearWorkflowMarkers(props);
+        props[DesktopStepMailbox.StepAbortedByPersonProperty] = "true";
+        props[DesktopStepMailbox.AbortingCleanupProperty] = "true";
         await CompleteStepAsync(
             context,
             stage,
             string.IsNullOrEmpty(heldReceipt) ? null : heldReceipt,
-            string.IsNullOrEmpty(heldOutcome) ? OutcomeFailed : heldOutcome);
+            string.IsNullOrEmpty(heldOutcome) ? OutcomeFailed : heldOutcome,
+            recordActionOutcome: false);
     }
 
-    private async ValueTask CompleteStepAsync(ActivityExecutionContext context, string stage, string? receipt, string outcome)
+    private async ValueTask CompleteStepAsync(
+        ActivityExecutionContext context,
+        string stage,
+        string? receipt,
+        string outcome,
+        bool recordActionOutcome = true)
     {
         Outcome.Set(context, outcome);
         ReceiptJson.Set(context, receipt);
         ChildResultsJson.Set(context, (string?)null);
 
         EndWait(context, stage, outcome);
+        if (recordActionOutcome)
+            RecordActionOutcome(context, stage, receipt, outcome);
+
+        _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
+        await context.CompleteActivityWithOutcomesAsync(outcome);
+    }
+
+    private void RecordActionOutcome(ActivityExecutionContext context, string stage, string? receipt, string outcome)
+    {
         var (actionKey, actionOutcome) = ExtractActionFields(receipt, outcome);
         if (actionKey is not null || actionOutcome is not null)
         {
@@ -457,9 +507,6 @@ public class WaitForDesktopStepActivity : Activity
                 actionOutcome: actionOutcome,
                 reasonCode: actionOutcome == DesktopActionOutcomes.NothingToDo && context.GetProperty<string>(TakesNothingToDoProperty) == "true" ? DesktopActionOutcomes.ReasonNothingToCommit : null);
         }
-
-        _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
-        await context.CompleteActivityWithOutcomesAsync(outcome);
     }
 
     /// <summary>
@@ -476,17 +523,12 @@ public class WaitForDesktopStepActivity : Activity
         if (classification.Kind != StepErrorKind.Temporary)
             return false;
 
-        var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
-
-        bool? declaredSafe = null;
-        if (context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.StepSafeToRepeatProperty, out var rawSafe)
-            && string.Equals(DesktopStepMailbox.ExtractString(rawSafe), "false", StringComparison.OrdinalIgnoreCase))
-            declaredSafe = false;
-
         // Part 1 (#912): ONLY pure reading AI steps are retried automatically.
         // Every other step follows the policy's exact normal route without setting LastingErrorReasonProperty.
-        if (!SafeStepRetryPolicy.IsSafeToRepeat(stepJson, declaredSafe))
+        if (!IsStepSafeToRepeat(context))
             return false;
+
+        var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
 
         var scheduleJson = context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.RetryBackoffSecondsProperty, out var rawSched)
             ? DesktopStepMailbox.ExtractString(rawSched)
