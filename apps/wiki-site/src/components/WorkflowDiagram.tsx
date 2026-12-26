@@ -53,11 +53,9 @@ function resolveWorkflow(
 interface Props {
   /** The wiki URL slug for the current workflow page. */
   slug: string;
-  /** Diagram height. */
-  height?: number;
 }
 
-export default function WorkflowDiagram({ slug, height = 600 }: Props) {
+export default function WorkflowDiagram({ slug }: Props) {
   const [dataset, setDataset] = useState<WorkflowDataset | null>(null);
   const [failed, setFailed] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -128,7 +126,7 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
     return (
       <div
         className="my-6 bg-zinc-900/40 border border-zinc-800 rounded-xl animate-pulse"
-        style={{ height }}
+        style={{ height: 600 }}
       />
     );
   }
@@ -136,7 +134,7 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
   return (
     <section aria-label="Interactive workflow diagram">
       <Link to={`${workflowRoute(workflow)}/map`} state={state}>Open the workflow map</Link>
-      <div className="my-6" style={{ height }}>
+      <div className="my-6">
         <WorkflowViewer
           metadata={dataset}
           workflowId={workflow.id}
@@ -145,8 +143,6 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
           onNavigate={handleNavigate}
           trail={flowTrailOf(state) ?? null}
           subWorkflowHref={subWorkflowHref}
-          fill
-          pageScroll
         />
       </div>
     </section>

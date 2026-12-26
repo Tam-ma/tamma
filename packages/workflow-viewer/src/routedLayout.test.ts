@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { describe, expect, it } from 'vitest';
 import { checkLayout } from './layoutChecks';
-import { entryStep, hasFailureRoutes, layoutKey, layoutWorkflow, readingOrder, roundedPath, shiftAt, shownRoutes, textWidth, wrapText, type LayoutEngine, type RoutedLayout } from './routedLayout';
+import { entryStep, hasFailureRoutes, layoutKey, layoutWorkflow, readingOrder, repeats, roundedPath, shiftAt, shownRoutes, textWidth, wrapText, type LayoutEngine, type RoutedLayout } from './routedLayout';
 import { oneLevel } from './oneLevel';
 import type { WorkflowDataset, WorkflowEdge, WorkflowMetadata, WorkflowNode } from './types';
 
@@ -81,7 +81,7 @@ function faultsOf(wf: WorkflowMetadata, options: { failureRoutes?: boolean; comp
     ...report.throughBox.map((x) => `line through a box: ${x}`),
     ...report.onTop.map((x) => `lines on top of each other: ${x}`),
     ...report.labelHits.map((x) => `label over something: ${x}`),
-    ...report.labelLines.map((x) => `line over a label: ${x}`),
+    ...report.labelFar.map((x) => `label far from the start of its line: ${x}`),
     ...report.boxHits.map((x) => `box over a box: ${x}`),
     ...report.outside.map((x) => `outside the map: ${x}`),
   ];
@@ -98,7 +98,7 @@ function faultsOf(wf: WorkflowMetadata, options: { failureRoutes?: boolean; comp
     if (e.edges.some((i) => wf.edges[i]!.from !== e.from || wf.edges[i]!.to !== e.to)) found.push(`route between the wrong steps: ${e.from} -> ${e.to}`);
   }
   for (const e of layout.edges) {
-    if (e.label !== undefined && e.label !== '' && e.labelBox === undefined) found.push(`no label: ${e.from} -> ${e.to}`);
+    if (e.label !== undefined && e.label !== '' && e.labelBox === undefined && !repeats(e.label, wf.nodes.find((n) => n.id === e.to)!.name)) found.push(`no label: ${e.from} -> ${e.to}`);
     const [a, b] = [layout.nodes.find((n) => n.id === e.from), layout.nodes.find((n) => n.id === e.to)];
     const [first, last] = [e.points[0], e.points[e.points.length - 1]];
     const at = (p: typeof first, n: typeof a): boolean =>
@@ -234,6 +234,24 @@ describe('layoutWorkflow', () => {
       expect(many.length).toBeGreaterThan(few.length);
       expect(high - low).toBe(15 * (many.length - few.length));
     }
+  });
+
+  it('puts words beside the start of their line and leaves out those that repeat the next box', async () => {
+    const fan = flow('fan', [step('start'), ...['tester', 'security', 'writer'].map((r) => step(`${r} review`)), step('end')], [
+      ['start', 'tester review', 'tester'], ['start', 'security review', 'Security'], ['start', 'writer review', 'continue with the writing'], ['start', 'end', 'nothing to review at all'],
+    ]);
+    const { edges } = await layoutWorkflow(fan, engine);
+    expect(edges.filter((e) => e.labelBox !== undefined).map((e) => e.labelText).sort()).toEqual(['continue with the writing', 'nothing to review at all']);
+    expect(edges.map((e) => e.label)).toContain('tester');
+    expect(await faultsOfAll([fan])).toEqual([]);
+  });
+
+  it('makes the boxes narrower when the map would be wider than a page', async () => {
+    const roles = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((r) => `reviewer with the role ${r}`);
+    const wide = flow('panel', [step('start'), ...roles.map((r) => step(r)), step('end')], roles.flatMap((r): [string, string, string][] => [['start', r, 'go'], [r, 'end', 'done']]));
+    const layout = await layoutWorkflow(wide, engine);
+    expect(layout.width).toBeLessThanOrEqual(1100);
+    expect(await faultsOfAll([wide])).toEqual([]);
   });
 
   it('marks ways back, and only those', async () => {

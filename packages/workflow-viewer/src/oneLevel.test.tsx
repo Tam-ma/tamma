@@ -104,8 +104,8 @@ describe('one level per map', () => {
   it('draws every level without faults, and draws again when a step count changes', async () => {
     for (const w of kitchen()) {
       for (const compact of [false, true]) {
-        const { throughBox, onTop, labelHits, labelLines, boxHits, outside } = checkLayout(await layoutWorkflow(oneLevel(kitchen(), w), engine, { compact, failureRoutes: true }));
-        expect([throughBox, onTop, labelHits, labelLines, boxHits, outside].flat(), w.id).toEqual([]);
+        const { throughBox, onTop, labelHits, labelFar, boxHits, outside } = checkLayout(await layoutWorkflow(oneLevel(kitchen(), w), engine, { compact, failureRoutes: true }));
+        expect([throughBox, onTop, labelHits, labelFar, boxHits, outside].flat(), w.id).toEqual([]);
       }
     }
     const more = kitchen();
@@ -224,17 +224,19 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     expect(onOpen.mock.calls.flat()).toEqual(['soup-cook', 'soup-end', 'soup']);
   });
 
-  it('marks what leads out and what opens a flow, and leaves the ways in alone', async () => {
+  it('marks what leads out, what comes in and what opens a flow', async () => {
     const { container } = render(<Page all={kitchen()} first="soup-cook" />);
     await screen.findByRole('button', { name: /^to: Serve/ });
     const marked = (attr: string) => [...container.querySelectorAll(`[${attr}="true"]`)].map((n) => n.textContent?.replace(/\d+ steps?i?$|\s/g, '')).sort();
     expect(marked('data-out')).toEqual(['to:Buythefood', 'to:Serve']);
     expect(marked('data-opens')).toEqual(['boil']);
     expect(screen.getByText('Leads out')).toBeTruthy();
+    expect(screen.getByText('Comes in')).toBeTruthy();
     cleanup();
     render(<Page all={kitchen()} />);
     await screen.findByRole('button', { name: /^Cook the soup/ });
     expect(screen.queryByText('Leads out')).toBeNull();
+    expect(screen.queryByText('Comes in')).toBeNull();
   });
 
   it('dims nothing on a map that opens under a resting mouse', async () => {

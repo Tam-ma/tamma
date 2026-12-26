@@ -119,6 +119,8 @@ export function layoutName(options: RoutedLayoutOptions): LayoutName {
 
 const LABEL_FONT = 11;
 const LABEL_HEIGHT = 18;
+/** A label stands beside the start of its line, at most this far sideways. */
+const LABEL_GAP = 14;
 /** Must match `.twv-marker` in styles.css. */
 const MARKER = { font: 11, line: 15, pad: 3, gap: 10, top: 6 };
 /** The line with the number of steps, and the small markers of a part. Must match styles.css. */
@@ -127,6 +129,10 @@ const PILL = { font: 12, line: 16, padX: 12, padY: 6 };
 /** Must match `.twv-node` in styles.css. */
 const NORMAL = { font: 13, line: 17, icon: 24, padX: 12, padY: 13, min: 168, max: 236, margin: 24, labelMax: 30 };
 const COMPACT = { font: 12, line: 15, icon: 0, padX: 8, padY: 10, min: 96, max: 118, margin: 10, labelMax: 26 };
+/** Used for a map that would be wider than a page; only the boxes and gaps get smaller. */
+const NARROW = { ...NORMAL, min: 112, max: 132, margin: 12 };
+/** Widest map that a page shows without scrolling sideways. */
+const PAGE_WIDTH = 1100;
 const LARGE = 90;
 
 /** A way in or out of a part; the same rule as in oneLevel.ts, which this file cannot import. */
@@ -179,6 +185,13 @@ export function wrapText(text: string, width: number, fontSize: number): string[
   return lines.length > 0 ? lines : [text];
 }
 
+/** True for a label that only repeats the name of the box its line leads to ("tester" -> "Tester review"). */
+export function repeats(label: string, name: string): boolean {
+  const words = (t: string): string[] => t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w !== '');
+  const known = words(name);
+  return words(label).length > 0 && words(label).every((w) => known.some((k) => k.startsWith(w)));
+}
+
 function cut(text: string, max: number): string {
   const chars = [...text];
   return chars.length <= max ? text : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
@@ -194,7 +207,7 @@ export function layoutKey(workflow: WorkflowMetadata): string {
   ]);
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  return `4-${(h >>> 0).toString(36)}-${workflow.nodes.length}-${workflow.edges.length}`;
+  return `6-${(h >>> 0).toString(36)}-${workflow.nodes.length}-${workflow.edges.length}`;
 }
 
 /** How many routes are left out until the reader asks for them. */
@@ -394,7 +407,6 @@ const BASE: Record<string, string> = {
   'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
   'elk.layered.nodePlacement.favorStraightEdges': 'true',
   'elk.layered.feedbackEdges': 'true',
-  'elk.partitioning.activate': 'true',
   'elk.layered.edgeLabels.centerLabelPlacementStrategy': 'TAIL_LAYER',
   'elk.edgeLabels.inline': 'false',
   'elk.layered.edgeLabels.sideSelection': 'SMART_DOWN',
@@ -421,15 +433,14 @@ const TIGHT: Record<string, string> = {
 /** Options ELK sometimes cannot combine; left out one after the other until the layout works. */
 const FALLBACKS: string[][] = [
   [],
-  ['elk.partitioning.activate'],
   ['elk.layered.feedbackEdges'],
   ['elk.layered.considerModelOrder.strategy'],
-  ['elk.layered.feedbackEdges', 'elk.layered.considerModelOrder.strategy', 'elk.partitioning.activate'],
+  ['elk.layered.feedbackEdges', 'elk.layered.considerModelOrder.strategy'],
 ];
 
-export function prepareLayout(workflow: WorkflowMetadata, options: RoutedLayoutOptions = {}, ownPlace: ReadonlySet<string> = new Set()): Prepared {
+export function prepareLayout(workflow: WorkflowMetadata, options: RoutedLayoutOptions = {}, ownPlace: ReadonlySet<string> = new Set(), narrow = false): Prepared {
   const failures = options.failureRoutes === true;
-  const size = options.compact === true ? COMPACT : NORMAL;
+  const size = options.compact === true ? COMPACT : narrow ? NARROW : NORMAL;
   const shown = workflow.nodes.filter((n) => failures || n.recovery !== true);
   const ids = new Set(shown.map((n) => n.id));
   const order = readingOrder(workflow).filter((id) => ids.has(id));
@@ -479,37 +490,31 @@ export function prepareLayout(workflow: WorkflowMetadata, options: RoutedLayoutO
 
   const edges = lines.map((g) => ({
     ...g,
-    ...(g.label !== undefined && g.label !== '' ? { labelText: cut(g.label, size.labelMax) } : {}),
+    ...(g.label !== undefined && g.label !== '' && !repeats(g.label, byId.get(g.to)!.name) ? { labelText: cut(g.label, size.labelMax) } : {}),
     back: at.get(g.to)! <= at.get(g.from)!,
     main: way.has(`${g.from}\u0000${g.to}`),
   }));
 
-  const stages = workflow.stages?.map((s) => s.id) ?? [];
   const graph: ElkGraph = {
     id: 'root',
     // The most careful placement takes minutes on a flow of 200 steps.
     layoutOptions: {
       ...BASE,
-      ...(options.compact === true ? TIGHT : {}),
+      ...(options.compact === true || narrow ? TIGHT : {}),
       'elk.padding': `[top=${size.margin},left=${size.margin},bottom=${size.margin},right=${size.margin}]`,
       ...(nodes.length > LARGE ? { 'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF' } : {}),
     },
-    children: nodes.filter((n) => byId.get(n.id)!.recovery !== true).map((n) => {
-      const stage = byId.get(n.id)!.stage;
-      const part = stage !== undefined ? stages.indexOf(stage) : -1;
-      return { id: n.id, width: n.width, height: n.height, ...(part >= 0 ? { layoutOptions: { 'elk.partitioning.partition': String(part) } } : {}) };
-    }),
+    children: nodes.filter((n) => byId.get(n.id)!.recovery !== true).map((n) => ({ id: n.id, width: n.width, height: n.height })),
     edges: edges.map((e) => ({
       id: e.id,
       sources: [e.from],
       targets: [e.to],
       ...(e.labelText !== undefined
-        ? { labels: [{ text: e.labelText, width: Math.ceil(textWidth(e.labelText, LABEL_FONT)) + 10, height: LABEL_HEIGHT, layoutOptions: { 'elk.edgeLabels.placement': ownPlace.has(e.id) ? 'CENTER' : 'TAIL' } }] }
+        ? { labels: [{ text: e.labelText, width: labelWidth(e.labelText), height: LABEL_HEIGHT, layoutOptions: { 'elk.edgeLabels.placement': ownPlace.has(e.id) ? 'CENTER' : 'TAIL' } }] }
         : {}),
       layoutOptions: {
         'elk.layered.priority.straightness': e.main ? '50' : '1',
         'elk.layered.priority.shortness': e.main ? '50' : '1',
-        'elk.layered.priority.direction': e.back ? '0' : '10',
       },
     })),
   };
@@ -526,6 +531,7 @@ function tidy(points: RoutedPoint[]): RoutedPoint[] {
   });
 }
 
+const labelWidth = (text: string): number => Math.ceil(textWidth(text, LABEL_FONT)) + 10;
 const round = (n: number): number => Math.round(n * 10) / 10;
 
 const touches = (p: RoutedBox, q: RoutedBox, gap: number): boolean =>
@@ -538,23 +544,32 @@ const between = (a: RoutedPoint, b: RoutedPoint): RoutedBox => ({
   height: Math.abs(a.y - b.y),
 });
 
+/** Where the arrow tip of a line is; the box it leads to is recognised by it, so nothing may cover it. */
+function arrowBox(points: readonly RoutedPoint[]): RoutedBox {
+  const end = points[points.length - 1]!;
+  return { x: end.x - 4, y: end.y - 8, width: 8, height: 8 };
+}
+
 /**
- * Move labels that stand on a box, another label or another line to the first free
- * place along their own line. Returns the lines whose label still has none.
+ * Labels stand where ELK puts them: beside the start of their own line, even when that covers
+ * a bit of another line. One that hits a box, an arrow tip or another label moves to the first free place along
+ * its own line, best where no line is. Returns the lines whose label still has none.
  */
 function placeLabels(nodes: RoutedNode[], edges: RoutedEdge[]): string[] {
   const lines = edges.map((e) => e.points.slice(1).map((b, i) => between(e.points[i]!, b)));
   const labelled = edges.map((_, i) => i).filter((i) => edges[i]!.labelBox !== undefined);
+  const tips = edges.map((e) => arrowBox(e.points));
   const free = (box: RoutedBox, own: number): boolean =>
-    !nodes.some((n) => touches(box, n, 2)) &&
-    !labelled.some((i) => i !== own && touches(box, edges[i]!.labelBox!, 2)) &&
-    !lines.some((segments, i) => i !== own && segments.some((s) => touches(box, s, 1)));
+    !nodes.some((n) => touches(box, n, 1)) &&
+    !tips.some((t, i) => i !== own && touches(box, t, 1)) && !labelled.some((i) => i !== own && touches(box, edges[i]!.labelBox!, 1));
+  const clear = (box: RoutedBox, own: number): boolean => free(box, own) && !lines.some((segments, i) => i !== own && segments.some((s) => touches(box, s, 1)));
   const clashes = labelled.filter((i) => !free(edges[i]!.labelBox!, i));
   const left: string[] = [];
   for (const i of clashes) {
     const edge = edges[i]!;
-    const { width, height } = edge.labelBox!;
-    const spot = ((): RoutedBox | undefined => {
+    const { height } = edge.labelBox!;
+    const start = edge.points[0]!;
+    const find = (width: number, good: (box: RoutedBox, own: number) => boolean, near: boolean): RoutedBox | undefined => {
       for (let k = 1; k < edge.points.length; k++) {
         const [a, b] = [edge.points[k - 1]!, edge.points[k]!];
         const length = Math.hypot(b.x - a.x, b.y - a.y);
@@ -566,26 +581,42 @@ function placeLabels(nodes: RoutedNode[], edges: RoutedEdge[]): string[] {
             : [{ x: p.x - width / 2, y: p.y - height / 2 }, { x: p.x - width / 2, y: p.y - height - 3 }, { x: p.x - width / 2, y: p.y + 3 }];
           for (const place of places) {
             const box = { x: round(place.x), y: round(place.y), width, height };
-            if (box.x >= 0 && box.y >= 0 && free(box, i)) return box;
+            const beside = box.x - start.x <= LABEL_GAP && start.x - box.x - width <= LABEL_GAP;
+            if (box.x >= 0 && box.y >= 0 && (beside || !near) && good(box, i)) return box;
           }
         }
       }
       return undefined;
-    })();
-    if (spot !== undefined) edge.labelBox = spot;
-    else left.push(edge.id);
+    };
+    // A shorter text at the start of the line is better than the whole one far from it.
+    const texts = [edge.labelText!, ...[18, 12, 8].map((max) => cut(edge.labelText!, max))];
+    const spot = texts
+      .flatMap((text) => [clear, free].map((good) => () => ({ text, box: find(labelWidth(text), good, true) })))
+      .concat(() => ({ text: texts[0]!, box: find(labelWidth(texts[0]!), free, false) }))
+      .reduce<{ text: string; box: RoutedBox | undefined } | undefined>((found, look) => (found?.box !== undefined ? found : look()), undefined);
+    if (spot?.box !== undefined) {
+      edge.labelBox = spot.box;
+      edge.labelText = spot.text;
+    } else left.push(edge.id);
   }
   return left;
 }
 
 export async function layoutWorkflow(workflow: WorkflowMetadata, engine: LayoutEngine, options: RoutedLayoutOptions = {}): Promise<RoutedLayout> {
+  const layout = await layoutOnce(workflow, engine, options, false);
+  if (options.compact === true || layout.width <= PAGE_WIDTH) return layout;
+  const narrow = await layoutOnce(workflow, engine, options, true);
+  return narrow.width <= PAGE_WIDTH ? narrow : layout;
+}
+
+async function layoutOnce(workflow: WorkflowMetadata, engine: LayoutEngine, options: RoutedLayoutOptions, narrow: boolean): Promise<RoutedLayout> {
   const key = layoutKey(workflow);
   let best: { layout: RoutedLayout; left: string[] } | undefined;
   // Labels at the start of their line keep the map narrow. Where one finds no free place,
   // ELK is asked again and keeps a place of its own for that label, and at last for all.
   const ownPlace = new Set<string>();
   for (let round = 0; round < 5; round++) {
-    const prepared = prepareLayout(workflow, options, ownPlace);
+    const prepared = prepareLayout(workflow, options, ownPlace, narrow);
     if (prepared.nodes.length === 0) return { key, width: 0, height: 0, nodes: [], edges: [] };
     const layout = fromElk(key, prepared, await run(workflow.id, prepared.graph, engine));
     const left = placeLabels(layout.nodes, layout.edges);

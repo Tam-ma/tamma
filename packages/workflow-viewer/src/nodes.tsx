@@ -22,7 +22,7 @@ export type WorkflowFlowNode = Node<WorkflowNodeData, 'workflowNode'>;
 
 /**
  * One step on the map. The icon shows its kind; an outline is
- * blue on a box that opens a flow and purple on a marker that leads out of a part. Routes to and from the shared recovery
+ * blue on a box that opens a flow and on a marker green for a way in and pink for a way out. Routes to and from the shared recovery
  * step stand in the box as text.
  */
 export function WorkflowNodeView({ data, selected }: NodeProps<WorkflowFlowNode>) {

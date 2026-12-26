@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { kindOf } from './kinds';
 import type { WorkflowNode } from './types';
+import { WaysOut, type WayOut } from './WaysOut';
 import { useModalFocus } from './useModalFocus';
 
 export interface StationDetailPopupProps {
   node: WorkflowNode;
+  /** Where the step can lead; without it only the names of the outcomes are shown. */
+  ways?: readonly WayOut[] | undefined;
   /** Called when the popup is dismissed (X, backdrop, or Esc). */
   onClose: () => void;
   /** Follow a sub-workflow link (plain left-click → in-app navigate). */
@@ -41,6 +44,7 @@ type Tab = 'overview' | 'api' | 'code';
  */
 export function StationDetailPopup({
   node,
+  ways = [],
   onClose,
   onOpenSubWorkflow,
   subWorkflowHref,
@@ -51,6 +55,8 @@ export function StationDetailPopup({
   const k = kindOf(node.kind);
   const isApi = node.kind === 'api-call' || Boolean(node.api);
   const hasCode = Boolean(node.code);
+  // A flow written in plain words only has nothing to show under API and Code.
+  const technical = isApi || hasCode || node.className !== '';
 
   const [variant, setVariant] = useState<'fullscreen' | 'modal'>('modal');
   const [tab, setTab] = useState<Tab>('overview');
@@ -101,7 +107,7 @@ export function StationDetailPopup({
             />
             <div className="twv-popup-title-text">
               <div className="twv-panel-name">{node.name}</div>
-              <code className="twv-panel-class">{node.className}</code>
+              {node.className !== '' && <code className="twv-panel-class">{node.className}</code>}
             </div>
           </div>
           <button
@@ -117,14 +123,16 @@ export function StationDetailPopup({
         </div>
 
         {/* Tabs */}
+        {technical && (
         <div className="twv-popup-tabs" role="tablist" aria-label="Detail sections">
           <TabButton id="overview" active={tab} onSelect={setTab}>Overview</TabButton>
           <TabButton id="api" active={tab} onSelect={setTab} disabled={!isApi}>API</TabButton>
           <TabButton id="code" active={tab} onSelect={setTab}>Code</TabButton>
         </div>
+        )}
 
         <div className="twv-popup-body">
-          {tab === 'overview' && <OverviewTab node={node} onOpenSubWorkflow={onOpenSubWorkflow} subWorkflowHref={subWorkflowHref} k={k} />}
+          {tab === 'overview' && <OverviewTab node={node} ways={ways} onOpenSubWorkflow={onOpenSubWorkflow} subWorkflowHref={subWorkflowHref} k={k} />}
           {tab === 'api' && <ApiTab node={node} />}
           {tab === 'code' && <CodeTab node={node} hasCode={hasCode} />}
         </div>
@@ -163,11 +171,13 @@ function TabButton({
 
 function OverviewTab({
   node,
+  ways,
   onOpenSubWorkflow,
   subWorkflowHref,
   k,
 }: {
   node: WorkflowNode;
+  ways: readonly WayOut[];
   onOpenSubWorkflow?: ((workflowId: string) => void) | undefined;
   subWorkflowHref?: ((workflowId: string) => string | undefined) | undefined;
   k: ReturnType<typeof kindOf>;
@@ -176,6 +186,7 @@ function OverviewTab({
     node.inputs.length === 0 &&
     node.outputs.length === 0 &&
     node.outcomes.length === 0 &&
+    ways.length === 0 &&
     node.interactions.length === 0 &&
     !node.subWorkflowId &&
     !node.description;
@@ -188,6 +199,12 @@ function OverviewTab({
       </div>
 
       {node.description && <p className="twv-panel-desc">{node.description}</p>}
+
+      {(ways.length > 0 || node.outcomes.length > 0) && (
+        <Section title="What can come next">
+          <WaysOut ways={ways} outcomes={node.outcomes} />
+        </Section>
+      )}
 
       {node.subWorkflowId && (
         <Section title="Sub-workflow">
@@ -217,16 +234,6 @@ function OverviewTab({
       {node.outputs.length > 0 && (
         <Section title={`Outputs (${node.outputs.length})`}>
           <PortList ports={node.outputs} />
-        </Section>
-      )}
-
-      {node.outcomes.length > 0 && (
-        <Section title="Outcomes / branches">
-          <div className="twv-chips">
-            {node.outcomes.map((o) => (
-              <span key={o} className="twv-chip">{o}</span>
-            ))}
-          </div>
         </Section>
       )}
 

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CODED_FLOW_DESCRIPTION } from './elsaConverter';
@@ -829,47 +829,27 @@ describe('The map and its data stay together', () => {
       const scroller = document.querySelector<HTMLElement>('.twv-map-scroll')!;
       const scaleNow = (): number => Number(/scale\(([\d.]+)\)/.exec(document.querySelector<HTMLElement>('.twv-map-plane')!.style.transform)![1]);
       const middle = (): number => (parseFloat(box.style.left) + parseFloat(box.style.width) / 2) * scaleNow() - scroller.scrollLeft;
-      expect(middle()).toBeCloseTo(422, 0);
+      const inSight = (width: number): boolean => {
+        const half = (parseFloat(box.style.width) / 2) * scaleNow();
+        return middle() - half >= 0 && middle() + half <= width;
+      };
+      expect(inSight(844)).toBe(true);
       screenSize.to(390, 844);
-      expect(middle()).toBeCloseTo(195, 0);
+      expect(inSight(390)).toBe(true);
       // The reader moves on; after another turn the same point is in the middle.
       scroller.scrollLeft += 200;
       fireEvent.scroll(scroller);
+      const fromMiddle = middle() - 390 / 2;
       screenSize.to(500, 700);
-      expect(middle()).toBeCloseTo(50, 0);
+      expect(middle() - 500 / 2).toBeCloseTo(fromMiddle, 0);
       // And again, without moving in between: the place is still the reader's.
       screenSize.to(600, 400);
-      expect(middle()).toBeCloseTo(100, 0);
+      expect(middle() - 600 / 2).toBeCloseTo(fromMiddle, 0);
       // Only the height changes: the same point stays in the middle.
       scroller.scrollTop = 120;
       fireEvent.scroll(scroller);
       screenSize.to(600, 200);
       expect(scroller.scrollTop).toBeCloseTo(220, 0);
-    } finally {
-      screenSize.restore();
-    }
-  });
-
-  it('WorkflowViewer: a reader who moved keeps the place through two size changes', async () => {
-    const screenSize = resizable();
-    try {
-      render(<WorkflowViewer metadata={[makeTestWorkflow({ id: 'moved' })]} />);
-      await screen.findByRole('button', { name: /^Alpha/ });
-      const view = (): number[] => /translate\(([-\d.]+)px, ?([-\d.]+)px\) scale\(([\d.]+)\)/.exec(document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform)!.slice(1).map(Number);
-      const middle = (width: number, height: number): number[] => {
-        const [x, y, zoom] = view();
-        return [Math.round((width / 2 - x!) / zoom!), Math.round((height / 2 - y!) / zoom!)];
-      };
-      const opened = view();
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Whole flow' }));
-        await new Promise((r) => setTimeout(r, 50));
-      });
-      expect(view()).not.toEqual(opened);
-      const before = middle(844, 390);
-      screenSize.to(900, 700);
-      screenSize.to(500, 600);
-      expect(middle(500, 600)).toEqual(before);
     } finally {
       screenSize.restore();
     }
@@ -897,67 +877,43 @@ describe('The map and its data stay together', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('leaves the wheel to the page when the map stands in the middle of one', async () => {
-    const wheel = (): boolean => {
-      const event = new WheelEvent('wheel', { deltaY: 40, bubbles: true, cancelable: true });
-      document.querySelector('.react-flow__pane')!.dispatchEvent(event);
-      return event.defaultPrevented;
-    };
-    const wf = makeTestWorkflow({ id: 'wheel' });
-    const { rerender } = render(<WorkflowViewer metadata={[wf]} fill />);
-    await screen.findByRole('button', { name: /^Alpha/ });
-    expect(wheel()).toBe(true);
-    rerender(<WorkflowViewer metadata={[wf]} fill pageScroll />);
-    expect(wheel()).toBe(false);
-  });
-
-  it('zooms with Cmd and the wheel on a Mac, also when the wheel belongs to the page', async () => {
-    const mac = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh)');
-    try {
-      render(<WorkflowViewer metadata={[makeTestWorkflow({ id: 'mac' })]} fill pageScroll />);
-      await screen.findByRole('button', { name: /^Alpha/ });
-      const zoom = (): string => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
-      const wheel = async (metaKey: boolean): Promise<boolean> => {
-        const event = new WheelEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true, metaKey });
-        await act(async () => {
-          document.querySelector('.react-flow__pane')!.dispatchEvent(event);
-          await new Promise((r) => setTimeout(r, 50));
-        });
-        return event.defaultPrevented;
-      };
-      const opened = zoom();
-      expect(await wheel(false)).toBe(false);
-      expect(zoom()).toBe(opened);
-      fireEvent.keyDown(document, { key: 'Meta', code: 'MetaLeft', metaKey: true });
-      expect(await wheel(true)).toBe(true);
-      expect(zoom()).not.toBe(opened);
-      const zoomed = zoom();
-      fireEvent.keyUp(document, { key: 'Meta', code: 'MetaLeft' });
-      expect(await wheel(false)).toBe(false);
-      expect(zoom()).toBe(zoomed);
-    } finally {
-      mac.mockRestore();
-    }
-  });
-
-  it('WorkflowViewer: a reader who has not moved sees the top again when failure routes appear', async () => {
+  it('WorkflowViewer: stands in the page at its full height, without zoom, dragging or a small map', async () => {
     const screenSize = resizable();
     try {
-      const wf = makeTestWorkflow({ id: 'top' });
-      wf.nodes.push({ ...wf.nodes[0]!, id: 'Repair', name: 'Repair', isStart: false, recovery: true });
-      for (const n of ['Alpha', 'Beta', 'Gamma']) wf.edges.push({ from: n, to: 'Repair', label: 'the step failed and nobody knows why' });
-      const view = (): string => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
-      const { rerender } = render(<WorkflowViewer metadata={[wf]} failureRoutes={false} />);
+      const wf = makeTestWorkflow({ id: 'in-page' });
+      const { container } = render(<WorkflowViewer metadata={[wf]} />);
       await screen.findByRole('button', { name: /^Alpha/ });
-      await waitFor(() => expect(view()).not.toContain('translate(0px'));
-      expect(view()).toContain('translate(307.5px,0px)');
-      rerender(<WorkflowViewer metadata={[wf]} failureRoutes />);
-      await screen.findByRole('button', { name: /^Repair/ });
-      await act(async () => void (await new Promise((r) => setTimeout(r, 50))));
-      // The recovery step makes the map wider; the top stays where it was.
-      expect(view()).toContain('translate(146px,0px)');
+      const canvas = container.querySelector<HTMLElement>('.twv-canvas')!;
+      const size = (): number[] => [parseFloat(canvas.style.width), parseFloat(canvas.style.height)];
+      const zoom = (): string => container.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
+      const [wide, high] = size();
+      expect(high).toBeGreaterThan(200);
+      expect(zoom()).toBe('translate(0px,0px) scale(1)');
+      expect(container.querySelector('.react-flow__minimap, .react-flow__controls')).toBeNull();
+      const event = new WheelEvent('wheel', { deltaY: 40, bubbles: true, cancelable: true });
+      container.querySelector('.react-flow__pane')!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(zoom()).toBe('translate(0px,0px) scale(1)');
+      // A narrower page makes the map smaller, but never too small to read; then it scrolls sideways.
+      screenSize.to(wide! * 0.9, 600);
+      expect(size()).toEqual([expect.closeTo(wide! * 0.9, 1), expect.closeTo(high! * 0.9, 1)]);
+      expect(screen.queryByText(/scroll sideways/)).toBeNull();
+      screenSize.to(wide! * 0.5, 600);
+      expect(size()).toEqual([expect.closeTo(wide! * 0.7, 1), expect.closeTo(high! * 0.7, 1)]);
+      expect(screen.getByText(/scroll sideways/)).toBeTruthy();
     } finally {
       screenSize.restore();
     }
+  });
+
+  it.each([['WorkflowMap', WorkflowMap], ['WorkflowViewer', WorkflowViewer]] as const)('%s: the details of a step list every way out, also the hidden ones, and no empty class name', async (_name, View) => {
+    const wf = makeTestWorkflow({ id: 'ways' });
+    wf.nodes[0]!.className = '';
+    wf.edges.push({ from: 'Alpha', to: 'Gamma', label: 'stopped by the person', kind: 'stop' });
+    const { container } = render(<View metadata={[wf]} stepId="Alpha" />);
+    expect(await screen.findByText('Proceed → Beta')).toBeTruthy();
+    expect(screen.getByText('stopped by the person → Gamma')).toBeTruthy();
+    expect(container.querySelector('.twv-panel-class')).toBeNull();
+    expect(screen.queryByRole('tab')).toBeNull();
   });
 });

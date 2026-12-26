@@ -5,7 +5,7 @@ import type { WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
 import { arrowTip } from './edges';
 import { hotSteps, routeKey, sameRoute, touchesRoute, useFocusTracking, type Focus, type RouteRef } from './highlight';
 import { entryStep, failureRouteCount, roundedPath, shiftAt, shownRoutes, type RoutedLayout, type RoutedPoint } from './routedLayout';
-import { BackLegend, OutLegend } from './BackLegend';
+import { BackLegend, WayLegend } from './BackLegend';
 import { FlowPath } from './FlowPath';
 import { FailureSwitch } from './FailureSwitch';
 import { isEnd } from './oneLevel';
@@ -13,6 +13,7 @@ import { useFlowPath } from './useFlowPath';
 import { StepNote, stepWords } from './StepNote';
 import { RouteMarkers } from './RouteMarkers';
 import { useRoutedLayout } from './useRoutedLayout';
+import { waysOut } from './WaysOut';
 import { StationDetailPopup } from './StationDetailPopup';
 import { LinkDetailPopup } from './LinkDetailPopup';
 import { kindOf, KIND_ORDER, KIND_DESCRIPTORS } from './kinds';
@@ -142,7 +143,8 @@ export function WorkflowMap({
       el.scrollTop = (last.middle.y + shift.y) * scale - height / 2;
     } else {
       const entry = entryStep(workflow, layout);
-      el.scrollLeft = entry !== undefined ? (entry.x + entry.width / 2) * scale - width / 2 : 0;
+      // At the left edge, or as far right as the first step needs.
+      el.scrollLeft = entry !== undefined ? Math.max(0, (entry.x + entry.width + 12) * scale - width) : 0;
       el.scrollTop = entry !== undefined ? Math.max(0, entry.y - 60) * scale : 0;
     }
     shown.current = { id: workflow.id, layout, width, height, middle: middleOf(el, layout), left: el.scrollLeft, top: el.scrollTop, moved: same && last.moved };
@@ -433,13 +435,14 @@ export function WorkflowMap({
           </span>
         ))}
         {map.edges.some((e) => e.back) && <BackLegend />}
-        {map.nodes.some((n) => stepById.get(n.id)?.kind === 'exit') && <OutLegend />}
+        <WayLegend kinds={map.nodes.map((n) => stepById.get(n.id)?.kind)} />
         {width > 0 && map.width * scale > width + 1 && <span className="twv-hint">Wider than the screen: swipe to see the rest</span>}
       </div>
 
       {selectedNode && (
         <StationDetailPopup
           node={selectedNode}
+          ways={waysOut(workflow, selectedNode.id)}
           onClose={handleClose}
           {...(go !== undefined && opens(selectedNode) !== undefined ? { onOpenSubWorkflow: go } : {})}
           subWorkflowHref={subWorkflowHref}
@@ -467,7 +470,7 @@ export function WorkflowMap({
 }
 
 /** Below this, names in the boxes cannot be read on a phone. */
-const MIN_SCALE = 0.85;
+const MIN_SCALE = 0.75;
 const MAX_SCALE = 1.35;
 
 export default WorkflowMap;

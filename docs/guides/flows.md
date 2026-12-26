@@ -113,7 +113,6 @@ Use the shared recovery flow. Don't build your own.
 - **Lines go around boxes**, never through them or on top of each other. Each line has its own point on the box and its own space for its label.
 - The normal way runs from top to bottom.
 - Use the shared viewer (`packages/workflow-viewer`). Don't draw a map by hand or build another viewer.
-  One level per map and routed lines are being added to it (December 2026). Until they are in, ask the flows team for the page builder.
 
 | Looks like | Means |
 |---|---|
