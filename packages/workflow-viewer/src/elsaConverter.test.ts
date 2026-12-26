@@ -1160,27 +1160,26 @@ describe('Re-review Fix 2: Start step priority and nested container refusal', ()
   });
 
   it('keeps routes to a missing and an empty target port apart, and collapses repeats of each', () => {
-    const wf = convertElsaWorkflow({
-      definitionId: 'target-ports',
-      root: {
-        id: 'F',
-        type: 'Elsa.Flowchart',
-        activities: [
-          { id: 'A', type: 'Elsa.WriteLine' },
-          { id: 'B', type: 'Elsa.Finish' },
-        ],
-        connections: [
-          { source: { activity: 'A', port: 'Done' }, target: { activity: 'B' } },
-          { source: { activity: 'A', port: 'Done' }, target: { activity: 'B' } },
-          { source: { activity: 'A', port: 'Done' }, target: { activity: 'B', port: '' } },
-          { source: { activity: 'A', port: 'Done' }, target: { activity: 'B', port: '' } },
-        ],
-      },
-    });
-    expect(wf.edges).toEqual([
-      { from: 'A', to: 'B', label: 'Done' },
-      { from: 'A', to: 'B', label: 'Done' },
-    ]);
+    const missing = { source: { activity: 'A', port: 'Done' }, target: { activity: 'B' } };
+    const empty = { source: { activity: 'A', port: 'Done' }, target: { activity: 'B', port: '' } };
+    const routes = (connections: unknown[]) =>
+      convertElsaWorkflow({
+        definitionId: 'target-ports',
+        root: {
+          id: 'F',
+          type: 'Elsa.Flowchart',
+          activities: [
+            { id: 'A', type: 'Elsa.WriteLine' },
+            { id: 'B', type: 'Elsa.Finish' },
+          ],
+          connections,
+        },
+      }).edges;
+    const route = { from: 'A', to: 'B', label: 'Done' };
+    expect(routes([missing, missing])).toEqual([route]);
+    expect(routes([empty, empty])).toEqual([route]);
+    expect(routes([missing, empty])).toEqual([route, route]);
+    expect(routes([missing, empty, missing, empty])).toEqual([route, route]);
   });
 
   it('refuses an empty flowchart with EMPTY_FLOWCHART and a flowchart missing definitionId with MISSING_DEFINITION_ID', () => {
