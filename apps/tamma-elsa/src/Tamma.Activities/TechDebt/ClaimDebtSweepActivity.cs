@@ -95,7 +95,7 @@ public class ClaimDebtSweepActivity : TammaOutcomeActivity
 
     private static async Task<IAsyncDisposable> AcquireAsync(IDistributedLockProvider? distributed, string key, CancellationToken ct)
     {
-        if (distributed is not null)
+        if (distributed is not null and not Elsa.Common.DistributedHosting.DistributedLocks.NoopDistributedSynchronizationProvider)
             return await distributed.AcquireLockAsync(key, LockWait, ct).ConfigureAwait(false);
         var local = LocalLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
         if (!await local.WaitAsync(LockWait, ct).ConfigureAwait(false))

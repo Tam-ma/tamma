@@ -139,6 +139,30 @@ public class EarlyDocumentDecisionStoreTests
         (await early.ListAnsweredAsync(CancellationToken.None)).Should().BeEmpty();
     }
 
+    [Test]
+    public async Task LockAsync_IgnoresElsaNoopDistributedSynchronizationProvider_AndFallsBackToLocalLock()
+    {
+        var noop = new Elsa.Common.DistributedHosting.DistributedLocks.NoopDistributedSynchronizationProvider();
+        var early = new EarlyDocumentDecisions(new SlowStore(Store()), noop);
+        var gate = "document-decision-noop-" + Guid.NewGuid().ToString("N");
+        var secondEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using (await early.LockAsync(gate, CancellationToken.None))
+        {
+            var second = Task.Run(async () =>
+            {
+                await using (await early.LockAsync(gate, CancellationToken.None))
+                    secondEntered.TrySetResult();
+            });
+            await Task.Delay(120);
+            secondEntered.Task.IsCompleted.Should().BeFalse(
+                "NoopDistributedSynchronizationProvider must not bypass EarlyDocumentDecisions local locking");
+            _ = second;
+        }
+
+        await secondEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     private static IKeyValueStore Store() => new MemoryKeyValueStore(new MemoryStore<SerializedKeyValuePair>());
 
     /// <summary>Waits a little on every read, so a read-then-write that is not locked is easy to interleave.</summary>

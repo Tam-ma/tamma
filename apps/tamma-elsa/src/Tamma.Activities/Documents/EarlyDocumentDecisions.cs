@@ -70,7 +70,7 @@ public sealed class EarlyDocumentDecisions(IKeyValueStore store, IDistributedLoc
     public async Task<IAsyncDisposable> LockAsync(string bookmarkName, CancellationToken ct)
     {
         var key = LockName(bookmarkName);
-        if (locks is not null)
+        if (locks is not null and not Elsa.Common.DistributedHosting.DistributedLocks.NoopDistributedSynchronizationProvider)
             return await locks.AcquireLockAsync(key, LockWait, ct).ConfigureAwait(false);
         var local = LocalLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
         if (!await local.WaitAsync(LockWait, ct).ConfigureAwait(false))

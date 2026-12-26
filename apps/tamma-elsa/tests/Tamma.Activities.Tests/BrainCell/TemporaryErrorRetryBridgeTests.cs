@@ -126,6 +126,26 @@ public class TemporaryErrorRetryBridgeTests
         return await run(scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>());
     }
 
+    private static async Task<InternalCellDirectiveResponse> WaitForRetryWakeupAsync(
+        IServiceProvider cell, string runId, string instanceId, string what)
+    {
+        InternalCellDirectiveResponse? ready = null;
+        await ElsaRuntimeHarness.UntilAsync(async () =>
+        {
+            var cont = (await Bridge(cell, b => b.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = runId, Caller = Caller, ElsaInstanceId = instanceId, Capabilities = RetryCaps,
+            }, default))).Value!;
+            if (cont.Decision is InternalCellDecision.Execute)
+            {
+                ready = cont;
+                return true;
+            }
+            return false;
+        }, what, TimeSpan.FromSeconds(15));
+        return ready!;
+    }
+
     // ── Capability gating: released Desktops see no change ──────────────
 
     [Test]
@@ -322,23 +342,8 @@ public class TemporaryErrorRetryBridgeTests
             sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<ICronParser>(), TimeProvider.System,
             NullLogger<SingleFireScheduler>.Instance) { RetryDelay = TimeSpan.FromMilliseconds(50) })), flow);
 
-        InternalCellDirectiveResponse? ready = null;
-        for (var i = 0; i < 40; i++)
-        {
-            var cont = (await Bridge(cell2, b => b.ContinueAsync(new InternalCellContinueRequest
-            {
-                RunId = "run-restart-retry", Caller = Caller, ElsaInstanceId = instanceId, Capabilities = RetryCaps,
-            }, default))).Value!;
-            if (cont.Decision is InternalCellDecision.Execute)
-            {
-                ready = cont;
-                break;
-            }
-            await Task.Delay(50);
-        }
-
-        ready.Should().NotBeNull("durable timer must fire after cell restart and re-emit the step");
-        ready!.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("scan");
+        var ready = await WaitForRetryWakeupAsync(cell2, "run-restart-retry", instanceId, "durable timer to fire after cell restart");
+        ready.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("scan");
 
         var done = (await Bridge(cell2, b => b.NextStepAsync(new InternalCellNextStepRequest
         {
@@ -1140,18 +1145,8 @@ public class TemporaryErrorRetryBridgeTests
         beforeWake.Error.Should().Be("retry_waiting");
 
         // 3. Wait for timer wake-up -> Execute with a NEW bookmark.
-        InternalCellDirectiveResponse? ready = null;
-        for (var i = 0; i < 60; i++)
-        {
-            var cont = (await Bridge(cell, b => b.ContinueAsync(new InternalCellContinueRequest
-            {
-                RunId = "run-late-result", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId, Capabilities = RetryCaps,
-            }, default))).Value!;
-            if (cont.Decision is InternalCellDecision.Execute) { ready = cont; break; }
-            await Task.Delay(50);
-        }
-        ready.Should().NotBeNull();
-        ready!.BookmarkToken.Should().NotBe(start.BookmarkToken);
+        var ready = await WaitForRetryWakeupAsync(cell, "run-late-result", start.ElsaInstanceId, "retry timer to wake up");
+        ready.BookmarkToken.Should().NotBe(start.BookmarkToken);
 
         // 4. Late report for the SAME old attempt AFTER wake-up -> 409 stale_bookmark, changes nothing!
         var afterWake = await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
@@ -1394,17 +1389,7 @@ public class TemporaryErrorRetryBridgeTests
         }, default))).Value!;
         paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>().Which.Retry.Attempt.Should().Be(1);
 
-        InternalCellDirectiveResponse? ready = null;
-        for (var i = 0; i < 60; i++)
-        {
-            var cont = (await Bridge(cell, b => b.ContinueAsync(new InternalCellContinueRequest
-            {
-                RunId = "run-exhaust", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId, Capabilities = RetryCaps,
-            }, default))).Value!;
-            if (cont.Decision is InternalCellDecision.Execute) { ready = cont; break; }
-            await Task.Delay(50);
-        }
-        ready.Should().NotBeNull();
+        var ready = await WaitForRetryWakeupAsync(cell, "run-exhaust", start.ElsaInstanceId, "retry timer to wake up");
 
         var exhausted = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
         {
@@ -1456,18 +1441,8 @@ public class TemporaryErrorRetryBridgeTests
             }, default))).Value!;
             paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>().Which.Retry.Attempt.Should().Be(attempt);
 
-            InternalCellDirectiveResponse? ready = null;
-            for (var i = 0; i < 60; i++)
-            {
-                var cont = (await Bridge(cell, b => b.ContinueAsync(new InternalCellContinueRequest
-                {
-                    RunId = "run-long-stage", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId, Capabilities = RetryCaps,
-                }, default))).Value!;
-                if (cont.Decision is InternalCellDecision.Execute) { ready = cont; break; }
-                await Task.Delay(50);
-            }
-            ready.Should().NotBeNull($"timer {attempt} must fire for long stage id '{longStage}'");
-            cur = ready!;
+            cur = await WaitForRetryWakeupAsync(cell, "run-long-stage", start.ElsaInstanceId,
+                $"timer {attempt} to fire for long stage id '{longStage}'");
         }
 
         var done = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
