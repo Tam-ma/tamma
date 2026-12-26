@@ -18,7 +18,8 @@ namespace Tamma.ElsaServer.BrainCell;
 /// <param name="AnsweredAt">When such a wait last ended, or when the deadline of the wait for checks it is at is or was over; the later of the two.</param>
 public sealed record RetentionInstance(
     string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated, int RequiresEngine = 1,
-    bool OpenEndedWait = false, DateTimeOffset? AnsweredAt = null, bool UnfinishedCancel = false)
+    bool OpenEndedWait = false, DateTimeOffset? AnsweredAt = null, bool UnfinishedCancel = false,
+    string? ParentId = null, bool Finished = false)
 {
     public static RetentionInstance From(WorkflowInstance i, string rootId)
     {
@@ -33,7 +34,9 @@ public sealed record RetentionInstance(
             forever,
             // A run at a wait with a deadline is no older than that deadline, or than the end of a person's card at that step.
             forever ? null : new[] { waitEnds, ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState) }.Max(),
-            ElsaBrainCellBridgeService.IsCancelRequested(i.WorkflowState));
+            ElsaBrainCellBridgeService.IsCancelRequested(i.WorkflowState),
+            i.ParentWorkflowInstanceId,
+            i.Status == WorkflowStatus.Finished && !ElsaBrainCellBridgeService.IsHalfCancelled(i.WorkflowState));
     }
 }
 
@@ -497,37 +500,104 @@ public sealed class DesktopCellRetentionService(
                 claimScopes.Push(WorkflowRunClaimContext.Push(rootLease));
             effectiveCt = rootHandle.Token;
 
-            var run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
-            var locked = new HashSet<string>(StringComparer.Ordinal) { rootId };
-            foreach (var member in run)
-            {
-                if (!locked.Add(member.Id)) continue;
-                var childHandle = await AcquireAsync(distributed, local, member.Id, effectiveCt, claimFence: claimFence)
-                    .ConfigureAwait(false);
-                held.Push(childHandle);
-                if (childHandle.Lease is { } childLease)
-                    claimScopes.Push(WorkflowRunClaimContext.Push(childLease));
-                effectiveCt = childHandle.Token;
-            }
-
-            // Re-read under every lock and durable claim: nothing in the run can change now.
-            run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
-            // A child started a child of its own before its lock was ours: the next sweep takes the run.
-            if (run.Any(i => !locked.Contains(i.Id))) return null;
-            if (!DesktopRunRetention.IsExpired(run, cutoffs)) return 0;
-            // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
-            if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
-
+            var maxLocks = PostgresAdvisoryDistributedLockProvider.MaxTreeLocks;
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
-            var deleted = await manager.BulkDeleteAsync(
-                new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, effectiveCt).ConfigureAwait(false);
-            if (claimFence is InMemoryRunClaimFence)
+            long totalDeleted = 0;
+
+            while (true)
             {
-                foreach (var h in held)
-                    if (h.Lease is { } l)
-                        await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
+                var run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
+                if (run.Count == 0) return totalDeleted;
+                if (!DesktopRunRetention.IsExpired(run, cutoffs)) return totalDeleted;
+                // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
+                if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return totalDeleted;
+
+                if (run.Count <= maxLocks)
+                {
+                    var locked = new HashSet<string>(StringComparer.Ordinal) { rootId };
+                    foreach (var member in run)
+                    {
+                        if (!locked.Add(member.Id)) continue;
+                        var childHandle = await AcquireAsync(distributed, local, member.Id, effectiveCt, claimFence: claimFence)
+                            .ConfigureAwait(false);
+                        held.Push(childHandle);
+                        if (childHandle.Lease is { } childLease)
+                            claimScopes.Push(WorkflowRunClaimContext.Push(childLease));
+                        effectiveCt = childHandle.Token;
+                    }
+
+                    // Re-read under every lock and durable claim: nothing in the run can change now.
+                    run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
+                    // A child started a child of its own before its lock was ours: the next sweep takes the run.
+                    if (run.Any(i => !locked.Contains(i.Id))) return totalDeleted > 0 ? totalDeleted : null;
+                    if (!DesktopRunRetention.IsExpired(run, cutoffs)) return totalDeleted;
+                    if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return totalDeleted;
+
+                    var deleted = await manager.BulkDeleteAsync(
+                        new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, effectiveCt).ConfigureAwait(false);
+                    if (claimFence is InMemoryRunClaimFence)
+                    {
+                        foreach (var h in held)
+                            if (h.Lease is { } l)
+                                await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
+                    }
+                    return totalDeleted + deleted;
+                }
+
+                // Tree exceeds the single-operation lock bound (e.g. multiple sequential finished fan-outs):
+                // delete cleanly-finished leaf descendants in bounded groups while holding the root lock,
+                // never holding more than maxLocks simultaneous locks.
+                var parentIds = run.Select(i => i.ParentId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+                var finishedLeaves = run
+                    .Where(i => !string.Equals(i.Id, rootId, StringComparison.Ordinal)
+                                && i.Finished
+                                && !parentIds.Contains(i.Id))
+                    .Take(maxLocks - 1)
+                    .ToList();
+                if (finishedLeaves.Count == 0)
+                    return totalDeleted > 0 ? totalDeleted : null;
+
+                var batchHeld = new Stack<ClaimedLockHandle>();
+                var batchScopes = new Stack<IDisposable>();
+                var batchCt = effectiveCt;
+                try
+                {
+                    foreach (var leaf in finishedLeaves)
+                    {
+                        var leafHandle = await AcquireAsync(distributed, local, leaf.Id, batchCt, claimFence: claimFence)
+                            .ConfigureAwait(false);
+                        batchHeld.Push(leafHandle);
+                        if (leafHandle.Lease is { } leafLease)
+                            batchScopes.Push(WorkflowRunClaimContext.Push(leafLease));
+                        batchCt = leafHandle.Token;
+                    }
+
+                    var leafIds = finishedLeaves.Select(i => i.Id).ToList();
+                    var verify = await FindAsync(store, new WorkflowInstanceFilter { Ids = leafIds }, batchCt).ConfigureAwait(false);
+                    var anyChildUnderLeaf = (await FindAsync(store, new WorkflowInstanceFilter { ParentWorkflowInstanceIds = leafIds }, batchCt).ConfigureAwait(false)).Count > 0;
+                    if (anyChildUnderLeaf || verify.Any(i => i.Status != WorkflowStatus.Finished || ElsaBrainCellBridgeService.IsHalfCancelled(i.WorkflowState)))
+                        return totalDeleted > 0 ? totalDeleted : null;
+
+                    var batchDeleted = await manager.BulkDeleteAsync(
+                        new WorkflowInstanceFilter { Ids = verify.Select(i => i.Id).ToList() }, batchCt).ConfigureAwait(false);
+                    if (claimFence is InMemoryRunClaimFence)
+                    {
+                        foreach (var h in batchHeld)
+                            if (h.Lease is { } l)
+                                await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
+                    }
+                    totalDeleted += batchDeleted;
+                    if (batchDeleted == 0)
+                        return totalDeleted > 0 ? totalDeleted : null;
+                }
+                finally
+                {
+                    while (batchScopes.Count > 0)
+                        batchScopes.Pop().Dispose();
+                    while (batchHeld.Count > 0)
+                        await batchHeld.Pop().DisposeAsync().ConfigureAwait(false);
+                }
             }
-            return deleted;
         }
         catch (TimeoutException)
         {

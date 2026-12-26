@@ -798,7 +798,10 @@ public static class DesktopEventLedger
         var nextSeq = list.Count == 0 ? 1u : list[^1].Seq + 1u;
         UpdateDoneActionsSummary(props, list, ev);
         if (list.Count >= DesktopStepMailbox.MaxEventsPerRun)
+        {
+            PromoteVisibleDoneActionsBeforeEviction(props, list);
             list.RemoveAt(0);
+        }
         list.Add(ev with
         {
             Seq = nextSeq,
@@ -807,6 +810,33 @@ public static class DesktopEventLedger
         });
         props[DesktopStepMailbox.EventsProperty] = JsonSerializer.Serialize(list, WireJson);
         return nextSeq;
+    }
+
+    private static void PromoteVisibleDoneActionsBeforeEviction(IDictionary<string, object> props, List<DesktopRunEvent> existingEvents)
+    {
+        if (props.TryGetValue(DesktopStepMailbox.DoneActionsSummaryProperty, out var rawSummary))
+        {
+            var current = TryReadStringList(rawSummary);
+            if (current is null) return;
+            var merged = new SortedSet<string>(current, StringComparer.Ordinal);
+            var initialCount = merged.Count;
+            foreach (var prior in existingEvents)
+                if (prior is { Kind: DesktopRunEventKinds.ActionOutcome, ActionOutcome: "done", ActionKey: { Length: > 0 } k })
+                    merged.Add(k);
+            if (merged.Count != initialCount)
+                props[DesktopStepMailbox.DoneActionsSummaryProperty] = JsonSerializer.Serialize(merged, WireJson);
+            return;
+        }
+
+        // Preserve visible done actions before evicting the oldest entry when the ledger is still complete from seq 1.
+        if (existingEvents.Count > 0 && existingEvents[0].Seq == 1 && !props.ContainsKey(DesktopStepMailbox.UnreadableEventsProperty))
+        {
+            var merged = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var prior in existingEvents)
+                if (prior is { Kind: DesktopRunEventKinds.ActionOutcome, ActionOutcome: "done", ActionKey: { Length: > 0 } k })
+                    merged.Add(k);
+            props[DesktopStepMailbox.DoneActionsSummaryProperty] = JsonSerializer.Serialize(merged, WireJson);
+        }
     }
 
     private static void UpdateDoneActionsSummary(IDictionary<string, object> props, List<DesktopRunEvent> existingEvents, DesktopRunEvent ev)

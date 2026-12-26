@@ -383,7 +383,8 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                         var fresh = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false)
                             ?? throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
                         var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(_instances, fresh, lockCt).ConfigureAwait(false);
-                        if (ancestry.Outcome == ElsaBrainCellBridgeService.AncestryOutcome.CancelRequested)
+                        if (ancestry.Outcome is ElsaBrainCellBridgeService.AncestryOutcome.CancelRequested
+                            or ElsaBrainCellBridgeService.AncestryOutcome.AncestorEnded)
                         {
                             return new RunWorkflowInstanceResponse
                             {

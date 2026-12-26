@@ -131,6 +131,32 @@ public interface IRunClaimFence
         => ReadRunningSnapshotFallbackAsync(this, instances, ct);
 
     /// <summary>
+    /// Reads one page of instance ids ordered strictly by <c>("UpdatedAt", "Id")</c> in the database
+    /// after <paramref name="afterCursor"/>. Returns <c>null</c> when the fence does not back a SQL store.
+    /// </summary>
+    Task<IReadOnlyList<(string Id, DateTimeOffset UpdatedAt)>?> ReadOrderedSweepPageAsync(
+        WorkflowStatus status,
+        WorkflowSubStatus? subStatus,
+        DateTimeOffset? beforeUpdatedAt,
+        (DateTimeOffset UpdatedAt, string Id)? afterCursor,
+        int take,
+        CancellationToken ct)
+        => Task.FromResult<IReadOnlyList<(string Id, DateTimeOffset UpdatedAt)>?>(null);
+
+    /// <summary>
+    /// Picks a random starting cursor in the <c>("UpdatedAt", "Id")</c> range of matching instances
+    /// so a restarted cell does not always start from the same prefix. Returns <c>(false, null)</c>
+    /// when the fence does not back a SQL store.
+    /// </summary>
+    Task<(bool Supported, (DateTimeOffset UpdatedAt, string Id)? Cursor)> PickRandomSweepStartCursorAsync(
+        WorkflowStatus status,
+        WorkflowSubStatus? subStatus,
+        DateTimeOffset? beforeUpdatedAt,
+        Func<int, int> pickOffset,
+        CancellationToken ct)
+        => Task.FromResult<(bool, (DateTimeOffset, string)?)>((false, null));
+
+    /// <summary>
     /// Reads the requested <paramref name="instanceIds"/> (and their referenced child ids) together
     /// with their pending claim flags in ONE consistent read-only snapshot.
     /// </summary>
@@ -743,6 +769,9 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _snapshotRunningSql;
     private readonly string _snapshotByIdsSql;
     private readonly string _pruneSql;
+    private readonly string _orderedSweepPageSql;
+    private readonly string _orderedSweepCountSql;
+    private readonly string _orderedSweepOffsetSql;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private volatile bool _initialized;
     private volatile string? _failureReason;
@@ -902,6 +931,95 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                   SELECT 1 FROM {_instancesTable} w WHERE w."Id" = c.instance_id
               );
             """;
+
+        _orderedSweepPageSql = $"""
+            SELECT "Id", "UpdatedAt"
+            FROM {_instancesTable}
+            WHERE "Status" = @status
+              AND (@subStatus IS NULL OR "SubStatus" = @subStatus)
+              AND (@beforeUpdated IS NULL OR "UpdatedAt" < @beforeUpdated)
+              AND (@afterAt IS NULL OR ("UpdatedAt", "Id") > (@afterAt, @afterId))
+            ORDER BY "UpdatedAt" ASC, "Id" ASC
+            LIMIT @take;
+            """;
+
+        _orderedSweepCountSql = $"""
+            SELECT COUNT(*)
+            FROM {_instancesTable}
+            WHERE "Status" = @status
+              AND (@subStatus IS NULL OR "SubStatus" = @subStatus)
+              AND (@beforeUpdated IS NULL OR "UpdatedAt" < @beforeUpdated);
+            """;
+
+        _orderedSweepOffsetSql = $"""
+            SELECT "Id", "UpdatedAt"
+            FROM {_instancesTable}
+            WHERE "Status" = @status
+              AND (@subStatus IS NULL OR "SubStatus" = @subStatus)
+              AND (@beforeUpdated IS NULL OR "UpdatedAt" < @beforeUpdated)
+            ORDER BY "UpdatedAt" ASC, "Id" ASC
+            LIMIT 1 OFFSET @offset;
+            """;
+    }
+
+    public async Task<IReadOnlyList<(string Id, DateTimeOffset UpdatedAt)>?> ReadOrderedSweepPageAsync(
+        WorkflowStatus status,
+        WorkflowSubStatus? subStatus,
+        DateTimeOffset? beforeUpdatedAt,
+        (DateTimeOffset UpdatedAt, string Id)? afterCursor,
+        int take,
+        CancellationToken ct)
+    {
+        if (!_initialized || take <= 0) return null;
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_orderedSweepPageSql, conn);
+        cmd.Parameters.AddWithValue("status", status.ToString());
+        cmd.Parameters.Add(new NpgsqlParameter<string?>("subStatus", subStatus?.ToString()) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset?>("beforeUpdated", beforeUpdatedAt) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz });
+        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset?>("afterAt", afterCursor?.UpdatedAt) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz });
+        cmd.Parameters.Add(new NpgsqlParameter<string?>("afterId", afterCursor?.Id) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        cmd.Parameters.AddWithValue("take", take);
+
+        var page = new List<(string Id, DateTimeOffset UpdatedAt)>(Math.Min(take, 256));
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            page.Add((reader.GetString(0), reader.GetFieldValue<DateTimeOffset>(1)));
+        return page;
+    }
+
+    public async Task<(bool Supported, (DateTimeOffset UpdatedAt, string Id)? Cursor)> PickRandomSweepStartCursorAsync(
+        WorkflowStatus status,
+        WorkflowSubStatus? subStatus,
+        DateTimeOffset? beforeUpdatedAt,
+        Func<int, int> pickOffset,
+        CancellationToken ct)
+    {
+        if (!_initialized) return (false, null);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        long total;
+        await using (var countCmd = new NpgsqlCommand(_orderedSweepCountSql, conn))
+        {
+            countCmd.Parameters.AddWithValue("status", status.ToString());
+            countCmd.Parameters.Add(new NpgsqlParameter<string?>("subStatus", subStatus?.ToString()) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+            countCmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset?>("beforeUpdated", beforeUpdatedAt) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz });
+            total = Convert.ToInt64(await countCmd.ExecuteScalarAsync(ct).ConfigureAwait(false));
+        }
+
+        if (total <= 1) return (true, null);
+        var startIndex = pickOffset((int)Math.Min(total, int.MaxValue));
+        if (startIndex <= 0) return (true, null);
+
+        await using var seekCmd = new NpgsqlCommand(_orderedSweepOffsetSql, conn);
+        seekCmd.Parameters.AddWithValue("status", status.ToString());
+        seekCmd.Parameters.Add(new NpgsqlParameter<string?>("subStatus", subStatus?.ToString()) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        seekCmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset?>("beforeUpdated", beforeUpdatedAt) { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz });
+        seekCmd.Parameters.AddWithValue("offset", startIndex - 1);
+        await using var reader = await seekCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false)
+            ? (true, (reader.GetFieldValue<DateTimeOffset>(1), reader.GetString(0)))
+            : (true, null);
     }
 
     public string Schema => _schema;

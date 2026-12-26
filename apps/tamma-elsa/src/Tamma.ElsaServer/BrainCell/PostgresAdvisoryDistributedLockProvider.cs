@@ -129,7 +129,8 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
 
     /// <summary>
     /// Derives a distinct Npgsql connection string so lock sessions use a dedicated pool
-    /// separate from EF Core's connection pool.
+    /// separate from EF Core's connection pool. Two cells sharing one database can open up to
+    /// twice this pool, in addition to their normal database connections.
     /// </summary>
     public static string BuildLockConnectionString(string connectionString, int? maxPoolSize = null)
     {
