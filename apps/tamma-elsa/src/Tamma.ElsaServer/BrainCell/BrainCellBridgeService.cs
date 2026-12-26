@@ -440,7 +440,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             _bookmarks,
             _options,
             _readiness,
-            _flowStore,
+            // Open runs execute against their already-pinned Elsa workflow definitions and do not
+            // depend on BrainFlowStoreState.Active (which governs starting new runs and catalog listing).
+            flowState: null,
             checkReadiness: checkReadiness,
             allowUnreadable: allowUnreadable,
             pruneOrphans: true,
