@@ -51,6 +51,9 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     public const string CatalogDeliverPrThenMergeFlowId = "kill-catalog-pr-then-merge";
     public const string CatalogDeliverChildPushThenPrFlowId = "sample-kill-push-then-pr";
     public const string CatalogDeliverParentPushThenPrFlowId = "kill-catalog-parent-push-then-pr";
+    public const string SampleMainFlowId = "sample-main";
+    public const string SamplePartFlowId = "sample-part";
+    public const string SampleTurnFlowId = "sample-turn";
 
     private const int TriggerAdvisoryClassId = 71916;
     private static int s_nextTrapObjId = 1000;
@@ -438,6 +441,30 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
             {
                 [CatalogDeliverChildPushThenPrFlowId] = FlowSemVer.Parse("1.0.0"),
+            },
+        });
+
+        // Three-level nested catalog flow fixtures (sample-main -> sample-part -> sample-turn).
+        var nestedScriptsDir = Path.Combine(AppContext.BaseDirectory, "BrainCell", "Fixtures", "nested-scripts");
+        var sampleTurnSpec = File.ReadAllText(Path.Combine(nestedScriptsDir, "sample-turn.spec.json"));
+        var sampleTurnContract = File.ReadAllText(Path.Combine(nestedScriptsDir, "sample-turn.contract.json"));
+        var samplePartSpec = File.ReadAllText(Path.Combine(nestedScriptsDir, "sample-part.spec.json"));
+        var samplePartContract = File.ReadAllText(Path.Combine(nestedScriptsDir, "sample-part.contract.json"));
+        var sampleMainSpec = File.ReadAllText(Path.Combine(nestedScriptsDir, "sample-main.spec.json"));
+
+        list.Add(MakeCatalogFlow(SampleTurnFlowId, sampleTurnSpec, subflowContract: sampleTurnContract));
+        list.Add(MakeCatalogFlow(SamplePartFlowId, samplePartSpec, subflowContract: samplePartContract) with
+        {
+            Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
+            {
+                [SampleTurnFlowId] = FlowSemVer.Parse("1.0.0"),
+            },
+        });
+        list.Add(MakeCatalogFlow(SampleMainFlowId, sampleMainSpec) with
+        {
+            Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
+            {
+                [SamplePartFlowId] = FlowSemVer.Parse("1.0.0"),
             },
         });
 
@@ -1289,6 +1316,43 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         }
         throw new TimeoutException(
             $"Timed out waiting for instance '{instanceId}' to reach Status='{expectedStatus}', SubStatus='{expectedSubStatus ?? "*"}'.");
+    }
+
+    /// <summary>
+    /// Backdates <c>CreatedAt</c> and <c>UpdatedAt</c> on the named workflow instances in PostgreSQL
+    /// by <paramref name="age"/> relative to the database server's current clock.
+    /// </summary>
+    public static async Task BackdateInstanceTimestampsAsync(
+        string connStr, IReadOnlyCollection<string> instanceIds, TimeSpan age)
+    {
+        if (instanceIds.Count == 0) return;
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("""
+            UPDATE "Elsa"."WorkflowInstances"
+            SET "CreatedAt" = NOW() - @age,
+                "UpdatedAt" = NOW() - @age
+            WHERE "Id" = ANY(@ids);
+            """, conn);
+        cmd.Parameters.AddWithValue("age", age);
+        cmd.Parameters.AddWithValue("ids", instanceIds.ToArray());
+        var updated = await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        updated.Should().Be(instanceIds.Count, "every target workflow instance row must exist when backdating timestamps");
+    }
+
+    /// <summary>Waits deterministically until <paramref name="instanceId"/> is removed from <c>"Elsa"."WorkflowInstances"</c>.</summary>
+    public static async Task WaitUntilInstanceDeletedAsync(
+        string connStr, string instanceId, TimeSpan? timeout = null)
+    {
+        var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            var snap = await GetInstanceSnapshotAsync(connStr, instanceId).ConfigureAwait(false);
+            if (snap is null)
+                return;
+            await Task.Delay(25).ConfigureAwait(false);
+        }
+        throw new TimeoutException($"Timed out waiting for instance '{instanceId}' to be deleted from PostgreSQL.");
     }
 
     /// <summary>

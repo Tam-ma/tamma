@@ -90,6 +90,12 @@ jobs:
           - suite: nested-subflow
             filter: TestCategory=RealKillNestedSubFlow
             expected_count: 7
+          - suite: nested-scripts-a
+            filter: TestCategory=RealKillNestedScriptsA
+            expected_count: 8
+          - suite: nested-scripts-b
+            filter: TestCategory=RealKillNestedScriptsB
+            expected_count: 8
           - suite: upgrade-gate
             filter: TestCategory=RealKillUpgradeGate
             expected_count: 14
@@ -194,7 +200,7 @@ jobs:
           merge-multiple: true
         continue-on-error: true
 
-      - name: Verify build and all 9 real-kill suites passed
+      - name: Verify build and all 11 real-kill suites passed
         env:
           BUILD_RESULT: ${{ needs.build.result }}
           MATRIX_RESULT: ${{ needs.real-kill.result }}
@@ -210,6 +216,8 @@ jobs:
             "catalog-basic=7"
             "catalog-fanout=9"
             "nested-subflow=7"
+            "nested-scripts-a=8"
+            "nested-scripts-b=8"
             "upgrade-gate=14"
           )
           missing=0

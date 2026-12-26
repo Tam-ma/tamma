@@ -73,7 +73,23 @@ public class RealKillFlowValidationTests
             PostgresKillHarness.CatalogDeliverPrThenMergeFlowId,
             PostgresKillHarness.CatalogDeliverChildPushThenPrFlowId,
             PostgresKillHarness.CatalogDeliverParentPushThenPrFlowId,
+            PostgresKillHarness.SampleMainFlowId,
+            PostgresKillHarness.SamplePartFlowId,
+            PostgresKillHarness.SampleTurnFlowId,
         });
+    }
+
+    [Test]
+    public void Nested_script_fixture_specs_pass_CatalogFlowPolicy_ValidateSpec()
+    {
+        var dir = Path.Combine(AppContext.BaseDirectory, "BrainCell", "Fixtures", "nested-scripts");
+        var specFiles = Directory.GetFiles(dir, "*.spec.json");
+        specFiles.Should().HaveCount(3);
+        foreach (var path in specFiles)
+        {
+            var id = Path.GetFileName(path)[..^".spec.json".Length];
+            CatalogFlowPolicy.ValidateSpec(File.ReadAllText(path)).Should().BeEmpty(id);
+        }
     }
 
     [Test]
