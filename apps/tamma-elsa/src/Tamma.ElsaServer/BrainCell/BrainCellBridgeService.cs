@@ -1140,6 +1140,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (capabilities is null || (BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.RefusalDispute) && BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.RefusalFlows)))
             return null;
         var (_, below, error) = await LoadOwnedAsync(instanceId, caller.TenantId, caller.SeatId, ct).ConfigureAwait(false);
+        if (error is null && below!.Status == WorkflowStatus.Finished)
+            return null;
         if (error is null && LostTempRetryCapability(below!, capabilities))
             return (422, "client_update_required");
         while (error is null && PropString(below!, PropParentInstance) is { Length: > 0 } parentId)
@@ -2290,13 +2292,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 var defs = await _definitions
                     .FindManyAsync(new WorkflowDefinitionFilter { Ids = versionIds }, ct)
                     .ConfigureAwait(false);
-                var seededVersionIds = defs
-                    .Where(IsSeededBrainDefinition)
-                    .Select(d => d.Id)
-                    .ToHashSet(StringComparer.Ordinal);
+                var defsById = new Dictionary<string, WorkflowDefinition>(StringComparer.Ordinal);
+                foreach (var d in defs)
+                    defsById[d.Id] = d;
                 foreach (var inst in unknownDefRoots)
                 {
-                    if (seededVersionIds.Contains(inst.DefinitionVersionId))
+                    if (!defsById.TryGetValue(inst.DefinitionVersionId, out var def)
+                        || !string.Equals(def.DefinitionId, inst.DefinitionId, StringComparison.Ordinal)
+                        || IsSeededBrainDefinition(def))
                     {
                         affected = true;
                         RecordMissingOwnerRow(operation);
