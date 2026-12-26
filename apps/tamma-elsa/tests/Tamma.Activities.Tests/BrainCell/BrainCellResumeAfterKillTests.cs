@@ -11,6 +11,7 @@ using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.Runtime.Results;
 using Elsa.Workflows.State;
 using FluentAssertions;
 using Medallion.Threading;
