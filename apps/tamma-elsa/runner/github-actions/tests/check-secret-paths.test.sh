@@ -145,7 +145,7 @@ if [ "${TAMMA_CHECK_PIN:-0}" = "1" ]; then
   pin="$(sed -n 's/^SECRET_PATHS_PIN="\([0-9a-f]\{40\}\)"$/\1/p' "$CHECK")"
   [ -n "$pin" ] || fail "SECRET_PATHS_PIN not found in check-secret-paths.sh"
   url="https://raw.githubusercontent.com/Tam-ma/tamma-desktop/${pin}/docs/spec/secret-paths.v1.json"
-  if curl -sSfL "$url" -o "${WORK}/pinned.json"; then
+  if curl -sSfL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 "$url" -o "${WORK}/pinned.json"; then
     cmp -s "${WORK}/pinned.json" "${SCRIPTS}/secret-paths.v1.json" \
       || fail "scripts/secret-paths.v1.json differs from tamma-desktop@${pin}"
   else
