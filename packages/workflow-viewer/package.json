@@ -12,7 +12,15 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
-    "./scripts/generate-metadata.js": "./scripts/generate-metadata.js"
+    "./elsa": {
+      "types": "./src/elsaConverter.ts",
+      "import": "./src/elsaConverter.ts"
+    },
+    "./scripts/generate-metadata.js": "./scripts/generate-metadata.js",
+    "./scripts/convert-elsa.js": "./scripts/convert-elsa.js"
+  },
+  "bin": {
+    "tamma-convert-elsa": "./scripts/convert-elsa.js"
   },
   "files": [
     "src",
@@ -20,6 +28,8 @@
   ],
   "scripts": {
     "generate": "node scripts/generate-metadata.js",
+    "convert-elsa": "node scripts/convert-elsa.js",
+    "test": "vitest run --root ../.. packages/workflow-viewer",
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {

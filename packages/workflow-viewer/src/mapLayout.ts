@@ -1,5 +1,5 @@
 import dagre from '@dagrejs/dagre';
-import type { WorkflowMetadata, WorkflowNode } from './types';
+import type { GroupedRoute, WorkflowEdge, WorkflowMetadata, WorkflowNode } from './types';
 
 /**
  * Layout engine for the subway/transit map view (`<WorkflowMap />`).
@@ -30,8 +30,10 @@ export interface MapRail {
   id: string;
   from: string;
   to: string;
-  /** Branch label (outcome), if any. */
+  /** Branch label (outcome), if any. For grouped parallel routes, holds a concise summary. */
   label?: string | undefined;
+  /** Every individual route record when multiple parallel routes share `(from, to)`. */
+  routes?: readonly GroupedRoute[] | undefined;
   fromRow: number;
   fromLane: number;
   toRow: number;
@@ -62,6 +64,11 @@ interface RawNode {
   row: number;
   rawLane: number;
   lane: number;
+}
+
+interface IndexedEdge {
+  edge: WorkflowEdge;
+  index: number;
 }
 
 /**
@@ -149,8 +156,6 @@ export function buildMapLayout(workflow: WorkflowMetadata): MapLayout {
         .map((p) => byId.get(p))
         .filter((p): p is RawNode => Boolean(p));
       if (ps.length > 0) {
-        // Primary predecessor = the one with the most forward children gets the
-        // trunk; here we simply take the predecessor's lane (first in order).
         wishes.set(r, ps[0]!.lane);
       }
     }
@@ -165,11 +170,6 @@ export function buildMapLayout(workflow: WorkflowMetadata): MapLayout {
   }
 
   // ---- compact lanes, then CENTRE the trunk so branches fan to BOTH sides.
-  // Trunk = the lane carrying the most stations (the spine). The trunk takes the
-  // centre column; the remaining lanes alternate to its right and left
-  // (+1, -1, +2, -2, …). This stops every branch piling up on one side (a
-  // left-anchored, right-only fan) and instead fans the map symmetrically about
-  // a centred trunk — less width, less clutter.
   const laneCounts = new Map<number, number>();
   for (const r of raw) laneCounts.set(r.rawLane, (laneCounts.get(r.rawLane) ?? 0) + 1);
   const usedLanes = [...laneCounts.keys()];
@@ -190,28 +190,81 @@ export function buildMapLayout(workflow: WorkflowMetadata): MapLayout {
   const stationById = new Map(stations.map((s) => [s.node.id, s]));
   const rowCount = ys.length;
 
-  // ---- rails. Colour ("line") by source lane; flag upward/loop-back edges.
+  // ---- rails. Group parallel routes between the same (from, to) pair into one
+  // visible rail so lines and labels never stack on top of each other. Pairs with
+  // a single edge keep their exact shape (no `routes` field) so non-parallel maps
+  // are completely unchanged.
+  const grouped = new Map<
+    string,
+    { from: string; to: string; firstIndex: number; items: IndexedEdge[] }
+  >();
+  validEdges.forEach((edge, i) => {
+    const key = `${edge.from}\u0000${edge.to}`;
+    const existing = grouped.get(key);
+    if (existing !== undefined) {
+      existing.items.push({ edge, index: i });
+    } else {
+      grouped.set(key, { from: edge.from, to: edge.to, firstIndex: i, items: [{ edge, index: i }] });
+    }
+  });
+
   const rails: MapRail[] = [];
-  validEdges.forEach((e, i) => {
-    const a = stationById.get(e.from);
-    const b = stationById.get(e.to);
-    if (!a || !b) return;
+  for (const group of grouped.values()) {
+    const a = stationById.get(group.from);
+    const b = stationById.get(group.to);
+    if (!a || !b) continue;
     const isBackEdge = b.row <= a.row;
+    if (group.items.length === 1) {
+      const e = group.items[0]!.edge;
+      rails.push({
+        id: `${e.from}__${e.to}__${e.label ?? ''}__${group.firstIndex}`,
+        from: e.from,
+        to: e.to,
+        label: e.label,
+        fromRow: a.row,
+        fromLane: a.lane,
+        toRow: b.row,
+        toLane: b.lane,
+        line: a.lane,
+        isBackEdge,
+      });
+      continue;
+    }
+
+    // Keep every route as its own record (including duplicate labels).
+    const routes: GroupedRoute[] = group.items.map(({ edge, index }) =>
+      edge.label !== undefined ? { index, label: edge.label } : { index },
+    );
+    const routeCount = routes.length;
+
+    // Only the short text drawn on the line may be deduplicated; threshold is
+    // evaluated on routeCount (not distinct label count).
+    const distinctLabels: string[] = [];
+    for (const { edge } of group.items) {
+      if (edge.label !== undefined && edge.label !== '' && !distinctLabels.includes(edge.label)) {
+        distinctLabels.push(edge.label);
+      }
+    }
+    const joined = distinctLabels.join(', ');
+    const summaryLabel =
+      routeCount <= 2 && distinctLabels.length > 0 && joined.length <= 24
+        ? joined
+        : `${routeCount} routes`;
+
     rails.push({
-      id: `${e.from}__${e.to}__${e.label ?? ''}__${i}`,
-      from: e.from,
-      to: e.to,
-      label: e.label,
+      id: `${group.from}__${group.to}__multi__${group.firstIndex}`,
+      from: group.from,
+      to: group.to,
+      label: summaryLabel,
+      routes,
       fromRow: a.row,
       fromLane: a.lane,
       toRow: b.row,
       toLane: b.lane,
-      // Line colour keyed by the lane the rail departs from, which makes
-      // branches that share a lane share a colour (subway-line feel).
       line: a.lane,
       isBackEdge,
     });
-  });
+  }
 
   return { stations, rails, laneCount, rowCount };
 }
@@ -228,7 +281,6 @@ function nearestFreeLane(taken: Set<number>, target: number): number {
     if (target - d >= 0 && !taken.has(target - d)) return target - d;
     if (!taken.has(target + d)) return target + d;
   }
-  // Fallback: next index past the max.
   let i = 0;
   while (taken.has(i)) i++;
   return i;
