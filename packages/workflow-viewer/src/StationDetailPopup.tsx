@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { kindOf } from './kinds';
 import type { WorkflowNode } from './types';
+import { useModalFocus } from './useModalFocus';
 
 export interface StationDetailPopupProps {
   node: WorkflowNode;
@@ -14,6 +15,12 @@ export interface StationDetailPopupProps {
    * Returns undefined when the target isn't in the dataset.
    */
   subWorkflowHref?: ((workflowId: string) => string | undefined) | undefined;
+  /** Element to restore keyboard focus to when closing the popup. */
+  returnFocusTo?: Element | null | undefined;
+  /** Resolver for locating the replacement element when the trigger was redrawn. */
+  resolveReturnFocus?: (() => Element | null) | undefined;
+  /** Viewer region fallback when the original trigger no longer exists. */
+  fallbackFocusRef?: RefObject<HTMLElement | null> | undefined;
 }
 
 type Tab = 'overview' | 'api' | 'code';
@@ -37,6 +44,9 @@ export function StationDetailPopup({
   onClose,
   onOpenSubWorkflow,
   subWorkflowHref,
+  returnFocusTo,
+  resolveReturnFocus,
+  fallbackFocusRef,
 }: StationDetailPopupProps) {
   const k = kindOf(node.kind);
   const isApi = node.kind === 'api-call' || Boolean(node.api);
@@ -44,6 +54,7 @@ export function StationDetailPopup({
 
   const [variant, setVariant] = useState<'fullscreen' | 'modal'>('modal');
   const [tab, setTab] = useState<Tab>('overview');
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   // Pick presentation by viewport width; keep in sync on resize/orientation.
   useEffect(() => {
@@ -55,19 +66,8 @@ export function StationDetailPopup({
     return () => mq.removeEventListener('change', apply);
   }, []);
 
-  // Esc to close; lock body scroll while open.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [onClose]);
+  // Move focus in, trap Tab/Shift+Tab, Esc to close, lock body scroll, and restore focus on close.
+  useModalFocus(dialogRef, onClose, returnFocusTo, resolveReturnFocus, fallbackFocusRef);
 
   // Reset to overview whenever a different station is opened.
   useEffect(() => {
@@ -84,10 +84,12 @@ export function StationDetailPopup({
       }}
     >
       <div
+        ref={dialogRef}
         className="twv-popup"
         data-variant={variant}
         role="dialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-label={`Details for ${node.name}`}
       >
         <div className="twv-popup-header">
@@ -192,7 +194,14 @@ function OverviewTab({
           <div className="twv-subwf">
             <SubWorkflowPill
               workflowId={node.subWorkflowId}
-              href={node.subWorkflowResolves ? subWorkflowHref?.(node.subWorkflowId) : undefined}
+              targetId={node.subWorkflowTargetId ?? node.subWorkflowId}
+              requestedVersion={node.subWorkflowVersion}
+              resolves={Boolean(node.subWorkflowResolves)}
+              href={
+                node.subWorkflowResolves
+                  ? subWorkflowHref?.(node.subWorkflowTargetId ?? node.subWorkflowId)
+                  : undefined
+              }
               onOpen={onOpenSubWorkflow}
             />
           </div>
@@ -312,36 +321,64 @@ function CodeTab({ node, hasCode }: { node: WorkflowNode; hasCode: boolean }) {
  */
 function SubWorkflowPill({
   workflowId,
+  targetId,
+  requestedVersion,
+  resolves,
   href,
   onOpen,
 }: {
   workflowId: string;
+  targetId: string;
+  requestedVersion?: string | undefined;
+  resolves: boolean;
   href?: string | undefined;
   onOpen?: ((workflowId: string) => void) | undefined;
 }) {
-  if (href) {
+  if (resolves && href) {
     return (
-      <a
-        className="twv-subwf-pill"
-        href={href}
-        title={`Open ${workflowId}`}
-        onClick={(e) => {
-          // Let the browser handle modified / non-left clicks → new tab/window.
-          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-          e.preventDefault();
-          onOpen?.(workflowId);
-        }}
-      >
-        <code>{workflowId}</code>
-        <span className="twv-subwf-arrow" aria-hidden="true">→</span>
-      </a>
+      <>
+        <a
+          className="twv-subwf-pill"
+          href={href}
+          title={`Open ${targetId}`}
+          onClick={(e) => {
+            // Let the browser handle modified / non-left clicks → new tab/window.
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            onOpen?.(targetId);
+          }}
+        >
+          <code>{workflowId}</code>
+          <span className="twv-subwf-arrow" aria-hidden="true">→</span>
+        </a>
+        {requestedVersion && <span className="twv-tag">{requestedVersion}</span>}
+      </>
+    );
+  }
+  if (resolves && onOpen) {
+    return (
+      <>
+        <button
+          type="button"
+          className="twv-subwf-pill"
+          title={`Open ${targetId}`}
+          onClick={() => onOpen(targetId)}
+        >
+          <code>{workflowId}</code>
+          <span className="twv-subwf-arrow" aria-hidden="true">→</span>
+        </button>
+        {requestedVersion && <span className="twv-tag">{requestedVersion}</span>}
+      </>
     );
   }
   return (
-    <span className="twv-subwf-pill twv-subwf-pill-disabled" title="Not in this dataset">
-      <code>{workflowId}</code>
-      <span className="twv-subwf-unresolved">(not in dataset)</span>
-    </span>
+    <>
+      <span className="twv-subwf-pill twv-subwf-pill-disabled" title="Not available in this dataset">
+        <code>{workflowId}</code>
+        <span className="twv-subwf-unresolved">(not available in dataset)</span>
+      </span>
+      {requestedVersion && <span className="twv-tag">{requestedVersion}</span>}
+    </>
   );
 }
 

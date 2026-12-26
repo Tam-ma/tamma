@@ -3,8 +3,10 @@
  *
  * This is the data contract produced by `scripts/generate-metadata.js`
  * (a static parser of the C# Elsa workflow builders + activity attributes)
- * and consumed by `<WorkflowViewer />`. The package is purely presentational:
- * metadata in → interactive diagram out. Nothing here fetches data.
+ * and `convertElsaWorkflow` / `convertElsaDataset` (Elsa Flowchart JSON),
+ * and consumed by `<WorkflowViewer />` and `<WorkflowMap />`. The package is
+ * purely presentational: metadata in → interactive diagram out. Nothing here
+ * fetches data.
  */
 
 /** Node kinds. Each maps to a distinct color/icon in the viewer. */
@@ -49,17 +51,25 @@ export interface WorkflowCodeRef {
   snippet?: string;
 }
 
+/** A single route record inside a grouped parallel `(from, to)` transition. */
+export interface GroupedRoute {
+  /** 0-based index of this route in `WorkflowMetadata.edges`. */
+  index: number;
+  /** Branch/outcome label, or undefined when the route is unconditional. */
+  label?: string | undefined;
+}
+
 /** A node in a workflow graph (one Elsa activity / control-flow node). */
 export interface WorkflowNode {
-  /** Stable id (the activity `Id` literal from the C# builder). */
+  /** Stable id (the activity `Id` literal from the C# builder or Flowchart JSON). */
   id: string;
   /** Human-readable display name. */
   name: string;
-  /** C# class backing the node (e.g. `SelectWorkItemActivity`). */
+  /** C# class or Elsa activity type backing the node (e.g. `SelectWorkItemActivity`). */
   className: string;
   /** Visual + semantic kind. */
   kind: WorkflowNodeKind;
-  /** Prose description (from `[Activity]`/doc-comment). */
+  /** Prose description (from `[Activity]`/doc-comment or activity metadata). */
   description: string;
   /** Typed inputs, each with a description. */
   inputs: WorkflowPort[];
@@ -71,9 +81,13 @@ export interface WorkflowNode {
   interactions: string[];
   /** True if this is the workflow's entry node. */
   isStart?: boolean;
-  /** For dispatch nodes: the target workflow's id (cross-navigation link). */
+  /** For dispatch nodes: the requested target workflow's base id. */
   subWorkflowId?: string;
-  /** Whether `subWorkflowId` resolves to a known workflow in the same dataset. */
+  /** Optional exact version or semver range requested for the sub-workflow (e.g. `^1.0.0`). */
+  subWorkflowVersion?: string;
+  /** Resolved dataset `WorkflowMetadata.id` of the highest matching version, when available. */
+  subWorkflowTargetId?: string;
+  /** Whether a matching workflow (and version, if requested) exists in the same dataset. */
   subWorkflowResolves?: boolean;
   /** For `api-call` nodes: the endpoint detail panel content. */
   api?: WorkflowApiDetail;
@@ -91,21 +105,27 @@ export interface WorkflowEdge {
 
 /** A single workflow: its graph plus catalogue metadata. */
 export interface WorkflowMetadata {
-  /** Workflow definition id (slug, e.g. `single-issue-cycle`). */
+  /** Unique id in the dataset (the definition id, or `<flowId>@<version>` for non-latest versions). */
   id: string;
+  /** Base workflow definition id (same as `id` for the latest or only version). */
+  flowId?: string;
+  /** Published semantic version (`major.minor.patch`), when present. */
+  version?: string;
   /** Inventory id from the wiki catalogue (may differ via aliasing). */
   inventoryId?: string;
   /** Display name. */
   name: string;
   /** Short description. */
   description: string;
+  /** Visible viewer notice (e.g. engine control-loop notice for coded flows). */
+  note?: string;
   /** Source wiki page slug (if catalogued). */
   wikiPage?: string | null;
   /** Sort order within the catalogue. */
   order?: number;
   /** Whether this workflow is part of the documented inventory. */
   inInventory?: boolean;
-  /** Repo-relative path to the C# builder source file. */
+  /** Repo-relative path to the source file. */
   sourceFile?: string;
   /** Whether the graph was successfully parsed (vs. a metadata-only stub). */
   parsed?: boolean;
