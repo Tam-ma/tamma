@@ -551,6 +551,39 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     // ── PostgreSQL advisory-lock trigger traps (zero product hooks) ─────
 
     /// <summary>
+    /// Installs a <c>BEFORE UPDATE</c> trigger on <c>"Elsa"."tamma_brain_run_claims"</c> that blocks
+    /// on a PostgreSQL advisory lock right before <c>TryClaimBookmarkAsync</c> writes
+    /// <c>claimed_input_json</c> (before the claim transaction commits).
+    /// </summary>
+    public static Task<TriggerTrap> InstallBeforeClaimInputUpdateTrapAsync(string connStr, string instanceId)
+    {
+        var objId = Interlocked.Increment(ref s_nextTrapObjId);
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var fn = $"tamma_rk_clm_upd_{suffix}";
+        var trig = $"trg_rk_clm_upd_{suffix}";
+        var escaped = EscapeLiteral(instanceId);
+        var createSql = $"""
+            CREATE FUNCTION "Elsa"."{fn}"() RETURNS trigger AS $$
+            BEGIN
+                IF NEW.instance_id = '{escaped}'
+                   AND NEW.claimed_input_json IS NOT NULL THEN
+                    PERFORM pg_advisory_xact_lock({TriggerAdvisoryClassId}, {objId});
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER "{trig}"
+                BEFORE UPDATE ON "Elsa"."tamma_brain_run_claims"
+                FOR EACH ROW EXECUTE FUNCTION "Elsa"."{fn}"();
+            """;
+        var dropSql = $"""
+            DROP TRIGGER IF EXISTS "{trig}" ON "Elsa"."tamma_brain_run_claims";
+            DROP FUNCTION IF EXISTS "Elsa"."{fn}"();
+            """;
+        return TriggerTrap.InstallAsync(connStr, TriggerAdvisoryClassId, objId, createSql, dropSql);
+    }
+
+    /// <summary>
     /// Installs a <c>BEFORE DELETE</c> trigger on <c>"Elsa"."Bookmarks"</c> that blocks on a
     /// PostgreSQL advisory lock when <paramref name="bookmarkId"/> is about to be deleted by
     /// <c>TryClaimBookmarkAsync</c> (before anything of the step is committed).
@@ -1177,6 +1210,19 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         while (await r.ReadAsync().ConfigureAwait(false))
             ids.Add(r.GetString(0));
         return ids;
+    }
+
+    public static async Task<string?> GetDelayBookmarkIdAsync(string connStr, string instanceId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("""
+            SELECT "Id" FROM "Elsa"."Bookmarks"
+            WHERE "WorkflowInstanceId" = @id AND "Name" = 'Elsa.Delay'
+            LIMIT 1;
+            """, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        return (await cmd.ExecuteScalarAsync().ConfigureAwait(false)) as string;
     }
 
     public static async Task<List<string>> GetChildInstanceIdsAsync(string connStr, string parentId)

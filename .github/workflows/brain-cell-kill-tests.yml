@@ -83,7 +83,7 @@ jobs:
             expected_count: 7
           - suite: catalog-basic
             filter: TestCategory=RealKillCatalogBasic
-            expected_count: 7
+            expected_count: 8
           - suite: catalog-fanout
             filter: TestCategory=RealKillCatalogFanOut
             expected_count: 9
@@ -207,7 +207,7 @@ jobs:
             "debug=7"
             "requirements=7"
             "triage=7"
-            "catalog-basic=7"
+            "catalog-basic=8"
             "catalog-fanout=9"
             "nested-subflow=7"
             "upgrade-gate=14"

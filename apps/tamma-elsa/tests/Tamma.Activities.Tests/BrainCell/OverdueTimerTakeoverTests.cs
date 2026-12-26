@@ -5154,6 +5154,7 @@ public class OverdueTimerTakeoverTests
             extraFlows: [childFlow, parentFlow]);
 
         // 1. Sub-flow fan-out (SpawnSubFlowAsync): storage failure on parent spawn bookmark claim -> 503, not 500 fan_out_failed.
+        var fanOutHookHits = 0;
         var pStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-fanout-subflow", Caller = Caller, WorkflowId = "sample-fanout-parent",
@@ -5165,7 +5166,7 @@ public class OverdueTimerTakeoverTests
         using (var scope = cell.CreateScope())
         {
             var br = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-            br.BeforeFanOutResumeForTesting = () => { failParentSpawnClaim = true; return Task.CompletedTask; };
+            br.BeforeFanOutResumeForTesting = () => { fanOutHookHits++; failParentSpawnClaim = true; return Task.CompletedTask; };
             var res = await br.NextStepAsync(new InternalCellNextStepRequest
             {
                 RunId = "run-fanout-subflow", Caller = Caller, ElsaInstanceId = parentInstanceId,
@@ -5174,6 +5175,7 @@ public class OverdueTimerTakeoverTests
                 Capabilities = RetryCaps,
             }, default);
             failParentSpawnClaim = false;
+            fanOutHookHits.Should().Be(1, "sub-flow spawn must reach the parent bookmark claim");
             (res.Ok, res.StatusCode, res.Error).Should().Be((false, 503, "instance_unavailable"),
                 "storage claim failure in SpawnSubFlowAsync must map to 503, not 500 fan_out_failed");
         }
@@ -5182,14 +5184,14 @@ public class OverdueTimerTakeoverTests
         var cStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-fanout-coded", Caller = Caller, WorkflowId = DesktopCyclePolicy.RootWorkflowId,
-            Issue = new IssueContext { Title = "Coded fanout", Summary = string.Empty, Labels = ["tamma:chore"], Language = "csharp" },
+            Issue = new IssueContext { Title = "Coded fanout", Summary = string.Empty, Labels = new() { "fanout:2" }, Language = "csharp" },
             ProtocolVersion = "v2",
         }, default))).Value!;
 
         using (var scope = cell.CreateScope())
         {
             var br = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-            br.BeforeFanOutResumeForTesting = () => { failParentSpawnClaim = true; return Task.CompletedTask; };
+            br.BeforeFanOutResumeForTesting = () => { fanOutHookHits++; failParentSpawnClaim = true; return Task.CompletedTask; };
             var res = await br.NextStepAsync(new InternalCellNextStepRequest
             {
                 RunId = "run-fanout-coded", Caller = Caller, ElsaInstanceId = cStart.ElsaInstanceId,
@@ -5197,14 +5199,13 @@ public class OverdueTimerTakeoverTests
                 Receipt = new StepReceipt
                 {
                     Status = ReceiptStatus.Succeeded,
-                    Subtasks =
-                    [
-                        new PlannedSubtask { Id = "sub-1", Title = "Sub 1", Description = "Do 1" },
-                        new PlannedSubtask { Id = "sub-2", Title = "Sub 2", Description = "Do 2" },
-                    ],
+                    Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "s" } },
                 },
             }, default);
             failParentSpawnClaim = false;
+            fanOutHookHits.Should().Be(2, "coded fan-out must reach the parent bookmark claim after spawning children");
+            disk.Instances.List().Count(i => i.ParentWorkflowInstanceId == cStart.ElsaInstanceId).Should().Be(2,
+                "fanout:2 must spawn two children before resuming the parent");
             (res.Ok, res.StatusCode, res.Error).Should().Be((false, 503, "instance_unavailable"),
                 "storage claim failure in SpawnAsync must map to 503, not 500 fan_out_failed");
         }
