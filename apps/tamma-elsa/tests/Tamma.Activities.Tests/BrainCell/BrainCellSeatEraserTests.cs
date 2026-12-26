@@ -3766,7 +3766,7 @@ public class BrainCellSeatEraserTests
     /// Simulates the PostgreSQL write-guard trigger refusing persistence (SQLSTATE P0410) for erased
     /// instances during <c>DefaultCommitStateHandler</c> (outside Elsa's activity exception handler).
     /// </summary>
-    private class ErasedOnSaveWorkflowInstanceStore : DispatchProxy
+    public class ErasedOnSaveWorkflowInstanceStore : DispatchProxy
     {
         private IWorkflowInstanceStore _inner = null!;
         private ConcurrentDictionary<string, bool> _erasedSet = null!;
@@ -3783,18 +3783,39 @@ public class BrainCellSeatEraserTests
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            var isErasedWrite = false;
             if (targetMethod?.Name is nameof(IWorkflowInstanceStore.SaveAsync)
                 or nameof(IWorkflowInstanceStore.AddAsync)
                 or nameof(IWorkflowInstanceStore.UpdateAsync)
                 && args is [WorkflowInstance { Id: { } id }, ..]
                 && _erasedSet.ContainsKey(id))
             {
+                isErasedWrite = true;
+            }
+            else if (targetMethod?.Name == nameof(IWorkflowInstanceStore.SaveManyAsync)
+                && args is [IEnumerable<WorkflowInstance> instances, ..]
+                && instances.Any(i => _erasedSet.ContainsKey(i.Id)))
+            {
+                isErasedWrite = true;
+            }
+
+            if (isErasedWrite)
+            {
                 var ex = new PostgresException("tamma_instance_erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState);
-                return targetMethod.ReturnType == typeof(ValueTask)
+                return targetMethod!.ReturnType == typeof(ValueTask)
                     ? ValueTask.FromException(ex)
                     : Task.FromException(ex);
             }
-            return targetMethod!.Invoke(_inner, args);
+
+            try
+            {
+                return targetMethod!.Invoke(_inner, args);
+            }
+            catch (TargetInvocationException tie) when (tie.InnerException is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(tie.InnerException).Throw();
+                throw;
+            }
         }
     }
 
