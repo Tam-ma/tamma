@@ -295,6 +295,27 @@ public class DesktopCodingDisputeBridgeTests
     }
 
     [Test]
+    public async Task Invalid_checks_absent_returns_400_and_preserves_the_current_step()
+    {
+        var start = Start(P.WorkflowId, Capable);
+        var r = await DisputedAsync(start);
+
+        var bad = await SendAsync(
+            r,
+            P.VerifyRefusal,
+            new StepReceipt { Status = ReceiptStatus.Failed, ChecksAbsent = new List<string> { "tests" } },
+            Older);
+        bad.Ok.Should().BeFalse();
+        bad.StatusCode.Should().Be(400);
+        bad.Error.Should().Be(DesktopChecksAbsent.InvalidErrorCode);
+
+        // The current step is unchanged.
+        var active = (await ActiveAsync()).Runs.Single();
+        active.BookmarkToken.Should().Be(r.BookmarkToken);
+        active.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(P.VerifyRefusal);
+    }
+
+    [Test]
     public async Task A_client_that_loses_the_capability_with_no_dispute_open_just_goes_on()
     {
         var start = Start(P.WorkflowId, Capable);
