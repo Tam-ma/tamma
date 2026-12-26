@@ -136,6 +136,7 @@ public class DesktopCyclePrepareStepActivity : Activity
     {
         var state = DesktopCyclePolicy.Deserialize(CycleStateJson.Get(context));
         StageId.Set(context, state.Stage);
+        StageOutputs.ClearStepRequestsActionOutcome(context);
         AutomaticAnswers.SetOnWait(context, state.PendingWait);
         WaitPurposes.SetOnWait(context, state.PendingWait?.Purpose);
         DesktopAssumptions.SetOnWait(context, state.PendingWait is { } open && DesktopCyclePolicy.ShowsAssumptions(state.Stage, open.Kind)
@@ -164,8 +165,11 @@ public class DesktopCyclePrepareStepActivity : Activity
             return;
         }
 
-        StepJson.Set(context, DesktopCyclePolicy.StepJsonFor(state));
+        var stepJson = DesktopCyclePolicy.StepJsonFor(state);
+        StepJson.Set(context, stepJson);
         FanOutJson.Set(context, DesktopCyclePolicy.FanOutJsonFor(state));
+        if (!string.IsNullOrWhiteSpace(stepJson))
+            StageOutputs.SetStepRequestsActionOutcome(context, DesktopCyclePolicy.OutputsOf(state.Stage));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }

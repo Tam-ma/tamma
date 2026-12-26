@@ -78,6 +78,13 @@ public static class DesktopStepMailbox
     /// <summary>Optional flow-declared safety override (<c>"false"</c>) forbidding automatic temporary-error retries on the active stage.</summary>
     public const string StepSafeToRepeatProperty = "Tamma:BrainCell:StepSafeToRepeat";
 
+    /// <summary>
+    /// Set to <c>"true"</c> when the active step's requested outputs include <c>action_outcome</c>;
+    /// cleared otherwise. Allows <see cref="WaitForDesktopStepActivity.AttributeActionOutcomes"/> to
+    /// attribute a definite stage-level outcome when the step declares no action call in <c>exact_calls</c>.
+    /// </summary>
+    public const string StepRequestsActionOutcomeProperty = "Tamma:BrainCell:StepRequestsActionOutcome";
+
     /// <summary>One-shot marker set when a person chooses <c>abort</c> on a step-level <c>account_limit</c> wait; read and cleared once by each flow's Advance activity.</summary>
     public const string StepAbortedByPersonProperty = "Tamma:BrainCell:StepAbortedByPerson";
 

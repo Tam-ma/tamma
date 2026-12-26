@@ -143,6 +143,7 @@ public class PrepareCatalogStep : Activity
     {
         var state = CatalogFlowPolicy.Deserialize(StateJson.Get(context));
         StageId.Set(context, state.CurrentStageId);
+        StageOutputs.ClearStepRequestsActionOutcome(context);
 
         if (state.IsTerminal)
         {
@@ -186,7 +187,10 @@ public class PrepareCatalogStep : Activity
         else
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepSafeToRepeatProperty);
 
-        StepJson.Set(context, CatalogFlowPolicy.StepJsonFor(state));
+        var stepJson = CatalogFlowPolicy.StepJsonFor(state);
+        StepJson.Set(context, stepJson);
+        if (!string.IsNullOrWhiteSpace(stepJson))
+            StageOutputs.SetStepRequestsActionOutcome(context, CatalogFlowPolicy.RequestsActionOutcome(state.CurrentStage));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }

@@ -140,6 +140,7 @@ public class WaitForDesktopStepActivity : Activity
         if (subFlow is not null) children = subFlow.Children;
         if (children.Count > 0)
         {
+            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepRequestsActionOutcomeProperty);
             var spawn = context.CreateBookmark(new CreateBookmarkArgs
             {
                 BookmarkName = SpawnBookmarkName,
@@ -475,9 +476,13 @@ public class WaitForDesktopStepActivity : Activity
 
         EndWait(context, stage, outcome);
         var stepJson = StepJson.GetOrDefault(context) ?? context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty);
+        var requestsActionOutcome = context.WorkflowExecutionContext.Properties.TryGetValue(
+                DesktopStepMailbox.StepRequestsActionOutcomeProperty, out var rawRequestsActionOutcome)
+            && string.Equals(DesktopStepMailbox.ExtractString(rawRequestsActionOutcome), "true", StringComparison.OrdinalIgnoreCase);
         if (!string.IsNullOrWhiteSpace(stepJson))
         {
-            foreach (var attributed in AttributeActionOutcomes(receipt, outcome, stepJson, context.WorkflowExecutionContext.Workflow.Identity.DefinitionId, stage))
+            foreach (var attributed in AttributeActionOutcomes(
+                receipt, outcome, stepJson, context.WorkflowExecutionContext.Workflow.Identity.DefinitionId, stage, requestsActionOutcome))
             {
                 DesktopEventLedger.Append(
                     context,
@@ -508,10 +513,15 @@ public class WaitForDesktopStepActivity : Activity
         await context.CompleteActivityWithOutcomesAsync(outcome);
     }
 
-    /// <summary>One attributed definite action outcome tied to a specific <c>exact_calls</c> occurrence.</summary>
+    /// <summary>
+    /// One attributed definite action outcome: either tied to a specific <c>exact_calls</c> occurrence
+    /// (<see cref="CallIndex"/> &gt;= 0 and non-null <see cref="ActionKey"/>), or a stage-level outcome
+    /// for a step whose requested outputs ask for <c>action_outcome</c> without a declared action call
+    /// (<see cref="CallIndex"/> == -1 and <see cref="ActionKey"/> == null).
+    /// </summary>
     public sealed record AttributedActionOutcome(
         int CallIndex,
-        string ActionKey,
+        string? ActionKey,
         string ActionOutcome,
         string? ReasonCode = null);
 
@@ -552,8 +562,10 @@ public class WaitForDesktopStepActivity : Activity
     ///   <item>When <c>after_calls</c> is declared on <paramref name="stepJson"/>, ONLY checked
     ///     <c>call-N</c> entries in <c>receipt.calls</c> count (never top-level <c>action_outcome</c>),
     ///     closing only each exact call occurrence that reported a definite outcome.</item>
-    ///   <item>Without <c>after_calls</c>, records a definite outcome only when it uniquely
-    ///     identifies a declared call occurrence; non-definite outcomes produce no record.</item>
+    ///   <item>Without <c>after_calls</c>, records a definite outcome when it uniquely identifies a
+    ///     declared call occurrence, or once under the step's own stage (with no <c>action_key</c>)
+    ///     when the step declares no action call and <paramref name="requestsActionOutcome"/> is true;
+    ///     non-definite or unasked outcomes produce no record.</item>
     /// </list>
     /// </summary>
     public static IReadOnlyList<AttributedActionOutcome> AttributeActionOutcomes(
@@ -561,7 +573,8 @@ public class WaitForDesktopStepActivity : Activity
         string routedOutcome,
         string stepJson,
         string? workflowId = null,
-        string? stageId = null)
+        string? stageId = null,
+        bool requestsActionOutcome = false)
     {
         if (string.IsNullOrWhiteSpace(receiptJson) || string.IsNullOrWhiteSpace(stepJson))
             return Array.Empty<AttributedActionOutcome>();
@@ -580,7 +593,19 @@ public class WaitForDesktopStepActivity : Activity
 
         var declared = DeclaredActionCallsOf(stepDoc.RootElement);
         if (declared.Count == 0)
-            return Array.Empty<AttributedActionOutcome>();
+        {
+            if (!requestsActionOutcome)
+                return Array.Empty<AttributedActionOutcome>();
+
+            var (_, stageRawOutcome) = ExtractActionFields(receiptJson, routedOutcome);
+            if (!IsDefiniteActionOutcome(stageRawOutcome))
+                return Array.Empty<AttributedActionOutcome>();
+
+            var stageReasonCode = stageRawOutcome == DesktopActionOutcomes.NothingToDo && TakesNothingToDo(stepJson)
+                ? DesktopActionOutcomes.ReasonNothingToCommit
+                : null;
+            return new[] { new AttributedActionOutcome(-1, null, stageRawOutcome!, stageReasonCode) };
+        }
 
         var (clientKey, rawOutcome) = ExtractActionFields(receiptJson, routedOutcome);
         if (IsDefiniteActionOutcome(rawOutcome))
