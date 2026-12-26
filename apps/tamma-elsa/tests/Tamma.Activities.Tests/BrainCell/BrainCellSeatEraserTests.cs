@@ -2958,7 +2958,7 @@ public class BrainCellSeatEraserTests
         var executions = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
         var erasedSet = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
 
-        var services = new ServiceCollection();
+        IServiceCollection services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<TimeProvider>(clock);
         services.AddSingleton<ISeatErasureStore>(seatStore);
@@ -2984,7 +2984,7 @@ public class BrainCellSeatEraserTests
                     { ImplementationType: { } t } => (IWorkflowInstanceStore)ActivatorUtilities.CreateInstance(sp, t),
                     _ => throw new InvalidOperationException(),
                 };
-                return new ErasedOnSaveWorkflowInstanceStore(innerStore, erasedSet);
+                return ErasedOnSaveWorkflowInstanceStore.Wrap(innerStore, erasedSet);
             },
             instStoreDesc.Lifetime));
         services.AddSingleton<IDistributedLockProvider>(lockRecorder);
@@ -3766,44 +3766,36 @@ public class BrainCellSeatEraserTests
     /// Simulates the PostgreSQL write-guard trigger refusing persistence (SQLSTATE P0410) for erased
     /// instances during <c>DefaultCommitStateHandler</c> (outside Elsa's activity exception handler).
     /// </summary>
-    private sealed class ErasedOnSaveWorkflowInstanceStore(
-        IWorkflowInstanceStore inner,
-        ConcurrentDictionary<string, bool> erasedSet) : IWorkflowInstanceStore
+    private class ErasedOnSaveWorkflowInstanceStore : DispatchProxy
     {
-        public Task<WorkflowInstance?> FindAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.FindAsync(filter, cancellationToken);
-        public Task<Elsa.Common.Models.Page<WorkflowInstance>> FindManyAsync(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, CancellationToken cancellationToken = default) => inner.FindManyAsync(filter, pageArgs, cancellationToken);
-        public Task<Elsa.Common.Models.Page<WorkflowInstance>> FindManyAsync<TOrderBy>(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, Elsa.Workflows.Management.Models.WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => inner.FindManyAsync(filter, pageArgs, order, cancellationToken);
-        public Task<IEnumerable<WorkflowInstance>> FindManyAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.FindManyAsync(filter, cancellationToken);
-        public Task<IEnumerable<WorkflowInstance>> FindManyAsync<TOrderBy>(WorkflowInstanceFilter filter, Elsa.Workflows.Management.Models.WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => inner.FindManyAsync(filter, order, cancellationToken);
-        public Task<long> CountAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.CountAsync(filter, cancellationToken);
-        public Task<Elsa.Common.Models.Page<Elsa.Workflows.Management.Models.WorkflowInstanceSummary>> SummarizeManyAsync(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, CancellationToken cancellationToken = default) => inner.SummarizeManyAsync(filter, pageArgs, cancellationToken);
-        public Task<Elsa.Common.Models.Page<Elsa.Workflows.Management.Models.WorkflowInstanceSummary>> SummarizeManyAsync<TOrderBy>(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, Elsa.Workflows.Management.Models.WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => inner.SummarizeManyAsync(filter, pageArgs, order, cancellationToken);
-        public Task<IEnumerable<Elsa.Workflows.Management.Models.WorkflowInstanceSummary>> SummarizeManyAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.SummarizeManyAsync(filter, cancellationToken);
-        public Task<IEnumerable<Elsa.Workflows.Management.Models.WorkflowInstanceSummary>> SummarizeManyAsync<TOrderBy>(WorkflowInstanceFilter filter, Elsa.Workflows.Management.Models.WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => inner.SummarizeManyAsync(filter, order, cancellationToken);
-        public Task<IEnumerable<string>> FindManyIdsAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.FindManyIdsAsync(filter, cancellationToken);
-        public Task<Elsa.Common.Models.Page<string>> FindManyIdsAsync(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, CancellationToken cancellationToken = default) => inner.FindManyIdsAsync(filter, pageArgs, cancellationToken);
-        public Task<Elsa.Common.Models.Page<string>> FindManyIdsAsync<TOrderBy>(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, Elsa.Workflows.Management.Models.WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => inner.FindManyIdsAsync(filter, pageArgs, order, cancellationToken);
-        public Task SaveAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
+        private IWorkflowInstanceStore _inner = null!;
+        private ConcurrentDictionary<string, bool> _erasedSet = null!;
+
+        public static IWorkflowInstanceStore Wrap(
+            IWorkflowInstanceStore inner, ConcurrentDictionary<string, bool> erasedSet)
         {
-            if (erasedSet.ContainsKey(instance.Id))
-                throw new PostgresException("tamma_instance_erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState);
-            return inner.SaveAsync(instance, cancellationToken);
+            var proxy = Create<IWorkflowInstanceStore, ErasedOnSaveWorkflowInstanceStore>();
+            var impl = (ErasedOnSaveWorkflowInstanceStore)(object)proxy;
+            impl._inner = inner;
+            impl._erasedSet = erasedSet;
+            return proxy;
         }
-        public Task AddAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            if (erasedSet.ContainsKey(instance.Id))
-                throw new PostgresException("tamma_instance_erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState);
-            return inner.AddAsync(instance, cancellationToken);
+            if (targetMethod?.Name is nameof(IWorkflowInstanceStore.SaveAsync)
+                or nameof(IWorkflowInstanceStore.AddAsync)
+                or nameof(IWorkflowInstanceStore.UpdateAsync)
+                && args is [WorkflowInstance { Id: { } id }, ..]
+                && _erasedSet.ContainsKey(id))
+            {
+                var ex = new PostgresException("tamma_instance_erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState);
+                return targetMethod.ReturnType == typeof(ValueTask)
+                    ? ValueTask.FromException(ex)
+                    : Task.FromException(ex);
+            }
+            return targetMethod!.Invoke(_inner, args);
         }
-        public Task UpdateAsync(WorkflowInstance instance, CancellationToken cancellationToken = default)
-        {
-            if (erasedSet.ContainsKey(instance.Id))
-                throw new PostgresException("tamma_instance_erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState);
-            return inner.UpdateAsync(instance, cancellationToken);
-        }
-        public Task SaveManyAsync(IEnumerable<WorkflowInstance> instances, CancellationToken cancellationToken = default) => inner.SaveManyAsync(instances, cancellationToken);
-        public Task<long> DeleteAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.DeleteAsync(filter, cancellationToken);
-        public Task UpdateUpdatedTimestampAsync(string workflowInstanceId, DateTimeOffset value, CancellationToken cancellationToken = default) => inner.UpdateUpdatedTimestampAsync(workflowInstanceId, value, cancellationToken);
     }
 
     private sealed class ReusableStimulusWorkflow : Elsa.Workflows.WorkflowBase
