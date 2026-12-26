@@ -279,7 +279,9 @@ public static class WorkflowInstanceLock
         Func<WorkflowState, string, CancellationToken, Task>? beforeSettleStoredReceipt = null,
         Func<WorkflowState, CancellationToken, Task<bool>>? cancelRequestedCheck = null,
         Func<BrainRunDeferKind, T>? onRefused = null,
-        TimeSpan? claimTimeout = null)
+        TimeSpan? claimTimeout = null,
+        IWorkflowInstanceStore? instances = null,
+        bool settlePendingReceipts = true)
     {
         var effectiveClaimTimeout = claimTimeout
             ?? brainCellOptions?.ClaimOperationTimeout
@@ -345,14 +347,16 @@ public static class WorkflowInstanceLock
                     throw new BrainRunDeferredException(instanceId, deferKind);
                 }
 
-                // Keep cancellation ancestry checks ahead of settlement so later merges can hook here.
+                // Keep cancellation checks ahead of settlement so cancel-requested runs are never
+                // advanced before cancellation finishes.
+                var skipSettleForCancel = false;
                 if (fresh is not null && cancelRequestedCheck is not null)
-                    await cancelRequestedCheck(fresh, lockCt).ConfigureAwait(false);
+                    skipSettleForCancel = await cancelRequestedCheck(fresh, lockCt).ConfigureAwait(false);
 
                 var status = StoredReceiptStatus.None;
                 SettledStoredReceipt? settled = null;
 
-                if (fresh is not null && StoredReceiptSettler.HasPending(fresh.Id))
+                if (settlePendingReceipts && !skipSettleForCancel && fresh is not null && StoredReceiptSettler.HasPending(fresh.Id))
                 {
                     // Never settle a pending receipt on an unreadable run (even on cancel/retention).
                     if (allowUnreadable && ElsaBrainCellBridgeService.CheckUnreadablePending(fresh) is not null)
@@ -369,7 +373,7 @@ public static class WorkflowInstanceLock
                     }
 
                     var result = await StoredReceiptSettler.SettleIfPendingAsync(
-                        client, fresh, bookmarks, lockCt, pruneOrphans: pruneOrphans).ConfigureAwait(false);
+                        client, fresh, bookmarks, lockCt, pruneOrphans: pruneOrphans, instances: instances).ConfigureAwait(false);
                     fresh = result.State;
                     status = result.Status;
                     settled = result.Settled;
@@ -469,6 +473,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     private readonly BrainCellOptions? _brainCellOptions;
     private readonly WorkflowSeedReadiness? _readiness;
     private readonly BrainFlowStoreState? _flowState;
+    private readonly IWorkflowInstanceStore? _instances;
 
     public DistributedLockingWorkflowRuntime(
         IWorkflowRuntime inner,
@@ -481,7 +486,8 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         IRunClaimFence? claimFence = null,
         BrainCellOptions? brainCellOptions = null,
         WorkflowSeedReadiness? readiness = null,
-        BrainFlowStoreState? flowState = null)
+        BrainFlowStoreState? flowState = null,
+        IWorkflowInstanceStore? instances = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
@@ -496,6 +502,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         _brainCellOptions = brainCellOptions;
         _readiness = readiness;
         _flowState = flowState;
+        _instances = instances;
     }
 
     /// <summary>
@@ -573,7 +580,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         => new DistributedLockingWorkflowClient(
             inner, _inner, _distributedLocks, _localLocks, _lockTimeout,
             _workflowScheduler, _timeoutRescheduleDelay, _logger, _claimFence,
-            _brainCellOptions, _readiness, _flowState);
+            _brainCellOptions, _readiness, _flowState, _instances);
 
     public Task<CanStartWorkflowResult> CanStartWorkflowAsync(string definitionId, StartWorkflowRuntimeParams? options = null)
         => _inner.CanStartWorkflowAsync(definitionId, options);
@@ -587,46 +594,73 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     public Task<WorkflowExecutionResult?> TryStartWorkflowAsync(string definitionId, StartWorkflowRuntimeParams? options = null)
         => _inner.TryStartWorkflowAsync(definitionId, options);
 
-    public Task<WorkflowExecutionResult?> ResumeWorkflowAsync(string workflowInstanceId, ResumeWorkflowRuntimeParams? options = null)
+    public async Task<WorkflowExecutionResult?> ResumeWorkflowAsync(string workflowInstanceId, ResumeWorkflowRuntimeParams? options = null)
     {
         var ct = options?.CancellationToken ?? CancellationToken.None;
         var bookmarkId = options?.BookmarkId;
         var hasBookmark = !string.IsNullOrEmpty(bookmarkId);
-        return WorkflowInstanceLock.EnterRunAsync<WorkflowExecutionResult?>(
-            _distributedLocks, _localLocks, _inner, workflowInstanceId, _lockTimeout, ct,
-            async run =>
-            {
-                if (run.State is null)
+        try
+        {
+            return await WorkflowInstanceLock.EnterRunAsync<WorkflowExecutionResult?>(
+                _distributedLocks, _localLocks, _inner, workflowInstanceId, _lockTimeout, ct,
+                async run =>
                 {
-                    if (hasBookmark)
-                        throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
-                    return await _inner.ResumeWorkflowAsync(workflowInstanceId, options).ConfigureAwait(false);
-                }
-
-                if (hasBookmark)
-                {
-                    if (run.State.Status == WorkflowStatus.Finished
-                        || !run.State.Bookmarks.Any(b => string.Equals(b.Id, bookmarkId, StringComparison.Ordinal)))
+                    if (run.State is null)
                     {
-                        return new WorkflowExecutionResult(workflowInstanceId, run.State.Status, run.State.SubStatus,
-                            Array.Empty<Elsa.Workflows.Models.Bookmark>(), run.State.Incidents, null, run.State.Output);
+                        if (hasBookmark)
+                            throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
+                        return await _inner.ResumeWorkflowAsync(workflowInstanceId, options).ConfigureAwait(false);
                     }
-                    if (!ResumeGuard.IsResumable(run.State, bookmarkId!))
-                        throw new BrainRunDeferredException(workflowInstanceId, BrainRunDeferKind.Deferred);
-                    await EnsureBrainDelayDueAsync(run.State, bookmarkId!, _claimFence, run.LockToken).ConfigureAwait(false);
-                }
 
-                // Execute directly against _inner (never re-entering the decorator -> never double-locking).
-                var result = await _inner.ResumeWorkflowAsync(workflowInstanceId, options).ConfigureAwait(false);
-                await SyncInMemoryDueAtAsync(run.Client, workflowInstanceId, run.LockToken).ConfigureAwait(false);
-                return result;
-            },
-            _claimFence,
-            bookmarks: null,
-            _brainCellOptions,
-            _readiness,
-            _flowState,
-            pruneOrphans: false);
+                    if (hasBookmark)
+                    {
+                        if (_instances is not null && ElsaBrainCellBridgeService.IsBrainCellRun(run.State))
+                        {
+                            var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(_instances, run.State, run.LockToken).ConfigureAwait(false);
+                            if (ancestry.Outcome is ElsaBrainCellBridgeService.AncestryOutcome.CancelRequested
+                                or ElsaBrainCellBridgeService.AncestryOutcome.AncestorEnded)
+                            {
+                                return new WorkflowExecutionResult(workflowInstanceId, run.State.Status, run.State.SubStatus,
+                                    Array.Empty<Elsa.Workflows.Models.Bookmark>(), run.State.Incidents, null, run.State.Output);
+                            }
+                            if (ancestry.Outcome is ElsaBrainCellBridgeService.AncestryOutcome.Unresolved
+                                or ElsaBrainCellBridgeService.AncestryOutcome.MissingParent)
+                                throw new InvalidOperationException("Workflow ancestry could not be verified; the resume must be tried again.");
+                        }
+
+                        if (run.State.Status == WorkflowStatus.Finished
+                            || !run.State.Bookmarks.Any(b => string.Equals(b.Id, bookmarkId, StringComparison.Ordinal)))
+                        {
+                            return new WorkflowExecutionResult(workflowInstanceId, run.State.Status, run.State.SubStatus,
+                                Array.Empty<Elsa.Workflows.Models.Bookmark>(), run.State.Incidents, null, run.State.Output);
+                        }
+                        if (!ResumeGuard.IsResumable(run.State, bookmarkId!))
+                            throw new BrainRunDeferredException(workflowInstanceId, BrainRunDeferKind.Deferred);
+                        await EnsureBrainDelayDueAsync(run.State, bookmarkId!, _claimFence, run.LockToken).ConfigureAwait(false);
+                    }
+
+                    // Execute directly against _inner (never re-entering the decorator -> never double-locking).
+                    var result = await _inner.ResumeWorkflowAsync(workflowInstanceId, options).ConfigureAwait(false);
+                    await SyncInMemoryDueAtAsync(run.Client, workflowInstanceId, run.LockToken).ConfigureAwait(false);
+                    return result;
+                },
+                _claimFence,
+                bookmarks: null,
+                _brainCellOptions,
+                _readiness,
+                _flowState,
+                pruneOrphans: false,
+                instances: _instances).ConfigureAwait(false);
+        }
+        catch (StoredClaimBlockedByCancelException ex) when (ex.HighestMarkedId is not null)
+        {
+            return new WorkflowExecutionResult(workflowInstanceId, WorkflowStatus.Running, WorkflowSubStatus.Suspended,
+                Array.Empty<Elsa.Workflows.Models.Bookmark>(), Array.Empty<Elsa.Workflows.Models.ActivityIncident>(), null, null);
+        }
+        catch (StoredClaimBlockedByCancelException)
+        {
+            throw new InvalidOperationException("Workflow ancestry could not be verified; the resume must be tried again.");
+        }
     }
 
     public Task<ICollection<WorkflowExecutionResult>> ResumeWorkflowsAsync(string activityTypeName, object bookmarkPayload, TriggerWorkflowsOptions? options = null)
@@ -635,50 +669,77 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     public Task<TriggerWorkflowsResult> TriggerWorkflowsAsync(string activityTypeName, object bookmarkPayload, TriggerWorkflowsOptions? options = null)
         => _inner.TriggerWorkflowsAsync(activityTypeName, bookmarkPayload, options);
 
-    public Task<WorkflowExecutionResult> ExecuteWorkflowAsync(WorkflowMatch match, ExecuteWorkflowParams? options = null)
+    public async Task<WorkflowExecutionResult> ExecuteWorkflowAsync(WorkflowMatch match, ExecuteWorkflowParams? options = null)
     {
         if (match is not ResumableWorkflowMatch resumable || string.IsNullOrEmpty(resumable.WorkflowInstanceId))
-            return _inner.ExecuteWorkflowAsync(match, options);
+            return await _inner.ExecuteWorkflowAsync(match, options).ConfigureAwait(false);
 
         var instanceId = resumable.WorkflowInstanceId;
         var ct = options?.CancellationToken ?? CancellationToken.None;
         var bookmarkId = resumable.BookmarkId ?? (match.Payload as StoredBookmark)?.Id;
         var hasBookmark = !string.IsNullOrEmpty(bookmarkId);
 
-        return WorkflowInstanceLock.EnterRunAsync(
-            _distributedLocks, _localLocks, _inner, instanceId, _lockTimeout, ct,
-            async run =>
-            {
-                if (run.State is null)
+        try
+        {
+            return await WorkflowInstanceLock.EnterRunAsync(
+                _distributedLocks, _localLocks, _inner, instanceId, _lockTimeout, ct,
+                async run =>
                 {
-                    if (hasBookmark)
-                        throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
-                    return await _inner.ExecuteWorkflowAsync(match, options).ConfigureAwait(false);
-                }
-
-                if (hasBookmark)
-                {
-                    if (run.State.Status == WorkflowStatus.Finished
-                        || !run.State.Bookmarks.Any(b => string.Equals(b.Id, bookmarkId, StringComparison.Ordinal)))
+                    if (run.State is null)
                     {
-                        return new WorkflowExecutionResult(instanceId, run.State.Status, run.State.SubStatus,
-                            Array.Empty<Elsa.Workflows.Models.Bookmark>(), run.State.Incidents, null, run.State.Output);
+                        if (hasBookmark)
+                            throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
+                        return await _inner.ExecuteWorkflowAsync(match, options).ConfigureAwait(false);
                     }
-                    if (!ResumeGuard.IsResumable(run.State, bookmarkId!))
-                        throw new BrainRunDeferredException(instanceId, BrainRunDeferKind.Deferred);
-                    await EnsureBrainDelayDueAsync(run.State, bookmarkId!, _claimFence, run.LockToken).ConfigureAwait(false);
-                }
 
-                var result = await _inner.ExecuteWorkflowAsync(match, options).ConfigureAwait(false);
-                await SyncInMemoryDueAtAsync(run.Client, instanceId, run.LockToken).ConfigureAwait(false);
-                return result;
-            },
-            _claimFence,
-            bookmarks: null,
-            _brainCellOptions,
-            _readiness,
-            _flowState,
-            pruneOrphans: false);
+                    if (hasBookmark)
+                    {
+                        if (_instances is not null && ElsaBrainCellBridgeService.IsBrainCellRun(run.State))
+                        {
+                            var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(_instances, run.State, run.LockToken).ConfigureAwait(false);
+                            if (ancestry.Outcome is ElsaBrainCellBridgeService.AncestryOutcome.CancelRequested
+                                or ElsaBrainCellBridgeService.AncestryOutcome.AncestorEnded)
+                            {
+                                return new WorkflowExecutionResult(instanceId, run.State.Status, run.State.SubStatus,
+                                    Array.Empty<Elsa.Workflows.Models.Bookmark>(), run.State.Incidents, null, run.State.Output);
+                            }
+                            if (ancestry.Outcome is ElsaBrainCellBridgeService.AncestryOutcome.Unresolved
+                                or ElsaBrainCellBridgeService.AncestryOutcome.MissingParent)
+                                throw new InvalidOperationException("Workflow ancestry could not be verified; the resume must be tried again.");
+                        }
+
+                        if (run.State.Status == WorkflowStatus.Finished
+                            || !run.State.Bookmarks.Any(b => string.Equals(b.Id, bookmarkId, StringComparison.Ordinal)))
+                        {
+                            return new WorkflowExecutionResult(instanceId, run.State.Status, run.State.SubStatus,
+                                Array.Empty<Elsa.Workflows.Models.Bookmark>(), run.State.Incidents, null, run.State.Output);
+                        }
+                        if (!ResumeGuard.IsResumable(run.State, bookmarkId!))
+                            throw new BrainRunDeferredException(instanceId, BrainRunDeferKind.Deferred);
+                        await EnsureBrainDelayDueAsync(run.State, bookmarkId!, _claimFence, run.LockToken).ConfigureAwait(false);
+                    }
+
+                    var result = await _inner.ExecuteWorkflowAsync(match, options).ConfigureAwait(false);
+                    await SyncInMemoryDueAtAsync(run.Client, instanceId, run.LockToken).ConfigureAwait(false);
+                    return result;
+                },
+                _claimFence,
+                bookmarks: null,
+                _brainCellOptions,
+                _readiness,
+                _flowState,
+                pruneOrphans: false,
+                instances: _instances).ConfigureAwait(false);
+        }
+        catch (StoredClaimBlockedByCancelException ex) when (ex.HighestMarkedId is not null)
+        {
+            return new WorkflowExecutionResult(instanceId, WorkflowStatus.Running, WorkflowSubStatus.Suspended,
+                Array.Empty<Elsa.Workflows.Models.Bookmark>(), Array.Empty<Elsa.Workflows.Models.ActivityIncident>(), null, null);
+        }
+        catch (StoredClaimBlockedByCancelException)
+        {
+            throw new InvalidOperationException("Workflow ancestry could not be verified; the resume must be tried again.");
+        }
     }
 
     public Task<CancellationResult> CancelWorkflowAsync(string workflowInstanceId, CancellationToken cancellationToken = default)
@@ -765,6 +826,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
     private readonly BrainCellOptions? _brainCellOptions;
     private readonly WorkflowSeedReadiness? _readiness;
     private readonly BrainFlowStoreState? _flowState;
+    private readonly IWorkflowInstanceStore? _instances;
 
     public DistributedLockingWorkflowClient(
         IWorkflowClient inner,
@@ -778,7 +840,8 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         IRunClaimFence? claimFence = null,
         BrainCellOptions? brainCellOptions = null,
         WorkflowSeedReadiness? readiness = null,
-        BrainFlowStoreState? flowState = null)
+        BrainFlowStoreState? flowState = null,
+        IWorkflowInstanceStore? instances = null)
     {
         _inner = inner;
         _innerRuntime = innerRuntime;
@@ -792,6 +855,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         _brainCellOptions = brainCellOptions;
         _readiness = readiness;
         _flowState = flowState;
+        _instances = instances;
     }
 
     public string WorkflowInstanceId => _inner.WorkflowInstanceId;
@@ -831,6 +895,17 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
 
                     if (hasBookmark)
                     {
+                        if (_instances is not null && ElsaBrainCellBridgeService.IsBrainCellRun(run.State))
+                        {
+                            var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(_instances, run.State, run.LockToken).ConfigureAwait(false);
+                            if (ancestry.Outcome is ElsaBrainCellBridgeService.AncestryOutcome.CancelRequested
+                                or ElsaBrainCellBridgeService.AncestryOutcome.AncestorEnded)
+                                return NoOpResponse(run.State);
+                            if (ancestry.Outcome is ElsaBrainCellBridgeService.AncestryOutcome.Unresolved
+                                or ElsaBrainCellBridgeService.AncestryOutcome.MissingParent)
+                                throw new InvalidOperationException("Workflow ancestry could not be verified; the resume must be tried again.");
+                        }
+
                         if (run.State.Status == WorkflowStatus.Finished
                             || !run.State.Bookmarks.Any(b => string.Equals(b.Id, request!.BookmarkId, StringComparison.Ordinal)))
                         {
@@ -852,7 +927,21 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                 _brainCellOptions,
                 _readiness,
                 _flowState,
-                pruneOrphans: false).ConfigureAwait(false);
+                pruneOrphans: false,
+                instances: _instances).ConfigureAwait(false);
+        }
+        catch (StoredClaimBlockedByCancelException ex) when (ex.HighestMarkedId is not null)
+        {
+            return new RunWorkflowInstanceResponse
+            {
+                WorkflowInstanceId = WorkflowInstanceId,
+                Status = WorkflowStatus.Running,
+                SubStatus = WorkflowSubStatus.Suspended,
+            };
+        }
+        catch (StoredClaimBlockedByCancelException)
+        {
+            throw new InvalidOperationException("Workflow ancestry could not be verified; the resume must be tried again.");
         }
         catch (Exception ex) when (ex is WorkflowInstanceLockBusyException or TimeoutException && hasBookmark && _workflowScheduler is not null)
         {

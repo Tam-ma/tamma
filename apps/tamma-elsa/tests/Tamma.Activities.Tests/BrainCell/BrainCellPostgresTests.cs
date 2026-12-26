@@ -23,6 +23,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Tamma.Activities.Tests.Workflows;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -234,6 +235,7 @@ public class BrainCellPostgresTests
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddScoped<BrainCellSeatEraser>();
         customize?.Invoke(services);
+        ElsaRuntimeHarness.WrapSchedulerForTestHost(services);
 
         var sp = services.BuildServiceProvider();
         var hosted = sp.GetServices<IHostedService>().ToList();
@@ -266,10 +268,7 @@ public class BrainCellPostgresTests
 
     internal static async Task StopPgHostAsync(ServiceProvider sp, List<IHostedService> hosted)
     {
-        foreach (var h in Enumerable.Reverse(hosted))
-        {
-            try { await h.StopAsync(CancellationToken.None); } catch { }
-        }
+        try { await ElsaRuntimeHarness.StopAsync(sp); } catch { }
         await sp.DisposeAsync();
     }
 

@@ -31,7 +31,7 @@ public class BrainFlowVersioningBridgeTests
 
     private const string Live = "1.0.0";
     private const string Newer = "1.1.0";
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
 
     [SetUp]
     public async Task SetUp()
@@ -58,8 +58,7 @@ public class BrainFlowVersioningBridgeTests
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
 
         await SampleFlowCell.SeedAsync(_provider);
     }

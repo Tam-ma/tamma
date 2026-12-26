@@ -820,8 +820,7 @@ public class BrainCellCatalogFlowTests
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         change?.Invoke(services);
 
-        var provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(provider);
+        var provider = await ElsaRuntimeHarness.StartHostAsync(services);
 
         var seeder = new WorkflowSeeder(
             provider.GetRequiredService<IServiceScopeFactory>(),
@@ -836,7 +835,7 @@ public class BrainCellCatalogFlowTests
         return new TestCell(provider, pool);
     }
 
-    internal sealed class TestCell(ServiceProvider provider, CellPool pool) : IAsyncDisposable
+    internal sealed class TestCell(ElsaRuntimeHarness.Host provider, CellPool pool) : IAsyncDisposable
     {
         public IServiceProvider Services => provider;
 

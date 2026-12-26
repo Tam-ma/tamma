@@ -2394,7 +2394,8 @@ public class OverdueTimerTakeoverTests
             claimFence: sp.GetService<IRunClaimFence>(),
             brainCellOptions: sp.GetRequiredService<BrainCellOptions>(),
             readiness: sp.GetRequiredService<WorkflowSeedReadiness>(),
-            flowState: sp.GetService<BrainFlowStoreState>()), elsaRuntime.Lifetime));
+            flowState: sp.GetService<BrainFlowStoreState>(),
+            instances: sp.GetService<IWorkflowInstanceStore>()), elsaRuntime.Lifetime));
         builder.Services.DecorateWorkflowResumerForBrainCell();
         builder.Services.AddSampleFlows();
         builder.Services.AddSingleton<BrainCellInstanceLocks>();
@@ -5501,6 +5502,7 @@ public class OverdueTimerTakeoverTests
         public Task BackfillDueAtAsync(string instanceId, DateTimeOffset dueAt, CancellationToken ct) => inner.BackfillDueAtAsync(instanceId, dueAt, ct);
         public Task BackfillAcceptedAtAsync(CancellationToken ct) => inner.BackfillAcceptedAtAsync(ct);
         public Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct) => inner.GetBacklogSnapshotAsync(ct);
+        public Task<IReadOnlySet<string>> FindPendingClaimIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => inner.FindPendingClaimIdsAsync(instanceIds, ct);
     }
 
     private sealed class FaultScopeFactory(
@@ -5585,6 +5587,7 @@ public class OverdueTimerTakeoverTests
         public Task BackfillDueAtAsync(string instanceId, DateTimeOffset dueAt, CancellationToken ct) => inner.BackfillDueAtAsync(instanceId, dueAt, ct);
         public Task BackfillAcceptedAtAsync(CancellationToken ct) => inner.BackfillAcceptedAtAsync(ct);
         public Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct) => inner.GetBacklogSnapshotAsync(ct);
+        public Task<IReadOnlySet<string>> FindPendingClaimIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => inner.FindPendingClaimIdsAsync(instanceIds, ct);
     }
 
     private sealed class FailingSaveWorkflowInstanceStore(IWorkflowInstanceStore inner) : IWorkflowInstanceStore
@@ -5636,6 +5639,7 @@ public class OverdueTimerTakeoverTests
         public Task BackfillDueAtAsync(string instanceId, DateTimeOffset dueAt, CancellationToken ct) => inner.BackfillDueAtAsync(instanceId, dueAt, ct);
         public Task BackfillAcceptedAtAsync(CancellationToken ct) => inner.BackfillAcceptedAtAsync(ct);
         public Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct) => inner.GetBacklogSnapshotAsync(ct);
+        public Task<IReadOnlySet<string>> FindPendingClaimIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => inner.FindPendingClaimIdsAsync(instanceIds, ct);
     }
 
     private sealed class FailPageTwoScopeFactory(
@@ -5831,7 +5835,8 @@ public class OverdueTimerTakeoverTests
             claimFence: sp.GetService<IRunClaimFence>(),
             brainCellOptions: sp.GetRequiredService<BrainCellOptions>(),
             readiness: sp.GetRequiredService<WorkflowSeedReadiness>(),
-            flowState: sp.GetService<BrainFlowStoreState>()), elsaRuntime.Lifetime));
+            flowState: sp.GetService<BrainFlowStoreState>(),
+            instances: sp.GetService<IWorkflowInstanceStore>()), elsaRuntime.Lifetime));
         services.DecorateWorkflowResumerForBrainCell();
 
         services.AddSampleFlows();

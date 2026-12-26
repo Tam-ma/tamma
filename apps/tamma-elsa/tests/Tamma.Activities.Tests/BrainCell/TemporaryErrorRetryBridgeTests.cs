@@ -56,7 +56,7 @@ public class TemporaryErrorRetryBridgeTests
     private static BrainFlowFile CatalogFlow(string id, string specJson)
         => SampleSubFlows.File(id, specJson, contract: null);
 
-    private static async Task<ServiceProvider> StartCellAsync(
+    private static async Task<ElsaRuntimeHarness.Host> StartCellAsync(
         OverdueWaitRestartTests.Stores disk,
         Action<IServiceCollection> scheduler,
         params BrainFlowFile[] extraFlows)
@@ -98,8 +98,7 @@ public class TemporaryErrorRetryBridgeTests
             timeoutRescheduleDelay: TimeSpan.FromMilliseconds(50),
             claimFence: sp.GetService<IRunClaimFence>()), elsaRuntime.Lifetime));
 
-        var cell = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(cell);
+        var cell = await ElsaRuntimeHarness.StartHostAsync(services);
         var allFlows = SampleFlowCell.Flows.Concat(extraFlows).ToArray();
         await SampleFlowCell.SeedAsync(cell, allFlows);
         return cell;

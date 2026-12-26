@@ -310,8 +310,13 @@ internal sealed class BrainCellTakeover(
                     readiness: readiness,
                     checkReadiness: false,
                     pruneOrphans: false,
+                    instances: store,
                     onRefused: _ => 0).ConfigureAwait(false);
                 filled += recorded;
+            }
+            catch (StoredClaimBlockedByCancelException)
+            {
+                skippedBusy++;
             }
             catch (WorkflowInstanceLockBusyException)
             {
@@ -518,6 +523,7 @@ internal sealed class BrainCellTakeover(
 
             await using var scope = scopeFactory.CreateAsyncScope();
             var sp = scope.ServiceProvider;
+            var store = sp.GetService<IWorkflowInstanceStore>();
             var rawRuntime = sp.GetRequiredService<IWorkflowRuntime>();
             var wrappedRuntime = rawRuntime as DistributedLockingWorkflowRuntime;
             var innerRuntime = wrappedRuntime is not null ? wrappedRuntime.Inner : rawRuntime;
@@ -564,6 +570,13 @@ internal sealed class BrainCellTakeover(
                         return 0;
                     }
 
+                    if (store is not null && ElsaBrainCellBridgeService.IsBrainCellRun(run.State))
+                    {
+                        var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(store, run.State, lockCt).ConfigureAwait(false);
+                        if (ancestry.Outcome != ElsaBrainCellBridgeService.AncestryOutcome.Clear)
+                            throw new BrainRunDeferredException(instanceId, BrainRunDeferKind.Deferred);
+                    }
+
                     // Final check uses the run scope's anchored database clock so cell clock skew never fires early.
                     var dbNow = Tamma.Activities.BrainCell.BrainCellRunClock.CurrentUtcNow
                         ?? await claimFence.GetCurrentTimeAsync(lockCt).ConfigureAwait(false);
@@ -605,7 +618,8 @@ internal sealed class BrainCellTakeover(
                 bookmarks: bookmarks,
                 brainCellOptions: options,
                 readiness: readiness,
-                pruneOrphans: false).ConfigureAwait(false);
+                pruneOrphans: false,
+                instances: store).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -621,6 +635,11 @@ internal sealed class BrainCellTakeover(
         catch (BrainRunDeferredException deferred) when (deferred.Kind == BrainRunDeferKind.NotReady)
         {
             await SafeReleaseLeaseAsync(claimFence, instanceId, leaseUntil).ConfigureAwait(false);
+            return 0;
+        }
+        catch (StoredClaimBlockedByCancelException)
+        {
+            await RecordFailureAsync(claimFence, instanceId, leaseUntil, "cancel_pending", backoffBase, backoffMax).ConfigureAwait(false);
             return 0;
         }
         catch (BrainRunDeferredException)
