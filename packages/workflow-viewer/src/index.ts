@@ -24,6 +24,19 @@ export { buildMapLayout } from './mapLayout';
 export type { MapLayout, MapStation, MapRail } from './mapLayout';
 export { KIND_DESCRIPTORS, KIND_ORDER, kindOf } from './kinds';
 export type { KindDescriptor } from './kinds';
+export {
+  BUILTIN_ELSA_ACTIVITY_TYPES,
+  ElsaConversionError,
+  convertElsaWorkflow,
+  convertElsaDataset,
+} from './elsaConverter';
+export type {
+  ElsaConversionErrorCode,
+  ElsaActivityTypeInfo,
+  ConvertElsaWorkflowOptions,
+  ElsaWorkflowInput,
+  ConvertElsaDatasetOptions,
+} from './elsaConverter';
 export type {
   WorkflowDataset,
   WorkflowMetadata,
