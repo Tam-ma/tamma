@@ -68,7 +68,18 @@ public class BrainCellContinueTests
         {
             var again = await ContinueAsync(lost.ElsaInstanceId);
             again.Ok.Should().BeTrue($"{again.StatusCode} {again.Error}");
-            BrainCellWire.Serialize(again.Value!).Should().Be(BrainCellWire.Serialize(lost));
+            var val = again.Value!;
+            val.OwnerSince.Should().NotBeNull("continue returns ownership metadata");
+            val.Capabilities.Should().NotBeNull("continue returns run capabilities");
+            val.ProtocolVersion.Should().NotBeNullOrEmpty("continue returns run protocol version");
+            // Strip continue-only head/ownership metadata to compare the directive envelope byte-for-byte.
+            val.OwnerSince = lost.OwnerSince;
+            val.StartDevice = lost.StartDevice;
+            val.Capabilities = lost.Capabilities;
+            val.ProtocolVersion = lost.ProtocolVersion;
+            val.DeliversChanges = lost.DeliversChanges;
+            val.ApprovalChanges = lost.ApprovalChanges;
+            BrainCellWire.Serialize(val).Should().Be(BrainCellWire.Serialize(lost));
 
             var after = await StoredAsync(lost.ElsaInstanceId);
             after.UpdatedAt.Should().Be(before.UpdatedAt, "a quiet run gets no more time");

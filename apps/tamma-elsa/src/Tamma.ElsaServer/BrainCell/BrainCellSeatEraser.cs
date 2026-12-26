@@ -41,20 +41,50 @@ public sealed class BrainCellSeatEraser(
         if (string.IsNullOrEmpty(caller.TenantId) || string.IsNullOrEmpty(caller.SeatId))
             return BrainCellResult<EraseSeatResponse>.Fail(400, "invalid_caller");
 
-        var runs = await OwnedRunIdsAsync(caller, ct).ConfigureAwait(false);
-        long deleted = 0;
-        var busy = 0;
-        foreach (var rootId in runs)
+        IAsyncDisposable? seatHandle = null;
+        try
         {
-            var result = await DeleteRunAsync(rootId, caller, ct).ConfigureAwait(false);
-            if (result is null) busy++;
-            else deleted += result.Value;
-        }
+            await using (var lockScope = scopeFactory.CreateAsyncScope())
+            {
+                if (lockScope.ServiceProvider.GetService<IBrainCellSeatLock>() is { } seatLock)
+                {
+                    seatHandle = await seatLock.AcquireExclusiveAsync(
+                        options.Pool, caller.TenantId, caller.SeatId, LockTimeout, ct).ConfigureAwait(false);
+                }
+            }
 
-        logger.LogInformation("Seat erase deleted {Count} workflow instance(s); {Busy} run(s) were busy.", deleted, busy);
-        return busy > 0
-            ? BrainCellResult<EraseSeatResponse>.Fail(503, BusyError)
-            : BrainCellResult<EraseSeatResponse>.Success(new EraseSeatResponse { Deleted = deleted });
+            var runs = await OwnedRunIdsAsync(caller, ct).ConfigureAwait(false);
+            long deleted = 0;
+            var busy = 0;
+            foreach (var rootId in runs)
+            {
+                var result = await DeleteRunAsync(rootId, caller, ct).ConfigureAwait(false);
+                if (result is null) busy++;
+                else deleted += result.Value;
+            }
+
+            if (busy == 0)
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                if (scope.ServiceProvider.GetService<IWorkflowStartLedger>() is { } startLedger)
+                    await startLedger.DeleteSeatRecordsAsync(options.Pool.ToWire(), caller.TenantId, caller.SeatId, ct)
+                        .ConfigureAwait(false);
+            }
+
+            logger.LogInformation("Seat erase deleted {Count} workflow instance(s); {Busy} run(s) were busy.", deleted, busy);
+            return busy > 0
+                ? BrainCellResult<EraseSeatResponse>.Fail(503, BusyError)
+                : BrainCellResult<EraseSeatResponse>.Success(new EraseSeatResponse { Deleted = deleted });
+        }
+        catch (TimeoutException)
+        {
+            return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+        }
+        finally
+        {
+            if (seatHandle is not null)
+                await seatHandle.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private bool Owns(WorkflowInstance instance, InternalCaller caller)
@@ -155,6 +185,22 @@ public sealed class BrainCellSeatEraser(
             var ids = children.Where(c => Owns(c, caller)).Select(c => c.Id).ToList();
             if (root is not null && Owns(root, caller)) ids.Add(root.Id);
             if (ids.Count == 0) return 0;
+
+            // Delete start records belonging to these instances before removing the workflow rows.
+            // If ledger deletion fails, leave the instances intact and retry on the next call.
+            if (sp.GetService<IWorkflowStartLedger>() is { } startLedger)
+            {
+                try
+                {
+                    await startLedger.DeleteSeatRecordsByInstanceIdsAsync(ids, effectiveCt).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning("Seat erase could not delete start records for run {RootId} ({Error}); skipping delete.",
+                        rootId, ex.GetType().Name);
+                    return null;
+                }
+            }
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
             var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = ids }, effectiveCt).ConfigureAwait(false);

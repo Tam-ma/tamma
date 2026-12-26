@@ -26,11 +26,19 @@ using Tamma.ElsaServer.Workflows;
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>A bridge result: a value, or a status code + log-safe error code.</summary>
-public sealed record BrainCellResult<T>(T? Value, int StatusCode, string? Error, int? RequiredEngine = null, string? Reason = null)
+public sealed record BrainCellResult<T>(
+    T? Value, int StatusCode, string? Error,
+    int? RequiredEngine = null, string? Reason = null,
+    bool? Repeated = null, string? StartDevice = null,
+    string? RunId = null)
 {
     public bool Ok => Value is not null;
     public static BrainCellResult<T> Success(T value) => new(value, 200, null);
     public static BrainCellResult<T> Fail(int status, string error) => new(default, status, error);
+    public static BrainCellResult<T> RunAlreadyAdvanced(string? startDevice)
+        => new(default, 409, "run_already_advanced", Repeated: true, StartDevice: startDevice);
+    public static BrainCellResult<T> RunOwnedByOtherDevice(string runId)
+        => new(default, 409, "run_owned_by_other_device", RunId: runId);
 
     /// <summary>409 <c>needs_newer_cell</c>: the run or flow needs cell engine <paramref name="requiredEngine"/> or later.</summary>
     public static BrainCellResult<T> NeedsNewerCell(int requiredEngine) => new(default, 409, "needs_newer_cell", requiredEngine);
@@ -49,10 +57,20 @@ public sealed record BrainCellResult<T>(T? Value, int StatusCode, string? Error,
     public static BrainCellResult<T> SubFlowUnavailable(string reason) => new(default, 503, "subflow_unavailable", Reason: reason);
 }
 
+/// <summary>
+/// Minimal seam for checking whether a seat currently has an active erasure mark (wired to the
+/// pool erasure store once merged). Kept separate from <see cref="IBrainCellSeatLock"/>.
+/// </summary>
+public interface IBrainCellSeatEraseMark
+{
+    Task<bool> IsSeatErasedAsync(string pool, string tenantId, string seatId, CancellationToken ct);
+}
+
 /// <summary>The operations a tamma-brain cell serves (<c>/internal/brain/v1/*</c>).</summary>
 public interface IBrainCellBridgeService
 {
     Task<BrainCellResult<InternalCellDirectiveResponse>> StartAsync(InternalCellStartRequest request, CancellationToken ct);
+    Task<BrainCellResult<InternalCellDirectiveResponse>> StartOnceAsync(InternalCellStartRequest request, CancellationToken ct);
     Task<BrainCellResult<InternalCellDirectiveResponse>> NextStepAsync(InternalCellNextStepRequest request, CancellationToken ct);
     Task<BrainCellResult<InternalCellDirectiveResponse>> RespondAsync(InternalCellRespondRequest request, CancellationToken ct);
     Task<BrainCellResult<RunEventsResponse>> EventsAsync(InternalCellEventsRequest request, CancellationToken ct);
@@ -355,6 +373,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         [DesktopCodingPolicy.WorkflowId] = DesktopCodingPolicy.WorkflowId,
     };
 
+    public const string SeatErasedError = "invalid_caller";
+
     private readonly IWorkflowRuntime _runtime;
     private readonly IBookmarkStore _bookmarks;
     private readonly IWorkflowInstanceStore _instances;
@@ -371,6 +391,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private readonly BrainPrompts? _prompts;
     private readonly IRunClaimFence? _runClaimFence;
     private readonly IWorkflowScheduler? _workflowScheduler;
+    private readonly IWorkflowStartLedger? _startLedger;
+    private readonly IBrainCellSeatLock? _seatLock;
+    private readonly IBrainCellSeatEraseMark? _seatEraseMark;
 
     public ElsaBrainCellBridgeService(
         IWorkflowRuntime runtime,
@@ -388,13 +411,19 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         ICellCapabilityPolicy? capabilities = null,
         BrainPrompts? prompts = null,
         IRunClaimFence? runClaimFence = null,
-        IWorkflowScheduler? workflowScheduler = null)
+        IWorkflowScheduler? workflowScheduler = null,
+        IWorkflowStartLedger? startLedger = null,
+        IBrainCellSeatLock? seatLock = null,
+        IBrainCellSeatEraseMark? seatEraseMark = null)
     {
         _events = events;
         _prompts = prompts;
         _capabilities = capabilities;
         _runClaimFence = runClaimFence;
         _workflowScheduler = workflowScheduler;
+        _startLedger = startLedger;
+        _seatLock = seatLock;
+        _seatEraseMark = seatEraseMark;
         _flowStore = flowStore;
         _time = time ?? TimeProvider.System;
         _definitions = definitions;
@@ -421,8 +450,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private Task<T> WithLockAsync<T>(string lockName, CancellationToken ct, Func<Task<T>> action)
         => WorkflowInstanceLock.RunAsync(_distributedLocks, _locks, lockName, _lockTimeout, ct, action, _runClaimFence);
 
-    private Task<T> WithInstanceLockAsync<T>(string instanceId, CancellationToken ct, Func<Task<T>> action)
-        => WithLockAsync(WorkflowInstanceLock.KeyForInstance(instanceId), ct, action);
+    private Task<T> WithInstanceLockAsync<T>(string instanceId, CancellationToken ct, Func<Task<T>> action, bool createClaimIfMissing = false)
+        => WorkflowInstanceLock.RunAsync(_distributedLocks, _locks, WorkflowInstanceLock.KeyForInstance(instanceId), _lockTimeout, ct, action, _runClaimFence, createClaimIfMissing);
+
+    private Task<T> WithInstanceLockAsync<T>(string instanceId, CancellationToken ct, Func<CancellationToken, Task<T>> action, bool createClaimIfMissing = false)
+        => WorkflowInstanceLock.RunAsync(_distributedLocks, _locks, WorkflowInstanceLock.KeyForInstance(instanceId), _lockTimeout, ct, action, _runClaimFence, createClaimIfMissing);
 
     private Task WithInstanceLockAsync(string instanceId, CancellationToken ct, Func<Task> action)
         => WorkflowInstanceLock.RunAsync(_distributedLocks, _locks, WorkflowInstanceLock.KeyForInstance(instanceId), _lockTimeout, ct, action, _runClaimFence);
@@ -433,13 +465,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// existing retryable <c>503 instance_unavailable</c>.
     /// </summary>
     private async Task<BrainCellResult<T>> WithInstanceLockResultAsync<T>(
-        string instanceId, CancellationToken ct, Func<CancellationToken, Task<BrainCellResult<T>>> action)
+        string instanceId, CancellationToken ct, Func<CancellationToken, Task<BrainCellResult<T>>> action, bool createClaimIfMissing = false)
     {
         try
         {
             return await WorkflowInstanceLock.RunAsync(
                 _distributedLocks, _locks, WorkflowInstanceLock.KeyForInstance(instanceId),
-                _lockTimeout, ct, action, _runClaimFence).ConfigureAwait(false);
+                _lockTimeout, ct, action, _runClaimFence, createClaimIfMissing).ConfigureAwait(false);
         }
         catch (RunClaimLostException ex)
         {
@@ -455,16 +487,305 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
     }
 
+    private static readonly TimeSpan SeatLockTimeout = TimeSpan.FromSeconds(2);
+
+    private async Task<BrainCellResult<T>> WithStartLockResultAsync<T>(
+        string tenantId, string runId, CancellationToken ct, Func<CancellationToken, Task<BrainCellResult<T>>> action)
+    {
+        try
+        {
+            return await WorkflowInstanceLock.RunAsync(
+                _distributedLocks, _locks, StartLockKey(tenantId, runId),
+                _lockTimeout, ct, action, claimFence: null).ConfigureAwait(false);
+        }
+        catch (RunClaimLostException)
+        {
+            return BrainCellResult<T>.Fail(503, "instance_unavailable");
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning("Brain cell timed out waiting for start lock on run {RunId}; returning 503", runId);
+            return BrainCellResult<T>.Fail(503, "instance_unavailable");
+        }
+    }
+
+    /// <summary>Deterministic root instance id derived from (pool, tenant, run_id).</summary>
+    internal static string RootInstanceId(CellPool pool, string tenantId, string runId)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"root:{pool.ToWire()}:{tenantId.Length}:{tenantId}:{runId}")))[..32].ToLowerInvariant();
+
+    /// <summary>Canonical start lock key scoping root creation per (tenant, run_id).</summary>
+    internal static string StartLockKey(string tenantId, string runId)
+        => $"tamma:brain-cell:start:{tenantId}:{runId}";
+
+    /// <summary>True when a running instance has no stored directive property at all.</summary>
+    internal static bool IsHalfMade(WorkflowState state)
+        => state.Status == WorkflowStatus.Running
+           && (!state.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw)
+               || raw is null
+               || string.IsNullOrWhiteSpace(DesktopStepMailbox.ExtractString(raw)));
+
+    internal static bool IsBrainCellRun(WorkflowState state)
+        => PropString(state, PropTenant) is { Length: > 0 }
+           || PropString(state, PropPool) is { Length: > 0 };
+
+    internal static bool IsBrainCellRoot(WorkflowState state)
+        => IsBrainCellRun(state) && string.IsNullOrEmpty(PropString(state, PropParentInstance));
+
+    private static bool IsUniqueViolation(Exception ex)
+    {
+        for (var cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Marks start ledger records ended with one retry so a transient ledger error never blocks
+    /// a cancel or run completion.
+    /// </summary>
+    internal static async Task TryMarkEndedBestEffortAsync(
+        IWorkflowStartLedger? startLedger, IReadOnlyCollection<string> instanceIds, ILogger? logger, CancellationToken ct)
+    {
+        if (startLedger is null || instanceIds.Count == 0) return;
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            try
+            {
+                await startLedger.MarkEndedByInstanceIdsAsync(instanceIds, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (attempt == 1)
+                {
+                    try { await Task.Delay(TimeSpan.FromMilliseconds(50), ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return; }
+                    continue;
+                }
+                logger?.LogWarning(
+                    "Brain cell start ledger could not mark {Count} instance(s) ended ({Error}); keeping run outcome.",
+                    instanceIds.Count, ex.GetType().Name);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Adopts a pre-ledger Brain root or marks its existing ledger record ended with one retry,
+    /// without failing normal completion.
+    /// </summary>
+    internal static async Task TryAdoptOrMarkEndedBestEffortAsync(
+        IWorkflowStartLedger? startLedger, WorkflowState state, ILogger? logger, CancellationToken ct,
+        DateTimeOffset? createdAt = null, string? definitionVersionId = null)
+    {
+        if (startLedger is null || !IsBrainCellRoot(state)) return;
+        var pool = PropString(state, PropPool);
+        var tenant = PropString(state, PropTenant);
+        var runId = PropString(state, PropRunId) ?? state.CorrelationId;
+        var seat = PropString(state, PropSeat) ?? string.Empty;
+        if (string.IsNullOrEmpty(pool) || string.IsNullOrEmpty(tenant) || string.IsNullOrEmpty(runId))
+        {
+            await TryMarkEndedBestEffortAsync(startLedger, new[] { state.Id }, logger, ct).ConfigureAwait(false);
+            return;
+        }
+
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            try
+            {
+                await startLedger.AdoptOrMarkEndedAsync(
+                    pool, tenant, runId, seat, state.Id,
+                    createdAt ?? DateTimeOffset.UtcNow, definitionVersionId, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (attempt == 1)
+                {
+                    try { await Task.Delay(TimeSpan.FromMilliseconds(50), ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return; }
+                    continue;
+                }
+                logger?.LogWarning(
+                    "Brain cell start ledger could not mark root {InstanceId} ended ({Error}); keeping run outcome.",
+                    state.Id, ex.GetType().Name);
+            }
+        }
+    }
+
+    private Task MarkRootEndedIfFinishedAsync(WorkflowState state, CancellationToken ct)
+        => state.Status == WorkflowStatus.Finished && IsBrainCellRoot(state)
+            ? TryAdoptOrMarkEndedBestEffortAsync(_startLedger, state, _logger, ct)
+            : Task.CompletedTask;
+
+    internal static List<string> NormalizeCapabilities(IEnumerable<string>? capabilities)
+        => capabilities is null
+            ? new List<string>()
+            : capabilities
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Select(c => c.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+    internal static List<string> ExtractCapabilitiesFromState(WorkflowState state)
+    {
+        var caps = new List<string>();
+        void Add(string cap)
+        {
+            if (!caps.Contains(cap, StringComparer.OrdinalIgnoreCase))
+                caps.Add(cap);
+        }
+        if (PropString(state, PropForEach) is not null) Add(BrainCellCapabilities.ForEach);
+        if (PropString(state, PropCallsAndFill) is not null) Add(BrainCellCapabilities.CallsAndFill);
+        if (PropString(state, PropSeats) is not null) Add(BrainCellCapabilities.Seats);
+        if (PropString(state, PropForEachFlows) is not null) Add(BrainCellCapabilities.ForEachFlows);
+        if (PropString(state, PropPrompts) is not null) Add(BrainCellCapabilities.StagePrompts);
+        if (PropString(state, PropDataCalls) is not null) Add(BrainCellCapabilities.DataCalls);
+        if (PropString(state, PropReleasePublish) is not null) Add(BrainCellCapabilities.ReleasePublish);
+        if (PropString(state, PropReadOnlySteps) is not null) Add(BrainCellCapabilities.ReadOnlySteps);
+        if (PropString(state, PropPrDelivery) is not null) Add(BrainCellCapabilities.PrDelivery);
+        if (PropString(state, PropPreviewTeardown) is not null) Add(BrainCellCapabilities.PreviewTeardown);
+        if (PropString(state, PropRequirementsSettledBy) is not null) Add(BrainCellCapabilities.RequirementsSettledBy);
+        if (PropString(state, PropCallCapabilities) is { Length: > 0 } rawCalls)
+            foreach (var c in rawCalls.Split(' ', StringSplitOptions.RemoveEmptyEntries)) Add(c);
+        if (PropString(state, PropTemporaryErrorRetryEligible) == "true") Add(BrainCellCapabilities.TemporaryErrorRetry);
+        if (PropString(state, PropApprovalChanges) == "true") Add(BrainCellCapabilities.ApprovalChanges);
+        if (PropString(state, PropFullV3) == "true") Add(BrainCellCapabilities.FullV3);
+        if (PropString(state, PropFileIssue) == "true") Add(BrainCellCapabilities.FileIssue);
+        if (PropString(state, PropRefusalDispute) == "true") Add(BrainCellCapabilities.RefusalDispute);
+        if (PropString(state, PropRefusalFlows) == "true") Add(BrainCellCapabilities.RefusalFlows);
+        if (PropString(state, PropMarkedAnswers) == "true") Add(BrainCellCapabilities.MarkedAnswers);
+        return caps;
+    }
+
+    /// <summary>
+    /// Single place attaching replay and ownership metadata (<c>repeated</c>, <c>start_device</c>,
+    /// <c>capabilities</c>, <c>protocol_version</c>, <c>owner_since</c>) to every authorized
+    /// START-once / hashed START answer.
+    /// </summary>
+    private static BrainCellResult<InternalCellDirectiveResponse> WithReplayMetadata(
+        BrainCellResult<InternalCellDirectiveResponse> result,
+        bool hasStartHash,
+        bool repeated,
+        string? startDevice,
+        IReadOnlyList<string>? capabilities = null,
+        string? protocolVersion = null,
+        long? ownerSince = null,
+        WorkflowState? state = null)
+    {
+        if (!hasStartHash) return result;
+        if (result.Ok)
+        {
+            result.Value!.Repeated = repeated;
+            result.Value.StartDevice = startDevice;
+            result.Value.Capabilities = capabilities is not null
+                ? capabilities.ToList()
+                : state is not null ? ExtractCapabilitiesFromState(state) : new List<string>();
+            result.Value.ProtocolVersion = protocolVersion
+                ?? (state is not null ? PropString(state, PropProtocolVersion) : null)
+                ?? BrainCellProtocolVersion.V1;
+            result.Value.OwnerSince = ownerSince ?? 0;
+            return result;
+        }
+        if (result.StatusCode == 409
+            && result.Error is "start_request_mismatch" or "instance_finished" or "run_already_advanced")
+        {
+            return result with { Repeated = repeated, StartDevice = startDevice };
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Classifies a known start record in order:
+    /// (1) seat -> <c>409 run_id_conflict</c> (no replay metadata);
+    /// (2) hash -> <c>409 start_request_mismatch</c>;
+    /// (3) ended -> <c>409 instance_finished</c>.
+    /// Device ownership is checked under the instance lock after verifying the instance is still live.
+    /// </summary>
+    private static BrainCellResult<InternalCellDirectiveResponse>? ClassifyKnownRecord(
+        StartLedgerRecord record,
+        InternalCellStartRequest request,
+        bool hasStartHash)
+    {
+        // Step 1 (seat): another seat or empty seat gets 409 run_id_conflict with no replay metadata.
+        if (string.IsNullOrEmpty(record.SeatId)
+            || !string.Equals(record.SeatId, request.Caller.SeatId, StringComparison.Ordinal))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
+
+        if (!hasStartHash)
+            return null;
+
+        // Step 2 (hash): compare start_hash only when a hash is stored (adopted records have StartHash = null).
+        if (record.StartHash is not null
+            && !string.Equals(record.StartHash, request.StartHash, StringComparison.Ordinal))
+        {
+            return WithReplayMetadata(
+                BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "start_request_mismatch"),
+                hasStartHash: true, repeated: true, record.StartDevice);
+        }
+
+        // Step 3 (ended): ended -> 409 instance_finished.
+        if (record.State == StartLedgerState.Ended)
+        {
+            return WithReplayMetadata(
+                BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished"),
+                hasStartHash: true, repeated: true, record.StartDevice);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Checks device ownership: another device tag than the record gets 409 <c>run_owned_by_other_device</c>
+    /// with <c>run_id</c> and no directive, except when the record is still <c>creating</c> (nothing handed out yet).
+    /// </summary>
+    private static BrainCellResult<InternalCellDirectiveResponse>? CheckDeviceOwnership(
+        StartLedgerRecord record,
+        InternalCellStartRequest request,
+        bool enforceDeviceOwner)
+    {
+        if (!enforceDeviceOwner) return null;
+        if (record.State == StartLedgerState.Creating) return null;
+        if (string.IsNullOrEmpty(record.StartDevice)) return null;
+        if (!string.Equals(record.StartDevice, request.StartDevice, StringComparison.Ordinal))
+            return BrainCellResult<InternalCellDirectiveResponse>.RunOwnedByOtherDevice(request.RunId);
+        return null;
+    }
+
     // ── start ───────────────────────────────────────────────────────────
 
-    public async Task<BrainCellResult<InternalCellDirectiveResponse>> StartAsync(
+    public Task<BrainCellResult<InternalCellDirectiveResponse>> StartAsync(
         InternalCellStartRequest request, CancellationToken ct)
+        => StartCoreAsync(request, isStartOnce: false, ct);
+
+    public Task<BrainCellResult<InternalCellDirectiveResponse>> StartOnceAsync(
+        InternalCellStartRequest request, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.StartHash))
+            return Task.FromResult(BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_start_hash"));
+        if (string.IsNullOrWhiteSpace(request.StartDevice))
+            return Task.FromResult(BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_start_device"));
+        return StartCoreAsync(request, isStartOnce: true, ct);
+    }
+
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> StartCoreAsync(
+        InternalCellStartRequest request, bool isStartOnce, CancellationToken ct)
     {
         var definitionId = RootWorkflows.GetValueOrDefault(request.WorkflowId, request.WorkflowId);
         // The pools of a catalog flow are in its file, so they are checked below: a start sent again must still
         // find its run after a newer version left this pool.
         if (!BrainCellFlowRegistry.IsCatalogFlow(request.WorkflowId) && !BrainCellFlowRegistry.CodedRootRunsIn(request.WorkflowId, _options.Pool))
-            return NotStartableHere();
+            return NotStartableHere(isStartOnce, request.WorkflowId, flows: null);
         if (!IsValidIssue(request.Issue))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_issue");
         if (!BrainCellValidation.IsValidAutonomyDial(request.ClientFacts?.AutonomyDial))
@@ -473,7 +794,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, RunContextRules.InvalidCode);
         // A follow-up run starts with the run id its parent handed out, so starting it twice replays it.
         if (request.FollowUpOf is { } followUpOf
-            && !await IsHandedOutFollowUpAsync(request.Caller.TenantId, request.RunId, followUpOf, ct).ConfigureAwait(false))
+            && !await IsHandedOutFollowUpAsync(request.Caller.TenantId, request.RunId, followUpOf, ct).ConfigureAwait(false)
+            && await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false) is null
+            && (_startLedger is null || await _startLedger.FindAsync(_options.Pool.ToWire(), request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false) is null))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_follow_up");
         if (DesktopThreadProblem(request, file: null) is { } codedProblem) return codedProblem;
         if (request.WorkflowId == RepoGitPolicy.GitCommitPushId
@@ -489,247 +812,1204 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "no_measured_failure");
         }
 
-        // Start is idempotent per (pool, tenant, run_id): a replayed or retried start answers
-        // the run's current step instead of creating a second instance.
-        return await WithLockAsync($"tamma:brain-cell:start:{request.Caller.TenantId}:{request.RunId}", ct, async () =>
+        // Refuse starts while a seat erasure mark is active.
+        if (_seatEraseMark is not null && !string.IsNullOrEmpty(request.Caller.SeatId)
+            && await _seatEraseMark.IsSeatErasedAsync(_options.Pool.ToWire(), request.Caller.TenantId, request.Caller.SeatId, ct)
+                .ConfigureAwait(false))
         {
-            var existing = await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false);
-            if (existing is not null)
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, SeatErasedError);
+        }
+
+        // Lock order: seat lock (shared) -> start lock -> instance lock (parent -> child).
+        IAsyncDisposable? seatHandle = null;
+        if (_seatLock is not null && !string.IsNullOrEmpty(request.Caller.SeatId))
+        {
+            try
             {
-                // Another seat's run id is a conflict, never a replay: replay would hand over its step.
-                if (!string.Equals(existing.DefinitionId, definitionId, StringComparison.Ordinal)
-                    || !string.Equals(PropString(existing.WorkflowState, PropSeat), request.Caller.SeatId, StringComparison.Ordinal))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
-                var existingClient = await _runtime.CreateClientAsync(existing.Id, ct).ConfigureAwait(false);
-                var existingState = await existingClient.ExportStateAsync(ct).ConfigureAwait(false);
-                if (NeedsNewerCell(existingState) is { } tooOld) return tooOld;
-                if (PropString(existingState, PropForEach) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ForEach))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (PropString(existingState, PropCallsAndFill) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.CallsAndFill))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (PropString(existingState, PropSeats) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Seats))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (PropString(existingState, PropForEachFlows) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ForEachFlows))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (PropString(existingState, PropPrompts) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.StagePrompts))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (PropString(existingState, PropDataCalls) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.DataCalls))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (PropString(existingState, PropReleasePublish) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ReleasePublish))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (PropString(existingState, PropReadOnlySteps) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ReadOnlySteps))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (PropString(existingState, PropPrDelivery) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.PrDelivery))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (PropString(existingState, PropPreviewTeardown) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.PreviewTeardown))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (PropString(existingState, PropRequirementsSettledBy) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.RequirementsSettledBy))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (PropString(existingState, PropCallCapabilities)?.Split(' ').Any(c => !BrainCellCapabilities.Has(request.Capabilities, c)) == true)
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (LostTempRetryCapability(existingState, request.Capabilities))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                await ResendEndEventsAsync(existingState, ct).ConfigureAwait(false);
-                if (LacksApprovalChanges(existingState, BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ApprovalChanges)))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                if (LostBy(existingState, request.Capabilities ?? new()) is var lost and not LostSupport.Nothing)
-                    existingState = await WithInstanceLockAsync(existingState.Id, ct, async () => (await EndDisputesAsync(existingState.Id, lost, ct).ConfigureAwait(false)).State).ConfigureAwait(false);
-                _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
-                    request.RunId, existingState.Id);
-                return await RespondToStartAsync(existingClient, existingState, ct, isReplay: true, tempRetryOn: IsTempRetryEnabled(existingState, request.Capabilities)).ConfigureAwait(false);
+                seatHandle = await _seatLock.AcquireSharedAsync(
+                    _options.Pool, request.Caller.TenantId, request.Caller.SeatId, SeatLockTimeout, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
+            }
+        }
+
+        try
+        {
+            var poolWire = _options.Pool.ToWire();
+            var hasStartHash = isStartOnce || !string.IsNullOrEmpty(request.StartHash);
+            var enforceDeviceOwner = isStartOnce || !string.IsNullOrEmpty(request.StartDevice);
+            var deterministicRootId = RootInstanceId(_options.Pool, request.Caller.TenantId, request.RunId);
+
+            return await WithStartLockResultAsync(request.Caller.TenantId, request.RunId, ct, async startCt =>
+            {
+                if (_seatEraseMark is not null && !string.IsNullOrEmpty(request.Caller.SeatId)
+                    && await _seatEraseMark.IsSeatErasedAsync(poolWire, request.Caller.TenantId, request.Caller.SeatId, startCt)
+                        .ConfigureAwait(false))
+                {
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, SeatErasedError);
+                }
+
+                var record = _startLedger is not null
+                    ? await _startLedger.FindAsync(poolWire, request.Caller.TenantId, request.RunId, startCt).ConfigureAwait(false)
+                    : null;
+                if (record is not null)
+                    return await HandleKnownStartAsync(record, request, definitionId, hasStartHash, enforceDeviceOwner, isStartOnce, startCt).ConfigureAwait(false);
+
+                // Runs from before the start ledger have no record: find and adopt on touch.
+                var existing = await FindRunRootAsync(request.Caller.TenantId, request.RunId, startCt).ConfigureAwait(false);
+                if (existing is not null)
+                    return await HandleLegacyExistingStartAsync(existing, request, definitionId, hasStartHash, enforceDeviceOwner, isStartOnce, startCt).ConfigureAwait(false);
+
+                if (request.OnlyExisting == true)
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_start");
+
+                var prepared = await PrepareNewStartAsync(request, definitionId, admittedVersionId: null, isStartOnce, startCt).ConfigureAwait(false);
+                if (prepared.Error is not null) return prepared.Error;
+
+                if (_startLedger is not null)
+                {
+                    var (createdRecord, inserted) = await _startLedger.TryCreateAsync(
+                        poolWire,
+                        request.Caller.TenantId,
+                        request.RunId,
+                        request.Caller.SeatId,
+                        request.StartHash,
+                        request.StartDevice,
+                        deterministicRootId,
+                        prepared.DefinitionVersionId,
+                        prepared.Capabilities,
+                        prepared.ProtocolVersion,
+                        startCt).ConfigureAwait(false);
+                    if (!inserted)
+                        return await HandleKnownStartAsync(createdRecord, request, definitionId, hasStartHash, enforceDeviceOwner, isStartOnce, startCt).ConfigureAwait(false);
+                }
+
+                return await CreateAndFinalizeStartAsync(
+                    deterministicRootId,
+                    prepared,
+                    request,
+                    hasStartHash,
+                    enforceDeviceOwner,
+                    isStartOnce,
+                    recordStartDevice: request.StartDevice,
+                    startCt).ConfigureAwait(false);
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (seatHandle is not null)
+                await seatHandle.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private sealed record PreparedStart(
+        WorkflowDefinitionHandle Handle,
+        string DefinitionVersionId,
+        Dictionary<string, object> Input,
+        Dictionary<string, object> Properties,
+        bool IsCatalog,
+        bool FullV3Active,
+        string ProtocolVersion,
+        IReadOnlyList<string> Capabilities,
+        BrainCellResult<InternalCellDirectiveResponse>? Error = null);
+
+    private async Task<PreparedStart> PrepareNewStartAsync(
+        InternalCellStartRequest request, string definitionId, string? admittedVersionId, bool isStartOnce, CancellationToken ct,
+        IDictionary<string, object>? preservedProperties = null)
+    {
+        var (protocolVersion, fullV3Active) = ProtocolOf(_options, request.ProtocolVersion, request.Capabilities);
+        var normalizedCaps = NormalizeCapabilities(request.Capabilities);
+        var flows = _flowStore.Active;
+
+        WorkflowDefinition? flowRow = null;
+        BrainFlowFile? flowFile = null;
+        int flowRequiresEngine = 1;
+        string? flowVersion = null;
+        ResolvedFlow? resolvedFlow = null;
+
+        PreparedStart FailPrepared(BrainCellResult<InternalCellDirectiveResponse> err)
+            => new(default!, string.Empty, new(), new(), false, false, protocolVersion, normalizedCaps, err);
+
+        if (!string.IsNullOrEmpty(admittedVersionId))
+        {
+            // Cannot load active flow set right now -> retryable 503; never skip validation/pins/capabilities.
+            if (flows is null)
+            {
+                var reason = _flowStore.ReasonFor(definitionId);
+                return FailPrepared(BrainCellResult<InternalCellDirectiveResponse>.FlowUnavailable(reason));
             }
 
-            // The version this run keeps (D14-1 AC5): v3 only when the cell's EnableFullV3 gate is
-            // on and the client declared full_v3; otherwise a v3 request runs exactly as v2, so the
-            // gate off means no v3 behaviour anywhere (roles, review votes, split panel, waits).
-            var (protocolVersion, fullV3Active) = ProtocolOf(_options, request.ProtocolVersion, request.Capabilities);
-            // The flow version this run keeps: the newest this cell's engine can run (see ResolveFlowAsync for the one it passes over). Its sub-flows
-            // are pinned now, to the newest version in each declared range.
-            // One set for the whole start: a refresh meanwhile must not mix two indexes.
-            var flows = _flowStore.Active;
-            if (!BrainCellFlowRegistry.MayStart(flows, request.WorkflowId, _options.Pool)) return NotStartableHere();
+            try
+            {
+                flowRow = await _definitions.FindAsync(new WorkflowDefinitionFilter { Id = admittedVersionId }, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning("Brain cell could not load admitted version {VersionId} ({Error}); returning 503",
+                    admittedVersionId, ex.GetType().Name);
+                return FailPrepared(BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable"));
+            }
+
+            if (flowRow is not null)
+            {
+                flowVersion = WorkflowSeeder.FlowVersionOf(flowRow);
+                var rowSha = WorkflowSeeder.ReadCustomString(flowRow.CustomProperties, BrainFlowKeys.FileSha256);
+                flowFile = flows.Files.FirstOrDefault(f =>
+                    string.Equals(f.FlowId, definitionId, StringComparison.Ordinal)
+                    && (flowVersion is null || string.Equals(f.Version.ToString(), flowVersion, StringComparison.Ordinal))
+                    && (rowSha is null || string.Equals(f.Sha256, rowSha, StringComparison.Ordinal)));
+
+                if (flowFile is not null)
+                {
+                    flowRequiresEngine = flowFile.RequiresEngine;
+                    resolvedFlow = new ResolvedFlow(flowRow, flowVersion, flowRequiresEngine, flowFile);
+                }
+                else
+                {
+                    // Admitted version is gone from the active flow set: re-admit via normal admission
+                    // with all checks and update the creating record with the newly admitted version.
+                    flowRow = null;
+                    flowVersion = null;
+                    preservedProperties = null;
+                }
+            }
+            else
+            {
+                preservedProperties = null;
+            }
+        }
+
+        if (flowRow is null)
+        {
+            if (!BrainCellFlowRegistry.MayStart(flows, request.WorkflowId, _options.Pool))
+                return FailPrepared(NotStartableHere(isStartOnce, request.WorkflowId, flows));
             if (IsSwitchedOff(flows, definitionId))
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "WORKFLOW.NOT_AVAILABLE");
+                return FailPrepared(BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "WORKFLOW.NOT_AVAILABLE"));
             var flow = await ResolveFlowAsync(flows, definitionId, range: null, ct, settlesRequirements: SettlesRequirements(request.Capabilities)).ConfigureAwait(false);
             if (flow is { Row: null })
-                return BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(flow.RequiresEngine);
-            if (flow is not { Row: { } flowRow })
+                return FailPrepared(BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(flow.RequiresEngine));
+            if (flow is not { Row: { } row })
             {
                 var reason = _flowStore.ReasonFor(definitionId);
                 _logger.LogWarning("Brain cell cannot start {Flow}: {Reason}", definitionId, reason);
-                return BrainCellResult<InternalCellDirectiveResponse>.FlowUnavailable(reason);
+                return FailPrepared(BrainCellResult<InternalCellDirectiveResponse>.FlowUnavailable(reason));
             }
             if (await SwitchedOffBelowAsync(flows, flow, ct, settlesRequirements: SettlesRequirements(request.Capabilities)).ConfigureAwait(false) is { } off)
             {
                 _logger.LogWarning("Brain cell cannot start {Flow}: {Sub}, which it runs, is switched off", definitionId, off);
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "WORKFLOW.NOT_AVAILABLE");
+                return FailPrepared(BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "WORKFLOW.NOT_AVAILABLE"));
             }
-            if (DesktopThreadProblem(request, flow.File) is { } problem) return problem;
-            var isCatalog = BrainCellFlowRegistry.IsCatalogFlow(request.WorkflowId) || DeclaresCatalogSpec(flowRow);
-            var inputsError = CatalogFlowPolicy.InputsProblem(isCatalog && flow.File is { } flowFile ? CatalogFlowPolicy.EffectiveSpecOf(flowFile) : null, request.Inputs);
-            if (inputsError is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, inputsError);
-            var issue = DesktopAssumptions.On(request.Issue, request.Issue.Assumptions);
-            var issueJson = request.WorkflowId switch
+            resolvedFlow = flow;
+            flowRow = row;
+            flowFile = flow.File;
+            flowRequiresEngine = flow.RequiresEngine;
+            flowVersion = flow.Version;
+        }
+
+        if (DesktopThreadProblem(request, flowFile) is { } problem)
+            return FailPrepared(problem);
+        var isCatalog = BrainCellFlowRegistry.IsCatalogFlow(request.WorkflowId) || DeclaresCatalogSpec(flowRow);
+        var inputsError = CatalogFlowPolicy.InputsProblem(isCatalog && flowFile is not null ? CatalogFlowPolicy.EffectiveSpecOf(flowFile) : null, request.Inputs);
+        if (inputsError is not null)
+            return FailPrepared(BrainCellResult<InternalCellDirectiveResponse>.Fail(400, inputsError));
+
+        var issue = DesktopAssumptions.On(request.Issue, request.Issue.Assumptions);
+        var issueJson = request.WorkflowId switch
+        {
+            _ when isCatalog => CatalogFlowPolicy.SafeIssueJson(),
+            DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.SafeIssueJson(issue),
+            DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.SafeIssueJson(issue),
+            DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.SafeIssueJson(issue),
+            _ => BrainCellWire.Serialize(issue),
+        };
+        var input = new Dictionary<string, object>
+        {
+            [DesktopStepMailbox.InputIssueJson] = issueJson,
+            [DesktopStepMailbox.InputProtocolVersion] = protocolVersion,
+        };
+        if (CatalogFlowPolicy.ClosedInputsJson(request.Inputs) is { } flowInputs)
+            input[CatalogFlowPolicy.FlowInputs] = flowInputs;
+        if (request.RunContext is { } runContext)
+            input[DesktopStepMailbox.InputRunContext] = RunContextRules.Serialize(runContext);
+        if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Acceptance))
+            input[DesktopStepMailbox.InputAcceptanceSupported] = true;
+        if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.RedTestsEdited))
+            input[DesktopStepMailbox.InputRedTestsEditedSupported] = true;
+        if (request.MeasuredFailure is not null)
+            input[DesktopStepMailbox.InputMeasuredFailure] = BrainCellWire.Serialize(request.MeasuredFailure);
+        if (request.FollowUpOf is { } of)
+            input[DesktopFileIssue.InputFollowUpOf] = BrainCellWire.Serialize(of);
+        if (request.WorkflowId == RepoGitPolicy.GitCommitPushId)
+            input[RepoGitPolicy.TriggerInput] = request.Trigger ?? RepoGitPolicy.AgentCommitTrigger;
+
+        if (preservedProperties is not null)
+        {
+            var props = NormalizeProperties(preservedProperties);
+            props.Remove(DesktopStepMailbox.EventsProperty);
+            props.Remove(DesktopStepMailbox.UnreadableEventsProperty);
+            props.Remove(DesktopStepMailbox.RoundProperty);
+            props.Remove(DesktopStepMailbox.DirectiveProperty);
+            if (props.TryGetValue(PropProtocolVersion, out var savedProto) && savedProto is string sp && sp.Length > 0)
             {
-                _ when isCatalog => CatalogFlowPolicy.SafeIssueJson(),
-                DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.SafeIssueJson(issue),
-                DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.SafeIssueJson(issue),
-                DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.SafeIssueJson(issue),
-                _ => BrainCellWire.Serialize(issue),
-            };
-            var input = new Dictionary<string, object>
-            {
-                [DesktopStepMailbox.InputIssueJson] = issueJson,
-                [DesktopStepMailbox.InputProtocolVersion] = protocolVersion,
-            };
-            var properties = new Dictionary<string, object>
-            {
-                [PropTenant] = request.Caller.TenantId,
-                [PropSeat] = request.Caller.SeatId,
-                [PropPool] = _options.Pool.ToWire(),
-                [PropRunId] = request.RunId,
-                [PropWorkflowId] = request.WorkflowId,
-                [PropPackVersion] = _options.PackVersion,
-                [PropIssueJson] = issueJson,
-                [PropProtocolVersion] = protocolVersion,
-            };
-            if (CatalogFlowPolicy.ClosedInputsJson(request.Inputs) is { } flowInputs)
-                input[CatalogFlowPolicy.FlowInputs] = flowInputs;
-            if (request.RunContext is { } runContext)
-            {
-                var contextJson = RunContextRules.Serialize(runContext);
-                input[DesktopStepMailbox.InputRunContext] = contextJson;
-                properties[PropRunContext] = contextJson;
+                protocolVersion = sp;
+                input[DesktopStepMailbox.InputProtocolVersion] = sp;
             }
-            if (fullV3Active)
-                properties[PropFullV3] = "true";
-            if (isCatalog)
-                properties[PropCatalogFlow] = "true";
-            if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Acceptance))
-                input[DesktopStepMailbox.InputAcceptanceSupported] = true;
-            if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.RedTestsEdited))
-                input[DesktopStepMailbox.InputRedTestsEditedSupported] = true;
-            if (BrainCellProtocolVersion.IsAtLeastV2(protocolVersion) && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.RefusalDispute))
-            {
-                input[DesktopStepMailbox.InputRefusalDisputeSupported] = true;
-                properties[PropRefusalDispute] = "true";
-            }
-            if (request.MeasuredFailure is not null)
-                input[DesktopStepMailbox.InputMeasuredFailure] = BrainCellWire.Serialize(request.MeasuredFailure);
-            // file_issue is a v2+ directive: a v1 run never gets it, whatever the client declared.
-            if (BrainCellProtocolVersion.IsAtLeastV2(protocolVersion) && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.FileIssue))
-            {
-                input[DesktopFileIssue.InputSupported] = true;
-                properties[PropFileIssue] = "true";
-            }
-            if (request.Capabilities is { Count: > 0 })
-                properties[PropClientDeclaredCapabilities] = "true";
-            if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.MarkedAnswers))
-                properties[PropMarkedAnswers] = "true";
-            var tempRetryEligible = BrainCellProtocolVersion.IsAtLeastV2(protocolVersion)
-                && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.TemporaryErrorRetry);
-            if (tempRetryEligible)
-                properties[PropTemporaryErrorRetryEligible] = "true";
-            properties[PropKeepCountsOnAutoRetry] = "true";
-            if (request.FollowUpOf is { } of)
-                input[DesktopFileIssue.InputFollowUpOf] = BrainCellWire.Serialize(of);
-            if (request.WorkflowId == RepoGitPolicy.GitCommitPushId)
-                input[RepoGitPolicy.TriggerInput] = request.Trigger ?? RepoGitPolicy.AgentCommitTrigger;
-            properties[DesktopStepMailbox.FlowIdProperty] = definitionId;
-            var handle = WorkflowDefinitionHandle.ByDefinitionVersionId(flowRow.Id);
-            if (flow.Version is { } flowVersion) properties[DesktopStepMailbox.FlowVersionProperty] = flowVersion;
-            properties[PropRequiresEngine] = flow.RequiresEngine.ToString(CultureInfo.InvariantCulture);
-            if (WorkflowSeeder.ReadCustomString(flowRow.CustomProperties, BrainFlowKeys.FileSha256) is { } flowSha256)
-                properties[PropFlowSha256] = flowSha256;
-            var (needs, refused) = await CheckNeedsAsync(flows, flow, request.Capabilities, ct).ConfigureAwait(false);
-            if (needs is null) return refused!;
-            if (needs.Subflows.Count > 0)
-            {
-                properties[PropSubflows] = JsonSerializer.Serialize(needs.Subflows, BrainCellWire.Options);
-                // The run needs every engine its pinned sub-flows need: an older cell must not
-                // drive the parent into spawning a child it cannot run.
-                properties[PropRequiresEngine] = Math.Max(flow.RequiresEngine, needs.Subflows.Values.Max(s => s.RequiresEngine))
-                    .ToString(CultureInfo.InvariantCulture);
-            }
-            if (tempRetryEligible)
-            {
-                var reqEng = int.TryParse(DesktopStepMailbox.ExtractString(properties[PropRequiresEngine]), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) ? parsed : 1;
-                properties[PropRequiresEngine] = Math.Max(reqEng, BrainEngine.EngineTemporaryErrorRetry).ToString(CultureInfo.InvariantCulture);
-            }
-            foreach (var property in needs.Properties) properties[property] = "true";
-            if (BrainCellProtocolVersion.IsAtLeastV2(protocolVersion) && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ApprovalChanges)
-                && AsksForApprovals(definitionId, needs.Subflows))
-            {
-                input[ApprovalChanges.InputSupported] = true;
-                properties[PropApprovalChanges] = "true";
-                // An older cell would take "change something first" for a "no", so after a rollback it leaves the run alone.
-                properties[PropRequiresEngine] = Math.Max(ApprovalChanges.SinceEngine, int.Parse((string)properties[PropRequiresEngine], CultureInfo.InvariantCulture))
-                    .ToString(CultureInfo.InvariantCulture);
-            }
-            if (needs.RefusalFlows && properties.ContainsKey(PropRefusalDispute))
+            if (props.TryGetValue(PropIssueJson, out var savedIssue) && savedIssue is string si)
+                input[DesktopStepMailbox.InputIssueJson] = si;
+            // Same seat finishing 'creating' from another device keeps context aligned with the finishing device.
+            if (request.RunContext is not null)
+                props[PropRunContext] = input[DesktopStepMailbox.InputRunContext];
+            else if (props.TryGetValue(PropRunContext, out var savedCtx) && savedCtx is string sc)
+                input[DesktopStepMailbox.InputRunContext] = sc;
+            if (props.ContainsKey(PropRefusalDispute)) input[DesktopStepMailbox.InputRefusalDisputeSupported] = true;
+            if (props.ContainsKey(PropFileIssue)) input[DesktopFileIssue.InputSupported] = true;
+            if (props.ContainsKey(PropApprovalChanges)) input[ApprovalChanges.InputSupported] = true;
+            if (props.ContainsKey(PropRefusalFlows))
             {
                 input[DesktopStepMailbox.InputRefusalFlowsSupported] = true;
-                if (HasMissingToolRules(flow)) input[DesktopStepMailbox.InputMissingToolRulesSupported] = true;
-                properties[PropRefusalFlows] = "true";
+                if (resolvedFlow is not null && HasMissingToolRules(resolvedFlow))
+                    input[DesktopStepMailbox.InputMissingToolRulesSupported] = true;
             }
-            if (needs.CallCapabilities is { } callCapabilities) properties[PropCallCapabilities] = string.Join(' ', callCapabilities);
-            if (needs.Prompts is { } prompts) properties[PropPrompts] = JsonSerializer.Serialize(prompts);
-            properties[PropDeliversChanges] = needs.DeliversChanges ? "true" : "false";
-            // Only here: a child's offer is not for the client.
-            if (flow.File is { } offering && BrainFlowSubflows.NextFlowsOf(offering) is { Count: > 0 } next)
-                properties[PropNextFlows] = JsonSerializer.Serialize(next.ToDictionary(n => n.Key, n => n.Value.ToString()));
-            var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
-            await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
-            {
-                WorkflowDefinitionHandle = handle,
-                CorrelationId = request.RunId,
-                Input = input,
-                Properties = properties,
-            }, ct).ConfigureAwait(false);
+            fullV3Active = props.TryGetValue(PropFullV3, out var fv3) && string.Equals(fv3?.ToString(), "true", StringComparison.Ordinal);
+            return new PreparedStart(WorkflowDefinitionHandle.ByDefinitionVersionId(flowRow.Id), flowRow.Id, input, props, isCatalog, fullV3Active, protocolVersion, normalizedCaps);
+        }
 
-            var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
-            _logger.LogDebug(
-                "Brain cell started {WorkflowId} instance {InstanceId} for run {RunId}",
-                request.WorkflowId, state.Id, request.RunId);
+        var properties = new Dictionary<string, object>
+        {
+            [PropTenant] = request.Caller.TenantId,
+            [PropSeat] = request.Caller.SeatId,
+            [PropPool] = _options.Pool.ToWire(),
+            [PropRunId] = request.RunId,
+            [PropWorkflowId] = request.WorkflowId,
+            [PropPackVersion] = _options.PackVersion,
+            [PropIssueJson] = issueJson,
+            [PropProtocolVersion] = protocolVersion,
+        };
+        if (request.RunContext is not null)
+            properties[PropRunContext] = input[DesktopStepMailbox.InputRunContext];
+        if (fullV3Active)
+            properties[PropFullV3] = "true";
+        if (isCatalog)
+            properties[PropCatalogFlow] = "true";
+        if (BrainCellProtocolVersion.IsAtLeastV2(protocolVersion) && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.RefusalDispute))
+        {
+            input[DesktopStepMailbox.InputRefusalDisputeSupported] = true;
+            properties[PropRefusalDispute] = "true";
+        }
+        // file_issue is a v2+ directive: a v1 run never gets it, whatever the client declared.
+        if (BrainCellProtocolVersion.IsAtLeastV2(protocolVersion) && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.FileIssue))
+        {
+            input[DesktopFileIssue.InputSupported] = true;
+            properties[PropFileIssue] = "true";
+        }
+        if (request.Capabilities is { Count: > 0 })
+            properties[PropClientDeclaredCapabilities] = "true";
+        if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.MarkedAnswers))
+            properties[PropMarkedAnswers] = "true";
+        var tempRetryEligible = BrainCellProtocolVersion.IsAtLeastV2(protocolVersion)
+            && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.TemporaryErrorRetry);
+        if (tempRetryEligible)
+            properties[PropTemporaryErrorRetryEligible] = "true";
+        properties[PropKeepCountsOnAutoRetry] = "true";
+        properties[DesktopStepMailbox.FlowIdProperty] = definitionId;
+        var handle = WorkflowDefinitionHandle.ByDefinitionVersionId(flowRow.Id);
+        if (flowVersion is not null) properties[DesktopStepMailbox.FlowVersionProperty] = flowVersion;
+        properties[PropRequiresEngine] = flowRequiresEngine.ToString(CultureInfo.InvariantCulture);
+        if (WorkflowSeeder.ReadCustomString(flowRow.CustomProperties, BrainFlowKeys.FileSha256) is { } flowSha256)
+            properties[PropFlowSha256] = flowSha256;
+        var (needs, refused) = await CheckNeedsAsync(flows, resolvedFlow!, request.Capabilities, ct).ConfigureAwait(false);
+        if (needs is null)
+            return FailPrepared(refused!);
+        if (needs.Subflows.Count > 0)
+        {
+            properties[PropSubflows] = JsonSerializer.Serialize(needs.Subflows, BrainCellWire.Options);
+            properties[PropRequiresEngine] = Math.Max(flowRequiresEngine, needs.Subflows.Values.Max(s => s.RequiresEngine))
+                .ToString(CultureInfo.InvariantCulture);
+        }
+        if (tempRetryEligible)
+        {
+            var reqEng = int.TryParse(DesktopStepMailbox.ExtractString(properties[PropRequiresEngine]), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) ? parsed : 1;
+            properties[PropRequiresEngine] = Math.Max(reqEng, BrainEngine.EngineTemporaryErrorRetry).ToString(CultureInfo.InvariantCulture);
+        }
+        foreach (var property in needs.Properties) properties[property] = "true";
+        if (BrainCellProtocolVersion.IsAtLeastV2(protocolVersion) && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ApprovalChanges)
+            && AsksForApprovals(definitionId, needs.Subflows))
+        {
+            input[ApprovalChanges.InputSupported] = true;
+            properties[PropApprovalChanges] = "true";
+            properties[PropRequiresEngine] = Math.Max(ApprovalChanges.SinceEngine, int.Parse((string)properties[PropRequiresEngine], CultureInfo.InvariantCulture))
+                .ToString(CultureInfo.InvariantCulture);
+        }
+        if (needs.RefusalFlows && properties.ContainsKey(PropRefusalDispute))
+        {
+            input[DesktopStepMailbox.InputRefusalFlowsSupported] = true;
+            if (HasMissingToolRules(resolvedFlow!)) input[DesktopStepMailbox.InputMissingToolRulesSupported] = true;
+            properties[PropRefusalFlows] = "true";
+        }
+        if (needs.CallCapabilities is { } callCapabilities) properties[PropCallCapabilities] = string.Join(' ', callCapabilities);
+        if (needs.Prompts is { } prompts) properties[PropPrompts] = JsonSerializer.Serialize(prompts);
+        properties[PropDeliversChanges] = needs.DeliversChanges ? "true" : "false";
+        if (flowFile is not null && BrainFlowSubflows.NextFlowsOf(flowFile) is { Count: > 0 } next)
+            properties[PropNextFlows] = JsonSerializer.Serialize(next.ToDictionary(n => n.Key, n => n.Value.ToString()));
 
-            var response = await RespondToStartAsync(client, state, ct, isReplay: false, tempRetryOn: IsTempRetryEnabled(state, request.Capabilities)).ConfigureAwait(false);
-            var startDecisionAllowed = !response.Ok
-                || response.Value!.Decision is InternalCellDecision.Execute
-                || (request.WorkflowId == DesktopTriagePolicy.WorkflowId
-                    && response.Value.Decision is InternalCellDecision.Complete)
-                || (isCatalog
-                    && response.Value.Decision is InternalCellDecision.AwaitHuman or InternalCellDecision.Complete
-                        or InternalCellDecision.SpawnSubWorkflows)
-                || (fullV3Active && response.Value.Decision is InternalCellDecision.AwaitHuman
-                    or InternalCellDecision.Halt or InternalCellDecision.Complete);
-            if (!startDecisionAllowed)
-            {
-                // The contract: a v1/v2 start answers with the first step.
-                _logger.LogError("Brain cell start of {WorkflowId} did not suspend on a first step", request.WorkflowId);
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(500, "start_without_step");
-            }
-            return response;
-        }).ConfigureAwait(false);
+        return new PreparedStart(handle, flowRow.Id, input, properties, isCatalog, fullV3Active, protocolVersion, normalizedCaps);
+    }
+
+    private static Dictionary<string, object> NormalizeProperties(IDictionary<string, object> source)
+    {
+        var copy = new Dictionary<string, object>(source.Count, StringComparer.Ordinal);
+        foreach (var (k, v) in source)
+        {
+            if (v is null) continue;
+            copy[k] = v is JsonElement { ValueKind: JsonValueKind.String } el ? el.GetString()! : v;
+        }
+        return copy;
+    }
+
+    private static BrainCellResult<InternalCellDirectiveResponse>? CheckReplayCapabilities(
+        WorkflowState state, IReadOnlyList<string>? capabilities, string? requestProtocolVersion = null)
+    {
+        if (NeedsNewerCell(state) is { } tooOld) return tooOld;
+        if (PropString(state, PropFullV3) == "true"
+            && (!BrainCellProtocolVersion.IsAtLeastV3(BrainCellProtocolVersion.Normalize(requestProtocolVersion))
+                || !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.FullV3)))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropForEach) is not null && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.ForEach))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropCallsAndFill) is not null && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.CallsAndFill))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropSeats) is not null && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.Seats))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropForEachFlows) is not null && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.ForEachFlows))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropPrompts) is not null && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.StagePrompts))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropDataCalls) is not null && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.DataCalls))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropReleasePublish) is not null && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.ReleasePublish))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropReadOnlySteps) is not null && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.ReadOnlySteps))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropPrDelivery) is not null && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.PrDelivery))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropPreviewTeardown) is not null && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.PreviewTeardown))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropRequirementsSettledBy) is not null && !BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.RequirementsSettledBy))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (PropString(state, PropCallCapabilities)?.Split(' ').Any(c => !BrainCellCapabilities.Has(capabilities, c)) == true)
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (LostTempRetryCapability(state, capabilities))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        if (LacksApprovalChanges(state, BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.ApprovalChanges)))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+        return null;
     }
 
     /// <summary>
-    /// A start holds the run's start lock only. On a start replay (or when starting children), taking
-    /// the instance lock finishes any accepted stored claim and serializes child spawning.
+    /// Finishes any accepted stored claim under the instance lock. If the stored claim cannot be
+    /// finished (throws or leaves the claimed bookmark unconsumed), returns a retryable 503 error
+    /// so the caller never receives the old already-accepted step.
     /// </summary>
-    private async Task<BrainCellResult<InternalCellDirectiveResponse>> RespondToStartAsync(
-        IWorkflowClient client, WorkflowState state, CancellationToken ct, bool isReplay = false, bool tempRetryOn = false)
+    private async Task<(WorkflowState? State, bool ClaimWasPending, BrainCellResult<InternalCellDirectiveResponse>? Error)> TryFinishStoredClaimOrFailAsync(
+        IWorkflowClient client, WorkflowState state, CancellationToken ct)
     {
-        var needsLock = isReplay
-            || DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is { SubFlow: true } or { Kind: DesktopDirectiveKinds.SpawnRequest };
-        var response = needsLock
-            ? await WithInstanceLockResultAsync(state.Id, ct, async lockCt =>
+        var lease = WorkflowRunClaimContext.CurrentLeaseFor(state.Id);
+        if (lease is not { PreviousClaimedBookmarkId.Length: > 0 })
+            return (state, false, null);
+
+        var claimedBm = lease.PreviousClaimedBookmarkId;
+        var stillPending = state.Status != WorkflowStatus.Finished
+            && state.Bookmarks.Any(b => string.Equals(b.Id, claimedBm, StringComparison.Ordinal));
+        if (!stillPending)
+        {
+            if (lease.Fence is InMemoryRunClaimFence)
+                await lease.Fence.ClearBookmarkClaimAsync(state.Id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
+            return (state, false, null);
+        }
+
+        if (string.IsNullOrEmpty(lease.PreviousClaimedInputJson))
+            return (null, true, BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable"));
+
+        try
+        {
+            var (updated, _) = await FinishStoredClaimAsync(client, state, ct).ConfigureAwait(false);
+            if (updated.Status != WorkflowStatus.Finished
+                && updated.Bookmarks.Any(b => string.Equals(b.Id, claimedBm, StringComparison.Ordinal)))
             {
-                var fresh = await client.ExportStateAsync(lockCt).ConfigureAwait(false);
-                (fresh, _) = await FinishStoredClaimAsync(client, fresh, lockCt).ConfigureAwait(false);
-                return await RespondAsync(client, fresh, lockCt, tempRetryOn).ConfigureAwait(false);
-            }).ConfigureAwait(false)
-            : await RespondAsync(client, state, ct, tempRetryOn).ConfigureAwait(false);
-        // Left out for a run from before the cell kept it.
+                _logger.LogWarning("Brain cell could not consume stored claim for instance {InstanceId}; returning 503", state.Id);
+                return (null, true, BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable"));
+            }
+            return (updated, true, null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Brain cell failed to finish stored claim for instance {InstanceId} ({Error}); returning 503",
+                state.Id, ex.GetType().Name);
+            return (null, true, BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable"));
+        }
+    }
+
+    internal static bool HasProgressEvents(WorkflowState state)
+        => DesktopEventLedger.ReadEvents(state).Any(e =>
+            (e.Kind == DesktopRunEventKinds.StageChanged && e.FromStage is not null)
+            || e.Kind is
+                DesktopRunEventKinds.ActionOutcome
+                or DesktopRunEventKinds.Resumed
+                or DesktopRunEventKinds.HumanWaitExpired
+                or DesktopRunEventKinds.RetryScheduled
+                or DesktopRunEventKinds.RetryReady
+                or DesktopRunEventKinds.RetryExhausted
+                or DesktopRunEventKinds.Cancelled
+                or DesktopRunEventKinds.ParkedExpired
+                or DesktopRunEventKinds.RunFinished);
+
+    /// <summary>
+    /// Replaces an instance ONLY when the start record is <c>creating</c>, its directive is absent,
+    /// and it has no accepted stored claim, no progress events, and no child instances.
+    /// </summary>
+    private async Task<bool> CanReplaceHalfMadeAsync(StartLedgerRecord? record, WorkflowState fresh, CancellationToken ct)
+    {
+        if (_startLedger is not null && record is not { State: StartLedgerState.Creating })
+            return false;
+        if (!IsHalfMade(fresh))
+            return false;
+        if (WorkflowRunClaimContext.CurrentLeaseFor(fresh.Id) is { PreviousClaimedBookmarkId.Length: > 0 })
+            return false;
+        if (HasProgressEvents(fresh))
+            return false;
+        var children = await ChildrenOfAsync(new[] { fresh.Id }, ct).ConfigureAwait(false);
+        return children.Count == 0;
+    }
+
+    private bool HasNoReadableDirective(WorkflowState state)
+        => state.Status == WorkflowStatus.Running
+           && (IsHalfMade(state) || UnreadablePending(state, "start") is not null);
+
+    /// <summary>
+    /// Walks all descendants of <paramref name="parent"/> in strict parent -> child lock order,
+    /// checking ownership/engine/readability guards and finishing any pending stored claims before
+    /// START decides whether the run is still at its first directive.
+    /// </summary>
+    private async Task<(bool AnyProgressed, bool Failed)> ReconcileDescendantsForStartAsync(
+        WorkflowState parent, CancellationToken ct)
+    {
+        var childIdSet = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var child in await ChildrenOfAsync(new[] { parent.Id }, ct).ConfigureAwait(false))
+            childIdSet.Add(child.Id);
+        if (DirectiveOf(parent)?.ChildInstanceIds is { Count: > 0 } listed)
+        {
+            foreach (var cid in listed)
+                if (!string.IsNullOrEmpty(cid)) childIdSet.Add(cid);
+        }
+
+        if (childIdSet.Count == 0)
+            return (false, false);
+
+        var anyProgressed = false;
+        foreach (var childId in childIdSet)
+        {
+            try
+            {
+                var (progressed, failed) = await WithInstanceLockAsync(childId, ct, async childCt =>
+                {
+                    IWorkflowClient childClient;
+                    WorkflowState childState;
+                    try
+                    {
+                        childClient = await _runtime.CreateClientAsync(childId, childCt).ConfigureAwait(false);
+                        childState = await childClient.ExportStateAsync(childCt).ConfigureAwait(false);
+                    }
+                    catch (WorkflowInstanceNotFoundException)
+                    {
+                        return (true, false);
+                    }
+
+                    if (childState.Status == WorkflowStatus.Finished)
+                        return (true, false);
+
+                    // Check ownership, engine version, and readability before mutating or classifying.
+                    if (NeedsNewerCell(childState) is not null
+                        || UnreadablePending(childState, "start") is not null
+                        || !IsRunOf(childState, _options.Pool)
+                        || !string.Equals(PropString(childState, PropPool), PropString(parent, PropPool), StringComparison.Ordinal)
+                        || !string.Equals(PropString(childState, PropTenant), PropString(parent, PropTenant), StringComparison.Ordinal)
+                        || !string.Equals(PropString(childState, PropSeat) ?? string.Empty, PropString(parent, PropSeat) ?? string.Empty, StringComparison.Ordinal)
+                        || !string.Equals(PropString(childState, PropParentInstance), parent.Id, StringComparison.Ordinal))
+                        return (false, true);
+
+                    var (claimedChild, claimWasPending, claimErr) = await TryFinishStoredClaimOrFailAsync(childClient, childState, childCt)
+                        .ConfigureAwait(false);
+                    if (claimErr is not null)
+                        return (false, true);
+                    childState = claimedChild!;
+
+                    var childProgressed = claimWasPending
+                        || childState.Status == WorkflowStatus.Finished
+                        || HasProgressEvents(childState);
+
+                    if (!childProgressed)
+                    {
+                        var childDir = DirectiveOf(childState);
+                        if (childDir?.BookmarkId is { Length: > 0 } cBm
+                            && !childState.Bookmarks.Any(b => string.Equals(b.Id, cBm, StringComparison.Ordinal)))
+                        {
+                            childProgressed = true;
+                        }
+                    }
+
+                    var (subProgressed, subFailed) = await ReconcileDescendantsForStartAsync(childState, childCt)
+                        .ConfigureAwait(false);
+                    if (subFailed)
+                        return (false, true);
+
+                    return (childProgressed || subProgressed, false);
+                }).ConfigureAwait(false);
+
+                if (failed) return (false, true);
+                if (progressed) anyProgressed = true;
+            }
+            catch (Exception ex) when (ex is TimeoutException or RunClaimLostException)
+            {
+                _logger.LogWarning("Brain cell could not lock child {ChildId} during start replay ({Error}); returning 503",
+                    childId, ex.GetType().Name);
+                return (false, true);
+            }
+        }
+
+        return (anyProgressed, false);
+    }
+
+    private static bool IsStillAtFirstDirective(WorkflowState state, string? firstBookmarkId, bool descendantsProgressed)
+    {
+        if (descendantsProgressed
+            || string.IsNullOrEmpty(firstBookmarkId)
+            || state.Status != WorkflowStatus.Running
+            || state.SubStatus != WorkflowSubStatus.Suspended)
+            return false;
+        var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
+        if (directive is null || !string.Equals(directive.BookmarkId, firstBookmarkId, StringComparison.Ordinal))
+            return false;
+        if (directive.Kind == DesktopDirectiveKinds.RetryWait)
+            return false;
+        // Never hand out a directive whose bookmark a started cancel or claim already removed.
+        return state.Bookmarks.Any(b => string.Equals(b.Id, firstBookmarkId, StringComparison.Ordinal));
+    }
+
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> HandleKnownStartAsync(
+        StartLedgerRecord initialRecord,
+        InternalCellStartRequest request,
+        string definitionId,
+        bool hasStartHash,
+        bool enforceDeviceOwner,
+        bool isStartOnce,
+        CancellationToken ct)
+    {
+        if (ClassifyKnownRecord(initialRecord, request, hasStartHash) is { } early)
+            return early;
+
+        var createClaim = initialRecord.State == StartLedgerState.Creating;
+        return await WithInstanceLockResultAsync(
+            initialRecord.InstanceId,
+            ct,
+            lockCt => HandleKnownLockedAsync(initialRecord, request, definitionId, hasStartHash, enforceDeviceOwner, isStartOnce, lockCt),
+            createClaimIfMissing: createClaim).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs under the start lock and <c>workflow-instance:{instanceId}</c>. Always re-reads the
+    /// start ledger record after taking the instance lock and checks in order:
+    /// seat -> hash -> ended -> device -> unfinished start -> accepted receipts -> capability -> first directive.
+    /// </summary>
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> HandleKnownLockedAsync(
+        StartLedgerRecord initialRecord,
+        InternalCellStartRequest request,
+        string definitionId,
+        bool hasStartHash,
+        bool enforceDeviceOwner,
+        bool isStartOnce,
+        CancellationToken lockCt)
+    {
+        var poolWire = _options.Pool.ToWire();
+        var record = _startLedger is not null
+            ? await _startLedger.FindAsync(poolWire, request.Caller.TenantId, request.RunId, lockCt).ConfigureAwait(false)
+            : initialRecord;
+        if (record is null)
+            return await RecordMissingResultAsync(request.Caller, lockCt).ConfigureAwait(false);
+
+        // Steps 1-3: seat, hash, ended (in ledger).
+        if (ClassifyKnownRecord(record, request, hasStartHash) is { } classified)
+            return classified;
+
+        var existingRow = await _instances.FindAsync(new WorkflowInstanceFilter { Id = record.InstanceId }, lockCt)
+            .ConfigureAwait(false);
+
+        // Step 3 (ended): missing instance after creation or finished instance beats device check.
+        if (existingRow is null && record.State != StartLedgerState.Creating)
+        {
+            await TryMarkEndedBestEffortAsync(_startLedger, new[] { record.InstanceId }, _logger, lockCt)
+                .ConfigureAwait(false);
+            return WithReplayMetadata(
+                BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished"),
+                hasStartHash, repeated: true, record.StartDevice);
+        }
+
+        if (existingRow is not null && existingRow.Status == WorkflowStatus.Finished)
+        {
+            await MarkRootEndedIfFinishedAsync(existingRow.WorkflowState, lockCt).ConfigureAwait(false);
+            await ResendEndEventsAsync(existingRow.WorkflowState, lockCt).ConfigureAwait(false);
+            if (hasStartHash)
+            {
+                return WithReplayMetadata(
+                    BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished"),
+                    hasStartHash: true, repeated: true, record.StartDevice);
+            }
+            var finishedClient = await _runtime.CreateClientAsync(record.InstanceId, lockCt).ConfigureAwait(false);
+            return await RespondAlreadyLockedAsync(finishedClient, existingRow.WorkflowState, lockCt, IsTempRetryEnabled(existingRow.WorkflowState, request.Capabilities))
+                .ConfigureAwait(false);
+        }
+
+        // Step 4 (device): another device tag than the record -> 409 run_owned_by_other_device with run_id.
+        // Exception: 'creating' without handed-out work lets the caller become owner.
+        if (CheckDeviceOwnership(record, request, enforceDeviceOwner) is { } foreignDevice)
+            return foreignDevice;
+
+        // Step 5 (unfinished start): 'creating' without an instance row -> create under same id.
+        if (existingRow is null)
+        {
+            var prepared = await PrepareNewStartAsync(request, definitionId, record.DefinitionVersionId, isStartOnce, lockCt)
+                .ConfigureAwait(false);
+            if (prepared.Error is not null) return prepared.Error;
+            return await CreateAndFinalizeLockedAsync(
+                record.InstanceId, prepared, request, hasStartHash, enforceDeviceOwner, isStartOnce,
+                recordStartDevice: record.StartDevice, lockCt)
+                .ConfigureAwait(false);
+        }
+
+        if (!hasStartHash && !string.Equals(existingRow.DefinitionId, definitionId, StringComparison.Ordinal))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
+
+        var client = await _runtime.CreateClientAsync(record.InstanceId, lockCt).ConfigureAwait(false);
+        var fresh = await client.ExportStateAsync(lockCt).ConfigureAwait(false);
+
+        if (HasNoReadableDirective(fresh))
+        {
+            if (await CanReplaceHalfMadeAsync(record, fresh, lockCt).ConfigureAwait(false))
+            {
+                if (CheckReplayCapabilities(fresh, request.Capabilities, request.ProtocolVersion) is { } replaceCapErr)
+                    return replaceCapErr;
+
+                var admittedVer = !string.IsNullOrEmpty(existingRow.DefinitionVersionId)
+                    ? existingRow.DefinitionVersionId
+                    : record.DefinitionVersionId;
+                var prepared = await PrepareNewStartAsync(
+                    request, definitionId, admittedVer, isStartOnce, lockCt, preservedProperties: fresh.Properties).ConfigureAwait(false);
+                if (prepared.Error is not null) return prepared.Error;
+
+                using (WorkflowStartLedgerContext.SuppressEndOnDelete())
+                {
+                    await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = record.InstanceId }, lockCt)
+                        .ConfigureAwait(false);
+                    await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = record.InstanceId }, lockCt)
+                        .ConfigureAwait(false);
+                }
+
+                return await CreateAndFinalizeLockedAsync(
+                    record.InstanceId, prepared, request, hasStartHash, enforceDeviceOwner, isStartOnce,
+                    recordStartDevice: record.StartDevice, lockCt)
+                    .ConfigureAwait(false);
+            }
+
+            // Not replaceable (already created, or has claim/progress/child, or corrupt directive): keep untouched and return 503.
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+        }
+
+        // Step 6 (accepted receipts): finish any accepted stored claim on root AND all descendants (parent -> child).
+        var (claimedState, rootClaimWasPending, claimErr) = await TryFinishStoredClaimOrFailAsync(client, fresh, lockCt)
+            .ConfigureAwait(false);
+        if (claimErr is not null) return claimErr;
+        fresh = claimedState!;
+
+        var (descendantsProgressed, descendantFailed) = await ReconcileDescendantsForStartAsync(fresh, lockCt)
+            .ConfigureAwait(false);
+        if (descendantFailed)
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+
+        if (fresh.Status == WorkflowStatus.Finished)
+        {
+            await MarkRootEndedIfFinishedAsync(fresh, lockCt).ConfigureAwait(false);
+            await ResendEndEventsAsync(fresh, lockCt).ConfigureAwait(false);
+            if (hasStartHash)
+            {
+                return WithReplayMetadata(
+                    BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished"),
+                    hasStartHash: true, repeated: true, record.StartDevice);
+            }
+            return await RespondAlreadyLockedAsync(client, fresh, lockCt, IsTempRetryEnabled(fresh, request.Capabilities))
+                .ConfigureAwait(false);
+        }
+
+        // Step 7 (capability): a caller lacking a capability the run needs gets 422 and changes nothing.
+        if (CheckReplayCapabilities(fresh, request.Capabilities, request.ProtocolVersion) is { } capError)
+            return capError;
+
+        // Legacy caller without start_hash: replay current directive after finishing root & child claims.
+        if (!hasStartHash)
+        {
+            if (DirectiveOf(fresh)?.BookmarkId is { Length: > 0 } legacyBm
+                && !fresh.Bookmarks.Any(b => string.Equals(b.Id, legacyBm, StringComparison.Ordinal)))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+
+            if (LostBy(fresh, request.Capabilities ?? new()) is var legacyLost and not LostSupport.Nothing)
+                fresh = (await EndDisputesAsync(fresh.Id, legacyLost, lockCt).ConfigureAwait(false)).State;
+
+            var legacyAnswer = await RespondAlreadyLockedAsync(client, fresh, lockCt, IsTempRetryEnabled(fresh, request.Capabilities))
+                .ConfigureAwait(false);
+            if (legacyAnswer.Ok && record.State == StartLedgerState.Creating && _startLedger is not null)
+            {
+                var moved = await _startLedger.TryMarkCreatedAsync(
+                    poolWire, request.Caller.TenantId, request.RunId, fresh.Id, legacyAnswer.Value!.BookmarkToken, lockCt)
+                    .ConfigureAwait(false);
+                if (!moved)
+                    return await ResolveFailedMarkCreatedAsync(
+                        fresh.Id, createdInstanceHere: false, request, hasStartHash: false, enforceDeviceOwner, isStartOnce, lockCt).ConfigureAwait(false);
+            }
+            await MarkRootEndedIfFinishedAsync(fresh, lockCt).ConfigureAwait(false);
+            return legacyAnswer;
+        }
+
+        // Step 8 (first directive): finalize an interrupted 'creating' start or check first directive on 'created'.
+        if (record.State == StartLedgerState.Creating)
+        {
+            if (rootClaimWasPending || descendantsProgressed || HasProgressEvents(fresh))
+            {
+                if (enforceDeviceOwner && !string.IsNullOrEmpty(record.StartDevice)
+                    && !string.Equals(record.StartDevice, request.StartDevice, StringComparison.Ordinal))
+                {
+                    return BrainCellResult<InternalCellDirectiveResponse>.RunOwnedByOtherDevice(request.RunId);
+                }
+
+                if (_startLedger is not null)
+                {
+                    var moved = await _startLedger.TryMarkCreatedAsync(
+                        poolWire, request.Caller.TenantId, request.RunId, fresh.Id, firstBookmarkId: null, lockCt)
+                        .ConfigureAwait(false);
+                    if (!moved)
+                    {
+                        var cur = await _startLedger.FindAsync(poolWire, request.Caller.TenantId, request.RunId, lockCt)
+                            .ConfigureAwait(false);
+                        if (cur is not null && ClassifyKnownRecord(cur, request, hasStartHash: true) is { } curClass)
+                            return curClass;
+                        if (cur is not null && CheckDeviceOwnership(cur, request, enforceDeviceOwner) is { } curDev)
+                            return curDev;
+                    }
+                }
+                return WithReplayMetadata(
+                    BrainCellResult<InternalCellDirectiveResponse>.RunAlreadyAdvanced(record.StartDevice),
+                    hasStartHash: true, repeated: true, record.StartDevice);
+            }
+
+            // Previous attempt stored a usable first directive before stopping prior to marking 'created'.
+            // Nothing was handed out yet: the caller becomes the owner, and record + stored context align.
+            if (DirectiveOf(fresh)?.BookmarkId is { Length: > 0 } creatingBm
+                && !fresh.Bookmarks.Any(b => string.Equals(b.Id, creatingBm, StringComparison.Ordinal)))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+
+            var finishingDevice = request.StartDevice ?? record.StartDevice;
+            if (request.RunContext is not null
+                && !string.Equals(finishingDevice, record.StartDevice, StringComparison.Ordinal))
+            {
+                fresh.Properties[PropRunContext] = RunContextRules.Serialize(request.RunContext);
+                await client.ImportStateAsync(fresh, lockCt).ConfigureAwait(false);
+            }
+
+            if (LostBy(fresh, request.Capabilities ?? new()) is var lostCreating and not LostSupport.Nothing)
+                fresh = (await EndDisputesAsync(fresh.Id, lostCreating, lockCt).ConfigureAwait(false)).State;
+            var answer = await RespondAlreadyLockedAsync(client, fresh, lockCt, IsTempRetryEnabled(fresh, request.Capabilities))
+                .ConfigureAwait(false);
+            if (!answer.Ok) return answer;
+            var after = await client.ExportStateAsync(lockCt).ConfigureAwait(false);
+            var runCaps = record.Capabilities ?? ExtractCapabilitiesFromState(after);
+            var runProto = record.ProtocolVersion ?? PropString(after, PropProtocolVersion) ?? BrainCellProtocolVersion.V1;
+            var movedToCreated = _startLedger is null
+                || await _startLedger.TryMarkCreatedAsync(
+                    poolWire, request.Caller.TenantId, request.RunId, after.Id, answer.Value!.BookmarkToken, lockCt,
+                    startDevice: finishingDevice, capabilities: runCaps, protocolVersion: runProto)
+                    .ConfigureAwait(false);
+            if (!movedToCreated)
+                return await ResolveFailedMarkCreatedAsync(
+                    after.Id, createdInstanceHere: false, request, hasStartHash: true, enforceDeviceOwner, isStartOnce, lockCt).ConfigureAwait(false);
+            if (after.Status == WorkflowStatus.Finished)
+                await MarkRootEndedIfFinishedAsync(after, lockCt).ConfigureAwait(false);
+            return WithReplayMetadata(answer, hasStartHash: true, repeated: false, finishingDevice, runCaps, runProto, record.OwnerSince, after);
+        }
+
+        // 'created': still at its first directive -> 200 (repeated: true); moved on -> 409 run_already_advanced.
+        if (rootClaimWasPending || !IsStillAtFirstDirective(fresh, record.FirstBookmarkId, descendantsProgressed))
+        {
+            return WithReplayMetadata(
+                BrainCellResult<InternalCellDirectiveResponse>.RunAlreadyAdvanced(record.StartDevice),
+                hasStartHash: true, repeated: true, record.StartDevice);
+        }
+
+        if (LostBy(fresh, request.Capabilities ?? new()) is var lost and not LostSupport.Nothing)
+            fresh = (await EndDisputesAsync(fresh.Id, lost, lockCt).ConfigureAwait(false)).State;
+
+        var replay = await RespondAlreadyLockedAsync(client, fresh, lockCt, IsTempRetryEnabled(fresh, request.Capabilities))
+            .ConfigureAwait(false);
+        return WithReplayMetadata(
+            replay, hasStartHash: true, repeated: true, record.StartDevice,
+            record.Capabilities, record.ProtocolVersion, record.OwnerSince, fresh);
+    }
+
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> HandleLegacyExistingStartAsync(
+        WorkflowInstance existing, InternalCellStartRequest request, string definitionId,
+        bool hasStartHash, bool enforceDeviceOwner, bool isStartOnce, CancellationToken ct)
+    {
+        if (!string.Equals(PropString(existing.WorkflowState, PropSeat), request.Caller.SeatId, StringComparison.Ordinal)
+            || (!hasStartHash && !string.Equals(existing.DefinitionId, definitionId, StringComparison.Ordinal)))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
+
+        var poolWire = _options.Pool.ToWire();
+        return await WithInstanceLockResultAsync(existing.Id, ct, async lockCt =>
+        {
+            // Re-read the ledger after taking the instance lock: another caller or sweep may have adopted or ended it.
+            if (_startLedger is not null)
+            {
+                var alreadyAdopted = await _startLedger.FindAsync(poolWire, request.Caller.TenantId, request.RunId, lockCt)
+                    .ConfigureAwait(false);
+                if (alreadyAdopted is not null)
+                    return await HandleKnownLockedAsync(alreadyAdopted, request, definitionId, hasStartHash, enforceDeviceOwner, isStartOnce, lockCt)
+                        .ConfigureAwait(false);
+            }
+
+            var freshRow = await _instances.FindAsync(new WorkflowInstanceFilter { Id = existing.Id }, lockCt)
+                .ConfigureAwait(false);
+            if (freshRow is null)
+            {
+                if (_startLedger is not null)
+                {
+                    await _startLedger.AdoptOrMarkEndedAsync(
+                        poolWire, request.Caller.TenantId, request.RunId, request.Caller.SeatId,
+                        existing.Id, existing.CreatedAt, existing.DefinitionVersionId, lockCt).ConfigureAwait(false);
+                }
+                return WithReplayMetadata(
+                    BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished"),
+                    hasStartHash, repeated: true, startDevice: null);
+            }
+
+            // Adopt pre-ledger run into the ledger (start_hash = null, preserving CreatedAt) and classify uniformly.
+            if (_startLedger is not null)
+            {
+                var (adoptState, adoptFirstBm) = WorkflowStartLedgerAdoption.ClassifyForAdoption(freshRow.WorkflowState);
+                var adopted = await _startLedger.TryAdoptAsync(
+                    poolWire, request.Caller.TenantId, request.RunId, request.Caller.SeatId,
+                    freshRow.Id, adoptFirstBm, adoptState, freshRow.CreatedAt, freshRow.DefinitionVersionId, lockCt,
+                    capabilities: ExtractCapabilitiesFromState(freshRow.WorkflowState),
+                    protocolVersion: PropString(freshRow.WorkflowState, PropProtocolVersion))
+                    .ConfigureAwait(false);
+                return await HandleKnownLockedAsync(adopted, request, definitionId, hasStartHash, enforceDeviceOwner, isStartOnce, lockCt)
+                    .ConfigureAwait(false);
+            }
+
+            if (CheckReplayCapabilities(freshRow.WorkflowState, request.Capabilities, request.ProtocolVersion) is { } capError)
+                return capError;
+
+            var client = await _runtime.CreateClientAsync(existing.Id, lockCt).ConfigureAwait(false);
+            var fresh = await client.ExportStateAsync(lockCt).ConfigureAwait(false);
+            if (HasNoReadableDirective(fresh))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+
+            var (claimedState, _, claimErr) = await TryFinishStoredClaimOrFailAsync(client, fresh, lockCt).ConfigureAwait(false);
+            if (claimErr is not null) return claimErr;
+            fresh = claimedState!;
+
+            var (_, descendantFailed) = await ReconcileDescendantsForStartAsync(fresh, lockCt).ConfigureAwait(false);
+            if (descendantFailed)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+
+            await ResendEndEventsAsync(fresh, lockCt).ConfigureAwait(false);
+            if (LostBy(fresh, request.Capabilities ?? new()) is var lost and not LostSupport.Nothing)
+                fresh = (await EndDisputesAsync(fresh.Id, lost, lockCt).ConfigureAwait(false)).State;
+
+            _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
+                request.RunId, fresh.Id);
+            return await RespondAlreadyLockedAsync(client, fresh, lockCt, IsTempRetryEnabled(fresh, request.Capabilities))
+                .ConfigureAwait(false);
+        }, createClaimIfMissing: false).ConfigureAwait(false);
+    }
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> CreateAndFinalizeStartAsync(
+        string instanceId,
+        PreparedStart prepared,
+        InternalCellStartRequest request,
+        bool hasStartHash,
+        bool enforceDeviceOwner,
+        bool isStartOnce,
+        string? recordStartDevice,
+        CancellationToken ct)
+        => WithInstanceLockResultAsync(
+            instanceId,
+            ct,
+            lockCt => CreateAndFinalizeLockedAsync(
+                instanceId, prepared, request, hasStartHash, enforceDeviceOwner, isStartOnce, recordStartDevice, lockCt),
+            createClaimIfMissing: true);
+
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> CreateAndFinalizeLockedAsync(
+        string instanceId,
+        PreparedStart prepared,
+        InternalCellStartRequest request,
+        bool hasStartHash,
+        bool enforceDeviceOwner,
+        bool isStartOnce,
+        string? recordStartDevice,
+        CancellationToken lockCt)
+    {
+        var poolWire = _options.Pool.ToWire();
+
+        // Always re-read the ledger after taking the instance lock: only create/replace while 'creating'.
+        StartLedgerRecord? record = null;
+        if (_startLedger is not null)
+        {
+            record = await _startLedger.FindAsync(poolWire, request.Caller.TenantId, request.RunId, lockCt)
+                .ConfigureAwait(false);
+            if (record is null)
+                return await RecordMissingResultAsync(request.Caller, lockCt).ConfigureAwait(false);
+            if (ClassifyKnownRecord(record, request, hasStartHash) is { } early)
+                return early;
+            if (record.State != StartLedgerState.Creating)
+            {
+                return await HandleKnownLockedAsync(
+                    record, request, RootWorkflows.GetValueOrDefault(request.WorkflowId, request.WorkflowId),
+                    hasStartHash, enforceDeviceOwner, isStartOnce, lockCt).ConfigureAwait(false);
+            }
+            recordStartDevice = record.StartDevice;
+        }
+
+        IWorkflowClient client;
+        WorkflowState state;
+        var createdInstanceHere = false;
+        var effectiveStartDevice = request.StartDevice ?? recordStartDevice;
+        var effectiveDefVer = prepared.DefinitionVersionId;
+        var effectiveCaps = prepared.Capabilities;
+        var effectiveProto = prepared.ProtocolVersion;
+
+        // Re-check inside the instance lock: if another cell already committed this deterministic id
+        // (for example, a late INSERT committed before we acquired the lock), reuse it instead of
+        // creating a duplicate.
+        var already = await _instances.FindAsync(new WorkflowInstanceFilter { Id = instanceId }, lockCt)
+            .ConfigureAwait(false);
+        if (already is not null && !HasNoReadableDirective(already.WorkflowState))
+        {
+            client = await _runtime.CreateClientAsync(instanceId, lockCt).ConfigureAwait(false);
+            state = await client.ExportStateAsync(lockCt).ConfigureAwait(false);
+            // Existing instance keeps its stored context device (so record keeps original StartDevice).
+            effectiveStartDevice = recordStartDevice;
+            effectiveDefVer = !string.IsNullOrEmpty(already.DefinitionVersionId) ? already.DefinitionVersionId : record?.DefinitionVersionId ?? effectiveDefVer;
+            effectiveCaps = record?.Capabilities ?? ExtractCapabilitiesFromState(state);
+            effectiveProto = record?.ProtocolVersion ?? PropString(state, PropProtocolVersion) ?? effectiveProto;
+        }
+        else
+        {
+            if (already is not null)
+            {
+                if (!await CanReplaceHalfMadeAsync(record, already.WorkflowState, lockCt).ConfigureAwait(false))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+
+                using (WorkflowStartLedgerContext.SuppressEndOnDelete())
+                {
+                    await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = instanceId }, lockCt)
+                        .ConfigureAwait(false);
+                    await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = instanceId }, lockCt)
+                        .ConfigureAwait(false);
+                }
+            }
+
+            // Persist finishing device / re-admitted definition version / capabilities into the 'creating' record before saving.
+            if (_startLedger is not null && record is not null
+                && (!string.Equals(record.StartDevice, effectiveStartDevice, StringComparison.Ordinal)
+                    || !string.Equals(record.DefinitionVersionId, effectiveDefVer, StringComparison.Ordinal)
+                    || !string.Equals(record.ProtocolVersion, effectiveProto, StringComparison.Ordinal)))
+            {
+                var stillCreating = await _startLedger.TryUpdateCreatingAsync(
+                    poolWire, request.Caller.TenantId, request.RunId, effectiveStartDevice, effectiveDefVer, lockCt,
+                    capabilities: effectiveCaps, protocolVersion: effectiveProto)
+                    .ConfigureAwait(false);
+                if (!stillCreating)
+                {
+                    return await ResolveFailedMarkCreatedAsync(
+                        instanceId, createdInstanceHere: false, request, hasStartHash, enforceDeviceOwner, isStartOnce, lockCt).ConfigureAwait(false);
+                }
+            }
+
+            client = await _runtime.CreateClientAsync(instanceId, lockCt).ConfigureAwait(false);
+            try
+            {
+                await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+                {
+                    WorkflowDefinitionHandle = prepared.Handle,
+                    CorrelationId = request.RunId,
+                    Input = prepared.Input,
+                    Properties = prepared.Properties,
+                }, lockCt).ConfigureAwait(false);
+                createdInstanceHere = true;
+            }
+            catch (Exception ex) when (IsUniqueViolation(ex))
+            {
+                // A late INSERT of an earlier attempt committed under the same deterministic primary key.
+                // Read that winning row and proceed with it instead of failing or duplicating.
+                _logger.LogInformation("Brain cell start hit primary-key conflict on {InstanceId}; reading winning row", instanceId);
+                effectiveStartDevice = recordStartDevice;
+            }
+
+            state = await client.ExportStateAsync(lockCt).ConfigureAwait(false);
+        }
+
+        _logger.LogDebug(
+            "Brain cell started {WorkflowId} instance {InstanceId} for run {RunId}",
+            request.WorkflowId, state.Id, request.RunId);
+
+        // If the workflow already completed on start, transition creating -> created BEFORE
+        // RespondAlreadyLockedAsync marks it ended so the state machine always follows
+        // creating -> created -> ended and this first call gets repeated=false.
+        bool? preMovedToCreated = null;
+        if (state.Status == WorkflowStatus.Finished && _startLedger is not null)
+        {
+            preMovedToCreated = await _startLedger.TryMarkCreatedAsync(
+                poolWire, request.Caller.TenantId, request.RunId, state.Id, firstBookmarkId: null, lockCt,
+                startDevice: effectiveStartDevice, definitionVersionId: effectiveDefVer,
+                capabilities: effectiveCaps, protocolVersion: effectiveProto)
+                .ConfigureAwait(false);
+            if (!preMovedToCreated.Value)
+            {
+                return await ResolveFailedMarkCreatedAsync(
+                    state.Id, createdInstanceHere, request, hasStartHash, enforceDeviceOwner, isStartOnce, lockCt).ConfigureAwait(false);
+            }
+        }
+
+        var response = await RespondAlreadyLockedAsync(client, state, lockCt, IsTempRetryEnabled(state, request.Capabilities))
+            .ConfigureAwait(false);
+        var startDecisionAllowed = !response.Ok
+            || response.Value!.Decision is InternalCellDecision.Execute
+            || (request.WorkflowId == DesktopTriagePolicy.WorkflowId
+                && response.Value.Decision is InternalCellDecision.Complete)
+            || (prepared.IsCatalog
+                && response.Value.Decision is InternalCellDecision.AwaitHuman or InternalCellDecision.Complete
+                    or InternalCellDecision.SpawnSubWorkflows)
+            || (prepared.FullV3Active && response.Value.Decision is InternalCellDecision.AwaitHuman
+                or InternalCellDecision.Halt or InternalCellDecision.Complete);
+        if (!startDecisionAllowed)
+        {
+            _logger.LogError("Brain cell start of {WorkflowId} did not suspend on a first step", request.WorkflowId);
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(500, "start_without_step");
+        }
+
+        if (response.Ok)
+        {
+            var after = await client.ExportStateAsync(lockCt).ConfigureAwait(false);
+            var firstBm = after.Status == WorkflowStatus.Finished ? null : response.Value!.BookmarkToken;
+            var movedToCreated = preMovedToCreated ?? (_startLedger is null
+                || await _startLedger.TryMarkCreatedAsync(
+                    poolWire, request.Caller.TenantId, request.RunId, after.Id, firstBm, lockCt,
+                    startDevice: effectiveStartDevice, definitionVersionId: effectiveDefVer,
+                    capabilities: effectiveCaps, protocolVersion: effectiveProto)
+                    .ConfigureAwait(false));
+            if (!movedToCreated)
+            {
+                return await ResolveFailedMarkCreatedAsync(
+                    after.Id, createdInstanceHere, request, hasStartHash, enforceDeviceOwner, isStartOnce, lockCt).ConfigureAwait(false);
+            }
+            if (after.Status == WorkflowStatus.Finished)
+                await MarkRootEndedIfFinishedAsync(after, lockCt).ConfigureAwait(false);
+            return WithReplayMetadata(
+                response, hasStartHash, repeated: false, effectiveStartDevice,
+                effectiveCaps, effectiveProto, record?.OwnerSince ?? 0, after);
+        }
+        return response;
+    }
+
+    /// <summary>
+    /// Handles a failed <c>creating -> created</c> transition: never answers 200 blindly.
+    /// If the record is now gone (seat erased) or <c>ended</c>, removes any instance just created
+    /// by this call and answers from the current state. If another cell already moved it to
+    /// <c>created</c>, classifies from the winning record and instance state.
+    /// </summary>
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> ResolveFailedMarkCreatedAsync(
+        string instanceId,
+        bool createdInstanceHere,
+        InternalCellStartRequest request,
+        bool hasStartHash,
+        bool enforceDeviceOwner,
+        bool isStartOnce,
+        CancellationToken lockCt)
+    {
+        if (_startLedger is null)
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+
+        var current = await _startLedger.FindAsync(_options.Pool.ToWire(), request.Caller.TenantId, request.RunId, lockCt)
+            .ConfigureAwait(false);
+        if (current is null)
+        {
+            if (createdInstanceHere)
+                await DeleteOrphanCreatedInstanceBestEffortAsync(instanceId, lockCt).ConfigureAwait(false);
+            return await RecordMissingResultAsync(request.Caller, lockCt).ConfigureAwait(false);
+        }
+
+        if (current.State == StartLedgerState.Ended)
+        {
+            if (createdInstanceHere)
+                await DeleteOrphanCreatedInstanceBestEffortAsync(instanceId, lockCt).ConfigureAwait(false);
+
+            if (ClassifyKnownRecord(current, request, hasStartHash) is { } endedResult)
+                return endedResult;
+            return WithReplayMetadata(
+                BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished"),
+                hasStartHash, repeated: true, current.StartDevice);
+        }
+
+        // Another cell won creating -> created: classify from the winning record and instance.
+        return await HandleKnownLockedAsync(
+            current, request, RootWorkflows.GetValueOrDefault(request.WorkflowId, request.WorkflowId),
+            hasStartHash, enforceDeviceOwner, isStartOnce, lockCt).ConfigureAwait(false);
+    }
+
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> RecordMissingResultAsync(
+        InternalCaller caller, CancellationToken ct)
+    {
+        if (_seatEraseMark is not null && !string.IsNullOrEmpty(caller.SeatId)
+            && await _seatEraseMark.IsSeatErasedAsync(_options.Pool.ToWire(), caller.TenantId, caller.SeatId, ct)
+                .ConfigureAwait(false))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, SeatErasedError);
+        return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+    }
+
+    private async Task DeleteOrphanCreatedInstanceBestEffortAsync(string instanceId, CancellationToken ct)
+    {
+        try
+        {
+            await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = instanceId }, ct)
+                .ConfigureAwait(false);
+            await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = instanceId }, ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Could not remove orphaned instance {InstanceId} after creating -> created failed ({Error})",
+                instanceId, ex.GetType().Name);
+        }
+    }
+
+    /// <summary>Builds the start response while the caller already holds <c>workflow-instance:{state.Id}</c>.</summary>
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> RespondAlreadyLockedAsync(
+        IWorkflowClient client, WorkflowState state, CancellationToken lockCt, bool tempRetryOn = false)
+    {
+        var response = await RespondAsync(client, state, lockCt, tempRetryOn).ConfigureAwait(false);
         if (response.Value is { } answer)
         {
             if (PropString(state, PropDeliversChanges) is { } delivers) answer.DeliversChanges = delivers == "true";
@@ -740,10 +2020,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     // ── what a client may start: shared by a start and the catalog ──────
 
-    private BrainCellResult<InternalCellDirectiveResponse> NotStartableHere()
-        => _options.Pool == CellPool.Desktop
+    private BrainCellResult<InternalCellDirectiveResponse> NotStartableHere(bool isStartOnce, string workflowId, BrainFlowSet? flows)
+    {
+        if (isStartOnce)
+        {
+            var isKnownFlow = BrainCellFlowRegistry.IsCodedRoot(workflowId)
+                || (flows is not null && flows.Index.FlowIds.Contains(workflowId));
+            if (!isKnownFlow || _options.Pool != CellPool.Desktop)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "workflow_not_found");
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "CELL.UNSUPPORTED_IN_POOL");
+        }
+        return _options.Pool == CellPool.Desktop
             ? BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "CELL.UNSUPPORTED_IN_POOL")
             : BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_workflow");
+    }
 
     /// <summary>Desktop-only flows belong to a Desktop thread: they need its run context and protocol v2 or later.</summary>
     /// <param name="file">The version that starts; null before it is known, which only a coded root can do without.</param>
@@ -1006,6 +2296,33 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     // ── next-step ───────────────────────────────────────────────────────
 
+    private async Task<bool> IsOwnerSinceStalePreCheckAsync(
+        string tenantId, string runId, long? requestOwnerSince, CancellationToken ct)
+    {
+        if (requestOwnerSince is null || _startLedger is null || string.IsNullOrEmpty(tenantId) || string.IsNullOrEmpty(runId))
+            return false;
+        var record = await _startLedger.FindAsync(_options.Pool.ToWire(), tenantId, runId, ct).ConfigureAwait(false);
+        return record is not null && requestOwnerSince.Value < record.OwnerSince;
+    }
+
+    /// <summary>
+    /// Enforces monotonic ownership on next-step, respond, and cancel-by-token under the
+    /// instance lock before any new claim is written. For children, reads the root's start record.
+    /// </summary>
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>?> CheckOwnerSinceAsync(
+        WorkflowState state, long? requestOwnerSince, CancellationToken ct)
+    {
+        if (requestOwnerSince is null || _startLedger is null) return null;
+        var pool = PropString(state, PropPool) ?? _options.Pool.ToWire();
+        var tenant = PropString(state, PropTenant);
+        var runId = PropString(state, PropRunId) ?? state.CorrelationId;
+        if (string.IsNullOrEmpty(tenant) || string.IsNullOrEmpty(runId)) return null;
+        var record = await _startLedger.FindAsync(pool, tenant, runId, ct).ConfigureAwait(false);
+        if (record is not null && requestOwnerSince.Value < record.OwnerSince)
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_replaced");
+        return null;
+    }
+
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> NextStepAsync(
         InternalCellNextStepRequest request, CancellationToken ct)
     {
@@ -1025,7 +2342,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_hashes");
         }
 
-        if (await EndRefusalFlowAboveAsync(request.ElsaInstanceId, request.Caller, request.Capabilities, ct).ConfigureAwait(false) is { } unavailable)
+        if (!await IsOwnerSinceStalePreCheckAsync(request.Caller.TenantId, request.RunId, request.OwnerSince, ct).ConfigureAwait(false)
+            && await EndRefusalFlowAboveAsync(request.ElsaInstanceId, request.Caller, request.Capabilities, ct).ConfigureAwait(false) is { } unavailable)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(unavailable.Status, unavailable.Code);
         return await WithInstanceLockResultAsync(request.ElsaInstanceId, ct, async lockCt =>
         {
@@ -1069,6 +2387,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
                 }
             }
+
+            // Reject stale owner_since under the instance lock before any state change or claim write.
+            if (await CheckOwnerSinceAsync(state, request.OwnerSince, lockCt).ConfigureAwait(false) is { } replaced)
+                return replaced;
 
             if (LostBy(state, request.Capabilities) is var lost and not LostSupport.Nothing)
             {
@@ -1259,7 +2581,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (preCheck is not null) return preCheck;
         }
 
-        if (await EndRefusalFlowAboveAsync(request.ElsaInstanceId, request.Caller, request.Capabilities, ct).ConfigureAwait(false) is { } unavailable)
+        if (!await IsOwnerSinceStalePreCheckAsync(request.Caller.TenantId, request.RunId, request.OwnerSince, ct).ConfigureAwait(false)
+            && await EndRefusalFlowAboveAsync(request.ElsaInstanceId, request.Caller, request.Capabilities, ct).ConfigureAwait(false) is { } unavailable)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(unavailable.Status, unavailable.Code);
         return await WithInstanceLockResultAsync(request.ElsaInstanceId, ct, async lockCt =>
         {
@@ -1305,6 +2628,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     }
                 }
             }
+
+            // Reject stale owner_since under the instance lock before any state change or claim write.
+            if (await CheckOwnerSinceAsync(state!, request.OwnerSince, lockCt).ConfigureAwait(false) is { } replaced)
+                return replaced;
 
             if (LostBy(state!, request.Capabilities) is var lost and not LostSupport.Nothing)
             {
@@ -1763,20 +3090,33 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || !IsRunOf(state, _options.Pool))
                 continue;
 
-            var context = RunContextOf(state);
-            if ((request.DeviceId is not null && context?.DeviceId != request.DeviceId)
-                || (request.ThreadId is not null && context?.ThreadId != request.ThreadId)
-                || (request.ProjectId is not null && context?.ProjectId != request.ProjectId))
-                continue;
-
-            if (runs.Count < MaxActiveRuns && await ActiveRunOfAsync(instance, state, context, withPrompts: false, ct,
-                tempRetryOn: tempRetryOn && IsTempRetryEligible(state), approvalChanges: request.ApprovalChanges).ConfigureAwait(false) is { } run)
+            var (context, contextUnreadable) = RunContextRules.TryRead(Prop(state, PropRunContext));
+            var hasFilter = request.DeviceId is not null || request.ThreadId is not null || request.ProjectId is not null;
+            if (hasFilter)
             {
-                runs.Add(run);
-                continue;
+                if (contextUnreadable)
+                {
+                    more = true;
+                    continue;
+                }
+                if ((request.DeviceId is not null && context?.DeviceId != request.DeviceId)
+                    || (request.ThreadId is not null && context?.ThreadId != request.ThreadId)
+                    || (request.ProjectId is not null && context?.ProjectId != request.ProjectId))
+                    continue;
             }
-            more = true;
-            if (runs.Count == MaxActiveRuns) break;
+
+            if (runs.Count >= MaxActiveRuns)
+            {
+                more = true;
+                break;
+            }
+
+            var activeRun = await ActiveRunOfAsync(instance, state, context, withPrompts: false, ct,
+                tempRetryOn: tempRetryOn && IsTempRetryEligible(state), approvalChanges: request.ApprovalChanges).ConfigureAwait(false);
+            if (activeRun is not null)
+                runs.Add(activeRun);
+            else
+                more = true;
         }
 
         return BrainCellResult<ActiveRunsResponse>.Success(new ActiveRunsResponse { Runs = runs, More = more });
@@ -1894,10 +3234,23 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private async Task<ActiveRunDto?> ActiveRunOfAsync(
         Elsa.Workflows.Management.Entities.WorkflowInstance instance, WorkflowState state, RunContext? context, bool withPrompts, CancellationToken ct, bool tempRetryOn = false, bool? approvalChanges = true)
     {
-        var directive = ProjectWaitDirective(state, DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)));
-        if (state.SubStatus != WorkflowSubStatus.Suspended || directive?.BookmarkId is null) return null;
+        if (state.SubStatus != WorkflowSubStatus.Suspended) return null;
 
-        var waitingFor = directive.Kind switch
+        var rawDirective = Prop(state, DesktopStepMailbox.DirectiveProperty);
+        DesktopStepDirective? directive = null;
+        var corruptDirective = false;
+        try
+        {
+            directive = ProjectWaitDirective(state, DesktopStepMailbox.Read(rawDirective));
+            if (directive is null && !string.IsNullOrWhiteSpace(DesktopStepMailbox.ExtractString(rawDirective)))
+                corruptDirective = true;
+        }
+        catch (JsonException)
+        {
+            corruptDirective = true;
+        }
+
+        var waitingForRaw = directive?.BookmarkId is null ? null : directive.Kind switch
         {
             DesktopDirectiveKinds.AwaitHuman when directive.WaitId is not null => "human",
             DesktopDirectiveKinds.RetryWait when tempRetryOn => "retry_wait",
@@ -1907,20 +3260,28 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             _ when IsSpawningSubFlow(directive) => "children",
             _ => null,
         };
-        if (waitingFor is null) return null;
 
+        var waitingFor = waitingForRaw ?? "step";
+        var stageId = directive?.StageId ?? string.Empty;
         var runId = PropString(state, PropRunId) ?? instance.CorrelationId ?? string.Empty;
         var hideDecision = LacksApprovalChanges(state, approvalChanges);
         // Each run is read on its own: a step or wait this engine cannot read (stored by a newer engine
-        // before a rollback, or a corrupt row) leaves out only that run's decision, never the run or the list.
-        // An opted-in approval_changes run also omits its decision unless the caller explicitly declared the capability.
+        // before a rollback, or a corrupt/missing directive) leaves out only that run's decision, never the run or the list.
         InternalCellDecision? decision = null;
         UnreadableReason? unreadable = null;
-        if (waitingFor != "children" && !hideDecision)
+        if (corruptDirective)
+        {
+            unreadable = UnreadableReason.NotDecodable;
+        }
+        else if (waitingForRaw is null)
+        {
+            unreadable = UnreadableReason.NotReadable;
+        }
+        else if (waitingFor != "children" && !hideDecision)
         {
             try
             {
-                decision = directive.Kind switch
+                decision = directive!.Kind switch
                 {
                     DesktopDirectiveKinds.AwaitHuman => AwaitHumanOf(state, directive, tempRetryOn),
                     DesktopDirectiveKinds.RetryWait when tempRetryOn => WaitRetryOf(directive),
@@ -1939,7 +3300,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // A client that lost the spawn response still gets each child's pending step and token.
         List<ActiveRunDto>? children = null;
         List<ChildStateDto>? childStates = null;
-        if (waitingFor == "children")
+        if (waitingForRaw == "children" && unreadable is null && directive is not null)
             (children, childStates) = await UnfinishedChildrenAsync(state, directive, context, withPrompts, ct, tempRetryOn, approvalChanges).ConfigureAwait(false);
 
         var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
@@ -1960,21 +3321,21 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             FlowId = PropString(state, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,
             FlowVersion = PropString(state, DesktopStepMailbox.FlowVersionProperty) is { Length: > 0 } flowVersion ? flowVersion : null,
             WorkflowVersion = WorkflowVersionOf(state),
-            StageId = directive.StageId,
+            StageId = stageId,
             // A catalog version has its own stages, so the coded labels of its id do not apply.
             StageLabel = waitingFor == "retry_wait" ? "Waiting to retry"
-                : StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, directive.StageId, waitingFor == "human",
-                    hideDecision ? null : ProjectReasonCode(directive.WaitReasonCode, IsTempRetryEligible(state), tempRetryOn, IsCatalogRun(state))),
+                : StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, stageId, waitingFor == "human",
+                    hideDecision || unreadable is not null ? null : ProjectReasonCode(directive?.WaitReasonCode, IsTempRetryEligible(state), tempRetryOn, IsCatalogRun(state))),
             WaitingFor = waitingFor,
-            StepWaitsSinceMs = StepWaitsSince(state, directive),
+            StepWaitsSinceMs = unreadable is not null ? null : StepWaitsSince(state, directive),
             Decision = decision,
             DecisionUnreadable = unreadable is null ? null : true,
             DecisionUnreadableReason = unreadable,
-            ChildInstanceIds = waitingFor == "children" ? directive.ChildInstanceIds?.ToList() : null,
+            ChildInstanceIds = waitingForRaw == "children" ? directive?.ChildInstanceIds?.ToList() : null,
             Children = children,
             ChildStates = childStates,
             Round = (uint)Math.Max(0, round),
-            BookmarkToken = directive.BookmarkId,
+            BookmarkToken = directive?.BookmarkId ?? string.Empty,
             RunContext = context,
             StartedAtMs = instance.CreatedAt.ToUnixTimeMilliseconds(),
             UpdatedAtMs = instance.UpdatedAt.ToUnixTimeMilliseconds(),
@@ -2064,14 +3425,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         if (string.IsNullOrEmpty(request.RunId) && request.ElsaInstanceId is null)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_cancel");
-        // Without the run's token the seat names one of its root runs. The owner is checked below, as for any cancel.
-        var instanceId = request.ElsaInstanceId
-                         ?? (await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false))?.Id;
-        if (instanceId is null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
-        var answer = await CancelInstanceAsync(instanceId, request, ct).ConfigureAwait(false);
-        // Read after the end: nothing is added to the run from here on.
-        if (request.ElsaInstanceId is null && answer.Value is { } ended) ended.DoneActions = await DoneActionsAsync(instanceId, ct).ConfigureAwait(false);
-        return answer;
+        if (request.ElsaInstanceId is { } directId)
+            return await CancelInstanceAsync(directId, request, ct).ConfigureAwait(false);
+
+        // Cancelling by run_id acquires the start lock first (start lock -> instance lock order) so
+        // cancel waits for and wins over a concurrent creation of the same run.
+        return await WithStartLockResultAsync(request.Caller.TenantId, request.RunId, ct, async startCt =>
+        {
+            var instanceId = (await FindRunRootAsync(request.Caller.TenantId, request.RunId, startCt).ConfigureAwait(false))?.Id;
+            if (instanceId is null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
+            var answer = await CancelInstanceAsync(instanceId, request, startCt).ConfigureAwait(false);
+            // Read after the end: nothing is added to the run from here on.
+            if (answer.Value is { } ended) ended.DoneActions = await DoneActionsAsync(instanceId, startCt).ConfigureAwait(false);
+            return answer;
+        }).ConfigureAwait(false);
     }
 
     /// <summary>The actions that the receipts of the run and of the runs below it reported as done; null for none.</summary>
@@ -2106,6 +3473,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 _logger.LogInformation("Brain cell cancel refused: {Code}", "unknown_instance");
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
             }
+            // Cancel by token refuses a stale owner_since before cancelling anything.
+            if (request.ElsaInstanceId is not null
+                && await CheckOwnerSinceAsync(state!, request.OwnerSince, lockCt).ConfigureAwait(false) is { } replaced)
+                return replaced;
             var isChild = !string.IsNullOrEmpty(PropString(state!, PropParentInstance));
             if (IsCancelledRun(state!))
             {
@@ -2142,13 +3513,51 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>
     /// Where the run stands, for its owning seat, which goes on with a new token: the same step, question or parts again,
-    /// or how the run ended. Nothing moves, and the time a quiet run has left stays what it was. Only
-    /// <c>run.continued</c> is added to its events. Anyone else gets the same 404 as for a run that does not exist.
+    /// or how the run ended. Works by <c>elsa_instance_id</c> or by <c>run_id</c> alone. Under the run's instance lock,
+    /// updates <c>start_device</c> (when sent) and raises <c>owner_since</c> monotonically in one transaction,
+    /// returning <c>owner_since</c>, <c>capabilities</c>, <c>protocol_version</c>, and any open children.
     /// </summary>
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> ContinueAsync(InternalCellContinueRequest request, CancellationToken ct)
-        => await WithInstanceLockResultAsync(request.ElsaInstanceId, ct, async lockCt =>
+    {
+        var poolWire = _options.Pool.ToWire();
+        string targetInstanceId;
+        if (string.IsNullOrWhiteSpace(request.ElsaInstanceId))
         {
-            var (client, state, error) = await LoadOwnedAsync(request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, lockCt).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(request.RunId))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_continue");
+
+            string? resolved = null;
+            if (_startLedger is not null)
+            {
+                var rec = await _startLedger.FindAsync(poolWire, request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false);
+                if (rec is not null)
+                {
+                    if (string.IsNullOrEmpty(rec.SeatId)
+                        || !string.Equals(rec.SeatId, request.Caller.SeatId, StringComparison.Ordinal))
+                        return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
+                    resolved = rec.InstanceId;
+                }
+            }
+
+            if (resolved is null)
+            {
+                var root = await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false);
+                if (root is null
+                    || string.IsNullOrEmpty(PropString(root.WorkflowState, PropSeat))
+                    || !string.Equals(PropString(root.WorkflowState, PropSeat), request.Caller.SeatId, StringComparison.Ordinal))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
+                resolved = root.Id;
+            }
+            targetInstanceId = resolved;
+        }
+        else
+        {
+            targetInstanceId = request.ElsaInstanceId;
+        }
+
+        return await WithInstanceLockResultAsync(targetInstanceId, ct, async lockCt =>
+        {
+            var (client, state, error) = await LoadOwnedAsync(targetInstanceId, request.Caller.TenantId, request.Caller.SeatId, lockCt).ConfigureAwait(false);
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
             // As for a cancel, a run without a recorded seat is nobody's.
             if (string.IsNullOrEmpty(PropString(state!, PropSeat))) return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
@@ -2164,13 +3573,32 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             (state, _) = await FinishStoredClaimAsync(client!, state!, lockCt).ConfigureAwait(false);
 
             var tempRetryOn = IsTempRetryEnabled(state!, request.Capabilities);
+            var rootRunId = PropString(state!, PropRunId) ?? request.RunId;
+            var fallbackCaps = ExtractCapabilitiesFromState(state!);
+            var fallbackProto = PropString(state!, PropProtocolVersion) ?? BrainCellProtocolVersion.V1;
+
             if (state!.Status == WorkflowStatus.Finished)
             {
+                await MarkRootEndedIfFinishedAsync(state, lockCt).ConfigureAwait(false);
                 await ResendEndEventsAsync(state, lockCt).ConfigureAwait(false);
-                return IsReplayableEnding(DirectiveOf(state)) || HasEnding(state)
-                    ? await RespondAsync(client!, state, lockCt, tempRetryOn).ConfigureAwait(false)
-                    : BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
+                if (!IsReplayableEnding(DirectiveOf(state)) && !HasEnding(state))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
+                var endedResp = await RespondAsync(client!, state, lockCt, tempRetryOn).ConfigureAwait(false);
+                if (endedResp.Value is { } endedVal)
+                {
+                    var rec = _startLedger is not null && !string.IsNullOrEmpty(rootRunId)
+                        ? await _startLedger.FindAsync(poolWire, request.Caller.TenantId, rootRunId, lockCt).ConfigureAwait(false)
+                        : null;
+                    endedVal.OwnerSince = rec?.OwnerSince ?? 0;
+                    endedVal.StartDevice = rec?.StartDevice;
+                    endedVal.Capabilities = rec?.Capabilities?.ToList() ?? fallbackCaps;
+                    endedVal.ProtocolVersion = rec?.ProtocolVersion ?? fallbackProto;
+                    if (PropString(state, PropDeliversChanges) is { } d) endedVal.DeliversChanges = d == "true";
+                    if (PropString(state, PropApprovalChanges) == "true") endedVal.ApprovalChanges = true;
+                }
+                return endedResp;
             }
+
             var answer = await RespondAsync(client!, state, lockCt, tempRetryOn).ConfigureAwait(false);
             if (!answer.Ok) return answer;
 
@@ -2192,8 +3620,64 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 AtMs = _time.GetUtcNow().ToUnixTimeMilliseconds(), Kind = DesktopRunEventKinds.Continued, StageId = DirectiveOf(state)?.StageId,
             }, _logger, state.Id);
             await client.ImportStateAsync(state, lockCt).ConfigureAwait(false);
+
+            var resp = answer.Value!;
+            if (PropString(state, PropDeliversChanges) is { } delivers) resp.DeliversChanges = delivers == "true";
+            if (PropString(state, PropApprovalChanges) == "true") resp.ApprovalChanges = true;
+
+            // For a root run, adopt pre-ledger runs first and atomically update start_device + owner_since
+            // under this same instance lock.
+            if (IsBrainCellRoot(state) && _startLedger is not null && !string.IsNullOrEmpty(rootRunId))
+            {
+                var existingRec = await _startLedger.FindAsync(poolWire, request.Caller.TenantId, rootRunId, lockCt)
+                    .ConfigureAwait(false);
+                if (existingRec is null)
+                {
+                    var instRow = await _instances.FindAsync(new WorkflowInstanceFilter { Id = state.Id }, lockCt)
+                        .ConfigureAwait(false);
+                    var (adoptState, adoptFirstBm) = WorkflowStartLedgerAdoption.ClassifyForAdoption(state);
+                    await _startLedger.TryAdoptAsync(
+                        poolWire, request.Caller.TenantId, rootRunId, request.Caller.SeatId,
+                        state.Id, adoptFirstBm, adoptState,
+                        instRow?.CreatedAt ?? _time.GetUtcNow(), instRow?.DefinitionVersionId, lockCt,
+                        capabilities: fallbackCaps, protocolVersion: fallbackProto,
+                        startDevice: request.StartDevice, ownerSince: 0).ConfigureAwait(false);
+                }
+
+                var nowMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
+                var updated = await _startLedger.AdvanceOwnershipAsync(
+                    poolWire, request.Caller.TenantId, rootRunId,
+                    request.StartDevice, nowMs, request.OwnerSince,
+                    DirectiveOf(state)?.BookmarkId, lockCt).ConfigureAwait(false);
+                if (updated is null)
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
+
+                resp.OwnerSince = updated.OwnerSince;
+                resp.StartDevice = updated.StartDevice;
+                resp.Capabilities = updated.Capabilities?.ToList() ?? fallbackCaps;
+                resp.ProtocolVersion = updated.ProtocolVersion ?? fallbackProto;
+            }
+            else if (_startLedger is not null && !string.IsNullOrEmpty(rootRunId))
+            {
+                var rootRec = await _startLedger.FindAsync(poolWire, request.Caller.TenantId, rootRunId, lockCt)
+                    .ConfigureAwait(false);
+                resp.OwnerSince = rootRec?.OwnerSince ?? 0;
+                resp.StartDevice = rootRec?.StartDevice;
+                resp.Capabilities = rootRec?.Capabilities?.ToList() ?? fallbackCaps;
+                resp.ProtocolVersion = rootRec?.ProtocolVersion ?? fallbackProto;
+            }
+            else
+            {
+                resp.OwnerSince = WorkflowStartLedgerAdoption.ComputeNextOwnerSince(
+                    _time.GetUtcNow().ToUnixTimeMilliseconds(), 0, request.OwnerSince);
+                resp.StartDevice = request.StartDevice;
+                resp.Capabilities = fallbackCaps;
+                resp.ProtocolVersion = fallbackProto;
+            }
+
             return answer;
         }).ConfigureAwait(false);
+    }
 
     // ── Protocol v3 triggers & intervention (D14-1) ─────────────────────
 
@@ -2405,6 +3889,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         await client.ImportStateAsync(state, ct).ConfigureAwait(false);
         if (_runClaimFence is InMemoryRunClaimFence && WorkflowRunClaimContext.CurrentLeaseFor(state.Id) is { } lease)
             await _runClaimFence.ClearBookmarkClaimAsync(state.Id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
+        await MarkRootEndedIfFinishedAsync(state, ct).ConfigureAwait(false);
         await SendEndEventsAsync(state).ConfigureAwait(false);
     }
 
@@ -2456,6 +3941,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// </summary>
     private async Task ResendEndEventsAsync(WorkflowState state, CancellationToken ct)
     {
+        if (state.Status == WorkflowStatus.Finished)
+            await MarkRootEndedIfFinishedAsync(state, ct).ConfigureAwait(false);
         if (!SendsEvents || state.Status != WorkflowStatus.Finished || !state.Properties.ContainsKey(BrainRunEndEvent.EndProperty)) return;
         var states = new List<WorkflowState> { state };
         try
@@ -2647,6 +4134,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         if (state.Status == WorkflowStatus.Finished)
         {
+            await MarkRootEndedIfFinishedAsync(state, ct).ConfigureAwait(false);
             if (!DesktopDirectiveKinds.IsTerminal(directive.Kind)) return Faulted(state);
             if (directive is { Kind: DesktopDirectiveKinds.Complete, NextFlowId: { } nextId }
                 && await NextFlowOfAsync(state, nextId, ct).ConfigureAwait(false) is { } next)
@@ -2885,26 +4373,36 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     throw new InvalidOperationException("fan-out names an unknown child workflow or role");
 
                 var childId = FanOutChildId(parentState, directive, i);
-                var existing = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
-                if (existing is not null && DesktopStepMailbox.Read(Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty)) is null)
+                var childState = await WithInstanceLockAsync(childId, ct, async childCt =>
                 {
-                    // Cut off before its first step was saved, so no client was ever given anything of it.
-                    await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
-                    await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
-                    existing = null;
-                }
+                    var existing = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, childCt).ConfigureAwait(false)).FirstOrDefault();
+                    if (existing is not null && IsHalfMade(existing.WorkflowState))
+                    {
+                        // Interrupted before its first directive was saved: remove and recreate under the same id.
+                        await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, childCt).ConfigureAwait(false);
+                        await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, childCt).ConfigureAwait(false);
+                        existing = null;
+                    }
 
-                WorkflowState childState;
-                if (existing is null)
-                {
-                    var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
-                    await childClient.CreateAndRunInstanceAsync(ChildRequestOf(parentState, child, definitionId), ct).ConfigureAwait(false);
-                    childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
-                }
-                else
-                {
-                    childState = existing.WorkflowState;
-                }
+                    if (existing is null)
+                    {
+                        var childClient = await _runtime.CreateClientAsync(childId, childCt).ConfigureAwait(false);
+                        try
+                        {
+                            await childClient.CreateAndRunInstanceAsync(ChildRequestOf(parentState, child, definitionId), childCt).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (IsUniqueViolation(ex))
+                        {
+                            _logger.LogInformation("Brain cell fan-out child {ChildId} already committed; reading winning row", childId);
+                        }
+                        return await childClient.ExportStateAsync(childCt).ConfigureAwait(false);
+                    }
+
+                    var existingClient = await _runtime.CreateClientAsync(childId, childCt).ConfigureAwait(false);
+                    var loaded = await existingClient.ExportStateAsync(childCt).ConfigureAwait(false);
+                    (loaded, _) = await FinishStoredClaimAsync(existingClient, loaded, childCt).ConfigureAwait(false);
+                    return loaded;
+                }, createClaimIfMissing: true).ConfigureAwait(false);
 
                 var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
                 if (childState.SubStatus != WorkflowSubStatus.Suspended
@@ -3120,24 +4618,35 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         async Task StartOrFindAsync(DesktopChildRequest child, string childId)
         {
-            var existing = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
-            if (existing is not null && DesktopStepMailbox.Read(Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty)) is null)
+            await WithInstanceLockAsync(childId, ct, async childCt =>
             {
-                // Cut off before its first step was saved, so no client was ever given anything of it.
-                await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
-                await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
-                existing = null;
-            }
-            if (existing is null)
-            {
-                var request = ChildRequestOf(parentState, child, child.WorkflowId);
-                request.Properties![PropDepth] = (DepthOf(parentState.Properties) + 1).ToString(CultureInfo.InvariantCulture);
-                var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
-                await childClient.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
-                var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
-                if (DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty)) is null)
-                    throw new InvalidOperationException("child did not reach a first step");
-            }
+                var existing = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, childCt).ConfigureAwait(false)).FirstOrDefault();
+                if (existing is not null && IsHalfMade(existing.WorkflowState))
+                {
+                    // Interrupted before its first directive was saved: remove and recreate under the same id.
+                    await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, childCt).ConfigureAwait(false);
+                    await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, childCt).ConfigureAwait(false);
+                    existing = null;
+                }
+                if (existing is null)
+                {
+                    var request = ChildRequestOf(parentState, child, child.WorkflowId);
+                    request.Properties![PropDepth] = (DepthOf(parentState.Properties) + 1).ToString(CultureInfo.InvariantCulture);
+                    var childClient = await _runtime.CreateClientAsync(childId, childCt).ConfigureAwait(false);
+                    try
+                    {
+                        await childClient.CreateAndRunInstanceAsync(request, childCt).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (IsUniqueViolation(ex))
+                    {
+                        _logger.LogInformation("Brain cell sub-flow child {ChildId} already committed; reading winning row", childId);
+                    }
+                    var childState = await childClient.ExportStateAsync(childCt).ConfigureAwait(false);
+                    if (DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty)) is null)
+                        throw new InvalidOperationException("child did not reach a first step");
+                }
+                return true;
+            }, createClaimIfMissing: true).ConfigureAwait(false);
         }
     }
 
@@ -4230,11 +5739,27 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         var candidates = await _instances.FindManyAsync(new WorkflowInstanceFilter { CorrelationId = runId }, ct)
             .ConfigureAwait(false);
-        return candidates.FirstOrDefault(i =>
+        var match = candidates.FirstOrDefault(i =>
             string.IsNullOrEmpty(i.ParentWorkflowInstanceId)
             && string.Equals(PropString(i.WorkflowState, PropTenant), tenantId, StringComparison.Ordinal)
             && string.Equals(PropString(i.WorkflowState, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal)
             && string.Equals(PropString(i.WorkflowState, PropRunId), runId, StringComparison.Ordinal));
+        if (match is not null) return match;
+
+        var byId = await _instances.FindAsync(
+            new WorkflowInstanceFilter { Id = RootInstanceId(_options.Pool, tenantId, runId) }, ct)
+            .ConfigureAwait(false);
+        if (byId is not null && string.IsNullOrEmpty(byId.ParentWorkflowInstanceId))
+        {
+            var t = PropString(byId.WorkflowState, PropTenant);
+            var p = PropString(byId.WorkflowState, PropPool);
+            var r = PropString(byId.WorkflowState, PropRunId);
+            if ((t is null || string.Equals(t, tenantId, StringComparison.Ordinal))
+                && (p is null || string.Equals(p, _options.Pool.ToWire(), StringComparison.Ordinal))
+                && (r is null || string.Equals(r, runId, StringComparison.Ordinal)))
+                return byId;
+        }
+        return null;
     }
 
     private static object? Prop(WorkflowState state, string key)

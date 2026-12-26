@@ -514,9 +514,45 @@ public sealed class DesktopCellRetentionService(
             // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
             if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
 
+            var idsToDelete = run.Select(i => i.Id).ToList();
+            // A delete requires a durable 'ended' mark first (adopting pre-ledger roots and marking
+            // 'creating' records too). If marking fails, skip deleting this run and try again next sweep.
+            if (sp.GetService<IWorkflowStartLedger>() is { } startLedger)
+            {
+                try
+                {
+                    var rootInst = await store.FindAsync(new WorkflowInstanceFilter { Id = rootId }, effectiveCt)
+                        .ConfigureAwait(false);
+                    if (rootInst is not null && string.IsNullOrEmpty(rootInst.ParentWorkflowInstanceId)
+                        && ElsaBrainCellBridgeService.IsBrainCellRun(rootInst.WorkflowState))
+                    {
+                        var rootPool = ElsaBrainCellBridgeService.PropString(rootInst.WorkflowState, ElsaBrainCellBridgeService.PropPool)
+                            ?? options.Pool.ToWire();
+                        var rootTenant = ElsaBrainCellBridgeService.PropString(rootInst.WorkflowState, ElsaBrainCellBridgeService.PropTenant);
+                        var rootRunId = ElsaBrainCellBridgeService.PropString(rootInst.WorkflowState, ElsaBrainCellBridgeService.PropRunId)
+                            ?? rootInst.CorrelationId;
+                        var rootSeat = ElsaBrainCellBridgeService.PropString(rootInst.WorkflowState, ElsaBrainCellBridgeService.PropSeat)
+                            ?? string.Empty;
+                        if (!string.IsNullOrEmpty(rootTenant) && !string.IsNullOrEmpty(rootRunId))
+                        {
+                            await startLedger.AdoptOrMarkEndedAsync(
+                                rootPool, rootTenant, rootRunId, rootSeat, rootInst.Id,
+                                rootInst.CreatedAt, rootInst.DefinitionVersionId, effectiveCt).ConfigureAwait(false);
+                        }
+                    }
+                    await startLedger.MarkEndedByInstanceIdsAsync(idsToDelete, effectiveCt).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning("Retention could not durably mark start ledger ended for run {RootId} ({Error}); keeping run for next sweep.",
+                        rootId, ex.GetType().Name);
+                    return null;
+                }
+            }
+
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
             var deleted = await manager.BulkDeleteAsync(
-                new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, effectiveCt).ConfigureAwait(false);
+                new WorkflowInstanceFilter { Ids = idsToDelete }, effectiveCt).ConfigureAwait(false);
             if (claimFence is InMemoryRunClaimFence)
             {
                 foreach (var h in held)

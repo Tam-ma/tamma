@@ -329,9 +329,10 @@ public class BrainCellResumeAfterKillTests
         passLock.Setup(l => l.AcquireAsync(It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()))
             .Returns(() => ValueTask.FromResult(passHandle.Object));
 
+        var armed = false;
         var providerMock = new Mock<IDistributedLockProvider>();
         providerMock.Setup(p => p.CreateLock(It.IsAny<string>()))
-            .Returns((string name) => name.StartsWith("workflow-instance:", StringComparison.Ordinal)
+            .Returns((string name) => armed && name.StartsWith("workflow-instance:", StringComparison.Ordinal)
                 ? lostLock.Object
                 : passLock.Object);
         var provider = providerMock.Object;
@@ -343,6 +344,7 @@ public class BrainCellResumeAfterKillTests
         });
 
         var first = await StartAsync(cell, "plan");
+        armed = true;
 
         // Call 1: HandleLostToken fires -> bridge returns existing retryable 503 instance_unavailable.
         var lostRes = await cell.Bridge(b => b.NextStepAsync(NextReq(first, "first"), default));
@@ -461,7 +463,7 @@ public class BrainCellResumeAfterKillTests
         }
         var humanWait = wait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         var instanceKey = WorkflowInstanceLock.KeyForInstance(wait.ElsaInstanceId);
-        lockProvider.AcquireCount(instanceKey).Should().Be(1, "NextStepAsync acquired the lock once");
+        lockProvider.AcquireCount(instanceKey).Should().Be(2, "StartAsync and NextStepAsync each acquired the lock once");
 
         // Simulate an earlier new-cell kill right after atomically claiming the human-wait bookmark + storing "approve".
         using (var scope = sp.CreateScope())
@@ -514,8 +516,8 @@ public class BrainCellResumeAfterKillTests
         var answerResult = await answerTask;
         await timerFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        lockProvider.AcquireCount(instanceKey).Should().Be(3,
-            "lock must be acquired by NextStepAsync (#1), RespondAsync (#2), AND the real DelayFor timer (#3)");
+        lockProvider.AcquireCount(instanceKey).Should().Be(4,
+            "lock must be acquired by StartAsync (#1), NextStepAsync (#2), RespondAsync (#3), AND the real DelayFor timer (#4)");
 
         var events = await EventsOfSpAsync(sp, wait.ElsaInstanceId);
         var resolutions = events.Where(e =>
@@ -623,8 +625,8 @@ public class BrainCellResumeAfterKillTests
             }, default);
         }
 
-        lockProvider.AcquireCount(instanceKey).Should().Be(3,
-            "NextStepAsync (#1), DelayFor timer (#2), and RespondAsync (#3) all serialized on the same lock");
+        lockProvider.AcquireCount(instanceKey).Should().Be(4,
+            "StartAsync (#1), NextStepAsync (#2), DelayFor timer (#3), and RespondAsync (#4) all serialized on the same lock");
 
         // Timer expired the wait and finished the run; RespondAsync replays Halt(WaitExpired) without double-running.
         respondResult.Ok.Should().BeTrue();
@@ -2622,12 +2624,12 @@ public class BrainCellResumeAfterKillTests
         private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, int> _counts = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, int> _arrivals = new(StringComparer.Ordinal);
-        private readonly ConcurrentDictionary<string, (Func<Task> OnSecondHeld, Action OnThirdArrived, Action OnThirdReleased)> _hooks = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, (int BaseCount, Func<Task> OnSecondHeld, Action OnThirdArrived, Action OnThirdReleased)> _hooks = new(StringComparer.Ordinal);
 
         public int AcquireCount(string name) => _counts.GetValueOrDefault(name, 0);
 
         public void ConfigureContention(string name, Func<Task> onSecondHeld, Action onThirdArrived, Action onThirdReleased)
-            => _hooks[name] = (onSecondHeld, onThirdArrived, onThirdReleased);
+            => _hooks[name] = (_counts.GetValueOrDefault(name, 0), onSecondHeld, onThirdArrived, onThirdReleased);
 
         public IDistributedLock CreateLock(string name)
             => new GateLock(name, _gates.GetOrAdd(name, _ => new SemaphoreSlim(1, 1)), _counts, _arrivals, _hooks);
@@ -2637,7 +2639,7 @@ public class BrainCellResumeAfterKillTests
             SemaphoreSlim gate,
             ConcurrentDictionary<string, int> counts,
             ConcurrentDictionary<string, int> arrivals,
-            ConcurrentDictionary<string, (Func<Task> OnSecondHeld, Action OnThirdArrived, Action OnThirdReleased)> hooks) : IDistributedLock
+            ConcurrentDictionary<string, (int BaseCount, Func<Task> OnSecondHeld, Action OnThirdArrived, Action OnThirdReleased)> hooks) : IDistributedLock
         {
             public string Name => name;
 
@@ -2647,7 +2649,7 @@ public class BrainCellResumeAfterKillTests
             public async ValueTask<IDistributedSynchronizationHandle> AcquireAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
             {
                 var arrival = arrivals.AddOrUpdate(name, 1, (_, c) => c + 1);
-                if (arrival == 3 && hooks.TryGetValue(name, out var h3))
+                if (hooks.TryGetValue(name, out var h3) && arrival == h3.BaseCount + 2)
                     h3.OnThirdArrived();
 
                 var ok = timeout is null || timeout == Timeout.InfiniteTimeSpan
@@ -2656,10 +2658,10 @@ public class BrainCellResumeAfterKillTests
                 if (!ok) throw new TimeoutException($"Timed out waiting for lock '{name}'.");
 
                 var acquired = counts.AddOrUpdate(name, 1, (_, c) => c + 1);
-                if (acquired == 2 && hooks.TryGetValue(name, out var h2))
+                if (hooks.TryGetValue(name, out var h2) && acquired == h2.BaseCount + 1)
                     await h2.OnSecondHeld();
 
-                Action? onRelease = acquired == 3 && hooks.TryGetValue(name, out var hr) ? hr.OnThirdReleased : null;
+                Action? onRelease = hooks.TryGetValue(name, out var hr) && acquired == hr.BaseCount + 2 ? hr.OnThirdReleased : null;
                 return new Handle(gate, onRelease);
             }
 

@@ -190,7 +190,6 @@ public sealed class BrainCellParkedRunService(
                 if (page.Count < PageSize) break;
             }
             if (offset >= end && roots.Count < MaxCandidatesPerSweep) _scanFrom = end;
-            if (roots.Count == 0) return 0;
         }
 
         int closed = 0, failed = 0;
@@ -200,7 +199,7 @@ public sealed class BrainCellParkedRunService(
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is not ElsaBrainCellBridgeService bridge)
-                    return closed;
+                    break;
                 if (await bridge.ExpireParkedRunAsync(rootId, idleBefore, ct).ConfigureAwait(false))
                     closed++;
             }
@@ -225,6 +224,25 @@ public sealed class BrainCellParkedRunService(
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogWarning("Brain cell parked-run sweep could not prune expired claim tombstones ({ErrorType}).", ex.GetType().Name);
+        }
+
+        try
+        {
+            await using var ledgerScope = scopeFactory.CreateAsyncScope();
+            if (ledgerScope.ServiceProvider.GetService<IWorkflowStartLedger>() is { } startLedger)
+            {
+                var endedBefore = time.GetUtcNow() - TimeSpan.FromDays(options.StartRecordRetentionDays);
+                const int batchSize = 500;
+                for (var batch = 0; batch < 10; batch++)
+                {
+                    var removed = await startLedger.PruneEndedRecordsAsync(endedBefore, batchSize, ct).ConfigureAwait(false);
+                    if (removed < batchSize) break;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Brain cell parked-run sweep could not prune expired start records ({ErrorType}).", ex.GetType().Name);
         }
 
         return closed;

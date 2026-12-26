@@ -455,6 +455,9 @@ public class BrainCellAuthTests
             }));
         }
 
+        public Task<BrainCellResult<InternalCellDirectiveResponse>> StartOnceAsync(InternalCellStartRequest request, CancellationToken ct)
+            => StartAsync(request, ct);
+
         public Task<BrainCellResult<InternalCellDirectiveResponse>> NextStepAsync(InternalCellNextStepRequest r, CancellationToken ct)
             => throw new NotSupportedException();
         public Task<BrainCellResult<InternalCellDirectiveResponse>> RespondAsync(InternalCellRespondRequest r, CancellationToken ct)
