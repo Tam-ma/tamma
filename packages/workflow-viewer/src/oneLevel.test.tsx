@@ -104,8 +104,8 @@ describe('one level per map', () => {
   it('draws every level without faults, and draws again when a step count changes', async () => {
     for (const w of kitchen()) {
       for (const compact of [false, true]) {
-        const { throughBox, onTop, labelHits, labelLines, boxHits, outside } = checkLayout(await layoutWorkflow(oneLevel(kitchen(), w), engine, { compact, failureRoutes: true }));
-        expect([throughBox, onTop, labelHits, labelLines, boxHits, outside].flat(), w.id).toEqual([]);
+        const { throughBox, onTop, labelHits, labelFar, boxHits, outside } = checkLayout(await layoutWorkflow(oneLevel(kitchen(), w), engine, { compact, failureRoutes: true }));
+        expect([throughBox, onTop, labelHits, labelFar, boxHits, outside].flat(), w.id).toEqual([]);
       }
     }
     const more = kitchen();
@@ -160,12 +160,18 @@ describe('one level per map', () => {
     expect(failureRouteCount(shop)).toBe(1);
   });
 
+  it('shows the words of a route in full on the phone map too', async () => {
+    const wf = flow('words', [step('a'), step('b')], [{ from: 'a', to: 'b', label: 'continue at the questions' }]);
+    expect((await layoutWorkflow(wf, engine, { compact: true })).edges[0]?.labelText).toBe('continue at the questions');
+  });
+
   it('names the parts of the larger flow the reader came from, and of none when that is not known', () => {
     const all = kitchen();
     all.push(flow('stew', [box('hunt', 'Hunt', 'tea'), box('pot', 'Fill the pot', 'soup-cook')], [{ from: 'hunt', to: 'pot', label: 'game', enterAt: 'begin' }]));
     const cook = all[2]!;
     const names = (parent?: string): string[] => oneLevel(all, cook, parent).nodes.filter((n) => n.kind === 'entry').map((n) => n.name);
-    expect(names('stew')).toEqual(['from: Hunt', 'in_warm']);
+    // The other way in belongs to the soup.
+    expect(names('stew')).toEqual(['from: Hunt']);
     expect(names('soup')).toEqual(['from: Buy the food']);
     expect(names()).toEqual(['in_warm']);
     expect(oneLevel(all, cook).nodes.some((n) => n.goTo !== undefined)).toBe(false);
@@ -202,7 +208,7 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     const all = kitchen();
     const onOpen = vi.fn();
     render(<Page all={all} onOpen={onOpen} />);
-    const cook = await screen.findByRole('button', { name: 'Cook the soup (Sub-workflow, 3 steps)' });
+    const cook = await screen.findByRole('button', { name: 'Cook the soup (Opens a flow, 3 steps)' });
     cook.focus();
     fireEvent.click(cook);
     expect(document.activeElement?.textContent).toBe('Flow soup-cook');
@@ -217,6 +223,50 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     expect(screen.queryByRole('navigation')).toBeNull();
     expect(document.activeElement?.getAttribute('role')).toBe('region');
     expect(onOpen.mock.calls.flat()).toEqual(['soup-cook', 'soup-end', 'soup']);
+  });
+
+  it('marks what leads out, what comes in and what opens a flow', async () => {
+    const { container } = render(<Page all={kitchen()} first="soup-cook" />);
+    await screen.findByRole('button', { name: /^to: Serve/ });
+    const marked = (attr: string) => [...container.querySelectorAll(`[${attr}="true"]`)].map((n) => n.textContent?.replace(/\d+ steps?i?$|\s/g, '')).sort();
+    expect(marked('data-out')).toEqual(['to:Buythefood', 'to:Serve']);
+    expect(marked('data-opens')).toEqual(['boil']);
+    expect(screen.getByText('Leads out')).toBeTruthy();
+    expect(screen.getByText('Comes in')).toBeTruthy();
+    cleanup();
+    render(<Page all={kitchen()} />);
+    await screen.findByRole('button', { name: /^Cook the soup/ });
+    expect(screen.queryByText('Leads out')).toBeNull();
+    expect(screen.queryByText('Comes in')).toBeNull();
+  });
+
+  it('dims nothing on a map that opens under a resting mouse', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Page all={kitchen()} />);
+    const dimmed = () => container.querySelector('[data-dim="true"]');
+    const cook = await screen.findByRole('button', { name: /^Cook the soup/ });
+    await user.hover(cook);
+    expect(dimmed()).not.toBeNull();
+    await user.click(cook);
+    const taste = await screen.findByRole('button', { name: /^taste/ });
+    expect(dimmed()).toBeNull();
+    fireEvent.pointerOver(taste);
+    expect(dimmed()).toBeNull();
+    await user.hover(taste);
+    expect(dimmed()).not.toBeNull();
+  });
+
+  it('forgets what the mouse was on when the reader comes back to a map', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Page all={kitchen()} />);
+    const cook = await screen.findByRole('button', { name: /^Cook the soup/ });
+    await user.hover(cook);
+    expect(container.querySelector('[data-dim="true"]')).not.toBeNull();
+    fireEvent.click(cook);
+    await screen.findByRole('button', { name: /^taste/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Flow soup' }));
+    await screen.findByRole('button', { name: /^Cook the soup/ });
+    expect(container.querySelector('[data-dim="true"]')).toBeNull();
   });
 
   it('keeps the details of a box that opens a flow behind a button of their own', async () => {
@@ -262,6 +312,47 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByRole('button', { name: /to: Serve/ }).hasAttribute('disabled')).toBe(true);
     expect(dialog.getByRole('button', { name: /taste/ }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('hides the ways to and from a failure step of the larger flow, and marks where the first try begins', async () => {
+    const all = [...kitchen().filter((w) => w.id !== 'soup'), flow('try', [{ ...box('cook', 'Try to cook', 'soup-cook'), isStart: true }, box('bye', 'Serve', 'soup-end'), step('fix', { name: 'Call for help', recovery: true })], [
+      { from: 'cook', to: 'bye', label: 'ready' }, { from: 'cook', to: 'fix', label: 'salt is missing' }, { from: 'fix', to: 'cook', label: 'again', enterAt: 'begin' }, { from: 'fix', to: 'cook', label: 'warm it', enterAt: 'warm' },
+    ])];
+    const map = view('soup-cook', all);
+    const markers = Object.fromEntries(map.nodes.filter((n) => n.kind === 'entry' || n.kind === 'exit').map((n) => [n.name, n.recovery === true]));
+    expect(markers).toMatchObject({ 'from: Call for help': true, 'to: Call for help': true, 'to: Serve': false });
+    expect(map.nodes.find((n) => n.id === 'peel')!.isStart).toBe(true);
+    expect(shownRoutes(map, false).some((r) => r.from.startsWith('in:') || r.to === 'out:fix')).toBe(false);
+    expect(shownRoutes(map, true).some((r) => r.to === 'out:fix')).toBe(true);
+  });
+
+  it('shows no way in that only another flow uses', async () => {
+    const all = [...kitchen(), flow('snack', [{ ...box('cook', 'Cook a little', 'soup-cook'), isStart: true }, box('bye', 'Serve', 'soup-end')], [{ from: 'cook', to: 'bye', label: 'ready' }])];
+    const cook = all.find((w) => w.id === 'soup-cook')!;
+    expect(oneLevel(all, cook, 'snack').nodes.filter((n) => n.kind === 'entry')).toEqual([]);
+    // Without a flow the reader came from, all ways in stay.
+    expect(oneLevel([cook], cook).nodes.filter((n) => n.kind === 'entry').map((n) => n.id)).toEqual(['in_warm']);
+  });
+
+  it('stores a map for each flow that opens a shared one, because its markers name that flow', async () => {
+    const { addLayouts } = (await import('../scripts/add-layouts.js' as string)) as { addLayouts: (d: { workflows: WorkflowMetadata[] }) => Promise<unknown> };
+    const all = [...kitchen(), flow('party', [{ ...box('dance', 'Dance', 'heat'), isStart: true }, box('cook', 'Cook for many', 'soup-cook'), box('bye', 'Go home', 'soup-end')], [
+      { from: 'dance', to: 'cook', label: 'hungry', enterAt: 'begin' }, { from: 'cook', to: 'bye', label: 'ready', enterAt: 'begin' },
+    ])];
+    await addLayouts({ workflows: all });
+    const cook = all.find((w) => w.id === 'soup-cook')!;
+    for (const parent of [undefined, 'soup', 'party']) {
+      const map = oneLevel(all, cook, parent);
+      const stored = [cook.layouts, ...(cook.callerLayouts ?? [])].filter((l) => l?.normal?.key === layoutKey(map));
+      expect(stored, String(parent)).toHaveLength(1);
+      expect(stored[0]!.all!.nodes.length).toBeGreaterThan(4);
+    }
+    // A flow without markers looks the same from everywhere.
+    expect(all.find((w) => w.id === 'heat')!.callerLayouts).toBeUndefined();
+    // The page draws it at once, without computing anything.
+    render(<WorkflowViewer metadata={all} workflowId="soup-cook" trail={['party', 'soup-cook']} />);
+    expect(screen.getByRole('button', { name: /^from: Dance/ })).toBeTruthy();
+    expect(screen.queryByText('Drawing the map…')).toBeNull();
   });
 
   it('works with the keyboard alone, and the details give the focus back to their button', async () => {

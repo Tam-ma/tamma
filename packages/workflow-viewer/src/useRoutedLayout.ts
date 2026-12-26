@@ -14,7 +14,7 @@ const place = (workflow: WorkflowMetadata, name: LayoutName, key: string): strin
 
 /** Positions stored with the flow or computed before, when they belong to exactly these steps and routes. */
 function known(workflow: WorkflowMetadata, name: LayoutName, key: string): RoutedLayout | undefined {
-  return [workflow.layouts?.[name], cache.get(place(workflow, name, key))].find((l) => l?.key === key);
+  return [workflow.layouts?.[name], ...(workflow.callerLayouts ?? []).map((l) => l[name]), cache.get(place(workflow, name, key))].find((l) => l?.key === key);
 }
 
 /** Stored positions at once, otherwise computed off the page's main thread. */

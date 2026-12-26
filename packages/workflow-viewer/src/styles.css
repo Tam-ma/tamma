@@ -3,34 +3,18 @@
    are prefixed `twv-` to avoid collisions. */
 
 .twv-root {
-  display: flex;
-  align-items: stretch;
-  gap: 0;
+  position: relative;
   width: 100%;
-  height: 100%;
-  min-height: 320px;
   background: var(--twv-canvas, #0c0c0e);
-  border: 1px solid var(--twv-edge, #27272a);
-  border-radius: 12px;
-  overflow: hidden;
   color: var(--twv-text, #e4e4e7);
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
 }
 
-.twv-main-col {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-
-.twv-canvas-wrap {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-}
+/* The map stands in the page at its full height. Only a map wider than the page scrolls, sideways. */
+.twv-canvas-wrap { position: relative; width: 100%; overflow-x: auto; overflow-y: hidden; }
+.twv-canvas-wrap:focus-visible, .twv-map-scroll:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: -2px; }
+.twv-canvas { position: relative; margin: 0 auto; }
+.twv-canvas .react-flow, .twv-canvas .react-flow__pane, .twv-canvas .react-flow__renderer { touch-action: auto; cursor: default; }
 
 .twv-notice {
   flex: 0 0 auto;
@@ -82,12 +66,15 @@
 .twv-details:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: 1px; }
 
 /* Where a part is entered from and where it goes next. Sizes must match PILL in routedLayout.ts. */
-.twv-pill.twv-node, .twv-pill.twv-station-box { padding: 5px 11px; border-radius: 14px; border-color: transparent; background: var(--twv-raised, #27272a); color: var(--twv-text-soft, #d4d4d8); }
+.twv-pill.twv-node, .twv-pill.twv-station-box { --twv-way: var(--twv-in, #4ade80); padding: 5px 11px; border-radius: 14px; background: none; border-color: var(--twv-way); box-shadow: inset 0 0 0 1px var(--twv-way); color: var(--twv-way); }
+.twv-pill[data-out='true'] { --twv-way: var(--twv-out, #f472b6) !important; }
 .twv-pill.twv-station-box { padding: 0; }
+/* A box that opens a flow. */
+.twv-node[data-opens='true'], .twv-station-box[data-opens='true'] { border-color: var(--twv-opens, #60a5fa); box-shadow: inset 0 0 0 1px var(--twv-opens, #60a5fa); }
 .twv-pill.twv-station-box::before { content: none; }
-.twv-pill .twv-station { padding: 5px 11px; }
+.twv-pill .twv-station { padding: 5px 11px; color: inherit; }
 .twv-pill .twv-node-head { justify-content: center; }
-.twv-pill-label, .twv-pill .twv-station-label { font-size: 12px; line-height: 16px; font-weight: 500; text-align: center; }
+.twv-pill-label, .twv-pill .twv-station-label { font-size: 12px; line-height: 16px; font-weight: 600; text-align: center; }
 .twv-pill-label > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .twv-pill button:disabled { cursor: default; color: inherit; }
 
@@ -102,22 +89,20 @@
 .twv-markers { display: grid; column-gap: 10px; margin-top: 6px; }
 .twv-marker {
   display: block;
-  height: 18px;
   min-width: 0;
-  padding: 0;
+  /* Sizes must match MARKER in routedLayout.ts. */
+  padding: 0 0 3px;
   border: 0;
   background: transparent;
   color: var(--twv-muted, #a1a1aa);
-  font: 11px/18px inherit;
   font-family: inherit;
   font-size: 11px;
-  line-height: 18px;
-  text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 15px;
+  text-align: start;
+  align-self: start;
   cursor: pointer;
 }
+.twv-marker > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .twv-marker:hover { color: var(--twv-text, #fafafa); text-decoration: underline; }
 .twv-marker:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: -1px; border-radius: 3px; }
 
@@ -142,8 +127,8 @@
   color: var(--twv-text-soft, #d4d4d8);
   font-size: 11px;
   line-height: 18px;
-  text-align: center;
-  white-space: nowrap;
+  text-align: start;
+  white-space: pre;
   overflow: hidden;
   pointer-events: all;
   cursor: pointer;
@@ -173,8 +158,8 @@
 .twv-handle { width: 1px !important; height: 1px !important; min-width: 0 !important; min-height: 0 !important; opacity: 0; pointer-events: none !important; }
 
 /* A row above the map, so it never covers a step. */
-.twv-view { flex: 0 0 auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid var(--twv-edge, #27272a); }
-.twv-view button, .twv-switch {
+.twv-view { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; padding: 8px; }
+.twv-switch {
   min-height: 28px;
   box-sizing: border-box;
   padding: 4px 10px;
@@ -186,12 +171,12 @@
   font-size: 12px;
   cursor: pointer;
 }
-.twv-view button:hover { color: var(--twv-text, #fafafa); border-color: var(--twv-edge-strong, #3f3f46); }
-.twv-view button:focus-visible, .twv-switch:focus-within { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: 1px; }
+.twv-switch:focus-within { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: 1px; }
 .twv-switch { display: inline-flex; align-items: center; gap: 6px; }
 .twv-switch input { margin: 0; accent-color: var(--twv-focus, #60a5fa); }
+/* Without a map there is no height yet; the words need some. */
+.twv-canvas-wrap:has(> .twv-wait), .twv-map-scroll:has(> .twv-wait) { min-height: 96px; }
 .twv-wait { position: absolute; inset: 0; display: grid; place-items: center; z-index: 4; color: var(--twv-muted, #a1a1aa); font-size: 13px; pointer-events: none; }
-.twv-dots { --xy-background-pattern-color: var(--twv-edge, #27272a); }
 
 /* Light pages. Every colour above falls back to its dark value. */
 .twv-root[data-theme='light'],
@@ -199,7 +184,7 @@
   --twv-canvas: #f8fafc; --twv-surface: #ffffff; --twv-card: #ffffff; --twv-raised: #f1f5f9;
   --twv-edge: #e2e8f0; --twv-edge-soft: #e2e8f0; --twv-edge-strong: #cbd5e1; --twv-line: #64748b;
   --twv-text: #0f172a; --twv-text-soft: #334155; --twv-muted: #475569; --twv-faint: #64748b;
-  --twv-link: #1d4ed8; --twv-type: #92400e; --twv-back: #c2410c; --twv-back-text: #9a3412; --twv-focus: #2563eb; --twv-tint: 72%;
+  --twv-link: #1d4ed8; --twv-type: #92400e; --twv-back: #c2410c; --twv-back-text: #9a3412; --twv-in: #15803d; --twv-out: #be185d; --twv-opens: #1d4ed8; --twv-focus: #2563eb; --twv-tint: 72%;
   --twv-veil: rgba(255, 255, 255, 0.9);
 }
 
@@ -211,38 +196,21 @@
   flex-wrap: wrap;
   gap: 8px 12px;
   padding: 6px 10px;
-  background: var(--twv-veil, rgba(9, 9, 11, 0.85));
-  border-top: 1px solid var(--twv-edge, #27272a);
   font-size: 11px;
   color: var(--twv-muted, #a1a1aa);
   z-index: 5;
 }
 .twv-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.twv-legend-in, .twv-legend-out { width: 14px; height: 9px; box-sizing: border-box; border: 1.5px solid var(--twv-out, #f472b6); border-radius: 5px; }
+.twv-legend-in { border-color: var(--twv-in, #4ade80); }
 .twv-legend-back { width: 14px; height: 2px; background: var(--twv-back, #f59e0b); }
 .twv-hint { color: var(--twv-muted, #a1a1aa); font-size: 11px; }
 .twv-view .twv-hint { margin-inline-end: auto; }
 .twv-legend-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 
-/* --- React Flow control/minimap theming --- */
-.twv-controls button {
-  background: var(--twv-card, #18181b) !important;
-  border-color: var(--twv-edge, #27272a) !important;
-  color: var(--twv-muted, #a1a1aa) !important;
-}
-.twv-controls button:hover { background: var(--twv-edge, #27272a) !important; }
-.twv-minimap { background: var(--twv-canvas, #09090b) !important; border: 1px solid var(--twv-edge, #27272a) !important; border-radius: 8px; }
-
 /* --- Detail panel --- */
-.twv-panel {
-  flex: 0 0 360px;
-  max-width: 360px;
-  border-left: 1px solid var(--twv-edge, #27272a);
-  background: var(--twv-surface, #0a0a0c);
-  display: flex;
-  flex-direction: column;
-  max-height: 100%;
-  overflow: hidden;
-}
+/* Below the map, so that the map keeps its size. */
+.twv-panel { margin-top: 14px; border: 1px solid var(--twv-edge-strong, #3f3f46); border-radius: 10px; background: var(--twv-surface, #0a0a0c); }
 .twv-panel-header {
   display: flex;
   align-items: flex-start;
@@ -265,7 +233,7 @@
   padding: 0 4px;
 }
 .twv-panel-close:hover { color: var(--twv-text, #e4e4e7); }
-.twv-panel-body { padding: 14px 16px; overflow-y: auto; }
+.twv-panel-body { padding: 14px 16px; }
 .twv-panel-badges { display: flex; gap: 6px; margin-bottom: 10px; }
 .twv-panel-desc { font-size: 13px; color: var(--twv-muted, #a1a1aa); line-height: 1.5; margin: 0 0 14px; }
 .twv-panel-empty { font-size: 12px; color: var(--twv-faint, #71717a); font-style: italic; }
@@ -300,15 +268,7 @@
 }
 .twv-port-desc { font-size: 11px; color: var(--twv-muted, #a1a1aa); margin-top: 4px; line-height: 1.45; }
 
-.twv-chips, .twv-panel-badges { display: flex; flex-wrap: wrap; gap: 5px; }
-.twv-chip {
-  font-size: 11px;
-  color: var(--twv-text-soft, #d4d4d8);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--twv-edge, #27272a);
-  border-radius: 6px;
-  padding: 2px 7px;
-}
+.twv-panel-badges { display: flex; flex-wrap: wrap; gap: 5px; }
 
 .twv-interactions { list-style: disc; margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .twv-interactions li { font-size: 12px; color: var(--twv-muted, #a1a1aa); line-height: 1.4; }
@@ -351,13 +311,6 @@
 }
 .twv-subwf-pill-disabled code { color: var(--twv-muted, #a1a1aa); }
 .twv-subwf-unresolved { font-size: 11px; color: var(--twv-faint, #71717a); }
-
-/* Stack panel below the canvas on narrow screens. */
-@media (max-width: 720px) {
-  .twv-minimap { display: none; }
-  .twv-root { flex-direction: column; }
-  .twv-panel { flex-basis: auto; max-width: none; max-height: 360px; border-left: 0; border-top: 1px solid var(--twv-edge, #27272a); }
-}
 
 /* =========================================================================
    Map for phones (<WorkflowMap />): scrolls, no zoom, no dragging. All class

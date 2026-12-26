@@ -28,17 +28,25 @@ function readFocus(target: EventTarget | null): Focus | undefined {
 
 const same = (a: Focus | undefined, b: Focus | undefined): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-/** Handlers for the map surface; the same for the mouse and the keyboard. */
-export function useFocusTracking(): {
+/**
+ * Handlers for the map surface; the same for the mouse and the keyboard. Only a mouse that moves
+ * points at something: when another map opens under a resting mouse, nothing on it is chosen.
+ */
+export function useFocusTracking(workflowId: string | undefined): {
   pointed: Focus | undefined;
-  handlers: Pick<React.HTMLAttributes<HTMLDivElement>, 'onPointerOver' | 'onPointerLeave' | 'onFocus' | 'onBlur'>;
+  handlers: Pick<React.HTMLAttributes<HTMLDivElement>, 'onPointerMove' | 'onPointerLeave' | 'onFocus' | 'onBlur'>;
 } {
-  const [pointed, setPointed] = useState<Focus>();
-  const update = useCallback((next: Focus | undefined) => setPointed((now) => (same(now, next) ? now : next)), []);
+  const [seen, setSeen] = useState<{ workflowId: string | undefined; focus: Focus | undefined }>();
+  // What was pointed at on one map is forgotten there, also when the reader comes back to it.
+  if (seen !== undefined && seen.workflowId !== workflowId) setSeen(undefined);
+  const update = useCallback(
+    (focus: Focus | undefined) => setSeen((now) => (now?.workflowId === workflowId && same(now?.focus, focus) ? now : { workflowId, focus })),
+    [workflowId],
+  );
   return {
-    pointed,
+    pointed: seen?.workflowId === workflowId ? seen?.focus : undefined,
     handlers: {
-      onPointerOver: (e) => {
+      onPointerMove: (e) => {
         if (e.pointerType !== 'touch') update(readFocus(e.target));
       },
       onPointerLeave: () => update(undefined),

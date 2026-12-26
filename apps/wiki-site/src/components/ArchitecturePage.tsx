@@ -751,11 +751,10 @@ export default function ArchitecturePage() {
       {/* Architecture Flow — rendered via @tamma/workflow-viewer */}
       <div>
         <h2 className="text-sm font-semibold text-zinc-500 uppercase tracking-wider mb-3">Autonomous Development Flow</h2>
-        <div className="my-4" style={{ height: 600 }}>
+        <div className="my-4">
           <WorkflowViewer
             metadata={[ARCHITECTURE_DIAGRAMS['architecture-flow']]}
             workflowId="architecture-flow"
-            fill
           />
         </div>
       </div>
@@ -763,11 +762,10 @@ export default function ArchitecturePage() {
       {/* Security Pipeline — rendered via @tamma/workflow-viewer */}
       <div>
         <h2 className="text-sm font-semibold text-zinc-500 uppercase tracking-wider mb-3">Security Pipeline</h2>
-        <div className="my-4" style={{ height: 600 }}>
+        <div className="my-4">
           <WorkflowViewer
             metadata={[ARCHITECTURE_DIAGRAMS['security-pipeline']]}
             workflowId="security-pipeline"
-            fill
           />
         </div>
       </div>
