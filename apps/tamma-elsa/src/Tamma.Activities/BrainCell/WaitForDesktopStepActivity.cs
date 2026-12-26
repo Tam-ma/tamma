@@ -168,6 +168,7 @@ public class WaitForDesktopStepActivity : Activity
 
         // What a succeeded receipt for this step must prove, fixed when the step is handed out.
         DesktopStepRetryState.ClearStepMarkers(context, stage, stepJson);
+        context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.AcceptedChecksAbsentProperty);
         context.SetProperty(AccountLimitWaitSeqProperty, 0);
         context.SetProperty(AccountLimitReceiptProperty, string.Empty);
         context.SetProperty(AccountLimitOutcomeProperty, string.Empty);
@@ -216,12 +217,16 @@ public class WaitForDesktopStepActivity : Activity
         // An instance suspended before this property existed has none: it keeps the old routing.
         var required = (context.GetProperty<string>(RequiredFlagsProperty) ?? string.Empty)
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var outcome = OutcomeForReceipt(receipt, required);
+        var issuedStepJson = IssuedStepJson(context);
+        var issuedAccepts = DesktopChecksAbsent.ReadIssuedFromStep(issuedStepJson);
+        var acceptedAbsent = DesktopChecksAbsent.Evaluate(
+            issuedAccepts, DesktopChecksAbsent.ReadFromReceipt(receipt), lintPassed: null).AcceptedAbsent;
+        var outcome = OutcomeForReceipt(receipt, required, issuedAccepts);
 
         // Runs without temporary_error_retry take the exact main path untouched.
         if (!tempRetryOn)
         {
-            await CompleteStepAsync(context, stage, receipt, outcome);
+            await CompleteStepAsync(context, stage, receipt, outcome, acceptedAbsent);
             return;
         }
 
@@ -232,7 +237,7 @@ public class WaitForDesktopStepActivity : Activity
         {
             DesktopStepRetryState.ClearStepRetryCounters(context.WorkflowExecutionContext.Properties);
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty);
-            await CompleteStepAsync(context, stage, receipt, outcome);
+            await CompleteStepAsync(context, stage, receipt, outcome, acceptedAbsent);
             return;
         }
 
@@ -256,8 +261,15 @@ public class WaitForDesktopStepActivity : Activity
 
         // Clear retry counters/deadlines while preserving LastingErrorReasonProperty for the Advance activity.
         DesktopStepRetryState.ClearStepRetryCounters(context.WorkflowExecutionContext.Properties);
-        await CompleteStepAsync(context, stage, receipt, outcome);
+        await CompleteStepAsync(context, stage, receipt, outcome, acceptedAbsent);
     }
+
+    private string? IssuedStepJson(ActivityExecutionContext context)
+        => (context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw)
+                ? DesktopStepMailbox.Read(raw)?.StepJson
+                : null)
+           ?? context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty)
+           ?? StepJson.GetOrDefault(context);
 
     private static StepErrorClassification ReadClassification(ActivityExecutionContext context, string? receiptJson)
     {
@@ -450,11 +462,16 @@ public class WaitForDesktopStepActivity : Activity
         ActivityExecutionContext context,
         string stage,
         string? receipt,
-        string outcome)
+        string outcome,
+        IReadOnlyList<string>? acceptedChecksAbsent = null)
     {
         Outcome.Set(context, outcome);
         ReceiptJson.Set(context, receipt);
         ChildResultsJson.Set(context, (string?)null);
+        if (acceptedChecksAbsent is { Count: > 0 })
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.AcceptedChecksAbsentProperty] = string.Join(",", acceptedChecksAbsent);
+        else
+            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.AcceptedChecksAbsentProperty);
 
         EndWait(context, stage, outcome);
         var stepJson = StepJson.GetOrDefault(context) ?? context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty);
@@ -1015,10 +1032,14 @@ public class WaitForDesktopStepActivity : Activity
     /// <summary>
     /// Routes a wire <c>StepReceipt</c> JSON to an outcome (fail-closed). A <c>succeeded</c>
     /// receipt with any flag <c>false</c> is <c>NeedsRevision</c> (the step's own answer: tests
-    /// fail, review rejects). A <c>succeeded</c> receipt missing a flag in
+    /// fail, review rejects), except when it reports an accepted lint both passed and absent: that is
+    /// <c>Failed</c>. A <c>succeeded</c> receipt missing a flag in
     /// <paramref name="requiredFlags"/> is <c>Failed</c>: it proves nothing, so it is never a pass.
     /// </summary>
-    public static string OutcomeForReceipt(string? receiptJson, IReadOnlyCollection<string>? requiredFlags = null)
+    public static string OutcomeForReceipt(
+        string? receiptJson,
+        IReadOnlyCollection<string>? requiredFlags = null,
+        IReadOnlyList<string>? issuedAcceptsChecksAbsent = null)
     {
         if (string.IsNullOrWhiteSpace(receiptJson)) return OutcomeFailed;
         try
@@ -1046,12 +1067,19 @@ public class WaitForDesktopStepActivity : Activity
                 || status.ValueKind != JsonValueKind.String)
                 return OutcomeFailed;
 
+            var absentEval = DesktopChecksAbsent.Evaluate(
+                issuedAcceptsChecksAbsent,
+                DesktopChecksAbsent.ReadFromReceipt(receiptJson),
+                ReadNullableBool(root, FlagLintPassed));
+
             return status.GetString() switch
             {
+                // Reported both passed and absent: the report proves nothing, whatever else it says.
+                "succeeded" when absentEval.LintVerdict == AbsentLintVerdict.Contradiction => OutcomeFailed,
                 "succeeded" when FlagIsFalse(root, FlagTestsPassed)
                                  || FlagIsFalse(root, FlagLintPassed)
                                  || FlagIsFalse(root, FlagReviewApproved) => OutcomeNeedsRevision,
-                "succeeded" when requiredFlags?.Any(flag => !RequirementMet(root, flag)) == true => OutcomeFailed,
+                "succeeded" when requiredFlags?.Any(flag => !RequirementMet(root, flag, absentEval)) == true => OutcomeFailed,
                 "succeeded" => OutcomeSucceeded,
                 "needs_revision" => OutcomeNeedsRevision,
                 "blocked" => OutcomeBlocked,
@@ -1129,12 +1157,30 @@ public class WaitForDesktopStepActivity : Activity
     private static bool FlagIsTrue(JsonElement root, string name)
         => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
 
-    private static bool RequirementMet(JsonElement root, string requirement)
-        => requirement == RequireLintPassedOrNotApplicable
-            ? FlagIsTrue(root, FlagLintPassed)
-              || (!root.TryGetProperty(FlagLintPassed, out var lint) || lint.ValueKind == JsonValueKind.Null)
-                 && CodingCheckIsNotApplicable(root, "lint")
-            : FlagIsTrue(root, requirement);
+    private static bool? ReadNullableBool(JsonElement root, string name)
+        => root.TryGetProperty(name, out var v)
+            ? v.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => null,
+            }
+            : null;
+
+    private static bool RequirementMet(JsonElement root, string requirement, AbsentCheckEvaluation absentEval)
+    {
+        if (requirement == RequireLintPassedOrNotApplicable)
+        {
+            return FlagIsTrue(root, FlagLintPassed)
+                   || (!root.TryGetProperty(FlagLintPassed, out var lint) || lint.ValueKind == JsonValueKind.Null)
+                      && CodingCheckIsNotApplicable(root, "lint");
+        }
+        if (requirement == FlagLintPassed)
+        {
+            return absentEval.LintVerdict is AbsentLintVerdict.Passed or AbsentLintVerdict.Absent;
+        }
+        return FlagIsTrue(root, requirement);
+    }
 
     /// <summary>The receipt's <c>coding.checks</c> has <paramref name="id"/> with status <c>n/a</c>.</summary>
     private static bool CodingCheckIsNotApplicable(JsonElement root, string id)

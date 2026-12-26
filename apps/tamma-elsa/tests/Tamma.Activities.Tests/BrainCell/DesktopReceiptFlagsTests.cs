@@ -72,7 +72,7 @@ public class DesktopReceiptFlagsTests
     {
         var flags = W.RequiredFlagsFor(DesktopCyclePolicy.StepJsonFor(CycleAt(DesktopCyclePolicy.Verify)), root);
         flags.Should().Equal(W.FlagTestsPassed, W.FlagLintPassed);
-        W.OutcomeForReceipt(CodingNoLinter, flags).Should().Be(W.OutcomeFailed, "their client verify gate always sends lint_passed");
+        W.OutcomeForReceipt(CodingNoLinter, flags).Should().Be(W.OutcomeFailed, "their client verify gate does not accept coding.checks n/a");
     }
 
     [Test]

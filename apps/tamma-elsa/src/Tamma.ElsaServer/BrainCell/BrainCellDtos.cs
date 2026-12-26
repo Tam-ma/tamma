@@ -316,6 +316,54 @@ public sealed class AutonomyDialJsonConverter : JsonConverter<byte?>
     }
 }
 
+/// <summary>
+/// Reads <see cref="StepReceipt.ChecksAbsent"/> so wrong JSON shapes (<c>"lint"</c>, <c>{}</c>,
+/// <c>[1]</c>, <c>[null]</c>, <c>[{"lint":null}]</c>) return <see cref="DesktopChecksAbsent.InvalidSentinel"/>
+/// instead of throwing <see cref="JsonException"/>, allowing the bridge to answer <c>400 invalid_checks_absent</c>.
+/// A <c>null</c> for the whole field counts as absent.
+/// </summary>
+public sealed class ChecksAbsentListConverter : JsonConverter<List<string>?>
+{
+    public override List<string>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null)
+            return null;
+        if (reader.TokenType != JsonTokenType.StartArray)
+        {
+            reader.Skip();
+            return DesktopChecksAbsent.InvalidSentinel;
+        }
+        var list = new List<string>();
+        var invalid = false;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            if (reader.TokenType == JsonTokenType.String && !invalid && list.Count < DesktopChecksAbsent.MaxItems)
+            {
+                list.Add(reader.GetString()!);
+            }
+            else
+            {
+                invalid = true;
+                reader.Skip();
+            }
+        }
+        return invalid ? DesktopChecksAbsent.InvalidSentinel : list;
+    }
+
+    public override void Write(Utf8JsonWriter writer, List<string>? value, JsonSerializerOptions options)
+    {
+        if (value is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+        writer.WriteStartArray();
+        foreach (var item in value)
+            writer.WriteStringValue(item);
+        writer.WriteEndArray();
+    }
+}
+
 /// <summary>Shared strict validators for v3 wire requests and facts (never clamping).</summary>
 public static class BrainCellValidation
 {
@@ -533,6 +581,16 @@ public sealed class StepReceipt
     [JsonPropertyName("lint_passed")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? LintPassed { get; init; }
+
+    /// <summary>
+    /// Checks among <c>build</c>, <c>lint</c>, <c>typecheck</c>, each a check the project does not define
+    /// (duplicates ignored). A check that is defined but whose command is missing or cannot run is failed,
+    /// or a missing tool; it is not absent.
+    /// </summary>
+    [JsonPropertyName("checks_absent")]
+    [JsonConverter(typeof(ChecksAbsentListConverter))]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ChecksAbsent { get; init; }
 
     [JsonPropertyName("review_approved")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -2060,6 +2118,14 @@ public sealed class InternalStep
     [JsonPropertyName("accepts_action_outcomes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? AcceptsActionOutcomes { get; init; }
+
+    /// <summary>
+    /// Names among <c>build</c>, <c>lint</c>, <c>typecheck</c> that this step's checks ask for and accept in
+    /// <see cref="StepReceipt.ChecksAbsent"/> for a check the project does not define. Left out when empty.
+    /// </summary>
+    [JsonPropertyName("accepts_checks_absent")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? AcceptsChecksAbsent { get; init; }
 
     /// <summary>The refusal this step answers. Left out without refusal disputes.</summary>
     [JsonPropertyName("refusal")]

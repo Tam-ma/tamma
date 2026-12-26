@@ -237,9 +237,10 @@ public class AdvanceCatalogFlow : CodeActivity
         var timedOut = TimedOut.GetOrDefault(context);
         var author = DesktopAuthors.Of(context);
         var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
+        var acceptedChecksAbsent = answered ? null : DesktopChecksAbsent.ConsumeAccepted(context);
         var next = answered
             ? CatalogFlowPolicy.ApplyHumanResponse(current, timedOut, Choice.GetOrDefault(context), author)
-            : CatalogFlowPolicy.Advance(current, outcome, ReceiptJson.GetOrDefault(context), lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
+            : CatalogFlowPolicy.Advance(current, outcome, ReceiptJson.GetOrDefault(context), lastingErrorReason, abortedByPerson, retryAutoRoundUsed, acceptedChecksAbsent);
         if (answered)
             AutomaticAnswers.RecordHumanAnswerForTempRetry(
                 context, current.CurrentStageId, current.PendingAsk?.CauseReasonCode, timedOut, author,

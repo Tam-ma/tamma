@@ -81,6 +81,12 @@ public static class DesktopStepMailbox
     /// <summary>One-shot marker set when a person chooses <c>abort</c> on a step-level <c>account_limit</c> wait; read and cleared once by each flow's Advance activity.</summary>
     public const string StepAbortedByPersonProperty = "Tamma:BrainCell:StepAbortedByPerson";
 
+    /// <summary>
+    /// Accepted absent checks for the immediately following advance activity: the names in both the issued
+    /// step's <c>accepts_checks_absent</c> and the receipt's <c>checks_absent</c>.
+    /// </summary>
+    public const string AcceptedChecksAbsentProperty = "Tamma:BrainCell:AcceptedChecksAbsent";
+
     /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>
     public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";
 
@@ -473,6 +479,152 @@ public static class DesktopActionOutcomes
 
     /// <summary>The reason of <see cref="NothingToDo"/>, in events and results. The client's note has the same name.</summary>
     public const string ReasonNothingToCommit = "git_action.nothing_to_commit";
+}
+
+/// <summary>Result of evaluating a receipt's lint check against the step's issued <c>accepts_checks_absent</c>.</summary>
+public enum AbsentLintVerdict
+{
+    Passed,
+    Absent,
+    NeedsRevision,
+    Contradiction,
+    Missing,
+}
+
+/// <summary>Result of <see cref="DesktopChecksAbsent.Evaluate"/>.</summary>
+public sealed record AbsentCheckEvaluation(
+    AbsentLintVerdict LintVerdict,
+    IReadOnlyList<string>? AcceptedAbsent);
+
+/// <summary>
+/// Closed check names (<c>build</c>, <c>lint</c>, <c>typecheck</c>) that a step may announce in
+/// <c>accepts_checks_absent</c> and a receipt may report in <c>checks_absent</c> for a check
+/// the project does not define. A check that is defined but whose command is missing or cannot
+/// run is failed, or a missing tool; it is not absent.
+/// </summary>
+public static class DesktopChecksAbsent
+{
+    public const string Build = "build";
+    public const string Lint = "lint";
+    public const string Typecheck = "typecheck";
+    public const string InvalidErrorCode = "invalid_checks_absent";
+    public const int MaxItems = 16;
+
+    /// <summary>Sentinel list returned by the JSON reader when <c>checks_absent</c> has a non-array or non-string shape.</summary>
+    public static readonly List<string> InvalidSentinel = new() { string.Empty };
+
+    public static readonly IReadOnlyList<string> Allowed = new[] { Build, Lint, Typecheck };
+
+    public static bool IsAllowed(string? name) => name is Build or Lint or Typecheck;
+
+    public static bool IsValid(IReadOnlyList<string>? names)
+        => names is null || (names.Count <= MaxItems && names.All(IsAllowed));
+
+    /// <summary>Deduplicated allowed names in order, or null when empty.</summary>
+    public static List<string>? Normalize(IEnumerable<string>? names)
+    {
+        if (names is null) return null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>();
+        foreach (var name in names)
+        {
+            if (IsAllowed(name) && seen.Add(name))
+                result.Add(name);
+        }
+        return result.Count > 0 ? result : null;
+    }
+
+    /// <summary>The subset of <paramref name="checks"/> eligible for <c>accepts_checks_absent</c>, or null when empty.</summary>
+    public static List<string>? ForChecks(IEnumerable<string>? checks) => Normalize(checks);
+
+    /// <summary>
+    /// Evaluates absent-check rules from the issued step's <c>accepts_checks_absent</c>,
+    /// the receipt's <c>checks_absent</c>, and the receipt's <c>lint_passed</c> flag.
+    /// </summary>
+    public static AbsentCheckEvaluation Evaluate(
+        IReadOnlyList<string>? issuedAccepts,
+        IReadOnlyList<string>? reportedAbsent,
+        bool? lintPassed)
+    {
+        List<string>? accepted = null;
+        if (issuedAccepts is { Count: > 0 } && reportedAbsent is { Count: > 0 })
+        {
+            var issuedSet = new HashSet<string>(issuedAccepts.Where(IsAllowed), StringComparer.Ordinal);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var name in reportedAbsent)
+            {
+                if (IsAllowed(name) && issuedSet.Contains(name) && seen.Add(name))
+                    (accepted ??= new List<string>()).Add(name);
+            }
+        }
+
+        var lintAcceptedAbsent = accepted?.Contains(Lint, StringComparer.Ordinal) == true;
+        var verdict = lintPassed switch
+        {
+            false => AbsentLintVerdict.NeedsRevision,
+            true => lintAcceptedAbsent ? AbsentLintVerdict.Contradiction : AbsentLintVerdict.Passed,
+            null => lintAcceptedAbsent ? AbsentLintVerdict.Absent : AbsentLintVerdict.Missing,
+        };
+        return new AbsentCheckEvaluation(verdict, accepted);
+    }
+
+    /// <summary>Reads <c>accepts_checks_absent</c> from an issued step JSON; null when absent or empty.</summary>
+    public static List<string>? ReadIssuedFromStep(string? stepJson) => ReadClosedArray(stepJson, "accepts_checks_absent");
+
+    /// <summary>Reads <c>checks_absent</c> from a receipt JSON; null when absent or empty.</summary>
+    public static List<string>? ReadFromReceipt(string? receiptJson) => ReadClosedArray(receiptJson, "checks_absent");
+
+    /// <summary>Consumes the accepted absent-check list passed from <see cref="WaitForDesktopStepActivity"/> to the advance activity.</summary>
+    public static IReadOnlyList<string> ConsumeAccepted(ActivityExecutionContext context)
+    {
+        if (!context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.AcceptedChecksAbsentProperty, out var raw))
+            return Array.Empty<string>();
+        var text = DesktopStepMailbox.ExtractString(raw);
+        if (string.IsNullOrWhiteSpace(text)) return Array.Empty<string>();
+        return Normalize(text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            ?? (IReadOnlyList<string>)Array.Empty<string>();
+    }
+
+    private static List<string>? ReadClosedArray(string? json, string propertyName)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty(propertyName, out var arr)
+                || arr.ValueKind != JsonValueKind.Array)
+                return null;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var result = new List<string>();
+            foreach (var entry in arr.EnumerateArray())
+            {
+                if (entry.ValueKind == JsonValueKind.String
+                    && entry.GetString() is { } name
+                    && IsAllowed(name)
+                    && seen.Add(name))
+                    result.Add(name);
+            }
+            return result.Count > 0 ? result : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>One plain sentence for a review brief naming the checks this project does not define; null when none.</summary>
+    public static string? ReviewNote(IReadOnlyList<string>? absent)
+    {
+        var list = Normalize(absent);
+        return list switch
+        {
+            null => null,
+            [var one] => $"This project has no {one} command.",
+            [var first, var second] => $"This project has no {first} or {second} command.",
+            _ => $"This project has no {string.Join(", ", list.Take(list.Count - 1))}, or {list[^1]} command.",
+        };
+    }
 }
 
 /// <summary>Canonical event kind codes for Desktop Brain runs.</summary>
