@@ -107,6 +107,17 @@ public interface IRunClaimFence
     Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct);
     Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct);
     Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct);
+
+    /// <summary>
+    /// Returns up to <paramref name="limit"/> instance ids (ordered ascending, strictly after
+    /// <paramref name="afterInstanceId"/>) that hold an unfinished stored bookmark claim last
+    /// updated at or before <paramref name="olderThan"/>.
+    /// </summary>
+    Task<IReadOnlyList<string>> FindPendingClaimsAsync(
+        string? afterInstanceId,
+        DateTimeOffset olderThan,
+        int limit,
+        CancellationToken ct);
 }
 
 /// <summary>Ambient stack of active <see cref="RunClaimLease"/>s on the current async flow.</summary>
@@ -327,6 +338,26 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         }
         return pruned;
     }
+
+    public Task<IReadOnlyList<string>> FindPendingClaimsAsync(
+        string? afterInstanceId,
+        DateTimeOffset olderThan,
+        int limit,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (limit <= 0) return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        IReadOnlyList<string> ids = _entries
+            .Where(kv => !string.IsNullOrEmpty(kv.Value.ClaimedBookmarkId)
+                         && !string.IsNullOrEmpty(kv.Value.ClaimedInputJson)
+                         && kv.Value.UpdatedAt <= olderThan
+                         && (afterInstanceId is null || string.CompareOrdinal(kv.Key, afterInstanceId) > 0))
+            .Select(kv => kv.Key)
+            .OrderBy(id => id, StringComparer.Ordinal)
+            .Take(limit)
+            .ToList();
+        return Task.FromResult(ids);
+    }
 }
 
 /// <summary>
@@ -380,6 +411,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _checkSql;
     private readonly string _lockCheckSql;
     private readonly string _pruneSql;
+    private readonly string _findPendingClaimsSql;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private volatile bool _initialized;
     private volatile string? _failureReason;
@@ -505,6 +537,17 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
               AND NOT EXISTS (
                   SELECT 1 FROM {_instancesTable} w WHERE w."Id" = c.instance_id
               );
+            """;
+
+        _findPendingClaimsSql = $"""
+            SELECT instance_id
+            FROM {_qualifiedTable}
+            WHERE claimed_bookmark_id IS NOT NULL
+              AND claimed_input_json IS NOT NULL
+              AND updated_at <= @olderThan
+              AND (@after IS NULL OR instance_id > @after)
+            ORDER BY instance_id ASC
+            LIMIT @limit;
             """;
     }
 
@@ -811,6 +854,27 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         await using var cmd = new NpgsqlCommand(_pruneSql, conn);
         cmd.Parameters.AddWithValue("cutoff", olderThan.UtcDateTime);
         return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<string>> FindPendingClaimsAsync(
+        string? afterInstanceId,
+        DateTimeOffset olderThan,
+        int limit,
+        CancellationToken ct)
+    {
+        if (limit <= 0) return Array.Empty<string>();
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_findPendingClaimsSql, conn);
+        cmd.Parameters.AddWithValue("olderThan", olderThan.UtcDateTime);
+        cmd.Parameters.AddWithValue("after", NpgsqlTypes.NpgsqlDbType.Text, (object?)afterInstanceId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("limit", limit);
+        var ids = new List<string>(Math.Min(limit, 64));
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            ids.Add(reader.GetString(0));
+        return ids;
     }
 
     internal static async Task VerifyInTransactionAsync(

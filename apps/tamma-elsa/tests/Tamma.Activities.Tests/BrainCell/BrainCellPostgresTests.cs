@@ -207,7 +207,8 @@ public class BrainCellPostgresTests
                     sp.GetRequiredService<BrainCellInstanceLocks>(),
                     TimeSpan.FromSeconds(15),
                     sp.GetService<IWorkflowScheduler>(),
-                    claimFence: sp.GetRequiredService<IRunClaimFence>());
+                    claimFence: sp.GetRequiredService<IRunClaimFence>(),
+                    brainCellOptions: sp.GetRequiredService<BrainCellOptions>());
             },
             runtimeDesc.Lifetime));
 
@@ -2035,7 +2036,7 @@ public class BrainCellPostgresTests
         return await cmd.ExecuteScalarAsync();
     }
 
-    private static async Task WithIsolatedDatabaseAsync(string adminConnStr, string label, Func<string, Task> test)
+    internal static async Task WithIsolatedDatabaseAsync(string adminConnStr, string label, Func<string, Task> test)
     {
         var dbName = $"tamma_r5_{label}_{Guid.NewGuid():N}"[..36];
         var isoConnStr = new NpgsqlConnectionStringBuilder(adminConnStr) { Database = dbName }.ConnectionString;

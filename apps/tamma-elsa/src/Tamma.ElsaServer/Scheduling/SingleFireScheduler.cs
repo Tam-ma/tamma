@@ -3,6 +3,8 @@ using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Tasks;
 using Elsa.Workflows.Runtime.Exceptions;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainFlows.Store;
 using ITask = Elsa.Scheduling.ITask;
 
 namespace Tamma.ElsaServer.Scheduling;
@@ -22,7 +24,13 @@ namespace Tamma.ElsaServer.Scheduling;
 /// bookmarks and triggers at startup.</para>
 /// </summary>
 public sealed class SingleFireScheduler(
-    IServiceScopeFactory scopes, ICronParser cron, TimeProvider time, ILogger<SingleFireScheduler> logger) : IScheduler, IDisposable
+    IServiceScopeFactory scopes,
+    ICronParser cron,
+    TimeProvider time,
+    ILogger<SingleFireScheduler> logger,
+    BrainCellOptions? brainCell = null,
+    WorkflowSeedReadiness? readiness = null,
+    BrainFlowStoreState? flowState = null) : IScheduler, IDisposable
 {
     /// <summary>A .NET timer cannot wait longer than 49 days, so a long wait is split up.</summary>
     private static readonly TimeSpan LongestTimer = TimeSpan.FromDays(1);
@@ -36,6 +44,21 @@ public sealed class SingleFireScheduler(
 
     /// <summary>Wait before the first retry of a failed resume; doubles up to 5 minutes.</summary>
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Delay before re-checking readiness when a timer fires before flows are seeded.</summary>
+    public TimeSpan NotReadyRetryDelay { get; init; } = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Exact same readiness condition as <c>/internal/brain/v1/health</c>: when this host is an
+    /// enabled brain cell, definitions must be seeded and a valid flow set active.
+    /// </summary>
+    internal static bool IsCellReady(
+        BrainCellOptions? options,
+        WorkflowSeedReadiness? seedReadiness,
+        BrainFlowStoreState? flows)
+        => options is not { Enabled: true }
+           || ((seedReadiness is null || seedReadiness.IsReady)
+               && (flows is null || flows.Unavailable is null));
 
     private sealed class Job(string name, ITask task, ISchedule schedule, IReadOnlyCollection<string> keys)
     {
@@ -140,6 +163,19 @@ public sealed class SingleFireScheduler(
 
     private async Task RunAsync(Job job)
     {
+        lock (_gate)
+        {
+            if (_disposed || _jobs.GetValueOrDefault(job.Name) != job)
+                return;
+            // Defer startup-armed and already-armed timer jobs until startup seeding completes
+            // (matching the cell readiness check), without mutating runs or counting a failure.
+            if (!IsCellReady(brainCell, readiness, flowState))
+            {
+                Arm(job, time.GetUtcNow() + NotReadyRetryDelay);
+                return;
+            }
+        }
+
         var startedAt = time.GetUtcNow();
         bool retry = false, gone = false;
         try

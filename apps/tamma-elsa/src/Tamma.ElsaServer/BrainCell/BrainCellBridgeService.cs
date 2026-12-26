@@ -1727,9 +1727,42 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// The instance is a brain run (or a child in one) of this pool. Told by what the bridge stores on every
     /// instance it creates, so it also holds for a flow the index no longer has, and before the flows are loaded.
     /// </summary>
+    internal static bool IsBrainCellRun(WorkflowState state)
+        => PropString(state, PropTenant) is { Length: > 0 }
+           || PropString(state, PropPool) is { Length: > 0 };
+
     internal static bool IsRunOf(WorkflowState state, CellPool pool)
         => PropString(state, PropTenant) is { Length: > 0 }
            && string.Equals(PropString(state, PropPool), pool.ToWire(), StringComparison.Ordinal);
+
+    internal static bool IsDirectiveUnreadable(WorkflowState state)
+    {
+        if (state.Status == WorkflowStatus.Finished) return false;
+        var stored = Prop(state, DesktopStepMailbox.DirectiveProperty);
+        if (DesktopStepMailbox.Read(stored) is not { } directive)
+            return !string.IsNullOrWhiteSpace(DesktopStepMailbox.ExtractString(stored));
+        try
+        {
+            if (directive is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } stepJson })
+                _ = DecodeStep(state, stepJson);
+            else if (directive is { Kind: DesktopDirectiveKinds.AwaitHuman, WaitId: not null })
+            {
+                directive = ProjectWaitDirective(state, directive)!;
+                _ = CatalogAnswerRules.TextFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId);
+                _ = CatalogAnswerRules.BindingFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId);
+                _ = ParseWaitKind(directive.WaitKind);
+                _ = DesktopAssumptions.Read(PropString(state, DesktopAssumptions.WaitProperty));
+                if (PropString(state, PropRefusalDispute) == "true"
+                    && PropString(state, DesktopRefusalEvents.MeasuredFailureProperty) is { } failure)
+                    _ = BrainCellWire.Deserialize<MeasuredFailure>(failure);
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return true;
+        }
+    }
 
     // ── active runs (resume after a client restart) ─────────────────────
 
@@ -3585,7 +3618,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return null;
     }
 
-    private const string DelayBookmarkName = "Elsa.Delay";
+    internal const string DelayBookmarkName = "Elsa.Delay";
     private const int DelayRepairBatchSize = 100;
 
     /// <summary>Test seam for exercising multi-batch delay repair.</summary>
@@ -3758,200 +3791,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return (totalRepaired, totalFailed);
     }
 
-    /// <summary>
-    /// Bounded overdue-timer takeover for dead peers: finds <c>Elsa.Delay</c> bookmark rows whose
-    /// <see cref="DelayPayload.ResumeAt"/> is older than <c>now - overdueGrace</c> (oldest first),
-    /// acquires each run's instance lock with a short timeout (skipping busy runs driven by a peer),
-    /// re-verifies the bookmark against both <see cref="WorkflowState"/> and <see cref="IBookmarkStore"/>,
-    /// and re-arms it on <see cref="IWorkflowScheduler"/>. Concurrent sweeps across healthy cells
-    /// remain exactly-once because <see cref="DistributedLockingWorkflowRuntime"/> locks and verifies
-    /// the bookmark before running it.
-    /// </summary>
-    internal async Task<int> TakeOverOverdueTimersAsync(
-        CancellationToken ct,
-        TimeSpan? overdueGrace = null,
-        int maxPerSweep = BrainCellOverdueTimerService.DefaultMaxPerSweep,
-        TimeSpan? lockTimeout = null)
-    {
-        if (_workflowScheduler is null || maxPerSweep <= 0)
-            return 0;
-
-        var grace = overdueGrace ?? BrainCellOverdueTimerService.DefaultOverdueGrace;
-        if (grace < TimeSpan.Zero) grace = TimeSpan.Zero;
-        var effectiveLockTimeout = lockTimeout ?? TimeSpan.FromSeconds(1);
-        var cutoff = _time.GetUtcNow() - grace;
-
-        var rows = await _bookmarks.FindManyAsync(new BookmarkFilter { Name = DelayBookmarkName }, ct)
-            .ConfigureAwait(false);
-
-        var candidates = rows
-            .Select(bm => (Bookmark: bm, ResumeAt: TryReadDelayResumeAt(bm)))
-            .Where(x => x.ResumeAt is { } at && at <= cutoff)
-            .OrderBy(x => x.ResumeAt!.Value)
-            .ThenBy(x => x.Bookmark.WorkflowInstanceId, StringComparer.Ordinal)
-            .ThenBy(x => x.Bookmark.Id, StringComparer.Ordinal)
-            .GroupBy(x => x.Bookmark.WorkflowInstanceId, StringComparer.Ordinal)
-            .ToList();
-
-        if (candidates.Count == 0)
-            return 0;
-
-        var maxScan = Math.Max(maxPerSweep, maxPerSweep * 4);
-        var takenOver = 0;
-        var inspected = 0;
-
-        foreach (var group in candidates)
-        {
-            if (takenOver >= maxPerSweep || inspected >= maxScan)
-                break;
-            ct.ThrowIfCancellationRequested();
-
-            var instanceId = group.Key;
-            inspected++;
-
-            try
-            {
-                var armedForInstance = await WorkflowInstanceLock.RunAsync(
-                    _distributedLocks,
-                    _locks,
-                    WorkflowInstanceLock.KeyForInstance(instanceId),
-                    effectiveLockTimeout,
-                    ct,
-                    async lockCt =>
-                    {
-                        IWorkflowClient client;
-                        WorkflowState fresh;
-                        try
-                        {
-                            client = await _runtime.CreateClientAsync(instanceId, lockCt).ConfigureAwait(false);
-                            fresh = await client.ExportStateAsync(lockCt).ConfigureAwait(false);
-                        }
-                        catch (WorkflowInstanceNotFoundException)
-                        {
-                            return 0;
-                        }
-
-                        if (!IsRunOf(fresh, _options.Pool) || RequiresEngineOf(fresh) > BrainEngine.ApiVersion)
-                            return 0;
-
-                        if (fresh.Status == WorkflowStatus.Running && fresh.SubStatus == WorkflowSubStatus.Suspended)
-                            (fresh, _) = await FinishStoredClaimAsync(client, fresh, lockCt).ConfigureAwait(false);
-
-                        if (fresh.Status != WorkflowStatus.Running || fresh.SubStatus != WorkflowSubStatus.Suspended)
-                        {
-                            // Clean up orphan Elsa.Delay rows left behind on finished instances so they
-                            // do not occupy scan slots on subsequent sweeps.
-                            if (fresh.Status == WorkflowStatus.Finished)
-                            {
-                                var orphanIds = group.Select(x => x.Bookmark.Id).ToList();
-                                await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkIds = orphanIds }, lockCt)
-                                    .ConfigureAwait(false);
-                            }
-                            return 0;
-                        }
-
-                        var directive = DirectiveOf(fresh);
-                        var nowUnderLock = _time.GetUtcNow();
-                        var armed = 0;
-
-                        foreach (var (stored, storedResumeAt) in group)
-                        {
-                            var liveBm = fresh.Bookmarks.FirstOrDefault(b =>
-                                string.Equals(b.Id, stored.Id, StringComparison.Ordinal)
-                                && string.Equals(b.Name, DelayBookmarkName, StringComparison.Ordinal));
-                            if (liveBm is null)
-                            {
-                                // Orphan bookmark row: WorkflowState no longer carries it under the lock.
-                                await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkId = stored.Id }, lockCt)
-                                    .ConfigureAwait(false);
-                                continue;
-                            }
-
-                            // Re-verify the stored bookmark row still exists (was not claimed/deleted
-                            // right before we acquired the lock).
-                            var currentRow = await _bookmarks.FindAsync(new BookmarkFilter { BookmarkId = stored.Id }, lockCt)
-                                .ConfigureAwait(false);
-                            if (currentRow is null)
-                                continue;
-
-                            var effectiveResumeAt = TryReadDelayResumeAt(liveBm.Payload)
-                                ?? TryReadDelayResumeAt(currentRow)
-                                ?? storedResumeAt
-                                ?? (directive?.ExpiresAtMs is > 0
-                                    ? DateTimeOffset.FromUnixTimeMilliseconds(directive.ExpiresAtMs.Value)
-                                    : directive?.RetryAtMs is > 0
-                                        ? DateTimeOffset.FromUnixTimeMilliseconds(directive.RetryAtMs.Value)
-                                        : (DateTimeOffset?)null);
-
-                            if (effectiveResumeAt is null || effectiveResumeAt.Value > nowUnderLock - grace)
-                                continue;
-
-                            await _workflowScheduler.ScheduleAtAsync(
-                                $"tamma-delay-takeover:{fresh.Id}:{liveBm.Id}",
-                                new ScheduleExistingWorkflowInstanceRequest
-                                {
-                                    WorkflowInstanceId = fresh.Id,
-                                    BookmarkId = liveBm.Id,
-                                },
-                                effectiveResumeAt.Value,
-                                lockCt).ConfigureAwait(false);
-                            armed++;
-                        }
-
-                        return armed;
-                    },
-                    _runClaimFence).ConfigureAwait(false);
-
-                takenOver += armedForInstance;
-            }
-            catch (TimeoutException)
-            {
-                // Run is actively held by another cell; leave it alone and check next sweep if needed.
-            }
-            catch (RunClaimLostException)
-            {
-                // Another cell took the claim; leave it alone.
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                // Local lock/handle loss; leave it for the next sweep.
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogWarning("Brain cell overdue-timer takeover skipped instance {InstanceId} ({Error})",
-                    instanceId, ex.GetType().Name);
-            }
-        }
-
-        if (takenOver > 0)
-            _logger.LogInformation("Brain cell took over {Count} overdue Elsa.Delay timer(s)", takenOver);
-        return takenOver;
-    }
-
-    private static DateTimeOffset? TryReadDelayResumeAt(StoredBookmark bookmark)
-    {
-        if (TryReadDelayResumeAt(bookmark.Payload) is { } direct)
-            return direct;
-        try
-        {
-            return Elsa.Extensions.StoredBookmarkExtensions.GetPayload<DelayPayload>(bookmark)?.ResumeAt;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static DateTimeOffset? TryReadDelayResumeAt(object? payload) => payload switch
-    {
-        DelayPayload dp => dp.ResumeAt,
-        JsonElement { ValueKind: JsonValueKind.Object } el
-            when (el.TryGetProperty("ResumeAt", out var p) || el.TryGetProperty("resumeAt", out p))
-                 && p.ValueKind == JsonValueKind.String
-                 && DateTimeOffset.TryParse(p.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto) => dto,
-        _ => null,
-    };
-
     // ── flow versions ───────────────────────────────────────────────────
 
     /// <summary>A sub-flow version a parent pinned at start.</summary>
@@ -4119,7 +3958,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// Why this cell cannot read what an unfinished run waits for (its directive, its step or its wait), or null when it can.
     /// next-step, respond and orc then answer <see cref="BrainCellResult{T}.RunUnreadable"/> before anything is changed.
     /// </summary>
-    private UnreadableReason? UnreadablePending(WorkflowState state, string request)
+    internal UnreadableReason? UnreadablePending(WorkflowState state, string request)
     {
         if (state.Status == WorkflowStatus.Finished) return null;
         var stored = Prop(state, DesktopStepMailbox.DirectiveProperty);

@@ -305,7 +305,8 @@ Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler
                     lockTimeout,
                     sp.GetService<Elsa.Scheduling.IWorkflowScheduler>(),
                     logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime>>(),
-                    claimFence: sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>());
+                    claimFence: sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>(),
+                    brainCellOptions: brainCell);
             },
             runtimeDescriptor.Lifetime));
     }
