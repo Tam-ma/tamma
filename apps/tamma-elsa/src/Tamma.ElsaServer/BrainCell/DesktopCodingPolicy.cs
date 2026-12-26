@@ -1919,9 +1919,8 @@ public static partial class DesktopCodingPolicy
         DesktopCodingState s, string from, string to, string? note, bool keepProposal = true, string? resultCode = null, StepReceipt? failure = null)
     {
         var key = failure is null ? BudgetKey(from) : GreenFailures;
-        if (DesktopReviewSettle.IsSettleStage(from) && s.Settle is { } settle
-            && (s.AnsweredResultCode?.StartsWith(from + "|", StringComparison.Ordinal) == true || s.Attempts.GetValueOrDefault(key) + 1 >= MaxRetriesFor(s, from)))
-            return SettleWithoutAnAnswer(s, settle);
+        if (DesktopReviewSettle.ExhaustedWithoutAnswer(from, s.Settle, s.Attempts.GetValueOrDefault(key) + 1, MaxRetriesFor(s, from), s.AnsweredResultCode))
+            return SettleWithoutAnAnswer(s, s.Settle!);
         var used = (s.Attempts.TryGetValue(key, out var a) ? a : 0) + 1;
         // Tamma's own notes are fixed text (or closed codes); a note holding the agent's words
         // passes resultCode instead, so the result is the same however the reply is worded.
@@ -1963,9 +1962,7 @@ public static partial class DesktopCodingPolicy
         {
             Attempts = s.Attempts.Where(a => a.Key != s.Stage).ToDictionary(a => a.Key, a => a.Value, StringComparer.Ordinal),
             AnsweredResultCode = null,
-        }, s.Stage == Settle ? DesktopReviewSettle.Tally(settle, null)
-            : settle.Trigger is not null ? DesktopReviewSettle.DecideLoop(settle, null)
-            : DesktopReviewSettle.DecideByOrchestrator(settle, null));
+        }, DesktopReviewSettle.DecideWithoutAnswer(s.Stage, settle));
 
     /// <summary>A v2 root run asks its person about a step that is not done. A child hands that back to its parent; v1 cannot be asked.</summary>
     private static bool CanAsk(DesktopCodingState s) => s.IsAtLeastV2 && !s.IsChild;
