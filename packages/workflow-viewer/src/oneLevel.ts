@@ -49,6 +49,7 @@ export function oneLevel(workflows: readonly WorkflowMetadata[], workflow: Workf
   const last = workflow.stages?.[workflow.stages.length - 1]?.id;
   const own = new Map(workflow.nodes.map((n) => [n.id, n]));
   const pills = new Map<string, { node: WorkflowNode; onlyStops: boolean }>();
+  const entering: WorkflowEdge[] = [];
   const edges: WorkflowEdge[] = [];
   const starts = new Set<string>();
 
@@ -71,25 +72,29 @@ export function oneLevel(workflows: readonly WorkflowMetadata[], workflow: Workf
     const ways = parent?.edges.filter((e) => boxes.has(e.to) && e.enterAt === entry.enterAt) ?? [];
     for (const way of ways) {
       const from = marker('entry', way, way.kind === 'stop');
-      for (const to of begins) edges.push({ from, to, ...(way.label !== undefined ? { label: way.label } : {}), ...(way.kind !== undefined ? { kind: way.kind } : {}) });
+      for (const to of begins) entering.push({ from, to, ...(way.label !== undefined ? { label: way.label } : {}), ...(way.kind !== undefined ? { kind: way.kind } : {}) });
     }
     if (ways.length > 0) continue;
-    if (entry.isStart === true) begins.forEach((id) => starts.add(id));
+    // A way straight through to the end has no step that could be marked as the start.
+    if (entry.isStart === true && begins.every((id) => own.get(id)?.kind !== 'exit')) begins.forEach((id) => starts.add(id));
     else {
       pills.set(entry.id, { node: pill(entry.id, 'entry', entry.name, first), onlyStops: false });
-      for (const to of begins) edges.push({ from: entry.id, to });
+      for (const to of begins) entering.push({ from: entry.id, to });
     }
   }
 
-  for (const edge of workflow.edges) {
-    if (own.get(edge.from)?.kind === 'entry') continue;
+  for (const edge of [...entering, ...workflow.edges.filter((e) => own.get(e.from)?.kind !== 'entry')]) {
     const exit = own.get(edge.to);
     if (exit?.kind !== 'exit') {
       edges.push(edge);
       continue;
     }
     const ways = parent?.edges.filter((e) => boxes.has(e.from) && e.label === exit.name) ?? [];
-    for (const way of ways) edges.push({ ...edge, to: marker('exit', way, edge.kind === 'stop') });
+    // It is a stop when either flow says so.
+    for (const way of ways) {
+      const stop = edge.kind === 'stop' || way.kind === 'stop';
+      edges.push({ ...edge, to: marker('exit', way, stop), ...(stop ? { kind: 'stop' as const } : {}) });
+    }
     if (ways.length > 0) continue;
     pills.set(exit.id, { node: pill(exit.id, 'exit', exit.name, last), onlyStops: edge.kind === 'stop' && (pills.get(exit.id)?.onlyStops ?? true) });
     edges.push(edge);
@@ -118,19 +123,26 @@ export function onlyTrail(workflows: readonly WorkflowMetadata[], id: string): s
   return trail;
 }
 
-/** The trail after opening another flow: one level down, back up, or beside this part in the same larger flow. */
-export function nextTrail(workflows: readonly WorkflowMetadata[], trail: readonly string[], id: string): string[] {
-  const at = trail.indexOf(id);
-  if (at >= 0) return trail.slice(0, at + 1);
+/**
+ * The trail after opening another flow: one level down, or back up. A marker of a part leads to a
+ * flow `beside` this one, so there the way goes on from the larger flow, also when this part has a
+ * step that opens the same flow.
+ */
+export function nextTrail(workflows: readonly WorkflowMetadata[], trail: readonly string[], id: string, beside = false): string[] {
+  const way = beside ? trail.slice(0, -1) : trail;
+  const at = way.indexOf(id);
+  if (at >= 0) return way.slice(0, at + 1);
   const opens = (from: string | undefined): boolean => findWorkflow(workflows, from)?.nodes.some((n) => targetOf(workflows, n)?.id === id) === true;
-  if (opens(trail[trail.length - 1])) return [...trail, id];
-  if (opens(trail[trail.length - 2])) return [...trail.slice(0, -1), id];
+  if (opens(way[way.length - 1])) return [...way, id];
   return onlyTrail(workflows, id);
 }
 
-/** The first known way that still leads to this flow; `kept` is what the page saved, `walked` what this map saw. */
-export function trailTo(workflows: readonly WorkflowMetadata[], id: string, kept: readonly string[] | undefined, walked: readonly string[] | undefined): string[] {
-  for (const trail of [kept, walked]) {
+/**
+ * The first known way that still leads to this flow; `kept` is what the page saved, `walked` what
+ * this map saw. `null` says that the page saves the way and has none here: then nothing is guessed.
+ */
+export function trailTo(workflows: readonly WorkflowMetadata[], id: string, kept: readonly string[] | null | undefined, walked: readonly string[] | undefined): string[] {
+  for (const trail of kept === null ? [] : [kept, walked]) {
     const at = trail?.indexOf(id) ?? -1;
     if (at >= 0 && trail!.slice(0, at).every((flow, i) => findWorkflow(workflows, flow)?.nodes.some((n) => targetOf(workflows, n)?.id === trail![i + 1]))) return trail!.slice(0, at + 1);
   }

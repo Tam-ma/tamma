@@ -30,9 +30,10 @@ export interface WorkflowMapProps {
   onNavigate?: (workflowId: string, stepId?: string, trail?: string[]) => void;
   /**
    * The flows the reader came through, from the top to this one, as `onNavigate` gave them. A page
-   * that keeps them in its history (router state) gets the same path back with Back and Forward.
+   * that keeps them in its history (router state) gets the same path back with Back and Forward;
+   * it gives `null` when it has none, so that no older way is shown.
    */
-  trail?: readonly string[] | undefined;
+  trail?: readonly string[] | null | undefined;
   /**
    * Real href for a sub-workflow's page, so the popup's name pill is a true
    * `<a>` link (middle/ctrl-click opens a new tab). Returns undefined when the
@@ -251,10 +252,15 @@ export function WorkflowMap({
       setSelectedRoute(null);
       const node = workflow?.nodes.find((n) => n.id === id);
       if (node === undefined || !isEnd(node)) onStepChange?.(id);
-      else if (opens(node) !== undefined) go?.(opens(node)!);
+      else if (opens(node) !== undefined) go?.(opens(node)!, true);
     },
     [onStepChange, workflow, opens, go],
   );
+
+  const canGoToStep = (id: string): boolean => {
+    const node = workflow?.nodes.find((n) => n.id === id);
+    return node === undefined || !isEnd(node) || opens(node) !== undefined;
+  };
 
   if (!workflow) {
     return <div className="twv-empty">No workflow metadata available.</div>;
@@ -395,7 +401,7 @@ export function WorkflowMap({
                     data-selected={box.id === stepId ? 'true' : 'false'}
                     data-sub={node.kind === 'dispatch-subworkflow' || Boolean(node.subWorkflowId) ? 'true' : 'false'}
                     disabled={end && target === undefined}
-                    onClick={(e) => (target !== undefined ? go?.(target) : handleStationClick(box.id, e.currentTarget))}
+                    onClick={(e) => (target !== undefined ? go?.(target, end) : handleStationClick(box.id, e.currentTarget))}
                     aria-label={end ? (target !== undefined ? `${node.name} (open this part)` : node.name) : `${node.name} (${k.label}${stepWords(node.stepCount)})`}
                     title={node.name}
                   >
@@ -448,6 +454,7 @@ export function WorkflowMap({
           color="#71717a"
           onClose={handleLinkClose}
           onGoToStep={handleGoToStep}
+          canGoToStep={canGoToStep}
           resolveReturnFocus={resolveOriginFocus}
           fallbackFocusRef={regionRef}
         />

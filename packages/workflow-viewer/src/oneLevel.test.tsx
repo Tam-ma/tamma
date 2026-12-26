@@ -130,6 +130,28 @@ describe('one level per map', () => {
     expect(shown.nodes.flatMap((n) => n.markers.map((m) => [n.id, m.text])).sort()).toEqual([['in:cook', 'stopped by the person → serve'], ['in:shop', 'shop is closed → serve']]);
   });
 
+  it('keeps a way that goes straight through a part, and a stop that only the larger flow knows', async () => {
+    const all = kitchen();
+    all[2]!.nodes.push(step('in_skip', { kind: 'entry', enterAt: 'skip' }));
+    all[2]!.edges.push({ from: 'in_skip', to: 'out_ready' });
+    all[0]!.edges.push({ from: 'shop', to: 'cook', label: 'soup was a gift', enterAt: 'skip' });
+    const cook = view('soup-cook', all);
+    expect(cook.edges.filter((e) => e.label === 'soup was a gift')).toEqual([{ from: 'in:shop', to: 'out:end', label: 'soup was a gift' }]);
+    expect((await layoutWorkflow(cook, engine)).edges.some((e) => e.from === 'in:shop' && e.to === 'out:end')).toBe(true);
+    // The first way in goes straight through: there is no step to mark as the start, so its name stays.
+    const through = flow('pass', [step('in', { name: 'At the beginning', kind: 'entry', isStart: true }), step('out', { name: 'done', kind: 'exit' })], [{ from: 'in', to: 'out' }]);
+    expect(oneLevel([through], through).edges).toEqual([{ from: 'in', to: 'out' }]);
+
+    const bought = kitchen();
+    bought[0]!.edges.push({ from: 'shop', to: 'end', label: 'shop is closed', enterAt: 'begin', kind: 'stop' });
+    bought[1]!.nodes.push(step('out3', { kind: 'exit', name: 'shop is closed' }));
+    bought[1]!.edges.push({ from: 'list', to: 'out3', label: 'no light' });
+    const shop = view('soup-shop', bought);
+    expect(shop.edges.find((e) => e.label === 'no light')?.kind).toBe('stop');
+    expect(shop.nodes.find((n) => n.id === 'out:end')?.recovery).toBe(true);
+    expect(failureRouteCount(shop)).toBe(1);
+  });
+
   it('names the parts of the larger flow the reader came from, and of none when that is not known', () => {
     const all = kitchen();
     all.push(flow('stew', [box('hunt', 'Hunt', 'tea'), box('pot', 'Fill the pot', 'soup-cook')], [{ from: 'hunt', to: 'pot', label: 'game', enterAt: 'begin' }]));
@@ -148,8 +170,14 @@ describe('one level per map', () => {
     expect(onlyTrail(all, 'heat')).toEqual(['heat']);
     expect(nextTrail(all, ['soup', 'soup-cook'], 'heat')).toEqual(['soup', 'soup-cook', 'heat']);
     expect(nextTrail(all, ['soup', 'soup-cook', 'heat'], 'soup')).toEqual(['soup']);
-    expect(nextTrail(all, ['soup', 'soup-cook'], 'soup-end')).toEqual(['soup', 'soup-end']);
+    expect(nextTrail(all, ['soup', 'soup-cook'], 'soup-end', true)).toEqual(['soup', 'soup-end']);
+    // The kitchen also opens the serving part itself: a box goes down, a marker stays in the larger flow.
+    all[2]!.nodes.push(box('try', 'Try it', 'soup-end'));
+    expect(nextTrail(all, ['soup', 'soup-cook'], 'soup-end')).toEqual(['soup', 'soup-cook', 'soup-end']);
+    expect(nextTrail(all, ['soup', 'soup-cook'], 'soup-end', true)).toEqual(['soup', 'soup-end']);
     expect(trailTo(all, 'heat', ['tea', 'heat'], ['soup', 'soup-cook', 'heat'])).toEqual(['tea', 'heat']);
+    // The page keeps the ways and has none here: the one walked before is not this one.
+    expect(trailTo(all, 'heat', null, ['soup', 'soup-cook', 'heat'])).toEqual(['heat']);
     // A saved way that no longer exists is not shown.
     expect(trailTo(all, 'heat', ['soup-end', 'heat'], undefined)).toEqual(['heat']);
   });
@@ -217,6 +245,17 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     expect(within(screen.getByRole('navigation')).getByText('Flow soup')).toBeTruthy();
   });
 
+  it('does not offer it in the details of a route either', async () => {
+    const all = kitchen();
+    all[0]!.edges.find((e) => e.label === 'ready')!.kind = 'stop';
+    render(<View metadata={all} workflowId="soup-cook" onNavigate={vi.fn()} subWorkflowHref={(id) => (id === 'soup' ? '/soup' : undefined)} />);
+    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click((await screen.findAllByRole('button', { name: /good/ }))[0]!);
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByRole('button', { name: /to: Serve/ }).hasAttribute('disabled')).toBe(true);
+    expect(dialog.getByRole('button', { name: /taste/ }).hasAttribute('disabled')).toBe(false);
+  });
+
   it('works with the keyboard alone, and the details give the focus back to their button', async () => {
     const user = userEvent.setup();
     render(<Page all={kitchen()} />);
@@ -250,11 +289,13 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
   it('gets the way back from the history of the page', async () => {
     const all = kitchen();
     const history: { id: string; trail?: string[] | undefined }[] = [{ id: 'tea' }];
-    const show = (at: { id: string; trail?: string[] | undefined }) => <View metadata={all} workflowId={at.id} trail={at.trail} onNavigate={(id, _step, trail) => history.push({ id, trail })} />;
+    const show = (at: { id: string; trail?: string[] | null | undefined }) => <View metadata={all} workflowId={at.id} trail={at.trail} onNavigate={(id, _step, trail) => history.push({ id, trail })} />;
     const { rerender } = render(show(history[0]!));
     fireEvent.click(await screen.findByRole('button', { name: /^kettle/ }));
     rerender(show(history[1]!));
     expect(screen.getByRole('navigation').textContent).toBe('Flow teaFlow heat');
+    rerender(show({ id: 'heat', trail: null }));
+    expect(screen.queryByRole('navigation')?.textContent ?? '').not.toContain('tea');
     rerender(show({ id: 'soup' }));
     rerender(show(history[1]!));
     expect(screen.getByRole('navigation').textContent).toBe('Flow teaFlow heat');

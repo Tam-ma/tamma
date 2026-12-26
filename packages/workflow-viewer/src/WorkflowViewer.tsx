@@ -59,9 +59,10 @@ export interface WorkflowViewerProps {
   onNavigate?: (workflowId: string, stepId?: string, trail?: string[]) => void;
   /**
    * The flows the reader came through, from the top to this one, as `onNavigate` gave them. A page
-   * that keeps them in its history (router state) gets the same path back with Back and Forward.
+   * that keeps them in its history (router state) gets the same path back with Back and Forward;
+   * it gives `null` when it has none, so that no older way is shown.
    */
-  trail?: readonly string[] | undefined;
+  trail?: readonly string[] | null | undefined;
   /** Diagram height (CSS value). Defaults to 600px. */
   /** Address of a flow's own page; undefined for a flow without one, whose box then opens the details. */
   subWorkflowHref?: (workflowId: string) => string | undefined;
@@ -329,7 +330,7 @@ function InnerViewer({
   const handleNodeClick = useCallback<NodeMouseHandler<WorkflowFlowNode>>(
     (evt, node) => {
       const target = opens(node.data.node);
-      if (target !== undefined) go?.(target);
+      if (target !== undefined) go?.(target, isEnd(node.data.node));
       else if (!isEnd(node.data.node)) showStep(node.id, evt.currentTarget.querySelector('.twv-node-head'), evt.detail === 0); // opened with the keyboard: go on in the panel
     },
     [opens, go, showStep],
@@ -351,12 +352,17 @@ function InnerViewer({
     const node = workflow?.nodes.find((n) => n.id === id);
     if (node !== undefined && isEnd(node)) {
       const target = opens(node);
-      if (target !== undefined) go?.(target);
+      if (target !== undefined) go?.(target, true);
       return;
     }
     setFocusPanel(true);
     onStepChangeRef.current?.(id);
   }, [workflow, opens, go]);
+
+  const canGoToStep = (id: string): boolean => {
+    const node = workflow?.nodes.find((n) => n.id === id);
+    return node === undefined || !isEnd(node) || opens(node) !== undefined;
+  };
 
   const selectedEdgeInfo = useMemo(() => {
     if (selectedRoute === null || !workflow || selectedRoute.workflowId !== workflow.id) {
@@ -483,6 +489,7 @@ function InnerViewer({
           color="#71717a"
           onClose={handleCloseEdgePopup}
           onGoToStep={handleGoToStepFromEdge}
+          canGoToStep={canGoToStep}
           resolveReturnFocus={resolveOriginFocus}
           fallbackFocusRef={regionRef}
         />

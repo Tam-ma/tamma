@@ -417,7 +417,8 @@
   cursor: pointer;
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
-.twv-link-step:hover {
+.twv-link-step:disabled { cursor: default; }
+.twv-link-step:hover:not(:disabled) {
   border-color: var(--twv-edge-strong, #3f3f46);
   background-color: var(--twv-raised, #1d1d23);
 }

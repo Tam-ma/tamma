@@ -5,7 +5,7 @@ import type { WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
 export interface FlowPathOptions {
   metadata: WorkflowDataset | WorkflowMetadata[];
   workflowId: string | undefined;
-  trail: readonly string[] | undefined;
+  trail: readonly string[] | null | undefined;
   onNavigate: ((workflowId: string, stepId?: string, trail?: string[]) => void) | undefined;
   subWorkflowHref: ((workflowId: string) => string | undefined) | undefined;
 }
@@ -15,8 +15,8 @@ export interface FlowPathState {
   /** The map of the open flow: one level only. */
   workflow: WorkflowMetadata | undefined;
   trail: string[];
-  /** Opens a flow; undefined when the page has nowhere to go. */
-  go: ((workflowId: string) => void) | undefined;
+  /** Opens a flow, `beside` this one when a marker was clicked; undefined when the page has nowhere to go. */
+  go: ((workflowId: string, beside?: boolean) => void) | undefined;
   /** Whether the page can show this flow. */
   canOpen: (workflowId: string) => boolean;
   /** The flow that a click on this step or marker opens. */
@@ -28,9 +28,9 @@ export function useFlowPath({ metadata, workflowId, trail: kept, onNavigate, sub
   const workflows = useMemo(() => (Array.isArray(metadata) ? metadata : (metadata.workflows ?? [])), [metadata]);
   const [walked, setWalked] = useState<string[]>();
   const found = findWorkflow(workflows, workflowId) ?? workflows[0];
-  const keptKey = kept?.join('\u0000');
+  const keptKey = kept === null ? null : kept?.join('\u0000');
   const trail = useMemo(
-    () => (found !== undefined ? trailTo(workflows, found.id, keptKey?.split('\u0000'), walked) : []),
+    () => (found !== undefined ? trailTo(workflows, found.id, keptKey === null ? null : keptKey?.split('\u0000'), walked) : []),
     [workflows, found, keptKey, walked],
   );
   const parent = trail[trail.length - 2];
@@ -47,8 +47,8 @@ export function useFlowPath({ metadata, workflowId, trail: kept, onNavigate, sub
     [workflows, canOpen],
   );
   const go = useCallback(
-    (id: string) => {
-      const next = nextTrail(workflows, trail, id);
+    (id: string, beside = false) => {
+      const next = nextTrail(workflows, trail, id, beside);
       setWalked(next);
       onNavigate?.(id, undefined, next);
     },

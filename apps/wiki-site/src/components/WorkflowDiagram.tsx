@@ -135,7 +135,7 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
 
   return (
     <section aria-label="Interactive workflow diagram">
-      <Link to={`${workflowRoute(workflow)}/map`}>Open the workflow map</Link>
+      <Link to={`${workflowRoute(workflow)}/map`} state={state}>Open the workflow map</Link>
       <div className="my-6" style={{ height }}>
         <WorkflowViewer
           metadata={dataset}
@@ -143,7 +143,7 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
           stepId={stepId}
           onStepChange={handleStepChange}
           onNavigate={handleNavigate}
-          trail={flowTrailOf(state)}
+          trail={flowTrailOf(state) ?? null}
           subWorkflowHref={subWorkflowHref}
           fill
         />
