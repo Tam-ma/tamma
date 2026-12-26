@@ -1001,4 +1001,121 @@ public class AutomaticRetryLimitsBridgeTests
         }, default))).Value!;
         userRetry.Decision.Should().BeOfType<InternalCellDecision.Execute>();
     }
+
+    [Test]
+    public async Task Coding_exhausted_needs_debug_switches_to_person_question_reason_and_run_continues_after_person_answer()
+    {
+        // Astra third check on #913: on a client without marked_answers (released Desktops v0.1.70-v0.1.76),
+        // after two repeated automatic root-cause answers on needs_debug, the wait must switch away from "needs_debug"
+        // (to "same_result_after_answer", which Desktop shows as waiting_for="human" without re-running devrun_handoff),
+        // remain open for the person, and let the run continue when the person answers!
+        var cur = (await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-coding-needs-debug-loop", Caller = Caller, WorkflowId = C.WorkflowId,
+            Issue = new IssueContext { Title = "Fix cache key" }, ProtocolVersion = "v2",
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-nd", Origin = RunOrigin.Chat },
+            // No marked_answers capability (simulates released Desktop v0.1.70-v0.1.76).
+        }, default))).Value!;
+
+        // Walk design -> red -> green (3 failing attempts -> needs_debug wait).
+        uint seq = 0;
+        var designExec = cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject;
+        cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = designExec.Step.StageId,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+        }, default))).Value!;
+
+        var redExec = cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject;
+        cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = redExec.Step.StageId,
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                Coding = new CodingReceipt { TestsTotal = 2, TestsFailed = 1, RedTestsSha256 = new string('a', 64) },
+            },
+        }, default))).Value!;
+
+        async Task<InternalCellDirectiveResponse> FailGreenToNeedsDebugAsync(InternalCellDirectiveResponse state)
+        {
+            var r = state;
+            while (r.Decision is InternalCellDecision.Execute exec)
+            {
+                r = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = r.ElsaInstanceId,
+                    BookmarkToken = r.BookmarkToken, StepSeq = ++seq, StageId = exec.Step.StageId,
+                    Receipt = new StepReceipt
+                    {
+                        Status = ReceiptStatus.NeedsRevision,
+                        TestsPassed = false,
+                        Coding = new CodingReceipt { TestsTotal = 2, TestsFailed = 1, ChangeSha256 = new string('b', 64) },
+                    },
+                }, default))).Value!;
+            }
+            return r;
+        }
+
+        // First needs_debug wait: automatic root cause #1 is tried on green.
+        cur = await FailGreenToNeedsDebugAsync(cur);
+        var nd1 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        nd1.ReasonCode.Should().Be("needs_debug");
+
+        cur = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = nd1.WaitId, Choice = "retry",
+            Answer = "Cache key ignores tenant id", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(C.Green);
+
+        // Green fails again -> second needs_debug wait.
+        cur = await FailGreenToNeedsDebugAsync(cur);
+        var nd2 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        nd2.ReasonCode.Should().Be("needs_debug");
+
+        // Repeat 1 of the SAME root cause -> asks again (EmptyDebugAnswers = 1).
+        cur = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = nd2.WaitId, Choice = "retry",
+            Answer = "Cache key ignores tenant id", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        var nd3 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        nd3.ReasonCode.Should().Be("needs_debug");
+
+        // Repeat 2 of the SAME root cause -> handoff is exhausted!
+        // Reason MUST switch from "needs_debug" to "same_result_after_answer" so released Desktops show a person card!
+        cur = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = nd3.WaitId, Choice = "retry",
+            Answer = "Cache key ignores tenant id", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        var personWait = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        personWait.ReasonCode.Should().Be(C.SameResultAfterAnswer, "exhausted debug hand-off must not stay 'needs_debug'");
+        personWait.ReasonCode.Should().NotBe("needs_debug");
+
+        // Even if an automatic answer still arrives, it hands over without changing back to needs_debug.
+        var handed = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = personWait.WaitId, Choice = "retry",
+            Answer = "Cache key ignores tenant id", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        var handedWait = handed.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        handedWait.ReasonCode.Should().Be(C.SameResultAfterAnswer);
+
+        // The person answers and the run continues on Green!
+        var resumed = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = handed.ElsaInstanceId,
+            BookmarkToken = handed.BookmarkToken, WaitId = handedWait.WaitId, Choice = "retry",
+            Answer = "Include tenant_id in the Redis key prefix", AnsweredBy = AnsweredBy.User,
+        }, default))).Value!;
+        resumed.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(C.Green);
+    }
 }
