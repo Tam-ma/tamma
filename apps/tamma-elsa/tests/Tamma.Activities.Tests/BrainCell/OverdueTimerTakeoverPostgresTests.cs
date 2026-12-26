@@ -1015,10 +1015,12 @@ public class OverdueTimerTakeoverPostgresTests
         var adminConn = RequireConnStr();
         await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_pg_clock", async connStr =>
         {
-            var fence = new PostgresRunClaimFence(connStr);
-            await fence.EnsureSchemaAsync();
+            // Run Elsa EF Core migrations first so "Elsa"."Bookmarks" and "Elsa"."WorkflowInstances" exist.
+            var (bootSp, bootHosted, fence) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop);
+            await BrainCellPostgresTests.StopPgHostAsync(bootSp, bootHosted);
 
             var acq = (await fence.AcquireAsync("inst-pg-clock", createIfMissing: true, default))!;
+            acq.DatabaseUtcNow.Should().NotBeNull("AcquireAsync must return database NOW() in the same statement");
             var dbNow = await fence.GetCurrentTimeAsync(default);
 
             // Future deadline according to PostgreSQL NOW(): must not be claimed.
@@ -1047,18 +1049,20 @@ public class OverdueTimerTakeoverPostgresTests
 
             await using var conn = new NpgsqlConnection(connStr);
             await conn.OpenAsync();
-            await using var checkCmd = new NpgsqlCommand("""
+            await using (var checkCmd = new NpgsqlCommand("""
                 SELECT tries, next_try_at FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = 'inst-pg-clock';
-                """, conn);
-            await using var reader = await checkCmd.ExecuteReaderAsync();
-            (await reader.ReadAsync()).Should().BeTrue();
-            reader.GetInt32(0).Should().Be(0, "stale worker backoff must not increment tries");
-            reader.GetFieldValue<DateTimeOffset>(1).Should().BeCloseTo(lease2, TimeSpan.FromMilliseconds(5),
-                "stale worker backoff must not overwrite the newer lease");
-            await reader.CloseAsync();
+                """, conn))
+            await using (var reader = await checkCmd.ExecuteReaderAsync())
+            {
+                (await reader.ReadAsync()).Should().BeTrue();
+                reader.GetInt32(0).Should().Be(0, "stale worker backoff must not increment tries");
+                reader.GetFieldValue<DateTimeOffset>(1).Should().BeCloseTo(lease2, TimeSpan.FromMilliseconds(5),
+                    "stale worker backoff must not overwrite the newer lease");
+            }
 
             // Atomic acceptance-time stamping inside TryClaimBookmarkAsync on PostgreSQL:
-            // stamps accepted_at and the input key from the same transaction's NOW(), and reuses it on replay.
+            // hold the claim row lock, let time pass, then release so the timestamp proves it comes
+            // from inside the claim transaction after acquiring FOR UPDATE, and replay reuses it.
             var acqStamp = (await fence.AcquireAsync("inst-pg-stamp", createIfMissing: true, default))!;
             await using (var insBm = new NpgsqlCommand("""
                 INSERT INTO "Elsa"."Bookmarks" ("Id", "Name", "Hash", "WorkflowInstanceId", "ActivityInstanceId", "CreatedAt")
@@ -1066,22 +1070,49 @@ public class OverdueTimerTakeoverPostgresTests
                 """, conn))
                 await insBm.ExecuteNonQueryAsync();
 
-            var firstClaim = await fence.TryClaimBookmarkAsync(
-                "inst-pg-stamp", acqStamp.Generation, "bm-pg-stamp",
-                "{\"brainCellHumanChoice\":\"approve\"}",
-                allowUnclaimedRecovery: false, deleteBookmarkFallback: null, default,
-                acceptedAtInputKey: DesktopStepMailbox.InputHumanAcceptedAtMs);
+            DateTimeOffset releaseTime;
+            BookmarkClaimResult firstClaim;
+            await using (var holdConn = new NpgsqlConnection(connStr))
+            {
+                await holdConn.OpenAsync();
+                await using var holdTx = await holdConn.BeginTransactionAsync();
+                await using (var holdCmd = new NpgsqlCommand("""
+                    SELECT 1 FROM "Elsa"."tamma_brain_run_claims"
+                    WHERE instance_id = 'inst-pg-stamp'
+                    FOR UPDATE;
+                    """, holdConn, holdTx))
+                    await holdCmd.ExecuteScalarAsync();
+
+                var claimTask = fence.TryClaimBookmarkAsync(
+                    "inst-pg-stamp", acqStamp.Generation, "bm-pg-stamp",
+                    "{\"brainCellHumanChoice\":\"approve\"}",
+                    allowUnclaimedRecovery: false, deleteBookmarkFallback: null, default,
+                    acceptedAtInputKey: DesktopStepMailbox.InputHumanAcceptedAtMs);
+
+                // Let database wall time advance while the row lock holds TryClaimBookmarkAsync inside its transaction.
+                await Task.Delay(350);
+                claimTask.IsCompleted.Should().BeFalse("TryClaimBookmarkAsync must wait for the row lock");
+                releaseTime = await ReadClockTimestampAsync(conn);
+                await holdTx.CommitAsync();
+
+                firstClaim = await claimTask;
+            }
+
             firstClaim.Outcome.Should().Be(BookmarkClaimOutcome.ClaimedFresh);
             firstClaim.StoredInputJson.Should().NotBeNull();
             var stampedInput = ClaimInputCodec.Deserialize(firstClaim.StoredInputJson!);
             stampedInput.Should().ContainKey(DesktopStepMailbox.InputHumanAcceptedAtMs);
             var stampedMs = long.Parse(stampedInput[DesktopStepMailbox.InputHumanAcceptedAtMs].ToString()!, System.Globalization.CultureInfo.InvariantCulture);
+            DateTimeOffset.FromUnixTimeMilliseconds(stampedMs).Should().BeOnOrAfter(releaseTime.AddMilliseconds(-5),
+                "acceptance time must be taken inside the claim transaction after acquiring the row lock");
 
             await using (var readAcc = new NpgsqlCommand("""
                 SELECT accepted_at FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = 'inst-pg-stamp';
                 """, conn))
+            await using (var accReader = await readAcc.ExecuteReaderAsync())
             {
-                var acceptedAt = (DateTimeOffset)(await readAcc.ExecuteScalarAsync())!;
+                (await accReader.ReadAsync()).Should().BeTrue();
+                var acceptedAt = accReader.GetFieldValue<DateTimeOffset>(0);
                 acceptedAt.ToUnixTimeMilliseconds().Should().Be(stampedMs,
                     "accepted_at column and recorded receipt timestamp must come from the exact same DB transaction");
             }
@@ -1095,10 +1126,51 @@ public class OverdueTimerTakeoverPostgresTests
             replayClaim.Outcome.Should().Be(BookmarkClaimOutcome.ReplayedStoredClaim);
             replayClaim.StoredInputJson.Should().Be(firstClaim.StoredInputJson,
                 "replay must reuse the original recorded payload and acceptance time");
+
+            // Missing-instance claim with an accepted input: AcquireAsync does not renew updated_at,
+            // ClearMissingInstanceClaimAsync clears receipt/deadline columns without renewing updated_at,
+            // receipt sweep no longer picks it, and pruning deletes it once past retention.
+            await using (var backdate = new NpgsqlCommand("""
+                UPDATE "Elsa"."tamma_brain_run_claims"
+                SET updated_at = NOW() - INTERVAL '8 days',
+                    accepted_at = NOW() - INTERVAL '1 hour'
+                WHERE instance_id = 'inst-pg-stamp';
+                """, conn))
+                await backdate.ExecuteNonQueryAsync();
+
+            var updatedBefore = await ReadUpdatedAtAsync(conn, "inst-pg-stamp");
+            var missingAcq = (await fence.AcquireAsync("inst-pg-stamp", createIfMissing: false, default))!;
+            await fence.ClearMissingInstanceClaimAsync("inst-pg-stamp", missingAcq.Generation, default);
+            var updatedAfter = await ReadUpdatedAtAsync(conn, "inst-pg-stamp");
+            updatedAfter.Should().BeCloseTo(updatedBefore, TimeSpan.FromMilliseconds(5),
+                "touching or clearing a missing-instance claim must not renew updated_at");
+            (await fence.ClaimBatchDueReceiptsAsync(TimeSpan.Zero, TimeSpan.FromSeconds(60), 10, null, default))
+                .Should().NotContain(x => x.InstanceId == "inst-pg-stamp");
+            var pruned = await fence.PruneExpiredTombstonesAsync((await fence.GetCurrentTimeAsync(default)).AddDays(-7), default);
+            pruned.Should().BeGreaterThanOrEqualTo(1, "aged missing-instance claim must be pruned cleanly");
         });
     }
 
     // ── PostgreSQL inspection helpers ───────────────────────────────────
+
+    private static async Task<DateTimeOffset> ReadClockTimestampAsync(NpgsqlConnection conn)
+    {
+        await using var cmd = new NpgsqlCommand("SELECT clock_timestamp();", conn);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        return reader.GetFieldValue<DateTimeOffset>(0);
+    }
+
+    private static async Task<DateTimeOffset> ReadUpdatedAtAsync(NpgsqlConnection conn, string instanceId)
+    {
+        await using var cmd = new NpgsqlCommand("""
+            SELECT updated_at FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id;
+            """, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        return reader.GetFieldValue<DateTimeOffset>(0);
+    }
 
     private static async Task<DateTimeOffset?> ReadDueAtAsync(string connStr, string instanceId)
     {
@@ -1109,8 +1181,9 @@ public class OverdueTimerTakeoverPostgresTests
             WHERE instance_id = @id;
             """, conn);
         cmd.Parameters.AddWithValue("id", instanceId);
-        var val = await cmd.ExecuteScalarAsync();
-        return val is null or DBNull ? null : (DateTimeOffset)val;
+        await using var reader = await cmd.ExecuteReaderAsync();
+        if (!await reader.ReadAsync() || reader.IsDBNull(0)) return null;
+        return reader.GetFieldValue<DateTimeOffset>(0);
     }
 
     private static DesktopStepDirective? ReadDirective(Elsa.Workflows.Management.Entities.WorkflowInstance? inst)

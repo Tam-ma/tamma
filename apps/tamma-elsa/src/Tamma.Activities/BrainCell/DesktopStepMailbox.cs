@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -13,31 +14,62 @@ using Tamma.Activities.Core;
 namespace Tamma.Activities.BrainCell;
 
 /// <summary>
-/// Authoritative UTC clock for Brain workflow deadlines and retry timestamps.
-/// In multi-cell deployments this reads the shared database clock via the run claim store
-/// so a cell whose local clock is fast or slow creates and evaluates deadlines consistently.
+/// Ambient database-clock anchor carried by the active locked run scope so Brain activities read
+/// authoritative UTC time (<c>anchorDbTime + monotonicElapsed</c>) without making any database
+/// call during activity execution.
 /// </summary>
-public interface IBrainCellClock
+public static class BrainCellRunClock
 {
-    ValueTask<DateTimeOffset> GetUtcNowAsync(CancellationToken ct = default);
+    private readonly record struct Anchor(DateTimeOffset DbUtcNow, long StartTimestamp);
+    private static readonly AsyncLocal<Anchor?> Current = new();
+
+    /// <summary>Current authoritative UTC time for the active run scope, or <c>null</c> outside a claim scope.</summary>
+    public static DateTimeOffset? CurrentUtcNow
+    {
+        get
+        {
+            if (Current.Value is not { } anchor) return null;
+            var elapsed = Stopwatch.GetElapsedTime(anchor.StartTimestamp);
+            return anchor.DbUtcNow + (elapsed > TimeSpan.Zero ? elapsed : TimeSpan.Zero);
+        }
+    }
+
+    /// <summary>Anchors the current async flow to <paramref name="dbUtcNow"/> until disposed.</summary>
+    public static IDisposable Push(DateTimeOffset dbUtcNow)
+    {
+        var previous = Current.Value;
+        Current.Value = new Anchor(dbUtcNow, Stopwatch.GetTimestamp());
+        return new Scope(previous);
+    }
+
+    private sealed class Scope(Anchor? previous) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            Current.Value = previous;
+        }
+    }
 }
 
-/// <summary>Helpers for reading <see cref="IBrainCellClock"/> and arming absolute <c>Elsa.Delay</c> bookmarks.</summary>
+/// <summary>Helpers for reading <see cref="BrainCellRunClock"/> and arming absolute <c>Elsa.Delay</c> bookmarks.</summary>
 public static class BrainCellClockExtensions
 {
     /// <summary>Metadata marker stamped on Brain <c>Elsa.Delay</c> bookmarks so resumer filtering identifies them without loading workflow instances.</summary>
     public const string BrainBookmarkMetadataKey = "tamma.brain";
 
     /// <summary>
-    /// Returns the authoritative Brain UTC time (database clock when <see cref="IBrainCellClock"/> is registered,
-    /// falling back to <see cref="TimeProvider"/> in standalone unit tests).
+    /// Returns the authoritative Brain UTC time from the active run scope's anchored database clock
+    /// (<c>dbNow + monotonicElapsed</c>), falling back to <see cref="TimeProvider"/> outside a claim scope.
+    /// Never performs I/O or throws inside an activity.
     /// </summary>
-    public static ValueTask<DateTimeOffset> GetBrainUtcNowAsync(this ActivityExecutionContext context)
+    public static DateTimeOffset GetBrainUtcNow(this ActivityExecutionContext context)
     {
-        if (context.GetService<IBrainCellClock>() is { } brainClock)
-            return brainClock.GetUtcNowAsync(context.CancellationToken);
+        if (BrainCellRunClock.CurrentUtcNow is { } anchored)
+            return anchored;
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        return ValueTask.FromResult(time.GetUtcNow());
+        return time.GetUtcNow();
     }
 
     /// <summary>

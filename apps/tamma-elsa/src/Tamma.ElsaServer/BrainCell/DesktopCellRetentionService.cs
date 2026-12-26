@@ -548,6 +548,10 @@ public sealed class DesktopCellRetentionService(
                 pruneOrphans: true,
                 onRefused: kind => kind == BrainRunDeferKind.Ineligible ? 0L : (long?)null).ConfigureAwait(false);
         }
+        catch (WorkflowInstanceLockBusyException)
+        {
+            return null;
+        }
         catch (TimeoutException)
         {
             return null;

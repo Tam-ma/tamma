@@ -50,6 +50,8 @@ public sealed class BrainCellOptions
     /// </summary>
     public const int DefaultParkedRunHours = 24;
     public const int MaxRetentionSweepMinutes = 24 * 60;
+    public const int DefaultClaimOperationTimeoutSeconds = 5;
+    public const int MaxClaimOperationTimeoutSeconds = 60;
 
     public bool Enabled { get; set; }
     public CellPool Pool { get; set; }
@@ -103,6 +105,17 @@ public sealed class BrainCellOptions
     /// also free runs that got stuck before claim fencing existed.
     /// </summary>
     public bool ResumeUnclaimed { get; set; }
+
+    /// <summary>
+    /// Upper bound (in seconds) on a single durable claim acquisition or bookmark-claim database
+    /// operation inside a locked run (<c>TAMMA_BRAIN_CELL_CLAIM_TIMEOUT_SECONDS</c> /
+    /// <c>BrainCell:ClaimOperationTimeoutSeconds</c>). Default 5 seconds.
+    /// </summary>
+    public int ClaimOperationTimeoutSeconds { get; set; } = DefaultClaimOperationTimeoutSeconds;
+
+    /// <summary>Resolved <see cref="TimeSpan"/> for <see cref="ClaimOperationTimeoutSeconds"/>.</summary>
+    public TimeSpan ClaimOperationTimeout => TimeSpan.FromSeconds(
+        ClaimOperationTimeoutSeconds > 0 ? ClaimOperationTimeoutSeconds : DefaultClaimOperationTimeoutSeconds);
 
     /// <summary>Hides the key from accidental <c>ToString()</c> logging.</summary>
     public override string ToString() => $"BrainCellOptions(Enabled={Enabled}, Pool={Pool.ToWire()}, CellId={CellId}, EnableFullV3={EnableFullV3})";
@@ -217,6 +230,11 @@ public sealed class BrainCellOptions
         var rawResumeUnclaimed = Pick("TAMMA_BRAIN_CELL_RESUME_UNCLAIMED", "ResumeUnclaimed");
         if (!string.IsNullOrWhiteSpace(rawResumeUnclaimed))
             options.ResumeUnclaimed = ParseBool(rawResumeUnclaimed, "TAMMA_BRAIN_CELL_RESUME_UNCLAIMED");
+
+        options.ClaimOperationTimeoutSeconds = ParseBoundedInt(
+            Pick("TAMMA_BRAIN_CELL_CLAIM_TIMEOUT_SECONDS", "ClaimOperationTimeoutSeconds"),
+            DefaultClaimOperationTimeoutSeconds, MaxClaimOperationTimeoutSeconds,
+            "TAMMA_BRAIN_CELL_CLAIM_TIMEOUT_SECONDS (BrainCell:ClaimOperationTimeoutSeconds)");
 
         return options;
     }

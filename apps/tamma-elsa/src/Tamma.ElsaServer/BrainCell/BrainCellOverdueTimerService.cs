@@ -26,6 +26,7 @@ public sealed class BrainCellOverdueTimerService(
     public static readonly TimeSpan DefaultBackoffBase = BrainCellTakeover.DefaultBackoffBase;
     public static readonly TimeSpan DefaultBackoffMax = BrainCellTakeover.DefaultBackoffMax;
     public static readonly TimeSpan ReadyPollInterval = TimeSpan.FromMilliseconds(100);
+    public static readonly TimeSpan DefaultBackfillInterval = TimeSpan.FromMinutes(30);
     public static readonly TimeSpan DefaultTombstonePruneInterval = TimeSpan.FromMinutes(30);
     public const int DefaultBatchSize = BrainCellTakeover.DefaultBatchSize;
     public const int DefaultMaxConcurrency = BrainCellTakeover.DefaultMaxConcurrency;
@@ -33,7 +34,10 @@ public sealed class BrainCellOverdueTimerService(
     private readonly BrainCellTakeoverMetrics _metrics = metrics ?? new BrainCellTakeoverMetrics();
     private readonly bool _ownsMetrics = metrics is null;
     private volatile bool _backfillComplete;
+    private DateTimeOffset _lastBackfillAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastBackfillAttemptAt = DateTimeOffset.MinValue;
     private DateTimeOffset _lastTombstonePruneAt = DateTimeOffset.MinValue;
+    private int _maintenanceRunning;
 
     /// <summary>Whether startup backfill has completed across all pages.</summary>
     public bool BackfillComplete => _backfillComplete;
@@ -65,8 +69,14 @@ public sealed class BrainCellOverdueTimerService(
     /// <summary>Maximum backoff between retries of a failing or deferred run.</summary>
     public TimeSpan BackoffMax { get; init; } = DefaultBackoffMax;
 
+    /// <summary>Interval between periodic deadline backfill passes (also runs while due work keeps arriving).</summary>
+    public TimeSpan BackfillInterval { get; init; } = DefaultBackfillInterval;
+
     /// <summary>Interval between periodic cleanup passes for expired orphan claim rows (both Desktop and SaaS pools).</summary>
     public TimeSpan TombstonePruneInterval { get; init; } = DefaultTombstonePruneInterval;
+
+    /// <summary>How often a continuous drain checks whether backfill or orphan claim cleanup is due.</summary>
+    public TimeSpan MaintenanceCheckInterval { get; init; } = BrainCellTakeover.DefaultMetricsRefreshInterval;
 
     /// <summary>Retention window for orphan claim rows without a workflow instance.</summary>
     public TimeSpan TombstoneRetention { get; init; } = PostgresRunClaimFence.DefaultTombstoneRetention;
@@ -102,28 +112,11 @@ public sealed class BrainCellOverdueTimerService(
             if (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
                 continue;
 
-            // Retry startup backfill across ticks until every page succeeds.
-            if (!_backfillComplete)
-            {
-                try
-                {
-                    var filled = await BackfillAsync(stoppingToken).ConfigureAwait(false);
-                    if (filled > 0)
-                        logger.LogInformation("Brain cell startup deadline backfill recorded {Count} open deadline(s).", filled);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    logger.LogWarning("Brain cell startup deadline backfill failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-                }
-            }
+            await RunMaintenanceIfDueAsync(stoppingToken).ConfigureAwait(false);
 
             try
             {
-                await SweepOnceAsync(stoppingToken).ConfigureAwait(false);
+                await SweepOnceCoreAsync(stoppingToken, onPeriodicMaintenance: RunMaintenanceIfDueAsync).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -134,15 +127,52 @@ public sealed class BrainCellOverdueTimerService(
                 logger.LogWarning("Brain cell reconciliation sweep failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
             }
 
-            if (time.GetUtcNow() - _lastTombstonePruneAt >= TombstonePruneInterval)
+            await RunMaintenanceIfDueAsync(stoppingToken).ConfigureAwait(false);
+        }
+        while (await WaitNextAsync(timer, stoppingToken).ConfigureAwait(false));
+    }
+
+    private async Task RunMaintenanceIfDueAsync(CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
+            return;
+        if (Interlocked.CompareExchange(ref _maintenanceRunning, 1, 0) != 0)
+            return;
+        try
+        {
+            var now = time.GetUtcNow();
+            var retryInterval = SweepInterval < BackfillInterval ? SweepInterval : BackfillInterval;
+            var backfillDue = (!_backfillComplete && now - _lastBackfillAttemptAt >= retryInterval)
+                || now - _lastBackfillAt >= BackfillInterval;
+            if (backfillDue)
+            {
+                _lastBackfillAttemptAt = now;
+                try
+                {
+                    var filled = await BackfillAsync(ct).ConfigureAwait(false);
+                    if (filled > 0)
+                        logger.LogInformation("Brain cell deadline backfill recorded {Count} open deadline(s).", filled);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning("Brain cell deadline backfill failed ({ErrorType}); retrying later.", ex.GetType().Name);
+                }
+            }
+
+            now = time.GetUtcNow();
+            if (now - _lastTombstonePruneAt >= TombstonePruneInterval)
             {
                 try
                 {
-                    await PruneExpiredClaimsAsync(stoppingToken).ConfigureAwait(false);
+                    await PruneExpiredClaimsAsync(ct).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
-                    return;
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -150,16 +180,21 @@ public sealed class BrainCellOverdueTimerService(
                 }
             }
         }
-        while (await WaitNextAsync(timer, stoppingToken).ConfigureAwait(false));
+        finally
+        {
+            Volatile.Write(ref _maintenanceRunning, 0);
+        }
     }
 
-    /// <summary>Runs the repeatable startup backfill and returns how many open deadlines were recorded.</summary>
+    /// <summary>Runs the repeatable deadline backfill and returns how many open deadlines were recorded.</summary>
     public async Task<int> BackfillAsync(CancellationToken ct)
     {
         if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
             return 0;
+        _lastBackfillAttemptAt = time.GetUtcNow();
         var (filled, complete) = await CreateTakeover().BackfillAsync(ct, BackfillPageSize).ConfigureAwait(false);
         _backfillComplete = complete;
+        if (complete) _lastBackfillAt = time.GetUtcNow();
         return filled;
     }
 
@@ -180,11 +215,17 @@ public sealed class BrainCellOverdueTimerService(
 
     /// <summary>Drains all currently due pending receipts and overdue deadlines and returns how many were handled.</summary>
     public Task<int> SweepOnceAsync(CancellationToken ct)
+        => SweepOnceCoreAsync(ct, onPeriodicMaintenance: null);
+
+    private Task<int> SweepOnceCoreAsync(CancellationToken ct, Func<CancellationToken, Task>? onPeriodicMaintenance)
     {
         if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
             return Task.FromResult(0);
         return CreateTakeover().SweepOnceAsync(
-            OverdueGrace, LockTimeout, PerRunTimeout, BatchSize, MaxConcurrency, BackoffBase, BackoffMax, ct, BeforeLockForTesting);
+            OverdueGrace, LockTimeout, PerRunTimeout, BatchSize, MaxConcurrency, BackoffBase, BackoffMax, ct,
+            BeforeLockForTesting,
+            onPeriodicMaintenance: onPeriodicMaintenance,
+            maintenanceInterval: MaintenanceCheckInterval);
     }
 
     private BrainCellTakeover CreateTakeover()

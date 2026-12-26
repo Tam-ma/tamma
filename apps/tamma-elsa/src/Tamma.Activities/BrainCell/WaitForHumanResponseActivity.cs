@@ -94,7 +94,7 @@ public class WaitForHumanResponseActivity : Activity
 
     public WaitForHumanResponseActivity(ILogger<WaitForHumanResponseActivity> logger) => _logger = logger;
 
-    protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
+    protected override ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var stage = StageId.Get(context);
         if (string.IsNullOrWhiteSpace(stage))
@@ -129,7 +129,7 @@ public class WaitForHumanResponseActivity : Activity
         if (timeoutSeconds <= 0) timeoutSeconds = DefaultTimeoutSeconds;
         timeoutSeconds = Math.Clamp(timeoutSeconds, 1, MaxTimeoutSeconds);
 
-        var now = await context.GetBrainUtcNowAsync().ConfigureAwait(false);
+        var now = context.GetBrainUtcNow();
         var nowMs = now.ToUnixTimeMilliseconds();
         var expiresAtMs = noTimeout ? 0L : now.AddSeconds(timeoutSeconds).ToUnixTimeMilliseconds();
 
@@ -189,7 +189,7 @@ public class WaitForHumanResponseActivity : Activity
         _logger?.LogInformation(
             "Brain human wait {WaitId} at stage {Stage} ({Kind}): suspended for up to {TimeoutSeconds}s",
             waitId, stage, waitKind, noTimeout ? "unlimited" : timeoutSeconds);
-        await ValueTask.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
     private async ValueTask OnResponseAsync(ActivityExecutionContext context)
@@ -203,7 +203,7 @@ public class WaitForHumanResponseActivity : Activity
         }
 
         var expiresAtMs = context.GetProperty<long>(ExpiresAtMsProperty);
-        var nowMs = (await context.GetBrainUtcNowAsync().ConfigureAwait(false)).ToUnixTimeMilliseconds();
+        var nowMs = context.GetBrainUtcNow().ToUnixTimeMilliseconds();
         var acceptedAtMs = long.TryParse(
             ReadString(context.WorkflowInput, DesktopStepMailbox.InputHumanAcceptedAtMs),
             NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedAcceptedAt)

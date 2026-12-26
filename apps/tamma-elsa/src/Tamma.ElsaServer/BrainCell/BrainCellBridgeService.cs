@@ -448,7 +448,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             pruneOrphans: true,
             preCheckBeforeClaim: preCheckBeforeClaim,
             beforeSettleStoredReceipt: beforeSettleStoredReceipt,
-            onRefused: onRefused);
+            onRefused: onRefused,
+            claimTimeout: ClaimOperationTimeoutForTesting ?? _options.ClaimOperationTimeout);
 
     private Task<T> WithInstanceLockAsync<T>(string instanceId, CancellationToken ct, Func<Task<T>> action, bool allowUnreadable = false)
         => EnterLockedRunAsync(instanceId, ct, _ => action(), allowUnreadable: allowUnreadable);
@@ -492,9 +493,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 ex.InstanceId, ex.ExpectedGeneration, ex.ActualGeneration);
             return BrainCellResult<T>.Fail(503, "instance_unavailable");
         }
+        catch (WorkflowInstanceLockBusyException)
+        {
+            _logger.LogWarning("Brain cell timed out waiting for lock on instance {InstanceId}; returning 503", instanceId);
+            return BrainCellResult<T>.Fail(503, "instance_unavailable");
+        }
         catch (TimeoutException)
         {
-            _logger.LogWarning("Brain cell timed out waiting for lock or database read on instance {InstanceId}; returning 503", instanceId);
+            _logger.LogWarning("Brain cell timed out on database claim operation for instance {InstanceId}; returning 503", instanceId);
             return BrainCellResult<T>.Fail(503, "instance_unavailable");
         }
         catch (Exception ex) when (ex is not OperationCanceledException && IsStorageTransactionFailure(ex))
@@ -536,13 +542,22 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         RunClaimAcquisition? acq = null;
         if (_runClaimFence is not null)
         {
-            try
+            var claimTimeout = ClaimOperationTimeoutForTesting ?? _options.ClaimOperationTimeout;
+            using (var claimTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                acq = await _runClaimFence.AcquireAsync(client.WorkflowInstanceId, createIfMissing: true, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                throw new RunClaimLostException(client.WorkflowInstanceId, 0);
+                claimTimeoutCts.CancelAfter(claimTimeout);
+                try
+                {
+                    acq = await _runClaimFence.AcquireAsync(client.WorkflowInstanceId, createIfMissing: true, claimTimeoutCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"Timed out acquiring durable claim for '{client.WorkflowInstanceId}' after {claimTimeout.TotalSeconds:0.#}s.");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new RunClaimLostException(client.WorkflowInstanceId, 0);
+                }
             }
 
             if (acq is null)
@@ -551,7 +566,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             ct.ThrowIfCancellationRequested();
             claimScope = WorkflowRunClaimContext.Push(new RunClaimLease(
                 client.WorkflowInstanceId, acq.Generation, ct, _runClaimFence,
-                acq.PreviousClaimedBookmarkId, acq.PreviousClaimedInputJson));
+                acq.PreviousClaimedBookmarkId, acq.PreviousClaimedInputJson,
+                acq.DatabaseUtcNow));
         }
 
         try
@@ -864,7 +880,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
         }
+        catch (WorkflowInstanceLockBusyException)
+        {
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+        }
         catch (TimeoutException)
+        {
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && IsStorageTransactionFailure(ex))
         {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
         }
@@ -3111,7 +3135,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 [DesktopStepMailbox.InputSpawnedChildIds] = JsonSerializer.Serialize(spawned.Select(c => c.ElsaInstanceId)),
             }, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not RunClaimLostException and not BrainRunDeferredException)
+        catch (Exception ex) when (ex is not OperationCanceledException
+                                   and not RunClaimLostException
+                                   and not BrainRunDeferredException
+                                   and not WorkflowInstanceLockBusyException
+                                   && !IsStorageTransactionFailure(ex))
         {
             // Keep already-started suspended children (matching SpawnSubFlowAsync): their ids are
             // deterministic, so the next retry or continue picks them up instead of failing forever.
@@ -3288,7 +3316,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 [DesktopStepMailbox.InputSpawnedChildIds] = JsonSerializer.Serialize(childIds),
             }, ct, allowUnclaimedWithoutSwitch: true).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not RunClaimLostException and not BrainRunDeferredException)
+        catch (Exception ex) when (ex is not OperationCanceledException
+                                   and not RunClaimLostException
+                                   and not BrainRunDeferredException
+                                   and not WorkflowInstanceLockBusyException
+                                   && !IsStorageTransactionFailure(ex))
         {
             _logger.LogError(ex, "Brain cell could not start the sub-flow of instance {InstanceId}; the next request tries again", parentState.Id);
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(500, "fan_out_failed");
@@ -3673,10 +3705,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             : (409, "bookmark_claimed");
     }
 
-    /// <summary>Default short timeout bounding database claim/clock operations inside a locked run.</summary>
-    private static readonly TimeSpan DefaultClaimOperationTimeout = TimeSpan.FromSeconds(5);
-
-    /// <summary>Optional test override for the claim operation timeout.</summary>
+    /// <summary>Optional test override for <see cref="BrainCellOptions.ClaimOperationTimeout"/>.</summary>
     internal TimeSpan? ClaimOperationTimeoutForTesting { get; set; }
 
     /// <summary>
@@ -3710,7 +3739,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (_runClaimFence is not null && activeLease is not null)
         {
             var incomingInputJson = ClaimInputCodec.Serialize(input);
-            var claimTimeout = ClaimOperationTimeoutForTesting ?? DefaultClaimOperationTimeout;
+            var claimTimeout = ClaimOperationTimeoutForTesting ?? _options.ClaimOperationTimeout;
             using var claimTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             claimTimeoutCts.CancelAfter(claimTimeout);
             try
@@ -3764,6 +3793,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             ? ClaimInputCodec.Deserialize(claim.StoredInputJson)
             : input;
 
+        using var claimClockScope = claim.DatabaseUtcNow is { } claimNow
+            ? BrainCellRunClock.Push(claimNow)
+            : null;
         var response = await client.RunInstanceAsync(
             new RunWorkflowInstanceRequest { BookmarkId = bookmarkId, Input = effectiveInput }, ct).ConfigureAwait(false);
         if (response.Status == WorkflowStatus.Finished && response.SubStatus == WorkflowSubStatus.Faulted)

@@ -132,10 +132,6 @@ var runClaimSaveInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingSave
 var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingCommandInterceptor();
 builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IRunClaimFence>(runClaimFence);
 builder.Services.AddSingleton(runClaimFence);
-builder.Services.AddSingleton<Tamma.Activities.BrainCell.IBrainCellClock>(sp =>
-    new Tamma.ElsaServer.BrainCell.ClaimFenceBrainCellClock(
-        sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>(),
-        sp.GetService<TimeProvider>()));
 
 // Add ELSA services
 builder.Services.AddElsa(elsa =>

@@ -37,6 +37,17 @@ public enum BrainRunDeferKind
 }
 
 /// <summary>
+/// Thrown when acquiring a workflow instance's advisory or local lock times out because another
+/// holder owns it, distinguishing a busy lock from a storage or database read/write timeout.
+/// </summary>
+public sealed class WorkflowInstanceLockBusyException(string lockKey, TimeSpan timeout, Exception? innerException = null)
+    : Exception($"Timed out waiting for lock '{lockKey}' after {timeout.TotalSeconds:0.#}s.", innerException)
+{
+    public string LockKey { get; } = lockKey;
+    public TimeSpan Timeout { get; } = timeout;
+}
+
+/// <summary>
 /// Distinguishes "not executed" (cell not ready, run ineligible, or pending receipt deferred) from
 /// "already done" so callers, schedulers, sweeps, and the bookmark queue handle each outcome safely.
 /// </summary>
@@ -135,15 +146,23 @@ public static class WorkflowInstanceLock
         Func<CancellationToken, Task<(bool Eligible, T SkipResult)>>? preCheckBeforeClaim,
         Func<CancellationToken, Task<T>> action,
         IRunClaimFence? claimFence = null,
-        bool createClaimIfMissing = false)
+        bool createClaimIfMissing = false,
+        TimeSpan? claimTimeout = null)
     {
         IAsyncDisposable? handle = null;
         CancellationToken handleLost = CancellationToken.None;
         if (IsEffectiveDistributedLock(distributedLocks))
         {
-            var distHandle = await distributedLocks!.AcquireLockAsync(lockKey, timeout, ct).ConfigureAwait(false);
-            handle = distHandle;
-            handleLost = distHandle.HandleLostToken;
+            try
+            {
+                var distHandle = await distributedLocks!.AcquireLockAsync(lockKey, timeout, ct).ConfigureAwait(false);
+                handle = distHandle;
+                handleLost = distHandle.HandleLostToken;
+            }
+            catch (TimeoutException ex)
+            {
+                throw new WorkflowInstanceLockBusyException(lockKey, timeout, ex);
+            }
         }
         else if (localLocks is not null)
         {
@@ -155,9 +174,9 @@ public static class WorkflowInstanceLock
                 var local = await localLocks.AcquireAsync(lockKey, timeoutCts.Token).ConfigureAwait(false);
                 handle = new SyncToAsyncDisposable(local);
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
             {
-                throw new TimeoutException($"Timed out waiting for {lockKey}.");
+                throw new WorkflowInstanceLockBusyException(lockKey, timeout, ex);
             }
         }
 
@@ -184,8 +203,24 @@ public static class WorkflowInstanceLock
             if (claimFence is not null && TryParseInstanceId(lockKey, out var instanceId))
             {
                 claimedInstanceId = instanceId;
-                var acquisition = await claimFence.AcquireAsync(instanceId, createClaimIfMissing, effectiveCt)
-                    .ConfigureAwait(false);
+                var effectiveClaimTimeout = claimTimeout is { } ctVal && ctVal > TimeSpan.Zero
+                    ? ctVal
+                    : TimeSpan.FromSeconds(BrainCellOptions.DefaultClaimOperationTimeoutSeconds);
+                RunClaimAcquisition? acquisition;
+                using (var claimTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(effectiveCt))
+                {
+                    claimTimeoutCts.CancelAfter(effectiveClaimTimeout);
+                    try
+                    {
+                        acquisition = await claimFence.AcquireAsync(instanceId, createClaimIfMissing, claimTimeoutCts.Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!effectiveCt.IsCancellationRequested)
+                    {
+                        throw new TimeoutException(
+                            $"Timed out acquiring durable claim for '{instanceId}' after {effectiveClaimTimeout.TotalSeconds:0.#}s.");
+                    }
+                }
                 if (acquisition is not null)
                 {
                     claimedGeneration = acquisition.Generation;
@@ -195,7 +230,8 @@ public static class WorkflowInstanceLock
                         handleLost,
                         claimFence,
                         acquisition.PreviousClaimedBookmarkId,
-                        acquisition.PreviousClaimedInputJson));
+                        acquisition.PreviousClaimedInputJson,
+                        acquisition.DatabaseUtcNow));
                 }
             }
 
@@ -242,8 +278,12 @@ public static class WorkflowInstanceLock
         Func<WorkflowState?, CancellationToken, Task<(bool Continue, T Result)>>? preCheckBeforeClaim = null,
         Func<WorkflowState, string, CancellationToken, Task>? beforeSettleStoredReceipt = null,
         Func<WorkflowState, CancellationToken, Task<bool>>? cancelRequestedCheck = null,
-        Func<BrainRunDeferKind, T>? onRefused = null)
+        Func<BrainRunDeferKind, T>? onRefused = null,
+        TimeSpan? claimTimeout = null)
     {
+        var effectiveClaimTimeout = claimTimeout
+            ?? brainCellOptions?.ClaimOperationTimeout
+            ?? TimeSpan.FromSeconds(BrainCellOptions.DefaultClaimOperationTimeoutSeconds);
         return RunIfEligibleAsync<T>(
             distributedLocks,
             localLocks,
@@ -353,7 +393,8 @@ public static class WorkflowInstanceLock
                 return await action(new LockedBrainRun(client, fresh, status, settled, lockCt)).ConfigureAwait(false);
             },
             claimFence,
-            createClaimIfMissing: false);
+            createClaimIfMissing: false,
+            claimTimeout: effectiveClaimTimeout);
     }
 
     private static async Task<WorkflowState?> SafeExportStateAsync(IWorkflowClient client, CancellationToken ct)
@@ -508,7 +549,8 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
             return;
         if (WorkflowDelayDeadline.ExtractDelayResumeAt(state, bm) is not { } resumeAt)
             return;
-        var dbNow = await claimFence.GetCurrentTimeAsync(ct).ConfigureAwait(false);
+        var dbNow = Tamma.Activities.BrainCell.BrainCellRunClock.CurrentUtcNow
+            ?? await claimFence.GetCurrentTimeAsync(ct).ConfigureAwait(false);
         if (dbNow < resumeAt)
             throw new BrainRunDeferredException(state.Id, BrainRunDeferKind.Deferred, resumeAt - dbNow);
     }
@@ -812,7 +854,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                 _flowState,
                 pruneOrphans: false).ConfigureAwait(false);
         }
-        catch (TimeoutException ex) when (hasBookmark && _workflowScheduler is not null)
+        catch (Exception ex) when (ex is WorkflowInstanceLockBusyException or TimeoutException && hasBookmark && _workflowScheduler is not null)
         {
             var retryAt = DateTimeOffset.UtcNow + _timeoutRescheduleDelay;
             var taskName = $"tamma-lock-retry:{WorkflowInstanceId}:{request!.BookmarkId}";

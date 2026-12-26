@@ -167,6 +167,10 @@ public sealed class BrainCellSeatEraser(
             }
             return deleted;
         }
+        catch (WorkflowInstanceLockBusyException)
+        {
+            return null;
+        }
         catch (TimeoutException)
         {
             return null;
