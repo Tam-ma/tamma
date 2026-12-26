@@ -60,8 +60,8 @@ or a missing tool; it is not absent. The gateway passes both on unchanged and re
 ## Shared desktop step contract
 
 `server-steps.v1.json` is copied from
-[tamma-desktop](https://github.com/Tam-ma/tamma-desktop/blob/2939be36249f064fb586f56a0b7d8917556d70d2/crates/tamma-brain-client/contracts/server-steps.v1.json)
-at commit `2939be36249f064fb586f56a0b7d8917556d70d2`, unchanged. It lists per desktop flow the capabilities the client
+[tamma-desktop](https://github.com/Tam-ma/tamma-desktop/blob/80a7980382479ee5039135c85e7ffef9de1d6567/crates/tamma-brain-client/contracts/server-steps.v1.json)
+at commit `80a7980382479ee5039135c85e7ffef9de1d6567`, unchanged. It lists per desktop flow the capabilities the client
 declares, per step the stage, protocol, role, calls, `reads_stages`, a complete receipt (`report`), and JSON pointers
 (`needs`) for the parts required for the step to count as done, and per flow the questions (`stages`, `kind`,
 `reason_code`, `choices` in order). `DesktopStepContractTests` checks the built-in desktop flows against it through the

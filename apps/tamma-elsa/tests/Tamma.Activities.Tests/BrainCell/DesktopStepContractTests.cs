@@ -28,7 +28,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 [Category(ElsaRuntimeHarness.Category)]
 public class DesktopStepContractTests
 {
-    private const string PinnedSha256 = "f41a595fc142e058ccdbf52ce6cb80b5372793adb2387bbbf45d03332daa7886";
+    private const string PinnedSha256 = "e3380efa62435dff19cab39f0de1cea685076c7a07516a57f4e7d4111a5c7f71";
     private const string Tenant = "tenant-contract";
     private const string Seat = "seat-contract";
 
