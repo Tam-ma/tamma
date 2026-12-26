@@ -20,6 +20,7 @@ export { StationDetailPopup } from './StationDetailPopup';
 export type { StationDetailPopupProps } from './StationDetailPopup';
 export { hasFailureRoutes, layoutKey, layoutWorkflow } from './routedLayout';
 export type { LayoutEngine, LayoutName, RoutedLayout, RoutedLayoutOptions } from './routedLayout';
+export { oneLevel, stepCount } from './oneLevel';
 export { checkLayout } from './layoutChecks';
 export type { LayoutReport } from './layoutChecks';
 export { KIND_DESCRIPTORS, KIND_ORDER, kindOf } from './kinds';

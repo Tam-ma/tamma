@@ -17,6 +17,8 @@ export interface LinkDetailPopupProps {
   onClose: () => void;
   /** Open a step's own detail panel (replaces this link panel). */
   onGoToStep: (stepId: string) => void;
+  /** Whether there is something to open for this end; when left out, there is. */
+  canGoToStep?: ((stepId: string) => boolean) | undefined;
   /** Trigger element to restore keyboard focus to when closing the popup. */
   returnFocusTo?: Element | null | undefined;
   /** Resolver for locating the replacement element when the trigger was redrawn. */
@@ -39,6 +41,7 @@ export function LinkDetailPopup({
   color,
   onClose,
   onGoToStep,
+  canGoToStep = () => true,
   returnFocusTo,
   resolveReturnFocus,
   fallbackFocusRef,
@@ -123,8 +126,9 @@ export function LinkDetailPopup({
             <button
               type="button"
               className="twv-link-step"
+              disabled={!canGoToStep(source.id)}
               onClick={() => handleGoToStep(source.id)}
-              title={`Open ${source.name}`}
+              title={canGoToStep(source.id) ? `Open ${source.name}` : undefined}
             >
               <span className="twv-link-step-role">From</span>
               <span className="twv-link-step-name">{source.name}</span>
@@ -133,8 +137,9 @@ export function LinkDetailPopup({
             <button
               type="button"
               className="twv-link-step"
+              disabled={!canGoToStep(target.id)}
               onClick={() => handleGoToStep(target.id)}
-              title={`Open ${target.name}`}
+              title={canGoToStep(target.id) ? `Open ${target.name}` : undefined}
             >
               <span className="twv-link-step-role">To</span>
               <span className="twv-link-step-name">{target.name}</span>

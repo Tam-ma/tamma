@@ -68,7 +68,36 @@
 .twv-node-label { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 17px; font-weight: 500; }
 /* Lines are broken for common system fonts; a much wider font is cut, never drawn outside the box. */
 .twv-node-label > span, .twv-station-label > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.twv-node-sub { position: absolute; right: 6px; bottom: 2px; font-size: 11px; color: var(--twv-link, #93c5fd); }
+/* The step count of a flow that a box opens. Its height is NOTE_LINE in routedLayout.ts. */
+.twv-note { box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 20px; padding-top: 4px; padding-inline-start: 24px; font-size: 11px; line-height: 16px; color: var(--twv-muted, #a1a1aa); }
+.twv-station-box .twv-note { flex: 0 0 auto; height: 20px; padding: 0 7px 6px; margin-top: -3px; }
+.twv-details {
+  position: relative; box-sizing: border-box; width: 16px; height: 16px; padding: 0; flex: 0 0 auto;
+  border: 1px solid var(--twv-edge-strong, #3f3f46); border-radius: 50%; background: none;
+  color: var(--twv-muted, #a1a1aa); font: italic 600 11px/14px Georgia, serif; cursor: pointer;
+}
+/* Easier to hit than it looks. */
+.twv-details::after { content: ''; position: absolute; inset: -7px; }
+.twv-details:hover { color: var(--twv-text, #fafafa); border-color: var(--twv-muted, #a1a1aa); }
+.twv-details:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: 1px; }
+
+/* Where a part is entered from and where it goes next. Sizes must match PILL in routedLayout.ts. */
+.twv-pill.twv-node, .twv-pill.twv-station-box { padding: 5px 11px; border-radius: 14px; border-color: transparent; background: var(--twv-raised, #27272a); color: var(--twv-text-soft, #d4d4d8); }
+.twv-pill.twv-station-box { padding: 0; }
+.twv-pill.twv-station-box::before { content: none; }
+.twv-pill .twv-station { padding: 5px 11px; }
+.twv-pill .twv-node-head { justify-content: center; }
+.twv-pill-label, .twv-pill .twv-station-label { font-size: 12px; line-height: 16px; font-weight: 500; text-align: center; }
+.twv-pill-label > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.twv-pill button:disabled { cursor: default; color: inherit; }
+
+.twv-path { flex: 0 0 auto; padding: 8px 10px 0; font-size: 13px; }
+.twv-path ol { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: 0; padding: 0; list-style: none; }
+.twv-path li { display: inline-flex; align-items: center; gap: 6px; color: var(--twv-text, #fafafa); font-weight: 600; }
+.twv-path li + li::before { content: '›'; color: var(--twv-faint, #71717a); font-weight: 400; }
+.twv-path button { min-height: 28px; padding: 0 2px; border: 0; background: none; color: var(--twv-link, #93c5fd); font: inherit; font-weight: 500; cursor: pointer; }
+.twv-path button:hover { text-decoration: underline; }
+.twv-path button:focus-visible, .twv-path span:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: 1px; border-radius: 3px; }
 
 .twv-markers { display: grid; column-gap: 10px; margin-top: 6px; }
 .twv-marker {
@@ -388,7 +417,8 @@
   cursor: pointer;
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
-.twv-link-step:hover {
+.twv-link-step:disabled { cursor: default; }
+.twv-link-step:hover:not(:disabled) {
   border-color: var(--twv-edge-strong, #3f3f46);
   background-color: var(--twv-raised, #1d1d23);
 }

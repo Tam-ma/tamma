@@ -4,8 +4,13 @@ import './styles.css';
 import type { WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
 import { arrowTip } from './edges';
 import { hotSteps, routeKey, sameRoute, touchesRoute, useFocusTracking, type Focus, type RouteRef } from './highlight';
-import { entryStep, hasFailureRoutes, roundedPath, shiftAt, shownRoutes, type RoutedLayout, type RoutedPoint } from './routedLayout';
+import { entryStep, failureRouteCount, roundedPath, shiftAt, shownRoutes, type RoutedLayout, type RoutedPoint } from './routedLayout';
 import { BackLegend } from './BackLegend';
+import { FlowPath } from './FlowPath';
+import { FailureSwitch } from './FailureSwitch';
+import { isEnd } from './oneLevel';
+import { useFlowPath } from './useFlowPath';
+import { StepNote, stepWords } from './StepNote';
 import { RouteMarkers } from './RouteMarkers';
 import { useRoutedLayout } from './useRoutedLayout';
 import { StationDetailPopup } from './StationDetailPopup';
@@ -22,7 +27,13 @@ export interface WorkflowMapProps {
   /** Called when the selected step changes (clicked, or popup closed). */
   onStepChange?: (stepId: string | null) => void;
   /** Called when the user opens a sub-workflow (its map). */
-  onNavigate?: (workflowId: string, stepId?: string) => void;
+  onNavigate?: (workflowId: string, stepId?: string, trail?: string[]) => void;
+  /**
+   * The flows the reader came through, from the top to this one, as `onNavigate` gave them. A page
+   * that keeps them in its history (router state) gets the same path back with Back and Forward;
+   * it gives `null` when it has none, so that no older way is shown.
+   */
+  trail?: readonly string[] | null | undefined;
   /**
    * Real href for a sub-workflow's page, so the popup's name pill is a true
    * `<a>` link (middle/ctrl-click opens a new tab). Returns undefined when the
@@ -56,13 +67,6 @@ function findByAttr(root: Element | null, attr: string, expected: string): Eleme
   return null;
 }
 
-function normalizeDataset(
-  metadata: WorkflowDataset | WorkflowMetadata[],
-): WorkflowMetadata[] {
-  if (Array.isArray(metadata)) return metadata;
-  return metadata.workflows ?? [];
-}
-
 /**
  * The map for reading by scrolling, made for phones: no zoom and no dragging. It uses the
  * same routed layout as `<WorkflowViewer />` with smaller boxes and gaps, as wide as the screen.
@@ -77,23 +81,16 @@ export function WorkflowMap({
   stepId,
   onStepChange,
   onNavigate,
+  trail,
   theme = 'dark',
   subWorkflowHref,
 }: WorkflowMapProps) {
-  const workflows = useMemo(() => normalizeDataset(metadata), [metadata]);
-
-  const workflow = useMemo<WorkflowMetadata | undefined>(() => {
-    if (workflowId) {
-      const byId = workflows.find(
-        (w) => w.id === workflowId || w.inventoryId === workflowId,
-      );
-      if (byId) return byId;
-    }
-    return workflows[0];
-  }, [workflows, workflowId]);
+  // One level only: what this flow opens is a box on its map, never more.
+  const { workflows, workflow, trail: path, go, canOpen, opens } = useFlowPath({ metadata, workflowId, trail, onNavigate, subWorkflowHref });
 
   const [showFailures, setShowFailures] = useState(false);
-  const canHide = workflow !== undefined && hasFailureRoutes(workflow);
+  const failureCount = workflow !== undefined ? failureRouteCount(workflow) : 0;
+  const canHide = failureCount > 0;
   const { layout, failed } = useRoutedLayout(workflow, { failureRoutes: showFailures && canHide, compact: true });
   // The routes the reader can see: details and highlights never speak of a hidden one.
   const routes = useMemo(() => (workflow ? shownRoutes(workflow, showFailures && canHide) : []), [workflow, showFailures, canHide]);
@@ -105,16 +102,16 @@ export function WorkflowMap({
   // Measure the container, so that the map is as wide as the screen.
   const regionRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
+  const [{ width, height }, setSize] = useState({ width: 0, height: 0 });
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width ?? 0;
-      setWidth(w);
+      const { width: w = 0, height: h = 0 } = entries[0]?.contentRect ?? {};
+      setSize({ width: w, height: h });
     });
     ro.observe(el);
-    setWidth(el.clientWidth);
+    setSize({ width: el.clientWidth, height: el.clientHeight });
     return () => ro.disconnect();
   }, []);
 
@@ -125,42 +122,42 @@ export function WorkflowMap({
    * failure routes come or go, and when the screen is turned. That point is kept in map
    * coordinates, because the browser cuts the scroll position before a new size can be read.
    */
-  const shown = useRef<{ id: string; layout: RoutedLayout; width: number; middle: RoutedPoint; left: number; top: number; moved: boolean }>(undefined);
+  const shown = useRef<{ id: string; layout: RoutedLayout; width: number; height: number; middle: RoutedPoint; left: number; top: number; moved: boolean }>(undefined);
   const middleOf = useCallback(
     (el: HTMLElement, map: RoutedLayout): RoutedPoint => ({
       x: (el.scrollLeft + width / 2 - Math.max(0, (width - map.width * scale) / 2)) / scale,
-      y: (el.scrollTop + el.clientHeight / 2) / scale,
+      y: (el.scrollTop + height / 2) / scale,
     }),
-    [width, scale],
+    [width, height, scale],
   );
   useLayoutEffect(() => {
     const el = wrapRef.current;
     const last = shown.current;
     if (el === null || workflow === undefined || layout === undefined || width === 0) return;
-    if (last?.layout === layout && last.width === width) return;
+    if (last?.layout === layout && last.width === width && last.height === height) return;
     const same = last?.id === workflow.id;
-    if (same && (last.moved || last.width === width)) {
+    if (same && (last.moved || (last.width === width && last.height === height))) {
       const shift = shiftAt(last.middle, last.layout, layout);
       el.scrollLeft = (last.middle.x + shift.x) * scale + Math.max(0, (width - layout.width * scale) / 2) - width / 2;
-      el.scrollTop = (last.middle.y + shift.y) * scale - el.clientHeight / 2;
+      el.scrollTop = (last.middle.y + shift.y) * scale - height / 2;
     } else {
       const entry = entryStep(workflow, layout);
       el.scrollLeft = entry !== undefined ? (entry.x + entry.width / 2) * scale - width / 2 : 0;
       el.scrollTop = entry !== undefined ? Math.max(0, entry.y - 60) * scale : 0;
     }
-    shown.current = { id: workflow.id, layout, width, middle: middleOf(el, layout), left: el.scrollLeft, top: el.scrollTop, moved: same && last.moved };
-  }, [workflow, layout, width, scale, middleOf]);
+    shown.current = { id: workflow.id, layout, width, height, middle: middleOf(el, layout), left: el.scrollLeft, top: el.scrollTop, moved: same && last.moved };
+  }, [workflow, layout, width, height, scale, middleOf]);
   const handleScroll = useCallback(() => {
     const el = wrapRef.current;
     const at = shown.current;
-    if (el === null || at === undefined || at.layout !== layout || at.width !== width) return;
+    if (el === null || at === undefined || at.layout !== layout || at.width !== width || at.height !== height) return;
     if (Math.abs(el.scrollLeft - at.left) <= 1 && Math.abs(el.scrollTop - at.top) <= 1) return;
     shown.current = { ...at, middle: middleOf(el, at.layout), left: el.scrollLeft, top: el.scrollTop, moved: true };
-  }, [layout, width, middleOf]);
+  }, [layout, width, height, middleOf]);
 
   const selectedNode = useMemo<WorkflowNode | undefined>(() => {
     if (!stepId || !workflow) return undefined;
-    return workflow.nodes.find((n) => n.id === stepId);
+    return workflow.nodes.find((n) => n.id === stepId && !isEnd(n));
   }, [stepId, workflow]);
 
   // Key the open transition popup by stable (workflowId, from, to) identity so
@@ -253,14 +250,17 @@ export function WorkflowMap({
     (id: string) => {
       // Preserve originFocusRef (the original route line) across popup handoff!
       setSelectedRoute(null);
-      onStepChange?.(id);
+      const node = workflow?.nodes.find((n) => n.id === id);
+      if (node === undefined || !isEnd(node)) onStepChange?.(id);
+      else if (opens(node) !== undefined) go?.(opens(node)!, true);
     },
-    [onStepChange],
+    [onStepChange, workflow, opens, go],
   );
-  const handleOpenSub = useCallback(
-    (targetId: string) => onNavigate?.(targetId),
-    [onNavigate],
-  );
+
+  const canGoToStep = (id: string): boolean => {
+    const node = workflow?.nodes.find((n) => n.id === id);
+    return node === undefined || !isEnd(node) || opens(node) !== undefined;
+  };
 
   if (!workflow) {
     return <div className="twv-empty">No workflow metadata available.</div>;
@@ -307,6 +307,7 @@ export function WorkflowMap({
           {workflow.note}
         </div>
       )}
+      <FlowPath workflows={workflows} workflow={workflow} trail={path} onOpen={go} canOpen={canOpen} top={regionRef} />
       <div className="twv-map-scroll" ref={wrapRef} onScroll={handleScroll}>
         {layout === undefined && (
           <div className="twv-wait" role="status">
@@ -383,10 +384,12 @@ export function WorkflowMap({
               const node = stepById.get(box.id);
               if (node === undefined) return null;
               const k = kindOf(node.kind);
+              const target = opens(node);
+              const end = isEnd(node);
               return (
                 <div
                   key={box.id}
-                  className="twv-station-box"
+                  className={end ? 'twv-station-box twv-pill' : 'twv-station-box'}
                   data-hot={hot.has(box.id) ? 'true' : undefined}
                   style={{ left: box.x, top: box.y, width: box.width, height: box.height, '--twv-accent': k.color } as React.CSSProperties}
                 >
@@ -397,8 +400,9 @@ export function WorkflowMap({
                     data-kind={node.kind}
                     data-selected={box.id === stepId ? 'true' : 'false'}
                     data-sub={node.kind === 'dispatch-subworkflow' || Boolean(node.subWorkflowId) ? 'true' : 'false'}
-                    onClick={(e) => handleStationClick(box.id, e.currentTarget)}
-                    aria-label={`${node.name} (${k.label})`}
+                    disabled={end && target === undefined}
+                    onClick={(e) => (target !== undefined ? go?.(target, end) : handleStationClick(box.id, e.currentTarget))}
+                    aria-label={end ? (target !== undefined ? `${node.name} (open this part)` : node.name) : `${node.name} (${k.label}${stepWords(node.stepCount)})`}
                     title={node.name}
                   >
                     <span className="twv-station-label" dir="auto">
@@ -407,6 +411,7 @@ export function WorkflowMap({
                       ))}
                     </span>
                   </button>
+                  <StepNote node={node} opens={target !== undefined} onDetails={handleStationClick} stepKey={stepIdentityKey(workflow.id, box.id)} onOpen={() => (target !== undefined ? go?.(target) : handleStationClick(box.id))} />
                   <RouteMarkers box={box} names={names} onOpen={handleRailOpen} />
                 </div>
               );
@@ -417,10 +422,7 @@ export function WorkflowMap({
 
       <div className="twv-map-legend">
         {canHide && (
-          <label className="twv-switch">
-            <input type="checkbox" checked={showFailures} onChange={(e) => setShowFailures(e.target.checked)} />
-            Show failure and stop routes
-          </label>
+          <FailureSwitch count={failureCount} shown={showFailures} onChange={setShowFailures} />
         )}
         {KIND_ORDER.filter((k) => kindsPresent.has(k)).map((k) => (
           <span key={k} className="twv-legend-item">
@@ -436,7 +438,7 @@ export function WorkflowMap({
         <StationDetailPopup
           node={selectedNode}
           onClose={handleClose}
-          onOpenSubWorkflow={handleOpenSub}
+          {...(go !== undefined && opens(selectedNode) !== undefined ? { onOpenSubWorkflow: go } : {})}
           subWorkflowHref={subWorkflowHref}
           resolveReturnFocus={resolveOriginFocus}
           fallbackFocusRef={regionRef}
@@ -452,6 +454,7 @@ export function WorkflowMap({
           color="#71717a"
           onClose={handleLinkClose}
           onGoToStep={handleGoToStep}
+          canGoToStep={canGoToStep}
           resolveReturnFocus={resolveOriginFocus}
           fallbackFocusRef={regionRef}
         />

@@ -19,12 +19,16 @@ import '@xyflow/react/dist/style.css';
 import './styles.css';
 
 import type { WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
-import { entryStep, hasFailureRoutes, shiftAt, shownRoutes, type RoutedLayout } from './routedLayout';
+import { entryStep, failureRouteCount, shiftAt, shownRoutes, type RoutedLayout } from './routedLayout';
 import { useRoutedLayout } from './useRoutedLayout';
 import { RoutedEdgeView, type RoutedFlowEdge } from './edges';
 import { hotSteps, routeKey, sameRoute, touchesRoute, useFocusTracking, type Focus, type RouteRef } from './highlight';
 import { WorkflowNodeView, type WorkflowFlowNode } from './nodes';
 import { BackLegend } from './BackLegend';
+import { FlowPath } from './FlowPath';
+import { FailureSwitch } from './FailureSwitch';
+import { isEnd } from './oneLevel';
+import { useFlowPath } from './useFlowPath';
 import { NodeDetailPanel } from './NodeDetailPanel';
 import { LinkDetailPopup } from './LinkDetailPopup';
 import { kindOf, KIND_ORDER, KIND_DESCRIPTORS } from './kinds';
@@ -52,8 +56,16 @@ export interface WorkflowViewerProps {
    * Called when the user navigates to another workflow (sub-workflow link or
    * legend). The host updates `workflowId` (and URL `?workflow=…`).
    */
-  onNavigate?: (workflowId: string, stepId?: string) => void;
+  onNavigate?: (workflowId: string, stepId?: string, trail?: string[]) => void;
+  /**
+   * The flows the reader came through, from the top to this one, as `onNavigate` gave them. A page
+   * that keeps them in its history (router state) gets the same path back with Back and Forward;
+   * it gives `null` when it has none, so that no older way is shown.
+   */
+  trail?: readonly string[] | null | undefined;
   /** Diagram height (CSS value). Defaults to 600px. */
+  /** Address of a flow's own page; undefined for a flow without one, whose box then opens the details. */
+  subWorkflowHref?: (workflowId: string) => string | undefined;
   height?: string | number;
   /** Render full-bleed (fills its container) instead of a fixed height. */
   fill?: boolean;
@@ -85,40 +97,27 @@ function findByAttr(root: Element | null, attr: string, expected: string): Eleme
   return null;
 }
 
-function normalizeDataset(
-  metadata: WorkflowDataset | WorkflowMetadata[],
-): WorkflowMetadata[] {
-  if (Array.isArray(metadata)) return metadata;
-  return metadata.workflows ?? [];
-}
-
 function InnerViewer({
   metadata,
   workflowId,
   stepId,
   onStepChange,
   onNavigate,
+  trail,
+  subWorkflowHref,
   height = 600,
   fill = false,
   failureRoutes,
   onFailureRoutesChange,
   theme = 'dark',
 }: WorkflowViewerProps) {
-  const workflows = useMemo(() => normalizeDataset(metadata), [metadata]);
-
-  const workflow = useMemo<WorkflowMetadata | undefined>(() => {
-    if (workflowId) {
-      const byId = workflows.find(
-        (w) => w.id === workflowId || w.inventoryId === workflowId,
-      );
-      if (byId) return byId;
-    }
-    return workflows[0];
-  }, [workflows, workflowId]);
+  // One level only: what this flow opens is a box on its map, never more.
+  const { workflows, workflow, trail: path, go, canOpen, opens } = useFlowPath({ metadata, workflowId, trail, onNavigate, subWorkflowHref });
 
   const [ownFailureRoutes, setOwnFailureRoutes] = useState(false);
   const showFailures = failureRoutes ?? ownFailureRoutes;
-  const canHide = workflow !== undefined && hasFailureRoutes(workflow);
+  const failureCount = workflow !== undefined ? failureRouteCount(workflow) : 0;
+  const canHide = failureCount > 0;
   const { layout: ready, failed } = useRoutedLayout(workflow, { failureRoutes: showFailures && canHide });
   const layout = ready ?? EMPTY;
   // The routes the reader can see: details and highlights never speak of a hidden one.
@@ -215,6 +214,19 @@ function InnerViewer({
     [],
   );
 
+  /** The panel of a step. `trigger` gets the focus back when it closes. */
+  const showStep = useCallback(
+    (id: string, trigger: Element | null, byKeyboard: boolean) => {
+      setSelectedRoute(null);
+      setFocusPanel(byKeyboard);
+      const wfId = activeWorkflowIdRef.current;
+      if (wfId !== undefined) originFocusRef.current = { kind: 'step', workflowId: wfId, stepId: id, element: trigger };
+      onStepChangeRef.current?.(id === stepId ? null : id);
+    },
+    [stepId],
+  );
+  const openDetails = useCallback((id: string, trigger: Element) => showStep(id, trigger, true), [showStep]);
+
   const { pointed, handlers } = useFocusTracking();
   // Pointing wins over what is selected, so a reader can look around with a step open.
   const focus = useMemo<Focus | undefined>(() => {
@@ -246,10 +258,10 @@ function InnerViewer({
           { type: 'source' as const, position: Position.Bottom, x: box.width / 2, y: box.height, width: 1, height: 1 },
         ],
         selected: box.id === stepId,
-        data: { node, box, names, onOpenRoute: openEdgePopup, hot: hot.has(box.id) },
+        data: { node, box, names, onOpenRoute: openEdgePopup, hot: hot.has(box.id), opens: opens(node) !== undefined, onDetails: openDetails },
       }];
     });
-  }, [layout, workflow, names, openEdgePopup, stepId, hot]);
+  }, [layout, workflow, names, openEdgePopup, stepId, hot, opens, openDetails]);
 
   // Lines carry an accessible name, a stable identity and the button role, and open with Enter and Space.
   const edges = useMemo<RoutedFlowEdge[]>(() => {
@@ -292,7 +304,7 @@ function InnerViewer({
   // Selected node is derived from the controlled `stepId`.
   const selectedNode = useMemo<WorkflowNode | undefined>(() => {
     if (!stepId || !workflow) return undefined;
-    return workflow.nodes.find((n) => n.id === stepId);
+    return workflow.nodes.find((n) => n.id === stepId && !isEnd(n));
   }, [stepId, workflow]);
 
   // When the side panel closes (selectedNode transitions from defined -> undefined)
@@ -317,19 +329,11 @@ function InnerViewer({
 
   const handleNodeClick = useCallback<NodeMouseHandler<WorkflowFlowNode>>(
     (evt, node) => {
-      setSelectedRoute(null);
-      setFocusPanel(evt.detail === 0); // opened with the keyboard: go on in the panel
-      if (activeWorkflowId !== undefined) {
-        originFocusRef.current = {
-          kind: 'step',
-          workflowId: activeWorkflowId,
-          stepId: node.id,
-          element: evt.currentTarget.querySelector('.twv-node-head'),
-        };
-      }
-      onStepChangeRef.current?.(node.id === stepId ? null : node.id);
+      const target = opens(node.data.node);
+      if (target !== undefined) go?.(target, isEnd(node.data.node));
+      else if (!isEnd(node.data.node)) showStep(node.id, evt.currentTarget.querySelector('.twv-node-head'), evt.detail === 0); // opened with the keyboard: go on in the panel
     },
-    [activeWorkflowId, stepId],
+    [opens, go, showStep],
   );
 
   const handleEdgeClick = useCallback<EdgeMouseHandler<RoutedFlowEdge>>(
@@ -345,9 +349,20 @@ function InnerViewer({
     // Keep originFocusRef (the original route line) across the transition to NodeDetailPanel!
     suppressPanelReturnFocusRef.current = false;
     setSelectedRoute(null);
+    const node = workflow?.nodes.find((n) => n.id === id);
+    if (node !== undefined && isEnd(node)) {
+      const target = opens(node);
+      if (target !== undefined) go?.(target, true);
+      return;
+    }
     setFocusPanel(true);
     onStepChangeRef.current?.(id);
-  }, []);
+  }, [workflow, opens, go]);
+
+  const canGoToStep = (id: string): boolean => {
+    const node = workflow?.nodes.find((n) => n.id === id);
+    return node === undefined || !isEnd(node) || opens(node) !== undefined;
+  };
 
   const selectedEdgeInfo = useMemo(() => {
     if (selectedRoute === null || !workflow || selectedRoute.workflowId !== workflow.id) {
@@ -367,12 +382,6 @@ function InnerViewer({
     onStepChangeRef.current?.(null);
   }, []);
 
-  const handleOpenSub = useCallback(
-    (targetId: string) => {
-      onNavigate?.(targetId);
-    },
-    [onNavigate],
-  );
 
   // However large the map is, all of it fits on the screen.
   const canvasWidth = useStore((s) => s.width);
@@ -406,19 +415,17 @@ function InnerViewer({
             {workflow.note}
           </div>
         )}
+        <FlowPath workflows={workflows} workflow={workflow} trail={path} onOpen={go} canOpen={canOpen} top={regionRef} />
         <MapView layout={layout} workflow={workflow} stepId={stepId}>
           {canHide && (
-            <label className="twv-switch">
-              <input
-                type="checkbox"
-                checked={showFailures}
-                onChange={(e) => {
-                  setOwnFailureRoutes(e.target.checked);
-                  onFailureRoutesChange?.(e.target.checked);
-                }}
-              />
-              Show failure and stop routes
-            </label>
+            <FailureSwitch
+              count={failureCount}
+              shown={showFailures}
+              onChange={(next) => {
+                setOwnFailureRoutes(next);
+                onFailureRoutesChange?.(next);
+              }}
+            />
           )}
         </MapView>
         <div className="twv-canvas-wrap" style={containerStyle} dir="ltr" data-dim={focus !== undefined ? 'true' : undefined} {...handlers}>
@@ -468,7 +475,7 @@ function InnerViewer({
         <NodeDetailPanel
           node={selectedNode}
           onClose={handleClosePanel}
-          onOpenSubWorkflow={handleOpenSub}
+          {...(go !== undefined && opens(selectedNode) !== undefined ? { onOpenSubWorkflow: go } : {})}
           autoFocus={focusPanel}
         />
       )}
@@ -482,6 +489,7 @@ function InnerViewer({
           color="#71717a"
           onClose={handleCloseEdgePopup}
           onGoToStep={handleGoToStepFromEdge}
+          canGoToStep={canGoToStep}
           resolveReturnFocus={resolveOriginFocus}
           fallbackFocusRef={regionRef}
         />
@@ -522,7 +530,7 @@ function MapView({ layout, workflow, stepId, children }: MapViewProps) {
    * routes come or go, and when the screen or the panel changes the room. A reader who has not
    * moved yet gets the opening position for the new room.
    */
-  const shown = useRef<{ id: string; layout: RoutedLayout; width: number; height: number; set: Viewport }>(undefined);
+  const shown = useRef<{ id: string; layout: RoutedLayout; width: number; height: number; set: Viewport; moved: boolean }>(undefined);
   useEffect(() => {
     const last = shown.current;
     if (width === 0 || height === 0 || layout.width === 0) return;
@@ -530,10 +538,11 @@ function MapView({ layout, workflow, stepId, children }: MapViewProps) {
     const now = getViewport();
     const step = layout.nodes.find((n) => n.id === stepId);
     let next: Viewport;
+    let moved = false;
     if (last?.id !== workflow.id) {
       next = step === undefined ? opening(readable) : { x: width / 2 - (step.x + step.width / 2) * readable, y: height / 2 - (step.y + step.height / 2) * readable, zoom: readable };
     } else {
-      const moved = now.x !== last.set.x || now.y !== last.set.y || now.zoom !== last.set.zoom;
+      moved = last.moved || now.x !== last.set.x || now.y !== last.set.y || now.zoom !== last.set.zoom;
       const resized = last.width !== width || last.height !== height;
       if (resized && !moved && step === undefined) next = opening(readable);
       else {
@@ -549,7 +558,7 @@ function MapView({ layout, workflow, stepId, children }: MapViewProps) {
       }
     }
     void setViewport(next);
-    shown.current = { id: workflow.id, layout, width, height, set: next };
+    shown.current = { id: workflow.id, layout, width, height, set: next, moved };
   }, [workflow, layout, width, height, stepId, readable, opening, getViewport, setViewport]);
 
   return (
