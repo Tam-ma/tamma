@@ -494,16 +494,16 @@ public class DesktopReviewSettleTests
         stuckSame2.PendingWait!.ReasonCode.Should().Be(D.SameResultAfterAnswer);
         stuckSame2.PendingWait.Options.Select(o => o.Id).Should().Equal(D.ChoiceRetry, D.ChoiceStop);
 
-        // Real persisted state JSON from before settle_choices existed (no settleChoices / markedAnswers / keepCountsOnAutoRetry)
-        // deserializes with SettleChoices = false and keeps the existing step_failed / same_result_after_answer behaviour.
+        // Real persisted state JSON produced by DesktopDebugPolicy.Serialize on origin/main (before settle_choices and marked_answers existed).
         const string olderStateJson = """
             {
+              "measuredFailure": null,
               "stage": "settle",
               "protocolVersion": "v2",
               "steps": 7,
               "attempts": {},
               "isRevision": false,
-              "waitTimeoutSeconds": 3600,
+              "waitTimeoutSeconds": 0,
               "environment": "target_runtime",
               "intakeRounds": 0,
               "openQuestions": [],
@@ -511,28 +511,36 @@ public class DesktopReviewSettleTests
               "instrumentRounds": 0,
               "maxInstrumentRounds": 2,
               "instrumentationAdded": false,
+              "instrumentationDisposition": null,
               "missing": [],
               "lastResultCode": "settle|step_failed",
               "answeredResultCode": "settle|step_failed",
               "autoRetriedStages": [],
+              "keepCountsOnAutoRetry": true,
+              "assumptions": null,
+              "originalRequest": null,
               "said": [],
               "reproAttempts": 0,
-              "maxReproAttempts": 3,
+              "maxReproAttempts": 2,
               "noRepro": false,
+              "reproduction": {"kind":"test_report","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","byte_len":256},
               "rounds": 1,
               "maxRounds": 1,
               "hypotheses": [{"id":"h1","rank":1,"result":"confirmed"}],
               "ruledOut": 0,
               "confirmedId": "h1",
-              "rootCause": {"kind":"other","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLen":10},
+              "evidence": {"kind":"summary","sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","byte_len":128},
+              "rootCause": {"kind":"summary","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byte_len":512},
               "rootCauseRejected": false,
               "fixRounds": 0,
               "maxFixRounds": 3,
+              "fix": null,
               "rejection": [],
-              "maxReviewRounds": 12,
+              "reviewLoop": null,
+              "maxReviewRounds": 10,
               "intakeRoundLimit": 2,
               "retryLimit": 2,
-              "waitSeq": 1,
+              "rehypothesized": false,
               "settle": {
                 "seq": 1,
                 "reviewStage": "root_cause_review",
@@ -543,20 +551,50 @@ public class DesktopReviewSettleTests
                 "extraRoundsUsed": 0,
                 "documentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "votes": [],
-                "members": 0,
+                "members": 3,
                 "validVotes": 0,
                 "identities": 0,
                 "validIdentities": 0,
                 "reviewRedFlag": false,
                 "redFlagSlots": [],
-                "redFlagIssueIds": []
+                "redFlagIssueIds": [],
+                "fallback": null,
+                "decidedBy": null,
+                "decision": null,
+                "actionKey": null,
+                "level": null,
+                "governingActionKey": null,
+                "governingLevel": null,
+                "trigger": null,
+                "resolvedBy": null,
+                "resolution": null,
+                "loop": null
               },
-              "settleExtraRounds": {}
+              "settleExtraRounds": {},
+              "loopDirection": null,
+              "loopDirectionBy": null,
+              "deferredAs": null,
+              "fixWhen": null,
+              "deferredBy": null,
+              "fileIssueSupported": false,
+              "filing": null,
+              "deferMessage": null,
+              "pendingWait": null,
+              "waitSeq": 1,
+              "lastStage": null,
+              "reasonCode": null,
+              "message": null
             }
             """;
         var loadedOlder = D.Deserialize(olderStateJson);
         loadedOlder.SettleChoices.Should().BeFalse();
         loadedOlder.MarkedAnswers.Should().BeFalse();
+        loadedOlder.RootCause.Should().NotBeNull();
+        loadedOlder.RootCause!.ByteLen.Should().Be(512UL);
+        loadedOlder.Reproduction!.ByteLen.Should().Be(256UL);
+        loadedOlder.Settle.Should().NotBeNull();
+        loadedOlder.Settle!.Slots.Should().Equal("orchestrator", "author", "reviewer-1");
+        loadedOlder.Settle.Members.Should().Be(3);
         var fromOlder = D.Advance(loadedOlder, Ok, """{"status":"succeeded"}""");
         fromOlder.Stage.Should().Be(D.Settle);
         fromOlder.PendingWait!.ReasonCode.Should().Be(D.SameResultAfterAnswer);
@@ -564,7 +602,7 @@ public class DesktopReviewSettleTests
     }
 
     [Test]
-    public void Debug_settle_without_votes_advances_to_orchestrator_then_person_and_handles_same_result_and_older_state()
+    public void Debug_settle_without_votes_advances_to_orchestrator_then_person_and_handles_same_result()
     {
         var s = DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1, SettleChoices = true };
         s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
@@ -587,6 +625,7 @@ public class DesktopReviewSettleTests
         wait1.PendingWait!.Kind.Should().Be("escalation");
         wait1.PendingWait.ReasonCode.Should().Be(S.ReasonPerson);
         wait1.PendingWait.Options.Select(o => o.Id).Should().Equal(S.ChoiceAccept, S.ChoiceRevise, S.ChoiceEscalate);
+        wait1.PendingWait.Options.Should().OnlyContain(o => o.ActionKey == null);
 
         // Using the extra round and hitting the cap again leaves only accept and escalate.
         var revised = D.ApplyHumanResponse(wait1, false, S.ChoiceRevise);
@@ -603,6 +642,7 @@ public class DesktopReviewSettleTests
         wait2.PendingWait!.Kind.Should().Be("escalation");
         wait2.PendingWait.ReasonCode.Should().Be(S.ReasonPerson);
         wait2.PendingWait.Options.Select(o => o.Id).Should().Equal(S.ChoiceAccept, S.ChoiceEscalate);
+        wait2.PendingWait.Options.Should().OnlyContain(o => o.ActionKey == null);
 
         // Same result twice on a blocked settle step keeps the same result and asks again.
         var blocked = D.Advance(DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1, SettleChoices = true }, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
@@ -646,12 +686,14 @@ public class DesktopReviewSettleTests
         var wait = D.Advance(nonLoop, Ok, """{"status":"succeeded"}""");
         wait.PendingWait!.ReasonCode.Should().Be(S.ReasonPerson);
         wait.PendingWait.PersonOnly.Should().BeTrue();
+        wait.PendingWait.Options.Should().OnlyContain(o => o.ActionKey == null);
 
         // Automatic revise, second automatic revise, and authorless revise all leave the same question open.
         var afterAuto1 = D.ApplyHumanResponse(wait, false, S.ChoiceRevise, by: DesktopLoopSettle.ByOrchestrator);
         afterAuto1.Stage.Should().Be(D.SettleOrchestrator);
         afterAuto1.PendingWait!.WaitId.Should().Be(wait.PendingWait.WaitId);
         afterAuto1.PendingWait.HandedOver.Should().BeTrue();
+        afterAuto1.PendingWait.Options.Should().OnlyContain(o => o.ActionKey == null);
 
         var afterAuto2 = D.ApplyHumanResponse(afterAuto1, false, S.ChoiceRevise, by: DesktopLoopSettle.ByOrchestrator);
         afterAuto2.Stage.Should().Be(D.SettleOrchestrator);
@@ -672,9 +714,11 @@ public class DesktopReviewSettleTests
             stuck = D.Advance(stuck, W.OutcomeFailed, """{"status":"failed"}""");
         stuck.PendingWait!.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
         stuck.PendingWait.PersonOnly.Should().BeTrue();
+        stuck.PendingWait.Options.Should().OnlyContain(o => o.ActionKey == null);
 
         var loopAuto1 = D.ApplyHumanResponse(stuck, false, DesktopLoopSettle.ChoiceRetry, DesktopLoopSettle.DirectionIsLocal, by: DesktopLoopSettle.ByOrchestrator);
         loopAuto1.PendingWait!.WaitId.Should().Be(stuck.PendingWait.WaitId);
+        loopAuto1.PendingWait.Options.Should().OnlyContain(o => o.ActionKey == null);
         var loopAuto2 = D.ApplyHumanResponse(loopAuto1, false, DesktopLoopSettle.ChoiceRetry, DesktopLoopSettle.DirectionIsLocal, by: DesktopLoopSettle.ByOrchestrator);
         loopAuto2.PendingWait!.WaitId.Should().Be(stuck.PendingWait.WaitId);
         var loopUnknown = D.ApplyHumanResponse(loopAuto2, false, DesktopLoopSettle.ChoiceRetry, DesktopLoopSettle.DirectionIsLocal, by: DesktopLoopSettle.ByUnknown);
@@ -684,7 +728,7 @@ public class DesktopReviewSettleTests
         loopPerson.Stage.Should().Be(D.Fix);
         loopPerson.PendingWait.Should().BeNull();
 
-        // With marked_answers: unchanged from today (not forced PersonOnly; stuck automatic direction works).
+        // For a client with both settle_choices and marked_answers, the existing rules of the stuck question apply to this wait.
         var stuckMarked = AtFixReviewCap() with { SettleChoices = true, MarkedAnswers = true };
         for (var i = 0; i <= stuckMarked.RetryLimit; i++)
             stuckMarked = D.Advance(stuckMarked, W.OutcomeFailed, """{"status":"failed"}""");

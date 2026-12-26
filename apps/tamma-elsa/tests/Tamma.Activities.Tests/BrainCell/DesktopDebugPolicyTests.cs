@@ -357,22 +357,29 @@ public class DesktopDebugPolicyTests
         var fixStep = P.StepFor(AtFix());
         fixStep.Brief.Should()
             .NotContain("cannot be shown")
+            .And.Contain("where the changed path can fail and a logger is called for")
             .And.Contain("name the log statement (file and line) in the evidence document and show output of a run that contains it.")
             .And.Contain("A test command alone is not evidence of logging")
             .And.Contain("not_applicable")
             .And.Contain("at least one inspection command")
-            .And.Contain("not only in the reply's notes")
-            .And.Contain("Include the evidence for all checks in this step's evidence document on every try, also when nothing changed.");
+            .And.Contain("Put the log statement and run output (for `done`), or the reason (for `not_applicable`), in the evidence document, not only in the reply's notes")
+            .And.Contain("Include the evidence for all checks in this step's evidence document on every try, also when nothing changed, because the fix review reads only the evidence document of the latest fix try.");
         fixStep.AcceptanceChecks.Should().Contain(c =>
-            c.Contains("not_applicable") && c.Contains("evidence document") && c.Contains("inspection command"));
+            c.Contains("done with the log statement and run output")
+            && c.Contains("or as not_applicable with the reason")
+            && c.Contains("inspection command"));
 
         var reviewStep = P.StepFor(AtVerify() with { Stage = P.Review });
         reviewStep.Brief.Should()
-            .Contain("`logging` report in the fix step's evidence document")
+            .Contain("`logging` report in the evidence document of the latest fix try.")
             .And.Contain("For `not_applicable`, judge whether the written reason holds (no log statement is expected).")
             .And.Contain("For `done`, find the named log statement in the diff or code and check that the run output contains it.")
-            .And.Contain("stable id");
-        reviewStep.AcceptanceChecks.Should().Contain(c => c.Contains("logging report"));
+            .And.Contain("For `done`, if the log statement or its run output is missing, report it as a finding with a stable id.")
+            .And.Contain("For `not_applicable`, if the reason is wrong, report that as a finding with a stable id.");
+        reviewStep.AcceptanceChecks.Should().Contain(c =>
+            c.Contains("latest fix try's evidence document")
+            && c.Contains("for done: log statement and run output")
+            && c.Contains("for not_applicable: written reason"));
     }
 
     [TestCase("catch_all")]

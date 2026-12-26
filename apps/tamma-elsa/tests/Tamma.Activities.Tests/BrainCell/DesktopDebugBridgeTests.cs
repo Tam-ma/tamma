@@ -546,35 +546,47 @@ public class DesktopDebugBridgeTests
         r = await NextAsync(r, P.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded });
         var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         wait.ReasonCode.Should().Be(DesktopReviewSettle.ReasonPerson);
+        wait.Options.Should().OnlyContain(o => o.ActionKey == null);
 
-        // First automatic revise leaves the same question open; second automatic revise and authorless revise are refused and leave it open.
+        // An answer without an author as the first answer is refused and leaves the wait open.
+        var authorlessFirst = await RespondRawAsync(r, wait.WaitId, DesktopReviewSettle.ChoiceRevise, answeredBy: null);
+        (authorlessFirst.StatusCode, authorlessFirst.Error).Should().Be((400, "approval_requires_user"));
+
+        // First automatic revise leaves the same question open with no action_key on any option; second automatic and authorless answers are refused.
         var auto1 = await RespondRawAsync(r, wait.WaitId, DesktopReviewSettle.ChoiceRevise, AnsweredBy.Auto);
         auto1.Ok.Should().BeTrue(auto1.Error);
         var held = auto1.Value!;
-        held.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId.Should().Be(wait.WaitId);
+        var heldWait = held.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        heldWait.WaitId.Should().Be(wait.WaitId);
+        heldWait.Options.Should().OnlyContain(o => o.ActionKey == null);
 
         var auto2 = await RespondRawAsync(held, wait.WaitId, DesktopReviewSettle.ChoiceRevise, AnsweredBy.Auto);
         (auto2.StatusCode, auto2.Error).Should().Be((400, "approval_requires_user"));
 
-        var authorless = await RespondRawAsync(held, wait.WaitId, DesktopReviewSettle.ChoiceRevise, answeredBy: null);
-        (authorless.StatusCode, authorless.Error).Should().Be((400, "approval_requires_user"));
+        var authorlessAfter = await RespondRawAsync(held, wait.WaitId, DesktopReviewSettle.ChoiceRevise, answeredBy: null);
+        (authorlessAfter.StatusCode, authorlessAfter.Error).Should().Be((400, "approval_requires_user"));
 
-        // Person's explicit answer counts once and moves the run on.
+        // Person's explicit answer counts once and moves the run on; repeating the same bookmark is rejected.
         var byPerson = await RespondAsync(held, wait.WaitId, DesktopReviewSettle.ChoiceRevise);
         Execute(byPerson, P.Hypothesize);
+        var duplicatePerson = await RespondRawAsync(held, wait.WaitId, DesktopReviewSettle.ChoiceRevise, AnsweredBy.User);
+        (duplicatePerson.StatusCode, duplicatePerson.Error).Should().Be((409, "not_awaiting_human"));
 
-        // 2. Loop (stuck after failed settle_orchestrator) with settle_choices, without marked_answers.
+        // 2. Loop (stuck after failed settle_orchestrator) with settle_choices, without marked_answers: automatic first.
         var loop = await WalkToFixLoopSettleAsync("thread-sc-person-loop", settleChoices: true, marked: false);
         for (var i = 0; i <= P.MaxRetries; i++)
             loop = await NextAsync(loop, P.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Failed });
         var loopWait = loop.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         loopWait.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+        loopWait.Options.Should().OnlyContain(o => o.ActionKey == null);
         var directionDoc = $"direction document sha256:{T.Sha('d')}";
 
         var loopAuto1 = await RespondRawAsync(loop, loopWait.WaitId, DesktopLoopSettle.ChoiceRetry, AnsweredBy.Auto, directionDoc);
         loopAuto1.Ok.Should().BeTrue(loopAuto1.Error);
         var loopHeld = loopAuto1.Value!;
-        loopHeld.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId.Should().Be(loopWait.WaitId);
+        var loopHeldWait = loopHeld.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        loopHeldWait.WaitId.Should().Be(loopWait.WaitId);
+        loopHeldWait.Options.Should().OnlyContain(o => o.ActionKey == null);
 
         var loopAuto2 = await RespondRawAsync(loopHeld, loopWait.WaitId, DesktopLoopSettle.ChoiceRetry, AnsweredBy.Auto, directionDoc);
         (loopAuto2.StatusCode, loopAuto2.Error).Should().Be((400, "approval_requires_user"));
@@ -585,8 +597,59 @@ public class DesktopDebugBridgeTests
         var loopPerson = await RespondRawAsync(loopHeld, loopWait.WaitId, DesktopLoopSettle.ChoiceRetry, AnsweredBy.User, "Check the connection pool.");
         loopPerson.Ok.Should().BeTrue(loopPerson.Error);
         Execute(loopPerson.Value!, P.Fix);
+        var loopDuplicatePerson = await RespondRawAsync(loopHeld, loopWait.WaitId, DesktopLoopSettle.ChoiceRetry, AnsweredBy.User, "Check the connection pool.");
+        (loopDuplicatePerson.StatusCode, loopDuplicatePerson.Error).Should().Be((409, "not_awaiting_human"));
 
-        // 3. With marked_answers: unchanged from today (retry on stuck is marked for the Orchestrator and automatic direction moves on).
+        // 3. Loop (stuck): answer without an author as the first answer, including abort.
+        var loopNoAuthor = await WalkToFixLoopSettleAsync("thread-sc-person-loop-noauthor", settleChoices: true, marked: false);
+        for (var i = 0; i <= P.MaxRetries; i++)
+            loopNoAuthor = await NextAsync(loopNoAuthor, P.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Failed });
+        var noAuthorWait = loopNoAuthor.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        noAuthorWait.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+        noAuthorWait.Options.Should().OnlyContain(o => o.ActionKey == null);
+
+        var firstAuthorlessRetry = await RespondRawAsync(loopNoAuthor, noAuthorWait.WaitId, DesktopLoopSettle.ChoiceRetry, answeredBy: null, directionDoc);
+        (firstAuthorlessRetry.StatusCode, firstAuthorlessRetry.Error).Should().Be((400, "approval_requires_user"));
+
+        var firstAuthorlessAbort = await RespondRawAsync(loopNoAuthor, noAuthorWait.WaitId, DesktopLoopSettle.ChoiceAbort, answeredBy: null);
+        firstAuthorlessAbort.Ok.Should().BeTrue(firstAuthorlessAbort.Error);
+        var abortHeld = firstAuthorlessAbort.Value!;
+        var abortHeldWait = abortHeld.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        abortHeldWait.WaitId.Should().Be(noAuthorWait.WaitId);
+        abortHeldWait.Options.Should().OnlyContain(o => o.ActionKey == null);
+
+        var secondAuthorlessAbort = await RespondRawAsync(abortHeld, noAuthorWait.WaitId, DesktopLoopSettle.ChoiceAbort, answeredBy: null);
+        (secondAuthorlessAbort.StatusCode, secondAuthorlessAbort.Error).Should().Be((400, "approval_requires_user"));
+
+        var personAfterAbort = await RespondRawAsync(abortHeld, noAuthorWait.WaitId, DesktopLoopSettle.ChoiceRetry, AnsweredBy.User, "Narrow the query.");
+        personAfterAbort.Ok.Should().BeTrue(personAfterAbort.Error);
+        Execute(personAfterAbort.Value!, P.Fix);
+
+        // 4. Loop (round_cap_reached) with settle_choices, without marked_answers.
+        var cap = await WalkToFixRoundCapSettleAsync("thread-sc-person-roundcap", settleChoices: true, marked: false);
+        for (var i = 0; i <= P.MaxRetries; i++)
+            cap = await NextAsync(cap, P.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Failed });
+        var capWait = cap.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        capWait.ReasonCode.Should().Be(DesktopReviewProgress.RoundCapReason);
+        capWait.Options.Should().OnlyContain(o => o.ActionKey == null);
+
+        var capAuto1 = await RespondRawAsync(cap, capWait.WaitId, DesktopLoopSettle.ChoiceRetry, AnsweredBy.Auto, directionDoc);
+        capAuto1.Ok.Should().BeTrue(capAuto1.Error);
+        var capHeld = capAuto1.Value!;
+        var capHeldWait = capHeld.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        capHeldWait.WaitId.Should().Be(capWait.WaitId);
+        capHeldWait.Options.Should().OnlyContain(o => o.ActionKey == null);
+
+        var capAuto2 = await RespondRawAsync(capHeld, capWait.WaitId, DesktopLoopSettle.ChoiceRetry, AnsweredBy.Auto, directionDoc);
+        (capAuto2.StatusCode, capAuto2.Error).Should().Be((400, "approval_requires_user"));
+
+        var capPerson = await RespondRawAsync(capHeld, capWait.WaitId, DesktopLoopSettle.ChoiceRetry, AnsweredBy.User, "Take a simpler approach.");
+        capPerson.Ok.Should().BeTrue(capPerson.Error);
+        Execute(capPerson.Value!, P.Fix);
+        var capDuplicatePerson = await RespondRawAsync(capHeld, capWait.WaitId, DesktopLoopSettle.ChoiceRetry, AnsweredBy.User, "Take a simpler approach.");
+        (capDuplicatePerson.StatusCode, capDuplicatePerson.Error).Should().Be((409, "not_awaiting_human"));
+
+        // For a client with both settle_choices and marked_answers, the existing rules of the stuck question apply to this wait.
         var markedLoop = await WalkToFixLoopSettleAsync("thread-sc-marked-loop", settleChoices: true, marked: true);
         for (var i = 0; i <= P.MaxRetries; i++)
             markedLoop = await NextAsync(markedLoop, P.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Failed });
@@ -596,6 +659,32 @@ public class DesktopDebugBridgeTests
         var markedAuto = await RespondRawAsync(markedLoop, markedWait.WaitId, DesktopLoopSettle.ChoiceRetry, AnsweredBy.Auto, directionDoc);
         markedAuto.Ok.Should().BeTrue(markedAuto.Error);
         Execute(markedAuto.Value!, P.Fix);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Repeated_start_with_opposite_settle_choices_keeps_saved_capability(bool initialSettleChoices)
+    {
+        var req1 = Start(P.WorkflowId, Context(thread: $"thread-replay-sc-{initialSettleChoices}"), settleChoices: initialSettleChoices);
+        var first = await Bridge(b => b.StartAsync(req1, default));
+        first.Ok.Should().BeTrue(first.Error);
+
+        var opposite = Start(P.WorkflowId, Context(thread: $"thread-replay-sc-{initialSettleChoices}"), settleChoices: !initialSettleChoices);
+        var req2 = new InternalCellStartRequest
+        {
+            RunId = req1.RunId,
+            Caller = req1.Caller,
+            WorkflowId = req1.WorkflowId,
+            Issue = req1.Issue,
+            ProtocolVersion = req1.ProtocolVersion,
+            RunContext = req1.RunContext,
+            Capabilities = opposite.Capabilities,
+        };
+        var replay = await Bridge(b => b.StartAsync(req2, default));
+        replay.Ok.Should().BeTrue(replay.Error);
+        replay.Value!.ElsaInstanceId.Should().Be(first.Value!.ElsaInstanceId);
+        (await StoredStateAsync(first.Value.ElsaInstanceId)).Properties.ContainsKey(ElsaBrainCellBridgeService.PropSettleChoices)
+            .Should().Be(initialSettleChoices);
     }
 
     [TestCase(false)]
@@ -660,6 +749,45 @@ public class DesktopDebugBridgeTests
             {
                 Status = ReceiptStatus.Succeeded, ReviewApproved = false,
                 ReviewIssues = new() { new ReviewIssueRef { Id = "i1", Severity = "minor", Category = "style" } },
+            });
+        }
+        Execute(r, P.SettleOrchestrator);
+        return r;
+    }
+
+    private async Task<InternalCellDirectiveResponse> WalkToFixRoundCapSettleAsync(string thread, bool settleChoices, bool marked)
+    {
+        var started = await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(thread: thread), marked: marked, settleChoices: settleChoices), default));
+        started.Ok.Should().BeTrue(started.Error);
+        var r = started.Value!;
+        r = await NextAsync(r, P.Intake, T.Intake(P.VerdictReady, P.EnvLocal));
+        r = await NextAsync(r, P.Gather, T.Gathered(P.EvidenceEnough));
+        r = await NextAsync(r, P.Reproduce, T.Repro(true));
+        r = await NextAsync(r, P.Hypothesize, T.Hypotheses("h1"));
+        r = await NextAsync(r, P.Experiment, T.Results(("h1", P.Confirmed)));
+        r = await NextAsync(r, P.RootCauseStage, T.RootCauseDoc());
+        r = await NextAsync(r, P.RootCauseReview, T.Approved(true));
+        for (var round = 1; round <= DesktopReviewProgress.DefaultMaxRounds + 1; round++)
+        {
+            var patchSha = new string("0123456789abcdef"[round % 16], 64);
+            var fixReceipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                TestsPassed = true,
+                Documents = new()
+                {
+                    new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = T.Sha('a'), ByteLen = 10 },
+                    new DocumentSummary { Kind = DocumentKind.Patch, Sha256 = patchSha, ByteLen = 10 },
+                },
+                Debug = new DebugReceipt { ReproPassed = true, Checks = T.Checks(P.Fix) },
+            };
+            r = await NextAsync(r, P.Fix, fixReceipt);
+            r = await NextAsync(r, P.Verify, T.VerifyReceipt());
+            r = await NextAsync(r, P.Review, new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                ReviewApproved = false,
+                ReviewIssues = new() { new ReviewIssueRef { Id = $"prog-{round}", Severity = "minor", Category = "style" } },
             });
         }
         Execute(r, P.SettleOrchestrator);
