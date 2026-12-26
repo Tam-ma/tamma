@@ -2371,6 +2371,11 @@ public class SeatErasurePostgresTests
                     var closerTarget = round == 0 ? secondA : firstA;
                     var closerSide = round == 0 ? "A" : "B";
 
+                    // Give the intended victim (closerConn) a much shorter deadlock_timeout than waitConn
+                    // so PostgreSQL deterministically aborts closerConn in each round (A in round 0, B in round 1).
+                    await BrainCellPostgresTests.ExecAsync(waitConn, "SET LOCAL deadlock_timeout = '5s';", waitTx);
+                    await BrainCellPostgresTests.ExecAsync(closerConn, "SET LOCAL deadlock_timeout = '50ms';", closerTx);
+
                     var waiterTask = Task.Run(async () =>
                     {
                         try
@@ -4187,7 +4192,7 @@ public class SeatErasurePostgresTests
                         RunId = runId,
                         Caller = caller,
                         WorkflowId = DesktopCyclePolicy.RootWorkflowId,
-                        Issue = new IssueContext { Title = "Fresh claim root & child", Summary = "s", Labels = new() { "fanout:2" }, Language = "csharp" },
+                        Issue = new IssueContext { Title = "Fresh claim root & child", Summary = "s", Labels = new() { "tamma:chore", "fanout:2" }, Language = "csharp" },
                         ProtocolVersion = "v2",
                         RunContext = new RunContext { DeviceId = "dev-fc", ThreadId = "th-fc", Origin = RunOrigin.Chat },
                     };
@@ -4262,6 +4267,8 @@ public class SeatErasurePostgresTests
 
                 // Fresh child also starts with NO claim row in PostgreSQL.
                 var child0 = children[0];
+                child0.WorkflowId.Should().Be(DesktopCyclePolicy.ChildWorkflowId);
+                child0.Step.StageId.Should().Be("implement");
                 await using (var conn = new NpgsqlConnection(connStr))
                 {
                     await conn.OpenAsync();
@@ -4469,7 +4476,7 @@ public class SeatErasurePostgresTests
                         RunId = runIdB,
                         Caller = caller,
                         WorkflowId = DesktopCyclePolicy.RootWorkflowId,
-                        Issue = new IssueContext { Title = "Kill during child bookmark save", Summary = "s", Labels = new() { "fanout:2" }, Language = "csharp" },
+                        Issue = new IssueContext { Title = "Kill during child bookmark save", Summary = "s", Labels = new() { "tamma:chore", "fanout:2" }, Language = "csharp" },
                         ProtocolVersion = "v2",
                         RunContext = new RunContext { DeviceId = "dev-sr", ThreadId = "th-sr-b", Origin = RunOrigin.Chat },
                     }, default)).Value!;
@@ -4553,6 +4560,36 @@ public class SeatErasurePostgresTests
                 }
                 var childrenB = contB.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
                 childrenB.Should().HaveCount(2);
+
+                // Verify PostgreSQL holds exactly 2 children (no leftover of the cut first child) and each child's
+                // /continue stage & bookmark token matches its stored WorkflowState directive and Bookmarks row.
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                            """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "ParentWorkflowInstanceId" = @p;""",
+                            ("p", rootB.ElsaInstanceId)))
+                        .Should().Be(2, "exactly two children must exist with no leftover from the interrupted bookmark save");
+                }
+                using (var scope = sp.CreateScope())
+                {
+                    var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+                    var bmStore = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
+                    foreach (var ch in childrenB)
+                    {
+                        ch.WorkflowId.Should().Be(DesktopCyclePolicy.ChildWorkflowId);
+                        ch.Step.StageId.Should().Be("implement");
+                        var storedInst = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = ch.ElsaInstanceId }, default))!;
+                        storedInst.Should().NotBeNull();
+                        var storedDir = DesktopStepMailbox.Read(ElsaBrainCellBridgeService.PropString(storedInst.WorkflowState, DesktopStepMailbox.DirectiveProperty))!;
+                        storedDir.Kind.Should().Be(DesktopDirectiveKinds.Execute);
+                        storedDir.StageId.Should().Be(ch.Step.StageId);
+                        storedDir.BookmarkId.Should().Be(ch.BookmarkToken);
+
+                        var storedBms = (await bmStore.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = ch.ElsaInstanceId }, default)).ToList();
+                        storedBms.Should().ContainSingle().Which.Id.Should().Be(ch.BookmarkToken);
+                    }
+                }
 
                 var verifiedReceipt = new StepReceipt
                 {

@@ -78,6 +78,7 @@ public class BrainCellSeatEraserTests
             elsa.UseWorkflowManagement();
             elsa.UseWorkflowRuntime();
             elsa.UseScheduling();
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
             elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
         });
@@ -108,6 +109,7 @@ public class BrainCellSeatEraserTests
             PackVersion = "tamma-elsa@test",
             EnableFullV3 = true,
         });
+        services.AddSingleton(new Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>());
         services.AddSampleFlows();
         services.AddErasedRunSkippingWorkflowResumer();
         services.AddSchemaGatedBackgroundExecution();
@@ -1398,10 +1400,11 @@ public class BrainCellSeatEraserTests
         gatedChannel.Writer.TryWrite(cmd).Should().BeTrue();
         var dispatchWait = gatedChannel.Reader.WaitToReadAsync(default).AsTask();
 
+        var seederLog = new CapturingLogger<WorkflowSeeder>();
         var seeder = new WorkflowSeeder(
             _provider.GetRequiredService<IServiceScopeFactory>(),
             new ConfigurationBuilder().Build(),
-            NullLogger<WorkflowSeeder>.Instance,
+            seederLog,
             brainCell: brainOpts,
             readiness: readiness,
             flowStore: flowReader,
@@ -1417,7 +1420,8 @@ public class BrainCellSeatEraserTests
             delayedSeatStore.IsReady.Should().BeTrue("WorkflowSeeder must retry unready seat store even when claim fence is ready and remote flow store is offline");
             delayedSeatStore.EnsureCalls.Should().BeGreaterOrEqualTo(16);
             flowState.Active.Should().BeNull("remote flow store stayed offline throughout recovery");
-            readiness.IsReady.Should().BeTrue();
+            readiness.IsReady.Should().BeTrue(
+                $"readiness.FailureReason={readiness.FailureReason} ex={string.Join(" | ", seederLog.Entries.Where(e => e.Exception is not null).TakeLast(3).Select(e => $"{e.Exception!.GetType().Name}: {e.Exception.Message}"))}");
 
             (await dispatchWait.WaitAsync(TimeSpan.FromSeconds(3))).Should().BeTrue("queued dispatch waiter must continue once seat store becomes ready");
             await WaitUntilAsync(() => Volatile.Read(ref scheduledRuns) == 1, TimeSpan.FromSeconds(3));
@@ -1427,13 +1431,72 @@ public class BrainCellSeatEraserTests
         {
             await seeder.StopAsync(CancellationToken.None);
         }
+        // Also verify a transient DB error in LoadKeptAsync AFTER both schema stores are ready still retries
+        // and becomes ready while the remote flow store stays offline.
+        var kvFailOnce = 1;
+        var transientKv = new Mock<Elsa.KeyValues.Contracts.IKeyValueStore>();
+        transientKv
+            .Setup(s => s.FindAsync(It.IsAny<Elsa.KeyValues.Models.KeyValueFilter>(), It.IsAny<CancellationToken>()))
+            .Returns((Elsa.KeyValues.Models.KeyValueFilter _, CancellationToken _) =>
+            {
+                if (Interlocked.Decrement(ref kvFailOnce) == 0)
+                    throw new NpgsqlException("transient kv read outage");
+                return Task.FromResult<Elsa.KeyValues.Entities.SerializedKeyValuePair?>(null);
+            });
+        var kvServices = new ServiceCollection();
+        kvServices.AddLogging();
+        kvServices.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
+            elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
+        });
+        kvServices.AddSingleton(transientKv.Object);
+        await using var kvHost = await ElsaRuntimeHarness.StartHostAsync(kvServices);
+
+        var postSchemaReadiness = new WorkflowSeedReadiness();
+        var postSchemaFlowState = new BrainFlowStoreState(flowStoreOpts);
+        var postSchemaReader = new BrainFlowStoreReader(
+            flowStoreOpts,
+            postSchemaFlowState,
+            kvHost.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<BrainFlowStoreReader>.Instance,
+            offlineObjStore.Object,
+            brainOpts);
+        var postSchemaSeatStore = new DelayedReadySeatStore(new InMemorySeatErasureStore(clock), failCount: 15);
+        var postSchemaSeeder = new WorkflowSeeder(
+            kvHost.GetRequiredService<IServiceScopeFactory>(),
+            new ConfigurationBuilder().Build(),
+            NullLogger<WorkflowSeeder>.Instance,
+            brainCell: brainOpts,
+            readiness: postSchemaReadiness,
+            flowStore: postSchemaReader,
+            time: new InstantDelayTimeProvider(),
+            claimFence: readyClaimFence,
+            seatErasureStore: postSchemaSeatStore);
+
+        using var cts2 = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await postSchemaSeeder.StartAsync(cts2.Token);
+        try
+        {
+            await WaitUntilAsync(() => postSchemaReadiness.IsReady, TimeSpan.FromSeconds(8));
+            postSchemaSeatStore.IsReady.Should().BeTrue();
+            postSchemaReadiness.IsReady.Should().BeTrue(
+                "seeder must keep retrying transient post-schema failures even when both schema stores are ready and flow store is offline");
+            postSchemaFlowState.Active.Should().BeNull();
+        }
+        finally
+        {
+            await postSchemaSeeder.StopAsync(CancellationToken.None);
+        }
     }
 
     [Test]
     public async Task SingleFireScheduler_rechecks_cleared_replaced_and_recurring_after_schema_wait_and_omits_erased_job_name()
     {
         var clock = new ManualTimerProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
-        var seatStore = new InMemorySeatErasureStore(clock) { IsReady = false };
+        var seatStore = new InMemorySeatErasureStore(clock);
         var schedLogger = new CapturingLogger<SingleFireScheduler>();
 
         var runtime = new Mock<IWorkflowRuntime>();
@@ -1441,6 +1504,7 @@ public class BrainCellSeatEraserTests
         const string erasedId = "tbr-00000000000000000000000000000777";
         await seatStore.ReserveOwnerAsync(erasedId, erasedId, CellPool.Desktop.ToWire(), "t-sched", "s-sched", TimeSpan.FromSeconds(5), default);
         await seatStore.MarkSeatOwnersErasedAndListIdsAsync(CellPool.Desktop.ToWire(), "t-sched", "s-sched", TimeSpan.FromSeconds(5), default);
+        seatStore.IsReady = false;
         wfClient
             .Setup(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new PostgresException("erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState));
@@ -2441,7 +2505,7 @@ public class BrainCellSeatEraserTests
     }
 
     [Test]
-    public void IsUnstartedInitialChildData_RequiresPositiveProofAndRejectsUnreadableOrStartedState()
+    public async Task IsUnstartedInitialChildData_RequiresPositiveProofAndRejectsUnreadableOrStartedState()
     {
         var allowed = ElsaBrainCellBridgeService.InitialChildProperties;
 
@@ -2470,29 +2534,51 @@ public class BrainCellSeatEraserTests
         });
         SeatErasureErrors.IsUnstartedInitialChildData(cleanChildJson, allowed).Should().BeTrue();
 
-        // Elsa PreserveReferenceHandler JSON shape ($id / $values) must be accepted when empty and rejected when non-empty.
-        const string elsaRefEmptyJson = """{"$id":"1","subStatus":"Pending","executionLogSequence":0,"bookmarks":{"$id":"2","$values":[]},"activityExecutionContexts":{"$id":"3","$values":[]},"incidents":{"$id":"4","$values":[]},"properties":{"$id":"5","Tamma:BrainCell:Tenant":"t1","Tamma:BrainCell:Pool":"desktop"}}""";
-        SeatErasureErrors.IsUnstartedInitialChildData(elsaRefEmptyJson, allowed).Should().BeTrue();
-        const string elsaRefNonEmptyBmJson = """{"$id":"1","subStatus":"Pending","executionLogSequence":0,"bookmarks":{"$id":"2","$values":[{"id":"b1"}]},"properties":{"$id":"5"}}""";
-        SeatErasureErrors.IsUnstartedInitialChildData(elsaRefNonEmptyBmJson, allowed).Should().BeFalse();
-
-        // Real Elsa IWorkflowStateSerializer output for an unstarted Pending child must be accepted.
+        // Real Elsa 3.5.3 IWorkflowStateSerializer output from a genuinely saved unstarted Pending child must be accepted,
+        // and any mutation that adds a bookmark, activity context, or disallowed property must be rejected.
         using (var scope = _provider.CreateScope())
         {
             var serializer = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>();
-            var realJson = serializer.Serialize(new Elsa.Workflows.State.WorkflowState
+            var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            const string unstartedId = "tbr-real-unstarted-1";
+            var unstarted = new WorkflowInstance
             {
-                Id = "tbr-real-unstarted-1",
+                Id = unstartedId,
                 DefinitionId = DesktopCyclePolicy.ChildWorkflowId,
+                DefinitionVersionId = "v1",
+                ParentWorkflowInstanceId = "tbr-real-parent-1",
                 Status = WorkflowStatus.Running,
                 SubStatus = WorkflowSubStatus.Pending,
-                Properties = new Dictionary<string, object>
+                CreatedAt = _clock.GetUtcNow(),
+                UpdatedAt = _clock.GetUtcNow(),
+                WorkflowState = new Elsa.Workflows.State.WorkflowState
                 {
-                    [ElsaBrainCellBridgeService.PropTenant] = "t1",
-                    [ElsaBrainCellBridgeService.PropPool] = "desktop",
+                    Id = unstartedId,
+                    DefinitionId = DesktopCyclePolicy.ChildWorkflowId,
+                    Status = WorkflowStatus.Running,
+                    SubStatus = WorkflowSubStatus.Pending,
+                    Properties = new Dictionary<string, object>
+                    {
+                        [ElsaBrainCellBridgeService.PropTenant] = "t1",
+                        [ElsaBrainCellBridgeService.PropSeat] = "s1",
+                        [ElsaBrainCellBridgeService.PropPool] = "desktop",
+                        [ElsaBrainCellBridgeService.PropParentInstance] = "tbr-real-parent-1",
+                    },
                 },
-            });
+            };
+            await instStore.SaveAsync(unstarted, default);
+            var reloaded = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = unstartedId }, default))!;
+            var realJson = serializer.Serialize(reloaded.WorkflowState);
             SeatErasureErrors.IsUnstartedInitialChildData(realJson, allowed).Should().BeTrue();
+
+            reloaded.WorkflowState.Properties["Tamma:BrainCell:Tenant"] = "wrong-property-name";
+            var unknownPropJson = serializer.Serialize(reloaded.WorkflowState);
+            SeatErasureErrors.IsUnstartedInitialChildData(unknownPropJson, allowed).Should().BeFalse("unknown property name must fail closed");
+
+            reloaded.WorkflowState.Properties.Remove("Tamma:BrainCell:Tenant");
+            reloaded.WorkflowState.Bookmarks.Add(new Elsa.Workflows.Models.Bookmark { Id = "bm-1", Name = "Wait", Hash = "h" });
+            var withBookmarkJson = serializer.Serialize(reloaded.WorkflowState);
+            SeatErasureErrors.IsUnstartedInitialChildData(withBookmarkJson, allowed).Should().BeFalse("child with bookmark must fail closed");
         }
     }
 
@@ -2592,13 +2678,13 @@ public class BrainCellSeatEraserTests
 
     private sealed class CapturingLogger<T> : ILogger<T>
     {
-        public sealed record Entry(LogLevel Level, EventId EventId, string Message);
+        public sealed record Entry(LogLevel Level, EventId EventId, string Message, Exception? Exception = null);
         public ConcurrentQueue<Entry> Entries { get; } = new();
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-            => Entries.Enqueue(new Entry(logLevel, eventId, formatter(state, exception)));
+            => Entries.Enqueue(new Entry(logLevel, eventId, formatter(state, exception), exception));
     }
 
     private sealed class ImmediateHandleLostLockProvider : IDistributedLockProvider

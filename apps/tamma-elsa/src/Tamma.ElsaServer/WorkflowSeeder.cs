@@ -120,12 +120,9 @@ public class WorkflowSeeder : BackgroundService
 
             if (hasFlowStore)
                 await CheckFlowStoreAsync(ct).ConfigureAwait(false);
-            // Retry transient startup failures (e.g. DB momentarily unavailable) even without a flow store
-            // or while a remote flow store is unreachable and either schema store is still unready.
-            var schemasUnready = _claimFence is { IsReady: false }
-                || (_brainCell is { Enabled: true } && _seatErasureStore is { IsReady: false });
-            if (_readiness is { HasFailed: true } && !_permanentFailure
-                && (!hasFlowStore || _flowStore!.State.Active is not null || schemasUnready))
+            // Retry any transient startup failure (unready schema store, DB blip during kept-flow load,
+            // or seeding failure) even when no flow store is configured or the remote flow store is offline.
+            if (_readiness is { HasFailed: true } && !_permanentFailure)
                 await RunSeedLoopAsync(maxAttempts: 1, retryDelay: TimeSpan.Zero, ct).ConfigureAwait(false);
         }
     }
