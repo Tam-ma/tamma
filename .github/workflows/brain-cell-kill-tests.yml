@@ -4,21 +4,13 @@ on:
   push:
     branches: [main]
     paths:
-      - 'apps/tamma-elsa/src/Tamma.ElsaServer/**'
-      - 'apps/tamma-elsa/src/Tamma.Activities/BrainCell/**'
-      - 'apps/tamma-elsa/src/Tamma.Activities/Core/**'
-      - 'apps/tamma-elsa/src/Tamma.FlowStore/**'
-      - 'apps/tamma-elsa/tests/Tamma.Activities.Tests/BrainCell/RealKill/**'
+      - 'apps/tamma-elsa/**'
       - '.github/workflows/brain-cell-kill-tests.yml'
       - '.github/scripts/dotnet-test-run.sh'
   pull_request:
     branches: [main, feat/wave-a]
     paths:
-      - 'apps/tamma-elsa/src/Tamma.ElsaServer/**'
-      - 'apps/tamma-elsa/src/Tamma.Activities/BrainCell/**'
-      - 'apps/tamma-elsa/src/Tamma.Activities/Core/**'
-      - 'apps/tamma-elsa/src/Tamma.FlowStore/**'
-      - 'apps/tamma-elsa/tests/Tamma.Activities.Tests/BrainCell/RealKill/**'
+      - 'apps/tamma-elsa/**'
       - '.github/workflows/brain-cell-kill-tests.yml'
       - '.github/scripts/dotnet-test-run.sh'
   workflow_dispatch:
@@ -76,20 +68,31 @@ jobs:
         include:
           - suite: issue-cycle
             filter: TestCategory=RealKillIssueCycle
+            expected_count: 10
           - suite: coding
             filter: TestCategory=RealKillCoding
+            expected_count: 7
           - suite: debug
             filter: TestCategory=RealKillDebug
+            expected_count: 7
           - suite: requirements
             filter: TestCategory=RealKillRequirements
+            expected_count: 7
           - suite: triage
             filter: TestCategory=RealKillTriage
+            expected_count: 7
           - suite: catalog-basic
             filter: TestCategory=RealKillCatalogBasic
+            expected_count: 7
           - suite: catalog-fanout
             filter: TestCategory=RealKillCatalogFanOut
+            expected_count: 9
           - suite: nested-subflow
             filter: TestCategory=RealKillNestedSubFlow
+            expected_count: 7
+          - suite: upgrade-gate
+            filter: TestCategory=RealKillUpgradeGate
+            expected_count: 8
     services:
       postgres:
         image: postgres:16-alpine
@@ -116,10 +119,11 @@ jobs:
           name: cell-real-kill-binaries
           path: out
 
-      - name: Run real-process kill tests (no skips allowed)
+      - name: Run real-process kill tests (exact count, zero skips)
         env:
           SUITE: ${{ matrix.suite }}
           FILTER: ${{ matrix.filter }}
+          EXPECTED_COUNT: ${{ matrix.expected_count }}
           TAMMA_CELL_SERVER_DLL: ${{ github.workspace }}/out/server/Tamma.ElsaServer.dll
           TAMMA_PG_TEST_CONN: Host=127.0.0.1;Port=5432;Database=tamma_cell_test;Username=postgres;Password=tamma_cell_pg_test;Pooling=true
           TAMMA_PG_RESTART_CMD: "cid=$(docker ps --filter ancestor=postgres:16-alpine --format '{{.ID}}' | head -n1); test -n \"$cid\" && docker restart \"$cid\" >/dev/null && for i in $(seq 1 60); do docker exec \"$cid\" pg_isready -U postgres -d tamma_cell_test >/dev/null 2>&1 && exit 0; sleep 0.5; done; exit 1"
@@ -134,10 +138,11 @@ jobs:
             --Blame \
             -- RunConfiguration.TreatNoTestsAsError=true
 
-          python3 - "TestResults/real-kill-${SUITE}.trx" <<'PY'
+          python3 - "TestResults/real-kill-${SUITE}.trx" "$EXPECTED_COUNT" <<'PY'
           import sys, xml.etree.ElementTree as ET
 
           trx = sys.argv[1]
+          expected = int(sys.argv[2])
           root = ET.parse(trx).getroot()
           ns = {"t": root.tag.split("}")[0].strip("{")} if "}" in root.tag else {}
           counters = root.find(".//t:Counters", ns) if ns else root.find(".//Counters")
@@ -151,9 +156,9 @@ jobs:
           not_executed = int(counters.attrib.get("notExecuted", "0"))
           skipped = total - executed
 
-          print(f"TRX summary: total={total} executed={executed} passed={passed} failed={failed} notExecuted={not_executed} skipped={skipped}")
-          if total == 0 or failed > 0 or not_executed > 0 or skipped > 0 or passed != total:
-              sys.exit(f"ERROR: real-kill suite must run and pass every test with zero skips (total={total}, passed={passed}, failed={failed}, skipped={skipped}, notExecuted={not_executed})")
+          print(f"TRX summary: expected={expected} total={total} executed={executed} passed={passed} failed={failed} notExecuted={not_executed} skipped={skipped}")
+          if total != expected or failed > 0 or not_executed > 0 or skipped > 0 or passed != expected:
+              sys.exit(f"ERROR: real-kill suite count/pass check failed (expected={expected}, total={total}, passed={passed}, failed={failed}, skipped={skipped}, notExecuted={not_executed})")
           PY
 
       - name: Upload test results on failure

@@ -61,6 +61,11 @@ public class TriageRealKillTests
         ConflictingChoice = "needs-human",
         AcceptedBy = AnsweredBy.User,
         AcceptedAnswerText = "clarified scope",
+        AssertQuestion = wait =>
+        {
+            wait.ReasonCode.Should().NotBeNullOrWhiteSpace();
+            wait.Options.Select(o => o.Choice).Should().Contain("answer");
+        },
         FinishAfterQuestionAsync = async (client, runId, atFold) =>
         {
             ExpectExecute(atFold, P.Fold);

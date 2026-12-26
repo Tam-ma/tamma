@@ -13,12 +13,13 @@ namespace Tamma.Activities.Tests.BrainCell.RealKill;
 /// - The question two levels down survives both a normal restart (<c>SIGTERM</c>) and a <c>SIGKILL</c>.
 /// - The answer reaches the innermost run and every parent continues exactly once.
 /// - A <c>SIGKILL</c> during the innermost answer and during fan-in back up through both parents
-///   is recovered with zero duplicate children or step hand-outs.
+///   is recovered with <c>resumeUnclaimed: false</c> and <c>/continue</c> first, with zero duplicate
+///   children or step hand-outs.
 /// - Cancelling the root ends all three levels at once and nothing continues afterwards (both
 ///   directly and after a <c>SIGKILL</c> + restart while the question two levels down is open).
 /// - A <c>SIGKILL</c> while the middle flow's row is being saved after creating the innermost child
-///   reuses the exact same child id on <c>continue</c>, and racing the child's final receipt against
-///   the parent's <c>continue</c> loses no result and runs nothing twice.
+///   reuses the exact same child id and creation identity on <c>continue</c>, and overlapping the
+///   child's final save with the parent's <c>continue</c> loses no result and runs nothing twice.
 /// </summary>
 [TestFixture]
 [Category("RealKill")]
@@ -75,21 +76,18 @@ public class CatalogNestedSubFlowRealKillTests
         }));
         ExpectExecute(atRootStart, "root_start");
 
-        // Level 1 -> Level 2 (root spawns sample-kill-mid)
         var rootWaitingMid = await MustOk(client.NextStepAsync(NextReq(NestedCaller, runId, atRootStart, "root_start", WorkReceipt())));
         var midSpawn = rootWaitingMid.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Should().ContainSingle().Subject;
         midSpawn.WorkflowId.Should().Be(PostgresKillHarness.CatalogNestedMidFlowId);
         var atMidStart = AsChildEnvelope(midSpawn, rootWaitingMid);
         ExpectExecute(atMidStart, "mid_start");
 
-        // Level 2 -> Level 3 (mid spawns sample-kill-leaf)
         var midWaitingLeaf = await MustOk(client.NextStepAsync(NextReq(NestedCaller, runId, atMidStart, "mid_start", WorkReceipt())));
         var leafSpawn = midWaitingLeaf.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Should().ContainSingle().Subject;
         leafSpawn.WorkflowId.Should().Be(PostgresKillHarness.CatalogNestedLeafFlowId);
         var atLeafWork = AsChildEnvelope(leafSpawn, midWaitingLeaf);
         ExpectExecute(atLeafWork, "leaf_work");
 
-        // Level 3 reaches its human question `leaf_ask`
         var leafAtAsk = await MustOk(client.NextStepAsync(NextReq(NestedCaller, runId, atLeafWork, "leaf_work", WorkReceipt())));
         var leafWait = ExpectAwaitHuman(leafAtAsk, "leaf_ask");
 
@@ -103,7 +101,6 @@ public class CatalogNestedSubFlowRealKillTests
         var leafComplete = await MustOk(client.NextStepAsync(NextReq(NestedCaller, runId, leafAtDone, "leaf_done", WorkReceipt())));
         leafComplete.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
-        // Level 2 joins Level 3 exactly once
         var midAtDone = await MustOk(client.NextStepAsync(NextReq(NestedCaller, runId, stack.MidWaitingLeaf, "call_leaf", WorkReceipt(),
             new() { new InternalChildResult { ElsaInstanceId = stack.LeafAtAsk.ElsaInstanceId, Outcome = ChildOutcome.Completed } })));
         ExpectExecute(midAtDone, "mid_done");
@@ -114,7 +111,6 @@ public class CatalogNestedSubFlowRealKillTests
         var midComplete = await MustOk(client.NextStepAsync(NextReq(NestedCaller, runId, midAtDone, "mid_done", WorkReceipt())));
         midComplete.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
-        // Level 1 joins Level 2 exactly once
         var rootAtDone = await MustOk(client.NextStepAsync(NextReq(NestedCaller, runId, stack.RootWaitingMid, "call_mid", WorkReceipt(),
             new() { new InternalChildResult { ElsaInstanceId = stack.MidWaitingLeaf.ElsaInstanceId, Outcome = ChildOutcome.Completed } })));
         ExpectExecute(rootAtDone, "root_done");
@@ -125,10 +121,54 @@ public class CatalogNestedSubFlowRealKillTests
         var rootComplete = await MustOk(client.NextStepAsync(NextReq(NestedCaller, runId, rootAtDone, "root_done", WorkReceipt())));
         rootComplete.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
-        // Verify every level has a clean ledger, exact child count, zero bookmarks, and zero stored inputs.
-        await AssertFinishedCleanlyAsync(client, connStr, NestedCaller, runId, stack.LeafAtAsk.ElsaInstanceId, LeafStages, expectedHumanResumes: 1, expectedChildren: 0);
-        await AssertFinishedCleanlyAsync(client, connStr, NestedCaller, runId, stack.MidWaitingLeaf.ElsaInstanceId, MidStages, expectedHumanResumes: 0, expectedChildren: 1);
-        await AssertFinishedCleanlyAsync(client, connStr, NestedCaller, runId, stack.RootWaitingMid.ElsaInstanceId, RootStages, expectedHumanResumes: 0, expectedChildren: 1);
+        var tree = new[] { stack.RootWaitingMid.ElsaInstanceId, stack.MidWaitingLeaf.ElsaInstanceId, stack.LeafAtAsk.ElsaInstanceId };
+        await AssertFinishedCleanlyAsync(client, connStr, NestedCaller, runId, stack.LeafAtAsk.ElsaInstanceId, LeafStages,
+            expectedHumanResumes: 1, expectedChildren: 0, expectedResume: (stack.LeafWait.WaitId, "approve", AnsweredBy.User));
+        await AssertFinishedCleanlyAsync(client, connStr, NestedCaller, runId, stack.MidWaitingLeaf.ElsaInstanceId, MidStages,
+            expectedHumanResumes: 0, expectedChildren: 1);
+        await AssertFinishedCleanlyAsync(client, connStr, NestedCaller, runId, stack.RootWaitingMid.ElsaInstanceId, RootStages,
+            expectedHumanResumes: 0, expectedChildren: 1, expectedAllInstancesInDb: tree);
+    }
+
+    private static async Task AssertAllThreeCancelledCleanlyAsync(
+        SignedBridgeHttpClient client, string connStr, string runId, string rootId, string midId, string leafId)
+    {
+        var tree = new[] { rootId, midId, leafId };
+        (await PostgresKillHarness.GetAllInstanceIdsAsync(connStr))
+            .Should().BeEquivalentTo(tree, "exactly the three cancelled instances must exist in DB");
+
+        foreach (var (id, expectedCancelReason) in new[] { (rootId, "cancelled"), (midId, "parent_cancelled"), (leafId, "parent_cancelled") })
+        {
+            var snap = await PostgresKillHarness.GetInstanceSnapshotAsync(connStr, id);
+            snap.Should().NotBeNull();
+            snap!.Status.Should().Be("Finished");
+            snap.SubStatus.Should().Be("Cancelled");
+            snap.Directive!.Kind.Should().Be(DesktopDirectiveKinds.Halt);
+            snap.Directive.ReasonCode.Should().Be("cancelled");
+
+            (await PostgresKillHarness.GetBookmarkIdsAsync(connStr, id)).Should().BeEmpty();
+            var (_, _, hasInput) = await PostgresKillHarness.GetClaimRowAsync(connStr, id);
+            hasInput.Should().BeFalse("cancelled instance must clear stored claim input");
+
+            var cont = await MustOk(client.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = runId, Caller = NestedCaller, ElsaInstanceId = id,
+            }));
+            cont.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+                .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+
+            var evs = await client.EventsAsync(new InternalCellEventsRequest
+            {
+                RunId = runId, Caller = NestedCaller, ElsaInstanceId = id,
+            });
+            evs.Ok.Should().BeTrue(evs.SafeSummary);
+            evs.Value!.HistoryIncomplete.Should().BeFalse();
+            evs.Value.Events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.Resumed, "late answer must never apply to a cancelled run");
+            evs.Value.Events.Count(e => e.Kind == DesktopRunEventKinds.Cancelled && e.ReasonCode == expectedCancelReason)
+                .Should().Be(1, $"exact cancellation reason '{expectedCancelReason}' must be recorded once");
+            evs.Value.Events.Count(e => e.Kind == DesktopRunEventKinds.RunFinished && e.Outcome == "cancelled")
+                .Should().Be(1, "run.finished(cancelled) must be recorded once");
+        }
     }
 
     [OneTimeSetUp]
@@ -156,7 +196,7 @@ public class CatalogNestedSubFlowRealKillTests
         const string runId = "rk-nested-sigterm";
 
         NestedStack stack;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -166,11 +206,10 @@ public class CatalogNestedSubFlowRealKillTests
             exitCode.Should().Be(0, "normal SIGTERM restart must exit cleanly");
         }
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // Innermost question survives restart with exact WaitId and BookmarkToken; parents still wait cleanly.
         var leafCont = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
         {
             RunId = runId, Caller = NestedCaller, ElsaInstanceId = stack.LeafAtAsk.ElsaInstanceId,
@@ -194,7 +233,6 @@ public class CatalogNestedSubFlowRealKillTests
         rootCont.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
             .Which.Body.ChildStates!.Single().State.Should().Be(ChildRunState.WaitingForPerson);
 
-        // Answer reaches the innermost run; repeat returns 409; every parent continues exactly once.
         var leafAtDone = await MustOk(client2.RespondAsync(RespondReq(NestedCaller, runId, stack.LeafAtAsk, stack.LeafWait.WaitId, "approve")));
         var leafDup = await client2.RespondAsync(RespondReq(NestedCaller, runId, stack.LeafAtAsk, stack.LeafWait.WaitId, "approve"));
         (leafDup.StatusCode, leafDup.ErrorCode).Should().Be((409, "not_awaiting_human"));
@@ -212,7 +250,7 @@ public class CatalogNestedSubFlowRealKillTests
         const string runId = "rk-nested-sigkill";
 
         NestedStack stack;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -221,7 +259,7 @@ public class CatalogNestedSubFlowRealKillTests
             await server1.SigKillAsync();
         }
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
@@ -249,7 +287,7 @@ public class CatalogNestedSubFlowRealKillTests
         const string runId = "rk-nested-ans-kill";
 
         NestedStack stack;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -261,16 +299,15 @@ public class CatalogNestedSubFlowRealKillTests
             var inflight = client1.RespondAsync(RespondReq(NestedCaller, runId, stack.LeafAtAsk, stack.LeafWait.WaitId, "approve"));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
-        // Accepted answer durably stored on leaf while WorkflowInstances rolled back.
         var (_, claimedBm, hasInput) = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, stack.LeafAtAsk.ElsaInstanceId);
         claimedBm.Should().Be(stack.LeafAtAsk.BookmarkToken);
         hasInput.Should().BeTrue();
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
@@ -295,7 +332,7 @@ public class CatalogNestedSubFlowRealKillTests
         const string runId = "rk-nested-way-up";
 
         NestedStack stack;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -305,7 +342,6 @@ public class CatalogNestedSubFlowRealKillTests
             var leafDone = await MustOk(client1.NextStepAsync(NextReq(NestedCaller, runId, leafAtDone, "leaf_done", WorkReceipt())));
             leafDone.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
-            // SIGKILL #1: during Level 2 (mid) fan-in when leaf comes back!
             await using var midTrap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
                 db.ConnectionString, stack.MidWaitingLeaf.ElsaInstanceId);
 
@@ -313,18 +349,20 @@ public class CatalogNestedSubFlowRealKillTests
                 new() { new InternalChildResult { ElsaInstanceId = stack.LeafAtAsk.ElsaInstanceId, Outcome = ChildOutcome.Completed } }));
             await midTrap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await midInflight; } catch { }
+            await ExpectInterruptedAsync(midInflight);
             await midTrap.ReleaseAndDropAsync();
         }
 
-        await using (var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        // Recover mid fan-in with resumeUnclaimed OFF and /continue FIRST!
+        await using (var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server2.WaitReadyAsync();
             using var client2 = new SignedBridgeHttpClient(server2);
 
-            // Repeat mid fan-in -> succeeds once, duplicate returns 409.
-            var midAtDone = await MustOk(client2.NextStepAsync(NextReq(NestedCaller, runId, stack.MidWaitingLeaf, "call_leaf", WorkReceipt(),
-                new() { new InternalChildResult { ElsaInstanceId = stack.LeafAtAsk.ElsaInstanceId, Outcome = ChildOutcome.Completed } })));
+            var midAtDone = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = runId, Caller = NestedCaller, ElsaInstanceId = stack.MidWaitingLeaf.ElsaInstanceId,
+            }));
             ExpectExecute(midAtDone, "mid_done");
             var midDup = await client2.NextStepAsync(NextReq(NestedCaller, runId, stack.MidWaitingLeaf, "call_leaf", WorkReceipt(),
                 new() { new InternalChildResult { ElsaInstanceId = stack.LeafAtAsk.ElsaInstanceId, Outcome = ChildOutcome.Completed } }));
@@ -333,7 +371,6 @@ public class CatalogNestedSubFlowRealKillTests
             var midDone = await MustOk(client2.NextStepAsync(NextReq(NestedCaller, runId, midAtDone, "mid_done", WorkReceipt())));
             midDone.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
-            // SIGKILL #2: during Level 1 (root) fan-in when mid comes back!
             await using var rootTrap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
                 db.ConnectionString, stack.RootWaitingMid.ElsaInstanceId);
 
@@ -341,17 +378,19 @@ public class CatalogNestedSubFlowRealKillTests
                 new() { new InternalChildResult { ElsaInstanceId = stack.MidWaitingLeaf.ElsaInstanceId, Outcome = ChildOutcome.Completed } }));
             await rootTrap.WaitUntilBlockedAsync(server2);
             await server2.SigKillAsync();
-            try { await rootInflight; } catch { }
+            await ExpectInterruptedAsync(rootInflight);
             await rootTrap.ReleaseAndDropAsync();
         }
 
-        await using var server3 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        // Recover root fan-in with resumeUnclaimed OFF and /continue FIRST!
+        await using var server3 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server3.WaitReadyAsync();
         using var client3 = new SignedBridgeHttpClient(server3);
 
-        // Repeat root fan-in -> succeeds once, duplicate returns 409, then root finishes!
-        var rootAtDone = await MustOk(client3.NextStepAsync(NextReq(NestedCaller, runId, stack.RootWaitingMid, "call_mid", WorkReceipt(),
-            new() { new InternalChildResult { ElsaInstanceId = stack.MidWaitingLeaf.ElsaInstanceId, Outcome = ChildOutcome.Completed } })));
+        var rootAtDone = await MustOk(client3.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId, Caller = NestedCaller, ElsaInstanceId = stack.RootWaitingMid.ElsaInstanceId,
+        }));
         ExpectExecute(rootAtDone, "root_done");
         var rootDup = await client3.NextStepAsync(NextReq(NestedCaller, runId, stack.RootWaitingMid, "call_mid", WorkReceipt(),
             new() { new InternalChildResult { ElsaInstanceId = stack.MidWaitingLeaf.ElsaInstanceId, Outcome = ChildOutcome.Completed } }));
@@ -360,9 +399,13 @@ public class CatalogNestedSubFlowRealKillTests
         var rootDone = await MustOk(client3.NextStepAsync(NextReq(NestedCaller, runId, rootAtDone, "root_done", WorkReceipt())));
         rootDone.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
-        await AssertFinishedCleanlyAsync(client3, db.ConnectionString, NestedCaller, runId, stack.LeafAtAsk.ElsaInstanceId, LeafStages, expectedHumanResumes: 1, expectedChildren: 0);
-        await AssertFinishedCleanlyAsync(client3, db.ConnectionString, NestedCaller, runId, stack.MidWaitingLeaf.ElsaInstanceId, MidStages, expectedHumanResumes: 0, expectedChildren: 1);
-        await AssertFinishedCleanlyAsync(client3, db.ConnectionString, NestedCaller, runId, stack.RootWaitingMid.ElsaInstanceId, RootStages, expectedHumanResumes: 0, expectedChildren: 1);
+        var tree = new[] { stack.RootWaitingMid.ElsaInstanceId, stack.MidWaitingLeaf.ElsaInstanceId, stack.LeafAtAsk.ElsaInstanceId };
+        await AssertFinishedCleanlyAsync(client3, db.ConnectionString, NestedCaller, runId, stack.LeafAtAsk.ElsaInstanceId, LeafStages,
+            expectedHumanResumes: 1, expectedChildren: 0, expectedResume: (stack.LeafWait.WaitId, "approve", AnsweredBy.User));
+        await AssertFinishedCleanlyAsync(client3, db.ConnectionString, NestedCaller, runId, stack.MidWaitingLeaf.ElsaInstanceId, MidStages,
+            expectedHumanResumes: 0, expectedChildren: 1);
+        await AssertFinishedCleanlyAsync(client3, db.ConnectionString, NestedCaller, runId, stack.RootWaitingMid.ElsaInstanceId, RootStages,
+            expectedHumanResumes: 0, expectedChildren: 1, expectedAllInstancesInDb: tree);
     }
 
     // ── 5. Cancel of the root ends all 3 levels at once & nothing goes on ─
@@ -375,13 +418,12 @@ public class CatalogNestedSubFlowRealKillTests
         const string runId = "rk-nested-cancel";
 
         NestedStack stack;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
             stack = await DriveToInnermostQuestionAsync(client1, runId, "t-ns-cancel");
 
-            // Cancel ONLY the root run!
             var cancelled = await MustOk(client1.CancelAsync(new InternalCellCancelRequest
             {
                 RunId = runId,
@@ -391,24 +433,8 @@ public class CatalogNestedSubFlowRealKillTests
             cancelled.Decision.Should().BeOfType<InternalCellDecision.Halt>()
                 .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
 
-            // All 3 levels must be Finished immediately with zero bookmarks left.
-            foreach (var id in new[] { stack.RootWaitingMid.ElsaInstanceId, stack.MidWaitingLeaf.ElsaInstanceId, stack.LeafAtAsk.ElsaInstanceId })
-            {
-                (await PostgresKillHarness.GetInstanceStatusAsync(db.ConnectionString, id)).Should().Be("Finished");
-                (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, id)).Should().BeEmpty();
-            }
-
-            // Nothing can advance at any level!
             var lateAnswer = await client1.RespondAsync(RespondReq(NestedCaller, runId, stack.LeafAtAsk, stack.LeafWait.WaitId, "approve"));
-            if (lateAnswer.Ok)
-            {
-                lateAnswer.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-                    .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
-            }
-            else
-            {
-                (lateAnswer.StatusCode, lateAnswer.ErrorCode).Should().Be((409, "instance_finished"));
-            }
+            (lateAnswer.StatusCode, lateAnswer.ErrorCode).Should().Be((409, "instance_finished"));
 
             var lateMid = await client1.NextStepAsync(NextReq(NestedCaller, runId, stack.MidWaitingLeaf, "call_leaf", WorkReceipt(),
                 new() { new InternalChildResult { ElsaInstanceId = stack.LeafAtAsk.ElsaInstanceId, Outcome = ChildOutcome.Halted } }));
@@ -421,8 +447,7 @@ public class CatalogNestedSubFlowRealKillTests
             await server1.SigTermAsync();
         }
 
-        // After a restart, every level stays cancelled and nothing resumes or appears active.
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
@@ -435,23 +460,9 @@ public class CatalogNestedSubFlowRealKillTests
         active.Ok.Should().BeTrue(active.SafeSummary);
         active.Value!.Runs.Should().BeEmpty("no cancelled level may remain active after restart");
 
-        foreach (var id in new[] { stack.RootWaitingMid.ElsaInstanceId, stack.MidWaitingLeaf.ElsaInstanceId, stack.LeafAtAsk.ElsaInstanceId })
-        {
-            var cont = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
-            {
-                RunId = runId, Caller = NestedCaller, ElsaInstanceId = id,
-            }));
-            cont.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-                .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
-
-            var evs = await client2.EventsAsync(new InternalCellEventsRequest
-            {
-                RunId = runId, Caller = NestedCaller, ElsaInstanceId = id,
-            });
-            evs.Ok.Should().BeTrue(evs.SafeSummary);
-            evs.Value!.Events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.Resumed, "late answer must never apply to a cancelled run");
-            evs.Value.Events.Count(e => e.Kind == DesktopRunEventKinds.RunFinished).Should().Be(1);
-        }
+        await AssertAllThreeCancelledCleanlyAsync(
+            client2, db.ConnectionString, runId,
+            stack.RootWaitingMid.ElsaInstanceId, stack.MidWaitingLeaf.ElsaInstanceId, stack.LeafAtAsk.ElsaInstanceId);
     }
 
     // ── 6. SIGKILL while question two levels down is open -> restart -> cancel root ──
@@ -464,86 +475,55 @@ public class CatalogNestedSubFlowRealKillTests
         const string runId = "rk-nested-kill-then-cancel";
 
         NestedStack stack;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
             stack = await DriveToInnermostQuestionAsync(client1, runId, "t-ns-kcan");
 
-            // SIGKILL while the question two levels down is open.
             await server1.SigKillAsync();
         }
 
-        await using (var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
+        await server2.WaitReadyAsync();
+        using var client2 = new SignedBridgeHttpClient(server2);
+
+        var cancelled = await MustOk(client2.CancelAsync(new InternalCellCancelRequest
         {
-            await server2.WaitReadyAsync();
-            using var client2 = new SignedBridgeHttpClient(server2);
+            RunId = runId,
+            Caller = NestedCaller,
+            ElsaInstanceId = stack.RootWaitingMid.ElsaInstanceId,
+        }));
+        cancelled.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
 
-            // Cancel the root after restart: all three levels must end as cancelled with zero bookmarks left.
-            var cancelled = await MustOk(client2.CancelAsync(new InternalCellCancelRequest
-            {
-                RunId = runId,
-                Caller = NestedCaller,
-                ElsaInstanceId = stack.RootWaitingMid.ElsaInstanceId,
-            }));
-            cancelled.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-                .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        var lateAnswer = await client2.RespondAsync(RespondReq(NestedCaller, runId, stack.LeafAtAsk, stack.LeafWait.WaitId, "approve"));
+        (lateAnswer.StatusCode, lateAnswer.ErrorCode).Should().Be((409, "instance_finished"));
 
-            foreach (var id in new[] { stack.RootWaitingMid.ElsaInstanceId, stack.MidWaitingLeaf.ElsaInstanceId, stack.LeafAtAsk.ElsaInstanceId })
-            {
-                (await PostgresKillHarness.GetInstanceStatusAsync(db.ConnectionString, id)).Should().Be("Finished");
-                (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, id)).Should().BeEmpty();
-                var cont = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
-                {
-                    RunId = runId, Caller = NestedCaller, ElsaInstanceId = id,
-                }));
-                cont.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-                    .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
-            }
+        var lateMid = await client2.NextStepAsync(NextReq(NestedCaller, runId, stack.MidWaitingLeaf, "call_leaf", WorkReceipt(),
+            new() { new InternalChildResult { ElsaInstanceId = stack.LeafAtAsk.ElsaInstanceId, Outcome = ChildOutcome.Halted } }));
+        (lateMid.StatusCode, lateMid.ErrorCode).Should().Be((409, "instance_finished"));
 
-            // A late answer to the grandchild changes nothing.
-            var lateAnswer = await client2.RespondAsync(RespondReq(NestedCaller, runId, stack.LeafAtAsk, stack.LeafWait.WaitId, "approve"));
-            if (lateAnswer.Ok)
-            {
-                lateAnswer.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-                    .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
-            }
-            else
-            {
-                (lateAnswer.StatusCode, lateAnswer.ErrorCode).Should().Be((409, "instance_finished"));
-            }
+        var lateRoot = await client2.NextStepAsync(NextReq(NestedCaller, runId, stack.RootWaitingMid, "call_mid", WorkReceipt(),
+            new() { new InternalChildResult { ElsaInstanceId = stack.MidWaitingLeaf.ElsaInstanceId, Outcome = ChildOutcome.Halted } }));
+        (lateRoot.StatusCode, lateRoot.ErrorCode).Should().Be((409, "instance_finished"));
 
-            var lateMid = await client2.NextStepAsync(NextReq(NestedCaller, runId, stack.MidWaitingLeaf, "call_leaf", WorkReceipt(),
-                new() { new InternalChildResult { ElsaInstanceId = stack.LeafAtAsk.ElsaInstanceId, Outcome = ChildOutcome.Halted } }));
-            (lateMid.StatusCode, lateMid.ErrorCode).Should().Be((409, "instance_finished"));
+        var active = await client2.ActiveAsync(new InternalCellActiveRequest
+        {
+            Caller = NestedCaller,
+            DeviceId = "dev-rk-1",
+            ThreadId = "t-ns-kcan",
+        });
+        active.Ok.Should().BeTrue(active.SafeSummary);
+        active.Value!.Runs.Should().BeEmpty();
 
-            var lateRoot = await client2.NextStepAsync(NextReq(NestedCaller, runId, stack.RootWaitingMid, "call_mid", WorkReceipt(),
-                new() { new InternalChildResult { ElsaInstanceId = stack.MidWaitingLeaf.ElsaInstanceId, Outcome = ChildOutcome.Halted } }));
-            (lateRoot.StatusCode, lateRoot.ErrorCode).Should().Be((409, "instance_finished"));
-
-            foreach (var id in new[] { stack.RootWaitingMid.ElsaInstanceId, stack.MidWaitingLeaf.ElsaInstanceId, stack.LeafAtAsk.ElsaInstanceId })
-            {
-                var evs = await client2.EventsAsync(new InternalCellEventsRequest
-                {
-                    RunId = runId, Caller = NestedCaller, ElsaInstanceId = id,
-                });
-                evs.Ok.Should().BeTrue(evs.SafeSummary);
-                evs.Value!.Events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.Resumed, "late answer must never apply after root cancel");
-                evs.Value.Events.Count(e => e.Kind == DesktopRunEventKinds.RunFinished).Should().Be(1);
-            }
-
-            var active = await client2.ActiveAsync(new InternalCellActiveRequest
-            {
-                Caller = NestedCaller,
-                DeviceId = "dev-rk-1",
-                ThreadId = "t-ns-kcan",
-            });
-            active.Ok.Should().BeTrue(active.SafeSummary);
-            active.Value!.Runs.Should().BeEmpty();
-        }
+        // Re-check all three rows, exact cancellation outcomes, claims, bookmarks, and complete tree AFTER late calls.
+        await AssertAllThreeCancelledCleanlyAsync(
+            client2, db.ConnectionString, runId,
+            stack.RootWaitingMid.ElsaInstanceId, stack.MidWaitingLeaf.ElsaInstanceId, stack.LeafAtAsk.ElsaInstanceId);
     }
 
-    // ── 7. SIGKILL while middle flow saves after creating grandchild + concurrent last-receipt & continue ──
+    // ── 7. SIGKILL while middle flow saves after creating grandchild + real overlap on leaf finish & parent continue ──
 
     [Test]
     public async Task NestedSubFlow_SigKillDuringMidSaveAfterLeafCreated_ContinueReusesLeafAndConcurrentFinishSucceedsOnce()
@@ -555,7 +535,7 @@ public class CatalogNestedSubFlowRealKillTests
         InternalCellDirectiveResponse rootWaitingMid;
         InternalCellDirectiveResponse atMidStart;
         string createdLeafId;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -577,8 +557,6 @@ public class CatalogNestedSubFlowRealKillTests
             atMidStart = AsChildEnvelope(midSpawn, rootWaitingMid);
             ExpectExecute(atMidStart, "mid_start");
 
-            // Block mid's WorkflowInstances UPDATE only AFTER leaf has been inserted under mid
-            // (leaf already created in DB, mid's row recording it is mid-save).
             await using var trap = await PostgresKillHarness.InstallBeforeInstanceUpdateWhenChildExistsTrapAsync(
                 db.ConnectionString, atMidStart.ElsaInstanceId);
 
@@ -590,23 +568,35 @@ public class CatalogNestedSubFlowRealKillTests
             createdLeafId = childrenDuringKill.Single();
 
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
-        // Still exactly one grandchild in DB after SIGKILL.
+        // Verify post-kill DB state: grandchild exists with captured creation identity & bookmark,
+        // while middle row still carries SpawnRequest and its pending child-ID claim.
         (await PostgresKillHarness.GetChildInstanceIdsAsync(db.ConnectionString, atMidStart.ElsaInstanceId))
-            .Should().Equal(createdLeafId);
+            .Should().ContainSingle().Which.Should().Be(createdLeafId);
+        var leafSnapBefore = (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, createdLeafId))!;
+        var leafBookmarkBefore = (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, createdLeafId)).Should().ContainSingle().Subject;
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        var midSnapAfterKill = (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, atMidStart.ElsaInstanceId))!;
+        midSnapAfterKill.Status.Should().Be("Running");
+        midSnapAfterKill.Directive.Should().NotBeNull();
+        midSnapAfterKill.Directive!.Kind.Should().Be(DesktopDirectiveKinds.SpawnRequest,
+            "middle row must still carry SpawnRequest after SIGKILL during its post-spawn save");
+        var (_, midClaimBm, midHasInput) = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, atMidStart.ElsaInstanceId);
+        midClaimBm.Should().Be(midSnapAfterKill.Directive.BookmarkId,
+            "middle claim row must hold the pending SpawnRequest bookmark");
+        midHasInput.Should().BeTrue();
+        (await PostgresKillHarness.ClaimInputContainsAsync(db.ConnectionString, atMidStart.ElsaInstanceId, createdLeafId))
+            .Should().BeTrue("middle pending claim must carry the created grandchild id");
+
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // Repeating mid_start gets 409 stale_bookmark (mid already saved SpawnRequest before spawning leaf).
-        var repeatMidStart = await client2.NextStepAsync(NextReq(NestedCaller, runId, atMidStart, "mid_start", WorkReceipt()));
-        (repeatMidStart.StatusCode, repeatMidStart.ErrorCode).Should().Be((409, "stale_bookmark"));
-
-        // /continue on mid returns the EXACT SAME grandchild id, and still only one grandchild exists.
+        // /continue on mid FIRST (before any stale mid_start retry): returns the exact same grandchild id,
+        // original bookmark token, and creation identity with still exactly one grandchild in DB!
         var midWaitingLeaf = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
         {
             RunId = runId,
@@ -615,8 +605,15 @@ public class CatalogNestedSubFlowRealKillTests
         }));
         var leafSpawn = midWaitingLeaf.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Should().ContainSingle().Subject;
         leafSpawn.ElsaInstanceId.Should().Be(createdLeafId, "continue after restart must return the exact same grandchild id");
+        leafSpawn.BookmarkToken.Should().Be(leafBookmarkBefore, "reused grandchild must keep its original bookmark token");
+        (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, createdLeafId))!.CreatedAt
+            .Should().Be(leafSnapBefore.CreatedAt, "reused grandchild row must not be deleted and recreated");
         (await PostgresKillHarness.GetChildInstanceIdsAsync(db.ConnectionString, atMidStart.ElsaInstanceId))
-            .Should().Equal(createdLeafId, "exactly one grandchild must exist with no duplicate");
+            .Should().Equal(new[] { createdLeafId }, "exactly one grandchild must exist with no duplicate");
+
+        // Repeating stale mid_start returns 409 stale_bookmark.
+        var repeatMidStart = await client2.NextStepAsync(NextReq(NestedCaller, runId, atMidStart, "mid_start", WorkReceipt()));
+        (repeatMidStart.StatusCode, repeatMidStart.ErrorCode).Should().Be((409, "stale_bookmark"));
 
         // Drive grandchild through its work step and question two levels down to its last step.
         var atLeafWork = AsChildEnvelope(leafSpawn, midWaitingLeaf);
@@ -626,16 +623,33 @@ public class CatalogNestedSubFlowRealKillTests
         var leafAtDone = await MustOk(client2.RespondAsync(RespondReq(NestedCaller, runId, leafAtAsk, leafWait.WaitId, "approve")));
         ExpectExecute(leafAtDone, "leaf_done");
 
-        // Send the grandchild's last receipt and the middle parent's continue AT THE SAME TIME:
-        // no result is lost and nothing runs twice.
+        // Force a REAL overlap: hold leaf's final WorkflowInstances UPDATE with a DB trigger while
+        // issuing mid's /continue concurrently, confirm overlap, then release!
         using var client2b = new SignedBridgeHttpClient(server2);
-        var leafFinishTask = client2.NextStepAsync(NextReq(NestedCaller, runId, leafAtDone, "leaf_done", WorkReceipt()));
-        var midContinueTask = client2b.ContinueAsync(new InternalCellContinueRequest
+        Task<BridgeHttpResponse<InternalCellDirectiveResponse>> leafFinishTask;
+        Task<BridgeHttpResponse<InternalCellDirectiveResponse>> midContinueTask;
+        await using (var leafSaveTrap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
+            db.ConnectionString, createdLeafId))
         {
-            RunId = runId,
-            Caller = NestedCaller,
-            ElsaInstanceId = midWaitingLeaf.ElsaInstanceId,
-        });
+            leafFinishTask = client2.NextStepAsync(NextReq(NestedCaller, runId, leafAtDone, "leaf_done", WorkReceipt()));
+            await leafSaveTrap.WaitUntilBlockedAsync(server2);
+
+            // Leaf's claim is committed and its final save is blocked; now start parent's /continue concurrently.
+            midContinueTask = client2b.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = runId,
+                Caller = NestedCaller,
+                ElsaInstanceId = midWaitingLeaf.ElsaInstanceId,
+            });
+
+            // Observe real overlap: parent /continue sees leaf's pending claim and waits on leaf's lock until leaf's save completes.
+            await Task.WhenAny(midContinueTask, Task.Delay(300));
+            midContinueTask.IsCompleted.Should().BeFalse(
+                "parent /continue must wait on the in-flight grandchild save instead of projecting its finished step");
+
+            await leafSaveTrap.ReleaseAndDropAsync();
+        }
+
         await Task.WhenAll(leafFinishTask, midContinueTask);
 
         var leafCompleteRes = await leafFinishTask;
@@ -645,7 +659,18 @@ public class CatalogNestedSubFlowRealKillTests
         var midContRes = await midContinueTask;
         midContRes.Ok.Should().BeTrue($"concurrent parent continue must succeed: {midContRes.SafeSummary}");
         midContRes.Value!.BookmarkToken.Should().Be(midWaitingLeaf.BookmarkToken);
-        midContRes.Value.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>();
+        var midContBody = midContRes.Value.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
+        midContBody.Children.Should().BeEmpty("parent continue overlapping leaf's final save must never hand out leaf_done again");
+
+        // Repeat /continue on mid after completion: still zero executable children.
+        var midContAfter = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId,
+            Caller = NestedCaller,
+            ElsaInstanceId = midWaitingLeaf.ElsaInstanceId,
+        }));
+        midContAfter.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+            .Subject.Body.Children.Should().BeEmpty();
 
         // Repeating the grandchild's final receipt returns 409 instance_finished (nothing runs twice).
         var leafDup = await client2.NextStepAsync(NextReq(NestedCaller, runId, leafAtDone, "leaf_done", WorkReceipt()));
@@ -672,8 +697,12 @@ public class CatalogNestedSubFlowRealKillTests
         var rootComplete = await MustOk(client2.NextStepAsync(NextReq(NestedCaller, runId, rootAtDone, "root_done", WorkReceipt())));
         rootComplete.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, NestedCaller, runId, createdLeafId, LeafStages, expectedHumanResumes: 1, expectedChildren: 0);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, NestedCaller, runId, midWaitingLeaf.ElsaInstanceId, MidStages, expectedHumanResumes: 0, expectedChildren: 1);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, NestedCaller, runId, rootWaitingMid.ElsaInstanceId, RootStages, expectedHumanResumes: 0, expectedChildren: 1);
+        var tree = new[] { rootWaitingMid.ElsaInstanceId, midWaitingLeaf.ElsaInstanceId, createdLeafId };
+        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, NestedCaller, runId, createdLeafId, LeafStages,
+            expectedHumanResumes: 1, expectedChildren: 0, expectedResume: (leafWait.WaitId, "approve", AnsweredBy.User));
+        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, NestedCaller, runId, midWaitingLeaf.ElsaInstanceId, MidStages,
+            expectedHumanResumes: 0, expectedChildren: 1);
+        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, NestedCaller, runId, rootWaitingMid.ElsaInstanceId, RootStages,
+            expectedHumanResumes: 0, expectedChildren: 1, expectedAllInstancesInDb: tree);
     }
 }

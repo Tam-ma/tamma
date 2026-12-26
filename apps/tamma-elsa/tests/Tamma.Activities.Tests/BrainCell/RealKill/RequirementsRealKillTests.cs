@@ -53,6 +53,10 @@ public class RequirementsRealKillTests
         ConflictingChoice = P.ChoiceEscalate,
         AcceptedBy = AnsweredBy.User,
         AcceptedAnswerText = "Admins only",
+        AssertQuestion = wait =>
+        {
+            wait.Questions.Should().ContainSingle(q => q.Text.Contains("export", StringComparison.OrdinalIgnoreCase));
+        },
         FinishAfterQuestionAsync = async (client, runId, atIncorp) =>
         {
             ExpectExecute(atIncorp, P.Incorporate);

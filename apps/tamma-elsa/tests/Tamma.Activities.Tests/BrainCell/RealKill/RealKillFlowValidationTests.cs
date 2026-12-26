@@ -59,6 +59,16 @@ public class RealKillFlowValidationTests
             PostgresKillHarness.CatalogNestedRootFlowId,
             PostgresKillHarness.CatalogNestedMidFlowId,
             PostgresKillHarness.CatalogNestedLeafFlowId,
+            PostgresKillHarness.CatalogTimedGateFlowId,
+            PostgresKillHarness.CatalogDeliverRootFlowId,
+            PostgresKillHarness.CatalogDeliverParentFlowId,
+            PostgresKillHarness.CatalogDeliverChildFlowId,
+            PostgresKillHarness.CatalogDeliverFanOutFlowId,
+            PostgresKillHarness.CatalogDeliverLeafPushFlowId,
+            PostgresKillHarness.CatalogDeliverLeafPrFlowId,
+            PostgresKillHarness.CatalogDeliverLeafMergeFlowId,
+            PostgresKillHarness.CatalogDeliverParentPrFlowId,
+            PostgresKillHarness.CatalogDeliverParentMergeFlowId,
         });
     }
 
@@ -86,8 +96,10 @@ public class RealKillFlowValidationTests
         var (atStep, stageId, receipt) = await flow.PrepareTransitionToQuestionAsync(client, runId, start);
         var atWait = await MustOk(client.NextStepAsync(NextReq(flow.Caller, runId, atStep, stageId, receipt)));
         var wait = ExpectAwaitHuman(atWait, flow.QuestionStageId);
+        flow.AssertQuestion?.Invoke(wait);
         var afterAnswer = await MustOk(client.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
+        flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
         await flow.FinishAfterQuestionAsync(client, runId, afterAnswer);
 
         var evs = await client.EventsAsync(new InternalCellEventsRequest
@@ -97,7 +109,9 @@ public class RealKillFlowValidationTests
             ElsaInstanceId = start.ElsaInstanceId,
         });
         evs.Ok.Should().BeTrue(evs.SafeSummary);
-        PostgresKillHarness.AssertCleanLedger(evs.Value!, flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes);
+        PostgresKillHarness.AssertCleanLedger(
+            evs.Value!, flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes,
+            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
     }
 
     private static async Task<ServiceProvider> BuildInMemoryCellAsync()

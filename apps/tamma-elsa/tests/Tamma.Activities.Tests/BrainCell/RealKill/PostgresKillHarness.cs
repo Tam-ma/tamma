@@ -37,6 +37,16 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     public const string CatalogNestedRootFlowId = "kill-catalog-nested-root";
     public const string CatalogNestedMidFlowId = "sample-kill-mid";
     public const string CatalogNestedLeafFlowId = "sample-kill-leaf";
+    public const string CatalogTimedGateFlowId = "kill-catalog-timed";
+    public const string CatalogDeliverRootFlowId = "kill-catalog-deliver-root";
+    public const string CatalogDeliverParentFlowId = "kill-catalog-deliver-parent";
+    public const string CatalogDeliverChildFlowId = "sample-kill-deliver-child";
+    public const string CatalogDeliverFanOutFlowId = "kill-catalog-deliver-fanout";
+    public const string CatalogDeliverLeafPushFlowId = "sample-kill-deliver-push";
+    public const string CatalogDeliverLeafPrFlowId = "sample-kill-deliver-pr";
+    public const string CatalogDeliverLeafMergeFlowId = "sample-kill-deliver-merge";
+    public const string CatalogDeliverParentPrFlowId = "kill-catalog-deliver-parent-pr";
+    public const string CatalogDeliverParentMergeFlowId = "kill-catalog-deliver-parent-merge";
 
     private const int TriggerAdvisoryClassId = 71916;
     private static int s_nextTrapObjId = 1000;
@@ -271,6 +281,140 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
             {
                 [CatalogNestedMidFlowId] = FlowSemVer.Parse("1.0.0"),
+            },
+        });
+
+        // Timed human gate catalog flow (2s deadline) for accepted-answer-across-deadline proof.
+        const string timedGateSpec = """
+        {
+          "stages": [
+            { "stage_id": "first", "title": "First", "role": "developer", "kind": "work", "max_retries": 0 },
+            { "stage_id": "ask", "title": "Ask", "role": "developer", "kind": "gate", "max_retries": 0, "timeout_seconds": 2 },
+            { "stage_id": "last", "title": "Last", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(CatalogTimedGateFlowId, timedGateSpec));
+
+        // Delivery root flow (prep -> push -> after) for external-action and cancel-after-receipt proofs.
+        const string deliverRootSpec = """
+        {
+          "stages": [
+            { "stage_id": "prep", "title": "Prep", "role": "developer", "kind": "work", "max_retries": 0 },
+            { "stage_id": "push_step", "title": "Push", "role": "developer", "kind": "bookkeeping", "max_retries": 0, "call": { "type": "git_action", "key": "push" } },
+            { "stage_id": "after", "title": "After", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(CatalogDeliverRootFlowId, deliverRootSpec));
+
+        // Child flow with push followed by another stage (for cancel-after-child-receipt).
+        const string deliverChildSpec = """
+        {
+          "stages": [
+            { "stage_id": "prep", "title": "Prep", "role": "developer", "kind": "work", "max_retries": 0 },
+            { "stage_id": "push_step", "title": "Push", "role": "developer", "kind": "bookkeeping", "max_retries": 0, "call": { "type": "git_action", "key": "push" } },
+            { "stage_id": "after_child", "title": "After child", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(CatalogDeliverChildFlowId, deliverChildSpec, subflowContract: noInputsContract));
+
+        var deliverParentSpec = $$"""
+        {
+          "stages": [
+            { "stage_id": "start", "title": "Start", "role": "developer", "kind": "work", "max_retries": 0 },
+            { "stage_id": "ok", "title": "Approve", "role": "developer", "kind": "gate", "max_retries": 0, "timeout": "none" },
+            {
+              "stage_id": "deliver",
+              "title": "Deliver",
+              "role": "developer",
+              "kind": "work",
+              "max_retries": 0,
+              "sub_flow": { "workflow_id": "{{CatalogDeliverChildFlowId}}", "version": "1.0.0", "inputs": {} },
+              "routes": { "completed": "next", "escalated": "escalate", "halted": "halt" }
+            },
+            { "stage_id": "after", "title": "After", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(CatalogDeliverParentFlowId, deliverParentSpec) with
+        {
+            Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
+            {
+                [CatalogDeliverChildFlowId] = FlowSemVer.Parse("1.0.0"),
+            },
+        });
+
+        // Child flows whose LAST step is push / open_pull_request / merge (and a 2-child for_each fan-out).
+        static string LeafDeliverySpec(string actionKey) => $$"""
+        {
+          "stages": [
+            { "stage_id": "prep", "title": "Prep", "role": "developer", "kind": "work", "max_retries": 0 },
+            { "stage_id": "act", "title": "Deliver", "role": "developer", "kind": "bookkeeping", "max_retries": 0, "call": { "type": "git_action", "key": "{{actionKey}}" } }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(CatalogDeliverLeafPushFlowId, LeafDeliverySpec("push"), subflowContract: childContract));
+        list.Add(MakeCatalogFlow(CatalogDeliverLeafPrFlowId, LeafDeliverySpec("open_pull_request"), subflowContract: noInputsContract));
+        list.Add(MakeCatalogFlow(CatalogDeliverLeafMergeFlowId, LeafDeliverySpec("merge"), subflowContract: noInputsContract));
+
+        var deliverFanOutSpec = $$"""
+        {
+          "stages": [
+            { "stage_id": "list", "title": "List", "role": "developer", "kind": "work", "max_retries": 0 },
+            {
+              "stage_id": "parts",
+              "title": "Parts",
+              "role": "developer",
+              "kind": "work",
+              "max_retries": 0,
+              "for_each": { "from_stage": "list", "max": 8, "mode": "parallel", "on_error": "stop" },
+              "sub_flow": { "workflow_id": "{{CatalogDeliverLeafPushFlowId}}", "version": "1.0.0", "inputs": {} },
+              "routes": { "completed": "next", "escalated": "escalate", "halted": "halt" }
+            },
+            { "stage_id": "after", "title": "After", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(CatalogDeliverFanOutFlowId, deliverFanOutSpec) with
+        {
+            Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
+            {
+                [CatalogDeliverLeafPushFlowId] = FlowSemVer.Parse("1.0.0"),
+            },
+        });
+
+        string MakeSingleParentSpec(string childId) => $$"""
+        {
+          "stages": [
+            { "stage_id": "start", "title": "Start", "role": "developer", "kind": "work", "max_retries": 0 },
+            { "stage_id": "ok", "title": "Approve", "role": "developer", "kind": "gate", "max_retries": 0, "timeout": "none" },
+            {
+              "stage_id": "deliver",
+              "title": "Deliver",
+              "role": "developer",
+              "kind": "work",
+              "max_retries": 0,
+              "sub_flow": { "workflow_id": "{{childId}}", "version": "1.0.0", "inputs": {} },
+              "routes": { "completed": "next", "escalated": "escalate", "halted": "halt" }
+            },
+            { "stage_id": "after", "title": "After", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(CatalogDeliverParentPrFlowId, MakeSingleParentSpec(CatalogDeliverLeafPrFlowId)) with
+        {
+            Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
+            {
+                [CatalogDeliverLeafPrFlowId] = FlowSemVer.Parse("1.0.0"),
+            },
+        });
+        list.Add(MakeCatalogFlow(CatalogDeliverParentMergeFlowId, MakeSingleParentSpec(CatalogDeliverLeafMergeFlowId)) with
+        {
+            Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
+            {
+                [CatalogDeliverLeafMergeFlowId] = FlowSemVer.Parse("1.0.0"),
             },
         });
 
@@ -522,13 +666,190 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     }
 
     /// <summary>
+    /// Installs a <c>BEFORE INSERT</c> trigger on <c>"Elsa"."WorkflowInstances"</c> that blocks root
+    /// instance creation mid-transaction (before the first root row commits).
+    /// </summary>
+    public static Task<TriggerTrap> InstallBeforeRootInsertTrapAsync(string connStr)
+    {
+        var objId = Interlocked.Increment(ref s_nextTrapObjId);
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var fn = $"tamma_rk_root_ins_{suffix}";
+        var trig = $"trg_rk_root_ins_{suffix}";
+        var createSql = $"""
+            CREATE FUNCTION "Elsa"."{fn}"() RETURNS trigger AS $$
+            BEGIN
+                IF NEW."ParentWorkflowInstanceId" IS NULL THEN
+                    PERFORM pg_advisory_xact_lock({TriggerAdvisoryClassId}, {objId});
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER "{trig}"
+                BEFORE INSERT ON "Elsa"."WorkflowInstances"
+                FOR EACH ROW EXECUTE FUNCTION "Elsa"."{fn}"();
+            """;
+        var dropSql = $"""
+            DROP TRIGGER IF EXISTS "{trig}" ON "Elsa"."WorkflowInstances";
+            DROP FUNCTION IF EXISTS "Elsa"."{fn}"();
+            """;
+        return TriggerTrap.InstallAsync(connStr, TriggerAdvisoryClassId, objId, createSql, dropSql);
+    }
+
+    /// <summary>
+    /// Installs a <c>BEFORE UPDATE</c> trigger on <c>"Elsa"."WorkflowInstances"</c> that blocks only
+    /// when <paramref name="instanceId"/> transitions to <c>Status = 'Finished'</c>. Useful for
+    /// interrupting cancel after a reconciled action receipt commits on a <c>Running</c> row and
+    /// before the terminal cancel update commits.
+    /// </summary>
+    public static Task<TriggerTrap> InstallBeforeInstanceFinishedUpdateTrapAsync(string connStr, string instanceId)
+    {
+        var objId = Interlocked.Increment(ref s_nextTrapObjId);
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var fn = $"tamma_rk_wi_fin_{suffix}";
+        var trig = $"trg_rk_wi_fin_{suffix}";
+        var escaped = EscapeLiteral(instanceId);
+        var createSql = $"""
+            CREATE FUNCTION "Elsa"."{fn}"() RETURNS trigger AS $$
+            BEGIN
+                IF NEW."Id" = '{escaped}' AND NEW."Status" = 'Finished' THEN
+                    PERFORM pg_advisory_xact_lock({TriggerAdvisoryClassId}, {objId});
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER "{trig}"
+                BEFORE UPDATE ON "Elsa"."WorkflowInstances"
+                FOR EACH ROW EXECUTE FUNCTION "Elsa"."{fn}"();
+            """;
+        var dropSql = $"""
+            DROP TRIGGER IF EXISTS "{trig}" ON "Elsa"."WorkflowInstances";
+            DROP FUNCTION IF EXISTS "Elsa"."{fn}"();
+            """;
+        return TriggerTrap.InstallAsync(connStr, TriggerAdvisoryClassId, objId, createSql, dropSql);
+    }
+
+    /// <summary>
+    /// Installs a <c>BEFORE UPDATE</c> trigger on <c>"Elsa"."WorkflowInstances"</c> that blocks
+    /// <paramref name="rootId"/> transitioning to <c>Status = 'Finished'</c> only AFTER at least one
+    /// direct child of <paramref name="rootId"/> has already committed <c>Status = 'Finished'</c>
+    /// (kill between descendant cancellation and root cancellation).
+    /// </summary>
+    public static Task<TriggerTrap> InstallBeforeRootCancelAfterChildrenFinishedTrapAsync(string connStr, string rootId)
+    {
+        var objId = Interlocked.Increment(ref s_nextTrapObjId);
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var fn = $"tamma_rk_root_can_{suffix}";
+        var trig = $"trg_rk_root_can_{suffix}";
+        var escaped = EscapeLiteral(rootId);
+        var createSql = $"""
+            CREATE FUNCTION "Elsa"."{fn}"() RETURNS trigger AS $$
+            BEGIN
+                IF NEW."Id" = '{escaped}'
+                   AND NEW."Status" = 'Finished'
+                   AND EXISTS (
+                       SELECT 1 FROM "Elsa"."WorkflowInstances"
+                       WHERE "ParentWorkflowInstanceId" = '{escaped}'
+                         AND "Status" = 'Finished'
+                   ) THEN
+                    PERFORM pg_advisory_xact_lock({TriggerAdvisoryClassId}, {objId});
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER "{trig}"
+                BEFORE UPDATE ON "Elsa"."WorkflowInstances"
+                FOR EACH ROW EXECUTE FUNCTION "Elsa"."{fn}"();
+            """;
+        var dropSql = $"""
+            DROP TRIGGER IF EXISTS "{trig}" ON "Elsa"."WorkflowInstances";
+            DROP FUNCTION IF EXISTS "Elsa"."{fn}"();
+            """;
+        return TriggerTrap.InstallAsync(connStr, TriggerAdvisoryClassId, objId, createSql, dropSql);
+    }
+
+    /// <summary>
     /// Installs a post-commit <c>LISTEN</c>/<c>NOTIFY</c> observer on <c>"Elsa"."WorkflowInstances"</c>.
     /// PostgreSQL delivers the notification strictly AFTER the updating transaction commits.
     /// </summary>
     public static Task<PostCommitNotifyTrap> InstallAfterInstanceUpdateNotifyAsync(string connStr, string instanceId)
         => PostCommitNotifyTrap.InstallAsync(connStr, instanceId);
 
+    /// <summary>
+    /// Installs a post-commit <c>LISTEN</c>/<c>NOTIFY</c> observer firing after the first root
+    /// instance row commits its initial suspended state (after the first <c>UPDATE</c> on a root row).
+    /// </summary>
+    public static Task<PostCommitNotifyTrap> InstallAfterFirstRootCommitNotifyAsync(string connStr)
+        => PostCommitNotifyTrap.InstallForRootCommitAsync(connStr);
+
     // ── Direct PostgreSQL state verification (metadata only, zero content logged) ──
+
+    public sealed record InstanceRowSnapshot(
+        string Id,
+        string Status,
+        string SubStatus,
+        DateTimeOffset CreatedAt,
+        DesktopStepDirective? Directive);
+
+    public static async Task<InstanceRowSnapshot?> GetInstanceSnapshotAsync(string connStr, string instanceId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("""
+            SELECT "Status", "SubStatus", "CreatedAt", "Data"
+            FROM "Elsa"."WorkflowInstances"
+            WHERE "Id" = @id;
+            """, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
+        if (!await r.ReadAsync().ConfigureAwait(false))
+            return null;
+        var status = r.GetString(0);
+        var subStatus = r.IsDBNull(1) ? string.Empty : r.GetString(1);
+        var createdAt = r.GetFieldValue<DateTimeOffset>(2);
+        var data = r.IsDBNull(3) ? null : r.GetString(3);
+        DesktopStepDirective? directive = null;
+        if (!string.IsNullOrWhiteSpace(data))
+        {
+            using var doc = JsonDocument.Parse(data);
+            if (doc.RootElement.TryGetProperty("properties", out var props)
+                && props.TryGetProperty(DesktopStepMailbox.DirectiveProperty, out var dirProp))
+            {
+                var raw = dirProp.ValueKind == JsonValueKind.String ? dirProp.GetString() : dirProp.GetRawText();
+                directive = DesktopStepMailbox.Read(raw);
+            }
+        }
+        return new InstanceRowSnapshot(instanceId, status, subStatus, createdAt, directive);
+    }
+
+    public static async Task<List<string>> GetAllInstanceIdsAsync(string connStr)
+    {
+        var ids = new List<string>();
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("""
+            SELECT "Id" FROM "Elsa"."WorkflowInstances"
+            ORDER BY "Id";
+            """, conn);
+        await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
+        while (await r.ReadAsync().ConfigureAwait(false))
+            ids.Add(r.GetString(0));
+        return ids;
+    }
+
+    public static async Task<bool> ClaimInputContainsAsync(string connStr, string instanceId, string needle)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("""
+            SELECT claimed_input_json IS NOT NULL AND position(@needle in claimed_input_json) > 0
+            FROM "Elsa"."tamma_brain_run_claims"
+            WHERE instance_id = @id;
+            """, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        cmd.Parameters.AddWithValue("needle", needle);
+        var res = await cmd.ExecuteScalarAsync().ConfigureAwait(false);
+        return res is bool b && b;
+    }
 
     public static async Task<(long? Generation, string? ClaimedBookmarkId, bool HasClaimedInput)> GetClaimRowAsync(string connStr, string instanceId)
     {
@@ -663,12 +984,37 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         RunEventsResponse events,
         IEnumerable<string> expectedStagesInOrder,
         int expectedHumanResumedCount,
-        string expectedFinishedOutcome = "completed")
+        string expectedFinishedOutcome = "completed",
+        (string WaitId, string Choice, AnsweredBy By)? expectedResume = null,
+        IEnumerable<string>? expectedDoneActions = null)
     {
+        events.HistoryIncomplete.Should().BeFalse("event ledger must be complete");
         events.Events.Count(e => e.Kind == DesktopRunEventKinds.RunStarted).Should().Be(1, "run must start once");
         events.Events.Count(e => e.Kind == DesktopRunEventKinds.RunFinished).Should().Be(1, "run must finish once");
         events.Events.Last(e => e.Kind == DesktopRunEventKinds.RunFinished).Outcome.Should().Be(expectedFinishedOutcome);
-        events.Events.Count(e => e.Kind == DesktopRunEventKinds.Resumed).Should().Be(expectedHumanResumedCount, "human answers must be recorded once each");
+        var resumed = events.Events.Where(e => e.Kind == DesktopRunEventKinds.Resumed).ToList();
+        resumed.Should().HaveCount(expectedHumanResumedCount, "human answers must be recorded once each");
+
+        if (expectedResume is { } exp)
+        {
+            var expectedByWire = JsonSerializer.Serialize(exp.By, BrainCellWire.Options).Trim('"');
+            resumed.Should().ContainSingle(
+                e => e.WaitId == exp.WaitId
+                     && string.Equals(e.Choice, exp.Choice, StringComparison.OrdinalIgnoreCase)
+                     && (e.AnsweredBy is null || string.Equals(e.AnsweredBy, expectedByWire, StringComparison.OrdinalIgnoreCase)),
+                "accepted wait_id, choice, and author must be preserved in the ledger");
+        }
+
+        if (expectedDoneActions is not null)
+        {
+            foreach (var action in expectedDoneActions)
+            {
+                events.Events.Count(e => e.Kind == DesktopRunEventKinds.ActionOutcome
+                                         && e.ActionKey == action
+                                         && e.ActionOutcome == "done")
+                    .Should().Be(1, $"completed action '{action}' must be recorded once");
+            }
+        }
 
         var stages = events.Events
             .Where(e => e.Kind == DesktopRunEventKinds.StageChanged)
@@ -771,16 +1117,18 @@ internal sealed class TriggerTrap : IAsyncDisposable
 {
     private readonly string _connStr;
     private readonly NpgsqlConnection _lockHolder;
+    private readonly int _holderPid;
     private readonly int _classId;
     private readonly int _objId;
     private readonly string _dropSql;
     private bool _released;
     private bool _dropped;
 
-    private TriggerTrap(string connStr, NpgsqlConnection lockHolder, int classId, int objId, string dropSql)
+    private TriggerTrap(string connStr, NpgsqlConnection lockHolder, int holderPid, int classId, int objId, string dropSql)
     {
         _connStr = connStr;
         _lockHolder = lockHolder;
+        _holderPid = holderPid;
         _classId = classId;
         _objId = objId;
         _dropSql = dropSql;
@@ -792,6 +1140,10 @@ internal sealed class TriggerTrap : IAsyncDisposable
         await holder.OpenAsync().ConfigureAwait(false);
         try
         {
+            int holderPid;
+            await using (var pidCmd = new NpgsqlCommand("SELECT pg_backend_pid();", holder))
+                holderPid = Convert.ToInt32(await pidCmd.ExecuteScalarAsync().ConfigureAwait(false));
+
             await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_lock(@c, @o);", holder))
             {
                 lockCmd.Parameters.AddWithValue("c", classId);
@@ -799,7 +1151,7 @@ internal sealed class TriggerTrap : IAsyncDisposable
                 await lockCmd.ExecuteNonQueryAsync().ConfigureAwait(false);
             }
             await PostgresKillHarness.ExecAsync(holder, createSql).ConfigureAwait(false);
-            return new TriggerTrap(connStr, holder, classId, objId, dropSql);
+            return new TriggerTrap(connStr, holder, holderPid, classId, objId, dropSql);
         }
         catch
         {
@@ -808,7 +1160,10 @@ internal sealed class TriggerTrap : IAsyncDisposable
         }
     }
 
-    /// <summary>Waits until <c>pg_locks</c> shows a server backend waiting on this trap's advisory lock.</summary>
+    /// <summary>
+    /// Waits until <c>pg_locks</c> shows a backend in the current database blocked on this trap's
+    /// advisory lock while our holder connection holds the granted lock.
+    /// </summary>
     public async Task WaitUntilBlockedAsync(RealCellServerProcess server, TimeSpan? timeout = null)
     {
         var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
@@ -823,15 +1178,29 @@ internal sealed class TriggerTrap : IAsyncDisposable
 
             await using var cmd = new NpgsqlCommand("""
                 SELECT COUNT(*)
-                FROM pg_locks
-                WHERE locktype = 'advisory'
-                  AND objsubid = 2
-                  AND classid = @c::oid
-                  AND objid = @o::oid
-                  AND granted = FALSE;
+                FROM pg_locks w
+                WHERE w.locktype = 'advisory'
+                  AND w.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                  AND w.objsubid = 2
+                  AND w.classid = @c::oid
+                  AND w.objid = @o::oid
+                  AND w.pid <> @holderPid
+                  AND w.granted = FALSE
+                  AND EXISTS (
+                      SELECT 1
+                      FROM pg_locks h
+                      WHERE h.locktype = 'advisory'
+                        AND h.database = w.database
+                        AND h.objsubid = 2
+                        AND h.classid = w.classid
+                        AND h.objid = w.objid
+                        AND h.pid = @holderPid
+                        AND h.granted = TRUE
+                  );
                 """, observer);
             cmd.Parameters.AddWithValue("c", _classId);
             cmd.Parameters.AddWithValue("o", _objId);
+            cmd.Parameters.AddWithValue("holderPid", _holderPid);
             if (Convert.ToInt64(await cmd.ExecuteScalarAsync().ConfigureAwait(false)) >= 1)
                 return;
 
@@ -943,12 +1312,51 @@ internal sealed class PostCommitNotifyTrap : IAsyncDisposable
         }
     }
 
-    public async Task WaitForCommitAsync(TimeSpan? timeout = null)
+    public static async Task<PostCommitNotifyTrap> InstallForRootCommitAsync(string connStr)
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var channel = $"tamma_rk_root_{suffix}";
+        var fn = $"tamma_rk_notify_root_{suffix}";
+        var trig = $"trg_rk_notify_root_{suffix}";
+        var createSql = $"""
+            CREATE FUNCTION "Elsa"."{fn}"() RETURNS trigger AS $$
+            BEGIN
+                IF NEW."ParentWorkflowInstanceId" IS NULL AND NEW."SubStatus" = 'Suspended' THEN
+                    PERFORM pg_notify('{channel}', NEW."Id");
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER "{trig}"
+                AFTER INSERT OR UPDATE ON "Elsa"."WorkflowInstances"
+                FOR EACH ROW EXECUTE FUNCTION "Elsa"."{fn}"();
+            """;
+        var dropSql = $"""
+            DROP TRIGGER IF EXISTS "{trig}" ON "Elsa"."WorkflowInstances";
+            DROP FUNCTION IF EXISTS "Elsa"."{fn}"();
+            """;
+
+        var listener = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connStr) { Pooling = false }.ConnectionString);
+        await listener.OpenAsync().ConfigureAwait(false);
+        try
+        {
+            await PostgresKillHarness.ExecAsync(listener, createSql).ConfigureAwait(false);
+            await PostgresKillHarness.ExecAsync(listener, $"LISTEN {channel};").ConfigureAwait(false);
+            return new PostCommitNotifyTrap(connStr, listener, dropSql);
+        }
+        catch
+        {
+            await listener.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    public async Task<string> WaitForCommitAsync(TimeSpan? timeout = null)
     {
         using var cts = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(30));
         while (!_notified.Task.IsCompleted)
             await _listener.WaitAsync(cts.Token).ConfigureAwait(false);
-        await _notified.Task.ConfigureAwait(false);
+        return await _notified.Task.ConfigureAwait(false);
     }
 
     public async Task DropAsync()

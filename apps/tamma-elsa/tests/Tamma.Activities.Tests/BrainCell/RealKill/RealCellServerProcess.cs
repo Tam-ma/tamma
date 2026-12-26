@@ -131,10 +131,7 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
     {
         var serverDll = ResolveServerDllPath();
         var port = AllocateFreeLoopbackPort();
-        var scratchBase = Directory.Exists("/Volumes/Big/tmp")
-            ? "/Volumes/Big/tmp"
-            : Path.GetTempPath();
-        var workDir = Path.Combine(scratchBase, $"tamma-cell-proc-{Guid.NewGuid():N}");
+        var workDir = Path.Combine(Path.GetTempPath(), $"tamma-cell-proc-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workDir);
 
         var signingKey = "rk-signing-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
@@ -235,32 +232,36 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
             $"Cell server did not become ready on {path} within {timeout.TotalSeconds:F0}s (last HTTP status: {lastStatus?.ToString() ?? "none"}). Diagnostics: {GetSafeDiagnostics()}");
     }
 
-    /// <summary>Sends a real OS <c>SIGKILL</c> and waits until the process has exited.</summary>
+    /// <summary>Sends a real OS <c>SIGKILL</c> to a live server process and verifies signal termination.</summary>
     public async Task SigKillAsync()
     {
-        if (!_process.HasExited)
-        {
-            try { _process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-        }
+        if (_process.HasExited)
+            throw new InvalidOperationException(
+                $"Expected live cell server before SIGKILL, but process already exited with code {_process.ExitCode}. Diagnostics: {GetSafeDiagnostics()}");
+
+        _process.Kill(entireProcessTree: true);
         await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+        if (!OperatingSystem.IsWindows() && _process.ExitCode is not (137 or -9))
+            throw new InvalidOperationException(
+                $"Expected SIGKILL exit code (137 or -9), got {_process.ExitCode}. Diagnostics: {GetSafeDiagnostics()}");
     }
 
-    /// <summary>Sends a real OS <c>SIGTERM</c> (normal deploy stop) and waits for graceful shutdown.</summary>
+    /// <summary>Sends a real OS <c>SIGTERM</c> (normal deploy stop) to a live server and waits for graceful shutdown.</summary>
     public async Task<int> SigTermAsync(TimeSpan? timeout = null)
     {
-        if (!_process.HasExited)
+        if (_process.HasExited)
+            throw new InvalidOperationException(
+                $"Expected live cell server before SIGTERM, but process already exited with code {_process.ExitCode}. Diagnostics: {GetSafeDiagnostics()}");
+
+        using var killer = Process.Start(new ProcessStartInfo("/bin/kill")
         {
-            using var killer = Process.Start(new ProcessStartInfo("/bin/kill")
-            {
-                ArgumentList = { "-TERM", _process.Id.ToString() },
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            });
-            if (killer is not null)
-                await killer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-        }
+            ArgumentList = { "-TERM", _process.Id.ToString() },
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        });
+        if (killer is not null)
+            await killer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
 
         await _process.WaitForExitAsync().WaitAsync(timeout ?? TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         return _process.ExitCode;

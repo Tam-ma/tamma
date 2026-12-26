@@ -2,6 +2,7 @@ using FluentAssertions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainCell;
+using static Tamma.Activities.Tests.BrainCell.RealKill.RealKillScenarioRunner;
 
 namespace Tamma.Activities.Tests.BrainCell.RealKill;
 
@@ -23,6 +24,9 @@ public class IssueCycleRealKillTests
     {
         "plan", "implement", "verify", "sync", "review", "accept", "push", "open_pull_request", "merge",
     };
+
+    private static readonly string[] ExpectedSubtaskStages = { "implement", "verify" };
+    private static readonly string[] ExpectedCycleDoneActions = { "push", "open_pull_request", "merge" };
 
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
@@ -154,27 +158,6 @@ public class IssueCycleRealKillTests
         AnsweredBy = by,
     };
 
-    private static InternalStep ExpectExecute(InternalCellDirectiveResponse resp, string stage)
-    {
-        var step = resp.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step;
-        step.StageId.Should().Be(stage);
-        return step;
-    }
-
-    private static InternalAwaitHuman ExpectAwaitHuman(InternalCellDirectiveResponse resp, string stage)
-    {
-        var wait = resp.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        wait.StageId.Should().Be(stage);
-        return wait;
-    }
-
-    private static async Task<InternalCellDirectiveResponse> MustOk(Task<BridgeHttpResponse<InternalCellDirectiveResponse>> call)
-    {
-        var res = await call.ConfigureAwait(false);
-        res.Ok.Should().BeTrue($"expected 200 OK, got {res.SafeSummary}");
-        return res.Value!;
-    }
-
     /// <summary>Drives every spawned <c>desktop-subtask</c> child through implement -> verify -> complete.</summary>
     private static async Task<List<InternalChildResult>> CompleteSubtasksAsync(
         SignedBridgeHttpClient client, string runId, InternalCellDirectiveResponse spawnResp)
@@ -242,25 +225,30 @@ public class IssueCycleRealKillTests
         done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
     }
 
-    private static async Task AssertFinishedCleanlyAsync(
-        SignedBridgeHttpClient client, string connStr, string runId, string instanceId,
-        int expectedChildren, int expectedHumanResumes)
+    private static async Task AssertCycleFinishedCleanlyAsync(
+        SignedBridgeHttpClient client, string connStr, string runId, string rootId,
+        int expectedChildren, int expectedHumanResumes,
+        (string WaitId, string Choice, AnsweredBy By)? expectedResume = null)
     {
-        var evs = await client.EventsAsync(new InternalCellEventsRequest
-        {
-            RunId = runId,
-            Caller = Caller(),
-            ElsaInstanceId = instanceId,
-        });
-        evs.Ok.Should().BeTrue($"events failed: {evs.StatusCode} {evs.ErrorCode}");
-        PostgresKillHarness.AssertCleanLedger(evs.Value!, ExpectedFullCycleStages, expectedHumanResumes);
+        var childIds = await PostgresKillHarness.GetChildInstanceIdsAsync(connStr, rootId);
+        childIds.Should().HaveCount(expectedChildren, "exact child count must be preserved with no duplicates");
 
-        (await PostgresKillHarness.GetChildInstanceIdsAsync(connStr, instanceId))
-            .Should().HaveCount(expectedChildren, "exact child count must be preserved with no duplicates");
-        (await PostgresKillHarness.GetBookmarkIdsAsync(connStr, instanceId))
-            .Should().BeEmpty("finished instance must leave zero bookmarks");
-        var (_, _, hasStoredInput) = await PostgresKillHarness.GetClaimRowAsync(connStr, instanceId);
-        hasStoredInput.Should().BeFalse("finished instance must clear any stored claim input");
+        var expectedTree = new List<string> { rootId };
+        expectedTree.AddRange(childIds);
+
+        await AssertFinishedCleanlyAsync(
+            client, connStr, Caller(), runId, rootId,
+            ExpectedFullCycleStages, expectedHumanResumes, expectedChildren,
+            expectedResume: expectedResume,
+            expectedDoneActions: ExpectedCycleDoneActions,
+            expectedAllInstancesInDb: expectedTree);
+
+        foreach (var childId in childIds)
+        {
+            await AssertFinishedCleanlyAsync(
+                client, connStr, Caller(), runId, childId,
+                ExpectedSubtaskStages, expectedHumanResumes: 0, expectedChildren: 0);
+        }
     }
 
     // ── 1. Before a step is saved ───────────────────────────────────────
@@ -273,7 +261,7 @@ public class IssueCycleRealKillTests
         const string runId = "rk-cycle-before-save";
 
         InternalCellDirectiveResponse atPlan;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -286,21 +274,19 @@ public class IssueCycleRealKillTests
             var inflight = client1.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt()));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { /* expected connection drop on SIGKILL */ }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
-        // Uncommitted bookmark delete rolled back: bookmark intact and no claim input stored.
         (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atPlan.ElsaInstanceId))
             .Should().Contain(atPlan.BookmarkToken);
         var (_, _, hasInput) = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, atPlan.ElsaInstanceId);
         hasInput.Should().BeFalse();
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // Repeating the interrupted request succeeds once; a second repeat returns documented 409.
         var atWait = await MustOk(client2.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt())));
         var planWait = ExpectAwaitHuman(atWait, "plan");
 
@@ -311,7 +297,8 @@ public class IssueCycleRealKillTests
         var childResults = await CompleteSubtasksAsync(client2, runId, spawned);
         var atVerify = await MustOk(client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
         await FinishFromVerifyAsync(client2, runId, atVerify);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 2);
+        await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId,
+            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (planWait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 2. During the save ──────────────────────────────────────────────
@@ -324,7 +311,7 @@ public class IssueCycleRealKillTests
         const string runId = "rk-cycle-during-save";
 
         InternalCellDirectiveResponse atPlan;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -337,11 +324,10 @@ public class IssueCycleRealKillTests
             var inflight = client1.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt()));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { /* expected connection drop on SIGKILL */ }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
-        // Claim committed before WorkflowInstances rolled back: stored input present and orphan bookmark written.
         var (_, claimedBm, hasInput) = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, atPlan.ElsaInstanceId);
         claimedBm.Should().Be(atPlan.BookmarkToken);
         hasInput.Should().BeTrue();
@@ -349,16 +335,21 @@ public class IssueCycleRealKillTests
         bmsAfterKill.Should().NotContain(atPlan.BookmarkToken);
         bmsAfterKill.Should().NotBeEmpty("PersistBookmarkMiddleware wrote an orphan bookmark before WorkflowInstances rolled back");
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // Repeating the interrupted request finishes the stored claim, prunes the orphan, and returns the wait.
-        var atWait = await MustOk(client2.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt())));
+        // /continue FIRST with resumeUnclaimed OFF: finishes stored claim and prunes orphan without resending receipt.
+        var atWait = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId,
+            Caller = Caller(),
+            ElsaInstanceId = atPlan.ElsaInstanceId,
+        }));
         var planWait = ExpectAwaitHuman(atWait, "plan");
 
         (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atPlan.ElsaInstanceId))
-            .Should().Equal(atWait.BookmarkToken);
+            .Should().Equal(new[] { atWait.BookmarkToken });
 
         var duplicate = await client2.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt()));
         (duplicate.StatusCode, duplicate.ErrorCode).Should().Be((409, "awaiting_human"));
@@ -367,7 +358,8 @@ public class IssueCycleRealKillTests
         var childResults = await CompleteSubtasksAsync(client2, runId, spawned);
         var atVerify = await MustOk(client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
         await FinishFromVerifyAsync(client2, runId, atVerify);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 2);
+        await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId,
+            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (planWait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 3. After the save but before the client gets the reply ──────────
@@ -380,7 +372,7 @@ public class IssueCycleRealKillTests
         const string runId = "rk-cycle-after-save";
 
         InternalCellDirectiveResponse atPlan;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var direct1 = new SignedBridgeHttpClient(server1);
@@ -396,37 +388,24 @@ public class IssueCycleRealKillTests
 
             var inflight = proxiedClient.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt()));
 
-            // PostgreSQL NOTIFY arrives strictly AFTER WorkflowInstances committed.
             await notify.WaitForCommitAsync();
             await server1.SigKillAsync();
             proxy.DropActiveConnections();
 
-            var gotReply = false;
-            try
-            {
-                await inflight;
-                gotReply = true;
-            }
-            catch
-            {
-                // Expected: proxy severed the connection so the client never received the HTTP reply.
-            }
-            gotReply.Should().BeFalse("client must not receive the reply before SIGKILL");
+            var interrupted = await ExpectInterruptedAsync(inflight, allowOk: false);
+            interrupted.Should().BeNull("client must not receive the reply before SIGKILL");
         }
 
-        // State committed cleanly before SIGKILL: stored claim already cleared.
         var (_, _, hasInput) = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, atPlan.ElsaInstanceId);
         hasInput.Should().BeFalse();
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // Repeating the interrupted request gets documented 409 because the step was already saved.
         var repeat = await client2.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt()));
         (repeat.StatusCode, repeat.ErrorCode).Should().Be((409, "awaiting_human"));
 
-        // /continue recovers the saved plan-approval question cleanly.
         var atWait = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
         {
             RunId = runId,
@@ -439,7 +418,8 @@ public class IssueCycleRealKillTests
         var childResults = await CompleteSubtasksAsync(client2, runId, spawned);
         var atVerify = await MustOk(client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
         await FinishFromVerifyAsync(client2, runId, atVerify);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 2);
+        await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId,
+            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (planWait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 4. While waiting for a question ─────────────────────────────────
@@ -453,7 +433,7 @@ public class IssueCycleRealKillTests
 
         InternalCellDirectiveResponse atWait;
         InternalAwaitHuman planWait;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -461,15 +441,13 @@ public class IssueCycleRealKillTests
             atWait = await MustOk(client1.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt())));
             planWait = ExpectAwaitHuman(atWait, "plan");
 
-            // SIGKILL while parked waiting for the person's answer.
             await server1.SigKillAsync();
         }
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // /active and /continue both return the exact same open question and bookmark token.
         var active = await client2.ActiveAsync(new InternalCellActiveRequest
         {
             Caller = Caller(),
@@ -497,7 +475,8 @@ public class IssueCycleRealKillTests
         var childResults = await CompleteSubtasksAsync(client2, runId, spawned);
         var atVerify = await MustOk(client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
         await FinishFromVerifyAsync(client2, runId, atVerify);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, runId, atWait.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 2);
+        await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, atWait.ElsaInstanceId,
+            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (planWait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 5. Just after an answer was accepted ────────────────────────────
@@ -511,7 +490,7 @@ public class IssueCycleRealKillTests
 
         InternalCellDirectiveResponse atWait;
         InternalAwaitHuman planWait;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -519,18 +498,16 @@ public class IssueCycleRealKillTests
             atWait = await MustOk(client1.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt())));
             planWait = ExpectAwaitHuman(atWait, "plan");
 
-            // Block BEFORE WorkflowInstances UPDATE so TryClaimBookmarkAsync has ALREADY committed the accepted "approve".
             await using var trap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
                 db.ConnectionString, atWait.ElsaInstanceId);
 
             var inflight = client1.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve"));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { /* expected connection drop on SIGKILL */ }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
-        // Accepted answer is durably stored in the claim row even though WorkflowInstances rolled back.
         var (_, claimedBm, hasInput) = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, atWait.ElsaInstanceId);
         claimedBm.Should().Be(atWait.BookmarkToken);
         hasInput.Should().BeTrue();
@@ -539,13 +516,21 @@ public class IssueCycleRealKillTests
 
         InternalCellDirectiveResponse atPushWait;
         InternalAwaitHuman pushWait;
-        await using (var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server2.WaitReadyAsync();
             using var client2 = new SignedBridgeHttpClient(server2);
 
-            // Repeating the exact interrupted respond request returns the stored result (SpawnSubWorkflows) once.
-            var spawned = await MustOk(client2.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve")));
+            // Recover with /continue FIRST (never re-supplying the answer): spawns children cleanly once.
+            var spawned = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = runId,
+                Caller = Caller(),
+                ElsaInstanceId = atWait.ElsaInstanceId,
+            }));
+            spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+                .Which.Body.Children.Should().HaveCount(2);
+
             var duplicate = await client2.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve"));
             (duplicate.StatusCode, duplicate.ErrorCode).Should().Be((409, "not_awaiting_human"));
 
@@ -559,19 +544,17 @@ public class IssueCycleRealKillTests
                 NextReq(runId, atPush, "push", ActionReceipt(ReceiptStatus.Blocked, ActionOutcome.NeedsApproval, "push"))));
             pushWait = ExpectAwaitHuman(atPushWait, "push");
 
-            // Also prove a conflicting answer after SIGKILL cannot replace the first accepted answer:
-            // accept "approve", SIGKILL before save, then send "deny" on restart -> "approve" wins, "deny" gets 409!
             await using var trap2 = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
                 db.ConnectionString, atPushWait.ElsaInstanceId);
 
             var inflight2 = client2.RespondAsync(RespondReq(runId, atPushWait, pushWait.WaitId, "approve"));
             await trap2.WaitUntilBlockedAsync(server2);
             await server2.SigKillAsync();
-            try { await inflight2; } catch { }
+            await ExpectInterruptedAsync(inflight2);
             await trap2.ReleaseAndDropAsync();
         }
 
-        await using var server3 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server3 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server3.WaitReadyAsync();
         using var client3 = new SignedBridgeHttpClient(server3);
 
@@ -594,7 +577,8 @@ public class IssueCycleRealKillTests
             NextReq(runId, atMerge, "merge", ActionReceipt(ReceiptStatus.Succeeded, ActionOutcome.Done, "merge"))));
         done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
-        await AssertFinishedCleanlyAsync(client3, db.ConnectionString, runId, atWait.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 2);
+        await AssertCycleFinishedCleanlyAsync(client3, db.ConnectionString, runId, atWait.ElsaInstanceId,
+            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (pushWait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 6. During fan-out (some children started) ───────────────────────
@@ -607,43 +591,40 @@ public class IssueCycleRealKillTests
         const string runId = "rk-cycle-fanout";
 
         InternalCellDirectiveResponse atPlan;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
-            // No plan-approval so NextStep("plan") advances directly into fan-out (2 desktop-subtask children).
             atPlan = await MustOk(client1.StartAsync(StartCycleRequest(runId, "t-fanout", planApproval: false, fanOutWidth: 2)));
             ExpectExecute(atPlan, "plan");
 
-            // Allow child #0 to commit, then block child #1's INSERT on advisory lock.
             await using var trap = await PostgresKillHarness.InstallBeforeNthChildInsertTrapAsync(
                 db.ConnectionString, atPlan.ElsaInstanceId, allowCommittedChildren: 1);
 
             var inflight = client1.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt()));
             await trap.WaitUntilBlockedAsync(server1);
 
-            // Confirm exactly 1 of 2 children is committed before SIGKILL.
             var midChildren = await PostgresKillHarness.GetChildInstanceIdsAsync(db.ConnectionString, atPlan.ElsaInstanceId);
             midChildren.Should().HaveCount(1, "first child must be committed while second child is blocked");
 
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
+        // Capture first child's exact creation identity (CreatedAt + initial BookmarkId) before recovery.
         var persistedBeforeRestart = await PostgresKillHarness.GetChildInstanceIdsAsync(db.ConnectionString, atPlan.ElsaInstanceId);
         persistedBeforeRestart.Should().HaveCount(1);
         var firstChildId = persistedBeforeRestart.Single();
+        var firstChildSnapBefore = (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, firstChildId))!;
+        firstChildSnapBefore.Should().NotBeNull();
+        var firstChildBookmarkBefore = (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, firstChildId)).Should().ContainSingle().Subject;
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // Repeating the interrupted plan step gets 409 stale_bookmark (parent already saved SpawnRequest).
-        var repeatPlan = await client2.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt()));
-        (repeatPlan.StatusCode, repeatPlan.ErrorCode).Should().Be((409, "stale_bookmark"));
-
-        // /continue finishes SpawnAsync: reuses firstChildId, creates the second child, zero duplicates!
+        // /continue FIRST: finishes SpawnAsync, reuses firstChildId with identical creation identity & bookmark!
         var spawned = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
         {
             RunId = runId,
@@ -652,7 +633,15 @@ public class IssueCycleRealKillTests
         }));
         var spawnBody = spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         spawnBody.Children.Should().HaveCount(2);
-        spawnBody.Children.Select(c => c.ElsaInstanceId).Should().Contain(firstChildId, "already-started child must be reused");
+        var reusedChild = spawnBody.Children.Should().ContainSingle(c => c.ElsaInstanceId == firstChildId,
+            "already-started child must be reused").Subject;
+        reusedChild.BookmarkToken.Should().Be(firstChildBookmarkBefore, "reused child must keep its original bookmark token");
+
+        var firstChildSnapAfter = (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, firstChildId))!;
+        firstChildSnapAfter.CreatedAt.Should().Be(firstChildSnapBefore.CreatedAt, "reused child row must not be deleted and recreated");
+
+        var repeatPlan = await client2.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt()));
+        (repeatPlan.StatusCode, repeatPlan.ErrorCode).Should().Be((409, "stale_bookmark"));
 
         var afterChildren = await PostgresKillHarness.GetChildInstanceIdsAsync(db.ConnectionString, atPlan.ElsaInstanceId);
         afterChildren.Should().HaveCount(2).And.Contain(firstChildId);
@@ -660,7 +649,7 @@ public class IssueCycleRealKillTests
         var childResults = await CompleteSubtasksAsync(client2, runId, spawned);
         var atVerify = await MustOk(client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
         await FinishFromVerifyAsync(client2, runId, atVerify);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 1);
+        await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 1);
     }
 
     // ── 7. When children come back (fan-in) ─────────────────────────────
@@ -674,7 +663,7 @@ public class IssueCycleRealKillTests
 
         InternalCellDirectiveResponse spawned;
         List<InternalChildResult> childResults;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -688,28 +677,32 @@ public class IssueCycleRealKillTests
             var inflight = client1.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
-        // Fan-in input was claimed & stored before WorkflowInstances rolled back.
         var (_, claimedBm, hasInput) = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, spawned.ElsaInstanceId);
         claimedBm.Should().Be(spawned.BookmarkToken);
         hasInput.Should().BeTrue();
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // Repeating the fan-in request returns verify once; a second repeat returns 409 stale_bookmark.
-        var atVerify = await MustOk(client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
+        // /continue FIRST with resumeUnclaimed OFF (never re-supplying fan-in report).
+        var atVerify = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId,
+            Caller = Caller(),
+            ElsaInstanceId = spawned.ElsaInstanceId,
+        }));
         ExpectExecute(atVerify, "verify");
 
         var duplicate = await client2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults));
         (duplicate.StatusCode, duplicate.ErrorCode).Should().Be((409, "stale_bookmark"));
 
         await FinishFromVerifyAsync(client2, runId, atVerify);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, runId, spawned.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 1);
+        await AssertCycleFinishedCleanlyAsync(client2, db.ConnectionString, runId, spawned.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 1);
     }
 
     // ── 8. During a deploy (old process SIGTERM while new process starts) ─
@@ -721,7 +714,7 @@ public class IssueCycleRealKillTests
         var key = RealCellServerProcess.CreateTestCellKey();
         const string runId = "rk-cycle-deploy";
 
-        await using var serverOld = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true, cellId: "rk-deploy-old");
+        await using var serverOld = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-deploy-old");
         await serverOld.WaitReadyAsync();
         using var clientOld = new SignedBridgeHttpClient(serverOld);
 
@@ -731,23 +724,19 @@ public class IssueCycleRealKillTests
         var atVerify = await MustOk(clientOld.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
         ExpectExecute(atVerify, "verify");
 
-        // Hold old server mid-save on verify while new cell boots concurrently against the exact same PostgreSQL DB.
         await using var trap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
             db.ConnectionString, atVerify.ElsaInstanceId);
 
         var oldInflight = clientOld.NextStepAsync(NextReq(runId, atVerify, "verify", VerifiedReceipt()));
         await trap.WaitUntilBlockedAsync(serverOld);
 
-        // Boot the new cell process concurrently (deploy overlap).
-        await using var serverNew = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true, cellId: "rk-deploy-new");
+        await using var serverNew = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-deploy-new");
         await serverNew.WaitReadyAsync();
         using var clientNew = new SignedBridgeHttpClient(serverNew);
 
-        // Stop old cell the normal way (SIGTERM) while simultaneously sending the same verify step to the new cell.
         var oldStopTask = serverOld.SigTermAsync(TimeSpan.FromSeconds(30));
         var newCompeting = clientNew.NextStepAsync(NextReq(runId, atVerify, "verify", VerifiedReceipt()));
 
-        // Release DB lock: old cell commits cleanly and drains on SIGTERM; new cell serializes on advisory lock.
         await trap.ReleaseAndDropAsync();
 
         var oldRes = await oldInflight;
@@ -755,7 +744,6 @@ public class IssueCycleRealKillTests
         var oldExitCode = await oldStopTask;
         oldExitCode.Should().Be(0, "graceful SIGTERM shutdown must exit cleanly after draining");
 
-        // Exactly one of the two cells won the step (200 OK -> sync) and the other got 409 stale_bookmark!
         var okResponses = new[] { oldRes, newRes }.Where(r => r.Ok).ToList();
         var conflictResponses = new[] { oldRes, newRes }.Where(r => !r.Ok).ToList();
         okResponses.Should().ContainSingle("exactly one cell must advance verify");
@@ -765,7 +753,6 @@ public class IssueCycleRealKillTests
         var atSync = okResponses[0].Value!;
         ExpectExecute(atSync, "sync");
 
-        // Run continues seamlessly on the new cell to completion.
         var atReview = await MustOk(clientNew.NextStepAsync(NextReq(runId, atSync, "sync", DocReceipt())));
         var atAccept = await MustOk(clientNew.NextStepAsync(NextReq(runId, atReview, "review", ApprovedReviewReceipt())));
         var atPush = await MustOk(clientNew.NextStepAsync(NextReq(runId, atAccept, "accept", AcceptedReceipt())));
@@ -781,7 +768,7 @@ public class IssueCycleRealKillTests
             NextReq(runId, atMerge, "merge", ActionReceipt(ReceiptStatus.Succeeded, ActionOutcome.Done, "merge"))));
         done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
-        await AssertFinishedCleanlyAsync(clientNew, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 1);
+        await AssertCycleFinishedCleanlyAsync(clientNew, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 1);
     }
 
     // ── 9. Database restart while the cell keeps running ────────────────
@@ -793,7 +780,7 @@ public class IssueCycleRealKillTests
         var key = RealCellServerProcess.CreateTestCellKey();
         const string runId = "rk-cycle-dbrestart";
 
-        await using var server = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server.WaitReadyAsync();
         var originalPid = server.Pid;
         using var client = new SignedBridgeHttpClient(server);
@@ -802,37 +789,31 @@ public class IssueCycleRealKillTests
         var atWait = await MustOk(client.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt())));
         var planWait = ExpectAwaitHuman(atWait, "plan");
 
-        // Block mid-save on approve, then restart PostgreSQL while the cell server keeps running!
         await using var trap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
             db.ConnectionString, atWait.ElsaInstanceId);
 
         var inflight = client.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve"));
         await trap.WaitUntilBlockedAsync(server);
 
-        // Real PostgreSQL restart while the cell stays up (same PID!).
         await PostgresKillHarness.RestartPostgresAsync(db.ConnectionString);
         await trap.ReleaseAndDropAsync();
 
-        BridgeHttpResponse<InternalCellDirectiveResponse>? interruptedRes = null;
-        try { interruptedRes = await inflight; } catch { /* transient DB disconnect */ }
+        var interruptedRes = await ExpectInterruptedAsync(inflight, allowOk: true);
 
         server.HasExited.Should().BeFalse("cell server must stay running across a PostgreSQL restart");
         server.Pid.Should().Be(originalPid);
 
-        // Retry on the EXACT SAME running cell process: stored approval must finish cleanly without losing the answer.
-        InternalCellDirectiveResponse spawned;
-        if (interruptedRes is { Ok: true })
-        {
-            spawned = interruptedRes.Value!;
-            var dup = await client.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve"));
-            (dup.StatusCode, dup.ErrorCode).Should().Be((409, "not_awaiting_human"));
-        }
-        else
-        {
-            spawned = await MustOk(client.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve")));
-            var dup = await client.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve"));
-            (dup.StatusCode, dup.ErrorCode).Should().Be((409, "not_awaiting_human"));
-        }
+        // Recover via /continue FIRST without re-supplying the answer.
+        var spawned = interruptedRes is { Ok: true }
+            ? interruptedRes.Value!
+            : await MustOk(client.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = runId,
+                Caller = Caller(),
+                ElsaInstanceId = atWait.ElsaInstanceId,
+            }));
+        var dup = await client.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve"));
+        (dup.StatusCode, dup.ErrorCode).Should().Be((409, "not_awaiting_human"));
 
         var childResults = await CompleteSubtasksAsync(client, runId, spawned);
         var atVerify = await MustOk(client.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
@@ -840,7 +821,8 @@ public class IssueCycleRealKillTests
 
         server.HasExited.Should().BeFalse();
         server.Pid.Should().Be(originalPid);
-        await AssertFinishedCleanlyAsync(client, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 2);
+        await AssertCycleFinishedCleanlyAsync(client, db.ConnectionString, runId, atPlan.ElsaInstanceId,
+            expectedChildren: 2, expectedHumanResumes: 2, expectedResume: (planWait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 10. TAMMA_BRAIN_CELL_RESUME_UNCLAIMED=false refusal + recovery ──
@@ -860,18 +842,15 @@ public class IssueCycleRealKillTests
             atPlan = await MustOk(clientOff.StartAsync(StartCycleRequest(runId, "t-unclaimed", planApproval: true, fanOutWidth: 2)));
             ExpectExecute(atPlan, "plan");
 
-            // Simulate a run left stuck with a missing bookmark and NO fenced claim (pre-fix state).
             await PostgresKillHarness.SimulateUnclaimedMissingBookmarkAsync(
                 db.ConnectionString, atPlan.ElsaInstanceId, atPlan.BookmarkToken, "orphan-rk-step");
 
-            // With TAMMA_BRAIN_CELL_RESUME_UNCLAIMED=false: refused with 409 bookmark_claimed, orphan untouched!
             var refusedStep = await clientOff.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt()));
             (refusedStep.StatusCode, refusedStep.ErrorCode).Should().Be((409, "bookmark_claimed"));
             (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atPlan.ElsaInstanceId))
                 .Should().Contain("orphan-rk-step", "switch OFF must leave unclaimed stuck run untouched");
         }
 
-        // Restart with TAMMA_BRAIN_CELL_RESUME_UNCLAIMED=true: frees the step and prunes the orphan!
         InternalCellDirectiveResponse atWait;
         InternalAwaitHuman planWait;
         await using (var serverOn = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
@@ -881,10 +860,9 @@ public class IssueCycleRealKillTests
             atWait = await MustOk(clientOn.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt())));
             planWait = ExpectAwaitHuman(atWait, "plan");
             (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atPlan.ElsaInstanceId))
-                .Should().Equal(atWait.BookmarkToken);
+                .Should().Equal(new[] { atWait.BookmarkToken });
         }
 
-        // Now repeat the same refusal proof on a human question wait!
         await PostgresKillHarness.SimulateUnclaimedMissingBookmarkAsync(
             db.ConnectionString, atWait.ElsaInstanceId, atWait.BookmarkToken, "orphan-rk-wait");
 
@@ -906,6 +884,6 @@ public class IssueCycleRealKillTests
         var childResults = await CompleteSubtasksAsync(clientOn2, runId, spawned);
         var atVerify = await MustOk(clientOn2.NextStepAsync(NextReq(runId, spawned, "implement", DocReceipt(), childResults)));
         await FinishFromVerifyAsync(clientOn2, runId, atVerify);
-        await AssertFinishedCleanlyAsync(clientOn2, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 2);
+        await AssertCycleFinishedCleanlyAsync(clientOn2, db.ConnectionString, runId, atPlan.ElsaInstanceId, expectedChildren: 2, expectedHumanResumes: 2);
     }
 }

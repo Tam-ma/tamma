@@ -27,6 +27,7 @@ public class CatalogFanOutRealKillTests
     };
 
     private static readonly string[] ExpectedStages = { "list", "parts", "approve", "after" };
+    private static readonly string[] ExpectedChildStages = { "look" };
 
     private static InternalCellStartRequest StartFanOutRequest(string runId, string thread) => new()
     {
@@ -65,6 +66,14 @@ public class CatalogFanOutRealKillTests
         var body = spawnResp.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         body.Children.Should().HaveCount(2);
 
+        // Verify distinct target-to-child mappings and per-target inputs.
+        body.Children.Select(c => c.ElsaInstanceId).Distinct(StringComparer.Ordinal).Should().HaveCount(2);
+        body.Children.Select(c => c.Target).Distinct(StringComparer.Ordinal).Should().HaveCount(2)
+            .And.NotContainNulls();
+        body.Children.Select(c => c.Inputs?["index"]).Should().BeEquivalentTo(new[] { "1", "2" },
+            "each for_each child must receive its distinct target index input");
+        body.Children.Should().OnlyContain(c => c.Inputs != null && c.Inputs["count"] == "2");
+
         var items = new List<StepReceiptItem>();
         var results = new List<InternalChildResult>();
         foreach (var child in body.Children)
@@ -90,36 +99,36 @@ public class CatalogFanOutRealKillTests
         return (new StepReceipt { Status = ReceiptStatus.Succeeded, Items = items }, results);
     }
 
-    private static readonly RealKillFlowSpec Spec = new()
+    private static async Task FinishAfterQuestionAsync(SignedBridgeHttpClient client, string runId, InternalCellDirectiveResponse atAfter)
     {
-        ShortName = "catfan",
-        Caller = FanOutCaller,
-        StartAsync = (client, runId, thread) => MustOk(client.StartAsync(StartFanOutRequest(runId, thread))),
-        PrepareTransitionToQuestionAsync = async (client, runId, atList) =>
+        ExpectExecute(atAfter, "after");
+        var done = await MustOk(client.NextStepAsync(NextReq(FanOutCaller, runId, atAfter, "after", WorkReceipt())));
+        done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
+    private static async Task AssertFanOutFinishedCleanlyAsync(
+        SignedBridgeHttpClient client, string connStr, string runId, string rootId,
+        (string WaitId, string Choice, AnsweredBy By)? expectedResume = null)
+    {
+        var childIds = await PostgresKillHarness.GetChildInstanceIdsAsync(connStr, rootId);
+        childIds.Should().HaveCount(2);
+
+        var expectedTree = new List<string> { rootId };
+        expectedTree.AddRange(childIds);
+
+        await AssertFinishedCleanlyAsync(
+            client, connStr, FanOutCaller, runId, rootId,
+            ExpectedStages, expectedHumanResumes: 1, expectedChildren: 2,
+            expectedResume: expectedResume,
+            expectedAllInstancesInDb: expectedTree);
+
+        foreach (var childId in childIds)
         {
-            ExpectExecute(atList, "list");
-            var spawned = await MustOk(client.NextStepAsync(NextReq(FanOutCaller, runId, atList, "list", ListTwoTargetsReceipt())));
-            var (fanInReceipt, childResults) = await CompleteChildrenAsync(client, runId, spawned);
-            // Note: fan-in receipt requires Children; we supply a helper in individual fan-in tests, while
-            // for step-save points we test on `after` / `list` below. For question-based points, return spawned
-            // and let dedicated methods drive it.
-            _ = (fanInReceipt, childResults);
-            throw new NotSupportedException("Use explicit fan-out methods for CatalogFanOutRealKillTests.");
-        },
-        QuestionStageId = "approve",
-        AcceptedChoice = "approve",
-        ConflictingChoice = "decline",
-        AcceptedBy = AnsweredBy.User,
-        FinishAfterQuestionAsync = async (client, runId, atAfter) =>
-        {
-            ExpectExecute(atAfter, "after");
-            var done = await MustOk(client.NextStepAsync(NextReq(FanOutCaller, runId, atAfter, "after", WorkReceipt())));
-            done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
-        },
-        ExpectedStagesInOrder = ExpectedStages,
-        ExpectedHumanResumes = 1,
-        ExpectedChildren = 2,
-    };
+            await AssertFinishedCleanlyAsync(
+                client, connStr, FanOutCaller, runId, childId,
+                ExpectedChildStages, expectedHumanResumes: 0, expectedChildren: 0);
+        }
+    }
 
     private static async Task<(InternalCellDirectiveResponse AtApprove, InternalAwaitHuman Wait)> AdvanceToApproveGateAsync(
         SignedBridgeHttpClient client, string runId, string thread)
@@ -139,8 +148,8 @@ public class CatalogFanOutRealKillTests
         var atApprove = await MustOk(client.NextStepAsync(NextReq(FanOutCaller, runId, spawned, "parts", fanInReceipt, childResults)));
         var wait = ExpectAwaitHuman(atApprove, "approve");
         var atAfter = await MustOk(client.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve")));
-        await Spec.FinishAfterQuestionAsync(client, runId, atAfter);
-        await AssertFinishedCleanlyAsync(client, connStr, FanOutCaller, runId, spawned.ElsaInstanceId, ExpectedStages, expectedHumanResumes: 1, expectedChildren: 2);
+        await FinishAfterQuestionAsync(client, runId, atAfter);
+        await AssertFanOutFinishedCleanlyAsync(client, connStr, runId, spawned.ElsaInstanceId, (wait.WaitId, "approve", AnsweredBy.User));
     }
 
     [OneTimeSetUp]
@@ -168,11 +177,12 @@ public class CatalogFanOutRealKillTests
         const string runId = "rk-catfan-before";
 
         InternalCellDirectiveResponse atAfter;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        InternalAwaitHuman wait;
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
-            var (atApprove, wait) = await AdvanceToApproveGateAsync(client1, runId, "t-cf-bef");
+            (var atApprove, wait) = await AdvanceToApproveGateAsync(client1, runId, "t-cf-bef");
             atAfter = await MustOk(client1.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve")));
             ExpectExecute(atAfter, "after");
 
@@ -182,14 +192,14 @@ public class CatalogFanOutRealKillTests
             var inflight = client1.NextStepAsync(NextReq(FanOutCaller, runId, atAfter, "after", WorkReceipt()));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
         (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atAfter.ElsaInstanceId))
             .Should().Contain(atAfter.BookmarkToken);
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
@@ -199,7 +209,7 @@ public class CatalogFanOutRealKillTests
         var dup = await client2.NextStepAsync(NextReq(FanOutCaller, runId, atAfter, "after", WorkReceipt()));
         (dup.StatusCode, dup.ErrorCode).Should().Be((409, "instance_finished"));
 
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, FanOutCaller, runId, atAfter.ElsaInstanceId, ExpectedStages, 1, 2);
+        await AssertFanOutFinishedCleanlyAsync(client2, db.ConnectionString, runId, atAfter.ElsaInstanceId, (wait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 2. During the save (on `after`) ─────────────────────────────────
@@ -212,11 +222,12 @@ public class CatalogFanOutRealKillTests
         const string runId = "rk-catfan-during";
 
         InternalCellDirectiveResponse atAfter;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        InternalAwaitHuman wait;
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
-            var (atApprove, wait) = await AdvanceToApproveGateAsync(client1, runId, "t-cf-dur");
+            (var atApprove, wait) = await AdvanceToApproveGateAsync(client1, runId, "t-cf-dur");
             atAfter = await MustOk(client1.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve")));
             ExpectExecute(atAfter, "after");
 
@@ -226,7 +237,7 @@ public class CatalogFanOutRealKillTests
             var inflight = client1.NextStepAsync(NextReq(FanOutCaller, runId, atAfter, "after", WorkReceipt()));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
@@ -234,17 +245,23 @@ public class CatalogFanOutRealKillTests
         claimedBm.Should().Be(atAfter.BookmarkToken);
         hasInput.Should().BeTrue();
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        // Recover with resumeUnclaimed OFF and /continue FIRST.
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        var done = await MustOk(client2.NextStepAsync(NextReq(FanOutCaller, runId, atAfter, "after", WorkReceipt())));
+        var done = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId,
+            Caller = FanOutCaller,
+            ElsaInstanceId = atAfter.ElsaInstanceId,
+        }));
         done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
         var dup = await client2.NextStepAsync(NextReq(FanOutCaller, runId, atAfter, "after", WorkReceipt()));
         (dup.StatusCode, dup.ErrorCode).Should().Be((409, "instance_finished"));
 
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, FanOutCaller, runId, atAfter.ElsaInstanceId, ExpectedStages, 1, 2);
+        await AssertFanOutFinishedCleanlyAsync(client2, db.ConnectionString, runId, atAfter.ElsaInstanceId, (wait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 3. After the save before reply ──────────────────────────────────
@@ -257,11 +274,12 @@ public class CatalogFanOutRealKillTests
         const string runId = "rk-catfan-after";
 
         InternalCellDirectiveResponse atAfter;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        InternalAwaitHuman wait;
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var direct1 = new SignedBridgeHttpClient(server1);
-            var (atApprove, wait) = await AdvanceToApproveGateAsync(direct1, runId, "t-cf-aft");
+            (var atApprove, wait) = await AdvanceToApproveGateAsync(direct1, runId, "t-cf-aft");
             atAfter = await MustOk(direct1.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve")));
             ExpectExecute(atAfter, "after");
 
@@ -276,12 +294,11 @@ public class CatalogFanOutRealKillTests
             await server1.SigKillAsync();
             proxy.DropActiveConnections();
 
-            var gotReply = false;
-            try { await inflight; gotReply = true; } catch { }
-            gotReply.Should().BeFalse();
+            var interrupted = await ExpectInterruptedAsync(inflight, allowOk: false);
+            interrupted.Should().BeNull();
         }
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
@@ -296,7 +313,7 @@ public class CatalogFanOutRealKillTests
         }));
         cont.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, FanOutCaller, runId, atAfter.ElsaInstanceId, ExpectedStages, 1, 2);
+        await AssertFanOutFinishedCleanlyAsync(client2, db.ConnectionString, runId, atAfter.ElsaInstanceId, (wait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 4. While waiting for a question ─────────────────────────────────
@@ -310,7 +327,7 @@ public class CatalogFanOutRealKillTests
 
         InternalCellDirectiveResponse atApprove;
         InternalAwaitHuman wait;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -318,7 +335,7 @@ public class CatalogFanOutRealKillTests
             await server1.SigKillAsync();
         }
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
@@ -335,8 +352,8 @@ public class CatalogFanOutRealKillTests
         var dup = await client2.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve"));
         (dup.StatusCode, dup.ErrorCode).Should().Be((409, "not_awaiting_human"));
 
-        await Spec.FinishAfterQuestionAsync(client2, runId, atAfter);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, FanOutCaller, runId, atApprove.ElsaInstanceId, ExpectedStages, 1, 2);
+        await FinishAfterQuestionAsync(client2, runId, atAfter);
+        await AssertFanOutFinishedCleanlyAsync(client2, db.ConnectionString, runId, atApprove.ElsaInstanceId, (wait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 5. Just after an answer was accepted ────────────────────────────
@@ -350,7 +367,7 @@ public class CatalogFanOutRealKillTests
 
         InternalCellDirectiveResponse atApprove;
         InternalAwaitHuman wait;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -362,7 +379,7 @@ public class CatalogFanOutRealKillTests
             var inflight = client1.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve"));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
@@ -370,7 +387,7 @@ public class CatalogFanOutRealKillTests
         claimedBm.Should().Be(atApprove.BookmarkToken);
         hasInput.Should().BeTrue();
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
@@ -384,8 +401,8 @@ public class CatalogFanOutRealKillTests
             Caller = FanOutCaller,
             ElsaInstanceId = atApprove.ElsaInstanceId,
         }));
-        await Spec.FinishAfterQuestionAsync(client2, runId, atAfter);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, FanOutCaller, runId, atApprove.ElsaInstanceId, ExpectedStages, 1, 2);
+        await FinishAfterQuestionAsync(client2, runId, atAfter);
+        await AssertFanOutFinishedCleanlyAsync(client2, db.ConnectionString, runId, atApprove.ElsaInstanceId, (wait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 6. During fan-out (some children started) ───────────────────────
@@ -398,7 +415,7 @@ public class CatalogFanOutRealKillTests
         const string runId = "rk-catfan-fanout";
 
         InternalCellDirectiveResponse atList;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -415,19 +432,20 @@ public class CatalogFanOutRealKillTests
                 .Should().HaveCount(1, "child #0 must be committed while child #1 is blocked");
 
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
+        // Capture first child's exact creation identity (CreatedAt + initial BookmarkId) before recovery.
         var firstChildId = (await PostgresKillHarness.GetChildInstanceIdsAsync(db.ConnectionString, atList.ElsaInstanceId)).Single();
+        var firstChildSnapBefore = (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, firstChildId))!;
+        var firstChildBookmarkBefore = (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, firstChildId)).Should().ContainSingle().Subject;
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        var repeat = await client2.NextStepAsync(NextReq(FanOutCaller, runId, atList, "list", ListTwoTargetsReceipt()));
-        (repeat.StatusCode, repeat.ErrorCode).Should().Be((409, "stale_bookmark"));
-
+        // /continue FIRST: reuses existing child with identical creation identity & bookmark!
         var spawned = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
         {
             RunId = runId,
@@ -436,7 +454,15 @@ public class CatalogFanOutRealKillTests
         }));
         var body = spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         body.Children.Should().HaveCount(2);
-        body.Children.Select(c => c.ElsaInstanceId).Should().Contain(firstChildId, "existing for_each sub_flow child must be reused");
+        var reusedChild = body.Children.Should().ContainSingle(c => c.ElsaInstanceId == firstChildId,
+            "existing for_each sub_flow child must be reused").Subject;
+        reusedChild.BookmarkToken.Should().Be(firstChildBookmarkBefore, "reused child must keep its original bookmark token");
+        (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, firstChildId))!.CreatedAt
+            .Should().Be(firstChildSnapBefore.CreatedAt, "reused child row must not be deleted and recreated");
+
+        var repeat = await client2.NextStepAsync(NextReq(FanOutCaller, runId, atList, "list", ListTwoTargetsReceipt()));
+        (repeat.StatusCode, repeat.ErrorCode).Should().Be((409, "stale_bookmark"));
+
         (await PostgresKillHarness.GetChildInstanceIdsAsync(db.ConnectionString, atList.ElsaInstanceId))
             .Should().HaveCount(2).And.Contain(firstChildId);
 
@@ -455,7 +481,7 @@ public class CatalogFanOutRealKillTests
         InternalCellDirectiveResponse spawned;
         StepReceipt fanInReceipt;
         List<InternalChildResult> childResults;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -469,7 +495,7 @@ public class CatalogFanOutRealKillTests
             var inflight = client1.NextStepAsync(NextReq(FanOutCaller, runId, spawned, "parts", fanInReceipt, childResults));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
@@ -477,19 +503,25 @@ public class CatalogFanOutRealKillTests
         claimedBm.Should().Be(spawned.BookmarkToken);
         hasInput.Should().BeTrue();
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        // Recover with resumeUnclaimed OFF and /continue FIRST (never re-supplying fan-in).
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        var atApprove = await MustOk(client2.NextStepAsync(NextReq(FanOutCaller, runId, spawned, "parts", fanInReceipt, childResults)));
+        var atApprove = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId,
+            Caller = FanOutCaller,
+            ElsaInstanceId = spawned.ElsaInstanceId,
+        }));
         var wait = ExpectAwaitHuman(atApprove, "approve");
 
         var dup = await client2.NextStepAsync(NextReq(FanOutCaller, runId, spawned, "parts", fanInReceipt, childResults));
         (dup.StatusCode, dup.ErrorCode).Should().Be((409, "awaiting_human"));
 
         var atAfter = await MustOk(client2.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve")));
-        await Spec.FinishAfterQuestionAsync(client2, runId, atAfter);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, FanOutCaller, runId, spawned.ElsaInstanceId, ExpectedStages, 1, 2);
+        await FinishAfterQuestionAsync(client2, runId, atAfter);
+        await AssertFanOutFinishedCleanlyAsync(client2, db.ConnectionString, runId, spawned.ElsaInstanceId, (wait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 8. During a deploy ──────────────────────────────────────────────
@@ -501,7 +533,7 @@ public class CatalogFanOutRealKillTests
         var key = RealCellServerProcess.CreateTestCellKey();
         const string runId = "rk-catfan-deploy";
 
-        await using var serverOld = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true, cellId: "rk-cf-old");
+        await using var serverOld = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-cf-old");
         await serverOld.WaitReadyAsync();
         using var clientOld = new SignedBridgeHttpClient(serverOld);
 
@@ -515,7 +547,7 @@ public class CatalogFanOutRealKillTests
         var oldInflight = clientOld.NextStepAsync(NextReq(FanOutCaller, runId, spawned, "parts", fanInReceipt, childResults));
         await trap.WaitUntilBlockedAsync(serverOld);
 
-        await using var serverNew = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true, cellId: "rk-cf-new");
+        await using var serverNew = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-cf-new");
         await serverNew.WaitReadyAsync();
         using var clientNew = new SignedBridgeHttpClient(serverNew);
 
@@ -536,8 +568,8 @@ public class CatalogFanOutRealKillTests
         var atApprove = ok[0].Value!;
         var wait = ExpectAwaitHuman(atApprove, "approve");
         var atAfter = await MustOk(clientNew.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve")));
-        await Spec.FinishAfterQuestionAsync(clientNew, runId, atAfter);
-        await AssertFinishedCleanlyAsync(clientNew, db.ConnectionString, FanOutCaller, runId, spawned.ElsaInstanceId, ExpectedStages, 1, 2);
+        await FinishAfterQuestionAsync(clientNew, runId, atAfter);
+        await AssertFanOutFinishedCleanlyAsync(clientNew, db.ConnectionString, runId, spawned.ElsaInstanceId, (wait.WaitId, "approve", AnsweredBy.User));
     }
 
     // ── 9. Database restart while cell keeps running ────────────────────
@@ -549,7 +581,7 @@ public class CatalogFanOutRealKillTests
         var key = RealCellServerProcess.CreateTestCellKey();
         const string runId = "rk-catfan-dbrest";
 
-        await using var server = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server.WaitReadyAsync();
         var originalPid = server.Pid;
         using var client = new SignedBridgeHttpClient(server);
@@ -565,30 +597,27 @@ public class CatalogFanOutRealKillTests
         await PostgresKillHarness.RestartPostgresAsync(db.ConnectionString);
         await trap.ReleaseAndDropAsync();
 
-        BridgeHttpResponse<InternalCellDirectiveResponse>? interruptedRes = null;
-        try { interruptedRes = await inflight; } catch { }
+        var interruptedRes = await ExpectInterruptedAsync(inflight, allowOk: true);
 
         server.HasExited.Should().BeFalse();
         server.Pid.Should().Be(originalPid);
 
-        InternalCellDirectiveResponse atAfter;
-        if (interruptedRes is { Ok: true })
-        {
-            atAfter = interruptedRes.Value!;
-            var dup = await client.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve"));
-            (dup.StatusCode, dup.ErrorCode).Should().Be((409, "not_awaiting_human"));
-        }
-        else
-        {
-            atAfter = await MustOk(client.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve")));
-            var dup = await client.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve"));
-            (dup.StatusCode, dup.ErrorCode).Should().Be((409, "not_awaiting_human"));
-        }
+        // Recover via /continue FIRST without re-supplying the answer.
+        var atAfter = interruptedRes is { Ok: true }
+            ? interruptedRes.Value!
+            : await MustOk(client.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = runId,
+                Caller = FanOutCaller,
+                ElsaInstanceId = atApprove.ElsaInstanceId,
+            }));
+        var dup = await client.RespondAsync(RespondReq(FanOutCaller, runId, atApprove, wait.WaitId, "approve"));
+        (dup.StatusCode, dup.ErrorCode).Should().Be((409, "not_awaiting_human"));
 
-        await Spec.FinishAfterQuestionAsync(client, runId, atAfter);
+        await FinishAfterQuestionAsync(client, runId, atAfter);
         server.HasExited.Should().BeFalse();
         server.Pid.Should().Be(originalPid);
 
-        await AssertFinishedCleanlyAsync(client, db.ConnectionString, FanOutCaller, runId, atApprove.ElsaInstanceId, ExpectedStages, 1, 2);
+        await AssertFanOutFinishedCleanlyAsync(client, db.ConnectionString, runId, atApprove.ElsaInstanceId, (wait.WaitId, "approve", AnsweredBy.User));
     }
 }

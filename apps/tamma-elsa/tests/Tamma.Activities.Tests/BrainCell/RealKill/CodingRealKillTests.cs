@@ -61,6 +61,10 @@ public class CodingRealKillTests
         ConflictingChoice = "abort",
         AcceptedBy = AnsweredBy.User,
         AcceptedAnswerText = "root cause isolated",
+        AssertDirectiveAfterQuestion = resp =>
+            ExpectExecute(resp, P.Green).Brief.Should().Contain(
+                "root cause isolated",
+                "the accepted direction text must be preserved in the recovered coding brief"),
         FinishAfterQuestionAsync = async (client, runId, atGreenAfterRetry) =>
         {
             ExpectExecute(atGreenAfterRetry, P.Green);

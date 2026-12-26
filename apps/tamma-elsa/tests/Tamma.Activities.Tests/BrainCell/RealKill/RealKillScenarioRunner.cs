@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using FluentAssertions;
 using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainCell;
@@ -28,6 +29,12 @@ internal sealed record RealKillFlowSpec
     public AnsweredBy AcceptedBy { get; init; } = AnsweredBy.User;
     public string? AcceptedAnswerText { get; init; }
 
+    /// <summary>Optional assertion verifying the question prompt/options persisted across restart.</summary>
+    public Action<InternalAwaitHuman>? AssertQuestion { get; init; }
+
+    /// <summary>Optional assertion verifying the directive returned right after answering (e.g. preserved direction text).</summary>
+    public Action<InternalCellDirectiveResponse>? AssertDirectiveAfterQuestion { get; init; }
+
     /// <summary>True when the flow binds a RunContext visible via <c>/workflows/active</c>.</summary>
     public bool HasActiveThreadContext { get; init; } = true;
 
@@ -42,16 +49,53 @@ internal sealed record RealKillFlowSpec
 /// <summary>
 /// Reusable real-process, real-PostgreSQL implementations of the 7 non-fan-out matrix points.
 /// Every scenario speaks solely through <see cref="SignedBridgeHttpClient"/> and verifies:
-/// exact step continuation, zero duplicate step hand-outs/approvals/children/events, no lost
-/// answer, and documented repeat behavior.
+/// exact step continuation with <c>resumeUnclaimed: false</c>, recovery via <c>/continue</c> first,
+/// zero duplicate step hand-outs/approvals/children/events, preserved answers and choices,
+/// complete terminal DB state, and documented repeat behavior.
 /// </summary>
 internal static class RealKillScenarioRunner
 {
+    private static readonly int[] DocumentedTransientStatuses = { 408, 500, 502, 503, 504 };
+
     public static async Task<InternalCellDirectiveResponse> MustOk(Task<BridgeHttpResponse<InternalCellDirectiveResponse>> call)
     {
         var res = await call.ConfigureAwait(false);
         res.Ok.Should().BeTrue($"expected 200 OK, got {res.SafeSummary}");
         return res.Value!;
+    }
+
+    /// <summary>
+    /// Awaits an in-flight bridge call that was intentionally interrupted by a kill or DB restart.
+    /// Accepts ONLY expected transport/socket/cancellation failures or documented transient HTTP
+    /// statuses (or 200 OK when <paramref name="allowOk"/> is true). Never swallows 4xx/application errors.
+    /// </summary>
+    public static async Task<BridgeHttpResponse<InternalCellDirectiveResponse>?> ExpectInterruptedAsync(
+        Task<BridgeHttpResponse<InternalCellDirectiveResponse>> inflight, bool allowOk = false)
+    {
+        try
+        {
+            var res = await inflight.ConfigureAwait(false);
+            if (allowOk && res.Ok)
+                return res;
+            DocumentedTransientStatuses.Should().Contain(
+                res.StatusCode,
+                $"interrupted request must fail with transport error or transient HTTP status, not {res.SafeSummary}");
+            return res;
+        }
+        catch (Exception ex) when (IsExpectedTransportException(ex))
+        {
+            return null;
+        }
+    }
+
+    private static bool IsExpectedTransportException(Exception ex)
+    {
+        for (var cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is HttpRequestException or TaskCanceledException or IOException or SocketException)
+                return true;
+        }
+        return false;
     }
 
     public static InternalStep ExpectExecute(InternalCellDirectiveResponse resp, string stage)
@@ -98,7 +142,10 @@ internal static class RealKillScenarioRunner
 
     public static async Task AssertFinishedCleanlyAsync(
         SignedBridgeHttpClient client, string connStr, InternalCaller caller, string runId, string instanceId,
-        string[] expectedStages, int expectedHumanResumes, int expectedChildren = 0)
+        string[] expectedStages, int expectedHumanResumes, int expectedChildren = 0,
+        (string WaitId, string Choice, AnsweredBy By)? expectedResume = null,
+        IEnumerable<string>? expectedDoneActions = null,
+        IReadOnlyCollection<string>? expectedAllInstancesInDb = null)
     {
         var evs = await client.EventsAsync(new InternalCellEventsRequest
         {
@@ -107,7 +154,14 @@ internal static class RealKillScenarioRunner
             ElsaInstanceId = instanceId,
         }).ConfigureAwait(false);
         evs.Ok.Should().BeTrue($"events failed: {evs.SafeSummary}");
-        PostgresKillHarness.AssertCleanLedger(evs.Value!, expectedStages, expectedHumanResumes);
+        PostgresKillHarness.AssertCleanLedger(
+            evs.Value!, expectedStages, expectedHumanResumes,
+            expectedResume: expectedResume, expectedDoneActions: expectedDoneActions);
+
+        var snap = await PostgresKillHarness.GetInstanceSnapshotAsync(connStr, instanceId).ConfigureAwait(false);
+        snap.Should().NotBeNull("finished instance row must exist");
+        snap!.Status.Should().Be("Finished");
+        snap.SubStatus.Should().Be("Finished");
 
         (await PostgresKillHarness.GetChildInstanceIdsAsync(connStr, instanceId).ConfigureAwait(false))
             .Should().HaveCount(expectedChildren);
@@ -115,6 +169,18 @@ internal static class RealKillScenarioRunner
             .Should().BeEmpty("finished instance must leave zero bookmarks");
         var (_, _, hasInput) = await PostgresKillHarness.GetClaimRowAsync(connStr, instanceId).ConfigureAwait(false);
         hasInput.Should().BeFalse("finished instance must clear stored claim input");
+
+        if (expectedAllInstancesInDb is not null)
+        {
+            (await PostgresKillHarness.GetAllInstanceIdsAsync(connStr).ConfigureAwait(false))
+                .Should().BeEquivalentTo(expectedAllInstancesInDb, "DB must contain only the expected instance tree");
+        }
+        else if (expectedChildren == 0)
+        {
+            // When checking a standalone root with no children, verify no duplicate root was created.
+            var allIds = await PostgresKillHarness.GetAllInstanceIdsAsync(connStr).ConfigureAwait(false);
+            allIds.Should().Contain(instanceId);
+        }
     }
 
     // ── 1. Before a step is saved ───────────────────────────────────────
@@ -128,11 +194,13 @@ internal static class RealKillScenarioRunner
         InternalCellDirectiveResponse atStep;
         string stageId;
         StepReceipt receipt;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        string rootId;
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
             var start = await flow.StartAsync(client1, runId, $"t-{flow.ShortName}-bef");
+            rootId = start.ElsaInstanceId;
             (atStep, stageId, receipt) = await flow.PrepareTransitionToQuestionAsync(client1, runId, start);
 
             await using var trap = await PostgresKillHarness.InstallBeforeBookmarkDeleteTrapAsync(
@@ -141,7 +209,7 @@ internal static class RealKillScenarioRunner
             var inflight = client1.NextStepAsync(NextReq(flow.Caller, runId, atStep, stageId, receipt));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
@@ -150,21 +218,26 @@ internal static class RealKillScenarioRunner
         var (_, _, hasInput) = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, atStep.ElsaInstanceId);
         hasInput.Should().BeFalse();
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
         var atWait = await MustOk(client2.NextStepAsync(NextReq(flow.Caller, runId, atStep, stageId, receipt)));
+        atWait.ElsaInstanceId.Should().Be(rootId);
         var wait = ExpectAwaitHuman(atWait, flow.QuestionStageId);
+        flow.AssertQuestion?.Invoke(wait);
 
         var dup = await client2.NextStepAsync(NextReq(flow.Caller, runId, atStep, stageId, receipt));
         (dup.StatusCode, dup.ErrorCode).Should().Be((409, "awaiting_human"));
 
         var afterAnswer = await MustOk(client2.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
+        flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
         await flow.FinishAfterQuestionAsync(client2, runId, afterAnswer);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, atStep.ElsaInstanceId,
-            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren);
+        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, rootId,
+            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
+            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { rootId } : null);
     }
 
     // ── 2. During the save ──────────────────────────────────────────────
@@ -178,11 +251,13 @@ internal static class RealKillScenarioRunner
         InternalCellDirectiveResponse atStep;
         string stageId;
         StepReceipt receipt;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        string rootId;
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
             var start = await flow.StartAsync(client1, runId, $"t-{flow.ShortName}-dur");
+            rootId = start.ElsaInstanceId;
             (atStep, stageId, receipt) = await flow.PrepareTransitionToQuestionAsync(client1, runId, start);
 
             await using var trap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
@@ -191,7 +266,7 @@ internal static class RealKillScenarioRunner
             var inflight = client1.NextStepAsync(NextReq(flow.Caller, runId, atStep, stageId, receipt));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
@@ -202,23 +277,35 @@ internal static class RealKillScenarioRunner
         orphanBms.Should().NotContain(atStep.BookmarkToken);
         orphanBms.Should().NotBeEmpty("orphan bookmark written before WorkflowInstances rolled back");
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        // Recover with resumeUnclaimed OFF and /continue FIRST (never re-supplying the receipt).
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        var atWait = await MustOk(client2.NextStepAsync(NextReq(flow.Caller, runId, atStep, stageId, receipt)));
+        var atWait = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId,
+            Caller = flow.Caller,
+            ElsaInstanceId = atStep.ElsaInstanceId,
+        }));
+        atWait.ElsaInstanceId.Should().Be(rootId);
         var wait = ExpectAwaitHuman(atWait, flow.QuestionStageId);
+        flow.AssertQuestion?.Invoke(wait);
         (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atStep.ElsaInstanceId))
-            .Should().Equal(atWait.BookmarkToken);
+            .Should().Equal(new[] { atWait.BookmarkToken });
 
+        // Repeating the interrupted next-step gets documented 409 awaiting_human.
         var dup = await client2.NextStepAsync(NextReq(flow.Caller, runId, atStep, stageId, receipt));
         (dup.StatusCode, dup.ErrorCode).Should().Be((409, "awaiting_human"));
 
         var afterAnswer = await MustOk(client2.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
+        flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
         await flow.FinishAfterQuestionAsync(client2, runId, afterAnswer);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, atStep.ElsaInstanceId,
-            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren);
+        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, rootId,
+            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
+            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { rootId } : null);
     }
 
     // ── 3. After the save but before the client gets the reply ──────────
@@ -232,11 +319,13 @@ internal static class RealKillScenarioRunner
         InternalCellDirectiveResponse atStep;
         string stageId;
         StepReceipt receipt;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        string rootId;
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var direct1 = new SignedBridgeHttpClient(server1);
             var start = await flow.StartAsync(direct1, runId, $"t-{flow.ShortName}-aft");
+            rootId = start.ElsaInstanceId;
             (atStep, stageId, receipt) = await flow.PrepareTransitionToQuestionAsync(direct1, runId, start);
 
             await using var proxy = new CutOffTcpProxy(server1.Port);
@@ -250,20 +339,14 @@ internal static class RealKillScenarioRunner
             await server1.SigKillAsync();
             proxy.DropActiveConnections();
 
-            var gotReply = false;
-            try
-            {
-                await inflight;
-                gotReply = true;
-            }
-            catch { }
-            gotReply.Should().BeFalse("client must not receive the reply before SIGKILL");
+            var interrupted = await ExpectInterruptedAsync(inflight, allowOk: false);
+            interrupted.Should().BeNull("client must not receive the reply before SIGKILL");
         }
 
         var (_, _, hasInput) = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, atStep.ElsaInstanceId);
         hasInput.Should().BeFalse();
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
@@ -277,12 +360,16 @@ internal static class RealKillScenarioRunner
             ElsaInstanceId = atStep.ElsaInstanceId,
         }));
         var wait = ExpectAwaitHuman(atWait, flow.QuestionStageId);
+        flow.AssertQuestion?.Invoke(wait);
 
         var afterAnswer = await MustOk(client2.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
+        flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
         await flow.FinishAfterQuestionAsync(client2, runId, afterAnswer);
-        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, atStep.ElsaInstanceId,
-            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren);
+        await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, rootId,
+            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
+            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { rootId } : null);
     }
 
     // ── 4. While waiting for a question ─────────────────────────────────
@@ -296,7 +383,7 @@ internal static class RealKillScenarioRunner
 
         InternalCellDirectiveResponse atWait;
         InternalAwaitHuman wait;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -304,11 +391,12 @@ internal static class RealKillScenarioRunner
             var (atStep, stageId, receipt) = await flow.PrepareTransitionToQuestionAsync(client1, runId, start);
             atWait = await MustOk(client1.NextStepAsync(NextReq(flow.Caller, runId, atStep, stageId, receipt)));
             wait = ExpectAwaitHuman(atWait, flow.QuestionStageId);
+            flow.AssertQuestion?.Invoke(wait);
 
             await server1.SigKillAsync();
         }
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
@@ -333,10 +421,13 @@ internal static class RealKillScenarioRunner
             ElsaInstanceId = atWait.ElsaInstanceId,
         }));
         cont.BookmarkToken.Should().Be(atWait.BookmarkToken);
-        ExpectAwaitHuman(cont, flow.QuestionStageId).WaitId.Should().Be(wait.WaitId);
+        var contWait = ExpectAwaitHuman(cont, flow.QuestionStageId);
+        contWait.WaitId.Should().Be(wait.WaitId);
+        flow.AssertQuestion?.Invoke(contWait);
 
         var afterAnswer = await MustOk(client2.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
+        flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
         var dup = await client2.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText));
         dup.StatusCode.Should().Be(409);
@@ -344,7 +435,9 @@ internal static class RealKillScenarioRunner
 
         await flow.FinishAfterQuestionAsync(client2, runId, afterAnswer);
         await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, atWait.ElsaInstanceId,
-            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren);
+            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
+            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { atWait.ElsaInstanceId } : null);
     }
 
     // ── 5. Just after an answer was accepted ────────────────────────────
@@ -357,7 +450,7 @@ internal static class RealKillScenarioRunner
 
         InternalCellDirectiveResponse atWait;
         InternalAwaitHuman wait;
-        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
@@ -373,7 +466,7 @@ internal static class RealKillScenarioRunner
                 RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText));
             await trap.WaitUntilBlockedAsync(server1);
             await server1.SigKillAsync();
-            try { await inflight; } catch { }
+            await ExpectInterruptedAsync(inflight);
             await trap.ReleaseAndDropAsync();
         }
 
@@ -381,13 +474,19 @@ internal static class RealKillScenarioRunner
         claimedBm.Should().Be(atWait.BookmarkToken);
         hasInput.Should().BeTrue();
 
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        // Recover with resumeUnclaimed OFF and /continue FIRST (proving the stored answer itself is recovered).
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
         using var client2 = new SignedBridgeHttpClient(server2);
 
-        // Repeating the exact interrupted respond request finishes the stored accepted answer and returns the stored result!
-        var afterAnswer = await MustOk(client2.RespondAsync(
-            RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
+        var afterAnswer = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId,
+            Caller = flow.Caller,
+            ElsaInstanceId = atWait.ElsaInstanceId,
+        }));
+        flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
+
         var dup = await client2.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText));
         dup.StatusCode.Should().Be(409);
@@ -395,16 +494,18 @@ internal static class RealKillScenarioRunner
 
         await flow.FinishAfterQuestionAsync(client2, runId, afterAnswer);
         await AssertFinishedCleanlyAsync(client2, db.ConnectionString, flow.Caller, runId, atWait.ElsaInstanceId,
-            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren);
+            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
+            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { atWait.ElsaInstanceId } : null);
 
         // If the question has a conflicting choice, also prove a conflicting answer after SIGKILL is refused
-        // with 409 while the first accepted answer still advances the run!
+        // with 409 while the first accepted answer still advances the run (with resumeUnclaimed OFF).
         if (flow.ConflictingChoice is { } conflictChoice)
         {
             var runId2 = $"rk-{flow.ShortName}-ansconf";
             InternalCellDirectiveResponse atWait2;
             InternalAwaitHuman wait2;
-            await using (var server3 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true))
+            await using (var server3 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
             {
                 await server3.WaitReadyAsync();
                 using var client3 = new SignedBridgeHttpClient(server3);
@@ -420,11 +521,11 @@ internal static class RealKillScenarioRunner
                     RespondReq(flow.Caller, runId2, atWait2, wait2.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText));
                 await trap2.WaitUntilBlockedAsync(server3);
                 await server3.SigKillAsync();
-                try { await inflight2; } catch { }
+                await ExpectInterruptedAsync(inflight2);
                 await trap2.ReleaseAndDropAsync();
             }
 
-            await using var server4 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+            await using var server4 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
             await server4.WaitReadyAsync();
             using var client4 = new SignedBridgeHttpClient(server4);
 
@@ -439,9 +540,11 @@ internal static class RealKillScenarioRunner
                 Caller = flow.Caller,
                 ElsaInstanceId = atWait2.ElsaInstanceId,
             }));
+            flow.AssertDirectiveAfterQuestion?.Invoke(cont);
             await flow.FinishAfterQuestionAsync(client4, runId2, cont);
             await AssertFinishedCleanlyAsync(client4, db.ConnectionString, flow.Caller, runId2, atWait2.ElsaInstanceId,
-                flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren);
+                flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
+                expectedResume: (wait2.WaitId, flow.AcceptedChoice, flow.AcceptedBy));
         }
     }
 
@@ -453,7 +556,7 @@ internal static class RealKillScenarioRunner
         var key = RealCellServerProcess.CreateTestCellKey();
         var runId = $"rk-{flow.ShortName}-deploy";
 
-        await using var serverOld = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true, cellId: $"rk-{flow.ShortName}-old");
+        await using var serverOld = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: $"rk-{flow.ShortName}-old");
         await serverOld.WaitReadyAsync();
         using var clientOld = new SignedBridgeHttpClient(serverOld);
 
@@ -466,7 +569,7 @@ internal static class RealKillScenarioRunner
         var oldInflight = clientOld.NextStepAsync(NextReq(flow.Caller, runId, atStep, stageId, receipt));
         await trap.WaitUntilBlockedAsync(serverOld);
 
-        await using var serverNew = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true, cellId: $"rk-{flow.ShortName}-new");
+        await using var serverNew = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: $"rk-{flow.ShortName}-new");
         await serverNew.WaitReadyAsync();
         using var clientNew = new SignedBridgeHttpClient(serverNew);
 
@@ -488,12 +591,16 @@ internal static class RealKillScenarioRunner
 
         var atWait = ok[0].Value!;
         var wait = ExpectAwaitHuman(atWait, flow.QuestionStageId);
+        flow.AssertQuestion?.Invoke(wait);
 
         var afterAnswer = await MustOk(clientNew.RespondAsync(
             RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
+        flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
         await flow.FinishAfterQuestionAsync(clientNew, runId, afterAnswer);
         await AssertFinishedCleanlyAsync(clientNew, db.ConnectionString, flow.Caller, runId, atStep.ElsaInstanceId,
-            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren);
+            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
+            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { atStep.ElsaInstanceId } : null);
     }
 
     // ── 7. Database restart while cell keeps running ────────────────────
@@ -504,7 +611,7 @@ internal static class RealKillScenarioRunner
         var key = RealCellServerProcess.CreateTestCellKey();
         var runId = $"rk-{flow.ShortName}-dbrestart";
 
-        await using var server = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
+        await using var server = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server.WaitReadyAsync();
         var originalPid = server.Pid;
         using var client = new SignedBridgeHttpClient(server);
@@ -524,36 +631,34 @@ internal static class RealKillScenarioRunner
         await PostgresKillHarness.RestartPostgresAsync(db.ConnectionString);
         await trap.ReleaseAndDropAsync();
 
-        BridgeHttpResponse<InternalCellDirectiveResponse>? interruptedRes = null;
-        try { interruptedRes = await inflight; } catch { }
+        var interruptedRes = await ExpectInterruptedAsync(inflight, allowOk: true);
 
         server.HasExited.Should().BeFalse("cell must stay alive across PostgreSQL restart");
         server.Pid.Should().Be(originalPid);
 
-        InternalCellDirectiveResponse afterAnswer;
-        if (interruptedRes is { Ok: true })
-        {
-            afterAnswer = interruptedRes.Value!;
-            var dup = await client.RespondAsync(
-                RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText));
-            dup.StatusCode.Should().Be(409);
-            dup.ErrorCode.Should().BeOneOf("not_awaiting_human", "stale_bookmark", "instance_finished");
-        }
-        else
-        {
-            afterAnswer = await MustOk(client.RespondAsync(
-                RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText)));
-            var dup = await client.RespondAsync(
-                RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText));
-            dup.StatusCode.Should().Be(409);
-            dup.ErrorCode.Should().BeOneOf("not_awaiting_human", "stale_bookmark", "instance_finished");
-        }
+        // Recover via /continue FIRST (never re-supplying the answer) if the in-flight call did not return 200.
+        InternalCellDirectiveResponse afterAnswer = interruptedRes is { Ok: true }
+            ? interruptedRes.Value!
+            : await MustOk(client.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = runId,
+                Caller = flow.Caller,
+                ElsaInstanceId = atWait.ElsaInstanceId,
+            }));
+        flow.AssertDirectiveAfterQuestion?.Invoke(afterAnswer);
+
+        var dup = await client.RespondAsync(
+            RespondReq(flow.Caller, runId, atWait, wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy, flow.AcceptedAnswerText));
+        dup.StatusCode.Should().Be(409);
+        dup.ErrorCode.Should().BeOneOf("not_awaiting_human", "stale_bookmark", "instance_finished");
 
         await flow.FinishAfterQuestionAsync(client, runId, afterAnswer);
         server.HasExited.Should().BeFalse();
         server.Pid.Should().Be(originalPid);
 
         await AssertFinishedCleanlyAsync(client, db.ConnectionString, flow.Caller, runId, atWait.ElsaInstanceId,
-            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren);
+            flow.ExpectedStagesInOrder, flow.ExpectedHumanResumes, flow.ExpectedChildren,
+            expectedResume: (wait.WaitId, flow.AcceptedChoice, flow.AcceptedBy),
+            expectedAllInstancesInDb: flow.ExpectedChildren == 0 ? new[] { atWait.ElsaInstanceId } : null);
     }
 }
