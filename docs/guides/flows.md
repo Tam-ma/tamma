@@ -48,9 +48,9 @@ A step is an action, a check, a gate, a call of another flow, or an end. If you 
 | AI call | Yes or no |
 | Inputs and outputs | Name, type and meaning |
 | Outcomes | Every way out, by name. Each one has a route. |
-| What stays on the computer | Which text never goes to the server |
+| What stays on the computer | Which text the step keeps on the computer |
 
-The server gets ids, codes, counts, hashes, order and times. It never gets what a person or an AI wrote.
+Design each step so that the server needs only ids, codes, counts, hashes, order and times. Don't send it what a person or an AI wrote.
 
 A called flow gets only four kinds of value: an **id** in a fixed format, a **code** from the flow's own list, a **count**, or a **hash**.
 
@@ -216,7 +216,8 @@ Something the rules don't cover: if people using the app would notice it, ask th
 
 ## 5. What the engine can't do yet
 
-This guide describes the target. State on 26 December 2026; whoever closes a gap removes its row.
+This guide describes the target, and older flows don't follow all of it yet. The table lists engine gaps that matter when you build a flow;
+it isn't a full list. State on 26 December 2026; whoever closes a gap removes its row.
 
 | Topic | Today | Target |
 |---|---|---|
