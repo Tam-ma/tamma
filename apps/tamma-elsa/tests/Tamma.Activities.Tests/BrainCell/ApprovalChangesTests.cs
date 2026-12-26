@@ -265,7 +265,9 @@ public class ApprovalChangesTests
 
         var denied = D.ApplyHumanResponse(asked, false, "deny", null);
         Ids(denied.PendingWait).Should().Equal("approve", "request_changes", "abort");
-        D.ApplyHumanResponse(denied, false, "approve", null, Orchestrator).Should().BeSameAs(denied);
+        // The question stays, and from here on it is the person's alone.
+        D.ApplyHumanResponse(denied, false, "approve", null, Orchestrator).Should().BeEquivalentTo(
+            denied with { PendingWait = denied.PendingWait! with { HandedOver = true } });
         D.ApplyHumanResponse(denied, false, "abort", null).ReasonCode.Should().Be(P.CommitDenied);
 
         D.Advance(s with { ApprovalChanges = false }, W.OutcomeNeedsApproval, null).PendingWait.Should().BeNull("an older client's receipt is an attempt, as before");

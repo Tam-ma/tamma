@@ -331,9 +331,12 @@ public class DesktopRequirementsUntilAnsweredTests
     [Test]
     public void Without_the_settings_the_stored_state_and_the_rules_are_todays()
     {
-        const string todays = """{"stage":"assess","retryLimit":2,"protocolVersion":"v2","steps":0,"attempts":{},"rounds":0,"maxRounds":3,"waitTimeoutSeconds":-1,"openQuestions":[],"askedKeys":[],"newQuestions":false,"assumed":false,"assumptions":null,"said":[],"causeUnknown":false,"assumptionReason":null,"changes":0,"isChange":false,"isRevision":false,"document":null,"pendingWait":null,"waitSeq":0,"lastStage":null,"reasonCode":null,"message":null}""";
+        const string pre910 = """{"stage":"assess","retryLimit":2,"protocolVersion":"v2","steps":0,"attempts":{},"rounds":0,"maxRounds":3,"waitTimeoutSeconds":-1,"openQuestions":[],"askedKeys":[],"newQuestions":false,"assumed":false,"assumptions":null,"said":[],"causeUnknown":false,"assumptionReason":null,"changes":0,"isChange":false,"isRevision":false,"document":null,"pendingWait":null,"waitSeq":0,"lastStage":null,"reasonCode":null,"message":null}""";
+        const string todays = """{"stage":"assess","retryLimit":2,"protocolVersion":"v2","steps":0,"attempts":{},"rounds":0,"maxRounds":3,"waitTimeoutSeconds":-1,"openQuestions":[],"askedKeys":[],"newQuestions":false,"assumed":false,"assumptions":null,"said":[],"causeUnknown":false,"assumptionReason":null,"changes":0,"isChange":false,"isRevision":false,"document":null,"pendingWait":null,"waitSeq":0,"lastStage":null,"reasonCode":null,"message":null,"keepCountsOnAutoRetry":true}""";
         P.Serialize(P.Initial()).Should().Be(todays);
-        P.Deserialize(todays).UntilAnswered.Should().BeFalse();
+        var loadedOld = P.Deserialize(pre910);
+        loadedOld.UntilAnswered.Should().BeFalse();
+        loadedOld.KeepCountsOnAutoRetry.Should().BeFalse();
 
         var s = Asked(Incorporated(Asked(P.Initial(), "A?", "B?"), true), "B?");
         (s.Stage, s.Assumed, s.AssumptionReason).Should().Be((P.Write, true, "no_new_questions"));

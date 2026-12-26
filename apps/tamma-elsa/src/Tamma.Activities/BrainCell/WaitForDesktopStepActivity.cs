@@ -599,8 +599,11 @@ public class WaitForDesktopStepActivity : Activity
     }
 
     private static void WriteDirective(ActivityExecutionContext context, DesktopStepDirective directive)
-        => context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
+    {
+        DesktopEventLedger.AnchorTurn(context);
+        context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
             DesktopStepMailbox.Serialize(directive);
+    }
 
     private static string? ReadString(IDictionary<string, object>? input, string key)
         => input is not null && input.TryGetValue(key, out var v)

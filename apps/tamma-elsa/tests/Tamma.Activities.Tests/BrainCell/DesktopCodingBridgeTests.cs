@@ -191,9 +191,10 @@ public class DesktopCodingBridgeTests
         if (cause is not null) r = await FailAsync((await AnswerAsync(r, "retry", AnsweredBy.Auto, cause)).Value!);
 
         r = (await AnswerAsync(r, "retry", AnsweredBy.Auto, cause)).Value!;
+        WaitOf(r).ReasonCode.Should().Be("needs_debug");
         WaitOf(r).Options.Select(o => (o.Id, o.Orchestrator)).Should().Equal(("retry", true), ("abort", false));
         r = (await AnswerAsync(r, "retry", AnsweredBy.Auto, cause)).Value!;
-        (WaitOf(r).ReasonCode, WaitOf(r).Purpose).Should().Be(("needs_debug", "technical_stop"));
+        (WaitOf(r).ReasonCode, WaitOf(r).Purpose).Should().Be((P.SameResultAfterAnswer, "technical_stop"));
         WaitOf(r).Options.Should().NotContain(o => o.Orchestrator);
         (await AnswerAsync(r, "retry", AnsweredBy.Auto, "Something new")).Error.Should().Be("approval_requires_user");
 
@@ -281,7 +282,7 @@ public class DesktopCodingBridgeTests
         return r;
     }
 
-    /// <summary>The Orchestrator carries on past a blocked step, but only an older client's answer starts the attempts over.</summary>
+    /// <summary>An automatic retry at a blocked step keeps the attempts for every client (#910); only the person's retry starts them over.</summary>
     [TestCase(false)]
     [TestCase(true)]
     public async Task An_automatic_retry_at_a_blocked_step_keeps_the_attempts_for_a_client_with_marked_answers(bool marked)
@@ -296,24 +297,33 @@ public class DesktopCodingBridgeTests
         r = (await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!;
         Execute(r, P.Green);
         r = await NextAsync(r, P.Green, new StepReceipt { Status = ReceiptStatus.Failed, TestsPassed = false });
-        if (marked) r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.ReasonCode.Should().Be("needs_debug");
-        else Execute(r, P.Green);
+        r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.ReasonCode.Should().Be("needs_debug");
     }
 
-    /// <summary>A step that stays blocked must not go round for ever.</summary>
+    /// <summary>A step that stays blocked must not go round for ever (neither with marked_answers nor on released Desktops).</summary>
     [TestCase(false)]
     [TestCase(true)]
     public async Task A_step_blocked_again_after_an_automatic_retry_needs_the_person(bool marked)
     {
         var r = await BlockAsync((await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(), marked: marked), default))).Value!);
         r = await BlockAsync((await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!);
-        r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.Options.Should().NotContain(o => o.Orchestrator);
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.ReasonCode.Should().Be("blocked");
+        wait.Options.Should().NotContain(o => o.Orchestrator);
         if (marked)
         {
             (await AnswerAsync(r, "retry", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
             Execute((await AnswerAsync(r, "retry", AnsweredBy.User)).Value!, P.Design);
         }
-        else Execute((await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!, P.Design);
+        else
+        {
+            // Released Desktop without marked_answers: first automatic retry hands the wait over (200 AwaitHuman, same wait_id)
+            // instead of 400 so Desktop leaves RESPOND and shows the card; the person's retry then proceeds.
+            var handed = (await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!;
+            handed.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.WaitId.Should().Be(wait.WaitId);
+            (await AnswerAsync(handed, "retry", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+            Execute((await AnswerAsync(handed, "retry", AnsweredBy.User)).Value!, P.Design);
+        }
 
         Task<InternalCellDirectiveResponse> BlockAsync(InternalCellDirectiveResponse at) => NextAsync(at, P.Design, new StepReceipt { Status = ReceiptStatus.Blocked });
     }

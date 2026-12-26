@@ -82,6 +82,13 @@ public sealed record DesktopCycleState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ProgressRules { get; init; }
 
+    /// <summary>
+    /// An automatic retry keeps the counts instead of starting them over; only the person's retry resets them (#910).
+    /// A run started before this change has it off and keeps its old behaviour.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeepCountsOnAutoRetry { get; init; }
+
     /// <summary>The last result that was not accepted, as closed codes (stage, why),
     /// never the reply's text: a reworded reply is still the same result.</summary>
     public string? LastResultCode { get; init; }
@@ -90,6 +97,10 @@ public sealed record DesktopCycleState
     /// its stage succeeds or another result comes in between, Tamma asks again at once instead of
     /// spending a new round of attempts on it (port of tamma-desktop #538).</summary>
     public string? AnsweredResultCode { get; init; }
+
+    /// <summary>The result the Orchestrator already answered once (#910): if the exact same result returns again, only the person answers.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SameResultAutoAnswered { get; init; }
 
     /// <summary>Steps handed out so far (each receipt counts one).</summary>
     public int Steps { get; init; }
@@ -309,15 +320,18 @@ public static class DesktopCyclePolicy
     public const string UnverifiedChange = "unverified_change";
 
     /// <summary>
-    /// The questions only a person answers, also for a client without <c>marked_answers</c>. In the issue cycle an answer to
-    /// these two starts the budgets over, so without a person a run could go on for ever; the Orchestrator answers the
-    /// coding and debug questions of the same name. In <c>desktop-coding</c> it is the test change that was refused twice.
-    /// In all of them, that a denied commit is made after all.
+    /// The questions only a person answers directly with HTTP 400 (safety floors that never go through Orchestrator retry).
+    /// Runs started before #913 (<paramref name="keepCountsOnAutoRetry"/> = <c>false</c>) keep the older rule where
+    /// <see cref="SameResultAfterAnswer"/> in the issue cycle is also rejected with 400 for non-user answers.
+    /// For new runs, the Orchestrator may answer <see cref="SameResultAfterAnswer"/> once and then the wait is marked
+    /// <see cref="PendingHumanWait.PersonOnly"/> (handed over via <see cref="AutomaticAnswers.HandOver"/> on released Desktops).
+    /// In <c>desktop-coding</c> it is the test change that was refused twice. In all of them, that a denied commit is made after all.
     /// </summary>
-    public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode)
+    public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode, bool keepCountsOnAutoRetry = true)
         => workflowId switch
         {
-            RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or SameResultAfterAnswer or CommitDenied,
+            RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or CommitDenied
+                || (!keepCountsOnAutoRetry && reasonCode == SameResultAfterAnswer),
             DesktopCodingPolicy.WorkflowId => reasonCode is DesktopCodingPolicy.RedTestsEdited or CommitDenied,
             DesktopDebugPolicy.WorkflowId => reasonCode is CommitDenied,
             _ => false,
@@ -376,7 +390,8 @@ public static class DesktopCyclePolicy
         int fanOutDefaultWidth = DefaultFanOutWidth,
         IReadOnlyList<string>? fanOutLabels = null,
         IReadOnlyDictionary<string, int>? stageRetries = null,
-        bool approvalChanges = false)
+        bool approvalChanges = false,
+        bool keepCountsOnAutoRetry = true)
     {
         var issue = ParseIssue(issueJson);
         var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0
@@ -395,6 +410,7 @@ public static class DesktopCyclePolicy
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
             ProtocolVersion = normalizedProtocol,
             ProgressRules = BrainCellProtocolVersion.IsAtLeastV2(normalizedProtocol),
+            KeepCountsOnAutoRetry = keepCountsOnAutoRetry,
             ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(normalizedProtocol),
             AcceptanceSupported = acceptanceSupported,
             FileIssueSupported = fileIssueSupported,
@@ -739,6 +755,9 @@ public static class DesktopCyclePolicy
             AnsweredResultCode = outcome == WaitForDesktopStepActivity.OutcomeSucceeded
                                  && s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal)
                 ? null : s.AnsweredResultCode,
+            SameResultAutoAnswered = outcome == WaitForDesktopStepActivity.OutcomeSucceeded
+                                     && s.SameResultAutoAnswered is { } sr && sr.StartsWith(s.Stage + "|", StringComparison.Ordinal)
+                ? null : s.SameResultAutoAnswered,
             FannedOut = s.FannedOut || wasFanOut,
             ApprovedActionKey = null,
             PendingWait = null,
@@ -817,8 +836,11 @@ public static class DesktopCyclePolicy
                         Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used },
                         LastResultCode = baseMoved,
                         AnsweredResultCode = s.AnsweredResultCode == baseMoved ? baseMoved : null,
+                        SameResultAutoAnswered = s.SameResultAutoAnswered == baseMoved ? baseMoved : null,
                     };
                     if (s.IsAtLeastV2 && !s.IsChild && s.AnsweredResultCode == baseMoved)
+                    {
+                        var personOnly = !s.KeepCountsOnAutoRetry || s.SameResultAutoAnswered == baseMoved;
                         return PauseForDecision(
                             counted,
                             kind: "escalation",
@@ -826,7 +848,10 @@ public static class DesktopCyclePolicy
                             actionKey: ActionKeyForStage(Sync),
                             question: "The base branch moved again right after your answer, so the change has to be verified again. What should Tamma do differently?",
                             options: EscalationOptionsFor(Sync),
-                            originalReason: "retries_exhausted");
+                            originalReason: "retries_exhausted",
+                            personOnly: personOnly,
+                            automaticRound: s.KeepCountsOnAutoRetry ? !personOnly : null);
+                    }
                     return used > MaxRetriesFor(s, Verify)
                         ? OutOfAttempts(s, counted, "retries_exhausted", used)
                         : counted with { Stage = Verify };
@@ -888,8 +913,19 @@ public static class DesktopCyclePolicy
                 if (!s.IsAtLeastV2 || s.IsChild)
                     return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
 
+                var blockedResult = $"{s.Stage}|blocked";
+                var sameBlocked = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == blockedResult;
+                var tracked = s.KeepCountsOnAutoRetry
+                    ? next with
+                    {
+                        LastResultCode = blockedResult,
+                        AnsweredResultCode = sameBlocked ? blockedResult : null,
+                        SameResultAutoAnswered = s.SameResultAutoAnswered == blockedResult ? blockedResult : null,
+                    }
+                    : next;
+                var personOnly = sameBlocked && s.SameResultAutoAnswered == blockedResult;
                 return PauseForDecision(
-                    next,
+                    tracked,
                     kind: "escalation",
                     reasonCode: "blocked",
                     actionKey: ActionKeyForStage(s.Stage),
@@ -897,10 +933,14 @@ public static class DesktopCyclePolicy
                         ? (AcceptanceCountsOf(receiptJson) is null
                             ? "Final acceptance reported no acceptance counts, so nothing was judged. Send it back to implement with your guidance, or stop?"
                             : "Final acceptance needs a decision on how to proceed.")
-                        : $"The {s.Stage} step is blocked.{LastResult(next.LastNotes)} What should Tamma do to get past it?",
+                        : sameBlocked
+                        ? $"The {s.Stage} step is still blocked right after your answer.{LastResult(tracked.LastNotes)} What should Tamma do differently?"
+                        : $"The {s.Stage} step is blocked.{LastResult(tracked.LastNotes)} What should Tamma do to get past it?",
                     options: EscalationOptionsFor(s.Stage, AcceptanceCountsOf(receiptJson) is
                         { Criteria: > 0, Met: var met, Unmet: 0, Untested: 0 } counts && met == counts.Criteria),
-                    originalReason: "blocked");
+                    originalReason: "blocked",
+                    personOnly: personOnly,
+                    automaticRound: sameBlocked ? !personOnly : null);
             }
 
             case WaitForDesktopStepActivity.OutcomeNeedsRevision
@@ -932,8 +972,11 @@ public static class DesktopCyclePolicy
             Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used },
             LastResultCode = result,
             AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
+            SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
         };
         if (s.IsAtLeastV2 && !s.IsChild && s.AnsweredResultCode == result)
+        {
+            var personOnly = !s.KeepCountsOnAutoRetry || s.SameResultAutoAnswered == result;
             return PauseForDecision(
                 next,
                 kind: "escalation",
@@ -941,7 +984,10 @@ public static class DesktopCyclePolicy
                 actionKey: ActionKeyForStage(s.Stage),
                 question: $"The {s.Stage} stage came back the same right after your answer.{LastResult(next.LastNotes)} What should Tamma do differently?",
                 options: EscalationOptionsFor(s.Stage),
-                originalReason: reason);
+                originalReason: reason,
+                personOnly: personOnly,
+                automaticRound: s.KeepCountsOnAutoRetry ? !personOnly : null);
+        }
         if (used > MaxRetriesFor(s, s.Stage))
             return OutOfAttempts(s, next, reason, used);
         return next with
@@ -990,7 +1036,9 @@ public static class DesktopCyclePolicy
                       + "the change on this computer is no longer the one that was verified."
                       + LastResult(next.LastNotes) + " What should Tamma do before it verifies the change again?",
             options: EscalationOptionsFor(s.Stage),
-            originalReason: UnverifiedChange);
+            originalReason: UnverifiedChange,
+            personOnly: true,
+            handedOver: sameAgain);
     }
 
     /// <summary>
@@ -1387,16 +1435,21 @@ public static class DesktopCyclePolicy
                         LocalDeliveryOnly = false,
                         Acceptance = AcceptanceAcceptedByPerson,
                     };
-                // The person answered: the counters start over and the cycle carries on from the answer.
+                // Only the person's retry starts the budgets over (#910); an automatic retry keeps the counts
+                // (while still remembering the answered result; the Orchestrator may answer the same result at most once).
+                var keepCounts = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson;
+                var remembered = wait.ReasonCode is "retries_exhausted" or "step_failed" or "child_not_completed" or UnverifiedChange or SameResultAfterAnswer
+                                 || (s.KeepCountsOnAutoRetry && wait.ReasonCode == "blocked")
+                    ? s.LastResultCode : null;
                 var answered = cleared with
                 {
-                    Attempts = new Dictionary<string, int>(),
-                    Replanned = false,
-                    HumanEscalations = s.HumanEscalations + 1,
+                    Attempts = keepCounts ? s.Attempts : new Dictionary<string, int>(),
+                    Replanned = keepCounts && s.Replanned,
+                    HumanEscalations = keepCounts ? s.HumanEscalations : s.HumanEscalations + 1,
                     IsRevision = true,
                     // The answered result is kept, so the same result straight after it asks again at once.
-                    AnsweredResultCode = wait.ReasonCode is "retries_exhausted" or "step_failed" or "child_not_completed" or UnverifiedChange or SameResultAfterAnswer
-                        ? s.LastResultCode : null,
+                    AnsweredResultCode = remembered,
+                    SameResultAutoAnswered = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson ? remembered : null,
                 };
                 if (s.Stage == Accept && normalized == "revise")
                     return answered with { Stage = Implement };
@@ -1642,7 +1695,10 @@ public static class DesktopCyclePolicy
         string? actionKey,
         string question,
         IReadOnlyList<DesktopWaitOption> options,
-        string originalReason)
+        string originalReason,
+        bool personOnly = false,
+        bool? automaticRound = null,
+        bool handedOver = false)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -1663,6 +1719,9 @@ public static class DesktopCyclePolicy
                 ActionKey = actionKey,
                 TimeoutSeconds = s.HumanWaitTimeoutSeconds,
                 OriginalReasonCode = originalReason,
+                PersonOnly = personOnly,
+                AutomaticRound = automaticRound,
+                HandedOver = handedOver,
             },
         };
     }
