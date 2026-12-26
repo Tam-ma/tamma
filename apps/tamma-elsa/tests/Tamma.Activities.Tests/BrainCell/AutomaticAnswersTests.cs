@@ -135,6 +135,37 @@ public class AutomaticAnswersTests
         AutomaticAnswers.HandOver(without, false, "escalate", DesktopLoopSettle.ByOrchestrator).Should().BeNull("the wait does not offer it");
     }
 
+    /// <summary>
+    /// For every client: an automatic choice to be done with open findings, and any about changed red tests, leaves the
+    /// same question open for the person. The person's own answer is taken, and other automatic choices count as before.
+    /// </summary>
+    [Test]
+    public void Being_done_with_open_findings_is_the_persons_choice()
+    {
+        var handed = new HashSet<(string?, string)>();
+        foreach (var (flow, wait, answer) in RealWaits().Where(w => !w.Wait.PersonOnly))
+        foreach (var option in wait.Options.Select(o => o.Id).Where(o => o != AutomaticAnswers.Escalate))
+        {
+            var because = $"{flow} {wait.ReasonCode} {option}";
+            var doneWithFindings = option.StartsWith("known_issue") || option.StartsWith("tech_debt")
+                || (wait.ReasonCode, option) == (DesktopReviewSettle.ReasonPerson, "accept")
+                || ((wait.ReasonCode, option) == (DesktopReviewSettle.ReasonApproval, "approve") && wait.ActionKey != DesktopReviewSettle.ActionRevise);
+            var over = AutomaticAnswers.HandOver(wait, false, $" {option.ToUpperInvariant()} ", DesktopLoopSettle.ByOrchestrator);
+            if (doneWithFindings || wait.ReasonCode == DesktopCodingPolicy.RedTestsEdited)
+            {
+                over.Should().BeEquivalentTo(wait with { PersonOnly = true, HandedOver = true }, because);
+                answer(option).Should().BeNull(because);
+                handed.Add((wait.ReasonCode, option));
+            }
+            else over.Should().BeNull(because);
+
+            AutomaticAnswers.HandOver(wait, false, option, DesktopLoopSettle.ByPerson).Should().BeNull(because);
+            AutomaticAnswers.HandOver(wait, true, option, DesktopLoopSettle.ByOrchestrator).Should().BeNull("it expired");
+        }
+        // stuck, the round cap and the approval: four each, and approve; the plain settle: accept and approve; red tests: three.
+        handed.Should().HaveCount(17);
+    }
+
     /// <summary>A new place that builds a wait has to be added to <see cref="RealWaits"/>.</summary>
     [Test]
     public void The_walk_knows_every_place_that_builds_a_wait()

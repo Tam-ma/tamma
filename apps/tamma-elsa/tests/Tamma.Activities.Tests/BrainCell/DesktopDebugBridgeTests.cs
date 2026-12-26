@@ -285,6 +285,29 @@ public class DesktopDebugBridgeTests
         System.Text.Json.JsonSerializer.Serialize(stored).Should().NotContain("private-acct").And.NotContain("private-reason");
     }
 
+    /// <summary>A client without <c>marked_answers</c>: the wait stays open under the same id, and the person's answer is taken.</summary>
+    [Test]
+    public async Task An_automatic_deferral_of_a_stuck_fix_review_stays_open_for_the_person()
+    {
+        var r = await StuckAsync(marked: false);
+        var asked = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        async Task<BrainCellResult<InternalCellDirectiveResponse>> Auto() => await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+            WaitId = asked.WaitId, Choice = DesktopLoopSettle.ChoiceTechDebt, AnsweredBy = AnsweredBy.Auto,
+        }, default));
+
+        var handed = await Auto();
+        handed.Ok.Should().BeTrue(handed.Error);
+        r = handed.Value!;
+        var open = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        (open.WaitId, open.ReasonCode, open.Question).Should().Be((asked.WaitId, asked.ReasonCode, asked.Question));
+        (await Auto()).Error.Should().Be("approval_requires_user");
+
+        r = await RespondAsync(r, open.WaitId, DesktopLoopSettle.ChoiceTechDebt);
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
     /// <summary>The words of a direction stay on the computer, but the run knows that there was one and goes on.
     /// Automatic directions must use the closed <c>direction document sha256:&lt;64 lowercase hex&gt;</c> form.</summary>
     [TestCase(AnsweredBy.Auto)]
@@ -318,9 +341,9 @@ public class DesktopDebugBridgeTests
     }
 
     /// <summary>A stuck fix review whose decision the Orchestrator left to the person.</summary>
-    private async Task<InternalCellDirectiveResponse> StuckAsync()
+    private async Task<InternalCellDirectiveResponse> StuckAsync(bool marked = true)
     {
-        var r = await StartAsync(Context(), marked: true);
+        var r = await StartAsync(Context(), marked);
         r = await NextAsync(r, P.Intake, T.Intake(P.VerdictReady, P.EnvLocal));
         r = await NextAsync(r, P.Gather, T.Gathered(P.EvidenceEnough));
         r = await NextAsync(r, P.Reproduce, T.Repro(true));

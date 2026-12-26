@@ -65,6 +65,22 @@ public class DesktopReviewProgressOtherFlowsTests
         s.Settle!.DecidedBy.Should().Be(DesktopReviewSettle.ByRiskGuard);
     }
 
+    [TestCase("critical", "security", "known_issue")]
+    [TestCase("major", "plan", "tech_debt_fix_next")]
+    public void Debug_an_automatic_deferral_leaves_the_question_to_the_person(string severity, string category, string choice)
+    {
+        var asked = DebugDecide(StuckDebug("f1", severity, category), "person", Assess("f1", "wrong_results", "common", "major"));
+        asked.PendingWait!.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+
+        var handed = D.ApplyHumanResponse(asked, false, choice, null, DesktopLoopSettle.ByOrchestrator);
+        (handed.IsTerminal, handed.DeferredAs, handed.PendingWait!.WaitId, handed.PendingWait.HandedOver)
+            .Should().Be((false, null, asked.PendingWait.WaitId, true));
+
+        var done = D.ApplyHumanResponse(handed, false, choice, null);
+        done.DeferredAs.Should().NotBeNull();
+        done.DeferredBy.Should().Be(DesktopLoopSettle.ByPerson);
+    }
+
     [Test]
     public void Debug_the_orchestrator_direction_goes_back_to_fix_with_the_direction()
     {

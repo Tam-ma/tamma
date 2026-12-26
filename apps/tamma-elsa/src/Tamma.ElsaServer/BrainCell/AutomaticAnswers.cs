@@ -34,15 +34,30 @@ public static class AutomaticAnswers
     /// sent ANY explicit automatic answer (including <c>abort</c>, <c>stop</c>, <c>deny</c>, <c>decline</c>,
     /// <c>needs-human</c>, <c>skip</c>, etc.) on a <see cref="PendingHumanWait.PersonOnly"/> wait that has not been
     /// handed over yet (so released Desktops v0.1.70–v0.1.76 leave <c>RESPOND</c> and show the card to the person
-    /// instead of getting stuck on HTTP 400), or when a pre-v0.1.66 authorless (<see cref="DesktopLoopSettle.ByUnknown"/>)
+    /// instead of getting stuck on HTTP 400), or picked a <see cref="PersonsChoice"/>, or when a pre-v0.1.66 authorless (<see cref="DesktopLoopSettle.ByUnknown"/>)
     /// non-stop retry hits a <see cref="PendingHumanWait.PersonOnly"/> wait at the retry limit; null for any other answer.
     /// </summary>
     public static PendingHumanWait? HandOver(PendingHumanWait? wait, bool timedOut, string? choice, string by)
         => !timedOut && wait is not null
            && ((by == DesktopLoopSettle.ByOrchestrator && IsEscalate(choice) && wait.Options.Any(o => IsEscalate(o.Id)))
-               || (by == DesktopLoopSettle.ByOrchestrator && wait.PersonOnly && !wait.HandedOver)
+               || (by == DesktopLoopSettle.ByOrchestrator && !wait.HandedOver && (wait.PersonOnly || PersonsChoice(wait, choice)))
                || (by == DesktopLoopSettle.ByUnknown && wait.PersonOnly && !wait.HandedOver && !IsStopChoice(choice) && !IsEscalate(choice)))
             ? wait with { PersonOnly = true, HandedOver = true } : null;
+
+    /// <summary>
+    /// A choice an automatic answer leaves to the person, for every client: being done with open findings in a review's
+    /// settle, and any answer about changed red tests.
+    /// </summary>
+    private static bool PersonsChoice(PendingHumanWait wait, string? choice)
+        => wait.ReasonCode == DesktopCodingPolicy.RedTestsEdited
+           || choice?.Trim().ToLowerInvariant() switch
+           {
+               DesktopLoopSettle.ChoiceKnownIssue or DesktopLoopSettle.ChoiceKnownIssueFixNext
+                   or DesktopLoopSettle.ChoiceTechDebt or DesktopLoopSettle.ChoiceTechDebtFixNext => true,
+               DesktopReviewSettle.ChoiceAccept => wait.ReasonCode == DesktopReviewSettle.ReasonPerson,
+               DesktopReviewSettle.ChoiceApprove => wait.ReasonCode == DesktopReviewSettle.ReasonApproval && wait.ActionKey != DesktopReviewSettle.ActionRevise,
+               _ => false,
+           };
 
     /// <summary>True when <paramref name="choice"/> ends/stops the run (used only for authorless compatibility checks; explicit <c>auto</c> stops on <see cref="PendingHumanWait.PersonOnly"/> waits always hand over).</summary>
     public static bool IsStopChoice(string? choice)
