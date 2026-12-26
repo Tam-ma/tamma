@@ -2703,6 +2703,263 @@ public class BrainCellResumeAfterKillTests
         }
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Cancel_after_accepted_action_receipt_preserves_done_actions_for_root_and_child(bool isChild)
+    {
+        var fence = new InMemoryRunClaimFence();
+        var flows = isChild
+            ? new[]
+            {
+                SampleSubFlows.File("outer", Flow("", S("start"), SampleSubFlows.Sub("deliver", "sample-child", SampleSubFlows.Plain), S("after"))),
+                SampleSubFlows.File("sample-child", Flow("", S("prep"), S("push_step", """ "call": {"type": "git_action", "key": "push"} """, "bookkeeping"), S("after_child"))),
+            }
+            : new[]
+            {
+                SampleSubFlows.File("outer", Flow("", S("prep"), S("push_step", """ "call": {"type": "git_action", "key": "push"} """, "bookkeeping"), S("after"))),
+            };
+        await using var cell = await BuildCellAsync(CellPool.Desktop, flows, change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+        var req = StartRequest("outer", CellPool.Desktop);
+        var runId = $"run-cancel-done-{(isChild ? "child" : "root")}";
+        var s0 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId, Caller = req.Caller, WorkflowId = "outer", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = req.Capabilities!.Concat(new[] { "calls_and_fill" }).ToList(),
+            RunContext = req.RunContext,
+        }, default))).Value!;
+
+        InternalCellDirectiveResponse atPush;
+        if (isChild)
+        {
+            var parentWaiting = await cell.NextAsync(s0, "start", Done());
+            var childSpawn = parentWaiting.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+            atPush = await cell.NextAsync(new InternalCellDirectiveResponse
+            {
+                ElsaInstanceId = childSpawn.ElsaInstanceId, BookmarkToken = childSpawn.BookmarkToken,
+                WorkflowVersion = parentWaiting.WorkflowVersion, PackVersion = parentWaiting.PackVersion,
+                Decision = new InternalCellDecision.Execute(childSpawn.Step),
+            }, "prep", Done());
+        }
+        else
+        {
+            atPush = await cell.NextAsync(s0, "prep", Done());
+        }
+
+        using (var scope = cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("simulated interruption");
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId, Caller = req.Caller, ElsaInstanceId = atPush.ElsaInstanceId,
+                BookmarkToken = atPush.BookmarkToken, StageId = "push_step", StepSeq = 2,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done },
+            }, default)).Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        var cancelled = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = req.Caller, ElsaInstanceId = null,
+        }, default));
+        cancelled.Ok.Should().BeTrue($"{cancelled.StatusCode} {cancelled.Error}");
+        var halt = cancelled.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject;
+        halt.Reason.Code.Should().Be(HaltCode.Cancelled);
+        cancelled.Value.DoneActions.Should().Contain("push");
+        halt.Reason.OpenActions.Should().BeNullOrEmpty();
+
+        // Repeat cancel is idempotent and still reports done actions.
+        var repeat = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = req.Caller, ElsaInstanceId = null,
+        }, default));
+        repeat.Ok.Should().BeTrue($"{repeat.StatusCode} {repeat.Error}");
+        repeat.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        repeat.Value.DoneActions.Should().Contain("push");
+        fence.HasStoredInput(atPush.ElsaInstanceId).Should().BeFalse();
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Cancel_ends_run_and_stays_repeatable_when_stored_claim_is_unrecoverable(bool isChild)
+    {
+        var fence = new InMemoryRunClaimFence();
+        var flows = isChild
+            ? new[]
+            {
+                SampleSubFlows.File("outer", Flow("", S("start"), SampleSubFlows.Sub("deliver", "sample-child", SampleSubFlows.Plain), S("after"))),
+                SampleSubFlows.File("sample-child", Flow("", S("prep"), S("after_child"))),
+            }
+            : new[]
+            {
+                SampleSubFlows.File("outer", Flow("", S("prep"), S("after"))),
+            };
+        await using var cell = await BuildCellAsync(CellPool.Desktop, flows, change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+        var req = StartRequest("outer", CellPool.Desktop);
+        var runId = $"run-cancel-corrupt-{(isChild ? "child" : "root")}";
+        var s0 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId, Caller = req.Caller, WorkflowId = "outer", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = req.Capabilities, RunContext = req.RunContext,
+        }, default))).Value!;
+
+        InternalCellDirectiveResponse target = s0;
+        if (isChild)
+        {
+            var parentWaiting = await cell.NextAsync(s0, "start", Done());
+            var childSpawn = parentWaiting.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+            target = new InternalCellDirectiveResponse
+            {
+                ElsaInstanceId = childSpawn.ElsaInstanceId, BookmarkToken = childSpawn.BookmarkToken,
+                WorkflowVersion = parentWaiting.WorkflowVersion, PackVersion = parentWaiting.PackVersion,
+                Decision = new InternalCellDecision.Execute(childSpawn.Step),
+            };
+        }
+
+        // Plant a corrupt stored claim JSON that cannot be deserialized.
+        var acq = await fence.AcquireAsync(target.ElsaInstanceId, createIfMissing: true, default);
+        await fence.TryClaimBookmarkAsync(target.ElsaInstanceId, acq!.Generation, target.BookmarkToken,
+            "{not-valid-json", allowUnclaimedRecovery: true, deleteBookmarkFallback: null, default);
+        fence.HasStoredInput(target.ElsaInstanceId).Should().BeTrue();
+
+        var cancelled = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = req.Caller, ElsaInstanceId = null,
+        }, default));
+        cancelled.Ok.Should().BeTrue($"{cancelled.StatusCode} {cancelled.Error}");
+        cancelled.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        fence.HasStoredInput(target.ElsaInstanceId).Should().BeFalse();
+
+        var repeat = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = req.Caller, ElsaInstanceId = null,
+        }, default));
+        repeat.Ok.Should().BeTrue($"{repeat.StatusCode} {repeat.Error}");
+        repeat.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+    }
+
+    [Test]
+    public async Task Cancel_interrupted_after_saving_done_action_keeps_record_and_ends_on_repeat()
+    {
+        var fence = new InMemoryRunClaimFence();
+        var failFinishedSaveOnce = false;
+        var savedRunningDoneAction = false;
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
+        {
+            SampleSubFlows.File("outer", Flow("", S("prep"), S("push_step", """ "call": {"type": "git_action", "key": "push"} """, "bookkeeping"), S("after"))),
+        }, change: services =>
+        {
+            services.AddSingleton<IRunClaimFence>(fence);
+            var desc = services.Last(d => d.ServiceType == typeof(IWorkflowInstanceStore));
+            services.Remove(desc);
+            services.Add(new ServiceDescriptor(
+                typeof(IWorkflowInstanceStore),
+                sp =>
+                {
+                    var inner = desc.ImplementationFactory is not null
+                        ? (IWorkflowInstanceStore)desc.ImplementationFactory(sp)
+                        : (IWorkflowInstanceStore)ActivatorUtilities.CreateInstance(sp, desc.ImplementationType!);
+                    return SaveGateInstanceStoreProxy.Wrap(inner,
+                        onSave: inst =>
+                        {
+                            if (inst.Status == WorkflowStatus.Running
+                                && DesktopEventLedger.ReadEvents(inst.WorkflowState)
+                                    .Any(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionKey == "push" && e.ActionOutcome == "done"))
+                                savedRunningDoneAction = true;
+                            if (failFinishedSaveOnce && inst.Status == WorkflowStatus.Finished)
+                            {
+                                failFinishedSaveOnce = false;
+                                throw new OperationCanceledException("simulated interruption after saving done action before cancel finishes");
+                            }
+                        });
+                },
+                desc.Lifetime));
+        });
+
+        var req = StartRequest("outer", CellPool.Desktop);
+        const string runId = "run-cancel-between-save-and-end";
+        var s0 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId, Caller = req.Caller, WorkflowId = "outer", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = req.Capabilities!.Concat(new[] { "calls_and_fill" }).ToList(),
+            RunContext = req.RunContext,
+        }, default))).Value!;
+        var atPush = await cell.NextAsync(s0, "prep", Done());
+
+        using (var scope = cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("simulated interruption");
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId, Caller = req.Caller, ElsaInstanceId = atPush.ElsaInstanceId,
+                BookmarkToken = atPush.BookmarkToken, StageId = "push_step", StepSeq = 2,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done },
+            }, default)).Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        // Interrupt cancel AFTER the done action is durably saved and BEFORE the terminal cancel write commits.
+        failFinishedSaveOnce = true;
+        await FluentActions.Awaiting(() => cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = req.Caller, ElsaInstanceId = null,
+        }, default))).Should().ThrowAsync<OperationCanceledException>();
+
+        savedRunningDoneAction.Should().BeTrue("done action record must be saved before cancel ends the run");
+        fence.HasStoredInput(atPush.ElsaInstanceId).Should().BeFalse("stored claim cleared when done action saved");
+        (await EventsOfAsync(cell, atPush.ElsaInstanceId))
+            .Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionKey == "push" && e.ActionOutcome == "done");
+
+        // Repeat cancel finishes ending the run and still reports the done action.
+        var cancelled = await cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = req.Caller, ElsaInstanceId = null,
+        }, default));
+        cancelled.Ok.Should().BeTrue($"{cancelled.StatusCode} {cancelled.Error}");
+        cancelled.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        cancelled.Value.DoneActions.Should().Contain("push");
+    }
+
+    public class SaveGateInstanceStoreProxy : System.Reflection.DispatchProxy
+    {
+        private IWorkflowInstanceStore _inner = null!;
+        private Action<Elsa.Workflows.Management.Entities.WorkflowInstance> _onSave = null!;
+
+        public static IWorkflowInstanceStore Wrap(
+            IWorkflowInstanceStore inner,
+            Action<Elsa.Workflows.Management.Entities.WorkflowInstance> onSave)
+        {
+            var proxy = Create<IWorkflowInstanceStore, SaveGateInstanceStoreProxy>();
+            var typed = (SaveGateInstanceStoreProxy)(object)proxy;
+            typed._inner = inner;
+            typed._onSave = onSave;
+            return proxy;
+        }
+
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name is nameof(IWorkflowInstanceStore.SaveAsync) or nameof(IWorkflowInstanceStore.UpdateAsync)
+                && args is [Elsa.Workflows.Management.Entities.WorkflowInstance inst, ..])
+            {
+                _onSave(inst);
+            }
+            try
+            {
+                return targetMethod!.Invoke(_inner, args);
+            }
+            catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+        }
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────
 
     private static StepReceipt ValidReceipt(bool? testsPassed = null, bool? lintPassed = null) => new()

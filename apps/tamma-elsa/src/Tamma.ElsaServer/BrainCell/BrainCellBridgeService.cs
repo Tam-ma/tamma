@@ -2162,6 +2162,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 await ResendEndEventsAsync(state, lockCt).ConfigureAwait(false);
                 return CancelledEnvelope(state!);
             }
+            state = await TryReconcilePendingClaimBeforeCancelAsync(client!, state!, lockCt).ConfigureAwait(false);
             // An earlier cancel that stopped after Elsa cancelled the instance is finished here.
             // A run the cell closed at its deadline is finished another way, not half-cancelled.
             var halfCancelled = state!.Status == WorkflowStatus.Finished && state.SubStatus == WorkflowSubStatus.Cancelled
@@ -2347,11 +2348,25 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (string.IsNullOrWhiteSpace(childId)) return;
         await WithInstanceLockAsync(childId, ct, async () =>
         {
-            // What the child started ends first: once the child is marked, a retry stops at it.
+            // Reconcile any durably accepted receipt on this child before walking/cancelling it
+            // so completed action effects are saved before cancellation is confirmed.
             var child = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
-            if (child is not null)
-                foreach (var grandchild in await ChildrenOfAsync(new[] { childId }, ct).ConfigureAwait(false))
-                    await CancelChildAsync(child.WorkflowState, grandchild.Id, ending, ct).ConfigureAwait(false);
+            if (child is not null
+                && string.Equals(PropString(child.WorkflowState, PropParentInstance), parent.Id, StringComparison.Ordinal)
+                && string.Equals(PropString(child.WorkflowState, PropTenant), PropString(parent, PropTenant), StringComparison.Ordinal)
+                && string.Equals(PropString(child.WorkflowState, PropPool), PropString(parent, PropPool), StringComparison.Ordinal))
+            {
+                if (StoredClaimFinisher.HasPending(childId) && child.Status != WorkflowStatus.Finished)
+                {
+                    var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
+                    var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
+                    await TryReconcilePendingClaimBeforeCancelAsync(childClient, childState, ct).ConfigureAwait(false);
+                    child = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
+                }
+                if (child is not null)
+                    foreach (var grandchild in await ChildrenOfAsync(new[] { childId }, ct).ConfigureAwait(false))
+                        await CancelChildAsync(child.WorkflowState, grandchild.Id, ending, ct).ConfigureAwait(false);
+            }
             await EndChildLockedAsync(parent, childId, ending, ct).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
@@ -3537,6 +3552,31 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }).ConfigureAwait(false);
         }
         return true;
+    }
+
+    /// <summary>
+    /// Saves any durably accepted stored receipt before cancelling so completed effects (such as a
+    /// reported push or merge) are persisted before cancel is confirmed. If the stored claim cannot
+    /// be recovered, logs a warning and returns the reloaded state so cancel still ends the run and
+    /// stays repeatable.
+    /// </summary>
+    private async Task<WorkflowState> TryReconcilePendingClaimBeforeCancelAsync(
+        IWorkflowClient client, WorkflowState state, CancellationToken ct)
+    {
+        if (!StoredClaimFinisher.HasPending(state.Id) || state.Status == WorkflowStatus.Finished)
+            return state;
+        try
+        {
+            var (updated, _) = await FinishStoredClaimAsync(client, state, ct).ConfigureAwait(false);
+            return updated;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not RunClaimLostException)
+        {
+            _logger.LogWarning(
+                "Brain cell could not finish stored claim for instance {InstanceId} before cancel ({Error}); proceeding to cancel",
+                state.Id, ex.GetType().Name);
+            return await client.ExportStateAsync(ct).ConfigureAwait(false);
+        }
     }
 
     private async Task FinishStoredClaimsBelowAsync(IReadOnlySet<string> held, CancellationToken ct)
