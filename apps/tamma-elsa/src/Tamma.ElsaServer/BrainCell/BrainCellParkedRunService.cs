@@ -157,22 +157,55 @@ public sealed class BrainCellParkedRunService(
         if (!AppliesTo(options)) return 0;
         var idleBefore = IdleBefore(time.GetUtcNow(), options.ParkedRunHours);
 
+        var cancelRoots = new List<string>();
         var roots = new List<string>();
         await using (var scope = scopeFactory.CreateAsyncScope())
         {
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var order = new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending);
+            var cancelSeen = new HashSet<string>(StringComparer.Ordinal);
+
+            // 1. Select any root run in this pool whose cancel was requested (or half-cancelled in Elsa)
+            //    regardless of age, so interrupted cancels finish on the very next sweep.
+            foreach (var cancelFilter in new[]
+            {
+                new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running },
+                new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Finished, WorkflowSubStatus = WorkflowSubStatus.Cancelled },
+            })
+            {
+                for (var offset = 0; offset < MaxScannedPerSweep && cancelRoots.Count < MaxCandidatesPerSweep; offset += PageSize)
+                {
+                    var page = (await store.SummarizeManyAsync(cancelFilter, PageArgs.FromRange(offset, Math.Min(PageSize, MaxScannedPerSweep - offset)), order, ct)
+                        .ConfigureAwait(false)).Items.Select(s => s.Id).ToList();
+                    if (page.Count == 0) break;
+
+                    var found = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = page }, ct).ConfigureAwait(false);
+                    foreach (var instance in found.OrderBy(i => i.UpdatedAt))
+                    {
+                        if (!string.IsNullOrEmpty(instance.ParentWorkflowInstanceId)
+                            || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
+                            || ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion
+                            || !ElsaBrainCellBridgeService.IsCancelRequested(instance.WorkflowState))
+                            continue;
+                        if (cancelSeen.Add(instance.Id) && cancelRoots.Count < MaxCandidatesPerSweep)
+                            cancelRoots.Add(instance.Id);
+                    }
+                    if (page.Count < PageSize) break;
+                }
+            }
+
+            // 2. Select idle runs parked at a client step past the parked-run deadline.
             var filter = new WorkflowInstanceFilter
             {
                 WorkflowStatus = WorkflowStatus.Running,
                 BeforeLastUpdated = idleBefore,
             };
-            var order = new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending);
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            int offset = _scanFrom, end = _scanFrom + MaxScannedPerSweep;
+            var seen = new HashSet<string>(cancelSeen, StringComparer.Ordinal);
+            int idleOffset = _scanFrom, end = _scanFrom + MaxScannedPerSweep;
             _scanFrom = 0;
-            for (; offset < end && roots.Count < MaxCandidatesPerSweep; offset += PageSize)
+            for (; idleOffset < end && roots.Count < MaxCandidatesPerSweep; idleOffset += PageSize)
             {
-                var page = (await store.SummarizeManyAsync(filter, PageArgs.FromRange(offset, Math.Min(PageSize, end - offset)), order, ct)
+                var page = (await store.SummarizeManyAsync(filter, PageArgs.FromRange(idleOffset, Math.Min(PageSize, end - idleOffset)), order, ct)
                     .ConfigureAwait(false)).Items.Select(s => s.Id).ToList();
                 if (page.Count == 0) break;
 
@@ -189,11 +222,27 @@ public sealed class BrainCellParkedRunService(
                 }
                 if (page.Count < PageSize) break;
             }
-            if (offset >= end && roots.Count < MaxCandidatesPerSweep) _scanFrom = end;
-            if (roots.Count == 0) return 0;
+            if (idleOffset >= end && roots.Count < MaxCandidatesPerSweep) _scanFrom = end;
+            if (cancelRoots.Count == 0 && roots.Count == 0) return 0;
         }
 
         int closed = 0, failed = 0;
+        foreach (var rootId in cancelRoots)
+        {
+            try
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is not ElsaBrainCellBridgeService bridge)
+                    return closed;
+                if (await bridge.FinishInterruptedCancelAsync(rootId, ct).ConfigureAwait(false))
+                    closed++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                failed++;
+                logger.LogWarning("Brain cell parked-run sweep could not finish a cancel ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+            }
+        }
         foreach (var rootId in roots)
         {
             try

@@ -223,33 +223,6 @@ public static class RepoGitPolicy
         }
     }
 
-    /// <summary>
-    /// Attributes a definite action outcome from a projected repo-git receipt so cancellation
-    /// preserves completed actions (such as <c>git-commit-push.push</c> or <c>git-commit-push.commit</c>)
-    /// and never reports a finished action as still open.
-    /// </summary>
-    public static (string? ActionKey, string? ActionOutcome, string? ReasonCode)? AttributeActionOutcome(
-        string? stageId, string? receiptJson, IReadOnlyList<string> stepActionKeys)
-    {
-        if (string.IsNullOrWhiteSpace(stageId) || string.IsNullOrWhiteSpace(receiptJson) || stepActionKeys.Count != 1)
-            return null;
-        var receipt = ReadReceipt(receiptJson);
-        var key = stepActionKeys[0];
-        return (stageId, receipt.Outcome) switch
-        {
-            (Push, "pushed") or (Commit, "committed") or (Stage, "staged")
-                or (Apply, "applied") or (HygieneCheck, "clean" or "gaps-found") or (Propose, "proposed")
-                => (key, "done", null),
-            (Stage, "nothing-to-commit") or (Propose, "nothing-to-propose")
-                => (key, DesktopActionOutcomes.NothingToDo, DesktopActionOutcomes.ReasonNothingToCommit),
-            (Push, "not-requested") or (Apply, "skipped")
-                => (key, "skipped", null),
-            (Push, "blocked-secret") or (HygieneCheck, "secret-staged" or "secret-tracked")
-                => (key, "denied", null),
-            _ => null,
-        };
-    }
-
     /// <summary>Moves the run on from <paramref name="s"/>'s current step given that step's outcome.</summary>
     public static RepoGitState Advance(RepoGitState s, RepoGitReceipt r)
     {

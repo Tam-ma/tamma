@@ -39,12 +39,28 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
     public const int MaxAllowedLockPoolSize = 200;
 
     private readonly string _lockConnectionString;
+    private readonly bool _includeKeyComment;
 
-    public PostgresAdvisoryDistributedLockProvider(string connectionString, int? maxPoolSize = null)
+    public PostgresAdvisoryDistributedLockProvider(string connectionString, int? maxPoolSize = null, bool includeKeyComment = false)
     {
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new ArgumentException("Connection string is required.", nameof(connectionString));
         _lockConnectionString = BuildLockConnectionString(connectionString, maxPoolSize);
+        _includeKeyComment = includeKeyComment;
+    }
+
+    /// <summary>
+    /// Opt-in setting (<c>Elsa:DistributedLocking:IncludeKeyComment</c> or
+    /// <c>TAMMA_LOCK_QUERY_COMMENTS=true</c>, default <c>false</c>) that appends the numeric hash
+    /// key comment to <c>pg_try_advisory_lock</c> queries for lock-overlap test harnesses.
+    /// </summary>
+    public static bool ResolveIncludeKeyComment(IConfiguration? configuration)
+    {
+        var raw = configuration?["Elsa:DistributedLocking:IncludeKeyComment"]
+            ?? configuration?["TAMMA_LOCK_QUERY_COMMENTS"]
+            ?? Environment.GetEnvironmentVariable("TAMMA_LOCK_QUERY_COMMENTS");
+        return string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(raw, "1", StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -115,7 +131,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentException("Lock name is required.", nameof(name));
-        return new PostgresAdvisoryLock(_lockConnectionString, name);
+        return new PostgresAdvisoryLock(_lockConnectionString, name, _includeKeyComment);
     }
 
     public static long ComputeAdvisoryKey(string name)
@@ -124,9 +140,12 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
         return BinaryPrimitives.ReadInt64LittleEndian(hash.AsSpan(0, 8));
     }
 
-    private sealed class PostgresAdvisoryLock(string connectionString, string name) : IDistributedLock
+    private sealed class PostgresAdvisoryLock(string connectionString, string name, bool includeKeyComment) : IDistributedLock
     {
         private readonly long _key = ComputeAdvisoryKey(name);
+        private readonly string _tryAcquireSql = includeKeyComment
+            ? $"SELECT pg_try_advisory_lock(@k) /* key:{ComputeAdvisoryKey(name).ToString(System.Globalization.CultureInfo.InvariantCulture)} */"
+            : "SELECT pg_try_advisory_lock(@k)";
 
         public string Name => name;
 
@@ -150,7 +169,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
 
                 while (true)
                 {
-                    await using (var cmd = new NpgsqlCommand($"SELECT pg_try_advisory_lock(@k) /* key:{_key.ToString(System.Globalization.CultureInfo.InvariantCulture)} */", conn))
+                    await using (var cmd = new NpgsqlCommand(_tryAcquireSql, conn))
                     {
                         cmd.Parameters.AddWithValue("k", _key);
                         var acquired = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
