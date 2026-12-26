@@ -2349,7 +2349,7 @@ public class BrainCellResumeAfterKillTests
 
         static List<CodingCheck> ChecksFor(string stage)
             => DesktopCodingPolicy.RequiredChecks(stage)
-                .Select(id => new CodingCheck { Id = id, Status = DesktopCodingPolicy.StatusDone, Evidence = $"ok:{id}" }).ToList();
+                .Select(id => new CodingCheck { Id = id, Status = DesktopCodingPolicy.StatusDone, Evidence = $"ran {id}: ok" }).ToList();
 
         InternalCellDirectiveResponse asked;
         using (var scope = sp.CreateScope())
