@@ -46,6 +46,7 @@ export const CODED_FLOW_DESCRIPTION =
 export type ElsaConversionErrorCode =
   | 'INVALID_JSON'
   | 'INVALID_WORKFLOW'
+  | 'MISSING_DEFINITION_ID'
   | 'EMPTY_FLOWCHART'
   | 'UNSUPPORTED_ROOT'
   | 'UNSUPPORTED_NESTED_CONTAINER'
@@ -58,7 +59,7 @@ export type ElsaConversionErrorCode =
 const MAX_ERROR_FIELD_LENGTH = 120;
 const VALID_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 const SEMVER_RE = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
-const ACTIVITY_TYPE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+const NAMESPACED_ACTIVITY_TYPE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$/;
 
 /**
  * Escape all control characters (C0, DEL, C1 U+0080-U+009F) and Unicode line
@@ -595,36 +596,37 @@ const SKIP_ACTIVITY_WALK_PROPS = new Set<string>([
   'customProperties',
   'metadata',
   'variables',
+  'variable',
+  'Variable',
   'runAsynchronously',
   'canStartWorkflow',
   'source',
   'line',
 ]);
 
-function isInputWrapper(value: JsonRecord): boolean {
-  return isRecord(value.expression) || isRecord(value.memoryReference);
+function isTypedInputWrapper(value: JsonRecord): boolean {
+  return (
+    typeof value.typeName === 'string' &&
+    (isRecord(value.expression) || isRecord(value.memoryReference))
+  );
 }
 
 /**
- * Returns true when `value` is shaped like an embedded Elsa activity: an object
- * (not an input wrapper) with a string `type` that looks like an activity type
- * name and either `id` or `nodeId`.
+ * Returns true when `value` is a nested step: an object whose string `type` is
+ * a namespaced activity type name (contains a dot, e.g. `Elsa.WriteLine` or
+ * `Elsa.NotFoundActivity`) or is present in the converter's activity registry.
+ * Does NOT require `id` (Elsa generates missing ids in `IdentityGraphService.cs`)
+ * and does NOT skip objects solely for having `expression` or `memoryReference`.
  */
-function isActivityShapedObject(
+function isNestedStepObject(
   value: JsonRecord,
   registry: Readonly<Record<string, ElsaActivityTypeInfo>>,
 ): boolean {
-  if (isInputWrapper(value)) {
-    return false;
-  }
   const type = value.type;
   if (typeof type !== 'string') {
     return false;
   }
-  if (registry[type] === undefined && !ACTIVITY_TYPE_NAME_RE.test(type)) {
-    return false;
-  }
-  return asNonEmptyString(value.id) !== undefined || asNonEmptyString(value.nodeId) !== undefined;
+  return registry[type] !== undefined || NAMESPACED_ACTIVITY_TYPE_RE.test(type);
 }
 
 function containsNestedActivity(
@@ -634,11 +636,17 @@ function containsNestedActivity(
   if (Array.isArray(value)) {
     return value.some((item) => containsNestedActivity(item, registry));
   }
-  if (!isRecord(value) || isInputWrapper(value)) {
+  if (!isRecord(value)) {
     return false;
   }
-  if (isActivityShapedObject(value, registry)) {
+  // Check step shape BEFORE any input-wrapper check so a child activity that
+  // itself carries `expression` or `memoryReference` is never skipped.
+  if (isNestedStepObject(value, registry)) {
     return true;
+  }
+  // Do not walk into literal payloads inside Elsa `{ typeName, expression }` wrappers.
+  if (isTypedInputWrapper(value)) {
+    return false;
   }
   for (const child of Object.values(value)) {
     if (containsNestedActivity(child, registry)) {
@@ -649,12 +657,9 @@ function containsNestedActivity(
 }
 
 /**
- * General deep-walk check: detects any nested activity-shaped value on a step
- * regardless of property name (e.g. `activities`, `body`, `then`, `else`,
- * `branches`, `cases[].activity`, `SendHttpRequest.timeout`, `failedToConnect`,
- * `unmatchedStatusCode`, `expectedStatusCodes[].activity`, or any unlisted
- * future property), while ignoring input wrappers, `variables`, `metadata`,
- * and `customProperties`.
+ * General deep-walk check: detects any nested step object on an activity's
+ * properties at any depth regardless of property name, while skipping step
+ * metadata, `customProperties`, and Elsa variable properties (`variables`, `variable`).
  */
 function hasNestedContainer(
   act: JsonRecord,
@@ -678,8 +683,15 @@ interface NormalizedConnection {
   readonly targetPort: string | undefined;
 }
 
+function asOptionalPort(value: unknown): string | undefined {
+  // Preserve exact string (including "") distinct from missing/null (undefined),
+  // matching C# `x.Source.Port == y.Source.Port` in ConnectionComparer.cs:24.
+  return typeof value === 'string' ? value : undefined;
+}
+
 function connectionDedupKey(conn: NormalizedConnection): string {
-  return `${conn.from}\u0000${conn.to}\u0000${conn.port ?? ''}\u0000${conn.targetPort ?? ''}`;
+  const encodePort = (p: string | undefined): string => (p === undefined ? '\u0001' : `\u0002${p}`);
+  return `${conn.from}\u0000${conn.to}\u0000${encodePort(conn.port)}\u0000${encodePort(conn.targetPort)}`;
 }
 
 /**
@@ -739,8 +751,8 @@ function normalizeRawConnections(
         }
         throw new ElsaConversionError('DANGLING_CONNECTION', errCtx());
       }
-      const port = asNonEmptyString(conn.sourcePort ?? conn.SourcePort);
-      const targetPort = asNonEmptyString(conn.targetPort ?? conn.TargetPort);
+      const port = asOptionalPort(conn.sourcePort ?? conn.SourcePort);
+      const targetPort = asOptionalPort(conn.targetPort ?? conn.TargetPort);
       out.push({ from, to, port, targetPort });
     } else if (isRecord(rawSource) && isRecord(rawTarget)) {
       const from = asNonEmptyString(rawSource.activity ?? rawSource.Activity);
@@ -751,8 +763,8 @@ function normalizeRawConnections(
         }
         throw new ElsaConversionError('DANGLING_CONNECTION', errCtx());
       }
-      const port = asNonEmptyString(rawSource.port ?? rawSource.Port);
-      const targetPort = asNonEmptyString(rawTarget.port ?? rawTarget.Port);
+      const port = asOptionalPort(rawSource.port ?? rawSource.Port);
+      const targetPort = asOptionalPort(rawTarget.port ?? rawTarget.Port);
       out.push({ from, to, port, targetPort });
     } else {
       if (allowIncomplete) {
@@ -762,6 +774,26 @@ function normalizeRawConnections(
     }
   }
   return out;
+}
+
+/**
+ * Reads `canStartWorkflow` with Elsa's exact precedence (`ActivityConstructorContext.cs:233-255`):
+ *  1. `customProperties.canStartWorkflow`
+ *  2. top-level `canStartWorkflow`
+ *  3. `customProperties.CanStartWorkflow`
+ */
+function getCanStartWorkflow(act: JsonRecord): boolean {
+  const actCustom = isRecord(act.customProperties) ? act.customProperties : undefined;
+  if (typeof actCustom?.canStartWorkflow === 'boolean') {
+    return actCustom.canStartWorkflow;
+  }
+  if (typeof act.canStartWorkflow === 'boolean') {
+    return act.canStartWorkflow;
+  }
+  if (typeof actCustom?.CanStartWorkflow === 'boolean') {
+    return actCustom.CanStartWorkflow;
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1016,6 +1048,9 @@ function convertElsaFlowchartInternal(
 
   const definitionId = asNonEmptyString(doc.definitionId);
   if (definitionId === undefined) {
+    if (isRecord(doc.root) && doc.root.type === 'Elsa.Flowchart') {
+      throw new ElsaConversionError('MISSING_DEFINITION_ID', { sourceFile, version: flowVersion });
+    }
     throw new ElsaConversionError('INVALID_WORKFLOW', { sourceFile, version: flowVersion });
   }
 
@@ -1107,7 +1142,11 @@ function convertElsaFlowchartInternal(
     if (!activityIds.has(conn.to)) {
       throw new ElsaConversionError('DANGLING_CONNECTION', errCtx(conn.from));
     }
-    seenConnKeys.add(connectionDedupKey(conn));
+    const key = connectionDedupKey(conn);
+    if (seenConnKeys.has(key)) {
+      continue;
+    }
+    seenConnKeys.add(key);
     allConnections.push(conn);
   }
 
@@ -1135,26 +1174,27 @@ function convertElsaFlowchartInternal(
   const incomingCount = new Map<string, number>();
 
   for (const conn of allConnections) {
+    const label = asNonEmptyString(conn.port);
     edges.push(
-      conn.port !== undefined
-        ? { from: conn.from, to: conn.to, label: conn.port }
+      label !== undefined
+        ? { from: conn.from, to: conn.to, label }
         : { from: conn.from, to: conn.to },
     );
 
     incomingCount.set(conn.to, (incomingCount.get(conn.to) ?? 0) + 1);
-    if (conn.port !== undefined) {
+    if (label !== undefined) {
       const list = outgoingPorts.get(conn.from) ?? [];
-      if (!list.includes(conn.port)) {
-        list.push(conn.port);
+      if (!list.includes(label)) {
+        list.push(label);
         outgoingPorts.set(conn.from, list);
       }
     }
   }
 
-  // Start step selection matching Elsa Flowchart.Counters.cs & ActivityPropertyExtensions.cs:
+  // Start step selection matching Elsa Flowchart.Counters.cs & ActivityConstructorContext.cs:
   // 1. Explicit root.start
   // 2. First Elsa.Start activity
-  // 3. First activity with customProperties.canStartWorkflow or customProperties.CanStartWorkflow === true
+  // 3. First activity with canStartWorkflow (customProperties.canStartWorkflow > top-level > CanStartWorkflow)
   // 4. First activity with no inbound connections
   // 5. First activity in root.activities
   let startId: string | undefined;
@@ -1170,8 +1210,7 @@ function convertElsaFlowchartInternal(
       startId = startActivity.id as string;
     } else {
       for (const act of rawActivities) {
-        const actCustom = isRecord(act.customProperties) ? act.customProperties : undefined;
-        if (actCustom?.canStartWorkflow === true || actCustom?.CanStartWorkflow === true) {
+        if (getCanStartWorkflow(act)) {
           startId = act.id as string;
           break;
         }

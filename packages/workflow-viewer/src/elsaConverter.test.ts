@@ -853,8 +853,8 @@ describe('Re-review Fix 2: Start step priority and nested container refusal', ()
     expect(wf.nodes.find((n) => n.id === 'OrphanNote')?.isStart).toBeUndefined();
   });
 
-  it('reads customProperties.canStartWorkflow and CanStartWorkflow only, ignoring top-level canStartWorkflow and isStart', () => {
-    // customProperties.CanStartWorkflow (PascalCase) is honoured
+  it('follows Elsa canStartWorkflow precedence (customProperties.canStartWorkflow > top-level canStartWorkflow > customProperties.CanStartWorkflow) and ignores isStart', () => {
+    // 1. customProperties.CanStartWorkflow (PascalCase) is honoured when earlier ones are absent
     const pascal = convertElsaWorkflow({
       definitionId: 'start-pascal',
       root: {
@@ -869,29 +869,58 @@ describe('Re-review Fix 2: Start step priority and nested container refusal', ()
     });
     expect(pascal.nodes.find((n) => n.id === 'Second')?.isStart).toBe(true);
 
-    // customProperties.isStart and top-level canStartWorkflow are NOT treated as start
-    const ignored = convertElsaWorkflow({
-      definitionId: 'start-ignored',
+    // 2. Top-level canStartWorkflow: true counts when customProperties.canStartWorkflow is absent
+    const topLevel = convertElsaWorkflow({
+      definitionId: 'start-toplevel',
       root: {
         id: 'F',
         type: 'Elsa.Flowchart',
         activities: [
           { id: 'First', type: 'Elsa.WriteLine' },
+          { id: 'Second', type: 'Elsa.WriteLine', canStartWorkflow: true },
+        ],
+        connections: [{ source: { activity: 'First' }, target: { activity: 'Second' } }],
+      },
+    });
+    expect(topLevel.nodes.find((n) => n.id === 'Second')?.isStart).toBe(true);
+
+    // 3. Precedence: customProperties.canStartWorkflow: false overrides top-level canStartWorkflow: true,
+    //    and top-level canStartWorkflow: false overrides customProperties.CanStartWorkflow: true
+    const precedence = convertElsaWorkflow({
+      definitionId: 'start-precedence',
+      root: {
+        id: 'F',
+        type: 'Elsa.Flowchart',
+        activities: [
+          { id: 'First', type: 'Elsa.WriteLine' },
+          {
+            id: 'BlockedByLowerCustom',
+            type: 'Elsa.WriteLine',
+            canStartWorkflow: true,
+            customProperties: { canStartWorkflow: false },
+          },
+          {
+            id: 'BlockedByTopLevel',
+            type: 'Elsa.WriteLine',
+            canStartWorkflow: false,
+            customProperties: { CanStartWorkflow: true },
+          },
           { id: 'FakeIsStart', type: 'Elsa.WriteLine', customProperties: { isStart: true } },
-          { id: 'FakeTopLevel', type: 'Elsa.WriteLine', canStartWorkflow: true },
         ],
         connections: [
-          { source: { activity: 'First' }, target: { activity: 'FakeIsStart' } },
-          { source: { activity: 'FakeIsStart' }, target: { activity: 'FakeTopLevel' } },
+          { source: { activity: 'First' }, target: { activity: 'BlockedByLowerCustom' } },
+          { source: { activity: 'BlockedByLowerCustom' }, target: { activity: 'BlockedByTopLevel' } },
+          { source: { activity: 'BlockedByTopLevel' }, target: { activity: 'FakeIsStart' } },
         ],
       },
     });
-    expect(ignored.nodes.find((n) => n.id === 'First')?.isStart).toBe(true);
-    expect(ignored.nodes.find((n) => n.id === 'FakeIsStart')?.isStart).toBeUndefined();
-    expect(ignored.nodes.find((n) => n.id === 'FakeTopLevel')?.isStart).toBeUndefined();
+    expect(precedence.nodes.find((n) => n.id === 'First')?.isStart).toBe(true);
+    expect(precedence.nodes.find((n) => n.id === 'BlockedByLowerCustom')?.isStart).toBeUndefined();
+    expect(precedence.nodes.find((n) => n.id === 'BlockedByTopLevel')?.isStart).toBeUndefined();
+    expect(precedence.nodes.find((n) => n.id === 'FakeIsStart')?.isStart).toBeUndefined();
   });
 
-  it('refuses activities with nested activity values at any depth (HTTP branches, unlisted props, containers) without false positives on inputs/metadata/variables', () => {
+  it('refuses activities with nested steps (including missing id, child with expression, NotFoundActivity) while allowing SetVariable with String or namespaced types', () => {
     const cases: Array<[string, Record<string, unknown>]> = [
       [
         'nested Flowchart',
@@ -910,11 +939,36 @@ describe('Re-review Fix 2: Start step priority and nested container refusal', ()
         },
       ],
       [
-        'FlowNode body',
+        'FlowNode body with no id',
         {
           id: 'Node',
           type: 'Elsa.FlowNode',
-          body: { id: 'InnerStep', type: 'Elsa.WriteLine' },
+          body: { type: 'Elsa.WriteLine' },
+        },
+      ],
+      [
+        'child activity with id and expression property',
+        {
+          id: 'Holder',
+          type: 'Elsa.FlowNode',
+          body: {
+            id: 'ChildWithExpr',
+            type: 'Elsa.WriteLine',
+            expression: { type: 'Literal', value: 'hello' },
+          },
+        },
+      ],
+      [
+        'nested Elsa.NotFoundActivity with originalActivityJson',
+        {
+          id: 'Holder2',
+          type: 'Elsa.FlowNode',
+          body: {
+            id: 'Missing1',
+            type: 'Elsa.NotFoundActivity',
+            missingTypeName: 'Acme.CustomStep',
+            originalActivityJson: '{"type":"Acme.CustomStep"}',
+          },
         },
       ],
       [
@@ -988,7 +1042,7 @@ describe('Re-review Fix 2: Start step priority and nested container refusal', ()
         {
           id: 'CustomHost',
           type: 'Elsa.WriteLine',
-          someUnlistedFutureSlot: { inner: [{ id: 'HiddenStep', type: 'Elsa.Finish' }] },
+          someUnlistedFutureSlot: { inner: [{ type: 'Elsa.Finish' }] },
         },
       ],
     ];
@@ -1007,7 +1061,8 @@ describe('Re-review Fix 2: Start step priority and nested container refusal', ()
       ).toThrowError(expect.objectContaining({ code: 'UNSUPPORTED_NESTED_CONTAINER' }));
     }
 
-    // Ordinary steps with expressions, input wrappers, metadata, customProperties, and variables still convert.
+    // Ordinary steps with expressions, input wrappers, metadata, customProperties, variables,
+    // and Elsa.SetVariable with String and namespaced .NET variable types must all convert.
     const ordinary = convertElsaWorkflow({
       definitionId: 'ordinary-expressions',
       root: {
@@ -1015,10 +1070,22 @@ describe('Re-review Fix 2: Start step priority and nested container refusal', ()
         type: 'Elsa.Flowchart',
         activities: [
           {
+            id: 'SetStr',
+            type: 'Elsa.SetVariable',
+            variable: { id: 'var-str', name: 'greeting', type: 'String' },
+            value: { typeName: 'String', expression: { type: 'Literal', value: 'hi' } },
+          },
+          {
+            id: 'SetNamespaced',
+            type: 'Elsa.SetVariable',
+            variable: { id: 'var-order', name: 'order', type: 'Acme.Domain.OrderDto' },
+            value: { typeName: 'Object', expression: { type: 'JavaScript', value: 'getOrder()' } },
+          },
+          {
             id: 'Sw',
             type: 'Elsa.FlowSwitch',
             cases: [{ label: 'Yes', condition: { type: 'Literal', value: true } }],
-            variables: [{ id: 'v1', name: 'x', type: 'String' }],
+            variables: [{ id: 'v1', name: 'x', type: 'Acme.Domain.Config' }],
             metadata: { designer: { id: 'meta1', type: 'Elsa.WriteLine' } },
             customProperties: { extra: { id: 'cp1', type: 'Elsa.WriteLine' } },
             payload: {
@@ -1031,15 +1098,24 @@ describe('Re-review Fix 2: Start step priority and nested container refusal', ()
           },
           { id: 'End', type: 'Elsa.Finish' },
         ],
-        connections: [{ source: { activity: 'Sw', port: 'Yes' }, target: { activity: 'End' } }],
+        connections: [
+          { source: { activity: 'SetStr' }, target: { activity: 'SetNamespaced' } },
+          { source: { activity: 'SetNamespaced' }, target: { activity: 'Sw' } },
+          { source: { activity: 'Sw', port: 'Yes' }, target: { activity: 'End' } },
+        ],
       },
     });
-    expect(ordinary.edges).toEqual([{ from: 'Sw', to: 'End', label: 'Yes' }]);
+    expect(ordinary.nodes.map((n) => n.id)).toEqual(['SetStr', 'SetNamespaced', 'Sw', 'End']);
+    expect(ordinary.edges).toEqual([
+      { from: 'SetStr', to: 'SetNamespaced' },
+      { from: 'SetNamespaced', to: 'Sw' },
+      { from: 'Sw', to: 'End', label: 'Yes' },
+    ]);
   });
 
-  it('restores connections from root.customProperties.notFoundConnections when both endpoints exist, without duplicating', () => {
+  it('deduplicates identical ordinary and restored connections using Elsa ConnectionComparer (missing port != empty port, different ports stay separate)', () => {
     const wf = convertElsaWorkflow({
-      definitionId: 'restore-not-found',
+      definitionId: 'dedup-connections',
       root: {
         id: 'F',
         type: 'Elsa.Flowchart',
@@ -1049,13 +1125,22 @@ describe('Re-review Fix 2: Start step priority and nested container refusal', ()
           { id: 'C', type: 'Elsa.Finish' },
         ],
         connections: [
+          // Identical duplicate ordinary connections -> collapsed to 1
           { source: { activity: 'A', port: 'Done' }, target: { activity: 'B', port: 'In' } },
+          { source: { activity: 'A', port: 'Done' }, target: { activity: 'B', port: 'In' } },
+          // Different port between same steps -> kept as second route
+          { source: { activity: 'A', port: 'Alt' }, target: { activity: 'B', port: 'In' } },
+          // Missing port vs empty-string port -> distinct per ConnectionComparer.cs (null != "")
+          { source: { activity: 'B' }, target: { activity: 'C' } },
+          { source: { activity: 'B', port: '' }, target: { activity: 'C' } },
+          // Duplicate of empty-string port -> deduplicated
+          { source: { activity: 'B', port: '' }, target: { activity: 'C' } },
         ],
         customProperties: {
           notFoundConnections: [
-            // Duplicate of existing connection (same from, to, sourcePort, targetPort) -> deduplicated
+            // Duplicate of existing ordinary connection -> deduplicated
             { source: 'A', target: 'B', sourcePort: 'Done', targetPort: 'In' },
-            // Both endpoints exist -> restored!
+            // New restorable connection -> restored!
             { source: { activity: 'B', port: 'Next' }, target: { activity: 'C', port: 'In' } },
             // Duplicate within notFoundConnections -> deduplicated
             { source: 'B', target: 'C', sourcePort: 'Next', targetPort: 'In' },
@@ -1068,28 +1153,45 @@ describe('Re-review Fix 2: Start step priority and nested container refusal', ()
 
     expect(wf.edges).toEqual([
       { from: 'A', to: 'B', label: 'Done' },
+      { from: 'A', to: 'B', label: 'Alt' },
+      { from: 'B', to: 'C' },
+      { from: 'B', to: 'C' },
       { from: 'B', to: 'C', label: 'Next' },
     ]);
     expect(wf.nodes.find((n) => n.id === 'B')?.outcomes).toEqual(['Next']);
   });
 
-  it('refuses an empty flowchart with fixed error code EMPTY_FLOWCHART', () => {
+  it('refuses an empty flowchart with EMPTY_FLOWCHART and a flowchart missing definitionId with MISSING_DEFINITION_ID', () => {
     expect(() =>
       convertElsaWorkflow({
         definitionId: 'empty-chart',
         root: { id: 'F', type: 'Elsa.Flowchart', activities: [], connections: [] },
       }),
     ).toThrowError(expect.objectContaining({ code: 'EMPTY_FLOWCHART' }));
+
+    expect(() =>
+      convertElsaWorkflow({
+        name: 'No Id Chart',
+        root: {
+          id: 'F',
+          type: 'Elsa.Flowchart',
+          activities: [{ id: 'A', type: 'Elsa.Finish' }],
+          connections: [],
+        },
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'MISSING_DEFINITION_ID' }));
   });
 });
 
 describe('Re-review Fix 3: ExecuteWorkflow, published default, Tamma explicit version, and mixed versioned/unversioned refusal', () => {
-  it('recognises Elsa.ExecuteWorkflow, ignores Elsa versionOptions/workflowDefinitionVersion (always published unless tamma:subWorkflowVersion is set), and never guesses when isPublished is absent', () => {
+  it('recognises Elsa.ExecuteWorkflow, ignores Elsa versionOptions/workflowDefinitionVersion, rejects latest/LatestOrPublished selectors, and never guesses when isPublished is absent', () => {
     const childV1Published = makeSimpleFlow('brew-child', '1.0.0', {
       isPublished: true,
+      isLatest: false,
     });
     const childV2Draft = makeSimpleFlow('brew-child', '2.0.0', {
       isPublished: false,
+      isLatest: true,
     });
 
     const execDefault = makeCallerFlow('exec-default', 'brew-child', undefined, 'Elsa.ExecuteWorkflow');
@@ -1115,6 +1217,14 @@ describe('Re-review Fix 3: ExecuteWorkflow, published default, Tamma explicit ve
       },
     };
     const execTammaRange = makeCallerFlow('exec-tamma-range', 'brew-child', '^2.0.0', 'Elsa.ExecuteWorkflow');
+    // Explicitly asking for removed selectors "latest" or "LatestOrPublished" must NOT resolve!
+    const execLatest = makeCallerFlow('exec-latest', 'brew-child', 'latest', 'Elsa.ExecuteWorkflow');
+    const execLatestOrPub = makeCallerFlow(
+      'exec-latest-or-pub',
+      'brew-child',
+      'LatestOrPublished',
+      'Elsa.ExecuteWorkflow',
+    );
 
     const ds = convertElsaDataset([
       childV1Published,
@@ -1122,6 +1232,8 @@ describe('Re-review Fix 3: ExecuteWorkflow, published default, Tamma explicit ve
       execDefault,
       execIgnoredFields,
       execTammaRange,
+      execLatest,
+      execLatestOrPub,
     ]);
 
     const nodeOf = (id: string) =>
@@ -1146,6 +1258,18 @@ describe('Re-review Fix 3: ExecuteWorkflow, published default, Tamma explicit ve
       subWorkflowResolves: true,
       subWorkflowTargetId: 'brew-child',
     });
+    expect(nodeOf('exec-latest')).toMatchObject({
+      subWorkflowId: 'brew-child',
+      subWorkflowVersion: 'latest',
+      subWorkflowResolves: false,
+    });
+    expect(nodeOf('exec-latest').subWorkflowTargetId).toBeUndefined();
+    expect(nodeOf('exec-latest-or-pub')).toMatchObject({
+      subWorkflowId: 'brew-child',
+      subWorkflowVersion: 'LatestOrPublished',
+      subWorkflowResolves: false,
+    });
+    expect(nodeOf('exec-latest-or-pub').subWorkflowTargetId).toBeUndefined();
 
     // When loaded files do NOT say which version is published, default & published stay unresolved (never guess).
     const unknownPubV1 = makeSimpleFlow('unmarked-child', '1.0.0');
