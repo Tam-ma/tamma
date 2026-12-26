@@ -106,7 +106,7 @@ public sealed class TammaWorkflowStartPersistence : IWorkflowStartPersistence
         "action", "producerAction", "mode", "debugContextMode",
         "conflictStrategy", "workItemType", "skillLevel", "SkillLevel", "Purpose",
         "avoidProvider", "authorModel", "feedbackVariableName", "audience",
-        "ruleBump", "topic", "version",
+        "ruleBump", "version",
         "maxRetries", "MaxContextSize", "round", "revisionNumber",
         "taskIndex", "questionCount", "decisionExpiryMinutes", "ambiguityScore",
         "enableTools", "producerEnableTools", "draft",
@@ -377,31 +377,111 @@ public sealed record MigrateOnlyReport(
     int DefinitionsCount,
     long? FlowsSeq,
     int RunningInstancesCount,
-    int AmbiguousRunsCount);
+    int AmbiguousRunsCount,
+    IReadOnlyDictionary<string, IReadOnlyList<string>> AppliedMigrationsByContext);
 
 /// <summary>
-/// Implements <c>TAMMA_MIGRATE_ONLY=true</c>: applies Elsa's EF Core migrations, populates the
-/// in-memory activity registry, runs one synchronous <see cref="WorkflowSeeder"/> pass, and prints
-/// a read-only sanity summary — WITHOUT ever calling <c>app.Run()</c> or starting Kestrel,
-/// <c>SingleFireScheduler</c>, interrupted-run recovery, retention/parked-run sweeps, watchdogs,
-/// or any outbound event sender.
+/// Internal seam for executing/verifying EF Core migrations per context in <see cref="TammaMigrateOnlyRunner"/>.
+/// Production uses <see cref="EfCoreMigrateOnlyDatabaseMigrator"/> directly against the three required
+/// <see cref="IDbContextFactory{TContext}"/> registrations.
+/// </summary>
+internal interface IMigrateOnlyDatabaseMigrator
+{
+    Task<IReadOnlyList<string>> MigrateAndVerifyAsync<TContext>(
+        IDbContextFactory<TContext> factory,
+        IReadOnlyCollection<string> expectedMigrationIds,
+        ILogger? logger,
+        CancellationToken ct) where TContext : DbContext;
+}
+
+internal sealed class EfCoreMigrateOnlyDatabaseMigrator : IMigrateOnlyDatabaseMigrator
+{
+    public static readonly EfCoreMigrateOnlyDatabaseMigrator Instance = new();
+
+    public async Task<IReadOnlyList<string>> MigrateAndVerifyAsync<TContext>(
+        IDbContextFactory<TContext> factory,
+        IReadOnlyCollection<string> expectedMigrationIds,
+        ILogger? logger,
+        CancellationToken ct) where TContext : DbContext
+    {
+        var name = typeof(TContext).Name;
+        await using var db = await factory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        await db.Database.MigrateAsync(ct).ConfigureAwait(false);
+
+        var pending = (await db.Database.GetPendingMigrationsAsync(ct).ConfigureAwait(false)).ToList();
+        if (pending.Count > 0)
+            throw new InvalidOperationException(
+                $"TAMMA_MIGRATE_ONLY: {name} still has {pending.Count} pending migration(s): {string.Join(", ", pending)}");
+
+        var applied = (await db.Database.GetAppliedMigrationsAsync(ct).ConfigureAwait(false)).ToList();
+        var appliedSet = new HashSet<string>(applied, StringComparer.Ordinal);
+        var missing = expectedMigrationIds.Where(id => !appliedSet.Contains(id)).ToList();
+        if (missing.Count > 0)
+            throw new InvalidOperationException(
+                $"TAMMA_MIGRATE_ONLY: {name} is missing expected applied migration(s): {string.Join(", ", missing)}");
+
+        logger?.LogInformation("TAMMA_MIGRATE_ONLY: {DbContext} migrated ({Count} applied, 0 pending).", name, applied.Count);
+        return applied;
+    }
+}
+
+/// <summary>
+/// Implements <c>TAMMA_MIGRATE_ONLY=true</c>: applies and verifies Elsa's EF Core migrations across
+/// all three required contexts (<see cref="ManagementElsaDbContext"/>, <see cref="RuntimeElsaDbContext"/>,
+/// <see cref="AgentsDbContext"/>), asserts zero pending migrations and all expected 3.11.3 migration IDs,
+/// populates the in-memory activity registry, runs one synchronous offline <see cref="WorkflowSeeder"/> pass
+/// (no remote flow fetch; usable flows must already be kept in the DB), and prints read-only sanity counts —
+/// WITHOUT calling <c>app.Run()</c> or starting Kestrel, OpenSearch, <c>SingleFireScheduler</c>,
+/// interrupted-run recovery, retention/parked-run sweeps, watchdogs, or any outbound sender.
 /// </summary>
 public static class TammaMigrateOnlyRunner
 {
     public const string EnvVarName = "TAMMA_MIGRATE_ONLY";
 
+    /// <summary>Expected Elsa 3.11.3 migrations on <see cref="ManagementElsaDbContext"/>.</summary>
+    public static readonly IReadOnlyList<string> ExpectedManagementMigrations =
+    [
+        "20251116182753_V3_6",
+        "20260924222104_WorkflowDefinitionRegistryGeneration",
+        "20261101100004_TenantScopedDefinitionIds",
+    ];
+
+    /// <summary>Expected Elsa 3.11.3 migrations on <see cref="RuntimeElsaDbContext"/>.</summary>
+    public static readonly IReadOnlyList<string> ExpectedRuntimeMigrations =
+    [
+        "20251204150341_V3_6",
+        "20260122123049_V3_7",
+        "20260520121653_V3_8",
+    ];
+
+    /// <summary>Expected Elsa 3.11.3 migrations on <see cref="AgentsDbContext"/>.</summary>
+    public static readonly IReadOnlyList<string> ExpectedAgentsMigrations =
+    [
+        "20251213195607_V3_6",
+    ];
+
     public static bool IsEnabled(IConfiguration configuration)
         => configuration.GetValue<bool>(EnvVarName, false);
 
-    public static async Task<MigrateOnlyReport> RunAsync(IServiceProvider services, CancellationToken ct = default)
+    public static Task<MigrateOnlyReport> RunAsync(IServiceProvider services, CancellationToken ct = default)
+        => RunAsync(services, EfCoreMigrateOnlyDatabaseMigrator.Instance, ct);
+
+    internal static async Task<MigrateOnlyReport> RunAsync(
+        IServiceProvider services,
+        IMigrateOnlyDatabaseMigrator migrator,
+        CancellationToken ct = default)
     {
         var logger = services.GetService<ILoggerFactory>()?.CreateLogger("Tamma.MigrateOnly");
-        logger?.LogInformation("TAMMA_MIGRATE_ONLY=true: running EF migrations and flow-seed check without starting timers, recovery, sweeps, or HTTP.");
+        logger?.LogInformation("TAMMA_MIGRATE_ONLY=true: running EF migrations and offline flow-seed check without OpenSearch, remote relay fetch, timers, recovery, sweeps, or HTTP.");
 
-        // 1. Apply Elsa EF Core migrations directly when registered (no other IStartupTasks run).
-        await MigrateIfRegisteredAsync<ManagementElsaDbContext>(services, logger, ct).ConfigureAwait(false);
-        await MigrateIfRegisteredAsync<RuntimeElsaDbContext>(services, logger, ct).ConfigureAwait(false);
-        await MigrateIfRegisteredAsync<AgentsDbContext>(services, logger, ct).ConfigureAwait(false);
+        // 1. Require ALL three production EF Core factories; a missing factory is a hard error.
+        var appliedByContext = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        appliedByContext[nameof(ManagementElsaDbContext)] = await MigrateRequiredAsync(
+            services, migrator, ExpectedManagementMigrations, logger, ct).ConfigureAwait(false);
+        appliedByContext[nameof(RuntimeElsaDbContext)] = await MigrateRequiredAsync(
+            services, migrator, ExpectedRuntimeMigrations, logger, ct).ConfigureAwait(false);
+        appliedByContext[nameof(AgentsDbContext)] = await MigrateRequiredAsync(
+            services, migrator, ExpectedAgentsMigrations, logger, ct).ConfigureAwait(false);
 
         // 2. Populate in-memory activity descriptors only (no triggers, no scheduling, no recovery).
         using (var scope = services.CreateScope())
@@ -411,18 +491,19 @@ public static class TammaMigrateOnlyRunner
                 await activityPopulator.PopulateRegistryAsync(ct).ConfigureAwait(false);
         }
 
-        // 3. Run one synchronous WorkflowSeeder pass and verify readiness.
+        // 3. Run one synchronous offline WorkflowSeeder pass (remote flow fetching disabled) and verify readiness.
         var seeder = services.GetRequiredService<WorkflowSeeder>();
         await seeder.RunMigrateOnlySeedAsync(ct).ConfigureAwait(false);
 
-        var readiness = services.GetService<WorkflowSeedReadiness>();
-        if (readiness is { IsReady: false })
+        var readiness = services.GetRequiredService<WorkflowSeedReadiness>();
+        if (!readiness.IsReady)
             throw new InvalidOperationException("TAMMA_MIGRATE_ONLY: workflow seeding did not reach ready state.");
 
         var brainCell = services.GetService<BrainCellOptions>();
         var flowState = services.GetService<BrainFlowStoreState>();
-        if (brainCell is { Enabled: true } && flowState is { Unavailable: not null })
-            throw new InvalidOperationException($"TAMMA_MIGRATE_ONLY: brain flows unavailable ({flowState.Unavailable}).");
+        if (brainCell is { Enabled: true } && (flowState?.Active is null || flowState.Unavailable is not null))
+            throw new InvalidOperationException(
+                $"TAMMA_MIGRATE_ONLY: usable flows must already be in the database (unavailable={flowState?.Unavailable ?? "no_active_set"}).");
 
         // 4. Read-only sanity counts (zero mutations to instances or bookmarks).
         using var checkScope = services.CreateScope();
@@ -437,19 +518,20 @@ public static class TammaMigrateOnlyRunner
             "TAMMA_MIGRATE_ONLY complete: migrations=ok, seeding=ok, definitions={Definitions}, flows_seq={FlowsSeq}, running_instances={Running}, ambiguous_runs={Ambiguous}. Exiting 0 without starting timers, recovery, sweeps, or HTTP.",
             defsCount, flowsSeq, running.Count, ambiguousCount);
 
-        return new MigrateOnlyReport(defsCount, flowsSeq, running.Count, ambiguousCount);
+        return new MigrateOnlyReport(defsCount, flowsSeq, running.Count, ambiguousCount, appliedByContext);
     }
 
-    private static async Task MigrateIfRegisteredAsync<TContext>(
+    private static Task<IReadOnlyList<string>> MigrateRequiredAsync<TContext>(
         IServiceProvider services,
+        IMigrateOnlyDatabaseMigrator migrator,
+        IReadOnlyCollection<string> expectedMigrationIds,
         ILogger? logger,
         CancellationToken ct) where TContext : DbContext
     {
-        var factory = services.GetService<IDbContextFactory<TContext>>();
-        if (factory is null) return;
-        await using var db = await factory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        await db.Database.MigrateAsync(ct).ConfigureAwait(false);
-        logger?.LogInformation("TAMMA_MIGRATE_ONLY: migrated {DbContext}.", typeof(TContext).Name);
+        var factory = services.GetService<IDbContextFactory<TContext>>()
+            ?? throw new InvalidOperationException(
+                $"TAMMA_MIGRATE_ONLY: required EF Core factory IDbContextFactory<{typeof(TContext).Name}> is not registered.");
+        return migrator.MigrateAndVerifyAsync(factory, expectedMigrationIds, logger, ct);
     }
 }
 

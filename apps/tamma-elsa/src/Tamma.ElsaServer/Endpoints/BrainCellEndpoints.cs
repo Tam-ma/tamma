@@ -93,7 +93,10 @@ public sealed class BrainCellAuthFilter : IEndpointFilter
 public static class BrainCellEndpoints
 {
     /// <summary>Registers the cell services. Throws when enabled but misconfigured (fail closed).</summary>
-    public static BrainCellOptions AddBrainCell(this IServiceCollection services, IConfiguration configuration)
+    public static BrainCellOptions AddBrainCell(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        bool allowRemoteFlowStore = true)
     {
         var options = BrainCellOptions.FromConfiguration(configuration);
         services.AddSingleton(options);
@@ -103,7 +106,7 @@ public static class BrainCellEndpoints
         services.AddScoped<BrainCellAuthFilter>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddScoped<BrainCellSeatEraser>();
-        if (options.Enabled) services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration));
+        if (options.Enabled) services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration), allowRemoteFlowStore);
         else services.AddBrainFlowState(new BrainFlowStoreOptions());
         return options;
     }
@@ -113,10 +116,14 @@ public static class BrainCellEndpoints
         => services.AddSingleton(flows).AddSingleton<BrainFlowStoreState>().AddSingleton<BrainPrompts>();
 
     /// <summary>Registers the flow store reader. WorkflowSeeder drives it.</summary>
-    public static IServiceCollection AddBrainFlowStore(this IServiceCollection services, BrainFlowStoreOptions flows)
+    public static IServiceCollection AddBrainFlowStore(
+        this IServiceCollection services,
+        BrainFlowStoreOptions flows,
+        bool allowRemoteFlowStore = true)
     {
         services.AddBrainFlowState(flows);
-        if (flows.Missing.Count == 0) services.TryAddSingleton<IBrainFlowObjectStore>(_ => new RelayBrainFlowObjectStore(flows));
+        if (allowRemoteFlowStore && flows.Missing.Count == 0)
+            services.TryAddSingleton<IBrainFlowObjectStore>(_ => new RelayBrainFlowObjectStore(flows));
         services.AddSingleton<BrainFlowStoreReader>();
         return services;
     }

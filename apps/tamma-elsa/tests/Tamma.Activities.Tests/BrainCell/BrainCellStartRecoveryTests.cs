@@ -1,5 +1,10 @@
 using System.Text.Json;
+using Elsa.Agents;
+using Elsa.Agents.Persistence.EFCore;
 using Elsa.Extensions;
+using Elsa.Persistence.EFCore.Extensions;
+using Elsa.Persistence.EFCore.Modules.Management;
+using Elsa.Persistence.EFCore.Modules.Runtime;
 using Elsa.Workflows;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Management;
@@ -15,6 +20,7 @@ using Elsa.Workflows.Runtime.Requests;
 using Elsa.Workflows.Runtime.Responses;
 using Elsa.Workflows.State;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
@@ -737,9 +743,12 @@ public class BrainCellStartRecoveryTests
             faultedChild.SubStatus.Should().Be(WorkflowSubStatus.Faulted);
             faultedChild.IsExecuting.Should().BeFalse();
             faultedChild.WorkflowState.Incidents.Should().HaveCount(1);
-            faultedChild.WorkflowState.Incidents[0].Message.Should().Contain("context,message,requirement,secretToken,variables,workItemJson");
-            faultedChild.WorkflowState.Incidents[0].Message.Should().NotContain("sensitive-requirement-text");
-            faultedChild.WorkflowState.Incidents[0].Message.Should().NotContain("super-secret-value");
+            var incident = faultedChild.WorkflowState.Incidents.Single();
+            incident.Message.Should().Contain("context,message,requirement,secretToken,variables,workItemJson");
+            incident.Message.Should().NotContain("sensitive-requirement-text");
+            incident.Message.Should().NotContain("super-secret-value");
+            TammaWorkflowStartPersistence.DefaultAllowedChildRecoveryInputs.Should().NotContain("topic");
+            TammaWorkflowStartPersistence.DefaultAllowedChildRecoveryInputs.Should().NotContain("message");
         }
 
         // Parent must resume and see the structured failure output instead of hanging forever.
@@ -751,7 +760,7 @@ public class BrainCellStartRecoveryTests
     }
 
     [Test]
-    public async Task MigrateOnlyRunner_RunsSeederAndCountsInstances_WithoutExecutingOrModifyingRuns()
+    public async Task MigrateOnlyRunner_RequiresProductionEfFactories_VerifiesExactMigrations_NoRemoteFetch_AndLeavesRunsUntouched()
     {
         var flow = SampleFlowWithRequiredInput();
         await using var cell = await BuildCellAsync(Pool, [flow]);
@@ -769,8 +778,43 @@ public class BrainCellStartRecoveryTests
             cell.Services.GetRequiredService<Tamma.ElsaServer.WorkflowSeedReadiness>(),
             flowStore: cell.Services.GetService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreReader>());
 
-        // Build a lightweight service provider forwarding existing services plus the WorkflowSeeder instance.
+        // 1. Missing any required production EF factory MUST throw (never silently skip).
+        var missingFactoryServices = new ServiceCollection();
+        missingFactoryServices.AddSingleton(seeder);
+        missingFactoryServices.AddSingleton(cell.Services.GetRequiredService<Tamma.ElsaServer.WorkflowSeedReadiness>());
+        missingFactoryServices.AddSingleton(cell.Services.GetRequiredService<BrainCellOptions>());
+        missingFactoryServices.AddSingleton(cell.Services.GetRequiredService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>());
+        missingFactoryServices.AddSingleton(cell.Services.GetRequiredService<IServiceScopeFactory>());
+        missingFactoryServices.AddLogging();
+        await using (var missingSp = missingFactoryServices.BuildServiceProvider())
+        {
+            var act = () => TammaMigrateOnlyRunner.RunAsync(missingSp, default);
+            await act.Should().ThrowAsync<InvalidOperationException>()
+                .WithMessage("*IDbContextFactory<ManagementElsaDbContext>*");
+        }
+
+        // 2. Register the REAL production PostgreSQL EF factories via Elsa's production UseEntityFrameworkCore wiring,
+        //    and prove every expected 3.11.3 migration ID exists in each context's real EF migrations assembly.
+        const string dummyConn = "Host=127.0.0.1;Database=elsa_metadata_only;Username=elsa;Password=unused";
+        var efServices = new ServiceCollection();
+        efServices.AddLogging();
+        efServices.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        efServices.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement(m => m.UseEntityFrameworkCore(ef => ef.UsePostgreSql(dummyConn)));
+            elsa.UseWorkflowRuntime(r => r.UseEntityFrameworkCore(ef => ef.UsePostgreSql(dummyConn)));
+            elsa.UseAgentPersistence(p => p.UseEntityFrameworkCore(ef => ef.UsePostgreSql(dummyConn)));
+        });
+        await using var efSp = efServices.BuildServiceProvider();
+
+        var mgmtFactory = efSp.GetRequiredService<IDbContextFactory<ManagementElsaDbContext>>();
+        var rtFactory = efSp.GetRequiredService<IDbContextFactory<RuntimeElsaDbContext>>();
+        var agentsFactory = efSp.GetRequiredService<IDbContextFactory<AgentsDbContext>>();
+
         var wrapperServices = new ServiceCollection();
+        wrapperServices.AddSingleton(mgmtFactory);
+        wrapperServices.AddSingleton(rtFactory);
+        wrapperServices.AddSingleton(agentsFactory);
         wrapperServices.AddSingleton(seeder);
         wrapperServices.AddSingleton(cell.Services.GetRequiredService<Tamma.ElsaServer.WorkflowSeedReadiness>());
         wrapperServices.AddSingleton(cell.Services.GetRequiredService<BrainCellOptions>());
@@ -779,17 +823,97 @@ public class BrainCellStartRecoveryTests
         wrapperServices.AddLogging();
         await using var migrateSp = wrapperServices.BuildServiceProvider();
 
-        var report = await TammaMigrateOnlyRunner.RunAsync(migrateSp, default);
+        // Metadata-verifying migrator calls CreateDbContextAsync on the real production factories and
+        // verifies every expected 3.11.3 migration ID is genuinely present in db.Database.GetMigrations().
+        var metadataMigrator = new MetadataVerifyingMigrator();
+        var report = await TammaMigrateOnlyRunner.RunAsync(migrateSp, metadataMigrator, default);
+        metadataMigrator.VerifiedContexts.Should().BeEquivalentTo(new[]
+        {
+            nameof(ManagementElsaDbContext),
+            nameof(RuntimeElsaDbContext),
+            nameof(AgentsDbContext),
+        });
         report.DefinitionsCount.Should().BeGreaterOrEqualTo(1);
         report.RunningInstancesCount.Should().Be(1);
         report.AmbiguousRunsCount.Should().Be(1);
+        report.AppliedMigrationsByContext[nameof(ManagementElsaDbContext)]
+            .Should().Contain(TammaMigrateOnlyRunner.ExpectedManagementMigrations);
+        report.AppliedMigrationsByContext[nameof(RuntimeElsaDbContext)]
+            .Should().Contain(TammaMigrateOnlyRunner.ExpectedRuntimeMigrations);
+        report.AppliedMigrationsByContext[nameof(AgentsDbContext)]
+            .Should().Contain(TammaMigrateOnlyRunner.ExpectedAgentsMigrations);
 
-        // Ambiguous row was NOT touched, deleted, or restarted.
+        // 3. Ambiguous row was NOT touched, deleted, or restarted.
         using var scope = cell.Services.CreateScope();
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
         var after = (await store.FindAsync(new WorkflowInstanceFilter { Id = ambiguous.Id }))!;
         after.Status.Should().Be(WorkflowStatus.Running);
         after.SubStatus.Should().Be(WorkflowSubStatus.Pending);
+
+        // 4. With remote flow fetch disabled and no kept set in DB, migrate-only MUST fail without calling remote store.
+        var remoteCalled = false;
+        var emptyState = new Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState(new BrainFlowStoreOptions());
+        var throwingStore = new FailingRemoteStore(() => remoteCalled = true);
+        var reader = new Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreReader(
+            new BrainFlowStoreOptions(),
+            emptyState,
+            cell.Services.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreReader>.Instance,
+            store: throwingStore,
+            cell: cell.Services.GetRequiredService<BrainCellOptions>());
+        var emptyReadiness = new Tamma.ElsaServer.WorkflowSeedReadiness();
+        var offlineSeeder = new Tamma.ElsaServer.WorkflowSeeder(
+            cell.Services.GetRequiredService<IServiceScopeFactory>(),
+            cell.Services.GetRequiredService<IConfiguration>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Tamma.ElsaServer.WorkflowSeeder>.Instance,
+            cell.Services.GetRequiredService<BrainCellOptions>(),
+            emptyReadiness,
+            flowStore: reader);
+
+        var offlineServices = new ServiceCollection();
+        offlineServices.AddSingleton(mgmtFactory);
+        offlineServices.AddSingleton(rtFactory);
+        offlineServices.AddSingleton(agentsFactory);
+        offlineServices.AddSingleton(offlineSeeder);
+        offlineServices.AddSingleton(emptyReadiness);
+        offlineServices.AddSingleton(cell.Services.GetRequiredService<BrainCellOptions>());
+        offlineServices.AddSingleton(emptyState);
+        offlineServices.AddSingleton(cell.Services.GetRequiredService<IServiceScopeFactory>());
+        offlineServices.AddLogging();
+        await using var offlineSp = offlineServices.BuildServiceProvider();
+
+        var failAct = () => TammaMigrateOnlyRunner.RunAsync(offlineSp, new MetadataVerifyingMigrator(), default);
+        await failAct.Should().ThrowAsync<InvalidOperationException>();
+        remoteCalled.Should().BeFalse("TAMMA_MIGRATE_ONLY must never contact the remote flow relay");
+    }
+
+    private sealed class MetadataVerifyingMigrator : IMigrateOnlyDatabaseMigrator
+    {
+        public List<string> VerifiedContexts { get; } = new();
+
+        public async Task<IReadOnlyList<string>> MigrateAndVerifyAsync<TContext>(
+            IDbContextFactory<TContext> factory,
+            IReadOnlyCollection<string> expectedMigrationIds,
+            Microsoft.Extensions.Logging.ILogger? logger,
+            CancellationToken ct) where TContext : DbContext
+        {
+            await using var db = await factory.CreateDbContextAsync(ct);
+            var available = db.Database.GetMigrations().ToList();
+            var missing = expectedMigrationIds.Where(id => !available.Contains(id, StringComparer.Ordinal)).ToList();
+            if (missing.Count > 0)
+                throw new InvalidOperationException($"{typeof(TContext).Name} missing migrations: {string.Join(", ", missing)}");
+            VerifiedContexts.Add(typeof(TContext).Name);
+            return available;
+        }
+    }
+
+    private sealed class FailingRemoteStore(Action onCalled) : IBrainFlowObjectStore
+    {
+        public Task<byte[]?> GetAsync(string key, int maxBytes, CancellationToken ct)
+        {
+            onCalled();
+            throw new InvalidOperationException("remote store must not be called in migrate-only mode");
+        }
     }
 
     private static void DecorateDispatcherForFirstChildKill(

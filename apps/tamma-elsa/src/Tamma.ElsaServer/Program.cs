@@ -26,9 +26,11 @@ Tamma.Core.Actions.ShellExecutionProfile.Initialize(
 // avoid; same guard as Tamma.Api's Program.cs).
 Tamma.Core.Actions.ActionCatalog.Validate();
 
-// Configure Serilog with Console + File + OpenSearch sinks
+var migrateOnly = Tamma.ElsaServer.BrainCell.TammaMigrateOnlyRunner.IsEnabled(builder.Configuration);
+
+// Configure Serilog with Console + File + OpenSearch sinks (OpenSearch disabled in TAMMA_MIGRATE_ONLY mode).
 var opensearchUrl = builder.Configuration["OpenSearch:Url"] ?? "http://opensearch:9200";
-var opensearchEnabled = builder.Configuration.GetValue<bool>("OpenSearch:Enabled", true);
+var opensearchEnabled = !migrateOnly && builder.Configuration.GetValue<bool>("OpenSearch:Enabled", true);
 var opensearchAllowInvalidCerts = builder.Configuration.GetValue<bool>("OpenSearch:AllowInvalidCertificates", false);
 var logIndexPrefix = builder.Configuration["OpenSearch:IndexPrefix"] ?? "tamma-elsa";
 
@@ -78,8 +80,8 @@ Log.Logger = logConfig.CreateLogger();
 
 builder.Host.UseSerilog();
 
-var migrateOnly = Tamma.ElsaServer.BrainCell.TammaMigrateOnlyRunner.IsEnabled(builder.Configuration);
-var brainCell = Tamma.ElsaServer.Endpoints.BrainCellEndpoints.AddBrainCell(builder.Services, builder.Configuration);
+var brainCell = Tamma.ElsaServer.Endpoints.BrainCellEndpoints.AddBrainCell(
+    builder.Services, builder.Configuration, allowRemoteFlowStore: !migrateOnly);
 var desktopCell = brainCell.Enabled && brainCell.Pool == Tamma.ElsaServer.BrainCell.CellPool.Desktop;
 
 // Pool capability policy: Desktop cells run full Elsa (management, runtime, seeder,

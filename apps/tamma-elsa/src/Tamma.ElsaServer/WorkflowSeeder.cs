@@ -92,11 +92,11 @@ public class WorkflowSeeder : BackgroundService
     public const string FlowVersionPropertyKey = BrainFlowKeys.FlowVersion;
 
     /// <summary>
-    /// Runs a single synchronous seeding pass for <c>TAMMA_MIGRATE_ONLY=true</c> without entering
-    /// the background flow-store refresh loop.
+    /// Runs a single synchronous offline seeding pass for <c>TAMMA_MIGRATE_ONLY=true</c> without
+    /// contacting the remote flow relay or entering the background refresh loop.
     /// </summary>
     internal Task RunMigrateOnlySeedAsync(CancellationToken ct)
-        => RunSeedLoopAsync(maxAttempts: 5, retryDelay: TimeSpan.FromSeconds(1), ct);
+        => RunSeedLoopAsync(maxAttempts: 5, retryDelay: TimeSpan.FromSeconds(1), ct, allowRemoteFlowFetch: false);
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -318,7 +318,7 @@ public class WorkflowSeeder : BackgroundService
             ? null
             : await _distributedLocks.AcquireLockAsync(SeedDistributedLockName, TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
 
-    internal async Task RunSeedLoopAsync(int maxAttempts, TimeSpan retryDelay, CancellationToken ct)
+    internal async Task RunSeedLoopAsync(int maxAttempts, TimeSpan retryDelay, CancellationToken ct, bool allowRemoteFlowFetch = true)
     {
         var force = string.Equals(
             Environment.GetEnvironmentVariable("ELSA_SEED_FORCE") ?? _config["Elsa:Seed:Force"],
@@ -329,7 +329,7 @@ public class WorkflowSeeder : BackgroundService
         {
             try
             {
-                await SeedAllAsync(force, ct).ConfigureAwait(false);
+                await SeedAllAsync(force, ct, allowRemoteFlowFetch).ConfigureAwait(false);
                 _readiness?.MarkReady();
                 return;
             }
@@ -354,10 +354,10 @@ public class WorkflowSeeder : BackgroundService
     }
 
     /// <summary>Seeds the cell's first flow set, and the JSON workflows on hosts other than Desktop cells.</summary>
-    public async Task SeedAllAsync(bool force = false, CancellationToken ct = default)
+    public async Task SeedAllAsync(bool force = false, CancellationToken ct = default, bool allowRemoteFlowFetch = true)
     {
         if (_flowStore is not null)
-            await SeedFirstFlowSetAsync(ct).ConfigureAwait(false);
+            await SeedFirstFlowSetAsync(ct, allowRemoteFlowFetch).ConfigureAwait(false);
 
         var seedLock = await AcquireSeedLockAsync(ct).ConfigureAwait(false);
         try
@@ -387,7 +387,7 @@ public class WorkflowSeeder : BackgroundService
     /// The last good set, so a cell that has one is ready without the network. Without one, the store
     /// is asked once; the cell starts whatever the answer, and refuses the flows it does not have.
     /// </summary>
-    private async Task SeedFirstFlowSetAsync(CancellationToken ct)
+    private async Task SeedFirstFlowSetAsync(CancellationToken ct, bool allowRemoteFlowFetch = true)
     {
         if (_flowStore!.State.Active is not null) return;
         using (var scope = _scopeFactory.CreateScope())
@@ -404,6 +404,16 @@ public class WorkflowSeeder : BackgroundService
         catch (BrainFlowRefusedException ex)
         {
             _logger.LogWarning("Brain flows: the kept copy is unusable: {Reason}", ex.Reason);
+        }
+        if (!allowRemoteFlowFetch)
+        {
+            if (kept is null)
+            {
+                _flowStore.State.Record(_time.GetUtcNow(), BrainFlowReasons.NotConfigured);
+                throw new InvalidOperationException("Brain flows: remote flow fetching is disabled in migrate-only mode and no kept flow set exists in the database.");
+            }
+            await SeedFlowSetAsync(kept, _flowStore.State, keep: false, ct).ConfigureAwait(false);
+            return;
         }
         if (_flowStore.Missing.Count > 0)
         {
