@@ -1,4 +1,6 @@
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using NUnit.Framework;
 using Tamma.Activities.Tests.BrainCell.BrainFlows;
@@ -33,10 +35,10 @@ public class BrainFlowDeliveryAuditTests
             ["read"] = false,
             ["read_file"] = false,
             ["search"] = false,
-            ["fs.read"] = false,
-            ["fs_read"] = false,
-            ["fs.read.toolchain"] = false,
-            ["fs_read_toolchain"] = false,
+            ["fs.read"] = true,
+            ["fs_read"] = true,
+            ["fs.read.toolchain"] = true,
+            ["fs_read_toolchain"] = true,
             ["project.read"] = false,
             ["project_read"] = false,
             ["design_read"] = false,
@@ -55,30 +57,30 @@ public class BrainFlowDeliveryAuditTests
             ["hygiene_scan"] = false,
             ["project_type"] = false,
 
-            // Git, forge and tracker reading -> false
-            ["git.read"] = false,
-            ["git_read"] = false,
-            ["git.fetch"] = false,
-            ["git_fetch"] = false,
+            // Git, forge and tracker reading -> shell-backed or checkout-creating names are true
+            ["git.read"] = true,
+            ["git_read"] = true,
+            ["git.fetch"] = true,
+            ["git_fetch"] = true,
             ["git_remote"] = false,
             ["git_status"] = false,
-            ["diff_stat"] = false,
-            ["status"] = false,
+            ["diff_stat"] = true,
+            ["status"] = true,
             ["hygiene-check"] = false,
             ["scan"] = false,
             ["propose"] = false,
-            ["forge.read"] = false,
-            ["forge_read"] = false,
-            ["tracker.read"] = false,
-            ["tracker_read"] = false,
+            ["forge.read"] = true,
+            ["forge_read"] = true,
+            ["tracker.read"] = true,
+            ["tracker_read"] = true,
             ["get_pull_request_diff"] = false,
 
-            // Web reading -> false
+            // Web reading -> web.fetch / web_fetch grant shell in Desktop v0.1.81
             ["WebFetch"] = false,
             ["WebSearch"] = false,
-            ["web.fetch"] = false,
+            ["web.fetch"] = true,
             ["web.search"] = false,
-            ["web_fetch"] = false,
+            ["web_fetch"] = true,
             ["web_search"] = false,
 
             // Read-only context and MCP tools -> false
@@ -97,16 +99,16 @@ public class BrainFlowDeliveryAuditTests
             ["tool:context_search"] = false,
             ["tool:document_get"] = false,
             ["tool:document_lineage"] = false,
-            ["tool:file_read"] = false,
+            ["tool:file_read"] = true,
             ["tool:get_acceptance_rules"] = false,
-            ["tool:git_operations.read"] = false,
-            ["tool:git_operations_read"] = false,
-            ["tool:git_read"] = false,
-            ["tool:git_status"] = false,
-            ["tool:issue.find"] = false,
-            ["tool:issue.read"] = false,
-            ["tool:issue_find"] = false,
-            ["tool:issue_read"] = false,
+            ["tool:git_operations.read"] = true,
+            ["tool:git_operations_read"] = true,
+            ["tool:git_read"] = true,
+            ["tool:git_status"] = true,
+            ["tool:issue.find"] = true,
+            ["tool:issue.read"] = true,
+            ["tool:issue_find"] = true,
+            ["tool:issue_read"] = true,
             ["tool:kb_search"] = false,
             ["tool:project.list"] = false,
             ["tool:project_list"] = false,
@@ -115,7 +117,7 @@ public class BrainFlowDeliveryAuditTests
             ["tool:providers_limits"] = false,
             ["tool:providers_models"] = false,
             ["tool:rag_query"] = false,
-            ["tool:search_code"] = false,
+            ["tool:search_code"] = true,
             ["tool:thread.history"] = false,
             ["tool:thread.read"] = false,
             ["tool:thread.wait"] = false,
@@ -146,13 +148,13 @@ public class BrainFlowDeliveryAuditTests
             ["tracker.iteration.scope"] = false,
             ["tracker.iteration.update"] = false,
             ["tracker.project.create"] = false,
-            ["forge.pr.approve.others"] = false,
+            ["forge.pr.approve.others"] = true,
             ["forge.pr.checks.wait"] = false,
-            ["forge.pr.close.others"] = false,
+            ["forge.pr.close.others"] = true,
             ["forge.pr.comment"] = false,
             ["forge.pr.review.comment"] = false,
-            ["forge_pr_approve_others"] = false,
-            ["forge_pr_close_others"] = false,
+            ["forge_pr_approve_others"] = true,
+            ["forge_pr_close_others"] = true,
 
             // Pure messages -> false
             ["message.send.outside"] = false,
@@ -393,10 +395,12 @@ public class BrainFlowDeliveryAuditTests
         var expectedCallChanges = new Dictionary<(string Type, string Key), bool>
         {
             [(CatalogCalls.GitAction, "commit")] = true,
+            [(CatalogCalls.GitAction, "commit_work_in_progress")] = true,
             [(CatalogCalls.GitAction, "push")] = true,
             [(CatalogCalls.GitAction, "open_pull_request")] = true,
             [(CatalogCalls.GitAction, "merge")] = true,
             [(CatalogCalls.GitAction, CatalogCalls.PrMerge)] = true,
+            [(CatalogCalls.GitAction, "sync")] = true,
             [(CatalogCalls.GitAction, RepoGitPolicy.Stage)] = true,
             [(CatalogCalls.GitAction, RepoGitPolicy.HygieneCheck)] = false,
             [(CatalogCalls.GitAction, RepoGitPolicy.Propose)] = false,
@@ -404,13 +408,17 @@ public class BrainFlowDeliveryAuditTests
             [(CatalogCalls.GitAction, $"{RepoGitPolicy.GitCommitPushId}.{RepoGitPolicy.Commit}")] = true,
             [(CatalogCalls.GitAction, $"{RepoGitPolicy.GitCommitPushId}.{RepoGitPolicy.Push}")] = true,
             [(CatalogCalls.GitAction, CatalogCalls.BranchDeleteLocal)] = true,
+            [(CatalogCalls.GitAction, "status")] = true,
+            [(CatalogCalls.GitAction, "diff_stat")] = true,
             [(CatalogCalls.ForgeAction, CatalogCalls.PrComment)] = false,
             [(CatalogCalls.ForgeAction, CatalogCalls.PrReviewComment)] = false,
+            [(CatalogCalls.ForgeAction, CatalogCalls.ReleasePublish)] = true,
             [(CatalogCalls.TrackerAction, DesktopTriagePolicy.Mark)] = false,
             [(CatalogCalls.TrackerAction, DesktopTriagePolicy.WriteLabels)] = false,
             [(CatalogCalls.TrackerAction, DesktopTriagePolicy.CreateChildren)] = false,
             [(CatalogCalls.TrackerAction, DesktopTriagePolicy.Unmark)] = false,
             [(CatalogCalls.TrackerAction, CatalogCalls.FileIssue)] = false,
+            [(CatalogCalls.TrackerAction, "close_issue")] = false,
             [(CatalogCalls.TrackerAction, "tracker.issue.create")] = false,
             [(CatalogCalls.TrackerAction, "tracker.issue.comment")] = false,
             [(CatalogCalls.TrackerAction, "tracker.issue.label")] = false,
@@ -435,9 +443,15 @@ public class BrainFlowDeliveryAuditTests
             [(CatalogCalls.ProjectProbe, "git_remote")] = false,
         };
 
-        var registeredCalls = CatalogCalls.AllKeys().ToList();
-        expectedCallChanges.Keys.Should().BeEquivalentTo(registeredCalls,
-            "every registered CatalogCalls (type, key) pair must be in the expected file-change table");
+        var allKnownCalls = CatalogCalls.AllKeys()
+            .Union(BrainFlowDelivery.LandingCalls)
+            .Union(BrainFlowDelivery.NonLandingCalls)
+            .ToList();
+        expectedCallChanges.Keys.Should().BeEquivalentTo(allKnownCalls,
+            "every registered CatalogCalls and BrainFlowDelivery (type, key) pair must be in the expected file-change table");
+
+        BrainFlowDeliveryAudit.NonFileChangingCalls.Except(expectedCallChanges.Keys)
+            .Should().BeEmpty("no production call exemption may exist without an entry in the expected table");
 
         foreach (var (pair, expectedCanChange) in expectedCallChanges)
         {
@@ -450,11 +464,265 @@ public class BrainFlowDeliveryAuditTests
             [CatalogCalls.PrepareWorktrees] = true,
         };
         expectedLocalFlows.Keys.Should().BeEquivalentTo(CatalogCalls.AllLocalFlowIds());
+        BrainFlowDeliveryAudit.NonFileChangingLocalFlows.Except(expectedLocalFlows.Keys, StringComparer.Ordinal)
+            .Should().BeEmpty("no production local-flow exemption may exist without an entry in the expected table");
         foreach (var (id, expectedCanChange) in expectedLocalFlows)
         {
             var actualCanChange = !BrainFlowDeliveryAudit.NonFileChangingLocalFlows.Contains(id);
             actualCanChange.Should().Be(expectedCanChange, $"file-change classification for local flow '{id}'");
         }
+    }
+
+    [Test]
+    public void Desktop_v0_1_81_pinned_table_drives_shell_write_and_closed_list_with_zero_drift()
+    {
+        // Pinned copy of crates/tamma-workflows/flows/brain-allowed-tools.v1.json from Tam-ma/tamma-desktop tag v0.1.81.
+        const string PinnedTag = "v0.1.81";
+        const string PinnedSha256 = "5acd938d164a0f116296e199debf4093624625709dd6deb4b2c69f08286b58d4";
+        BrainFlowDeliveryAudit.DesktopAllowedToolsSha256.Should().Be(PinnedSha256,
+            $"embedded brain-allowed-tools.v1.json must match Desktop {PinnedTag}");
+
+        using var stream = typeof(BrainFlowDeliveryAudit).Assembly.GetManifestResourceStream("brain-allowed-tools.v1.json")!;
+        using var ms = new MemoryStream();
+        stream.CopyTo(ms);
+        var bytes = ms.ToArray();
+        Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant().Should().Be(PinnedSha256);
+
+        var doc = JsonNode.Parse(bytes)!.AsObject();
+        var shellNamesInFile = new HashSet<string>(StringComparer.Ordinal);
+        var writeNamesInFile = new HashSet<string>(StringComparer.Ordinal);
+        var allNamesInFile = new HashSet<string>(StringComparer.Ordinal);
+
+        void RecordEntry(IEnumerable<string> names, JsonArray toolsArray)
+        {
+            var tools = toolsArray.Select(t => t!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+            var hasShell = tools.Contains("Bash");
+            var hasWrite = tools.Contains("Edit") || tools.Contains("Write") || tools.Contains("MultiEdit");
+            foreach (var n in names)
+            {
+                allNamesInFile.Add(n);
+                if (hasShell) shellNamesInFile.Add(n);
+                if (hasWrite) writeNamesInFile.Add(n);
+            }
+        }
+
+        foreach (var entry in doc["harness_tools"]!.AsArray().OfType<JsonObject>())
+            RecordEntry(new[] { entry["name"]!.GetValue<string>() }, entry["tools"]!.AsArray());
+
+        foreach (var entry in doc["matrix_actions"]!.AsArray().OfType<JsonObject>())
+        {
+            var names = new List<string>();
+            if (entry["action_id"]?.GetValue<string>() is { } actionId) names.Add(actionId);
+            if (entry["name"]?.GetValue<string>() is { } underscoreName) names.Add(underscoreName);
+            if (entry["aliases"] is JsonArray aliases)
+            {
+                foreach (var alias in aliases)
+                    if (alias?.GetValue<string>() is { } a) names.Add(a);
+            }
+            RecordEntry(names, entry["tools"]!.AsArray());
+        }
+
+        // Every name in the pinned file must resolve with identical shell/write flags, and none granting
+        // Bash, Edit, Write, or MultiEdit may appear in NonFileChangingNames.
+        foreach (var name in allNamesInFile)
+        {
+            var expectedShell = shellNamesInFile.Contains(name);
+            var expectedWrite = writeNamesInFile.Contains(name);
+            BrainFlowDeliveryAudit.GrantsDesktopShell(name).Should().Be(expectedShell, $"shell flag for '{name}'");
+            BrainFlowDeliveryAudit.GrantsDesktopWrite(name).Should().Be(expectedWrite, $"write flag for '{name}'");
+            if (expectedShell || expectedWrite)
+            {
+                BrainFlowDeliveryAudit.CanChangeFiles(name).Should().BeTrue($"'{name}' grants Bash or file edit");
+                BrainFlowDeliveryAudit.NonFileChangingNames.Should().NotContain(name);
+            }
+        }
+
+        // Expected names WITH shell (including both dot and underscore spellings):
+        foreach (var shellName in new[]
+        {
+            "fs.read", "fs_read", "fs.read.toolchain", "fs_read_toolchain",
+            "fs.write", "fs_write", "run_tests", "run_lint",
+            "shell.run.local", "shell_run_local",
+            "git.read", "git_read", "forge.read", "forge_read",
+            "tracker.read", "tracker_read", "web.fetch", "web_fetch",
+            "deps.add", "deps_add", "deps.install", "deps_install",
+            "net.request.local", "net_request_local", "net.request.local.other", "net.request.local.project",
+            "net.request.local.service", "net.request.local.write", "net.request.send",
+            "git.branch.create", "git.branch.delete.local", "git.branch.delete.local.unmerged",
+            "git.commit", "git.config.local", "git.fetch", "git.merge.local", "git.pull",
+            "git.release.publish", "git.restore.file", "git.stash", "git.switch.ref",
+        })
+        {
+            BrainFlowDeliveryAudit.GrantsDesktopShell(shellName).Should().BeTrue($"'{shellName}' must grant shell per Desktop {PinnedTag}");
+            BrainFlowDeliveryAudit.CanChangeFiles(shellName).Should().BeTrue();
+            BrainFlowDeliveryAudit.ReasonForName(shellName).Should().Be(BrainFlowDeliveryAudit.FileChangeReasons.Shell);
+        }
+
+        // Expected read-only names WITHOUT shell (cannot change files):
+        foreach (var readName in new[] { "read", "read_file", "grep", "glob", "search", "web_search", "project.read", "project_read", "data.read", "data_read" })
+        {
+            BrainFlowDeliveryAudit.GrantsDesktopShell(readName).Should().BeFalse($"'{readName}' must not grant shell");
+            BrainFlowDeliveryAudit.GrantsDesktopWrite(readName).Should().BeFalse($"'{readName}' must not grant write");
+            BrainFlowDeliveryAudit.CanChangeFiles(readName).Should().BeFalse($"'{readName}' cannot change files");
+        }
+
+        // Expected write-only names WITHOUT shell (no shell, still count as can change files with reason "edit"):
+        foreach (var writeOnly in new[] { "edit", "edit_file", "write", "fs.write.ci", "fs_write_ci", "fs.write.lockfile", "fs_write_lockfile" })
+        {
+            BrainFlowDeliveryAudit.GrantsDesktopShell(writeOnly).Should().BeFalse($"'{writeOnly}' has no shell in Desktop {PinnedTag}");
+            BrainFlowDeliveryAudit.GrantsDesktopWrite(writeOnly).Should().BeTrue($"'{writeOnly}' writes files");
+            BrainFlowDeliveryAudit.CanChangeFiles(writeOnly).Should().BeTrue($"'{writeOnly}' still changes files without a shell");
+            BrainFlowDeliveryAudit.ReasonForName(writeOnly).Should().Be(BrainFlowDeliveryAudit.FileChangeReasons.Edit);
+        }
+
+        // Unknown name is always refused (can change files, reason "unknown"), never harmless:
+        BrainFlowDeliveryAudit.ResolveDesktopTool("totally_unknown_tool_xyz").Found.Should().BeFalse();
+        BrainFlowDeliveryAudit.CanChangeFiles("totally_unknown_tool_xyz").Should().BeTrue();
+        BrainFlowDeliveryAudit.ReasonForName("totally_unknown_tool_xyz").Should().Be(BrainFlowDeliveryAudit.FileChangeReasons.Unknown);
+    }
+
+    [TestCase(CatalogProofKinds.TestsPassed)]
+    [TestCase(CatalogProofKinds.LintPassed)]
+    [TestCase(CatalogProofKinds.TestsAndLint)]
+    public void Proof_kind_checks_count_as_verify_gate_on_own_stages_and_through_children(string proofKind)
+    {
+        var child = SampleSubFlows.File("child-check", Flow("", S("check", $$""" "allowed_tools": ["read"], "proof_kind": "{{proofKind}}" """)), contract: NoInputs);
+        var parent = SampleSubFlows.File("parent-check", Flow("", S("first", """ "allowed_tools": ["read"] """), Sub("run", "child-check", Plain)));
+        var set = SampleSubFlows.WithEngines(new[] { child, parent });
+        BrainFlowSubflows.Check(set).Refused.Should().BeEmpty();
+
+        var results = BrainFlowDeliveryAudit.InspectAll(set).ToDictionary(r => r.FlowId, StringComparer.Ordinal);
+        results["child-check"].ChangesFiles.Should().Contain(c => c.Stage == "check" && c.Tool == CatalogCalls.VerifyGate && c.Via.Count == 0);
+        results["child-check"].DeliversChanges.Should().BeFalse();
+        results["parent-check"].ChangesFiles.Should().Contain(c =>
+            c.Stage == "check" && c.Tool == CatalogCalls.VerifyGate && c.Via.SequenceEqual(new[] { "child-check@1.0.0" }));
+        results["parent-check"].DeliversChanges.Should().BeFalse();
+    }
+
+    [Test]
+    public void Declared_action_on_work_stage_or_human_approval_action_does_not_prove_delivery()
+    {
+        var workActionKey = SampleSubFlows.File("work-ak", Flow("", S("do_it", """ "allowed_tools": ["read", "edit"], "action_key": "git.commit" """)));
+        var workHaa = SampleSubFlows.File("work-haa", Flow("", S("do_it", """ "allowed_tools": ["read", "edit"], "human_approval_action": "git.commit" """)));
+        var bookHaa = SampleSubFlows.File("book-haa", Flow("",
+            S("do_it", """ "allowed_tools": ["read", "edit"] """),
+            S("wait_it", """ "human_approval_action": "git.commit" """, "bookkeeping")));
+        var bookAk = SampleSubFlows.File("book-ak", Flow("",
+            S("do_it", """ "allowed_tools": ["read", "edit"] """),
+            S("land_it", """ "action_key": "git.commit" """, "bookkeeping")));
+
+        var results = BrainFlowDeliveryAudit.InspectAll(SampleSubFlows.WithEngines(new[] { workActionKey, workHaa, bookHaa, bookAk }))
+            .ToDictionary(r => r.FlowId, StringComparer.Ordinal);
+
+        results["work-ak"].DeliversChanges.Should().BeFalse("action_key on a work stage is not dispatched by CatalogFlowPolicy.StepFor");
+        results["work-haa"].DeliversChanges.Should().BeFalse("human_approval_action is an approval wait, not a dispatched call");
+        results["book-haa"].DeliversChanges.Should().BeFalse("human_approval_action on bookkeeping is not a dispatched call");
+        results["book-ak"].DeliversChanges.Should().BeTrue("action_key on bookkeeping dispatches ExactCall.TrackerAction");
+        results["book-ak"].Reasons.Should().ContainSingle(r => r.Stage == "land_it" && r.Tool == "git.commit");
+    }
+
+    [Test]
+    public void Conditional_impossible_and_failure_path_delivery_is_not_proven()
+    {
+        // Child with closed input "mode": ["apply", "dry_run"]; commit stage runs only when mode == "apply".
+        var condChild = SampleSubFlows.File("cond-child", Flow(
+            """ "inputs": {"mode": ["apply", "dry_run"]} """,
+            S("edit_step", """ "allowed_tools": ["read", "edit"] """),
+            S("commit_step", """ "when": [{"input": "mode", "in": ["apply"]}], "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")),
+            contract: """{"inputs":[{"name":"mode","meaning":"Mode","required":true}],"outputs":[{"name":"status","meaning":"How it ended.","codes":["done"]}]}""");
+
+        // Parent passing mode = "dry_run" -> child's commit stage condition is always false -> NOT delivery!
+        var dryParent = SampleSubFlows.File("dry-parent", Flow("",
+            S("prep", """ "allowed_tools": ["read"] """),
+            Sub("run", "cond-child", Plain, inputs: """{"mode": "dry_run"}""")));
+
+        // Parent passing mode = "apply" -> child's commit stage condition is always true -> PROVEN delivery!
+        var applyParent = SampleSubFlows.File("apply-parent", Flow("",
+            S("prep", """ "allowed_tools": ["read"] """),
+            Sub("run", "cond-child", Plain, inputs: """{"mode": "apply"}""")));
+
+        // Stage with contradictory when clauses -> can never be true -> NOT delivery!
+        var impossible = SampleSubFlows.File("impossible-cond", Flow(
+            """ "inputs": {"mode": ["apply", "dry_run"]} """,
+            S("edit_step", """ "allowed_tools": ["read", "edit"] """),
+            S("commit_step", """ "when": [{"input": "mode", "in": ["apply"]}, {"input": "mode", "in": ["dry_run"]}], "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")));
+
+        // Landing stage only on failure path (only_on_fail: true) -> NOT delivery!
+        var failOnly = SampleSubFlows.File("fail-only-land", Flow("",
+            S("edit_step", """ "allowed_tools": ["read", "edit"], "on_fail": {"goto": "undo_commit"} """),
+            S("undo_commit", """ "only_on_fail": true, "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")));
+
+        // Undecided stage-result condition -> delivery NOT proven!
+        var undecided = SampleSubFlows.File("undecided-cond", Flow("",
+            S("decide", """ "allowed_tools": ["read", "edit"], "result": ["yes", "no"], "routes": {"yes": {"goto": "commit_step"}, "no": {"goto": "commit_step"}} """),
+            S("commit_step", """ "when": [{"stage": "decide", "in": ["yes"]}], "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")));
+
+        var set = SampleSubFlows.WithEngines(new[] { condChild, dryParent, applyParent, impossible, failOnly, undecided });
+        BrainFlowSubflows.Check(set).Refused.Should().BeEmpty();
+
+        var results = BrainFlowDeliveryAudit.InspectAll(set).ToDictionary(r => r.FlowId, StringComparer.Ordinal);
+        results["dry-parent"].DeliversChanges.Should().BeFalse("parent passes mode=dry_run so child commit never runs");
+        results["dry-parent"].UnprovenDelivery.Should().BeEmpty();
+        results["apply-parent"].DeliversChanges.Should().BeTrue("parent passes mode=apply so child commit always runs");
+        results["impossible-cond"].DeliversChanges.Should().BeFalse("contradictory when clauses can never be true");
+        results["fail-only-land"].DeliversChanges.Should().BeFalse("only_on_fail landing stage only runs on failure");
+        results["undecided-cond"].DeliversChanges.Should().BeFalse("undecided stage-result condition does not prove delivery");
+        results["undecided-cond"].UnprovenDelivery.Should().ContainSingle(u => u.Stage == "commit_step" && u.Tool == "commit");
+    }
+
+    [Test]
+    public void Refusal_is_decided_per_pool_before_merging_report()
+    {
+        // Per-pool masking check: desktop delivers while saas changes files without landing.
+        // Merging reasons across pools first would falsely mark delivers_changes=true and clear the refusal;
+        // deciding per pool first keeps saas in RefusedPools.
+        var editChange = new BrainFlowDeliveryAudit.FileChange("work", "edit", BrainFlowDeliveryAudit.FileChangeReasons.Edit, Array.Empty<string>());
+        var commitReason = new BrainFlowDelivery.Reason("land", "commit", new[] { "child@2.0.0" });
+        var desktopPool = new BrainFlowDeliveryAudit.PoolResult(
+            CellPool.Desktop, DeliversChanges: true,
+            new[] { commitReason }, Array.Empty<BrainFlowDeliveryAudit.UnprovenDelivery>(), new[] { editChange }, RefusedInPool: false);
+        var saasPool = new BrainFlowDeliveryAudit.PoolResult(
+            CellPool.Saas, DeliversChanges: false,
+            Array.Empty<BrainFlowDelivery.Reason>(), Array.Empty<BrainFlowDeliveryAudit.UnprovenDelivery>(), new[] { editChange }, RefusedInPool: true);
+
+        var merged = BrainFlowDeliveryAudit.MergePoolResults(
+            "masked-flow", FlowSemVer.Parse("1.0.0"), Array.Empty<BrainFlowDelivery.UnknownName>(), new[] { desktopPool, saasPool });
+        merged.RefusedPools.Should().Equal("saas");
+        merged.DeliversChanges.Should().BeFalse("failing to deliver in saas must not be masked by desktop");
+        merged.Reasons.Should().ContainSingle(r => r.Tool == "commit");
+        merged.ChangesFiles.Should().ContainSingle(c => c.Tool == "edit" && c.Reason == BrainFlowDeliveryAudit.FileChangeReasons.Edit);
+
+        // End-to-end InspectAll per-pool resolution: desktop-issue-cycle runs in both pools;
+        // desktop-coding@1.1.0 (desktop-only) has a refusalRoutes child with bash, whereas
+        // desktop-coding@1.0.0 (desktop+saas) does not. InspectAll evaluates each pool's graph separately.
+        var refusalHelper = SampleSubFlows.File("tool-availability", Flow("", S("sh", """ "allowed_tools": ["read", "bash"] """)),
+            change: d => d["customProperties"]!["tamma:pools"] = new JsonArray("desktop"));
+        var coding1 = SampleFlowCell.Flow(DesktopCodingPolicy.WorkflowId);
+        var coding2Json = JsonNode.Parse(coding1.Json)!.AsObject();
+        coding2Json["customProperties"]!["tamma:flowVersion"] = "1.1.0";
+        coding2Json["customProperties"]!["tamma:pools"] = new JsonArray("desktop");
+        coding2Json["requires"]!["flows"] = new JsonObject { ["tool-availability"] = "^1.0.0" };
+        var codingInit = coding2Json["root"]!["activities"]!.AsArray().OfType<JsonObject>()
+            .First(a => a["type"]!.GetValue<string>() == BrainEngine.CodingInitTypeName);
+        codingInit["refusalRoutes"] = new JsonObject
+        {
+            ["expression"] = new JsonObject
+            {
+                ["type"] = "Literal",
+                ["value"] = """{"tool_missing": "flow:tool-availability"}""",
+            },
+        };
+        var coding2 = BrainFlowCatalog.Parse(coding2Json.ToJsonString());
+        var subtask = SampleFlowCell.Flow(DesktopCyclePolicy.ChildWorkflowId);
+        var cycle = SampleFlowCell.Flow(DesktopCyclePolicy.RootWorkflowId);
+
+        var results = BrainFlowDeliveryAudit.InspectAll(SampleSubFlows.WithEngines(new[] { refusalHelper, coding1, coding2, subtask, cycle }))
+            .ToDictionary(r => $"{r.FlowId}@{r.Version}", StringComparer.Ordinal);
+        var cycleRes = results[$"{DesktopCyclePolicy.RootWorkflowId}@1.0.0"];
+        cycleRes.Pools.Single(p => p.Pool == CellPool.Desktop).ChangesFiles
+            .Should().Contain(c => c.Stage == "sh" && c.Tool == "bash" && c.Via.SequenceEqual(new[] { "desktop-coding@1.1.0", "tool-availability@1.0.0" }));
+        cycleRes.Pools.Single(p => p.Pool == CellPool.Saas).ChangesFiles
+            .Should().NotContain(c => c.Via.Contains("tool-availability@1.0.0"));
     }
 
     [Test]

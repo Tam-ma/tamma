@@ -15,7 +15,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
             [--store memory] [--flows <dir>]
   replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
   manifest         --flows <dir>
-  delivers-changes --flows <dir> [--enabled <enabled.json>]
+  delivers-changes --flows <dir> [--enabled <enabled.json>] [--baseline <dir>]
   batch            --out <dir> [--parallel N]
 ```
 
@@ -44,23 +44,37 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   bridge starts: `roots` (`workflow_id`, `flow_id`, `desktop_only`) and `children` (`workflow_id`, `flow_id`).
   The roots are the coded flows and every other flow in the folder. A flow with `tamma:subflow` is one of the
   `children` instead: a dry run of it alone ends as `not_a_root`; `desktop_only` is of its newest version.
-- **delivers-changes**: validates every flow definition (via `BrainFlowValidator.Read`) and every
-  pool's child-flow graph in `--flows <dir>` (including switched-off versions), then prints one
-  deterministic JSON document listing each version's `delivers_changes`, `reasons` (through started
-  child flows at any depth), `changes_files` (any non-gate stage tool, action, typed call, local
-  flow, coded step, or implicit `sync` not on the closed cannot-change-files list, currently
-  including stages marked `read_only`), and `unknown`.
+- **delivers-changes**: reads every definition file, lock file, and `--enabled` file strictly as
+  UTF-8 (`BrainFlowCatalog.DecodeUtf8`), validates every definition (via `BrainFlowValidator.Read`)
+  and every pool's child-flow graph in `--flows <dir>` (including switched-off versions), then
+  prints one deterministic JSON document listing each version's `delivers_changes` (proven normal-path
+  delivery from actually dispatched calls, excluding `human_approval_action`, `action_key` on work
+  stages, failure paths, and unsatisfiable or undecided `when` conditions), `reasons`,
+  `unproven_delivery` (landing calls gated by undecided `when` conditions), `changes_files` (each
+  with `stage`, `tool`, `reason`, and `via`, covering any tool, action, typed call, implicit
+  `proof_kind` `verify_gate`, local flow, coded step, or implicit `sync` not on the closed
+  cannot-change-files list, currently including stages marked `read_only`), and `unknown`.
   With `--enabled <enabled.json>` (known sections: `brain`, `lite`, `desktop`; `brain` maps flow id
-  to `true`/`false`; missing id or `brain` section means `true`), every version of an enabled flow
-  whose `changes_files` is non-empty while `delivers_changes` is `false` is added to `refused` and
-  printed on stderr. Future declared, client-enforced properties (a step that shows the person the
-  files, an enforced read-only step, or an enforced throwaway copy) will provide explicit ways to
-  pass once implemented.
-  Exit codes (precedence `2`, `1`, `3`, `4`): `0` clean, `2` bad usage, unreadable/empty folder,
-  malformed `--enabled` or invalid definition (empty stdout), `1` invalid child-flow graph, pool
-  mismatch, unused `requires.flows` dependency, or missing/unlocked/inconsistent child pin (empty
-  stdout), `3` any flow has entries in `unknown` (full JSON on stdout), `4` one or more enabled
-  flows are in `refused` (full JSON on stdout and one plain line per refusal on stderr).
+  to `true`/`false`; missing id or `brain` section means `true`), refusal is decided per pool before
+  merging: every version of an enabled flow that changes files without proven delivery in any pool it
+  runs in is added to `refused` (`status: "failing"`, `blocking`, `pools`, `changes_files`) and
+  printed on stderr with its step, tool, and reason.
+  With `--baseline <dir>` (a checkout of the flows repository's `main` branch containing `brain/`,
+  `enabled.json`, and `subflows/lock.json`, read with the same strict reader), a refused version
+  blocks (`blocking: true`, exit `4`) when the flow was off or absent in the baseline, the version is
+  new, or the content of that version, its referenced prompt files, or anything it can start
+  (children, pinned sub-flows) changed. A refused version that is enabled and unchanged in the
+  baseline is still reported as failing (`status: "failing"`, `blocking: false`, printed as `FAILING`
+  on stderr) without blocking. Without `--baseline`, every refused enabled version blocks.
+  CI must check out `--baseline <dir>` from the repository's `main` branch and pin the
+  `Tamma.FlowRunner` release version in the workflow itself rather than reading the baseline path,
+  baseline settings, or tool version from the pull request under test.
+  Exit codes (precedence `2`, `1`, `3`, `4`): `0` clean (or only non-blocking baseline failures),
+  `2` bad usage, unreadable/empty folder, invalid UTF-8, malformed `--enabled`, missing/broken
+  `--baseline`, or invalid definition (empty stdout), `1` invalid child-flow graph, pool mismatch,
+  unused `requires.flows` dependency, or missing/unlocked/inconsistent child pin (empty stdout),
+  `3` any flow has entries in `unknown` (full JSON on stdout), `4` one or more blocking refused
+  enabled versions (full JSON on stdout and one `FAILING` line per refusal on stderr).
 - **batch**: many dry runs in one process, which is about twice as fast as a process for each. Stdin
   has one run per line, `{"id": "a", "args": ["dry-run", "--definition", "…"]}`. Each run writes its
   events to `<out>/<id>.jsonl`, the same events as on its own. As it ends, one line goes to stdout:
