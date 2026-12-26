@@ -575,3 +575,89 @@ jobs:
           result="${{ needs.dotnet-tests-slice.result }}"
           echo "slices: $result"
           [ "$result" = "success" ]
+
+  # Real PostgreSQL 16 tests for the Brain cell (claim fencing, real SIGKILL recovery,
+  # two-process startup, restricted-role schema init, retry/recovery suites).
+  # Matches TestCategory=Postgres and any *PostgresTests fixture (e.g. #912's
+  # TemporaryErrorRetryPostgresTests). Never deploys or publishes anything.
+  dotnet-cell-postgres:
+    name: Brain Cell PostgreSQL Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: tamma_cell_pg_test
+          POSTGRES_DB: tamma_cell_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tamma_cell_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: apps/tamma-elsa
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj
+
+      - name: Build
+        run: dotnet build tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj --no-restore -c Release
+
+      - name: Run Brain Cell PostgreSQL tests (no skips allowed)
+        env:
+          TAMMA_PG_TEST_CONN: Host=127.0.0.1;Port=5432;Database=tamma_cell_test;Username=postgres;Password=tamma_cell_pg_test;Pooling=true
+        run: |
+          set -euo pipefail
+          dotnet test tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj \
+            --no-build -c Release \
+            --filter "TestCategory=Postgres|FullyQualifiedName~PostgresTests" \
+            --verbosity normal \
+            --logger "trx;LogFileName=cell-postgres.trx" \
+            --blame-hang --blame-hang-timeout 5m \
+            -- RunConfiguration.TreatNoTestsAsError=true
+
+          python3 - <<'PY'
+          import sys, xml.etree.ElementTree as ET
+
+          trx = "tests/Tamma.Activities.Tests/TestResults/cell-postgres.trx"
+          root = ET.parse(trx).getroot()
+          ns = {"t": root.tag.split("}")[0].strip("{")} if "}" in root.tag else {}
+          counters = root.find(".//t:Counters", ns) if ns else root.find(".//Counters")
+          if counters is None:
+              sys.exit("ERROR: missing Counters in cell-postgres.trx")
+
+          total = int(counters.attrib.get("total", "0"))
+          executed = int(counters.attrib.get("executed", "0"))
+          passed = int(counters.attrib.get("passed", "0"))
+          failed = int(counters.attrib.get("failed", "0"))
+          not_executed = int(counters.attrib.get("notExecuted", "0"))
+          skipped = total - executed
+
+          print(f"TRX summary: total={total} executed={executed} passed={passed} failed={failed} notExecuted={not_executed} skipped={skipped}")
+          if total == 0 or failed > 0 or not_executed > 0 or skipped > 0 or passed != total:
+              sys.exit(f"ERROR: PostgreSQL test suite must run and pass every test with zero skips (total={total}, passed={passed}, failed={failed}, skipped={skipped}, notExecuted={not_executed})")
+          PY
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-cell-postgres-results
+          path: |
+            apps/tamma-elsa/tests/Tamma.Activities.Tests/TestResults/**
+          if-no-files-found: ignore

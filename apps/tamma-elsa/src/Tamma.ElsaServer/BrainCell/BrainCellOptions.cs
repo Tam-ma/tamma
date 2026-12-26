@@ -95,6 +95,15 @@ public sealed class BrainCellOptions
     /// </summary>
     public bool EnableFullV3 { get; set; }
 
+    /// <summary>
+    /// Whether this cell may recover a missing bookmark row that has no fenced bookmark claim
+    /// from a new cell (<c>TAMMA_BRAIN_CELL_RESUME_UNCLAIMED</c> / <c>BrainCell:ResumeUnclaimed</c>).
+    /// Default <c>false</c> so the first rolling deploy with mixed old/new images never resumes a
+    /// run an older cell may still be working on; turn on once no old cell image is running to
+    /// also free runs that got stuck before claim fencing existed.
+    /// </summary>
+    public bool ResumeUnclaimed { get; set; }
+
     /// <summary>Hides the key from accidental <c>ToString()</c> logging.</summary>
     public override string ToString() => $"BrainCellOptions(Enabled={Enabled}, Pool={Pool.ToWire()}, CellId={CellId}, EnableFullV3={EnableFullV3})";
 
@@ -204,6 +213,10 @@ public sealed class BrainCellOptions
         var rawEnableFullV3 = Pick("TAMMA_BRAIN_CELL_ENABLE_FULL_V3", "EnableFullV3");
         if (!string.IsNullOrWhiteSpace(rawEnableFullV3))
             options.EnableFullV3 = ParseBool(rawEnableFullV3, "TAMMA_BRAIN_CELL_ENABLE_FULL_V3");
+
+        var rawResumeUnclaimed = Pick("TAMMA_BRAIN_CELL_RESUME_UNCLAIMED", "ResumeUnclaimed");
+        if (!string.IsNullOrWhiteSpace(rawResumeUnclaimed))
+            options.ResumeUnclaimed = ParseBool(rawResumeUnclaimed, "TAMMA_BRAIN_CELL_RESUME_UNCLAIMED");
 
         return options;
     }

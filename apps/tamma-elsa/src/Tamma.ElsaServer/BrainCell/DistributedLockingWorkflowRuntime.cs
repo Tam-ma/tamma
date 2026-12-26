@@ -44,18 +44,47 @@ public static class WorkflowInstanceLock
     /// <summary>Canonical per-instance lock name shared by the runtime decorator and the bridge.</summary>
     public static string KeyForInstance(string workflowInstanceId) => $"workflow-instance:{workflowInstanceId}";
 
+    private const string InstanceKeyPrefix = "workflow-instance:";
+
+    internal static bool TryParseInstanceId(string lockKey, out string instanceId)
+    {
+        if (lockKey.StartsWith(InstanceKeyPrefix, StringComparison.Ordinal) && lockKey.Length > InstanceKeyPrefix.Length)
+        {
+            instanceId = lockKey[InstanceKeyPrefix.Length..];
+            return true;
+        }
+        instanceId = string.Empty;
+        return false;
+    }
+
+    public static Task<T> RunAsync<T>(
+        IDistributedLockProvider? distributedLocks,
+        BrainCellInstanceLocks? localLocks,
+        string lockKey,
+        TimeSpan timeout,
+        CancellationToken ct,
+        Func<Task<T>> action,
+        IRunClaimFence? claimFence = null,
+        bool createClaimIfMissing = false)
+        => RunAsync(distributedLocks, localLocks, lockKey, timeout, ct, _ => action(), claimFence, createClaimIfMissing);
+
     public static async Task<T> RunAsync<T>(
         IDistributedLockProvider? distributedLocks,
         BrainCellInstanceLocks? localLocks,
         string lockKey,
         TimeSpan timeout,
         CancellationToken ct,
-        Func<Task<T>> action)
+        Func<CancellationToken, Task<T>> action,
+        IRunClaimFence? claimFence = null,
+        bool createClaimIfMissing = false)
     {
         IAsyncDisposable? handle = null;
+        CancellationToken handleLost = CancellationToken.None;
         if (distributedLocks is not null)
         {
-            handle = await distributedLocks.AcquireLockAsync(lockKey, timeout, ct).ConfigureAwait(false);
+            var distHandle = await distributedLocks.AcquireLockAsync(lockKey, timeout, ct).ConfigureAwait(false);
+            handle = distHandle;
+            handleLost = distHandle.HandleLostToken;
         }
         else if (localLocks is not null)
         {
@@ -63,12 +92,49 @@ public static class WorkflowInstanceLock
             handle = new SyncToAsyncDisposable(local);
         }
 
+        CancellationTokenSource? linked = null;
+        IDisposable? claimScope = null;
+        string? claimedInstanceId = null;
+        long claimedGeneration = 0;
         try
         {
-            return await action().ConfigureAwait(false);
+            var effectiveCt = ct;
+            if (handleLost.CanBeCanceled)
+            {
+                linked = CancellationTokenSource.CreateLinkedTokenSource(ct, handleLost);
+                effectiveCt = linked.Token;
+            }
+
+            if (claimFence is not null && TryParseInstanceId(lockKey, out var instanceId))
+            {
+                claimedInstanceId = instanceId;
+                var acquisition = await claimFence.AcquireAsync(instanceId, createClaimIfMissing, effectiveCt)
+                    .ConfigureAwait(false);
+                if (acquisition is not null)
+                {
+                    claimedGeneration = acquisition.Generation;
+                    claimScope = WorkflowRunClaimContext.Push(new RunClaimLease(
+                        instanceId,
+                        acquisition.Generation,
+                        handleLost,
+                        claimFence,
+                        acquisition.PreviousClaimedBookmarkId,
+                        acquisition.PreviousClaimedInputJson));
+                }
+            }
+
+            return await action(effectiveCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (handleLost.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            // Only translate cancellation caused by the distributed lock handle being lost into
+            // RunClaimLostException; genuine caller/request cancellation propagates untouched.
+            throw new RunClaimLostException(claimedInstanceId ?? lockKey, claimedGeneration);
         }
         finally
         {
+            claimScope?.Dispose();
+            linked?.Dispose();
             if (handle is not null)
                 await handle.DisposeAsync().ConfigureAwait(false);
         }
@@ -80,12 +146,29 @@ public static class WorkflowInstanceLock
         string lockKey,
         TimeSpan timeout,
         CancellationToken ct,
-        Func<Task> action)
-        => RunAsync(distributedLocks, localLocks, lockKey, timeout, ct, async () =>
+        Func<Task> action,
+        IRunClaimFence? claimFence = null,
+        bool createClaimIfMissing = false)
+        => RunAsync(distributedLocks, localLocks, lockKey, timeout, ct, async _ =>
         {
             await action().ConfigureAwait(false);
             return true;
-        });
+        }, claimFence, createClaimIfMissing);
+
+    public static Task RunAsync(
+        IDistributedLockProvider? distributedLocks,
+        BrainCellInstanceLocks? localLocks,
+        string lockKey,
+        TimeSpan timeout,
+        CancellationToken ct,
+        Func<CancellationToken, Task> action,
+        IRunClaimFence? claimFence = null,
+        bool createClaimIfMissing = false)
+        => RunAsync(distributedLocks, localLocks, lockKey, timeout, ct, async lockCt =>
+        {
+            await action(lockCt).ConfigureAwait(false);
+            return true;
+        }, claimFence, createClaimIfMissing);
 
     private sealed class SyncToAsyncDisposable(IDisposable inner) : IAsyncDisposable
     {
@@ -119,6 +202,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     private readonly IWorkflowScheduler? _workflowScheduler;
     private readonly TimeSpan _timeoutRescheduleDelay;
     private readonly ILogger<DistributedLockingWorkflowRuntime>? _logger;
+    private readonly IRunClaimFence? _claimFence;
 
     public DistributedLockingWorkflowRuntime(
         IWorkflowRuntime inner,
@@ -127,7 +211,8 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         TimeSpan? lockTimeout = null,
         IWorkflowScheduler? workflowScheduler = null,
         TimeSpan? timeoutRescheduleDelay = null,
-        ILogger<DistributedLockingWorkflowRuntime>? logger = null)
+        ILogger<DistributedLockingWorkflowRuntime>? logger = null,
+        IRunClaimFence? claimFence = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
@@ -138,6 +223,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
             ? d
             : WorkflowInstanceLock.DefaultTimeoutRescheduleDelay;
         _logger = logger;
+        _claimFence = claimFence;
     }
 
     /// <summary>
@@ -159,7 +245,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     private IWorkflowClient Wrap(IWorkflowClient inner)
         => new DistributedLockingWorkflowClient(
             inner, _distributedLocks, _localLocks, _lockTimeout,
-            _workflowScheduler, _timeoutRescheduleDelay, _logger);
+            _workflowScheduler, _timeoutRescheduleDelay, _logger, _claimFence);
 
     public Task<CanStartWorkflowResult> CanStartWorkflowAsync(string definitionId, StartWorkflowRuntimeParams? options = null)
         => _inner.CanStartWorkflowAsync(definitionId, options);
@@ -178,7 +264,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         var ct = options?.CancellationToken ?? CancellationToken.None;
         return WorkflowInstanceLock.RunAsync(
             _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(workflowInstanceId), _lockTimeout, ct,
-            () => _inner.ResumeWorkflowAsync(workflowInstanceId, options));
+            () => _inner.ResumeWorkflowAsync(workflowInstanceId, options), _claimFence);
     }
 
     public Task<ICollection<WorkflowExecutionResult>> ResumeWorkflowsAsync(string activityTypeName, object bookmarkPayload, TriggerWorkflowsOptions? options = null)
@@ -193,7 +279,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     public Task<CancellationResult> CancelWorkflowAsync(string workflowInstanceId, CancellationToken cancellationToken = default)
         => WorkflowInstanceLock.RunAsync(
             _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(workflowInstanceId), _lockTimeout, cancellationToken,
-            () => _inner.CancelWorkflowAsync(workflowInstanceId, cancellationToken));
+            lockCt => _inner.CancelWorkflowAsync(workflowInstanceId, lockCt), _claimFence);
 
     public Task<IEnumerable<WorkflowMatch>> FindWorkflowsAsync(WorkflowsFilter filter, CancellationToken cancellationToken = default)
         => _inner.FindWorkflowsAsync(filter, cancellationToken);
@@ -204,7 +290,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     public Task ImportWorkflowStateAsync(WorkflowState workflowState, CancellationToken cancellationToken = default)
         => WorkflowInstanceLock.RunAsync(
             _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(workflowState.Id), _lockTimeout, cancellationToken,
-            () => _inner.ImportWorkflowStateAsync(workflowState, cancellationToken));
+            lockCt => _inner.ImportWorkflowStateAsync(workflowState, lockCt), _claimFence);
 
     public Task UpdateBookmarkAsync(StoredBookmark bookmark, CancellationToken cancellationToken = default)
         => _inner.UpdateBookmarkAsync(bookmark, cancellationToken);
@@ -223,6 +309,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
     private readonly IWorkflowScheduler? _workflowScheduler;
     private readonly TimeSpan _timeoutRescheduleDelay;
     private readonly ILogger? _logger;
+    private readonly IRunClaimFence? _claimFence;
 
     public DistributedLockingWorkflowClient(
         IWorkflowClient inner,
@@ -231,7 +318,8 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         TimeSpan lockTimeout,
         IWorkflowScheduler? workflowScheduler = null,
         TimeSpan? timeoutRescheduleDelay = null,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        IRunClaimFence? claimFence = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
@@ -240,6 +328,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         _workflowScheduler = workflowScheduler;
         _timeoutRescheduleDelay = timeoutRescheduleDelay ?? WorkflowInstanceLock.DefaultTimeoutRescheduleDelay;
         _logger = logger;
+        _claimFence = claimFence;
     }
 
     public string WorkflowInstanceId => _inner.WorkflowInstanceId;
@@ -257,7 +346,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         {
             return await WorkflowInstanceLock.RunAsync(
                 _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
-                async () =>
+                async lockCt =>
                 {
                     // When resuming a specific bookmark (e.g. a DelayFor timer firing via
                     // ResumeWorkflowTask), re-verify against the post-lock persisted WorkflowState
@@ -267,19 +356,17 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                     // newer state.
                     if (!string.IsNullOrEmpty(request?.BookmarkId))
                     {
-                        WorkflowState? fresh;
-                        try
-                        {
-                            fresh = await _inner.ExportStateAsync(cancellationToken).ConfigureAwait(false);
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            fresh = null;
-                        }
+                        // Let ExportStateAsync exceptions propagate so SingleFireScheduler retries
+                        // ResumeWorkflowTask instead of skipping StoredClaimFinisher and expiring a
+                        // wait that already has a stored approval.
+                        // Elsa answers null when it could not read the saved state: that is a failure too.
+                        var fresh = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false)
+                            ?? throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
+                        (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, fresh, bookmarks: null, lockCt)
+                            .ConfigureAwait(false);
 
-                        if (fresh is not null
-                            && (fresh.Status == WorkflowStatus.Finished
-                                || !fresh.Bookmarks.Any(b => string.Equals(b.Id, request.BookmarkId, StringComparison.Ordinal))))
+                        if (fresh.Status == WorkflowStatus.Finished
+                            || !fresh.Bookmarks.Any(b => string.Equals(b.Id, request.BookmarkId, StringComparison.Ordinal)))
                         {
                             return new RunWorkflowInstanceResponse
                             {
@@ -291,8 +378,8 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                         }
                     }
 
-                    return await _inner.RunInstanceAsync(request!, cancellationToken).ConfigureAwait(false);
-                }).ConfigureAwait(false);
+                    return await _inner.RunInstanceAsync(request!, lockCt).ConfigureAwait(false);
+                }, _claimFence).ConfigureAwait(false);
         }
         catch (TimeoutException ex) when (!string.IsNullOrEmpty(request?.BookmarkId) && _workflowScheduler is not null)
         {
@@ -333,12 +420,12 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         CancellationToken cancellationToken = default)
         => WorkflowInstanceLock.RunAsync(
             _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
-            () => _inner.CreateAndRunInstanceAsync(request, cancellationToken));
+            lockCt => _inner.CreateAndRunInstanceAsync(request, lockCt), _claimFence, createClaimIfMissing: true);
 
     public Task CancelAsync(CancellationToken cancellationToken = default)
         => WorkflowInstanceLock.RunAsync(
             _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
-            () => _inner.CancelAsync(cancellationToken));
+            lockCt => _inner.CancelAsync(lockCt), _claimFence);
 
     public Task<WorkflowState> ExportStateAsync(CancellationToken cancellationToken = default)
         => _inner.ExportStateAsync(cancellationToken);
@@ -349,5 +436,5 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
     public Task ImportStateAsync(WorkflowState workflowState, CancellationToken cancellationToken = default)
         => WorkflowInstanceLock.RunAsync(
             _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
-            () => _inner.ImportStateAsync(workflowState, cancellationToken));
+            lockCt => _inner.ImportStateAsync(workflowState, lockCt), _claimFence);
 }

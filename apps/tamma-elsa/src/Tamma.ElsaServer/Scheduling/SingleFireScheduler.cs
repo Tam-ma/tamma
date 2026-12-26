@@ -109,7 +109,17 @@ public sealed class SingleFireScheduler(
         if (wait < TimeSpan.Zero) wait = TimeSpan.Zero;
 
         job.Timer?.Dispose();
-        job.Timer = time.CreateTimer(_ => Tick(job, at), null, TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds)), Timeout.InfiniteTimeSpan);
+        // Never capture caller AsyncLocals (e.g. RunClaimLease / FlushFence) into future timer ticks.
+        var restoreFlow = !ExecutionContext.IsFlowSuppressed();
+        if (restoreFlow) ExecutionContext.SuppressFlow();
+        try
+        {
+            job.Timer = time.CreateTimer(_ => Tick(job, at), null, TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds)), Timeout.InfiniteTimeSpan);
+        }
+        finally
+        {
+            if (restoreFlow) ExecutionContext.RestoreFlow();
+        }
     }
 
     private void Tick(Job job, DateTimeOffset at)
