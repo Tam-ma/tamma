@@ -68,18 +68,22 @@ export function oneLevel(workflows: readonly WorkflowMetadata[], workflow: Workf
   };
 
   for (const entry of workflow.nodes.filter((n) => n.kind === 'entry')) {
-    const begins = workflow.edges.filter((e) => e.from === entry.id).map((e) => e.to);
+    const begins = workflow.edges.filter((e) => e.from === entry.id);
     const ways = parent?.edges.filter((e) => boxes.has(e.to) && e.enterAt === entry.enterAt) ?? [];
     for (const way of ways) {
-      const from = marker('entry', way, way.kind === 'stop');
-      for (const to of begins) entering.push({ from, to, ...(way.label !== undefined ? { label: way.label } : {}), ...(way.kind !== undefined ? { kind: way.kind } : {}) });
+      // The words of the larger flow; it is a stop when either flow says so.
+      for (const begin of begins) {
+        const kind = begin.kind === 'stop' ? 'stop' : (way.kind ?? begin.kind);
+        const label = way.label ?? begin.label;
+        entering.push({ from: marker('entry', way, kind === 'stop'), to: begin.to, ...(label !== undefined ? { label } : {}), ...(kind !== undefined ? { kind } : {}) });
+      }
     }
     if (ways.length > 0) continue;
     // A way straight through to the end has no step that could be marked as the start.
-    if (entry.isStart === true && begins.every((id) => own.get(id)?.kind !== 'exit')) begins.forEach((id) => starts.add(id));
+    if (entry.isStart === true && begins.every((e) => e.kind !== 'stop' && own.get(e.to)?.kind !== 'exit')) begins.forEach((e) => starts.add(e.to));
     else {
-      pills.set(entry.id, { node: pill(entry.id, 'entry', entry.name, first), onlyStops: false });
-      for (const to of begins) entering.push({ from: entry.id, to });
+      pills.set(entry.id, { node: pill(entry.id, 'entry', entry.name, first), onlyStops: begins.length > 0 && begins.every((e) => e.kind === 'stop') });
+      entering.push(...begins);
     }
   }
 

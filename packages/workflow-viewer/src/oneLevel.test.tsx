@@ -141,6 +141,14 @@ describe('one level per map', () => {
     // The first way in goes straight through: there is no step to mark as the start, so its name stays.
     const through = flow('pass', [step('in', { name: 'At the beginning', kind: 'entry', isStart: true }), step('out', { name: 'done', kind: 'exit' })], [{ from: 'in', to: 'out' }]);
     expect(oneLevel([through], through).edges).toEqual([{ from: 'in', to: 'out' }]);
+    // A stop written on that way stays a stop, alone and inside a larger flow.
+    const halted = flow('halted', through.nodes, [{ from: 'in', to: 'out', kind: 'stop', label: 'cancelled' }]);
+    const alone = oneLevel([halted], halted);
+    expect(alone.edges).toEqual([{ from: 'in', to: 'out', kind: 'stop', label: 'cancelled' }]);
+    expect(failureRouteCount(alone)).toBe(1);
+    expect(shownRoutes(alone, false)).toEqual([]);
+    const around = flow('around', [step('before'), box('mid', 'Middle', 'halted'), step('after')], [{ from: 'before', to: 'mid', label: 'go' }, { from: 'mid', to: 'after', label: 'done' }]);
+    expect(oneLevel([around, halted], halted).edges).toEqual([{ from: 'in:before', to: 'out:after', label: 'go', kind: 'stop' }]);
 
     const bought = kitchen();
     bought[0]!.edges.push({ from: 'shop', to: 'end', label: 'shop is closed', enterAt: 'begin', kind: 'stop' });
