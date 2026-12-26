@@ -502,6 +502,97 @@ public class WaitForDesktopStepActivity : Activity
     }
 
     /// <summary>
+    /// Attributes all definite action outcomes reported by <paramref name="receiptJson"/> against
+    /// the calls declared in <paramref name="stepJson"/>: handles multi-call <c>after_calls</c>
+    /// receipts (mapping checked <c>call-N</c> ids to the declared trailing <c>exact_calls</c>)
+    /// as well as single-action receipts.
+    /// </summary>
+    public static IReadOnlyList<(string? ActionKey, string? ActionOutcome, string? ReasonCode)> AttributeActionOutcomes(
+        string? receiptJson,
+        string routedOutcome,
+        string stepJson)
+    {
+        if (!string.IsNullOrWhiteSpace(receiptJson))
+        {
+            var afterCallOutcomes = ExtractAfterCallOutcomes(receiptJson, stepJson);
+            if (afterCallOutcomes is not null)
+                return afterCallOutcomes;
+        }
+
+        var stepActionKeys = ActionKeysOf(stepJson).ToList();
+        var takesNothingToDo = TakesNothingToDo(stepJson);
+        var single = AttributeActionOutcome(receiptJson, routedOutcome, stepActionKeys, takesNothingToDo);
+        return single is { } s
+            ? new[] { s }
+            : Array.Empty<(string?, string?, string?)>();
+    }
+
+    private static string? ActionKeyOfCallElement(JsonElement call)
+    {
+        if (call.ValueKind != JsonValueKind.Object) return null;
+        if ((call.TryGetProperty("action_key", out var key) || call.TryGetProperty("action", out key))
+            && key.ValueKind == JsonValueKind.String)
+            return key.GetString();
+        if (call.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String
+            && type.GetString() == "file_issue")
+            return "file_issue";
+        return null;
+    }
+
+    private static IReadOnlyList<(string? ActionKey, string? ActionOutcome, string? ReasonCode)>? ExtractAfterCallOutcomes(
+        string receiptJson, string stepJson)
+    {
+        using var stepDoc = JsonDocument.Parse(stepJson);
+        if (stepDoc.RootElement.ValueKind != JsonValueKind.Object
+            || !stepDoc.RootElement.TryGetProperty("after_calls", out var afterCallsProp)
+            || afterCallsProp.ValueKind != JsonValueKind.Number
+            || !afterCallsProp.TryGetInt32(out var afterCount)
+            || afterCount <= 0
+            || !stepDoc.RootElement.TryGetProperty("exact_calls", out var exactCallsProp)
+            || exactCallsProp.ValueKind != JsonValueKind.Array)
+            return null;
+
+        using var receiptDoc = JsonDocument.Parse(receiptJson);
+        if (receiptDoc.RootElement.ValueKind != JsonValueKind.Object
+            || !receiptDoc.RootElement.TryGetProperty("calls", out var callsProp)
+            || callsProp.ValueKind != JsonValueKind.Array)
+            return null;
+
+        var exactCalls = exactCallsProp.EnumerateArray().ToList();
+        if (exactCalls.Count < afterCount)
+            return null;
+
+        var afterOffset = exactCalls.Count - afterCount;
+        var seen = new HashSet<int>();
+        var results = new List<(string? ActionKey, string? ActionOutcome, string? ReasonCode)>();
+        foreach (var entry in callsProp.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object) continue;
+            if (!entry.TryGetProperty("id", out var idProp) || idProp.ValueKind != JsonValueKind.String) continue;
+            if (!entry.TryGetProperty("status", out var statusProp) || statusProp.ValueKind != JsonValueKind.String) continue;
+            var id = idProp.GetString();
+            if (id is null || !id.StartsWith("call-", StringComparison.Ordinal)
+                || !int.TryParse(id.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+                || index < 0 || index >= afterCount || !seen.Add(index))
+                continue;
+
+            var status = statusProp.GetString();
+            // Only definite outcomes (done, denied, needs_approval, skipped) are recorded and cleared from open actions;
+            // failed/unknown remain uncertain so open actions still warn the user.
+            if (status is not ("done" or "denied" or "needs_approval" or "skipped"))
+                continue;
+
+            var actionKey = ActionKeyOfCallElement(exactCalls[afterOffset + index]);
+            if (string.IsNullOrEmpty(actionKey))
+                continue;
+
+            results.Add((actionKey, status, null));
+        }
+
+        return results;
+    }
+
+    /// <summary>
     /// Schedules a durable backoff timer for temporary errors ONLY on pure reading AI steps.
     /// All other steps and lasting errors follow the policy's exact normal route (no automatic repeat,
     /// no route change from <c>reason_code</c> / <c>retry_after_ms</c>).

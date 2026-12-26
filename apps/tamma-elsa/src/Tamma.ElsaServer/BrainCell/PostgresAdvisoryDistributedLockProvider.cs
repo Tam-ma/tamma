@@ -150,7 +150,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
 
                 while (true)
                 {
-                    await using (var cmd = new NpgsqlCommand("SELECT pg_try_advisory_lock(@k)", conn))
+                    await using (var cmd = new NpgsqlCommand($"SELECT pg_try_advisory_lock(@k) /* key:{_key.ToString(System.Globalization.CultureInfo.InvariantCulture)} */", conn))
                     {
                         cmd.Parameters.AddWithValue("k", _key);
                         var acquired = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);

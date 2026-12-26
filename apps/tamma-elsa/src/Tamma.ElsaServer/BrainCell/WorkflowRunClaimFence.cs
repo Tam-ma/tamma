@@ -5,8 +5,11 @@ using System.Data.Common;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Elsa.Common;
 using Elsa.Workflows;
+using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
@@ -116,12 +119,73 @@ public interface IRunClaimFence
         => Task.FromResult<IReadOnlySet<string>>(ImmutableHashSet<string>.Empty);
 
     /// <summary>
-    /// Returns all instance ids that currently hold a durably claimed bookmark awaiting state save.
-    /// Read-only; acquires no instance lock.
+    /// Reads all running workflow instances (plus any finished <c>for_each</c> children referenced
+    /// by running parents) together with their pending claim status in ONE consistent snapshot,
+    /// without acquiring any instance lock and without scanning the full claims table.
     /// </summary>
-    Task<IReadOnlySet<string>> GetPendingClaimIdsAsync(CancellationToken ct)
-        => Task.FromResult<IReadOnlySet<string>>(ImmutableHashSet<string>.Empty);
+    Task<RunningInstanceSnapshot> ReadRunningSnapshotAsync(
+        IWorkflowInstanceStore instances,
+        IWorkflowStateSerializer? serializer,
+        ICompressionCodecResolver? compressionResolver,
+        CancellationToken ct)
+        => ReadRunningSnapshotFallbackAsync(this, instances, ct);
+
+    internal static async Task<RunningInstanceSnapshot> ReadRunningSnapshotFallbackAsync(
+        IRunClaimFence fence,
+        IWorkflowInstanceStore instances,
+        CancellationToken ct)
+    {
+        var running = (await instances.FindManyAsync(
+            new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running }, ct).ConfigureAwait(false)).ToList();
+        var byId = new Dictionary<string, WorkflowInstance>(running.Count, StringComparer.Ordinal);
+        foreach (var inst in running) byId[inst.Id] = inst;
+
+        var missingForEachChildren = CollectMissingForEachChildIds(byId);
+        if (missingForEachChildren.Count > 0)
+        {
+            var extras = await instances.FindManyAsync(
+                new WorkflowInstanceFilter { Ids = missingForEachChildren }, ct).ConfigureAwait(false);
+            foreach (var extra in extras) byId[extra.Id] = extra;
+        }
+
+        var pending = await fence.FindPendingClaimIdsAsync(byId.Keys, ct).ConfigureAwait(false);
+        return new RunningInstanceSnapshot(byId, pending);
+    }
+
+    internal static List<string> CollectMissingForEachChildIds(IReadOnlyDictionary<string, WorkflowInstance> byId)
+    {
+        HashSet<string>? missing = null;
+        foreach (var inst in byId.Values)
+        {
+            if (inst.Status != WorkflowStatus.Running || inst.WorkflowState?.Properties is null)
+                continue;
+            if (!inst.WorkflowState.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw))
+                continue;
+            DesktopStepDirective? dir;
+            try { dir = DesktopStepMailbox.Read(raw); }
+            catch (JsonException) { continue; }
+            if (dir is not { ForEachJson: not null, ChildInstanceIds: { Count: > 0 } childIds })
+                continue;
+            foreach (var cid in childIds)
+            {
+                if (!string.IsNullOrEmpty(cid) && !byId.ContainsKey(cid))
+                {
+                    missing ??= new HashSet<string>(StringComparer.Ordinal);
+                    missing.Add(cid);
+                }
+            }
+        }
+        return missing is null ? new List<string>() : missing.ToList();
+    }
 }
+
+/// <summary>
+/// Point-in-time read-only snapshot of running workflow instances (and any referenced finished
+/// <c>for_each</c> children) paired with the subset that currently hold a pending bookmark claim.
+/// </summary>
+public sealed record RunningInstanceSnapshot(
+    IReadOnlyDictionary<string, WorkflowInstance> InstancesById,
+    IReadOnlySet<string> PendingClaimIds);
 
 /// <summary>Ambient stack of active <see cref="RunClaimLease"/>s on the current async flow.</summary>
 public static class WorkflowRunClaimContext
@@ -216,6 +280,7 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly TimeProvider _time;
     private readonly Func<string, CancellationToken, Task<bool>>? _instanceExists;
+    private long _mutationVersion;
 
     public InMemoryRunClaimFence(
         TimeProvider? time = null,
@@ -250,19 +315,46 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         return Task.FromResult<IReadOnlySet<string>>(pending ?? (IReadOnlySet<string>)ImmutableHashSet<string>.Empty);
     }
 
-    public Task<IReadOnlySet<string>> GetPendingClaimIdsAsync(CancellationToken ct)
+    public async Task<RunningInstanceSnapshot> ReadRunningSnapshotAsync(
+        IWorkflowInstanceStore instances,
+        IWorkflowStateSerializer? serializer,
+        ICompressionCodecResolver? compressionResolver,
+        CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-        HashSet<string>? pending = null;
-        foreach (var (id, e) in _entries)
+        // Seqlock consistency for in-memory tests: if any claim started or cleared while reading
+        // the in-memory store, re-read so instances and pending claims reflect one consistent point.
+        for (var attempt = 0; attempt < 8; attempt++)
         {
-            if (!string.IsNullOrEmpty(e.ClaimedBookmarkId))
+            var versionBefore = Volatile.Read(ref _mutationVersion);
+            var running = (await instances.FindManyAsync(
+                new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running }, ct).ConfigureAwait(false)).ToList();
+            var byId = new Dictionary<string, WorkflowInstance>(running.Count, StringComparer.Ordinal);
+            foreach (var inst in running) byId[inst.Id] = inst;
+
+            var missingForEach = IRunClaimFence.CollectMissingForEachChildIds(byId);
+            if (missingForEach.Count > 0)
             {
-                pending ??= new HashSet<string>(StringComparer.Ordinal);
-                pending.Add(id);
+                var extras = await instances.FindManyAsync(
+                    new WorkflowInstanceFilter { Ids = missingForEach }, ct).ConfigureAwait(false);
+                foreach (var extra in extras) byId[extra.Id] = extra;
             }
+
+            HashSet<string>? pending = null;
+            foreach (var id in byId.Keys)
+            {
+                if (_entries.TryGetValue(id, out var e) && !string.IsNullOrEmpty(e.ClaimedBookmarkId))
+                {
+                    pending ??= new HashSet<string>(StringComparer.Ordinal);
+                    pending.Add(id);
+                }
+            }
+
+            if (Volatile.Read(ref _mutationVersion) == versionBefore)
+                return new RunningInstanceSnapshot(byId, pending ?? (IReadOnlySet<string>)ImmutableHashSet<string>.Empty);
         }
-        return Task.FromResult<IReadOnlySet<string>>(pending ?? (IReadOnlySet<string>)ImmutableHashSet<string>.Empty);
+
+        // Final consistent capture (never drop a pending claim).
+        return await IRunClaimFence.ReadRunningSnapshotFallbackAsync(this, instances, ct).ConfigureAwait(false);
     }
 
     public async Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
@@ -318,7 +410,10 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
             {
                 var next = current with { ClaimedBookmarkId = bookmarkId, ClaimedInputJson = inputJson, UpdatedAt = now };
                 if (_entries.TryUpdate(instanceId, next, current))
+                {
+                    Interlocked.Increment(ref _mutationVersion);
                     return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedFresh, inputJson);
+                }
                 continue;
             }
 
@@ -332,7 +427,10 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
             {
                 var next = current with { ClaimedBookmarkId = bookmarkId, ClaimedInputJson = inputJson, UpdatedAt = now };
                 if (_entries.TryUpdate(instanceId, next, current))
+                {
+                    Interlocked.Increment(ref _mutationVersion);
                     return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedUnclaimedRecovery, inputJson);
+                }
                 continue;
             }
 
@@ -348,7 +446,10 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         {
             var next = current with { ClaimedBookmarkId = null, ClaimedInputJson = null, UpdatedAt = now };
             if (_entries.TryUpdate(instanceId, next, current))
+            {
+                Interlocked.Increment(ref _mutationVersion);
                 break;
+            }
         }
         return Task.CompletedTask;
     }
@@ -426,7 +527,8 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _checkSql;
     private readonly string _lockCheckSql;
     private readonly string _findPendingSql;
-    private readonly string _getAllPendingSql;
+    private readonly string _snapshotRunningSql;
+    private readonly string _snapshotByIdsSql;
     private readonly string _pruneSql;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private volatile bool _initialized;
@@ -554,10 +656,29 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
               AND claimed_bookmark_id IS NOT NULL;
             """;
 
-        _getAllPendingSql = $"""
-            SELECT instance_id
-            FROM {_qualifiedTable}
-            WHERE claimed_bookmark_id IS NOT NULL;
+        // Point-in-time snapshot queries executed inside ONE REPEATABLE READ READ ONLY transaction:
+        // uses IX_WorkflowInstance_Status / PK_WorkflowInstances and joins tamma_brain_run_claims
+        // strictly by its PRIMARY KEY (instance_id), never scanning the full claims table.
+        _snapshotRunningSql = $"""
+            SELECT w."Id", w."DefinitionId", w."DefinitionVersionId", w."Version",
+                   w."ParentWorkflowInstanceId", w."CorrelationId", w."Name",
+                   w."Status", w."SubStatus", w."CreatedAt", w."UpdatedAt", w."FinishedAt",
+                   w."Data", w."DataCompressionAlgorithm",
+                   (c.claimed_bookmark_id IS NOT NULL) AS has_pending_claim
+            FROM {_instancesTable} w
+            LEFT JOIN {_qualifiedTable} c ON c.instance_id = w."Id"
+            WHERE w."Status" = 'Running';
+            """;
+
+        _snapshotByIdsSql = $"""
+            SELECT w."Id", w."DefinitionId", w."DefinitionVersionId", w."Version",
+                   w."ParentWorkflowInstanceId", w."CorrelationId", w."Name",
+                   w."Status", w."SubStatus", w."CreatedAt", w."UpdatedAt", w."FinishedAt",
+                   w."Data", w."DataCompressionAlgorithm",
+                   (c.claimed_bookmark_id IS NOT NULL) AS has_pending_claim
+            FROM {_instancesTable} w
+            LEFT JOIN {_qualifiedTable} c ON c.instance_id = w."Id"
+            WHERE w."Id" = ANY(@ids);
             """;
 
         _pruneSql = $"""
@@ -592,20 +713,128 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         return pending ?? (IReadOnlySet<string>)ImmutableHashSet<string>.Empty;
     }
 
-    public async Task<IReadOnlySet<string>> GetPendingClaimIdsAsync(CancellationToken ct)
+    internal string SnapshotRunningSql => _snapshotRunningSql;
+
+    public async Task<RunningInstanceSnapshot> ReadRunningSnapshotAsync(
+        IWorkflowInstanceStore instances,
+        IWorkflowStateSerializer? serializer,
+        ICompressionCodecResolver? compressionResolver,
+        CancellationToken ct)
     {
+        if (serializer is null)
+            return await IRunClaimFence.ReadRunningSnapshotFallbackAsync(this, instances, ct).ConfigureAwait(false);
+
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_getAllPendingSql, conn);
-        HashSet<string>? pending = null;
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct).ConfigureAwait(false);
+        await using (var ro = new NpgsqlCommand("SET TRANSACTION READ ONLY;", conn, tx))
+            await ro.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+        var byId = new Dictionary<string, WorkflowInstance>(StringComparer.Ordinal);
+        var pending = new HashSet<string>(StringComparer.Ordinal);
+
+        await ReadSnapshotRowsAsync(conn, tx, _snapshotRunningSql, null, serializer, compressionResolver, byId, pending, ct)
+            .ConfigureAwait(false);
+
+        var missingForEach = IRunClaimFence.CollectMissingForEachChildIds(byId);
+        if (missingForEach.Count > 0)
+        {
+            await ReadSnapshotRowsAsync(conn, tx, _snapshotByIdsSql, missingForEach.ToArray(), serializer, compressionResolver, byId, pending, ct)
+                .ConfigureAwait(false);
+        }
+
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        return new RunningInstanceSnapshot(byId, pending);
+    }
+
+    private static async Task ReadSnapshotRowsAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        string sql,
+        string[]? ids,
+        IWorkflowStateSerializer serializer,
+        ICompressionCodecResolver? compressionResolver,
+        Dictionary<string, WorkflowInstance> byId,
+        HashSet<string> pending,
+        CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(sql, conn, tx);
+        if (ids is not null)
+            cmd.Parameters.AddWithValue("ids", ids);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            pending ??= new HashSet<string>(StringComparer.Ordinal);
-            pending.Add(reader.GetString(0));
+            var id = reader.GetString(0);
+            var defId = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+            var defVerId = reader.IsDBNull(2) ? string.Empty : reader.GetString(2);
+            var version = reader.IsDBNull(3) ? 0 : reader.GetInt32(3);
+            var parentId = reader.IsDBNull(4) ? null : reader.GetString(4);
+            var correlationId = reader.IsDBNull(5) ? null : reader.GetString(5);
+            var name = reader.IsDBNull(6) ? null : reader.GetString(6);
+            var statusRaw = reader.IsDBNull(7) ? null : reader.GetString(7);
+            var subStatusRaw = reader.IsDBNull(8) ? null : reader.GetString(8);
+            var createdAt = reader.GetFieldValue<DateTimeOffset>(9);
+            var updatedAt = reader.GetFieldValue<DateTimeOffset>(10);
+            var finishedAt = reader.IsDBNull(11) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(11);
+            var data = reader.IsDBNull(12) ? null : reader.GetString(12);
+            var compression = reader.IsDBNull(13) ? null : reader.GetString(13);
+            var hasPending = !reader.IsDBNull(14) && reader.GetBoolean(14);
+
+            var status = Enum.TryParse<WorkflowStatus>(statusRaw, ignoreCase: true, out var parsedStatus)
+                ? parsedStatus : WorkflowStatus.Running;
+            var subStatus = Enum.TryParse<WorkflowSubStatus>(subStatusRaw, ignoreCase: true, out var parsedSub)
+                ? parsedSub : WorkflowSubStatus.Suspended;
+
+            WorkflowState state;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(data))
+                {
+                    var json = data;
+                    if (!string.IsNullOrWhiteSpace(compression)
+                        && !string.Equals(compression, "None", StringComparison.OrdinalIgnoreCase)
+                        && compressionResolver is not null)
+                    {
+                        var codec = compressionResolver.Resolve(compression);
+                        json = await codec.DecompressAsync(data, ct).ConfigureAwait(false);
+                    }
+                    state = serializer.Deserialize(json);
+                }
+                else
+                {
+                    state = new WorkflowState { Id = id, DefinitionId = defId, Status = status, SubStatus = subStatus };
+                }
+            }
+            catch (JsonException)
+            {
+                state = new WorkflowState { Id = id, DefinitionId = defId, Status = status, SubStatus = subStatus };
+            }
+
+            if (string.IsNullOrEmpty(state.Id)) state.Id = id;
+            state.Status = status;
+            state.SubStatus = subStatus;
+
+            byId[id] = new WorkflowInstance
+            {
+                Id = id,
+                DefinitionId = defId,
+                DefinitionVersionId = defVerId,
+                Version = version,
+                ParentWorkflowInstanceId = parentId,
+                CorrelationId = correlationId,
+                Name = name,
+                Status = status,
+                SubStatus = subStatus,
+                CreatedAt = createdAt,
+                UpdatedAt = updatedAt,
+                FinishedAt = finishedAt,
+                WorkflowState = state,
+            };
+
+            if (hasPending)
+                pending.Add(id);
         }
-        return pending ?? (IReadOnlySet<string>)ImmutableHashSet<string>.Empty;
     }
 
     public async Task EnsureSchemaAsync(CancellationToken ct = default)
