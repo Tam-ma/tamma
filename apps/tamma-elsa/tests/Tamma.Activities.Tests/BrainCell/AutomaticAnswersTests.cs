@@ -24,7 +24,7 @@ public class AutomaticAnswersTests
         new object[] { Coding, "escalation", "needs_debug", "", "retry abort", "retry", "retry" },
         new object[] { Coding, "escalation", "blocked", "", "retry abort", "retry", "" },
         new object[] { Coding, "escalation", "retries_exhausted", "", "retry abort", "", "" },
-        new object[] { Coding, "escalation", "same_result_after_answer", "", "retry abort", "", "" },
+        new object[] { Coding, "escalation", "same_result_after_answer", "", "retry abort", "retry", "" },
         new object[] { Coding, "escalation", "action_needs_approval", "", "retry abort", "", "" },
         new object[] { Coding, "action_approval", "action_denied", "commit", "approve retry abort", "", "" },
         new object[] { DesktopCyclePolicy.RootWorkflowId, "action_approval", "action_denied", "commit", "approve retry abort", "", "" },
@@ -42,7 +42,7 @@ public class AutomaticAnswersTests
         new object[] { Debug, "escalation", "evidence_missing", "", "retry abort", "", "" },
         new object[] { Debug, "escalation", "fix_rejected", "", "retry abort", "", "" },
         new object[] { Debug, "escalation", "fix_masks_symptom", "", "retry abort", "", "" },
-        new object[] { Debug, "escalation", "same_result_after_answer", "", "retry abort", "", "" },
+        new object[] { Debug, "escalation", "same_result_after_answer", "", "retry abort", "retry", "" },
         new object[] { Debug, "escalation", DesktopReviewProgress.StuckReason, "", "retry known_issue tech_debt abort", "retry", "" },
         new object[] { Debug, "escalation", DesktopReviewProgress.RoundCapReason, "", "retry known_issue tech_debt abort", "", "" },
         new object[] { Debug, "action_approval", DesktopReviewSettle.ReasonApproval, "review.settle.revise", "approve retry known_issue tech_debt abort", "retry", "" },
@@ -336,27 +336,46 @@ public class AutomaticAnswersTests
     {
         const string blocked = WaitForDesktopStepActivity.OutcomeBlocked, failed = WaitForDesktopStepActivity.OutcomeFailed, ok = WaitForDesktopStepActivity.OutcomeSucceeded;
 
+        // New rule (KeepCountsOnAutoRetry = true, POINT2.md / #913 Point 4): tied to the result, not the whole stage.
         var coding = DesktopCodingPolicy.Initial("""{"title":"t"}""", isChild: false, protocolVersion: "v2") with { Stage = DesktopCodingPolicy.Green };
         DesktopCodingState AnswerCoding(DesktopCodingState s, bool person) => DesktopCodingPolicy.ApplyHumanResponse(s, false, "retry", null,
             person ? DesktopLoopSettle.ByPerson : DesktopLoopSettle.ByOrchestrator, keepCounters: !person);
         coding = DesktopCodingPolicy.Advance(coding, blocked, null);
         coding.PendingWait!.AutomaticRound.Should().BeTrue();
         coding = AnswerCoding(coding, person: false);
-        // A step that fails in between is not a success.
-        coding = DesktopCodingPolicy.Advance(DesktopCodingPolicy.Advance(coding, failed, null), blocked, null);
-        coding.PendingWait!.AutomaticRound.Should().BeFalse();
+        // Same result again straight after automatic retry -> person's alone.
+        coding = DesktopCodingPolicy.Advance(coding, blocked, null);
+        coding.PendingWait!.AutomaticRound.Should().BeFalse("same blocked result right after automatic retry");
+        coding.PendingWait!.PersonOnly.Should().BeTrue();
+        // A person's retry starts over for the Orchestrator (1 automatic round on same_result_after_answer).
         coding = DesktopCodingPolicy.Advance(AnswerCoding(coding, person: true), blocked, null);
-        coding.PendingWait!.AutomaticRound.Should().BeFalse("no step succeeded since");
-        coding = DesktopCodingPolicy.Advance(AnswerCoding(coding, person: true) with { Stage = DesktopCodingPolicy.Design }, blocked, null);
-        coding.PendingWait!.AutomaticRound.Should().BeTrue("another stage has its own");
-        coding = DesktopCodingPolicy.Advance(AnswerCoding(coding, person: true), ok, """{"status":"succeeded"}""");
-        DesktopCodingPolicy.Advance(coding with { Stage = DesktopCodingPolicy.Green }, blocked, null).PendingWait!.AutomaticRound.Should().BeTrue("a step succeeded");
+        coding.PendingWait!.AutomaticRound.Should().BeTrue("person's retry resets the stage-wide block for marked_answers");
+        coding = AnswerCoding(coding, person: false);
+        // A different result (failed) in between starts it over too.
+        coding = DesktopCodingPolicy.Advance(DesktopCodingPolicy.Advance(coding, failed, null), blocked, null);
+        coding.PendingWait!.AutomaticRound.Should().BeTrue("a different result in between starts over");
+
+        // Legacy rule (KeepCountsOnAutoRetry = false): stage-wide AutoRetriedStages stays until a step succeeds.
+        var oldCoding = DesktopCodingPolicy.Initial("""{"title":"t"}""", isChild: false, protocolVersion: "v2", keepCountsOnAutoRetry: false) with { Stage = DesktopCodingPolicy.Green };
+        oldCoding = DesktopCodingPolicy.Advance(oldCoding, blocked, null);
+        oldCoding.PendingWait!.AutomaticRound.Should().BeTrue();
+        oldCoding = AnswerCoding(oldCoding, person: false);
+        oldCoding = DesktopCodingPolicy.Advance(DesktopCodingPolicy.Advance(oldCoding, failed, null), blocked, null);
+        oldCoding.PendingWait!.AutomaticRound.Should().BeFalse();
+        oldCoding = DesktopCodingPolicy.Advance(AnswerCoding(oldCoding, person: true), blocked, null);
+        oldCoding.PendingWait!.AutomaticRound.Should().BeFalse("legacy run keeps stage-wide block until a step succeeds");
+        oldCoding = DesktopCodingPolicy.Advance(AnswerCoding(oldCoding, person: true), ok, """{"status":"succeeded"}""");
+        DesktopCodingPolicy.Advance(oldCoding with { Stage = DesktopCodingPolicy.Green }, blocked, null).PendingWait!.AutomaticRound.Should().BeTrue("a step succeeded");
 
         var debug = DesktopDebugPolicy.Advance(DesktopDebugPolicy.Initial(), blocked, null);
         debug.PendingWait!.AutomaticRound.Should().BeTrue();
         debug = DesktopDebugPolicy.ApplyHumanResponse(debug, false, "retry", null, DesktopLoopSettle.ByOrchestrator, keepCounters: true);
         debug = DesktopDebugPolicy.Advance(debug, blocked, null);
         debug.PendingWait!.AutomaticRound.Should().BeFalse();
+        debug.PendingWait!.PersonOnly.Should().BeTrue();
+        // Person's retry resets AutoRetriedStages and SameResultAutoAnswered.
+        debug = DesktopDebugPolicy.Advance(DesktopDebugPolicy.ApplyHumanResponse(debug, false, "retry"), blocked, null);
+        debug.PendingWait!.AutomaticRound.Should().BeTrue("person's retry gives Orchestrator a fresh round");
         debug = DesktopDebugPolicy.Advance(DesktopDebugPolicy.ApplyHumanResponse(debug, false, "retry"), ok, """{"status":"succeeded"}""");
         DesktopDebugPolicy.Advance(debug with { PendingWait = null }, blocked, null).PendingWait!.AutomaticRound.Should().BeTrue("a step succeeded");
     }
