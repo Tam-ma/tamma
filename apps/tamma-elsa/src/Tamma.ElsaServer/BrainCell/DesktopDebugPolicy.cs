@@ -73,6 +73,10 @@ public sealed record DesktopDebugState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool KeepCountsOnAutoRetry { get; init; }
 
+    /// <summary>The result the Orchestrator already answered once (#910): if the exact same result returns again, only the person answers.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SameResultAutoAnswered { get; init; }
+
     /// <summary>What Tamma chose where nobody stated a preference. Never the person's answers.</summary>
     public IReadOnlyList<Assumption>? Assumptions { get; init; }
 
@@ -442,7 +446,8 @@ public static partial class DesktopDebugPolicy
         string? protocolVersion = null,
         int intakeRoundLimit = MaxIntakeRounds,
         int retryLimit = MaxRetries,
-        IReadOnlyList<Assumption>? assumptions = null, string? originalRequest = null, string? measuredFailureJson = null)
+        IReadOnlyList<Assumption>? assumptions = null, string? originalRequest = null, string? measuredFailureJson = null,
+        bool keepCountsOnAutoRetry = true)
         => new()
         {
             MeasuredFailure = measuredFailureJson is null ? null : BrainCellWire.Deserialize<MeasuredFailure>(measuredFailureJson),
@@ -451,7 +456,7 @@ public static partial class DesktopDebugPolicy
             Assumptions = assumptions,
             IntakeRoundLimit = Math.Clamp(intakeRoundLimit, 0, 10),
             RetryLimit = Math.Clamp(retryLimit, 0, 10),
-            KeepCountsOnAutoRetry = true,
+            KeepCountsOnAutoRetry = keepCountsOnAutoRetry,
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
@@ -898,7 +903,25 @@ public static partial class DesktopDebugPolicy
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
-            return AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
+        {
+            if (!s.KeepCountsOnAutoRetry)
+                return AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
+            var blockedResult = $"{s.Stage}|blocked";
+            var sameBlocked = s.AnsweredResultCode == blockedResult;
+            var tracked = next with
+            {
+                LastResultCode = blockedResult,
+                AnsweredResultCode = sameBlocked ? blockedResult : null,
+                SameResultAutoAnswered = s.SameResultAutoAnswered == blockedResult ? blockedResult : null,
+            };
+            var personOnly = sameBlocked && s.SameResultAutoAnswered == blockedResult;
+            var autoRound = !personOnly && !s.AutoRetriedStages.Contains(s.Stage);
+            return sameBlocked
+                ? AskWait(tracked, s.Stage, SameResultAfterAnswer,
+                    $"The {s.Stage} step is still blocked right after your answer. Fix what blocks it on this computer and continue, or stop?",
+                    personOnly: personOnly, automaticRound: autoRound)
+                : AskPerson(tracked, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
+        }
 
         var receipt = Read(receiptJson);
         // The step activity routes a succeeded receipt with review_approved / tests_passed /
@@ -1244,14 +1267,16 @@ public static partial class DesktopDebugPolicy
             },
         };
         var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
+        var remembered = s.PendingWait.ReasonCode is "step_failed" or "evidence_missing" or SameResultAfterAnswer
+                         || (s.KeepCountsOnAutoRetry && s.PendingWait.ReasonCode == "blocked")
+            ? s.LastResultCode : null;
         if (keep && c == ChoiceRetry)
             return cleared with
             {
                 IsRevision = true,
                 AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList(),
-                AnsweredResultCode = s.KeepCountsOnAutoRetry
-                                     && s.PendingWait.ReasonCode is "step_failed" or "evidence_missing" or SameResultAfterAnswer
-                    ? s.LastResultCode : null,
+                AnsweredResultCode = s.KeepCountsOnAutoRetry ? remembered : null,
+                SameResultAutoAnswered = s.KeepCountsOnAutoRetry ? remembered : null,
             };
         if (c == ChoiceRetry)
             // The person answered a "not done" question: the counters start over and the flow carries on.
@@ -1260,8 +1285,8 @@ public static partial class DesktopDebugPolicy
             {
                 IsRevision = true, Rehypothesized = false, FixRounds = 0,
                 Attempts = new Dictionary<string, int>(),
-                AnsweredResultCode = s.PendingWait.ReasonCode is "step_failed" or "evidence_missing" or SameResultAfterAnswer
-                    ? s.LastResultCode : null,
+                AnsweredResultCode = remembered,
+                SameResultAutoAnswered = null,
             };
         // A settle wait never offers retry, so this comes after the "not done" answer above.
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
@@ -1364,9 +1389,11 @@ public static partial class DesktopDebugPolicy
 
     /// <summary>The answered stage succeeded: its answered result is no longer remembered.</summary>
     private static DesktopDebugState ClearAnswered(DesktopDebugState s)
-        => s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal)
-            ? s with { AnsweredResultCode = null }
-            : s;
+        => s with
+        {
+            AnsweredResultCode = s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal) ? null : s.AnsweredResultCode,
+            SameResultAutoAnswered = s.SameResultAutoAnswered is { } sr && sr.StartsWith(s.Stage + "|", StringComparison.Ordinal) ? null : s.SameResultAutoAnswered,
+        };
 
     private static DesktopDebugState Retry(DesktopDebugState s, IReadOnlyList<string>? missing = null)
     {
@@ -1379,12 +1406,17 @@ public static partial class DesktopDebugPolicy
             Missing = missing ?? Array.Empty<string>(),
             LastResultCode = result,
             AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
+            SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
         };
         if (s.AnsweredResultCode == result)
-            return AskPerson(next, s.Stage, SameResultAfterAnswer,
+        {
+            var personOnly = s.SameResultAutoAnswered == result;
+            return AskWait(next, s.Stage, SameResultAfterAnswer,
                 missing is { Count: > 0 }
                     ? $"The {s.Stage} step came back the same right after your answer: it still does not report {string.Join(", ", missing)}. Add what you know on this computer and continue, or stop?"
-                    : $"The {s.Stage} step came back the same right after your answer: it still fails. Fix what stops it on this computer and continue, or stop?");
+                    : $"The {s.Stage} step came back the same right after your answer: it still fails. Fix what stops it on this computer and continue, or stop?",
+                personOnly: personOnly, automaticRound: s.KeepCountsOnAutoRetry ? !personOnly : null);
+        }
         return used <= s.RetryLimit
             ? next
             : AskPerson(next, s.Stage, missing is { Count: > 0 } ? "evidence_missing" : "step_failed",
@@ -1398,6 +1430,10 @@ public static partial class DesktopDebugPolicy
     /// <c>retry</c> carries on at <paramref name="resumeAt"/> with the counters starting over; only the person stops it.
     /// </summary>
     private static DesktopDebugState AskPerson(DesktopDebugState s, string resumeAt, string reason, string question)
+        => AskWait(s, resumeAt, reason, question);
+
+    private static DesktopDebugState AskWait(
+        DesktopDebugState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -1418,7 +1454,8 @@ public static partial class DesktopDebugPolicy
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = reason,
-                AutomaticRound = reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null,
+                AutomaticRound = automaticRound ?? (reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null),
+                PersonOnly = personOnly,
             },
         };
     }

@@ -46,7 +46,8 @@ public class DesktopRequirementsInitActivity : CodeActivity
             MaxRetries.GetOrDefault(context),
             DesktopAssumptions.OfIssue(context)?.Assumptions,
             UntilAnswered.GetOrDefault(context),
-            MaxChangeRounds.GetOrDefault(context));
+            MaxChangeRounds.GetOrDefault(context),
+            keepCountsOnAutoRetry: AutomaticAnswers.KeepCountsOnAutoRetry(context));
         RequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);

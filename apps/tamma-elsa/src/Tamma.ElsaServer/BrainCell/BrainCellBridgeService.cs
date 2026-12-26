@@ -197,8 +197,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropCallCapabilities = "Tamma:BrainCell:LocalFlows";
     /// <summary>Set when the client declared <see cref="BrainCellCapabilities.MarkedAnswers"/>.</summary>
     public const string PropMarkedAnswers = "Tamma:BrainCell:MarkedAnswers";
-    /// <summary>Set on runs started with #910 rules: automatic retries keep counts and <c>same_result_after_answer</c> is person-only in coding/debug/requirements/triage.</summary>
-    public const string PropKeepCountsOnAutoRetry = "Tamma:BrainCell:KeepCountsOnAutoRetry";
+    /// <summary>Set on runs started with #910 rules: automatic retries keep counts and same-result rules apply across all coded flows. Absent on old runs; <c>"false"</c> on children of old parents.</summary>
+    public const string PropKeepCountsOnAutoRetry = DesktopStepMailbox.KeepCountsOnAutoRetryProperty;
     /// <summary><c>"true"</c> while the client can dispute refusals; <c>"false"</c> once it stopped declaring it.</summary>
     public const string PropRefusalDispute = "Tamma:BrainCell:RefusalDispute";
     /// <summary>
@@ -1196,8 +1196,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "accept_requires_user");
 
             var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
-            if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode,
-                    strictSameResult: PropString(state, PropKeepCountsOnAutoRetry) == "true") && request.AnsweredBy != AnsweredBy.User)
+            if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode) && request.AnsweredBy != AnsweredBy.User)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             // Once the Orchestrator handed a question over, only the person answers it. An older client says "auto", so it can say "user".
             if (!isCatalog && request.AnsweredBy != AnsweredBy.User && PropString(state, AutomaticAnswers.HandedOverProperty) == "true")
@@ -2452,7 +2451,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             throw new InvalidOperationException($"the flow starts {definitionId} but does not list it in requires.flows");
         var childFlow = new Dictionary<string, object> { [DesktopStepMailbox.FlowIdProperty] = definitionId };
         if (PropString(parentState, PropMarkedAnswers) is { } marked) childFlow[PropMarkedAnswers] = marked;
-        if (PropString(parentState, PropKeepCountsOnAutoRetry) is { } keepCounts) childFlow[PropKeepCountsOnAutoRetry] = keepCounts;
+        // Parent and child always agree on one saved #910 rule: an old parent (missing property) explicitly marks its child "false".
+        childFlow[PropKeepCountsOnAutoRetry] = PropString(parentState, PropKeepCountsOnAutoRetry) == "true" ? "true" : "false";
         if (PropString(parentState, PropRefusalDispute) == "true")
         {
             childInput[DesktopStepMailbox.InputRefusalDisputeSupported] = true;

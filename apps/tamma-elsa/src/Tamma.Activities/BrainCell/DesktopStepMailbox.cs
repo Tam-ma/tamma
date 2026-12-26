@@ -56,6 +56,13 @@ public static class DesktopStepMailbox
     /// </summary>
     public const string StepWaitProperty = "Tamma:BrainCell:StepWait";
 
+    /// <summary>
+    /// Saved run-level rule (#910): <c>"true"</c> for runs started with the new automatic-retry and same-result rules,
+    /// <c>"false"</c> for children spawned by an old parent, absent for runs that started before this change.
+    /// Both the bridge and every Init activity read this one saved rule.
+    /// </summary>
+    public const string KeepCountsOnAutoRetryProperty = "Tamma:BrainCell:KeepCountsOnAutoRetry";
+
     /// <summary>Workflow input: the validated wire <c>run_context</c> JSON (absent when the start named none).</summary>
     public const string InputRunContext = "runContextJson";
 

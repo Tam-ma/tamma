@@ -37,7 +37,8 @@ public class DesktopTriageInitActivity : CodeActivity
             : BrainCellWire.ProtocolVersion;
 
         var initial = DesktopTriagePolicy.Initial(issueJson, protocolVersion,
-            MaxSteps.GetOrDefault(context), MaxReviewRounds.GetOrDefault(context), MaxRetries.GetOrDefault(context));
+            MaxSteps.GetOrDefault(context), MaxReviewRounds.GetOrDefault(context), MaxRetries.GetOrDefault(context),
+            keepCountsOnAutoRetry: AutomaticAnswers.KeepCountsOnAutoRetry(context));
         TriageStateJson.Set(context, DesktopTriagePolicy.Serialize(initial));
 
         RunContextRules.RecordStart(context, initial.Stage);
@@ -74,6 +75,7 @@ public class DesktopTriagePrepareStepActivity : Activity
     {
         var state = DesktopTriagePolicy.Deserialize(TriageStateJson.Get(context));
         StageId.Set(context, state.Stage);
+        AutomaticAnswers.SetOnWait(context, state.PendingWait);
         WaitPurposes.SetOnWait(context, state.PendingWait?.Purpose);
 
         if (state.IsTerminal)
