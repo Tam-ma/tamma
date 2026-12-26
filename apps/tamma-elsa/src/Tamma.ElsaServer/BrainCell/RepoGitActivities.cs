@@ -65,6 +65,7 @@ public class RepoGitPrepareStepActivity : Activity
     {
         var s = RepoGitPolicy.Deserialize(RepoGitStateJson.Get(context));
         StageId.Set(context, s.Step);
+        StageOutputs.ClearStepRequestsActionOutcome(context);
         WaitPurposes.SetOnWait(context, s is { IsTerminal: false, Step: RepoGitPolicy.Approve } ? WaitPurposes.Approval : null);
         if (s.IsTerminal)
         {
@@ -78,7 +79,10 @@ public class RepoGitPrepareStepActivity : Activity
             await context.CompleteActivityWithOutcomesAsync(OutcomeApprove);
             return;
         }
-        StepJson.Set(context, RepoGitPolicy.StepJsonFor(s));
+        var stepJson = RepoGitPolicy.StepJsonFor(s);
+        StepJson.Set(context, stepJson);
+        if (!string.IsNullOrWhiteSpace(stepJson))
+            StageOutputs.SetStepRequestsActionOutcome(context, s.Step, RepoGitPolicy.OutputsOf(s.Step));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }
