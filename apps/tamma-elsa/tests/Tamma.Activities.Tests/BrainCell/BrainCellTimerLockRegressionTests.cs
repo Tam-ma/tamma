@@ -134,8 +134,7 @@ public class BrainCellTimerLockRegressionTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
 
-        await using var sp = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(sp);
+        await using var sp = await ElsaRuntimeHarness.StartHostAsync(services);
 
         await SampleFlowCell.SeedAsync(sp);
 
@@ -404,8 +403,7 @@ public class BrainCellTimerLockRegressionTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
 
-        await using var sp = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(sp);
+        await using var sp = await ElsaRuntimeHarness.StartHostAsync(services);
         await SampleFlowCell.SeedAsync(sp, SampleFlowCell.Flows.Concat([flow]).ToArray());
 
         var caller = new InternalCaller
@@ -618,4 +616,65 @@ public class BrainCellTimerLockRegressionTests
         }
     }
 #pragma warning restore CS0618
+
+    [Test]
+    public async Task TestHost_Disposal_CancelsScheduledTimersAndWaitsForInFlightCallbacks()
+    {
+        IServiceCollection services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.UseScheduling();
+        });
+
+        var host = await ElsaRuntimeHarness.StartHostAsync(services);
+        var scheduler = host.GetRequiredService<Elsa.Scheduling.IScheduler>();
+
+        var futureFired = 0;
+        var inflightStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowInflightFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scopeCreatedWhileDraining = false;
+
+        await scheduler.ScheduleAsync(
+            "pending-future",
+            new CallbackTask(_ =>
+            {
+                Interlocked.Increment(ref futureFired);
+                return ValueTask.CompletedTask;
+            }),
+            new Elsa.Scheduling.Schedules.SpecificInstantSchedule(DateTimeOffset.UtcNow.AddSeconds(30)),
+            CancellationToken.None);
+
+        await scheduler.ScheduleAsync(
+            "running-now",
+            new CallbackTask(async ctx =>
+            {
+                inflightStarted.TrySetResult();
+                await allowInflightFinish.Task.ConfigureAwait(false);
+                using var scope = ctx.ServiceProvider.CreateScope();
+                scopeCreatedWhileDraining = scope.ServiceProvider is not null;
+            }),
+            new Elsa.Scheduling.Schedules.SpecificInstantSchedule(DateTimeOffset.UtcNow.AddMilliseconds(20)),
+            CancellationToken.None);
+
+        await inflightStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var disposeTask = host.DisposeAsync().AsTask();
+        disposeTask.IsCompleted.Should().BeFalse("disposal must wait for an already-running timer callback before disposing the provider");
+
+        allowInflightFinish.TrySetResult();
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        scopeCreatedWhileDraining.Should().BeTrue("provider must stay live until the in-flight callback finishes");
+        Volatile.Read(ref futureFired).Should().Be(0, "pending timers must be cancelled on host disposal");
+        FluentActions.Invoking(() => host.CreateScope()).Should().Throw<ObjectDisposedException>();
+    }
+
+    private sealed class CallbackTask(Func<Elsa.Scheduling.TaskExecutionContext, ValueTask> run) : Elsa.Scheduling.ITask
+    {
+        public ValueTask ExecuteAsync(Elsa.Scheduling.TaskExecutionContext context) => run(context);
+    }
 }

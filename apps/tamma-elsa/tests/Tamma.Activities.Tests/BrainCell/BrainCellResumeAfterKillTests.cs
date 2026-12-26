@@ -1292,7 +1292,7 @@ public class BrainCellResumeAfterKillTests
     public async Task Seat_eraser_and_retention_take_claims_keep_tombstones_and_skip_unknown_ids()
     {
         var clock = new MutableClock(DateTimeOffset.UtcNow);
-        ServiceProvider? providerRef = null;
+        IServiceProvider? providerRef = null;
         var fence = new InMemoryRunClaimFence(clock, async (id, ct) =>
         {
             using var scope = providerRef!.CreateScope();
@@ -1368,7 +1368,7 @@ public class BrainCellResumeAfterKillTests
     public async Task Eraser_and_retention_pass_claim_into_BulkDelete_and_fail_when_another_writer_bumps_claim()
     {
         var clock = new MutableClock(DateTimeOffset.UtcNow);
-        ServiceProvider? providerRef = null;
+        IServiceProvider? providerRef = null;
         var fence = new InMemoryRunClaimFence(clock, async (id, ct) =>
         {
             using var scope = providerRef!.CreateScope();
@@ -5829,7 +5829,7 @@ public class BrainCellResumeAfterKillTests
         LintPassed = lintPassed,
     };
 
-    private static async Task<List<DesktopRunEvent>> EventsOfSpAsync(ServiceProvider sp, string instanceId)
+    private static async Task<List<DesktopRunEvent>> EventsOfSpAsync(IServiceProvider sp, string instanceId)
     {
         using var scope = sp.CreateScope();
         var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
@@ -5837,7 +5837,7 @@ public class BrainCellResumeAfterKillTests
         return DesktopEventLedger.ReadEvents(inst.WorkflowState);
     }
 
-    private static async Task<ServiceProvider> BuildCodedCellAsync(
+    private static async Task<ElsaRuntimeHarness.Host> BuildCodedCellAsync(
         Action<IServiceCollection>? customize = null, bool enableEventPersistence = false,
         Func<IWorkflowRuntime, IWorkflowRuntime>? wrapInnerRuntime = null)
     {
@@ -5867,8 +5867,7 @@ public class BrainCellResumeAfterKillTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         customize?.Invoke(services);
-        var sp = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(sp);
+        var sp = await ElsaRuntimeHarness.StartHostAsync(services);
         await SampleFlowCell.SeedAsync(sp);
         return sp;
     }

@@ -84,7 +84,7 @@ public class BrainCellParkedRunRuleTests
 [Category(ElsaRuntimeHarness.Category)]
 public class BrainCellParkedRunExecutionTests(CellPool pool)
 {
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
     private MutableClock _clock = null!;
     private static readonly TimeSpan PastDeadline = TimeSpan.FromHours(BrainCellOptions.DefaultParkedRunHours + 1);
     private static readonly TimeSpan BeforeDeadline = TimeSpan.FromHours(BrainCellOptions.DefaultParkedRunHours - 1);
@@ -114,8 +114,7 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
 
         await SampleFlowCell.SeedAsync(_provider);
     }

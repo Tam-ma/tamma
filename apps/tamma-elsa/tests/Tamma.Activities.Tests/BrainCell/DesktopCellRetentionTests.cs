@@ -220,7 +220,7 @@ public class DesktopRunRetentionTests
 [Category(ElsaRuntimeHarness.Category)]
 public class DesktopCellRetentionExecutionTests
 {
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
     private MutableClock _clock = null!;
 
     [SetUp]
@@ -249,8 +249,7 @@ public class DesktopCellRetentionExecutionTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddSingleton<DesktopCellRetentionMetrics>();
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
 
         await SampleFlowCell.SeedAsync(_provider);
     }

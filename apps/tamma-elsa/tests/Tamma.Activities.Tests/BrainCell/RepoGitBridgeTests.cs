@@ -23,7 +23,7 @@ public class RepoGitBridgeTests
 {
     private const string Tenant = "tenant-a";
     private const string Seat = "seat-1";
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
 
     [SetUp]
     public async Task SetUp()
@@ -48,8 +48,7 @@ public class RepoGitBridgeTests
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
         await SampleFlowCell.SeedAsync(_provider);
     }
 

@@ -231,7 +231,7 @@ public class RealKillFlowValidationTests
             expectedResumes: resumes);
     }
 
-    private static async Task<ServiceProvider> BuildInMemoryCellAsync()
+    private static async Task<ElsaRuntimeHarness.Host> BuildInMemoryCellAsync()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -261,8 +261,7 @@ public class RealKillFlowValidationTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
 
-        var sp = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(sp);
+        var sp = await ElsaRuntimeHarness.StartHostAsync(services);
         var seeder = new WorkflowSeeder(
             sp.GetRequiredService<IServiceScopeFactory>(),
             new ConfigurationBuilder().Build(),

@@ -38,7 +38,7 @@ public class DesktopCodingDisputeBridgeTests
     private static readonly string Evidence = new('e', 64);
     private static readonly List<string> Capable = new() { BrainCellCapabilities.RefusalDispute, BrainCellCapabilities.RedTestsEdited };
     private static readonly List<string> Older = new() { BrainCellCapabilities.RedTestsEdited };
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
 
     private sealed class MovedTime : TimeProvider
     {
@@ -75,8 +75,7 @@ public class DesktopCodingDisputeBridgeTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddSingleton<IRunClaimFence>(_fence = new InMemoryRunClaimFence());
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
 
         await SeedAsync(CodingWithRoutes(Routes));
     }

@@ -177,7 +177,7 @@ public class DesktopDirectionByHashBridgeTests
     private const string ValidRootCauseDoc = "root cause document sha256:" + ValidHex;
     private const string RedSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
 
     private static readonly InternalCaller Caller = new()
     {
@@ -211,8 +211,7 @@ public class DesktopDirectionByHashBridgeTests
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
         await SampleFlowCell.SeedAsync(_provider);
     }
 
