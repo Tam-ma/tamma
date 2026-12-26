@@ -127,8 +127,8 @@
   color: var(--twv-text-soft, #d4d4d8);
   font-size: 11px;
   line-height: 18px;
-  text-align: center;
-  white-space: nowrap;
+  text-align: start;
+  white-space: pre;
   overflow: hidden;
   pointer-events: all;
   cursor: pointer;

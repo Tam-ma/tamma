@@ -246,6 +246,15 @@ describe('layoutWorkflow', () => {
     expect(await faultsOfAll([fan])).toEqual([]);
   });
 
+  it('gives the names of several routes a row each before it cuts one', async () => {
+    const two = flow('two', [step('a'), step('b'), step('c')], [['a', 'b', 'not answered'], ['a', 'b', 'earlier answer unusable'], ['b', 'c', 'yes'], ['b', 'c', 'no']]);
+    for (const compact of [false, true]) {
+      const { edges } = await layoutWorkflow(two, engine, { compact });
+      expect(edges.map((e) => [e.labelText, e.labelBox?.height])).toEqual([['not answered,\nearlier answer unusable', 36], ['yes, no', 18]]);
+    }
+    expect(await faultsOfAll([two])).toEqual([]);
+  });
+
   it('makes the boxes narrower when the map would be wider than a page', async () => {
     const roles = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((r) => `reviewer with the role ${r}`);
     const wide = flow('panel', [step('start'), ...roles.map((r) => step(r)), step('end')], roles.flatMap((r): [string, string, string][] => [['start', r, 'go'], [r, 'end', 'done']]));

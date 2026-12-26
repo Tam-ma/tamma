@@ -403,7 +403,7 @@ describe('Fix 6 (jsdom): StationDetailPopup focus-in, focus trap, and Escape foc
     }
 
     render(<Harness />);
-    const alphaBtn = await screen.findByRole('button', { name: 'Alpha (Activity)' });
+    const alphaBtn = await screen.findByRole('button', { name: 'Alpha (Step)' });
     alphaBtn.focus();
     await user.keyboard('{Enter}');
 
@@ -708,7 +708,7 @@ describe('Steps and routes in both viewers', () => {
     const onStepChange = vi.fn();
     const view = (stepId?: string) => <WorkflowViewer metadata={[makeTestWorkflow()]} {...(stepId !== undefined ? { stepId } : {})} onStepChange={onStepChange} />;
     const { rerender } = render(view());
-    const button = await screen.findByRole('button', { name: 'Alpha (Activity)' });
+    const button = await screen.findByRole('button', { name: 'Alpha (Step)' });
     for (const key of ['{Enter}', ' ']) {
       button.focus();
       await user.keyboard(key);

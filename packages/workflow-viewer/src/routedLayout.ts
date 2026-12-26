@@ -50,7 +50,7 @@ export interface RoutedEdge {
   from: string;
   to: string;
   label?: string;
-  /** Label as drawn (long labels are cut). */
+  /** Label as drawn: long labels are cut; several routes that don't fit side by side stand on a row each. */
   labelText?: string;
   labelBox?: RoutedBox;
   routes?: GroupedRoute[];
@@ -197,6 +197,15 @@ function cut(text: string, max: number): string {
   return chars.length <= max ? text : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
 }
 
+const cutRows = (text: string, max: number): string => text.split('\n').map((row) => cut(row, max)).join('\n');
+
+/** The words on a line. The names of several routes get a row each before any of them is cut. */
+function drawnLabel(group: RouteGroup, max: number): string {
+  const names = [...new Set((group.routes ?? []).map((r) => r.label ?? ''))].filter((l) => l !== '');
+  const several = names.length > 1 && group.label === names.join(', ') && [...group.label].length > max;
+  return cutRows(several ? names.join(',\n') : group.label!, max);
+}
+
 /** A small, stable fingerprint, so that stored positions are only used for the flow they were made for. */
 export function layoutKey(workflow: WorkflowMetadata): string {
   const text = JSON.stringify([
@@ -231,7 +240,7 @@ export interface RouteGroup {
   edges: number[];
 }
 
-/** One line per (from, to) pair; every single route stays in `routes`. */
+/** One line per (from, to) pair; every single route stays in `routes`. Up to three are named; more are counted. */
 export function groupRoutes(edges: WorkflowEdge[], ids: ReadonlySet<string>, wanted: (e: WorkflowEdge) => boolean = () => true, words: ReadonlyMap<string, string> = new Map()): RouteGroup[] {
   const groups = new Map<string, { from: string; to: string; items: { label?: string; index: number }[] }>();
   edges.forEach((e, index) => {
@@ -254,7 +263,7 @@ export function groupRoutes(edges: WorkflowEdge[], ids: ReadonlySet<string>, wan
       from,
       to,
       edges: places,
-      label: words.get(`${from}\u0000${to}`) ?? (items.length <= 3 && distinct.length > 0 && joined.length <= 36 ? joined : `${items.length} routes`),
+      label: words.get(`${from}\u0000${to}`) ?? (items.length <= 3 && distinct.length > 0 ? joined : `${items.length} routes`),
       routes: items.map((i) => (i.label !== undefined ? { index: i.index, label: i.label } : { index: i.index })),
     };
   });
@@ -490,7 +499,7 @@ export function prepareLayout(workflow: WorkflowMetadata, options: RoutedLayoutO
 
   const edges = lines.map((g) => ({
     ...g,
-    ...(g.label !== undefined && g.label !== '' && !repeats(g.label, byId.get(g.to)!.name) ? { labelText: cut(g.label, size.labelMax) } : {}),
+    ...(g.label !== undefined && g.label !== '' && !repeats(g.label, byId.get(g.to)!.name) ? { labelText: drawnLabel(g, size.labelMax) } : {}),
     back: at.get(g.to)! <= at.get(g.from)!,
     main: way.has(`${g.from}\u0000${g.to}`),
   }));
@@ -510,7 +519,7 @@ export function prepareLayout(workflow: WorkflowMetadata, options: RoutedLayoutO
       sources: [e.from],
       targets: [e.to],
       ...(e.labelText !== undefined
-        ? { labels: [{ text: e.labelText, width: labelWidth(e.labelText), height: LABEL_HEIGHT, layoutOptions: { 'elk.edgeLabels.placement': ownPlace.has(e.id) ? 'CENTER' : 'TAIL' } }] }
+        ? { labels: [{ text: e.labelText, width: labelWidth(e.labelText), height: labelHeight(e.labelText), layoutOptions: { 'elk.edgeLabels.placement': ownPlace.has(e.id) ? 'CENTER' : 'TAIL' } }] }
         : {}),
       layoutOptions: {
         'elk.layered.priority.straightness': e.main ? '50' : '1',
@@ -531,7 +540,8 @@ function tidy(points: RoutedPoint[]): RoutedPoint[] {
   });
 }
 
-const labelWidth = (text: string): number => Math.ceil(textWidth(text, LABEL_FONT)) + 10;
+const labelWidth = (text: string): number => Math.ceil(Math.max(...text.split('\n').map((row) => textWidth(row, LABEL_FONT)))) + 10;
+const labelHeight = (text: string): number => text.split('\n').length * LABEL_HEIGHT;
 const round = (n: number): number => Math.round(n * 10) / 10;
 
 const touches = (p: RoutedBox, q: RoutedBox, gap: number): boolean =>
@@ -589,7 +599,7 @@ function placeLabels(nodes: RoutedNode[], edges: RoutedEdge[]): string[] {
       return undefined;
     };
     // A shorter text at the start of the line is better than the whole one far from it.
-    const texts = [edge.labelText!, ...[18, 12, 8].map((max) => cut(edge.labelText!, max))];
+    const texts = [edge.labelText!, ...[18, 12, 8].map((max) => cutRows(edge.labelText!, max))];
     const spot = texts
       .flatMap((text) => [clear, free].map((good) => () => ({ text, box: find(labelWidth(text), good, true) })))
       .concat(() => ({ text: texts[0]!, box: find(labelWidth(texts[0]!), free, false) }))

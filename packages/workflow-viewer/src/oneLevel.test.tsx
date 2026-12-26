@@ -208,7 +208,7 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     const all = kitchen();
     const onOpen = vi.fn();
     render(<Page all={all} onOpen={onOpen} />);
-    const cook = await screen.findByRole('button', { name: 'Cook the soup (Sub-workflow, 3 steps)' });
+    const cook = await screen.findByRole('button', { name: 'Cook the soup (Opens a flow, 3 steps)' });
     cook.focus();
     fireEvent.click(cook);
     expect(document.activeElement?.textContent).toBe('Flow soup-cook');
