@@ -349,9 +349,12 @@ public sealed class BrainCellWorkflowRestarter(
 
         if (notifyParent is { } parent && stimulusSender is not null)
         {
+            // Matches Elsa 3.11.3's internal DispatchWorkflow.ChildWorkflowSubStatusInputKey so
+            // DispatchWorkflow strips it before exposing parent.Output as Result and sees Faulted.
+            const string childSubStatusKey = "Elsa:DispatchWorkflow:ChildWorkflowSubStatus";
             var resumeInput = new Dictionary<string, object>(parent.Output)
             {
-                [DispatchWorkflow.ChildWorkflowSubStatusInputKey] = WorkflowSubStatus.Faulted,
+                [childSubStatusKey] = WorkflowSubStatus.Faulted,
             };
             await stimulusSender.SendAsync<DispatchWorkflow>(
                 new DispatchWorkflowBookmark(workflowInstanceId),
