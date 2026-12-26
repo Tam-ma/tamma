@@ -977,11 +977,13 @@ public class SeatErasurePostgresTests
                     await conn.OpenAsync();
                     foreach (var (table, whereCol) in tableCols)
                     {
-                        using var reader = await conn.BeginTextExportAsync(
-                            $"""COPY (SELECT * FROM "Elsa"."{table}" WHERE "{whereCol}" = '{instId}' LIMIT 1) TO STDOUT""");
-                        var line = await reader.ReadToEndAsync();
-                        line.Should().NotBeNullOrWhiteSpace($"table {table} must have a row before erase");
-                        exportedTsv[table] = line;
+                        using (var reader = await conn.BeginTextExportAsync(
+                            $"""COPY (SELECT * FROM "Elsa"."{table}" WHERE "{whereCol}" = '{instId}' LIMIT 1) TO STDOUT"""))
+                        {
+                            var line = await reader.ReadToEndAsync();
+                            line.Should().NotBeNullOrWhiteSpace($"table {table} must have a row before erase");
+                            exportedTsv[table] = line;
+                        }
 
                         var rowJson = (string)(await BrainCellPostgresTests.ScalarAsync(conn,
                             $"""SELECT to_jsonb(t)::text FROM "Elsa"."{table}" t WHERE t."{whereCol}" = @id LIMIT 1;""", ("id", instId)))!;
