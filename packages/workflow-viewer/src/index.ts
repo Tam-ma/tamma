@@ -18,10 +18,10 @@ export { WorkflowMap } from './WorkflowMap';
 export type { WorkflowMapProps } from './WorkflowMap';
 export { StationDetailPopup } from './StationDetailPopup';
 export type { StationDetailPopupProps } from './StationDetailPopup';
-export { buildGraph } from './layout';
-export type { LaidOutGraph } from './layout';
-export { buildMapLayout } from './mapLayout';
-export type { MapLayout, MapStation, MapRail } from './mapLayout';
+export { hasFailureRoutes, layoutKey, layoutWorkflow } from './routedLayout';
+export type { LayoutEngine, LayoutName, RoutedLayout, RoutedLayoutOptions } from './routedLayout';
+export { checkLayout } from './layoutChecks';
+export type { LayoutReport } from './layoutChecks';
 export { KIND_DESCRIPTORS, KIND_ORDER, kindOf } from './kinds';
 export type { KindDescriptor } from './kinds';
 export {
@@ -46,6 +46,9 @@ export type {
   WorkflowMetadata,
   WorkflowNode,
   WorkflowEdge,
+  WorkflowStage,
+  WorkflowStageGroup,
+  WorkflowStageLink,
   GroupedRoute,
   WorkflowPort,
   WorkflowApiDetail,

@@ -255,7 +255,7 @@ describe('Fix 3 & Fix 5 (jsdom): Keyboard, screen reader, focus trap, and full d
 
     render(<WorkflowMap metadata={dataset} workflowId={wf.id} />);
 
-    const multiRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    const multiRoute = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
     const singleRoute = screen.getByRole('button', { name: 'Route from Beta to Gamma: Done' });
 
     // Neither route may sit inside aria-hidden.
@@ -325,7 +325,7 @@ describe('Fix 3 & Fix 5 (jsdom): Keyboard, screen reader, focus trap, and full d
 
     render(<WorkflowViewer metadata={dataset} workflowId={wf.id} />);
 
-    const multiRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    const multiRoute = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
     const singleRoute = screen.getByRole('button', { name: 'Route from Beta to Gamma: Done' });
 
     expect(hasAriaHiddenAncestor(multiRoute)).toBe(false);
@@ -403,7 +403,7 @@ describe('Fix 6 (jsdom): StationDetailPopup focus-in, focus trap, and Escape foc
     }
 
     render(<Harness />);
-    const alphaBtn = screen.getByRole('button', { name: 'Alpha (Activity)' });
+    const alphaBtn = await screen.findByRole('button', { name: 'Alpha (Activity)' });
     alphaBtn.focus();
     await user.keyboard('{Enter}');
 
@@ -456,7 +456,7 @@ describe('Re-review Fix 5 (jsdom): Controlled router selection (?step=Alpha) kee
     render(<WikiStyleParent />);
     expect(screen.getByTestId('step-param').textContent).toBe('Alpha');
 
-    const routeBtn = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    const routeBtn = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
     routeBtn.focus();
     await user.keyboard('{Enter}');
 
@@ -489,7 +489,7 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
     }
 
     render(<MapHarness />);
-    const routeBtn = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    const routeBtn = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
     routeBtn.focus();
     await user.keyboard('{Enter}');
 
@@ -526,7 +526,7 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
     }
 
     render(<ViewerHarness />);
-    const routeBtn = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    const routeBtn = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
     routeBtn.focus();
     await user.keyboard('{Enter}');
 
@@ -577,7 +577,7 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
     }
 
     const { unmount } = render(<MapReorderHarness />);
-    const mapRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    const mapRoute = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
     mapRoute.focus();
     await user.keyboard('{Enter}');
     expect(screen.getByRole('dialog')).toBeTruthy();
@@ -586,7 +586,7 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
     fireEvent.click(screen.getByRole('button', { name: 'Reorder' }));
     expect(screen.getByRole('dialog')).toBeTruthy();
     await user.keyboard('{Escape}');
-    const redrawnMapRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    const redrawnMapRoute = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
     expect(document.activeElement).toBe(redrawnMapRoute);
 
     // Re-open, then remove the route while popup is open -> Escape focuses the viewer region, NOT body!
@@ -614,7 +614,7 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
     }
 
     render(<ViewerReorderHarness />);
-    const viewerRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    const viewerRoute = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
     viewerRoute.focus();
     await user.keyboard('{Enter}');
     expect(screen.getByRole('dialog')).toBeTruthy();
@@ -622,7 +622,7 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
     fireEvent.click(screen.getByRole('button', { name: 'Reorder' }));
     expect(screen.getByRole('dialog')).toBeTruthy();
     await user.keyboard('{Escape}');
-    const redrawnViewerRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    const redrawnViewerRoute = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
     expect(document.activeElement).toBe(redrawnViewerRoute);
 
     await user.keyboard('{Enter}');
@@ -656,7 +656,7 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
     }
 
     const { unmount } = render(<MapDisappearHarness />);
-    const mapRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    const mapRoute = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
     mapRoute.focus();
     await user.keyboard('{Enter}');
     expect(screen.getByRole('dialog')).toBeTruthy();
@@ -686,7 +686,7 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
     }
 
     render(<ViewerDisappearHarness />);
-    const viewerRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    const viewerRoute = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
     viewerRoute.focus();
     await user.keyboard('{Enter}');
     expect(screen.getByRole('dialog')).toBeTruthy();

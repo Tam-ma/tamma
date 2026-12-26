@@ -1,45 +1,57 @@
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react';
 import { kindOf } from './kinds';
+import { RouteMarkers } from './RouteMarkers';
+import type { RoutedNode } from './routedLayout';
 import type { WorkflowNode } from './types';
 
 export interface WorkflowNodeData extends Record<string, unknown> {
   node: WorkflowNode;
+  box: RoutedNode;
+  names: ReadonlyMap<string, string>;
+  onOpenRoute: (from: string, to: string, trigger: Element) => void;
+  /** Selected, or at the other end of a highlighted line. */
+  hot?: boolean;
 }
 
 export type WorkflowFlowNode = Node<WorkflowNodeData, 'workflowNode'>;
 
 /**
- * A single kind-coded workflow node. Color and icon come from the node's
- * `kind`; a small badge marks sub-workflow links and api-call nodes so the
- * graph reads at a glance.
+ * One step on the map. The icon shows its kind; the outline stays neutral, so that
+ * colour on the map only means "goes back". Routes to and from the shared recovery
+ * step stand in the box as text.
  */
 export function WorkflowNodeView({ data, selected }: NodeProps<WorkflowFlowNode>) {
-  const node = data.node;
+  const { node, box } = data;
   const k = kindOf(node.kind);
   const isSub = node.kind === 'dispatch-subworkflow' || Boolean(node.subWorkflowId);
-  const isApi = node.kind === 'api-call' || Boolean(node.api);
 
   return (
     <div
       className="twv-node"
       data-kind={node.kind}
       data-selected={selected ? 'true' : 'false'}
-      style={{ '--twv-accent': k.color, '--twv-bg': k.bg } as React.CSSProperties}
-      title={node.name}
+      data-hot={data.hot === true ? 'true' : undefined}
+      style={{ '--twv-accent': k.color, width: box.width, height: box.height } as React.CSSProperties}
+      title={`${node.name} (${k.label})`}
     >
-      <Handle type="target" position={Position.Top} className="twv-handle" />
+      <Handle type="target" position={Position.Top} className="twv-handle" isConnectable={false} />
       <div className="twv-node-head">
-        <svg className="twv-node-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden="true">
+        <svg className="twv-node-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} aria-hidden="true">
           <path strokeLinecap="round" strokeLinejoin="round" d={k.icon} />
         </svg>
-        <span className="twv-node-label">{node.name}</span>
+        <span className="twv-node-label" dir="auto">
+          {box.lines.map((line, i) => (
+            <span key={i}>{line}</span>
+          ))}
+        </span>
+        {isSub && node.subWorkflowResolves && (
+          <span className="twv-node-sub" aria-hidden="true">
+            ↳
+          </span>
+        )}
       </div>
-      <div className="twv-node-tags">
-        <span className="twv-tag" data-kind={node.kind}>{k.label}</span>
-        {isSub && node.subWorkflowResolves && <span className="twv-tag twv-tag-link">↳ open</span>}
-        {isApi && <span className="twv-tag twv-tag-api">API</span>}
-      </div>
-      <Handle type="source" position={Position.Bottom} className="twv-handle" />
+      <RouteMarkers box={box} names={data.names} onOpen={data.onOpenRoute} />
+      <Handle type="source" position={Position.Bottom} className="twv-handle" isConnectable={false} />
     </div>
   );
 }
