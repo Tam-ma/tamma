@@ -380,9 +380,13 @@ public sealed class BrainCellParkedRunService(
                 }
             }
 
+            // Compare against the round ceiling by exact key equality rather than .NET ordinal ordering
+            // so the comparison stays consistent with PostgreSQL's native collation and index order.
             var reachedCeiling = reachedEndOfPage
                 && (page.Count < take
-                    || (ceiling is { } ceil && lastAdvanced is { } cur && CompareKeyset(cur.UpdatedAt, cur.Id, ceil) >= 0));
+                    || (ceiling is { } ceil && lastAdvanced is { } cur
+                        && cur.UpdatedAt == ceil.UpdatedAt
+                        && string.Equals(cur.Id, ceil.Id, StringComparison.Ordinal)));
             if (reachedCeiling)
             {
                 if (!state.Wrapped && state.WrapStopAt is not null)
