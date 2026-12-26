@@ -33,8 +33,8 @@ public static class AutomaticAnswers
     /// The same wait, now the person's alone, when the Orchestrator chose to hand it over (explicit <c>escalate</c>),
     /// sent ANY explicit automatic answer (including <c>abort</c>, <c>stop</c>, <c>deny</c>, <c>decline</c>,
     /// <c>needs-human</c>, <c>skip</c>, etc.) on a <see cref="PendingHumanWait.PersonOnly"/> wait that has not been
-    /// handed over yet (the same question then goes to the person), or when an answer that does not name the person picks a <see cref="PersonsChoice"/>, or when a pre-v0.1.66 authorless (<see cref="DesktopLoopSettle.ByUnknown"/>)
-    /// non-stop retry hits a <see cref="PendingHumanWait.PersonOnly"/> wait at the retry limit; null for any other answer.
+    /// handed over yet (the same question then goes to the person), or when an answer that does not name the person picks a <see cref="PersonsChoice"/>, or when an authorless (<see cref="DesktopLoopSettle.ByUnknown"/>)
+    /// non-stop retry reaches the retry limit on a <see cref="PendingHumanWait.PersonOnly"/> wait; null for any other answer.
     /// </summary>
     public static PendingHumanWait? HandOver(PendingHumanWait? wait, bool timedOut, string? choice, string by)
         => !timedOut && wait is not null

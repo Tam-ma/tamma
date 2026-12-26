@@ -75,6 +75,7 @@ public class DesktopReviewProgressOtherFlowsTests
         var handed = D.ApplyHumanResponse(asked, false, choice, null, DesktopLoopSettle.ByOrchestrator);
         (handed.IsTerminal, handed.DeferredAs, handed.PendingWait!.WaitId, handed.PendingWait.HandedOver)
             .Should().Be((false, null, asked.PendingWait.WaitId, true));
+        handed.Should().BeEquivalentTo(asked with { PendingWait = asked.PendingWait with { PersonOnly = true, HandedOver = true } });
 
         var done = D.ApplyHumanResponse(handed, false, choice, null);
         done.DeferredAs.Should().NotBeNull();
