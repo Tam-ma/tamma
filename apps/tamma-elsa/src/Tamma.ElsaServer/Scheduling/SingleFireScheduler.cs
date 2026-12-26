@@ -184,6 +184,12 @@ public sealed class SingleFireScheduler(
         {
             await using var scope = scopes.CreateAsyncScope();
             await StartupSchemaReadiness.WaitAsync(scope.ServiceProvider, disposeToken).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (_disposed || _jobs.GetValueOrDefault(job.Name) != job)
+                    return;
+                startedAt = time.GetUtcNow();
+            }
             try
             {
                 await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, CancellationToken.None)).ConfigureAwait(false);
@@ -193,7 +199,7 @@ public sealed class SingleFireScheduler(
                 if (await IsPositivelyErasedBrainRunAsync(scope.ServiceProvider, job.Task).ConfigureAwait(false))
                 {
                     gone = true;
-                    logger.LogInformation("Scheduled task {Name}: its run no longer exists", job.Name);
+                    logger.LogInformation("Scheduled task stopped: its run no longer exists.");
                 }
                 else
                 {

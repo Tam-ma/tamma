@@ -120,9 +120,12 @@ public class WorkflowSeeder : BackgroundService
 
             if (hasFlowStore)
                 await CheckFlowStoreAsync(ct).ConfigureAwait(false);
-            // Retry transient startup failures (e.g. DB momentarily unavailable) even without a flow store.
+            // Retry transient startup failures (e.g. DB momentarily unavailable) even without a flow store
+            // or while a remote flow store is unreachable and either schema store is still unready.
+            var schemasUnready = _claimFence is { IsReady: false }
+                || (_brainCell is { Enabled: true } && _seatErasureStore is { IsReady: false });
             if (_readiness is { HasFailed: true } && !_permanentFailure
-                && (!hasFlowStore || _flowStore!.State.Active is not null || _claimFence is { IsReady: false }))
+                && (!hasFlowStore || _flowStore!.State.Active is not null || schemasUnready))
                 await RunSeedLoopAsync(maxAttempts: 1, retryDelay: TimeSpan.Zero, ct).ConfigureAwait(false);
         }
     }
@@ -329,10 +332,26 @@ public class WorkflowSeeder : BackgroundService
     /// <summary>Seeds the cell's first flow set, and the JSON workflows on hosts other than Desktop cells.</summary>
     public async Task SeedAllAsync(bool force = false, CancellationToken ct = default)
     {
+        Exception? schemaFailure = null;
         if (_claimFence is not null)
-            await _claimFence.EnsureSchemaAsync(ct).ConfigureAwait(false);
+        {
+            try { await _claimFence.EnsureSchemaAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { schemaFailure = ex; }
+        }
         if (_brainCell is { Enabled: true } && _seatErasureStore is not null)
-            await _seatErasureStore.EnsureSchemaAsync(ct).ConfigureAwait(false);
+        {
+            try { await _seatErasureStore.EnsureSchemaAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                if (schemaFailure is null || (ex is Npgsql.PostgresException { SqlState: "42501" }
+                                              && schemaFailure is not Npgsql.PostgresException { SqlState: "42501" }))
+                    schemaFailure = ex;
+            }
+        }
+        if (schemaFailure is not null)
+            throw schemaFailure;
 
         if (_flowStore is not null)
             await SeedFirstFlowSetAsync(ct).ConfigureAwait(false);
