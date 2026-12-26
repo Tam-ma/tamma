@@ -3,6 +3,7 @@ using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Tasks;
 using Elsa.Workflows.Runtime.Exceptions;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Tamma.ElsaServer.BrainCell;
 using ITask = Elsa.Scheduling.ITask;
 
 namespace Tamma.ElsaServer.Scheduling;
@@ -11,19 +12,35 @@ namespace Tamma.ElsaServer.Scheduling;
 /// Runs Elsa's scheduled tasks (waits with a deadline, timers, cron) in place of Elsa's
 /// <c>LocalScheduler</c>.
 ///
-/// <para>Elsa 3.5.3's tasks use a repeating timer. When the time to wait is short (an overdue wait
-/// gets 1 ms) it can tick twice before the first tick stops it. The second tick marks the task as not
-/// running, so the resume cancels its own token when it unschedules its bookmark: the bookmark row is
-/// deleted but the run is not saved, and nothing fires that wait again. The second tick also releases
-/// a semaphore it never took, which throws outside any handler and ends the process.</para>
-///
-/// <para>Here each timer ticks once, a task that has started is never cancelled, and a resume that
-/// fails is tried again. Like Elsa's, the schedule is in memory: Elsa fills it from the stored
-/// bookmarks and triggers at startup.</para>
+/// <para>Each timer ticks once, a cleared schedule does not cancel a running task, and a resume
+/// that fails is retried with exponential backoff. Running tasks receive a shutdown token tied to
+/// host shutdown (<see cref="IHostApplicationLifetime.ApplicationStopping"/>) and
+/// <see cref="Dispose"/>. Brain run readiness and eligibility are decided per run inside
+/// <see cref="DistributedLockingWorkflowRuntime"/> so non-Brain scheduled work runs immediately.</para>
 /// </summary>
-public sealed class SingleFireScheduler(
-    IServiceScopeFactory scopes, ICronParser cron, TimeProvider time, ILogger<SingleFireScheduler> logger) : IScheduler, IDisposable
+public sealed class SingleFireScheduler : IScheduler, IDisposable
 {
+    private readonly IServiceScopeFactory scopes;
+    private readonly ICronParser cron;
+    private readonly TimeProvider time;
+    private readonly ILogger<SingleFireScheduler> logger;
+    private readonly CancellationTokenRegistration _stoppingReg;
+
+    public SingleFireScheduler(
+        IServiceScopeFactory scopes,
+        ICronParser cron,
+        TimeProvider time,
+        ILogger<SingleFireScheduler> logger,
+        IHostApplicationLifetime? lifetime = null)
+    {
+        this.scopes = scopes;
+        this.cron = cron;
+        this.time = time;
+        this.logger = logger;
+        _stoppingReg = lifetime is not null
+            ? lifetime.ApplicationStopping.Register(StopAndDrain)
+            : default;
+    }
     /// <summary>A .NET timer cannot wait longer than 49 days, so a long wait is split up.</summary>
     private static readonly TimeSpan LongestTimer = TimeSpan.FromDays(1);
     private static readonly TimeSpan LongestRetryDelay = TimeSpan.FromMinutes(5);
@@ -32,10 +49,18 @@ public sealed class SingleFireScheduler(
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
+    private readonly HashSet<Task> _inflight = new();
+    private readonly CancellationTokenSource _shutdown = new();
     private bool _disposed;
 
     /// <summary>Wait before the first retry of a failed resume; doubles up to 5 minutes.</summary>
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Initial pause before retrying a deferred Brain run; doubles up to <see cref="MaxDeferDelay"/>.</summary>
+    public TimeSpan DeferBaseDelay { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Maximum pause between retries of a deferred Brain run.</summary>
+    public TimeSpan MaxDeferDelay { get; init; } = TimeSpan.FromSeconds(30);
 
     private sealed class Job(string name, ITask task, ISchedule schedule, IReadOnlyCollection<string> keys)
     {
@@ -45,6 +70,7 @@ public sealed class SingleFireScheduler(
         public IReadOnlyCollection<string> Keys => keys;
         public ITimer? Timer { get; set; }
         public int Failures { get; set; }
+        public int Defers { get; set; }
     }
 
     public ValueTask ScheduleAsync(string name, ITask task, ISchedule schedule, CancellationToken cancellationToken = default)
@@ -87,16 +113,42 @@ public sealed class SingleFireScheduler(
         return ValueTask.CompletedTask;
     }
 
-    public void Dispose()
+    private void StopAndDrain()
     {
+        Task[] running;
         lock (_gate)
         {
             _disposed = true;
             foreach (var name in _jobs.Keys.ToList()) Remove(name);
+            running = _inflight.ToArray();
+        }
+        try { _shutdown.Cancel(); } catch { }
+        if (running.Length > 0)
+        {
+            try { Task.WhenAll(running).Wait(TimeSpan.FromSeconds(5)); }
+            catch { }
         }
     }
 
-    /// <summary>Stops the timer. A task that already started runs to its end.</summary>
+    public void Dispose()
+    {
+        _stoppingReg.Dispose();
+        bool noInflight;
+        lock (_gate)
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                foreach (var name in _jobs.Keys.ToList()) Remove(name);
+            }
+            noInflight = _inflight.Count == 0;
+        }
+        try { _shutdown.Cancel(); } catch { }
+        if (noInflight)
+            try { _shutdown.Dispose(); } catch { }
+    }
+
+    /// <summary>Stops the timer. A task that already started runs to its end (linked to host shutdown).</summary>
     private void Remove(string name)
     {
         if (_jobs.Remove(name, out var job)) job.Timer?.Dispose();
@@ -126,31 +178,57 @@ public sealed class SingleFireScheduler(
     {
         lock (_gate)
         {
-            // Cleared or replaced while the tick was on its way.
-            if (_jobs.GetValueOrDefault(job.Name) != job) return;
+            if (_disposed || _jobs.GetValueOrDefault(job.Name) != job) return;
             // Part of a long wait, or a timer a moment early (cron would then run the same occurrence twice).
             if (time.GetUtcNow() < at)
             {
                 Arm(job, at);
                 return;
             }
+            var task = RunAsync(job);
+            if (!task.IsCompleted)
+            {
+                _inflight.Add(task);
+                _ = task.ContinueWith(t =>
+                {
+                    lock (_gate) _inflight.Remove(t);
+                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
         }
-        _ = RunAsync(job);
     }
 
     private async Task RunAsync(Job job)
     {
+        CancellationToken shutdownToken;
+        lock (_gate)
+        {
+            if (_disposed || _jobs.GetValueOrDefault(job.Name) != job)
+                return;
+            shutdownToken = _shutdown.Token;
+        }
+
         var startedAt = time.GetUtcNow();
-        bool retry = false, gone = false;
+        bool retry = false, defer = false, drop = false, gone = false;
         try
         {
             await using var scope = scopes.CreateAsyncScope();
-            await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, CancellationToken.None)).ConfigureAwait(false);
+            await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, shutdownToken)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (shutdownToken.IsCancellationRequested)
+        {
+            return;
         }
         catch (WorkflowInstanceNotFoundException)
         {
             gone = true;
             logger.LogInformation("Scheduled task {Name}: its run no longer exists", job.Name);
+        }
+        catch (BrainRunDeferredException deferred)
+        {
+            if (deferred.Kind == BrainRunDeferKind.Ineligible)
+                drop = true;
+            else
+                defer = true;
         }
         catch (Exception ex)
         {
@@ -165,6 +243,18 @@ public sealed class SingleFireScheduler(
         {
             var current = _jobs.GetValueOrDefault(job.Name);
             if (_disposed || (current is not null && current != job)) return;
+            if (drop)
+            {
+                Remove(job.Name);
+                return;
+            }
+            if (defer)
+            {
+                _jobs[job.Name] = job;
+                var delay = DeferBaseDelay * Math.Pow(2, Math.Min(job.Defers++, 6));
+                Arm(job, time.GetUtcNow() + (delay < MaxDeferDelay ? delay : MaxDeferDelay));
+                return;
+            }
             if (retry)
             {
                 // A resume unschedules its bookmark before it saves the run, so put the job back.
@@ -176,6 +266,7 @@ public sealed class SingleFireScheduler(
             }
             if (current is null) return;
             job.Failures = 0;
+            job.Defers = 0;
             // As with Elsa's scheduler, a cron wait another cell settled keeps ticking here, doing nothing, until a restart.
             if (!gone && NextAfter(job.Schedule, startedAt) is { } next) Arm(job, next);
             else Remove(job.Name);
@@ -198,7 +289,11 @@ public sealed class SingleFireScheduler(
 
 public static class SingleFireSchedulerExtensions
 {
-    /// <summary>Replaces Elsa's scheduler. Call after <c>AddElsa</c>.</summary>
+    /// <summary>Replaces Elsa's scheduler and registers graceful stop on host shutdown. Call after <c>AddElsa</c>.</summary>
     public static IServiceCollection AddSingleFireScheduler(this IServiceCollection services)
-        => services.Replace(ServiceDescriptor.Singleton<IScheduler, SingleFireScheduler>());
+    {
+        services.AddSingleton<SingleFireScheduler>();
+        services.Replace(ServiceDescriptor.Singleton<IScheduler>(sp => sp.GetRequiredService<SingleFireScheduler>()));
+        return services;
+    }
 }

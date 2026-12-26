@@ -445,7 +445,8 @@ public class ActionGroupMembershipTests
         // 97 → 98 (review of #758 round 3: + automation:early-document-decision-sweep — machinery).
         // 98 → 99 (2026-12-22: + automation:published-prompt-refresher — machinery).
         // 99 → 98 (2026-12-22: - automation:agent-seeder).
-        expected.Should().HaveCount(98, "1 rollback-approval effect + 1 installation-settings effect + 1 transcript-policy effect + 3 account self-service effects + 1 account-erase effect + 1 runner-channel effect + 1 agent-run re-run effect + 1 approval-memory-remove effect + 1 tenant-workflow-start effect + 1 tool + 6 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 2 project-setup effects + 6 billing effects + 39 automation + 11 platform tasks");
+        // 98 → 99 (2026-12-26: + automation:brain-cell-overdue-timer-service — machinery).
+        expected.Should().HaveCount(99, "1 rollback-approval effect + 1 installation-settings effect + 1 transcript-policy effect + 3 account self-service effects + 1 account-erase effect + 1 runner-channel effect + 1 agent-run re-run effect + 1 approval-memory-remove effect + 1 tenant-workflow-start effect + 1 tool + 6 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 2 project-setup effects + 6 billing effects + 40 automation + 11 platform tasks");
         // 95 → 96 (emergency rollback, Story 41-31: + effect:rollback.approval.resume).
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
@@ -526,7 +527,8 @@ public class ActionGroupMembershipTests
             // 96 → 97 (review of #758: + effect:engine.channel-outbox.acceptance-request).
             // 98 → 99 (2026-12-22: + automation:published-prompt-refresher).
             // 99 → 98 (2026-12-22: - automation:agent-seeder).
-            [ActionGroup.PlatformAutomation] = 98, // + automation:brain-cell-parked-run-service (2026-12-14), + effect:rollback.approval.resume, + automation:early-document-decision-sweep (review of #758 round 3)
+            // 98 → 99 (2026-12-26: + automation:brain-cell-overdue-timer-service).
+            [ActionGroup.PlatformAutomation] = 99, // + automation:brain-cell-overdue-timer-service (2026-12-26)
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -574,7 +576,8 @@ public class ActionGroupMembershipTests
         // 335 → 336 (2026-12-22: + automation:published-prompt-refresher).
         // 336 → 335 (2026-12-22: - automation:agent-seeder).
         // 335 → 340: agent-action 111 → 116 (prompts from the store).
-        counts.Values.Sum().Should().Be(340); // 334 → 335: automation:early-document-decision-sweep (review of #758 round 3). 333 → 334: engine.channel-outbox.acceptance-request (review of #758). 332 → 333: agent-action:review-diff (Story 41-17A). 331 → 332: rollback.approval.resume (emergency rollback, Story 41-31). 330 → 331: automation:brain-cell-parked-run-service. 329 → 330: onboarding.installation-settings.set. 328 → 329: compliance.transcripts.policy.set (#440). 325 → 328: account.self.{profile.update,apikey.create,apikey.revoke} (#438). 324 → 325: account.self.erase. 320 → 324: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
+        // 340 → 341 (2026-12-26: + automation:brain-cell-overdue-timer-service).
+        counts.Values.Sum().Should().Be(341);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

@@ -1643,22 +1643,45 @@ public class TemporaryErrorRetryBridgeTests
             sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<ICronParser>(), TimeProvider.System,
             NullLogger<SingleFireScheduler>.Instance) { RetryDelay = TimeSpan.FromMilliseconds(50) })), flow);
 
-        await ElsaRuntimeHarness.WaitForFinishedAsync(cell2, instanceId);
+        // Late wake past retry_time_limit_seconds after an outage still grants this already-admitted retry one more try.
+        InternalCellDirectiveResponse? ready = null;
+        await ElsaRuntimeHarness.UntilAsync(async () =>
+        {
+            var contRes = await Bridge(cell2, b => b.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = "run-late-limit", Caller = Caller, ElsaInstanceId = instanceId, Capabilities = RetryCaps,
+            }, default));
+            if (contRes.Ok && contRes.Value!.Decision is InternalCellDecision.Execute)
+            {
+                ready = contRes.Value;
+                return true;
+            }
+            return false;
+        }, "late retry timer after outage to grant one more try", TimeSpan.FromSeconds(5));
 
-        var contRes = await Bridge(cell2, b => b.ContinueAsync(new InternalCellContinueRequest
+        ready.Should().NotBeNull();
+        var eventsAfterWake = (await Bridge(cell2, b => b.EventsAsync(new InternalCellEventsRequest
         {
             RunId = "run-late-limit", Caller = Caller, ElsaInstanceId = instanceId, Capabilities = RetryCaps,
-        }, default));
-        contRes.Ok.Should().BeTrue($"ContinueAsync returned {contRes.StatusCode} {contRes.Error} {contRes.Reason}");
-        contRes.Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
+        }, default))).Value!.Events;
+        eventsAfterWake.Should().Contain(e => e.Kind == DesktopRunEventKinds.RetryReady,
+            "a retry whose timer ran out during an outage still gets one more try");
+
+        // If that late try also fails temporarily, no further retry is scheduled and the run escalates cleanly.
+        var afterLateFail = (await Bridge(cell2, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-late-limit", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = ready!.BookmarkToken, StepSeq = 2, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        afterLateFail.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
             .Which.Directive.ReasonCode.Should().Be(StepErrorClassifier.TemporaryErrorExhausted);
 
         var events = (await Bridge(cell2, b => b.EventsAsync(new InternalCellEventsRequest
         {
             RunId = "run-late-limit", Caller = Caller, ElsaInstanceId = instanceId, Capabilities = RetryCaps,
         }, default))).Value!.Events;
-        events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.RetryReady,
-            "past retry_time_limit_seconds must never hand out work");
         events.Should().Contain(e => e.Kind == DesktopRunEventKinds.RetryExhausted
             && e.ReasonCode == StepErrorClassifier.TemporaryErrorExhausted);
     }

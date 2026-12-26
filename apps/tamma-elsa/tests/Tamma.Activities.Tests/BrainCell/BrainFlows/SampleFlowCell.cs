@@ -27,11 +27,15 @@ internal static class SampleFlowCell
         => services.AddBrainFlowState(new BrainFlowStoreOptions());
 
     /// <summary>Seeds <paramref name="flows"/> (default: the sample flows) as the set new runs start on.</summary>
-    public static Task SeedAsync(IServiceProvider cell, params BrainFlowFile[] flows)
-        => new WorkflowSeeder(
+    public static async Task SeedAsync(IServiceProvider cell, params BrainFlowFile[] flows)
+    {
+        await new WorkflowSeeder(
                 cell.GetRequiredService<IServiceScopeFactory>(),
                 new ConfigurationBuilder().Build(),
                 NullLogger<WorkflowSeeder>.Instance,
                 cell.GetRequiredService<BrainCellOptions>())
-            .SeedLocalFlowsAsync(SampleSubFlows.WithEngines(flows.Length == 0 ? Flows : flows), cell.GetRequiredService<BrainFlowStoreState>());
+            .SeedLocalFlowsAsync(SampleSubFlows.WithEngines(flows.Length == 0 ? Flows : flows), cell.GetRequiredService<BrainFlowStoreState>())
+            .ConfigureAwait(false);
+        cell.GetService<WorkflowSeedReadiness>()?.MarkReady();
+    }
 }

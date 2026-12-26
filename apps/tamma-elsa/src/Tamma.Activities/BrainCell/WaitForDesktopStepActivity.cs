@@ -586,18 +586,9 @@ public class WaitForDesktopStepActivity : Activity
 
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
-        var deadlineMs = DesktopStepRetryState.GetRetryDeadlineMs(context);
-        if (deadlineMs > 0 && nowMs > deadlineMs)
-        {
-            var lastReceipt = DesktopStepRetryState.GetLastReceipt(context);
-            DesktopStepRetryState.ClearStepRetryCounters(context.WorkflowExecutionContext.Properties);
-            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.TemporaryErrorExhausted;
-            DesktopEventLedger.Append(context, DesktopRunEventKinds.RetryExhausted, stageId: stage, reasonCode: StepErrorClassifier.TemporaryErrorExhausted);
-            _logger?.LogInformation("Brain step {Stage}: retry time limit passed before timer woke ({NowMs} > {DeadlineMs}); stopping retries", stage, nowMs, deadlineMs);
-            await CompleteStepAsync(context, stage, string.IsNullOrEmpty(lastReceipt) ? null : lastReceipt, OutcomeFailed);
-            return;
-        }
-
+        // A retry timer that was already admitted within the window and woke late (e.g. after a
+        // cell outage) still gets this try; if that try fails temporarily, TryScheduleTemporaryRetry
+        // stops cleanly against the persisted retry deadline.
         var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
         if (string.IsNullOrWhiteSpace(stepJson))
             throw new InvalidOperationException($"WaitForDesktopStepActivity retry timer at stage '{stage}' has no StepJson.");

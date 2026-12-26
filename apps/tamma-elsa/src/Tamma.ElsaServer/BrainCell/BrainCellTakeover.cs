@@ -1,0 +1,511 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
+using Elsa.Common.Entities;
+using Elsa.Common.Models;
+using Elsa.EntityFrameworkCore.Modules.Management;
+using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Management.Models;
+using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.State;
+using Medallion.Threading;
+using Microsoft.EntityFrameworkCore;
+using Tamma.ElsaServer.BrainFlows.Store;
+using Tamma.ElsaServer.Endpoints;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>
+/// Metrics and throttled warning state for Brain cell receipt/deadline reconciliation.
+/// Exposes unsettled receipt count/oldest age, overdue deadline count/oldest age, and startup
+/// backfill unreadable count; logs at most one warning per run per hour (instance id and reason only).
+/// </summary>
+public sealed class BrainCellTakeoverMetrics : IDisposable
+{
+    public const string MeterName = "Tamma.BrainCell.Takeover";
+    public static readonly TimeSpan WarningCooldown = TimeSpan.FromHours(1);
+    private const int MaxTrackedWarnings = 10_000;
+
+    private readonly Meter _meter;
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _lastWarned = new(StringComparer.Ordinal);
+    private long _unsettledReceipts;
+    private double _oldestUnsettledReceiptAgeSeconds;
+    private long _overdueDeadlines;
+    private double _oldestOverdueDeadlineAgeSeconds;
+    private long _backfillUnreadable;
+
+    public BrainCellTakeoverMetrics()
+    {
+        _meter = new Meter(MeterName, "1.0.0");
+        _meter.CreateObservableGauge("tamma.brain_cell.takeover.unsettled_receipts",
+            () => Volatile.Read(ref _unsettledReceipts),
+            description: "Number of Brain runs currently holding an unsettled stored receipt.");
+        _meter.CreateObservableGauge("tamma.brain_cell.takeover.oldest_unsettled_receipt_age_seconds",
+            () => Volatile.Read(ref _oldestUnsettledReceiptAgeSeconds),
+            unit: "s",
+            description: "Age in seconds of the oldest unsettled stored receipt.");
+        _meter.CreateObservableGauge("tamma.brain_cell.takeover.overdue_deadlines",
+            () => Volatile.Read(ref _overdueDeadlines),
+            description: "Number of Brain runs with an overdue deadline.");
+        _meter.CreateObservableGauge("tamma.brain_cell.takeover.oldest_overdue_deadline_age_seconds",
+            () => Volatile.Read(ref _oldestOverdueDeadlineAgeSeconds),
+            unit: "s",
+            description: "Age in seconds of the oldest overdue deadline.");
+        _meter.CreateObservableGauge("tamma.brain_cell.takeover.backfill_unreadable",
+            () => Volatile.Read(ref _backfillUnreadable),
+            description: "Number of pre-existing runs that could not be read during startup deadline backfill.");
+    }
+
+    public long UnsettledReceipts => Volatile.Read(ref _unsettledReceipts);
+    public double OldestUnsettledReceiptAgeSeconds => Volatile.Read(ref _oldestUnsettledReceiptAgeSeconds);
+    public long OverdueDeadlines => Volatile.Read(ref _overdueDeadlines);
+    public double OldestOverdueDeadlineAgeSeconds => Volatile.Read(ref _oldestOverdueDeadlineAgeSeconds);
+    public long BackfillUnreadable => Volatile.Read(ref _backfillUnreadable);
+
+    public void UpdateBacklog(ClaimBacklogSnapshot snapshot, DateTimeOffset now)
+    {
+        Volatile.Write(ref _unsettledReceipts, snapshot.UnsettledReceipts);
+        Volatile.Write(ref _oldestUnsettledReceiptAgeSeconds,
+            snapshot.OldestReceiptAt is { } r ? Math.Max(0, (now - r).TotalSeconds) : 0d);
+        Volatile.Write(ref _overdueDeadlines, snapshot.OverdueDeadlines);
+        Volatile.Write(ref _oldestOverdueDeadlineAgeSeconds,
+            snapshot.OldestDeadlineAt is { } d ? Math.Max(0, (now - d).TotalSeconds) : 0d);
+    }
+
+    public void IncrementBackfillUnreadable(long count = 1)
+        => Interlocked.Add(ref _backfillUnreadable, count);
+
+    /// <summary>Logs at most one warning per run per hour carrying only instance id and reason.</summary>
+    public bool TryWarnOncePerHour(ILogger logger, string instanceId, string reason, DateTimeOffset now)
+    {
+        if (_lastWarned.TryGetValue(instanceId, out var prev) && now - prev < WarningCooldown)
+            return false;
+
+        if (_lastWarned.Count >= MaxTrackedWarnings)
+        {
+            var cutoff = now - WarningCooldown;
+            foreach (var (k, v) in _lastWarned)
+                if (v < cutoff) _lastWarned.TryRemove(k, out _);
+        }
+
+        _lastWarned[instanceId] = now;
+        logger.LogWarning("Brain cell reconciliation deferred/failed for instance {InstanceId} (reason={Reason})", instanceId, reason);
+        return true;
+    }
+
+    public void Dispose() => _meter.Dispose();
+}
+
+/// <summary>
+/// Indexed, bounded-concurrency reconciler for unsettled stored receipts and overdue deadlines.
+///
+/// <para>Drains both indexed queues (<c>accepted_at</c> and <c>due_at</c> in
+/// <see cref="IRunClaimFence"/>) continuously while anything is due, up to
+/// <see cref="DefaultMaxConcurrency"/> runs in parallel, each with its own per-run timeout and
+/// DI scope. Every run enters through <see cref="WorkflowInstanceLock.EnterRunAsync{T}"/>,
+/// firing due <c>Elsa.Delay</c> bookmarks directly from the run's own state without repairing or
+/// inserting bookmark rows. Failing or deferred runs back off exponentially (up to 10 minutes)
+/// and never block others; only host shutdown stops the sweep.</para>
+/// </summary>
+internal sealed class BrainCellTakeover(
+    IServiceScopeFactory scopeFactory,
+    BrainCellOptions options,
+    TimeProvider time,
+    BrainCellTakeoverMetrics metrics,
+    ILogger logger,
+    WorkflowSeedReadiness? readiness = null,
+    BrainFlowStoreState? flowState = null)
+{
+    public const int DefaultBatchSize = 64;
+    public const int DefaultMaxConcurrency = 8;
+    public const int BackfillPageSize = 200;
+    public static readonly TimeSpan DefaultLeaseDuration = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan DefaultPerRunTimeout = TimeSpan.FromSeconds(15);
+    public static readonly TimeSpan DefaultBackoffBase = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan DefaultBackoffMax = TimeSpan.FromMinutes(10);
+
+    private enum ItemKind { Receipt, Deadline }
+
+    /// <summary>
+    /// Repeatable startup backfill: fills <c>accepted_at</c> for pre-upgrade claims and
+    /// <c>due_at</c> from suspended running Brain instances, counting unreadable rows without stopping.
+    /// </summary>
+    public async Task<int> BackfillAsync(CancellationToken ct)
+    {
+        if (!options.Enabled) return 0;
+
+        await using var initScope = scopeFactory.CreateAsyncScope();
+        var claimFence = initScope.ServiceProvider.GetService<IRunClaimFence>();
+        if (claimFence is null || !claimFence.IsReady) return 0;
+
+        await claimFence.BackfillAcceptedAtAsync(ct).ConfigureAwait(false);
+
+        var filled = 0;
+        var managementDbFactory = initScope.ServiceProvider.GetService<IDbContextFactory<ManagementElsaDbContext>>();
+        if (managementDbFactory is not null)
+        {
+            string? afterId = null;
+            while (!ct.IsCancellationRequested)
+            {
+                List<string> pageIds;
+                await using (var db = await managementDbFactory.CreateDbContextAsync(ct).ConfigureAwait(false))
+                {
+                    var query = db.WorkflowInstances.AsNoTracking()
+                        .Where(w => w.Status == WorkflowStatus.Running && w.SubStatus == WorkflowSubStatus.Suspended);
+                    if (afterId is not null)
+                        query = query.Where(w => string.Compare(w.Id, afterId) > 0);
+                    pageIds = await query
+                        .OrderBy(w => w.Id)
+                        .Select(w => w.Id)
+                        .Take(BackfillPageSize)
+                        .ToListAsync(ct)
+                        .ConfigureAwait(false);
+                }
+
+                if (pageIds.Count == 0) break;
+                afterId = pageIds[^1];
+                filled += await BackfillBatchAsync(claimFence, pageIds, ct).ConfigureAwait(false);
+                if (pageIds.Count < BackfillPageSize) break;
+            }
+        }
+        else
+        {
+            var store = initScope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var filter = new WorkflowInstanceFilter
+            {
+                WorkflowStatus = WorkflowStatus.Running,
+                WorkflowSubStatus = WorkflowSubStatus.Suspended,
+            };
+            var order = new WorkflowInstanceOrder<string>(x => x.Id, OrderDirection.Ascending);
+            for (var offset = 0; !ct.IsCancellationRequested; offset += BackfillPageSize)
+            {
+                var page = await store.SummarizeManyAsync(filter, PageArgs.FromRange(offset, BackfillPageSize), order, ct)
+                    .ConfigureAwait(false);
+                if (page.Items.Count == 0) break;
+                var ids = page.Items.Select(s => s.Id).ToList();
+                filled += await BackfillBatchAsync(claimFence, ids, ct).ConfigureAwait(false);
+                if (page.Items.Count < BackfillPageSize) break;
+            }
+        }
+
+        await RefreshBacklogMetricsAsync(claimFence, ct).ConfigureAwait(false);
+        return filled;
+    }
+
+    private async Task<int> BackfillBatchAsync(IRunClaimFence claimFence, List<string> ids, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        List<WorkflowInstance> loaded;
+        try
+        {
+            loaded = (await store.FindManyAsync(new WorkflowInstanceFilter { Ids = ids }, ct).ConfigureAwait(false)).ToList();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            loaded = new List<WorkflowInstance>(ids.Count);
+            foreach (var id in ids)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    var one = await store.FindAsync(new WorkflowInstanceFilter { Id = id }, ct).ConfigureAwait(false);
+                    if (one is not null) loaded.Add(one);
+                }
+                catch (Exception rowEx) when (rowEx is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    metrics.IncrementBackfillUnreadable();
+                    metrics.TryWarnOncePerHour(logger, id, rowEx.GetType().Name, time.GetUtcNow());
+                }
+            }
+        }
+
+        var filled = 0;
+        foreach (var inst in loaded)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (inst.WorkflowState is null)
+            {
+                metrics.IncrementBackfillUnreadable();
+                metrics.TryWarnOncePerHour(logger, inst.Id, "unreadable_state", time.GetUtcNow());
+                continue;
+            }
+            if (!ElsaBrainCellBridgeService.IsRunOf(inst.WorkflowState, options.Pool))
+                continue;
+            if (ElsaBrainCellBridgeService.CheckUnreadablePending(inst.WorkflowState) is not null)
+            {
+                metrics.IncrementBackfillUnreadable();
+                metrics.TryWarnOncePerHour(logger, inst.Id, "unreadable", time.GetUtcNow());
+                continue;
+            }
+            if (WorkflowDelayDeadline.EarliestDueAt(inst.WorkflowState) is { } dueAt)
+            {
+                await claimFence.BackfillDueAtAsync(inst.Id, dueAt, ct).ConfigureAwait(false);
+                filled++;
+            }
+        }
+        return filled;
+    }
+
+    /// <summary>
+    /// Drains all currently due stored receipts and overdue deadlines continuously with up to
+    /// <paramref name="maxConcurrency"/> workers in parallel, then refreshes backlog metrics.
+    /// </summary>
+    public async Task<int> SweepOnceAsync(
+        TimeSpan overdueGrace,
+        TimeSpan lockTimeout,
+        TimeSpan perRunTimeout,
+        int batchSize,
+        int maxConcurrency,
+        TimeSpan backoffBase,
+        TimeSpan backoffMax,
+        CancellationToken ct,
+        Func<string, Task>? beforeLockForTesting = null)
+    {
+        if (!options.Enabled || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness, flowState))
+            return 0;
+
+        IRunClaimFence? claimFence;
+        await using (var initScope = scopeFactory.CreateAsyncScope())
+            claimFence = initScope.ServiceProvider.GetService<IRunClaimFence>();
+        if (claimFence is null || !claimFence.IsReady)
+            return 0;
+
+        var grace = overdueGrace < TimeSpan.Zero ? TimeSpan.Zero : overdueGrace;
+        var effectiveBatch = Math.Max(1, batchSize);
+        var effectiveConcurrency = Math.Max(1, maxConcurrency);
+        var effectivePerRun = perRunTimeout > TimeSpan.Zero ? perRunTimeout : DefaultPerRunTimeout;
+        var leaseDuration = effectivePerRun + lockTimeout + TimeSpan.FromSeconds(15);
+        if (leaseDuration < DefaultLeaseDuration) leaseDuration = DefaultLeaseDuration;
+
+        var excludedIneligible = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        var totalHandled = 0;
+
+        while (!ct.IsCancellationRequested && DistributedLockingWorkflowRuntime.IsCellReady(options, readiness, flowState))
+        {
+            var now = time.GetUtcNow();
+            var cutoff = now - grace;
+            var leaseUntil = now + leaseDuration;
+            var excludeSnapshot = excludedIneligible.IsEmpty ? null : excludedIneligible.Keys.ToArray();
+
+            var receiptIds = await claimFence.ClaimBatchDueReceiptsAsync(
+                cutoff, now, leaseUntil, effectiveBatch, excludeSnapshot, ct).ConfigureAwait(false);
+            var deadlineIds = await claimFence.ClaimBatchDueDeadlinesAsync(
+                cutoff, now, leaseUntil, effectiveBatch, excludeSnapshot, ct).ConfigureAwait(false);
+
+            if (receiptIds.Count == 0 && deadlineIds.Count == 0)
+                break;
+
+            var work = new List<(string Id, ItemKind Kind)>(receiptIds.Count + deadlineIds.Count);
+            var seenInBatch = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var id in receiptIds)
+                if (seenInBatch.Add(id)) work.Add((id, ItemKind.Receipt));
+            foreach (var id in deadlineIds)
+                if (seenInBatch.Add(id)) work.Add((id, ItemKind.Deadline));
+
+            var batchHandled = 0;
+            await Parallel.ForEachAsync(
+                work,
+                new ParallelOptions { MaxDegreeOfParallelism = effectiveConcurrency, CancellationToken = ct },
+                async (item, workerCt) =>
+                {
+                    var count = await ProcessOneAsync(
+                        claimFence, item.Id, item.Kind, grace, lockTimeout, effectivePerRun,
+                        leaseUntil, backoffBase, backoffMax, excludedIneligible,
+                        beforeLockForTesting, stoppingToken: ct, workerCt).ConfigureAwait(false);
+                    if (count > 0) Interlocked.Add(ref batchHandled, count);
+                }).ConfigureAwait(false);
+
+            totalHandled += batchHandled;
+        }
+
+        await RefreshBacklogMetricsAsync(claimFence, ct).ConfigureAwait(false);
+        return totalHandled;
+    }
+
+    private async Task<int> ProcessOneAsync(
+        IRunClaimFence claimFence,
+        string instanceId,
+        ItemKind kind,
+        TimeSpan grace,
+        TimeSpan lockTimeout,
+        TimeSpan perRunTimeout,
+        DateTimeOffset leaseUntil,
+        TimeSpan backoffBase,
+        TimeSpan backoffMax,
+        ConcurrentDictionary<string, byte> excludedIneligible,
+        Func<string, Task>? beforeLockForTesting,
+        CancellationToken stoppingToken,
+        CancellationToken workerCt)
+    {
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(workerCt);
+        runCts.CancelAfter(perRunTimeout);
+        var runCt = runCts.Token;
+
+        try
+        {
+            if (beforeLockForTesting is not null)
+                await beforeLockForTesting(instanceId).ConfigureAwait(false);
+
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
+            var rawRuntime = sp.GetRequiredService<IWorkflowRuntime>();
+            var wrappedRuntime = rawRuntime as DistributedLockingWorkflowRuntime;
+            var innerRuntime = wrappedRuntime is not null ? wrappedRuntime.Inner : rawRuntime;
+            var localLocks = wrappedRuntime?.LocalLocks ?? sp.GetRequiredService<BrainCellInstanceLocks>();
+            var distributedLocks = wrappedRuntime is not null ? wrappedRuntime.DistributedLocks : sp.GetService<IDistributedLockProvider>();
+            var bookmarks = sp.GetService<IBookmarkStore>();
+
+            return await WorkflowInstanceLock.EnterRunAsync(
+                distributedLocks,
+                localLocks,
+                innerRuntime,
+                instanceId,
+                lockTimeout,
+                runCt,
+                async run =>
+                {
+                    var lockCt = run.LockToken;
+                    var lease = WorkflowRunClaimContext.CurrentLeaseFor(instanceId);
+
+                    if (run.State is null)
+                    {
+                        if (lease is not null)
+                            await claimFence.SyncDueAtAsync(instanceId, lease.Generation, null, CancellationToken.None).ConfigureAwait(false);
+                        return 0;
+                    }
+
+                    if (run.ReceiptStatus == StoredReceiptStatus.Done)
+                    {
+                        if (claimFence is InMemoryRunClaimFence && lease is not null)
+                            await claimFence.SyncDueAtAsync(instanceId, lease.Generation, WorkflowDelayDeadline.EarliestDueAt(run.State), CancellationToken.None)
+                                .ConfigureAwait(false);
+                        return 1;
+                    }
+
+                    if (kind == ItemKind.Receipt)
+                        return 0;
+
+                    if (run.State.Status != WorkflowStatus.Running || run.State.SubStatus != WorkflowSubStatus.Suspended)
+                    {
+                        if (lease is not null)
+                            await claimFence.SyncDueAtAsync(instanceId, lease.Generation, null, CancellationToken.None).ConfigureAwait(false);
+                        return 0;
+                    }
+
+                    var cutoff = time.GetUtcNow() - grace;
+                    var ordered = WorkflowDelayDeadline.OrderedDelayBookmarks(run.State);
+                    var dueBookmark = ordered.FirstOrDefault(x => x.ResumeAt <= cutoff);
+                    if (dueBookmark.Bookmark is null)
+                    {
+                        // Self-heal stale due_at column when no open delay bookmark is due.
+                        if (lease is not null)
+                            await claimFence.SyncDueAtAsync(instanceId, lease.Generation, WorkflowDelayDeadline.EarliestDueAt(run.State), CancellationToken.None)
+                                .ConfigureAwait(false);
+                        return 0;
+                    }
+
+                    if (!ResumeGuard.IsResumable(run.State, dueBookmark.Bookmark.Id))
+                        throw new BrainRunDeferredException(instanceId, BrainRunDeferKind.Deferred);
+
+                    // Fire directly using the bookmark id from the run's own state (no bookmark-row read/repair).
+                    await run.Client.RunInstanceAsync(new RunWorkflowInstanceRequest
+                    {
+                        BookmarkId = dueBookmark.Bookmark.Id,
+                    }, lockCt).ConfigureAwait(false);
+
+                    if (claimFence is InMemoryRunClaimFence && lease is not null)
+                    {
+                        var after = await run.Client.ExportStateAsync(lockCt).ConfigureAwait(false);
+                        await claimFence.SyncDueAtAsync(instanceId, lease.Generation, WorkflowDelayDeadline.EarliestDueAt(after), CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    return 1;
+                },
+                claimFence,
+                bookmarks: bookmarks,
+                brainCellOptions: options,
+                readiness: readiness,
+                flowState: flowState,
+                pruneOrphans: false).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            await SafeReleaseLeaseAsync(claimFence, instanceId, leaseUntil).ConfigureAwait(false);
+            throw;
+        }
+        catch (BrainRunDeferredException deferred) when (deferred.Kind == BrainRunDeferKind.Ineligible)
+        {
+            excludedIneligible[instanceId] = 0;
+            await SafeReleaseLeaseAsync(claimFence, instanceId, leaseUntil).ConfigureAwait(false);
+            return 0;
+        }
+        catch (BrainRunDeferredException deferred) when (deferred.Kind == BrainRunDeferKind.NotReady)
+        {
+            await SafeReleaseLeaseAsync(claimFence, instanceId, leaseUntil).ConfigureAwait(false);
+            return 0;
+        }
+        catch (BrainRunDeferredException)
+        {
+            await RecordFailureAsync(claimFence, instanceId, "deferred", backoffBase, backoffMax).ConfigureAwait(false);
+            return 0;
+        }
+        catch (TimeoutException)
+        {
+            await RecordFailureAsync(claimFence, instanceId, "lock_timeout", backoffBase, backoffMax).ConfigureAwait(false);
+            return 0;
+        }
+        catch (RunClaimLostException)
+        {
+            await RecordFailureAsync(claimFence, instanceId, "claim_lost", backoffBase, backoffMax).ConfigureAwait(false);
+            return 0;
+        }
+        catch (OperationCanceledException)
+        {
+            // Per-run timeout or database cancellation while the host is NOT shutting down:
+            // back off this run only and keep the sweep running for all others.
+            await RecordFailureAsync(claimFence, instanceId, "run_timeout", backoffBase, backoffMax).ConfigureAwait(false);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            await RecordFailureAsync(claimFence, instanceId, ex.GetType().Name, backoffBase, backoffMax).ConfigureAwait(false);
+            return 0;
+        }
+    }
+
+    private async Task RecordFailureAsync(
+        IRunClaimFence claimFence, string instanceId, string reason, TimeSpan backoffBase, TimeSpan backoffMax)
+    {
+        var now = time.GetUtcNow();
+        metrics.TryWarnOncePerHour(logger, instanceId, reason, now);
+        try
+        {
+            await claimFence.RecordSweepBackoffAsync(instanceId, now, backoffBase, backoffMax, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    private static async Task SafeReleaseLeaseAsync(IRunClaimFence claimFence, string instanceId, DateTimeOffset leaseUntil)
+    {
+        try { await claimFence.ReleaseSweepLeaseAsync(instanceId, leaseUntil, CancellationToken.None).ConfigureAwait(false); }
+        catch { }
+    }
+
+    private async Task RefreshBacklogMetricsAsync(IRunClaimFence claimFence, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return;
+        try
+        {
+            var now = time.GetUtcNow();
+            var snapshot = await claimFence.GetBacklogSnapshotAsync(now, ct).ConfigureAwait(false);
+            metrics.UpdateBacklog(snapshot, now);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch { }
+    }
+}

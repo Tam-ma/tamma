@@ -227,6 +227,12 @@ public enum BackgroundActor
     /// <summary><c>Tamma.Api.Services.PromptStore.Published.PublishedPromptRefresher</c> — 2026-12-22:
     /// checks the signed prompt store on an interval and keeps its last good set in Postgres.</summary>
     [Wire("published-prompt-refresher")] PublishedPromptRefresher,
+
+    /// <summary><c>Tamma.ElsaServer.BrainCell.BrainCellOverdueTimerService</c> — 2026-12-26:
+    /// every enabled cell, whatever its pool. Reconciles pending stored claims, overdue
+    /// <c>Elsa.Delay</c> timers, and suspended waits without a delay row across cells sharing
+    /// a pool database.</summary>
+    [Wire("brain-cell-overdue-timer-service")] BrainCellOverdueTimerService,
 }
 
 /// <summary><see cref="BackgroundActor"/> wire helper.</summary>
