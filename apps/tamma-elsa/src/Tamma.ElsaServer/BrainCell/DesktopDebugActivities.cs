@@ -48,6 +48,10 @@ public class DesktopDebugInitActivity : CodeActivity
         var protocolVersion = context.TryGetWorkflowInput<string>(DesktopStepMailbox.InputProtocolVersion, out var pv)
             ? pv
             : BrainCellProtocolVersion.V2;
+        var settleChoices = context.WorkflowExecutionContext.Properties.TryGetValue(ElsaBrainCellBridgeService.PropSettleChoices, out var sc)
+            && DesktopStepMailbox.ExtractString(sc) == "true";
+        var markedAnswers = context.WorkflowExecutionContext.Properties.TryGetValue(ElsaBrainCellBridgeService.PropMarkedAnswers, out var ma)
+            && DesktopStepMailbox.ExtractString(ma) == "true";
         var initial = DesktopDebugPolicy.Initial(
             MaxReproAttempts.GetOrDefault(context), MaxRounds.GetOrDefault(context), MaxFixRounds.GetOrDefault(context),
             WaitTimeoutSeconds.GetOrDefault(context), MaxInstrumentRounds.GetOrDefault(context), MaxReviewRounds.GetOrDefault(context),
@@ -56,7 +60,9 @@ public class DesktopDebugInitActivity : CodeActivity
             DesktopAssumptions.OfIssue(context)?.Assumptions, DesktopAssumptions.OfIssue(context)?.OriginalRequest,
             context.TryGetWorkflowInput<string>(DesktopStepMailbox.InputMeasuredFailure, out var failure) ? failure : null,
             ApprovalChanges.IsSupported(context),
-            keepCountsOnAutoRetry: AutomaticAnswers.KeepCountsOnAutoRetry(context));
+            keepCountsOnAutoRetry: AutomaticAnswers.KeepCountsOnAutoRetry(context),
+            settleChoices: settleChoices,
+            markedAnswers: markedAnswers);
         DebugStateJson.Set(context, DesktopDebugPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopFileIssue.RecordFollowUpStart(context, DesktopDebugPolicy.WorkflowId);

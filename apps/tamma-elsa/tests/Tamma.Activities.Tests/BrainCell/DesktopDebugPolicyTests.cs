@@ -356,19 +356,21 @@ public class DesktopDebugPolicyTests
     {
         var fixStep = P.StepFor(AtFix());
         fixStep.Brief.Should()
-            .Contain("file and line")
+            .NotContain("cannot be shown")
+            .And.Contain("name the log statement (file and line) in the evidence document and show output of a run that contains it.")
             .And.Contain("A test command alone is not evidence of logging")
             .And.Contain("not_applicable")
-            .And.Contain("count the commands used to look")
+            .And.Contain("at least one inspection command")
             .And.Contain("not only in the reply's notes")
-            .And.Contain("write the evidence for all checks again in this step's evidence document");
-        fixStep.AcceptanceChecks.Should().Contain(c => c.Contains("not_applicable") && c.Contains("evidence document"));
+            .And.Contain("Include the evidence for all checks in this step's evidence document on every try, also when nothing changed.");
+        fixStep.AcceptanceChecks.Should().Contain(c =>
+            c.Contains("not_applicable") && c.Contains("evidence document") && c.Contains("inspection command"));
 
         var reviewStep = P.StepFor(AtVerify() with { Stage = P.Review });
         reviewStep.Brief.Should()
             .Contain("`logging` report in the fix step's evidence document")
-            .And.Contain("not_applicable")
-            .And.Contain("named log statement")
+            .And.Contain("For `not_applicable`, judge whether the written reason holds (no log statement is expected).")
+            .And.Contain("For `done`, find the named log statement in the diff or code and check that the run output contains it.")
             .And.Contain("stable id");
         reviewStep.AcceptanceChecks.Should().Contain(c => c.Contains("logging report"));
     }

@@ -8,7 +8,10 @@ namespace Tamma.Core.Debugging;
 /// <para>Each check is reported with a status: <c>done</c> or <c>failed</c> (it ran, with at
 /// least one command), <c>unavailable</c> (the project has no such signal, e.g. no traces) or
 /// <c>not_applicable</c> (e.g. a static site has no stored data). A must-run check has to be
-/// <c>done</c> or <c>failed</c>.</para>
+/// <c>done</c> or <c>failed</c>, except that <c>desktop-debug</c> also accepts
+/// <c>not_applicable</c> with at least one command for checks in
+/// <see cref="FixAllowNotApplicableWithCommands"/> (<c>logging</c>); the SaaS <c>debugging</c>
+/// fix run keeps <see cref="FixMustRun"/> strict.</para>
 /// </summary>
 public static class DebugChecklist
 {

@@ -450,9 +450,123 @@ public class DesktopReviewSettleTests
     }
 
     [Test]
+    public void Debug_without_settle_choices_keeps_step_failed_and_same_result_on_settle_and_older_json()
+    {
+        // Without settle_choices (default): non-loop settle stays on settle and asks step_failed (retry / abort).
+        var s = DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1 };
+        s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
+        s.Stage.Should().Be(D.Settle);
+        for (var i = 0; i <= s.RetryLimit; i++)
+            s = D.Advance(s, Ok, """{"status":"succeeded"}""");
+        s.Stage.Should().Be(D.Settle);
+        s.PendingWait!.Kind.Should().Be("escalation");
+        s.PendingWait.ReasonCode.Should().Be("step_failed");
+        s.PendingWait.Options.Select(o => o.Id).Should().Equal(D.ChoiceRetry, D.ChoiceStop);
+
+        // Same result twice keeps same_result_after_answer with retry / abort.
+        var retried1 = D.ApplyHumanResponse(s, false, D.ChoiceRetry);
+        var same1 = D.Advance(retried1, Ok, """{"status":"succeeded"}""");
+        same1.Stage.Should().Be(D.Settle);
+        same1.PendingWait!.ReasonCode.Should().Be(D.SameResultAfterAnswer);
+        same1.PendingWait.Options.Select(o => o.Id).Should().Equal(D.ChoiceRetry, D.ChoiceStop);
+
+        var retried2 = D.ApplyHumanResponse(same1, false, D.ChoiceRetry);
+        var same2 = D.Advance(retried2, Ok, """{"status":"succeeded"}""");
+        same2.Stage.Should().Be(D.Settle);
+        same2.PendingWait!.ReasonCode.Should().Be(D.SameResultAfterAnswer);
+        same2.PendingWait.Options.Select(o => o.Id).Should().Equal(D.ChoiceRetry, D.ChoiceStop);
+
+        // Without settle_choices: loop settle (Trigger != null) keeps step_failed and same_result_after_answer.
+        var stuck = AtFixReviewCap();
+        for (var i = 0; i <= stuck.RetryLimit; i++)
+            stuck = D.Advance(stuck, W.OutcomeFailed, """{"status":"failed"}""");
+        stuck.Stage.Should().Be(D.SettleOrchestrator);
+        stuck.PendingWait!.ReasonCode.Should().Be("step_failed");
+        stuck.PendingWait.Options.Select(o => o.Id).Should().Equal(D.ChoiceRetry, D.ChoiceStop);
+
+        var stuckRetried1 = D.ApplyHumanResponse(stuck, false, D.ChoiceRetry);
+        var stuckSame1 = D.Advance(stuckRetried1, W.OutcomeFailed, """{"status":"failed"}""");
+        stuckSame1.PendingWait!.ReasonCode.Should().Be(D.SameResultAfterAnswer);
+        stuckSame1.PendingWait.Options.Select(o => o.Id).Should().Equal(D.ChoiceRetry, D.ChoiceStop);
+
+        var stuckRetried2 = D.ApplyHumanResponse(stuckSame1, false, D.ChoiceRetry);
+        var stuckSame2 = D.Advance(stuckRetried2, W.OutcomeFailed, """{"status":"failed"}""");
+        stuckSame2.PendingWait!.ReasonCode.Should().Be(D.SameResultAfterAnswer);
+        stuckSame2.PendingWait.Options.Select(o => o.Id).Should().Equal(D.ChoiceRetry, D.ChoiceStop);
+
+        // Real persisted state JSON from before settle_choices existed (no settleChoices / markedAnswers / keepCountsOnAutoRetry)
+        // deserializes with SettleChoices = false and keeps the existing step_failed / same_result_after_answer behaviour.
+        const string olderStateJson = """
+            {
+              "stage": "settle",
+              "protocolVersion": "v2",
+              "steps": 7,
+              "attempts": {},
+              "isRevision": false,
+              "waitTimeoutSeconds": 3600,
+              "environment": "target_runtime",
+              "intakeRounds": 0,
+              "openQuestions": [],
+              "askedKeys": [],
+              "instrumentRounds": 0,
+              "maxInstrumentRounds": 2,
+              "instrumentationAdded": false,
+              "missing": [],
+              "lastResultCode": "settle|step_failed",
+              "answeredResultCode": "settle|step_failed",
+              "autoRetriedStages": [],
+              "said": [],
+              "reproAttempts": 0,
+              "maxReproAttempts": 3,
+              "noRepro": false,
+              "rounds": 1,
+              "maxRounds": 1,
+              "hypotheses": [{"id":"h1","rank":1,"result":"confirmed"}],
+              "ruledOut": 0,
+              "confirmedId": "h1",
+              "rootCause": {"kind":"other","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLen":10},
+              "rootCauseRejected": false,
+              "fixRounds": 0,
+              "maxFixRounds": 3,
+              "rejection": [],
+              "maxReviewRounds": 12,
+              "intakeRoundLimit": 2,
+              "retryLimit": 2,
+              "waitSeq": 1,
+              "settle": {
+                "seq": 1,
+                "reviewStage": "root_cause_review",
+                "mode": "team",
+                "issues": [{"id":"r1","severity":"minor","category":"style"}],
+                "slots": ["orchestrator","author","reviewer-1"],
+                "reviseAllowed": true,
+                "extraRoundsUsed": 0,
+                "documentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "votes": [],
+                "members": 0,
+                "validVotes": 0,
+                "identities": 0,
+                "validIdentities": 0,
+                "reviewRedFlag": false,
+                "redFlagSlots": [],
+                "redFlagIssueIds": []
+              },
+              "settleExtraRounds": {}
+            }
+            """;
+        var loadedOlder = D.Deserialize(olderStateJson);
+        loadedOlder.SettleChoices.Should().BeFalse();
+        loadedOlder.MarkedAnswers.Should().BeFalse();
+        var fromOlder = D.Advance(loadedOlder, Ok, """{"status":"succeeded"}""");
+        fromOlder.Stage.Should().Be(D.Settle);
+        fromOlder.PendingWait!.ReasonCode.Should().Be(D.SameResultAfterAnswer);
+        fromOlder.PendingWait.Options.Select(o => o.Id).Should().Equal(D.ChoiceRetry, D.ChoiceStop);
+    }
+
+    [Test]
     public void Debug_settle_without_votes_advances_to_orchestrator_then_person_and_handles_same_result_and_older_state()
     {
-        var s = DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1 };
+        var s = DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1, SettleChoices = true };
         s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
         s.Stage.Should().Be(D.Settle);
 
@@ -490,31 +604,95 @@ public class DesktopReviewSettleTests
         wait2.PendingWait.ReasonCode.Should().Be(S.ReasonPerson);
         wait2.PendingWait.Options.Select(o => o.Id).Should().Equal(S.ChoiceAccept, S.ChoiceEscalate);
 
-        // Same result after a retry answer on settle advances immediately without spending further retries.
-        var blocked = D.Advance(DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1 }, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
+        // Same result twice on a blocked settle step keeps the same result and asks again.
+        var blocked = D.Advance(DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1, SettleChoices = true }, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
         blocked = D.Advance(blocked, W.OutcomeBlocked, null);
+        blocked.PendingWait!.ReasonCode.Should().Be("blocked");
         blocked = D.ApplyHumanResponse(blocked, false, D.ChoiceRetry);
+        blocked.Attempts.Should().BeEmpty();
         blocked.AnsweredResultCode.Should().Be("settle|blocked");
-        var afterBlockedRetry = D.Advance(blocked, Ok, """{"status":"succeeded"}""");
-        afterBlockedRetry.Stage.Should().Be(D.SettleOrchestrator);
-        afterBlockedRetry.PendingWait.Should().BeNull();
+        var blockedAgain = D.Advance(blocked, W.OutcomeBlocked, null);
+        blockedAgain.Stage.Should().Be(D.Settle);
+        blockedAgain.PendingWait!.ReasonCode.Should().Be("blocked");
+        blockedAgain.PendingWait.Question.Should().Contain("still blocked right after your answer");
 
-        // Older persisted state (already at settle with answered step_failed) deserializes and advances cleanly.
-        var olderJson = D.Serialize(
-            D.Advance(DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1 }, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")))
-            with { Attempts = new Dictionary<string, int> { [D.Settle] = 2 }, AnsweredResultCode = "settle|step_failed" });
-        var loaded = D.Deserialize(olderJson);
-        var fromOlder = D.Advance(loaded, Ok, """{"status":"succeeded"}""");
-        fromOlder.Stage.Should().Be(D.SettleOrchestrator);
-        fromOlder.PendingWait.Should().BeNull();
+        // Answered failure strictly below the retry limit (0 attempts) advances immediately on the same failure.
+        var answeredBelowLimit = D.Advance(DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1, SettleChoices = true }, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")))
+            with { Attempts = new Dictionary<string, int>(), LastResultCode = "settle|step_failed", AnsweredResultCode = "settle|step_failed" };
+        var fromAnswered = D.Advance(answeredBelowLimit, W.OutcomeFailed, """{"status":"failed"}""");
+        fromAnswered.Stage.Should().Be(D.SettleOrchestrator);
+        fromAnswered.PendingWait.Should().BeNull();
 
-        // Failing settle_orchestrator on a stuck fix-review loop falls through to the loop wait.
-        var stuck = AtFixReviewCap();
+        // With settle_choices, failing settle_orchestrator on a stuck fix-review loop falls through to the loop wait.
+        var stuck = AtFixReviewCap() with { SettleChoices = true };
         for (var i = 0; i <= stuck.RetryLimit; i++)
             stuck = D.Advance(stuck, W.OutcomeFailed, """{"status":"failed"}""");
         stuck.Stage.Should().Be(D.SettleOrchestrator);
         stuck.PendingWait!.Kind.Should().Be("escalation");
         stuck.PendingWait.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+        stuck.PendingWait.Options.Select(o => o.Id).Should().Equal(
+            DesktopLoopSettle.ChoiceRetry, DesktopLoopSettle.ChoiceTechDebt, DesktopLoopSettle.ChoiceTechDebtFixNext,
+            DesktopLoopSettle.ChoiceKnownIssue, DesktopLoopSettle.ChoiceKnownIssueFixNext, DesktopLoopSettle.ChoiceAbort);
+    }
+
+    [Test]
+    public void Debug_settle_without_answer_wait_is_person_only_when_settle_choices_without_marked_answers()
+    {
+        // Non-loop (review_settle_person) with settle_choices and without marked_answers.
+        var nonLoop = DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1, SettleChoices = true, MarkedAnswers = false };
+        nonLoop = D.Advance(nonLoop, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
+        for (var i = 0; i <= nonLoop.RetryLimit; i++)
+            nonLoop = D.Advance(nonLoop, Ok, """{"status":"succeeded"}""");
+        var wait = D.Advance(nonLoop, Ok, """{"status":"succeeded"}""");
+        wait.PendingWait!.ReasonCode.Should().Be(S.ReasonPerson);
+        wait.PendingWait.PersonOnly.Should().BeTrue();
+
+        // Automatic revise, second automatic revise, and authorless revise all leave the same question open.
+        var afterAuto1 = D.ApplyHumanResponse(wait, false, S.ChoiceRevise, by: DesktopLoopSettle.ByOrchestrator);
+        afterAuto1.Stage.Should().Be(D.SettleOrchestrator);
+        afterAuto1.PendingWait!.WaitId.Should().Be(wait.PendingWait.WaitId);
+        afterAuto1.PendingWait.HandedOver.Should().BeTrue();
+
+        var afterAuto2 = D.ApplyHumanResponse(afterAuto1, false, S.ChoiceRevise, by: DesktopLoopSettle.ByOrchestrator);
+        afterAuto2.Stage.Should().Be(D.SettleOrchestrator);
+        afterAuto2.PendingWait!.WaitId.Should().Be(wait.PendingWait.WaitId);
+
+        var afterUnknown = D.ApplyHumanResponse(afterAuto2, false, S.ChoiceRevise, by: DesktopLoopSettle.ByUnknown);
+        afterUnknown.Stage.Should().Be(D.SettleOrchestrator);
+        afterUnknown.PendingWait!.WaitId.Should().Be(wait.PendingWait.WaitId);
+
+        // The person's answer works once and moves the run on.
+        D.ApplyHumanResponse(afterUnknown, false, S.ChoiceRevise, by: DesktopLoopSettle.ByPerson).Stage.Should().Be(D.Hypothesize);
+        D.ApplyHumanResponse(afterUnknown, false, S.ChoiceAccept, by: DesktopLoopSettle.ByPerson).Stage.Should().Be(D.Fix);
+        D.ApplyHumanResponse(afterUnknown, false, S.ChoiceEscalate, by: DesktopLoopSettle.ByPerson).Stage.Should().Be(D.Escalate);
+
+        // Loop (stuck) with settle_choices and without marked_answers.
+        var stuck = AtFixReviewCap() with { SettleChoices = true, MarkedAnswers = false };
+        for (var i = 0; i <= stuck.RetryLimit; i++)
+            stuck = D.Advance(stuck, W.OutcomeFailed, """{"status":"failed"}""");
+        stuck.PendingWait!.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+        stuck.PendingWait.PersonOnly.Should().BeTrue();
+
+        var loopAuto1 = D.ApplyHumanResponse(stuck, false, DesktopLoopSettle.ChoiceRetry, DesktopLoopSettle.DirectionIsLocal, by: DesktopLoopSettle.ByOrchestrator);
+        loopAuto1.PendingWait!.WaitId.Should().Be(stuck.PendingWait.WaitId);
+        var loopAuto2 = D.ApplyHumanResponse(loopAuto1, false, DesktopLoopSettle.ChoiceRetry, DesktopLoopSettle.DirectionIsLocal, by: DesktopLoopSettle.ByOrchestrator);
+        loopAuto2.PendingWait!.WaitId.Should().Be(stuck.PendingWait.WaitId);
+        var loopUnknown = D.ApplyHumanResponse(loopAuto2, false, DesktopLoopSettle.ChoiceRetry, DesktopLoopSettle.DirectionIsLocal, by: DesktopLoopSettle.ByUnknown);
+        loopUnknown.PendingWait!.WaitId.Should().Be(stuck.PendingWait.WaitId);
+
+        var loopPerson = D.ApplyHumanResponse(loopUnknown, false, DesktopLoopSettle.ChoiceRetry, DesktopLoopSettle.DirectionIsLocal, by: DesktopLoopSettle.ByPerson);
+        loopPerson.Stage.Should().Be(D.Fix);
+        loopPerson.PendingWait.Should().BeNull();
+
+        // With marked_answers: unchanged from today (not forced PersonOnly; stuck automatic direction works).
+        var stuckMarked = AtFixReviewCap() with { SettleChoices = true, MarkedAnswers = true };
+        for (var i = 0; i <= stuckMarked.RetryLimit; i++)
+            stuckMarked = D.Advance(stuckMarked, W.OutcomeFailed, """{"status":"failed"}""");
+        stuckMarked.PendingWait!.PersonOnly.Should().BeFalse();
+        stuckMarked.PendingWait.AutomaticRound.Should().BeTrue();
+        var markedAuto = D.ApplyHumanResponse(stuckMarked, false, DesktopLoopSettle.ChoiceRetry, DesktopLoopSettle.DirectionIsLocal, by: DesktopLoopSettle.ByOrchestrator);
+        markedAuto.Stage.Should().Be(D.Fix);
+        markedAuto.PendingWait.Should().BeNull();
     }
 
     [Test]
