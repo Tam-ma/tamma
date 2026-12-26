@@ -248,7 +248,10 @@ builder.Services.AddElsa(elsa =>
 // Every pool: Elsa's own scheduler can end the process on an overdue wait and lose the wait.
 Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler(builder.Services);
 Tamma.ElsaServer.BrainCell.ErasedRunSkippingWorkflowResumerExtensions.AddErasedRunSkippingWorkflowResumer(builder.Services);
-Tamma.ElsaServer.BrainCell.StartupSchemaGateExtensions.AddSchemaGatedBackgroundExecution(builder.Services);
+if (brainCell.Enabled)
+{
+    Tamma.ElsaServer.BrainCell.StartupSchemaGateExtensions.AddSchemaGatedBackgroundExecution(builder.Services);
+}
 
 // Story 43-14 (D5) — decorate IWorkflowDispatcher so every dispatched
 // sub-workflow inherits the run correlation (the cycle instance id) from the

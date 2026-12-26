@@ -733,7 +733,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     private bool AreSchemaStoresReady()
-        => StartupSchemaReadiness.IsReady(_runClaimFence, _seatErasureStore);
+        => StartupSchemaReadiness.IsReady(_runClaimFence, _seatErasureStore)
+           && _seatErasureStore is not { TriggersHealthy: false };
 
     // ── start ───────────────────────────────────────────────────────────
 
@@ -774,7 +775,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // the run's current step instead of creating a second instance.
         try
         {
-        if (!AreSchemaStoresReady()
+        if (!StartupSchemaReadiness.IsReady(_runClaimFence, _seatErasureStore)
             || !await _seatErasureStore.VerifyTriggersEnabledAsync(ct).ConfigureAwait(false))
         {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
@@ -4326,7 +4327,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             throw new SpawnChildUnavailableException("existing_child_unreadable");
         }
-        if (probe is null) return null;
+        if (probe is null)
+        {
+            var leftover = await _bookmarks.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
+            if (!leftover.Any())
+                return null;
+        }
 
         try
         {
@@ -4341,7 +4347,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 {
                     throw new SpawnChildUnavailableException("existing_child_unreadable");
                 }
-                if (existing is null) return null;
+                if (existing is null)
+                {
+                    // An earlier creation may have been killed after Elsa committed Bookmarks and
+                    // before WorkflowInstances was saved. Under the child's lock with no instance
+                    // row present, no bookmark for this id can be valid: delete them before creation.
+                    await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
+                    return null;
+                }
                 if (await CanDeleteUnstartedChildLockedAsync(existing, parentState, ct).ConfigureAwait(false))
                 {
                     if (_seatErasureStore is null)
@@ -4409,7 +4422,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
                     await childClient.CreateAndRunInstanceAsync(ChildRequestOf(parentState, child, definitionId), ct).ConfigureAwait(false);
                     childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
-                    await PruneChildOrphanBookmarksAsync(childState, ct).ConfigureAwait(false);
                 }
                 else
                 {
@@ -4670,30 +4682,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
                 await childClient.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
                 var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
-                await PruneChildOrphanBookmarksAsync(childState, ct).ConfigureAwait(false);
                 if (DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty)) is null)
                     throw new InvalidOperationException("child did not reach a first step");
             }
         }
-    }
-
-    /// <summary>
-    /// Removes any leftover bookmark rows for a recreated child that are not in its newly committed
-    /// <see cref="WorkflowState"/> (for example when an earlier creation was killed after Elsa
-    /// committed bookmarks and before <c>WorkflowInstances</c> was saved). Runs under the locks
-    /// already held by the caller.
-    /// </summary>
-    private async Task PruneChildOrphanBookmarksAsync(WorkflowState childState, CancellationToken ct)
-    {
-        var liveIds = childState.Bookmarks.Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
-        var rows = await _bookmarks.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = childState.Id }, ct)
-            .ConfigureAwait(false);
-        var orphanIds = rows
-            .Where(b => !liveIds.Contains(b.Id))
-            .Select(b => b.Id)
-            .ToList();
-        if (orphanIds.Count > 0)
-            await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkIds = orphanIds }, ct).ConfigureAwait(false);
     }
 
     /// <summary>

@@ -917,6 +917,9 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                         FROM "{_schema}"."Bookmarks" b
                         WHERE b."Id" = NEW."BookmarkId"
                         FOR SHARE;
+                        -- A queue item that names only a bookmark id whose bookmark is already gone
+                        -- is let through: no Brain path enqueues bookmark-only items, and Elsa's own
+                        -- bookmark-queue purge removes unmatched items after about a minute.
                         IF NOT FOUND OR v_id IS NULL OR v_id = '' OR LEFT(v_id, {SeatErasureKeys.BrainInstanceIdPrefix.Length}) <> '{SeatErasureKeys.BrainInstanceIdPrefix}' THEN
                             RETURN NEW;
                         END IF;
@@ -1104,28 +1107,25 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
 
     public async Task<bool> VerifyTriggersEnabledAsync(CancellationToken ct = default)
     {
-        bool ok;
-        string? reason = null;
         try
         {
             await using var conn = new NpgsqlConnection(_connectionString);
             await conn.OpenAsync(ct).ConfigureAwait(false);
-            ok = await TablesReadyAsync(conn, ct).ConfigureAwait(false)
+            var ok = await TablesReadyAsync(conn, ct).ConfigureAwait(false)
                 && await CheckGuardsReadyOnConnAsync(conn, null, ct).ConfigureAwait(false);
-            if (!ok) reason = "seat_erasure_triggers_missing";
+            await SetTriggerHealthAsync(ok, ok ? null : "seat_erasure_triggers_missing", ct).ConfigureAwait(false);
+            return ok;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or System.Net.Sockets.SocketException or IOException)
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or System.Net.Sockets.SocketException or IOException or OperationCanceledException)
         {
-            ok = false;
-            reason = "seat_erasure_store_unavailable";
+            // Leave _triggersHealthy unchanged on a transient connection error or timeout:
+            // healthy cells keep serving once the blip clears, and uninitialized cells remain not-ready.
+            return false;
         }
-
-        await SetTriggerHealthAsync(ok, reason, ct).ConfigureAwait(false);
-        return ok;
     }
 
     private async Task SetTriggerHealthAsync(bool ok, string? reason, CancellationToken ct)

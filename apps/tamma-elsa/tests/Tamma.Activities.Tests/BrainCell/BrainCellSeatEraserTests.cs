@@ -945,43 +945,70 @@ public class BrainCellSeatEraserTests
 
         var resumedIds = new ConcurrentBag<string>();
         var resumerLogger = new CapturingLogger<ErasedRunSkippingWorkflowResumer>();
-        var innerResumer = new Mock<IWorkflowResumer>();
-        innerResumer
-            .Setup(r => r.ResumeAsync(It.IsAny<BookmarkFilter>(), It.IsAny<Elsa.Workflows.Runtime.Options.ResumeBookmarkOptions?>(), It.IsAny<CancellationToken>()))
-            .Returns(async (BookmarkFilter filter, Elsa.Workflows.Runtime.Options.ResumeBookmarkOptions? _, CancellationToken ct) =>
+        var lockProvider = new ExcludingDistributedLockProvider();
+        var runtimeMock = new Mock<IWorkflowRuntime>();
+        runtimeMock
+            .Setup(r => r.CreateClientAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string? id, CancellationToken _) =>
             {
-                if (filter.WorkflowInstanceId == unownedPrefixedId)
-                    throw new PostgresException("erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState);
-                if (filter.WorkflowInstanceId == midRaceErasedId)
-                {
-                    // Erase happens AFTER the first pre-check and BEFORE inner resume finishes.
-                    await _seatStore.MarkSeatOwnersErasedAndListIdsAsync(CellPool.Desktop.ToWire(), "tenant-a", "seat-1", TimeSpan.FromSeconds(5), ct);
-                    throw new PostgresException("erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState);
-                }
-                if (filter.WorkflowInstanceId == "db-conflict-id")
-                    throw new PostgresException("deadlock", "ERROR", "ERROR", "40P01");
-                if (filter.WorkflowInstanceId == liveId)
-                {
-                    resumedIds.Add(liveId);
-                    return (IEnumerable<Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceResponse>)
-                        new[] { new Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceResponse() };
-                }
-                return Array.Empty<Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceResponse>();
+                var client = new Mock<IWorkflowClient>();
+                client
+                    .Setup(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()))
+                    .Returns(async (RunWorkflowInstanceRequest _, CancellationToken ct) =>
+                    {
+                        if (id == unownedPrefixedId)
+                            throw new PostgresException("erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState);
+                        if (id == midRaceErasedId)
+                        {
+                            // Erase happens AFTER the first pre-check and BEFORE client execution finishes.
+                            await _seatStore.MarkSeatOwnersErasedAndListIdsAsync(CellPool.Desktop.ToWire(), "tenant-a", "seat-1", TimeSpan.FromSeconds(5), ct);
+                            throw new PostgresException("erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState);
+                        }
+                        if (id == "db-conflict-id")
+                            throw new PostgresException("deadlock", "ERROR", "ERROR", "40P01");
+                        if (id == liveId)
+                        {
+                            resumedIds.Add(liveId);
+                            return new Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceResponse { WorkflowInstanceId = liveId };
+                        }
+                        return new Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceResponse();
+                    });
+                return client.Object;
             });
 
-        var qServices = new ServiceCollection();
+        IServiceCollection qServices = new ServiceCollection();
         qServices.AddLogging();
         qServices.AddSingleton<TimeProvider>(_clock);
         qServices.AddElsa(e => e.UseWorkflowRuntime());
         qServices.AddSingleton<ISeatErasureStore>(_seatStore);
         qServices.AddSingleton<ILogger<ErasedRunSkippingWorkflowResumer>>(resumerLogger);
-        var resumerDesc = qServices.Last(d => d.ServiceType == typeof(IWorkflowResumer));
-        qServices.Remove(resumerDesc);
-        qServices.AddScoped<IWorkflowResumer>(_ => innerResumer.Object);
+        qServices.AddSingleton<IDistributedLockProvider>(lockProvider);
+        var runtimeDesc = qServices.Last(d => d.ServiceType == typeof(IWorkflowRuntime));
+        qServices.Remove(runtimeDesc);
+        qServices.AddScoped<IWorkflowRuntime>(_ => runtimeMock.Object);
         qServices.AddErasedRunSkippingWorkflowResumer();
 
         await using var qSp = qServices.BuildServiceProvider();
         using var scope = qSp.CreateScope();
+        var bmStore = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
+        foreach (var (bmId, instId) in new[]
+        {
+            ("bm-unowned", unownedPrefixedId),
+            ("bm-midrace", midRaceErasedId),
+            ("bm-live", liveId),
+            ("bm-db-conflict", "db-conflict-id"),
+        })
+        {
+            await bmStore.SaveAsync(new StoredBookmark
+            {
+                Id = bmId,
+                Name = "Test",
+                Hash = bmId,
+                WorkflowInstanceId = instId,
+                CreatedAt = _clock.GetUtcNow(),
+            }, default);
+        }
+
         var queueStore = scope.ServiceProvider.GetRequiredService<IBookmarkQueueStore>();
         await queueStore.AddAsync(new BookmarkQueueItem
         {
@@ -1009,10 +1036,12 @@ public class BrainCellSeatEraserTests
         await processor.ProcessAsync(default);
 
         resumedIds.Should().Contain(liveId, "refused prefixed items must not hold up later ordinary items on the page");
-        resumerLogger.Entries.Should().HaveCount(2);
+        var infoLogs = resumerLogger.Entries.Where(e => e.Level >= LogLevel.Information).ToList();
+        infoLogs.Should().HaveCount(2);
+        foreach (var entry in infoLogs)
+            entry.Message.Should().Be("Skipped bookmark resume for an erased run.");
         foreach (var entry in resumerLogger.Entries)
         {
-            entry.Message.Should().Be("Skipped bookmark resume for an erased run.");
             entry.Message.Should().NotContain(unownedPrefixedId);
             entry.Message.Should().NotContain(midRaceErasedId);
         }
@@ -2029,26 +2058,34 @@ public class BrainCellSeatEraserTests
             .ReturnsAsync(() => bookmarkList.ToList());
 
         var resumedIds = new List<string>();
-        var inner = new Mock<IWorkflowResumer>();
-        inner
-            .Setup(r => r.ResumeAsync(It.IsAny<BookmarkFilter>(), It.IsAny<ResumeBookmarkOptions?>(), It.IsAny<CancellationToken>()))
-            .Returns((BookmarkFilter f, ResumeBookmarkOptions? _, CancellationToken _) =>
+        var runtime = new Mock<IWorkflowRuntime>();
+        runtime
+            .Setup(r => r.CreateClientAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string? id, CancellationToken _) =>
             {
-                if (string.IsNullOrWhiteSpace(f.WorkflowInstanceId) && string.IsNullOrWhiteSpace(f.BookmarkId))
-                {
-                    // Simulate live A delivering first, then erased B refusing with P0410 and disappearing.
-                    resumedIds.Add(liveBrainId);
-                    bookmarkList.RemoveAll(b => b.Id == "bm-erased");
-                    return Task.FromException<IEnumerable<RunWorkflowInstanceResponse>>(
-                        new PostgresException("erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState));
-                }
-                if (f.WorkflowInstanceId is not null)
-                    resumedIds.Add(f.WorkflowInstanceId);
-                return Task.FromResult<IEnumerable<RunWorkflowInstanceResponse>>(new[] { new RunWorkflowInstanceResponse() });
+                var client = new Mock<IWorkflowClient>();
+                client.Setup(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()))
+                    .Returns(() =>
+                    {
+                        if (string.Equals(id, erasedBrainId, StringComparison.Ordinal))
+                        {
+                            bookmarkList.RemoveAll(b => b.Id == "bm-erased");
+                            return Task.FromException<RunWorkflowInstanceResponse>(
+                                new PostgresException("erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState));
+                        }
+                        if (id is not null) resumedIds.Add(id);
+                        return Task.FromResult(new RunWorkflowInstanceResponse { WorkflowInstanceId = id ?? "" });
+                    });
+                return client.Object;
             });
 
+        var hasher = Mock.Of<IStimulusHasher>();
+        var lockProvider = new ExcludingDistributedLockProvider();
+        var lockOptions = Microsoft.Extensions.Options.Options.Create(
+            new Elsa.Common.DistributedHosting.DistributedLockingOptions { LockAcquisitionTimeout = TimeSpan.FromSeconds(5) });
         var logger = new CapturingLogger<ErasedRunSkippingWorkflowResumer>();
-        var resumer = new ErasedRunSkippingWorkflowResumer(inner.Object, bookmarkStore.Object, _seatStore, logger);
+        var resumer = new ErasedRunSkippingWorkflowResumer(
+            runtime.Object, bookmarkStore.Object, hasher, lockProvider, lockOptions, _seatStore, logger);
 
         var responses = (await resumer.ResumeAsync(new BookmarkFilter { Hash = stimHash }, null, default)).ToList();
         responses.Should().HaveCount(2);
@@ -2058,14 +2095,16 @@ public class BrainCellSeatEraserTests
 
         // Unrelated DB error from IsInstanceErasedAsync must propagate unchanged (never swallowed).
         var dbErrStore = new ThrowingOnInstanceErasedStore(_seatStore, new PostgresException("deadlock", "ERROR", "ERROR", "40P01"));
-        var dbErrResumer = new ErasedRunSkippingWorkflowResumer(inner.Object, bookmarkStore.Object, dbErrStore, logger);
+        var dbErrResumer = new ErasedRunSkippingWorkflowResumer(
+            runtime.Object, bookmarkStore.Object, hasher, lockProvider, lockOptions, dbErrStore, logger);
         await FluentActions.Awaiting(() => dbErrResumer.ResumeAsync(new BookmarkFilter { WorkflowInstanceId = liveBrainId }, null, default))
             .Should().ThrowAsync<PostgresException>()
             .Where(ex => ex.SqlState == "40P01");
 
         // Cancellation from IsInstanceErasedAsync must propagate unchanged.
         var cancelStore = new ThrowingOnInstanceErasedStore(_seatStore, new OperationCanceledException("cancelled"));
-        var cancelResumer = new ErasedRunSkippingWorkflowResumer(inner.Object, bookmarkStore.Object, cancelStore, logger);
+        var cancelResumer = new ErasedRunSkippingWorkflowResumer(
+            runtime.Object, bookmarkStore.Object, hasher, lockProvider, lockOptions, cancelStore, logger);
         await FluentActions.Awaiting(() => cancelResumer.ResumeAsync(new BookmarkFilter { WorkflowInstanceId = liveBrainId }, null, default))
             .Should().ThrowAsync<OperationCanceledException>();
     }
@@ -2954,7 +2993,7 @@ public class BrainCellSeatEraserTests
         var clock = new ManualTimerProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
         var seatStore = new InMemorySeatErasureStore(clock);
         var resumerLog = new CapturingLogger<ErasedRunSkippingWorkflowResumer>();
-        var lockRecorder = new RecordingDistributedLockProvider();
+        var lockRecorder = new ExcludingDistributedLockProvider();
         var executions = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
         var erasedSet = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
 
@@ -3105,10 +3144,11 @@ public class BrainCellSeatEraserTests
         }
         executions.GetValueOrDefault(idA3).Should().Be(2, "second single-pass call via ResumeBookmarkRequest executes A3 once more");
         executions.GetValueOrDefault(idC3).Should().Be(2);
-        resumerLog.Entries.Should().HaveCount(4, "each of the four single-pass calls skipped one erased match");
+        var infoEntries = resumerLog.Entries.Where(e => e.Level >= LogLevel.Information).ToList();
+        infoEntries.Should().HaveCount(4, "each of the four single-pass calls skipped one erased match");
+        infoEntries.Should().OnlyContain(e => e.Message == "Skipped bookmark resume for an erased run.");
         resumerLog.Entries.Should().OnlyContain(e =>
-            e.Message == "Skipped bookmark resume for an erased run."
-            && !e.Message.Contains(idB) && !e.Message.Contains(idB2) && !e.Message.Contains(idB3));
+            !e.Message.Contains(idB) && !e.Message.Contains(idB2) && !e.Message.Contains(idB3));
     }
 
     [Test]
@@ -3143,6 +3183,359 @@ public class BrainCellSeatEraserTests
         readiness.HasFailed.Should().BeTrue();
         readiness.FailureReason.Should().Be("seat_erasure_permission_denied",
             "WorkflowSeeder must report the store that actually threw SQLSTATE 42501, not the other unready store");
+    }
+
+    [Test]
+    public void ErasedRunSkippingWorkflowResumer_matches_pinned_elsa_runtime_assembly_version()
+    {
+        var version = typeof(Elsa.Workflows.Runtime.WorkflowResumer).Assembly.GetName().Version;
+        version.Should().Be(new Version(3, 5, 3, 0),
+            "Elsa.Workflows.Runtime version changed; re-compare ErasedRunSkippingWorkflowResumer against "
+            + "Elsa.Workflows.Runtime.WorkflowResumer (distributed lock key/timeout/message, bookmark lookup, "
+            + "RunWorkflowInstanceRequest fields, WorkflowInstanceNotFoundException handling, and all IWorkflowResumer overloads).");
+    }
+
+    [Test]
+    public async Task WorkflowResumer_instance_scoped_filter_with_no_bookmark_returns_empty_under_excluding_lock()
+    {
+        var clock = new ManualTimerProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+        var seatStore = new InMemorySeatErasureStore(clock);
+        var lockProvider = new ExcludingDistributedLockProvider();
+
+        IServiceCollection services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<ISeatErasureStore>(seatStore);
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+        });
+        services.Configure<Elsa.Common.DistributedHosting.DistributedLockingOptions>(o =>
+            o.LockAcquisitionTimeout = TimeSpan.FromMilliseconds(400));
+        services.AddSingleton<IDistributedLockProvider>(lockProvider);
+        services.AddErasedRunSkippingWorkflowResumer();
+
+        await using var host = await ElsaRuntimeHarness.StartHostAsync(services);
+        using var scope = host.CreateScope();
+        var resumer = scope.ServiceProvider.GetRequiredService<IWorkflowResumer>();
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var responses = (await resumer.ResumeAsync(
+            new BookmarkFilter { WorkflowInstanceId = "tbr-unmatched-instance-1" },
+            options: null,
+            cancellationToken: default)).ToList();
+        sw.Stop();
+
+        responses.Should().BeEmpty("instance-scoped filter with no bookmark must return an empty list");
+        sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1),
+            "must not re-enter the same distributed lock key and block until timeout");
+    }
+
+    [Test]
+    public async Task BookmarkQueueProcessor_delivers_live_item_after_unmatched_instance_scoped_item_in_same_batch()
+    {
+        var clock = new ManualTimerProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+        var seatStore = new InMemorySeatErasureStore(clock);
+        var lockProvider = new ExcludingDistributedLockProvider();
+        var executions = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var erasedSet = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+
+        IServiceCollection services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<ISeatErasureStore>(seatStore);
+        services.AddSingleton(new ReusableStimulusTracker(executions, erasedSet));
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.AddActivity<ReusableStimulusActivity>();
+            elsa.AddWorkflow<ReusableStimulusWorkflow>();
+        });
+        services.Configure<Elsa.Common.DistributedHosting.DistributedLockingOptions>(o =>
+            o.LockAcquisitionTimeout = TimeSpan.FromMilliseconds(400));
+        services.AddSingleton<IDistributedLockProvider>(lockProvider);
+        services.AddErasedRunSkippingWorkflowResumer();
+
+        await using var host = await ElsaRuntimeHarness.StartHostAsync(services);
+
+        const string liveStim = "stim-after-unmatched";
+        string liveId;
+        using (var scope = host.CreateScope())
+        {
+            var runtime = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+            var client = await runtime.CreateClientAsync("ordinary-live-after-unmatched", default);
+            await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+            {
+                WorkflowDefinitionHandle = Elsa.Workflows.Models.WorkflowDefinitionHandle.ByDefinitionId(
+                    ReusableStimulusWorkflow.DefId, Elsa.Common.Models.VersionOptions.Latest),
+                Input = new Dictionary<string, object> { ["StimulusKey"] = liveStim },
+            }, default);
+            liveId = (await client.ExportStateAsync(default)).Id;
+
+            var hasher = scope.ServiceProvider.GetRequiredService<IStimulusHasher>();
+            var activityName = Elsa.Workflows.Helpers.ActivityTypeNameHelper.GenerateTypeName<ReusableStimulusActivity>();
+            var liveHash = hasher.Hash(activityName, new ReusableStimulusPayload(liveStim));
+            var qStore = scope.ServiceProvider.GetRequiredService<IBookmarkQueueStore>();
+            await qStore.AddAsync(new BookmarkQueueItem
+            {
+                Id = "bmq-1-unmatched-instance",
+                WorkflowInstanceId = "tbr-no-matching-bookmark-2",
+                StimulusHash = "hash-does-not-exist",
+                ActivityTypeName = activityName,
+                CreatedAt = clock.GetUtcNow(),
+            }, default);
+            await qStore.AddAsync(new BookmarkQueueItem
+            {
+                Id = "bmq-2-live-after-unmatched",
+                StimulusHash = liveHash,
+                ActivityTypeName = activityName,
+                CreatedAt = clock.GetUtcNow().AddSeconds(1),
+            }, default);
+
+            await scope.ServiceProvider.GetRequiredService<IBookmarkQueueProcessor>().ProcessAsync(default);
+
+            var remainingIds = (await qStore.PageAsync(
+                Elsa.Common.Models.PageArgs.All,
+                new Elsa.Workflows.Runtime.OrderDefinitions.BookmarkQueueItemOrder<DateTimeOffset>(
+                    x => x.CreatedAt, Elsa.Common.Entities.OrderDirection.Ascending),
+                default)).Items.Select(i => i.Id).ToList();
+            remainingIds.Should().NotContain("bmq-2-live-after-unmatched",
+                "the live item after an unmatched instance-scoped item must be delivered and removed in the same ProcessAsync");
+        }
+
+        executions.GetValueOrDefault(liveId).Should().Be(1,
+            "the live item queued behind an unmatched instance-scoped item must execute once in the same batch");
+    }
+
+    [Test]
+    public async Task WorkflowResumer_bookmark_disappearing_after_lookup_matches_elsa_resumer_response_count()
+    {
+        async Task<int> RunWithResumerAsync(bool useWrapper)
+        {
+            var clock = new ManualTimerProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+            var seatStore = new InMemorySeatErasureStore(clock);
+            var lockProvider = new ExcludingDistributedLockProvider();
+            var executions = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+            var erasedSet = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+            var vanishArmed = new StrongBox<bool>(false);
+
+            IServiceCollection services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<TimeProvider>(clock);
+            services.AddSingleton<ISeatErasureStore>(seatStore);
+            services.AddSingleton(new ReusableStimulusTracker(executions, erasedSet));
+            services.AddElsa(elsa =>
+            {
+                elsa.UseWorkflowManagement();
+                elsa.UseWorkflowRuntime();
+                elsa.AddActivity<ReusableStimulusActivity>();
+                elsa.AddWorkflow<ReusableStimulusWorkflow>();
+            });
+            var bmDesc = services.Last(d => d.ServiceType == typeof(IBookmarkStore));
+            services.Remove(bmDesc);
+            services.Add(new ServiceDescriptor(
+                typeof(IBookmarkStore),
+                sp =>
+                {
+                    var inner = bmDesc switch
+                    {
+                        { ImplementationInstance: IBookmarkStore i } => i,
+                        { ImplementationFactory: { } f } => (IBookmarkStore)f(sp),
+                        { ImplementationType: { } t } => (IBookmarkStore)ActivatorUtilities.CreateInstance(sp, t),
+                        _ => throw new InvalidOperationException(),
+                    };
+                    return VanishingAfterLookupBookmarkStore.Wrap(inner, vanishArmed);
+                },
+                bmDesc.Lifetime));
+            services.AddSingleton<IDistributedLockProvider>(lockProvider);
+            if (useWrapper)
+                services.AddErasedRunSkippingWorkflowResumer();
+
+            await using var host = await ElsaRuntimeHarness.StartHostAsync(services);
+            const string stim = "stim-vanishing-bm";
+            using var scope = host.CreateScope();
+            var runtime = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+            var client = await runtime.CreateClientAsync("ordinary-vanish-1", default);
+            await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+            {
+                WorkflowDefinitionHandle = Elsa.Workflows.Models.WorkflowDefinitionHandle.ByDefinitionId(
+                    ReusableStimulusWorkflow.DefId, Elsa.Common.Models.VersionOptions.Latest),
+                Input = new Dictionary<string, object> { ["StimulusKey"] = stim },
+            }, default);
+
+            vanishArmed.Value = true;
+            var resumer = scope.ServiceProvider.GetRequiredService<IWorkflowResumer>();
+            var responses = (await resumer.ResumeAsync<ReusableStimulusActivity>(
+                new ReusableStimulusPayload(stim), cancellationToken: default)).ToList();
+            return responses.Count;
+        }
+
+        var elsaCount = await RunWithResumerAsync(useWrapper: false);
+        var wrapperCount = await RunWithResumerAsync(useWrapper: true);
+        elsaCount.Should().Be(1, "Elsa's WorkflowResumer executes the workflow client for each bookmark it looked up");
+        wrapperCount.Should().Be(elsaCount,
+            "ErasedRunSkippingWorkflowResumer must return the same number of responses as Elsa when a bookmark disappears after lookup");
+    }
+
+    [Test]
+    public async Task BookmarkQueueProcessor_when_triggers_unhealthy_resumes_reusable_live_once_and_deletes_queue_item()
+    {
+        var clock = new ManualTimerProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+        var seatStore = new InMemorySeatErasureStore(clock) { TriggersHealthy = false };
+        var lockProvider = new ExcludingDistributedLockProvider();
+        var executions = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var erasedSet = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+
+        IServiceCollection services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<ISeatErasureStore>(seatStore);
+        services.AddSingleton(new ReusableStimulusTracker(executions, erasedSet));
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.AddActivity<ReusableStimulusActivity>();
+            elsa.AddWorkflow<ReusableStimulusWorkflow>();
+        });
+        var instStoreDesc = services.Last(d => d.ServiceType == typeof(IWorkflowInstanceStore));
+        services.Remove(instStoreDesc);
+        services.Add(new ServiceDescriptor(
+            typeof(IWorkflowInstanceStore),
+            sp =>
+            {
+                var inner = instStoreDesc switch
+                {
+                    { ImplementationInstance: IWorkflowInstanceStore i } => i,
+                    { ImplementationFactory: { } f } => (IWorkflowInstanceStore)f(sp),
+                    { ImplementationType: { } t } => (IWorkflowInstanceStore)ActivatorUtilities.CreateInstance(sp, t),
+                    _ => throw new InvalidOperationException(),
+                };
+                return ErasedOnSaveWorkflowInstanceStore.Wrap(inner, erasedSet);
+            },
+            instStoreDesc.Lifetime));
+        services.AddSingleton<IDistributedLockProvider>(lockProvider);
+        services.AddErasedRunSkippingWorkflowResumer();
+
+        await using var host = await ElsaRuntimeHarness.StartHostAsync(services);
+
+        async Task<string> StartAsyncLocal(string id, string stimKey)
+        {
+            using var scope = host.CreateScope();
+            var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(id, default);
+            await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+            {
+                WorkflowDefinitionHandle = Elsa.Workflows.Models.WorkflowDefinitionHandle.ByDefinitionId(
+                    ReusableStimulusWorkflow.DefId, Elsa.Common.Models.VersionOptions.Latest),
+                Input = new Dictionary<string, object> { ["StimulusKey"] = stimKey },
+            }, default);
+            return (await client.ExportStateAsync(default)).Id;
+        }
+
+        // Case 1: TriggersHealthy=false, [live reusable A, live Brain B] -> A runs once, item deleted.
+        const string stimLive = "stim-unhealthy-live";
+        var idA = await StartAsyncLocal("ordinary-live-unhealthy-A", stimLive);
+        var idB = await StartAsyncLocal("tbr-live-unhealthy-B", stimLive);
+
+        // Case 2: TriggersHealthy=false, [live reusable A2, erased Brain B2 refusing with P0410] -> A2 runs once, B2 skipped by trigger refusal, item deleted.
+        const string stimErased = "stim-unhealthy-erased";
+        var idA2 = await StartAsyncLocal("ordinary-live-unhealthy-A2", stimErased);
+        var idB2 = await StartAsyncLocal("tbr-erased-unhealthy-B2", stimErased);
+        erasedSet[idB2] = true;
+
+        using (var scope = host.CreateScope())
+        {
+            var hasher = scope.ServiceProvider.GetRequiredService<IStimulusHasher>();
+            var actName = Elsa.Workflows.Helpers.ActivityTypeNameHelper.GenerateTypeName<ReusableStimulusActivity>();
+            var qStore = scope.ServiceProvider.GetRequiredService<IBookmarkQueueStore>();
+            await qStore.AddAsync(new BookmarkQueueItem
+            {
+                Id = "bmq-unhealthy-1",
+                StimulusHash = hasher.Hash(actName, new ReusableStimulusPayload(stimLive)),
+                ActivityTypeName = actName,
+                CreatedAt = clock.GetUtcNow(),
+            }, default);
+            await qStore.AddAsync(new BookmarkQueueItem
+            {
+                Id = "bmq-unhealthy-2",
+                StimulusHash = hasher.Hash(actName, new ReusableStimulusPayload(stimErased)),
+                ActivityTypeName = actName,
+                CreatedAt = clock.GetUtcNow().AddSeconds(1),
+            }, default);
+
+            var processor = scope.ServiceProvider.GetRequiredService<IBookmarkQueueProcessor>();
+            await processor.ProcessAsync(default);
+
+            var remaining = (await qStore.PageAsync(
+                Elsa.Common.Models.PageArgs.All,
+                new Elsa.Workflows.Runtime.OrderDefinitions.BookmarkQueueItemOrder<DateTimeOffset>(
+                    x => x.CreatedAt, Elsa.Common.Entities.OrderDirection.Ascending),
+                default)).Items.ToList();
+            remaining.Should().BeEmpty("unhealthy pre-check must fall back to running and deleting the queue items");
+        }
+
+        executions.GetValueOrDefault(idA).Should().Be(1, "reusable live A must execute exactly once");
+        executions.GetValueOrDefault(idB).Should().Be(1, "live Brain B must execute once");
+        executions.GetValueOrDefault(idA2).Should().Be(1, "reusable live A2 must execute exactly once even when Brain B2 is erased");
+    }
+
+    [Test]
+    public async Task StartupSchemaGate_and_SingleFireScheduler_only_gate_when_brain_cell_enabled()
+    {
+        async Task<(bool ranBeforeReady, bool ranAfterReady)> ProbeAsync(bool brainCellEnabled)
+        {
+            var clock = new ManualTimerProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+            var unreadyFence = new GatedUnreadyClaimFence();
+            var ran = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            IServiceCollection services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<TimeProvider>(clock);
+            services.AddSingleton(new BrainCellOptions { Enabled = brainCellEnabled, Pool = CellPool.Desktop, CellId = "c-gate", Key = new byte[32], PackVersion = "t" });
+            services.AddSingleton<IRunClaimFence>(unreadyFence);
+            var rawChannel = Channel.CreateUnbounded<CommandContext>();
+            var innerChannel = new Mock<ICommandsChannel>();
+            innerChannel.SetupGet(c => c.Reader).Returns(rawChannel.Reader);
+            innerChannel.SetupGet(c => c.Writer).Returns(rawChannel.Writer);
+            services.AddSingleton(innerChannel.Object);
+            if (brainCellEnabled)
+                services.AddSchemaGatedBackgroundExecution();
+
+            await using var sp = services.BuildServiceProvider();
+
+            using var scheduler = new SingleFireScheduler(
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                new NullCronParser(),
+                clock,
+                NullLogger<SingleFireScheduler>.Instance);
+            var taskMock = new Mock<ITask>();
+            taskMock.Setup(t => t.ExecuteAsync(It.IsAny<TaskExecutionContext>()))
+                .Returns(() => { ran.TrySetResult(true); return ValueTask.CompletedTask; });
+
+            await scheduler.ScheduleAsync("gate-probe-job", taskMock.Object, new SpecificInstantSchedule(clock.GetUtcNow()), default);
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+
+            var before = await Task.WhenAny(ran.Task, Task.Delay(150)) == ran.Task;
+
+            // Also verify StartupSchemaReadiness.IsReady(sp) directly matches BrainCellOptions.Enabled.
+            StartupSchemaReadiness.IsReady(sp).Should().Be(!brainCellEnabled);
+
+            unreadyFence.Release();
+            var after = await Task.WhenAny(ran.Task, Task.Delay(1000)) == ran.Task;
+            return (before, after);
+        }
+
+        var disabled = await ProbeAsync(brainCellEnabled: false);
+        disabled.ranBeforeReady.Should().BeTrue(
+            "when BrainCellOptions.Enabled is false, background work must not wait on an unready claim fence");
+
+        var enabled = await ProbeAsync(brainCellEnabled: true);
+        enabled.ranBeforeReady.Should().BeFalse(
+            "when BrainCellOptions.Enabled is true, SingleFireScheduler must hold back work until schema setup finishes");
+        enabled.ranAfterReady.Should().BeTrue(
+            "once the claim fence becomes ready, gated work must run");
     }
 
     // ── helpers ──────────────────────────────────────────────────────────
@@ -3703,30 +4096,130 @@ public class BrainCellSeatEraserTests
         public Task<int> PruneExpiredMarksAsync(CancellationToken ct) => throw new SeatBusyException("unready");
     }
 
-    private sealed class RecordingDistributedLockProvider : IDistributedLockProvider
+    private sealed class ExcludingDistributedLockProvider : IDistributedLockProvider
     {
+        private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
         public ConcurrentQueue<string> AcquiredKeys { get; } = new();
-        public IDistributedLock CreateLock(string name) => new RecordingLock(name, AcquiredKeys);
 
-        private sealed class RecordingLock(string name, ConcurrentQueue<string> keys) : IDistributedLock
+        public IDistributedLock CreateLock(string name) => new ExcludingLock(name, _gates.GetOrAdd(name, static _ => new SemaphoreSlim(1, 1)), AcquiredKeys);
+
+        private sealed class ExcludingLock(string name, SemaphoreSlim gate, ConcurrentQueue<string> keys) : IDistributedLock
         {
             public string Name => name;
             public IDistributedSynchronizationHandle Acquire(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
-            { keys.Enqueue(name); return new Handle(); }
-            public ValueTask<IDistributedSynchronizationHandle> AcquireAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
-            { keys.Enqueue(name); return ValueTask.FromResult<IDistributedSynchronizationHandle>(new Handle()); }
-            public IDistributedSynchronizationHandle? TryAcquire(TimeSpan timeout = default, CancellationToken cancellationToken = default)
-            { keys.Enqueue(name); return new Handle(); }
-            public ValueTask<IDistributedSynchronizationHandle?> TryAcquireAsync(TimeSpan timeout = default, CancellationToken cancellationToken = default)
-            { keys.Enqueue(name); return ValueTask.FromResult<IDistributedSynchronizationHandle?>(new Handle()); }
-
-            private sealed class Handle : IDistributedSynchronizationHandle
             {
+                if (!gate.Wait(timeout ?? TimeSpan.FromSeconds(5), cancellationToken))
+                    throw new TimeoutException($"Timed out acquiring lock '{name}'.");
+                keys.Enqueue(name);
+                return new Handle(gate);
+            }
+
+            public async ValueTask<IDistributedSynchronizationHandle> AcquireAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+            {
+                if (!await gate.WaitAsync(timeout ?? TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false))
+                    throw new TimeoutException($"Timed out acquiring lock '{name}'.");
+                keys.Enqueue(name);
+                return new Handle(gate);
+            }
+
+            public IDistributedSynchronizationHandle? TryAcquire(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+            {
+                if (!gate.Wait(timeout, cancellationToken)) return null;
+                keys.Enqueue(name);
+                return new Handle(gate);
+            }
+
+            public async ValueTask<IDistributedSynchronizationHandle?> TryAcquireAsync(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+            {
+                if (!await gate.WaitAsync(timeout, cancellationToken).ConfigureAwait(false)) return null;
+                keys.Enqueue(name);
+                return new Handle(gate);
+            }
+
+            private sealed class Handle(SemaphoreSlim gate) : IDistributedSynchronizationHandle
+            {
+                private int _released;
                 public CancellationToken HandleLostToken => CancellationToken.None;
-                public void Dispose() { }
-                public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+                public void Dispose()
+                {
+                    if (Interlocked.Exchange(ref _released, 1) == 0)
+                        gate.Release();
+                }
+                public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
             }
         }
+    }
+
+    private sealed class GatedUnreadyClaimFence : IRunClaimFence
+    {
+        private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool _isReady;
+        public bool IsReady => _isReady;
+        public string? FailureReason => _isReady ? null : "claim_fence_unready";
+        public void Release() { _isReady = true; _ready.TrySetResult(); }
+        public Task EnsureSchemaAsync(CancellationToken ct = default) { Release(); return Task.CompletedTask; }
+        public Task WaitUntilReadyAsync(CancellationToken ct = default) => _isReady ? Task.CompletedTask : _ready.Task.WaitAsync(ct);
+        public Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct) => Task.FromResult<RunClaimAcquisition?>(null);
+        public Task<BookmarkClaimResult> TryClaimBookmarkAsync(string instanceId, long generation, string bookmarkId, string inputJson, bool allowUnclaimedRecovery, Func<CancellationToken, Task<bool>>? deleteBookmarkFallback, CancellationToken ct) => throw new NotSupportedException();
+        public Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct) => Task.CompletedTask;
+        public Task<bool> IsCurrentAsync(string instanceId, long expectedGeneration, CancellationToken ct) => Task.FromResult(true);
+        public Task<IReadOnlySet<string>> FindPendingClaimIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
+        public Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct) => Task.FromResult(0);
+    }
+
+    public class VanishingAfterLookupBookmarkStore : DispatchProxy
+    {
+        private IBookmarkStore _inner = null!;
+        private StrongBox<bool> _armed = null!;
+
+        public static IBookmarkStore Wrap(IBookmarkStore inner, StrongBox<bool> armed)
+        {
+            var proxy = Create<IBookmarkStore, VanishingAfterLookupBookmarkStore>();
+            var impl = (VanishingAfterLookupBookmarkStore)(object)proxy;
+            impl._inner = inner;
+            impl._armed = armed;
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            var result = targetMethod!.Invoke(_inner, args);
+            if (targetMethod.Name == nameof(IBookmarkStore.FindManyAsync) && _armed.Value)
+            {
+                if (result is ValueTask<IEnumerable<StoredBookmark>> vt)
+                    return DeleteAfterAsync(vt);
+                if (result is Task<IEnumerable<StoredBookmark>> t)
+                    return DeleteAfterTaskAsync(t);
+            }
+            return result;
+        }
+
+        private async ValueTask<IEnumerable<StoredBookmark>> DeleteAfterAsync(ValueTask<IEnumerable<StoredBookmark>> innerTask)
+        {
+            var found = (await innerTask.ConfigureAwait(false)).ToList();
+            if (found.Count > 0 && _armed.Value)
+            {
+                _armed.Value = false;
+                await _inner.DeleteAsync(new BookmarkFilter { BookmarkIds = found.Select(b => b.Id).ToList() }, CancellationToken.None).ConfigureAwait(false);
+            }
+            return found;
+        }
+
+        private async Task<IEnumerable<StoredBookmark>> DeleteAfterTaskAsync(Task<IEnumerable<StoredBookmark>> innerTask)
+        {
+            var found = (await innerTask.ConfigureAwait(false)).ToList();
+            if (found.Count > 0 && _armed.Value)
+            {
+                _armed.Value = false;
+                await _inner.DeleteAsync(new BookmarkFilter { BookmarkIds = found.Select(b => b.Id).ToList() }, CancellationToken.None).ConfigureAwait(false);
+            }
+            return found;
+        }
+    }
+
+    public sealed class StrongBox<T>(T value)
+    {
+        public T Value { get; set; } = value;
     }
 
     private sealed record ReusableStimulusPayload(string Key);

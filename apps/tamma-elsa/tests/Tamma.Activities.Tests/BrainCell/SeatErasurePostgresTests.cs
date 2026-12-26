@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using Elsa.Common.Models;
 using Elsa.Extensions;
 using Elsa.Features.Services;
@@ -1235,8 +1237,10 @@ public class SeatErasurePostgresTests
                     res.Ok.Should().BeTrue($"{res.StatusCode} {res.Error}");
                 }
 
-                // Bookmark-only queue items that cannot be resolved (early ordinary bookmark before save,
-                // or already-consumed bookmark) and stimulus-only queue items are let through unchanged.
+                // A bookmark-only queue item whose bookmark is already gone (or not yet saved) is let
+                // through unchanged: no Brain path enqueues bookmark-only items, and Elsa's own
+                // bookmark-queue purge removes unmatched items after about a minute. Stimulus-only
+                // queue items are likewise let through unchanged.
                 await using (var conn = new NpgsqlConnection(connStr))
                 {
                     await conn.OpenAsync();
@@ -1247,7 +1251,8 @@ public class SeatErasurePostgresTests
                         """);
                     (await BrainCellPostgresTests.ScalarAsync(conn,
                             """SELECT "WorkflowInstanceId" FROM "Elsa"."BookmarkQueueItems" WHERE "Id" = 'q-bm-early';"""))
-                        .Should().Be(DBNull.Value, "unresolvable early bookmark-only queue item must stay unchanged");
+                        .Should().Be(DBNull.Value,
+                            "bookmark-only queue item without a matching bookmark is let through (no Brain path creates one and Elsa purges unmatched items after about a minute)");
                     await BrainCellPostgresTests.ExecAsync(conn, """DELETE FROM "Elsa"."BookmarkQueueItems" WHERE "Id" = 'q-bm-early';""");
 
                     await BrainCellPostgresTests.ExecAsync(conn, """
@@ -1257,7 +1262,8 @@ public class SeatErasurePostgresTests
                         """, ("bmId", savedBm.Id));
                     (await BrainCellPostgresTests.ScalarAsync(conn,
                             """SELECT "WorkflowInstanceId" FROM "Elsa"."BookmarkQueueItems" WHERE "Id" = 'q-bm-already-used';"""))
-                        .Should().Be(DBNull.Value, "already-consumed bookmark-only queue item must stay unchanged");
+                        .Should().Be(DBNull.Value,
+                            "bookmark-only queue item whose bookmark is already gone is let through (no Brain path creates one and Elsa purges unmatched items after about a minute)");
                     await BrainCellPostgresTests.ExecAsync(conn, """DELETE FROM "Elsa"."BookmarkQueueItems" WHERE "Id" = 'q-bm-already-used';""");
 
                     await BrainCellPostgresTests.ExecAsync(conn, """
@@ -4757,6 +4763,108 @@ public class SeatErasurePostgresTests
         });
     }
 
+    [Test]
+    public async Task Trigger_probe_connection_error_keeps_healthy_and_maintenance_recovers_missing_guards_without_probe()
+    {
+        var adminConnStr = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConnStr, "se_trigger_probe", async connStr =>
+        {
+            var baseBuilder = new NpgsqlConnectionStringBuilder(connStr);
+            await using var proxy = new ToggleableTcpProxy(baseBuilder.Host ?? "127.0.0.1", baseBuilder.Port);
+            var proxyBuilder = new NpgsqlConnectionStringBuilder(connStr)
+            {
+                Host = "127.0.0.1",
+                Port = proxy.Port,
+                Pooling = false,
+                Timeout = 2,
+            };
+            var proxyConnStr = proxyBuilder.ConnectionString;
+
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop);
+            try
+            {
+                var clock = new ManualMaintenanceTimeProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+                var store = new PostgresSeatErasureStore(proxyConnStr, time: clock);
+
+                // Before first positive verification, a connection error leaves the store not-ready.
+                proxy.RejectConnections = true;
+                (await store.VerifyTriggersEnabledAsync(default)).Should().BeFalse();
+                store.IsReady.Should().BeFalse();
+                store.TriggersHealthy.Should().BeFalse();
+
+                // Normal startup verifies guards positively.
+                proxy.RejectConnections = false;
+                await store.EnsureSchemaAsync(default);
+                store.IsReady.Should().BeTrue();
+                store.TriggersHealthy.Should().BeTrue();
+
+                // Part 1: healthy -> connection error during probe -> TriggersHealthy stays true and calls still work.
+                proxy.RejectConnections = true;
+                (await store.VerifyTriggersEnabledAsync(default)).Should().BeFalse("probe failed due to connection error");
+                store.TriggersHealthy.Should().BeTrue(
+                    "transient connection error during a trigger probe must leave _triggersHealthy true");
+
+                proxy.RejectConnections = false;
+                (await store.IsSeatErasedAsync(CellPool.Desktop.ToWire(), "tenant-n5", "seat-n5", default))
+                    .Should().BeFalse("normal calls must still work without another probe after a connection blip");
+
+                // Part 2: guards positively missing -> 503 -> guards back -> maintenance recovers without probe or start.
+                var maintenance = new BrainCellSeatErasureMaintenanceService(
+                    sp.GetRequiredService<IServiceScopeFactory>(),
+                    sp.GetRequiredService<BrainCellOptions>(),
+                    store,
+                    clock,
+                    NullLogger<BrainCellSeatErasureMaintenanceService>.Instance);
+                await maintenance.StartAsync(default);
+                try
+                {
+                    await using (var adminConn = new NpgsqlConnection(connStr))
+                    {
+                        await adminConn.OpenAsync();
+                        await BrainCellPostgresTests.ExecAsync(adminConn,
+                            $"""ALTER TABLE "Elsa"."Bookmarks" DISABLE TRIGGER {PostgresSeatErasureStore.GuardTriggerName};""");
+                    }
+
+                    (await store.VerifyTriggersEnabledAsync(default)).Should().BeFalse();
+                    store.TriggersHealthy.Should().BeFalse("positively disabled trigger must mark store unhealthy");
+                    await FluentActions.Awaiting(() =>
+                            store.IsSeatErasedAsync(CellPool.Desktop.ToWire(), "tenant-n5", "seat-n5", default))
+                        .Should().ThrowAsync<SeatBusyException>("disabled trigger must cause calls to fail with 503 seat_busy");
+
+                    await using (var adminConn = new NpgsqlConnection(connStr))
+                    {
+                        await adminConn.OpenAsync();
+                        await BrainCellPostgresTests.ExecAsync(adminConn,
+                            $"""ALTER TABLE "Elsa"."Bookmarks" ENABLE TRIGGER {PostgresSeatErasureStore.GuardTriggerName};""");
+                    }
+
+                    // Advance time by a short interval (far less than the 5-minute sweep interval)
+                    // without calling VerifyTriggersEnabledAsync, /health, or /start.
+                    var deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (!store.TriggersHealthy && DateTime.UtcNow < deadline)
+                    {
+                        clock.Advance(TimeSpan.FromSeconds(6));
+                        await Task.Delay(50);
+                    }
+
+                    store.TriggersHealthy.Should().BeTrue(
+                        "maintenance loop must recheck guards on a short interval and recover automatically without a probe or start");
+                    (await store.IsSeatErasedAsync(CellPool.Desktop.ToWire(), "tenant-n5", "seat-n5", default))
+                        .Should().BeFalse("calls must succeed again after maintenance recovers trigger health");
+                }
+                finally
+                {
+                    await maintenance.StopAsync(default);
+                    maintenance.Dispose();
+                }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
     public sealed class WaitSignalActivity : Elsa.Workflows.Activity
     {
         protected override void Execute(ActivityExecutionContext context)
@@ -4860,5 +4968,138 @@ public class SeatErasurePostgresTests
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
             => Entries.Enqueue(new Entry(logLevel, eventId, formatter(state, exception)));
+    }
+
+    private sealed class ToggleableTcpProxy : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly string _targetHost;
+        private readonly int _targetPort;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly Task _acceptLoop;
+        public volatile bool RejectConnections;
+        public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+        public ToggleableTcpProxy(string targetHost, int targetPort)
+        {
+            _targetHost = targetHost;
+            _targetPort = targetPort;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            _acceptLoop = Task.Run(AcceptLoopAsync);
+        }
+
+        private async Task AcceptLoopAsync()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient? client = null;
+                try
+                {
+                    client = await _listener.AcceptTcpClientAsync(_cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { break; }
+                catch (SocketException) { break; }
+                catch (ObjectDisposedException) { break; }
+
+                if (RejectConnections)
+                {
+                    client.Close();
+                    continue;
+                }
+
+                _ = Task.Run(() => ForwardAsync(client), _cts.Token);
+            }
+        }
+
+        private async Task ForwardAsync(TcpClient client)
+        {
+            using (client)
+            using (var upstream = new TcpClient())
+            {
+                try
+                {
+                    await upstream.ConnectAsync(_targetHost, _targetPort, _cts.Token).ConfigureAwait(false);
+                    var cStream = client.GetStream();
+                    var uStream = upstream.GetStream();
+                    var t1 = cStream.CopyToAsync(uStream, _cts.Token);
+                    var t2 = uStream.CopyToAsync(cStream, _cts.Token);
+                    await Task.WhenAny(t1, t2).ConfigureAwait(false);
+                }
+                catch { }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _cts.Cancel();
+            _listener.Stop();
+            try { await _acceptLoop.ConfigureAwait(false); } catch { }
+            _cts.Dispose();
+        }
+    }
+
+    private sealed class ManualMaintenanceTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private readonly object _gate = new();
+        private DateTimeOffset _now = start;
+        private readonly List<ManualTimer> _timers = new();
+
+        public override DateTimeOffset GetUtcNow() { lock (_gate) return _now; }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var t = new ManualTimer(this, callback, state, period);
+            lock (_gate)
+            {
+                if (dueTime != Timeout.InfiniteTimeSpan)
+                {
+                    t.NextDue = _now + dueTime;
+                    _timers.Add(t);
+                }
+            }
+            return t;
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            List<ManualTimer> fire;
+            lock (_gate)
+            {
+                _now += delta;
+                fire = _timers.Where(t => t.NextDue <= _now).ToList();
+                foreach (var t in fire)
+                {
+                    if (t.Period == Timeout.InfiniteTimeSpan || t.Period <= TimeSpan.Zero)
+                        _timers.Remove(t);
+                    else
+                        t.NextDue = _now + t.Period;
+                }
+            }
+            foreach (var t in fire) t.Invoke();
+        }
+
+        private sealed class ManualTimer(ManualMaintenanceTimeProvider owner, TimerCallback cb, object? state, TimeSpan period) : ITimer
+        {
+            public DateTimeOffset NextDue { get; set; }
+            public TimeSpan Period { get; private set; } = period;
+            public void Invoke() => cb(state);
+            public void Dispose() { lock (owner._gate) owner._timers.Remove(this); }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+            public bool Change(TimeSpan newDueTime, TimeSpan newPeriod)
+            {
+                lock (owner._gate)
+                {
+                    Period = newPeriod;
+                    owner._timers.Remove(this);
+                    if (newDueTime != Timeout.InfiniteTimeSpan)
+                    {
+                        NextDue = owner._now + newDueTime;
+                        owner._timers.Add(this);
+                    }
+                }
+                return true;
+            }
+        }
     }
 }

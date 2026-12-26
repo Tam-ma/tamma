@@ -143,6 +143,7 @@ public sealed class BrainCellSeatErasureMaintenanceService(
 {
     public const int SecondPassBatchSize = 500;
     public static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan UnhealthyRecheckInterval = TimeSpan.FromSeconds(5);
 
     public static bool AppliesTo(BrainCellOptions options) => options.Enabled;
 
@@ -160,26 +161,40 @@ public sealed class BrainCellSeatErasureMaintenanceService(
             catch (OperationCanceledException) { return; }
         }
 
-        using var timer = new PeriodicTimer(SweepInterval, time);
-        do
+        DateTimeOffset? lastSweepAt = null;
+        while (!stoppingToken.IsCancellationRequested)
         {
-            try
+            var healthy = seatStore.TriggersHealthy;
+            if (!healthy)
             {
-                await RunSecondPassOnceAsync(stoppingToken).ConfigureAwait(false);
+                try
+                {
+                    healthy = await seatStore.VerifyTriggersEnabledAsync(stoppingToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+                catch (Exception ex)
+                {
+                    logger.LogWarning("Brain cell seat-erasure trigger recheck failed ({ErrorType}); retrying.", ex.GetType().Name);
+                }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            catch (Exception ex)
-            {
-                logger.LogWarning("Brain cell seat-erasure maintenance sweep failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-            }
-        }
-        while (await WaitNextAsync(timer, stoppingToken).ConfigureAwait(false));
-    }
 
-    private static async Task<bool> WaitNextAsync(PeriodicTimer timer, CancellationToken ct)
-    {
-        try { return await timer.WaitForNextTickAsync(ct).ConfigureAwait(false); }
-        catch (OperationCanceledException) { return false; }
+            if (healthy && (lastSweepAt is null || time.GetUtcNow() - lastSweepAt.Value >= SweepInterval))
+            {
+                try
+                {
+                    await RunSecondPassOnceAsync(stoppingToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+                catch (Exception ex)
+                {
+                    logger.LogWarning("Brain cell seat-erasure maintenance sweep failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+                }
+                lastSweepAt = time.GetUtcNow();
+            }
+
+            try { await Task.Delay(UnhealthyRecheckInterval, time, stoppingToken).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+        }
     }
 
     /// <summary>Run scheduled cleanup and expire completed marks.</summary>
@@ -192,7 +207,7 @@ public sealed class BrainCellSeatErasureMaintenanceService(
 
         await using var scope = scopeFactory.CreateAsyncScope();
         var sp = scope.ServiceProvider;
-        if (!StartupSchemaReadiness.IsReady(sp) || !seatStore.IsReady)
+        if (!StartupSchemaReadiness.IsReady(sp) || !seatStore.IsReady || !seatStore.TriggersHealthy)
             return 0;
 
         while (true)
