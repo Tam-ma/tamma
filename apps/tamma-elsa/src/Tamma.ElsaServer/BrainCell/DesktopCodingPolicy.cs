@@ -31,6 +31,10 @@ public sealed record DesktopCodingState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ApprovalRework? Rework { get; init; }
 
+    /// <summary>The person approved the current step's commit; good for one receipt.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CommitApproved { get; init; }
+
     /// <summary>The task is a bug: green uses <c>developer/implement-fix</c>.</summary>
     public bool IsBug { get; init; }
 
@@ -907,7 +911,9 @@ public static partial class DesktopCodingPolicy
     /// <summary>A receipt, or the debug child's outcome. What is about a disputed refusal is in <c>DesktopCodingPolicy.Refusals.cs</c>.</summary>
     public static DesktopCodingState Advance(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null)
     {
-        if (s.Rework is not { } rework || s.IsTerminal) return AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
+        if (s.IsTerminal) return s;
+        s = s with { CommitApproved = false };
+        if (s.Rework is not { } rework) return AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
         var next = AdvanceWithDisputes(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson);
         if (!rework.Answered && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
             && outcome is WaitForDesktopStepActivity.OutcomeSucceeded or WaitForDesktopStepActivity.OutcomeNeedsApproval)
@@ -1136,7 +1142,7 @@ public static partial class DesktopCodingPolicy
             return by == DesktopLoopSettle.ByPerson ? ChangeFirst(s, s.PendingWait) : s;
         if (s.PendingWait is { Kind: "action_approval", ActionKey: "commit" } && !commitDenied)
             return c == "approve"
-                ? cleared with { IsRevision = true, LastNotes = ApprovalChanges.CommitApprovedNote, LastNotesBy = null }
+                ? cleared with { CommitApproved = true }
                 : DeniedCommitWait(cleared);
         // A client that cannot answer red_tests_edited was asked the general question. Going on puts the red tests back.
         if (c == "retry" && s.PendingWait.ReasonCode != RedTestsEdited && s is { Stage: Green, ProposedRedTestsSha256: not null, ProposedRedChangeReason: null })
@@ -2052,6 +2058,8 @@ public static partial class DesktopCodingPolicy
         if (issue.OriginalRequest is { } request) sb.Append("\n## Original request\n\n").Append(Truncate(request, 4_000)).Append('\n');
         sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(issue.Assumptions));
 
+        if (s.CommitApproved)
+            sb.Append('\n').Append(ApprovalChanges.CommitApprovedNote).Append('\n');
         if (s.IsRevision)
         {
             var budget = BudgetKey(s.Stage);
