@@ -243,6 +243,21 @@ public sealed record CatalogStageSpec
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? TimeoutSeconds { get; init; }
 
+    /// <summary>Optional pause durations (seconds) for automatic temporary-error retries on this stage; overrides the flow's list.</summary>
+    [JsonPropertyName("retry_backoff_seconds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<int>? RetryBackoffSeconds { get; init; }
+
+    /// <summary>Optional wall-clock retry time limit (seconds, default max(1200, sum)) counted from first failure; overrides the flow's limit.</summary>
+    [JsonPropertyName("retry_time_limit_seconds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RetryTimeLimitSeconds { get; init; }
+
+    /// <summary>Optional flow-level opt-out (<c>false</c> only) forbidding automatic temporary-error retries on this stage.</summary>
+    [JsonPropertyName("safe_to_repeat")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? SafeToRepeat { get; init; }
+
     [JsonIgnore] public bool IsAiStage => Kind is CatalogStageKinds.Work or CatalogStageKinds.ReviewVote;
     [JsonIgnore] public bool IsBookkeeping => Kind == CatalogStageKinds.Bookkeeping;
     [JsonIgnore] public bool IsGate => Kind == CatalogStageKinds.Gate;
@@ -287,6 +302,16 @@ public sealed record CatalogFlowSpec
     [JsonPropertyName("hashes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Hashes { get; init; }
+
+    /// <summary>Optional pause durations (seconds) for automatic temporary-error retries; defaults to [10, 30, 60, 180, 300].</summary>
+    [JsonPropertyName("retry_backoff_seconds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<int>? RetryBackoffSeconds { get; init; }
+
+    /// <summary>Optional wall-clock retry time limit (seconds, default 1200) counted from first failure.</summary>
+    [JsonPropertyName("retry_time_limit_seconds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RetryTimeLimitSeconds { get; init; }
 
     [JsonPropertyName("stages")] public required List<CatalogStageSpec> Stages { get; init; }
 
@@ -387,6 +412,9 @@ public sealed record CatalogFlowState
 
     /// <summary>The counts this one receipt reported, for the event at the end of the run. Not saved here.</summary>
     [JsonIgnore] public CatalogStageCounts? JustReported { get; init; }
+
+    /// <summary>True on the one transition where <see cref="CatalogFlowPolicy.Advance"/> accepted a succeeded step receipt after every check (role, proof, hash, output, votes). Not saved.</summary>
+    [JsonIgnore] public bool StageAccepted { get; init; }
 
     /// <summary>Non-null once the run reached a terminal state (<c>complete</c> | <c>not_delivered</c> | <c>escalate</c> | <c>halt</c>).</summary>
     public string? TerminalKind { get; init; }
@@ -551,9 +579,13 @@ public static partial class CatalogFlowPolicy
         if (spec.Stages.Count > MaxStages)
             errors.Add($"catalog spec exceeds maximum stage count ({MaxStages})");
 
+        errors.AddRange(RetryBackoffSchedule.Validate(spec.RetryBackoffSeconds, "retry_backoff_seconds", spec.RetryTimeLimitSeconds, "retry_time_limit_seconds"));
+
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var stage in spec.Stages)
         {
+            errors.AddRange(RetryBackoffSchedule.Validate(stage.RetryBackoffSeconds, $"stage '{stage.StageId}': retry_backoff_seconds",
+                stage.RetryTimeLimitSeconds, $"stage '{stage.StageId}': retry_time_limit_seconds"));
             if (string.IsNullOrWhiteSpace(stage.StageId))
                 errors.Add("stage_id is required");
             else if (SanitizeIdentifier(stage.StageId) != stage.StageId)
@@ -590,6 +622,7 @@ public static partial class CatalogFlowPolicy
         ValidateSeats(spec.Stages, errors);
         ValidatePrompts(spec.Stages, errors);
         ValidateReadOnly(spec.Stages, specJson, errors);
+        ValidateSafeToRepeat(spec.Stages, specJson, errors);
         if (spec.UsesRoutes)
         {
             ValidateRoutes(spec, specJson, errors);
@@ -620,9 +653,14 @@ public static partial class CatalogFlowPolicy
             if (spec?.Outcomes is not null) Need(BrainEngine.SpecOutcomes);
             if (spec?.Inputs is not null) Need(BrainEngine.SpecInputs);
             if (spec?.Hashes is not null) Need(BrainEngine.SpecHashes);
+            if (spec?.RetryBackoffSeconds is not null) Need(BrainEngine.SpecRetryBackoff);
+            if (spec?.RetryTimeLimitSeconds is not null) Need(BrainEngine.SpecRetryTimeLimit);
             if (spec?.Loops?.Values.Any(l => l is { Max: null }) == true) Need(BrainEngine.SpecLoopWithoutMax);
             foreach (var stage in stages ?? new List<CatalogStageSpec>())
             {
+                if (stage?.RetryBackoffSeconds is not null) Need(BrainEngine.SpecRetryBackoff);
+                if (stage?.RetryTimeLimitSeconds is not null) Need(BrainEngine.SpecRetryTimeLimit);
+                if (stage?.SafeToRepeat is not null) Need(BrainEngine.SpecSafeToRepeat);
                 if (stage?.ReadsStages is not null) Need(BrainEngine.SpecReadsStages);
                 if (stage?.OnFail is not null) Need(BrainEngine.SpecOnFail);
                 if (stage?.OnlyOnFail == true) Need(BrainEngine.SpecOnlyOnFail);
@@ -1132,8 +1170,11 @@ public static partial class CatalogFlowPolicy
             $"Approval declined at stage '{stage.StageId}'.");
     }
 
-    public static CatalogFlowState Advance(CatalogFlowState state, string outcome, string? receiptJson)
-        => Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson), state.CurrentStage));
+    public static CatalogFlowState Advance(
+        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool retryAutoRoundUsed = false)
+        => abortedByPerson
+            ? Settled(AbortCurrentStage(state))
+            : Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson, lastingErrorReason, retryAutoRoundUsed), state.CurrentStage));
 
     private static CatalogFlowState Budgeted(CatalogFlowState state, CatalogStageSpec? last)
         => state.Spec.UsesRoutes ? RouteBudget(state, last) : WithinBudget(state, last);
@@ -1155,7 +1196,8 @@ public static partial class CatalogFlowPolicy
             : Terminal(state, DesktopDirectiveKinds.Halt, reason, message);
     }
 
-    private static CatalogFlowState ApplyReceipt(CatalogFlowState state, string outcome, string? receiptJson)
+    private static CatalogFlowState ApplyReceipt(
+        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool retryAutoRoundUsed = false)
     {
         if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
 
@@ -1195,8 +1237,12 @@ public static partial class CatalogFlowPolicy
         if (stage.SubFlow is not null) return ApplyChildResult(progressed, stage, outcome, receipt);
 
         if (receipt is null)
+        {
+            if (!string.IsNullOrWhiteSpace(lastingErrorReason))
+                return Fail(progressed, stage, lastingErrorReason, $"Stage '{stage.StageId}' failed ({lastingErrorReason}).", personOnly: retryAutoRoundUsed);
             return FailOrRetry(stage.ForEach is not null ? WithTargets(progressed, stage, items: null) : CallsChange(stage) ? WithCalled(progressed, stage) : progressed,
                 stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.", mayRetry: stage.ForEach is null && !CallsChange(stage));
+        }
 
         // The client fills every text before it starts the step, and filling it again gives the same.
         if (NotFilled(stage, receipt) is { } notFilled)
@@ -1256,6 +1302,14 @@ public static partial class CatalogFlowPolicy
         {
             return Fail(progressed, stage, "approval_missing",
                 $"Stage '{stage.StageId}' returned while its action still needs approval.", canUndo: false);
+        }
+
+        // Exhausted backoff retries or a Retry-After exceeding the window are final BEFORE retryable
+        // receipt validation (e.g. missing executed_role on a failed receipt cannot bypass via role_mismatch).
+        if (!string.IsNullOrWhiteSpace(lastingErrorReason)
+            && (outcome == WaitForDesktopStepActivity.OutcomeFailed || receipt.Status == ReceiptStatus.Failed))
+        {
+            return Fail(progressed, stage, lastingErrorReason, $"Stage '{stage.StageId}' failed ({lastingErrorReason}).", personOnly: retryAutoRoundUsed);
         }
 
         // Validate executed_role integrity (CT-2).
@@ -1329,12 +1383,13 @@ public static partial class CatalogFlowPolicy
                 return FailOrRetry(progressed, stage, hashProblem, $"Stage '{stage.StageId}' did not report its hash.", mayRetry);
 
             progressed = WithLock(progressed, stage, receipt);
-            return stage.Result is null
+            var accepted = stage.Result is null
                 ? Take(progressed, stage, CatalogRouteKeys.Pass)
                 : Take(WithResultOf(progressed, stage, result!), stage, result!);
+            return accepted with { StageAccepted = true };
         }
 
-        return AdvanceToNextStage(progressed);
+        return AdvanceToNextStage(progressed) with { StageAccepted = true };
     }
 
     private enum ProofOutcome { Passed, NeedsRevision, Failed }
@@ -1423,10 +1478,10 @@ public static partial class CatalogFlowPolicy
     /// undoing always stops, and says which stage failed first and which undo stage failed.
     /// </summary>
     private static CatalogFlowState Fail(
-        CatalogFlowState state, CatalogStageSpec stage, string reasonCode, string message, bool canUndo = true)
+        CatalogFlowState state, CatalogStageSpec stage, string reasonCode, string message, bool canUndo = true, bool personOnly = false)
     {
         if (state.Spec.UsesRoutes)
-            return Take(state, stage, new Cause(CatalogRouteKeys.Failed, reasonCode, message, canUndo, NeverStarted: canUndo ? null : reasonCode));
+            return Take(state, stage, new Cause(CatalogRouteKeys.Failed, reasonCode, message, canUndo, NeverStarted: canUndo ? null : reasonCode, PersonOnly: personOnly));
 
         if (state.FailedStageId is not null)
         {

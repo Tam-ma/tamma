@@ -118,7 +118,20 @@ public class DesktopTriageAdvanceActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopTriagePolicy.Deserialize(TriageStateJson.Get(context));
-        var next = DesktopTriagePolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
+        var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
+        var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
+        var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
+        var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
+        var next = DesktopTriagePolicy.Advance(current, outcome, ReceiptJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
+        AutomaticAnswers.RecordStepResultForTempRetry(
+            context, current.Stage, outcome,
+            accepted: next.PendingWait is null
+                && string.Equals(next.ReasonCode, current.ReasonCode, StringComparison.Ordinal)
+                && string.Equals(next.FallbackReason, current.FallbackReason, StringComparison.Ordinal)
+                && next.ReviewRounds == current.ReviewRounds
+                && next.SplitReviewRounds == current.SplitReviewRounds
+                && (next.Stage == DesktopTriagePolicy.Complete
+                    || (!next.IsTerminal && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal))));
         NextTriageStateJson.Set(context, DesktopTriagePolicy.Serialize(next));
         StageChanged(context, current.Stage, next);
     }
@@ -145,8 +158,12 @@ public class DesktopTriageApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopTriagePolicy.Deserialize(TriageStateJson.Get(context));
-        var next = DesktopTriagePolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), DesktopAuthors.Of(context));
+        var timedOut = TimedOut.GetOrDefault(context);
+        var by = DesktopAuthors.Of(context);
+        var next = DesktopTriagePolicy.ApplyHumanResponse(current, timedOut, Choice.GetOrDefault(context), by);
+        AutomaticAnswers.RecordHumanAnswerForTempRetry(
+            context, current.Stage, current.PendingWait?.OriginalReasonCode, timedOut, by,
+            resolvedToWork: !next.IsTerminal && next.PendingWait is null);
         NextTriageStateJson.Set(context, DesktopTriagePolicy.Serialize(next));
         DesktopTriageAdvanceActivity.StageChanged(context, current.Stage, next);
     }

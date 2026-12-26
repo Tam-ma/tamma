@@ -710,10 +710,10 @@ public static class DesktopCyclePolicy
     /// <see cref="WaitForDesktopStepActivity"/> outcome.
     /// </summary>
     public static DesktopCycleState Advance(
-        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null)
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
-        if (s.Rework is not { } rework || s.IsTerminal) return AdvanceResult(s, outcome, receiptJson, childResultsJson);
-        var next = AdvanceResult(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson);
+        if (s.Rework is not { } rework || s.IsTerminal) return AdvanceResult(s, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
+        var next = AdvanceResult(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
         if (!rework.Answered && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
             && outcome is WaitForDesktopStepActivity.OutcomeSucceeded or WaitForDesktopStepActivity.OutcomeNeedsApproval)
             return AskUnchanged(s with { Steps = next.Steps, IssueJson = next.IssueJson }, rework);
@@ -722,9 +722,12 @@ public static class DesktopCyclePolicy
     }
 
     private static DesktopCycleState AdvanceResult(
-        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson)
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
         if (s.IsTerminal) return s;
+        if (abortedByPerson)
+            return Terminal(s with { Steps = s.Steps + 1, PendingWait = null }, Escalate, "user_aborted",
+                $"Escalation at stage '{s.Stage}' ended with choice 'abort'.");
         if (s.Stage == FileIssue && s.Filing is { } filing)
             return AfterFiling(s with { Steps = s.Steps + 1, PendingWait = null, LastNotes = null, LastNotesBy = null }, filing, outcome, receiptJson);
         var wasFanOut = IsFanOutStage(s);
@@ -950,6 +953,37 @@ public static class DesktopCyclePolicy
             case WaitForDesktopStepActivity.OutcomeNeedsRevision
                 when s.Stage is Push or OpenPr or Merge && s.IsAtLeastV2 && !s.IsChild:
                 return DeliveryNotVerified(s, next);
+
+            case WaitForDesktopStepActivity.OutcomeFailed when !string.IsNullOrWhiteSpace(lastingErrorReason):
+            {
+                var result = $"{s.Stage}|{AutomaticAnswers.TempRetryErrorKey}";
+                var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+                var autoUsed = retryAutoRoundUsed ?? (s.SameResultAutoAnswered == result);
+                var recorded = next with
+                {
+                    LastResultCode = result,
+                    AnsweredResultCode = same ? result : null,
+                    SameResultAutoAnswered = autoUsed ? result : null,
+                };
+                if (!s.IsAtLeastV2 || s.IsChild)
+                    return Terminal(recorded, Escalate, lastingErrorReason, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason));
+                // Technical failure (used-up temporary retry): offer retry (back to the same stage, including accept) and abort.
+                var options = new[]
+                {
+                    new DesktopWaitOption("retry", "Continue with my answer"),
+                    new DesktopWaitOption("abort", "Stop this work"),
+                };
+                return PauseForDecision(
+                    recorded,
+                    kind: "escalation",
+                    reasonCode: same ? SameResultAfterAnswer : lastingErrorReason,
+                    actionKey: ActionKeyForStage(s.Stage),
+                    question: AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                    options: options,
+                    originalReason: lastingErrorReason,
+                    personOnly: autoUsed,
+                    automaticRound: !autoUsed);
+            }
 
             default: // NeedsRevision, Failed (and anything unknown, fail-closed)
                 return NotDone(s, next,
@@ -1439,7 +1473,8 @@ public static class DesktopCyclePolicy
                 // (while still remembering the answered result; the Orchestrator may answer the same result at most once).
                 var keepCounts = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson;
                 var remembered = wait.ReasonCode is "retries_exhausted" or "step_failed" or "child_not_completed" or UnverifiedChange or SameResultAfterAnswer
-                                 || (s.KeepCountsOnAutoRetry && wait.ReasonCode == "blocked")
+                                 || (s.KeepCountsOnAutoRetry && wait.ReasonCode is "blocked"
+                                     or StepErrorClassifier.TemporaryErrorExhausted or StepErrorClassifier.RetryAfterExceedsWindow)
                     ? s.LastResultCode : null;
                 var answered = cleared with
                 {

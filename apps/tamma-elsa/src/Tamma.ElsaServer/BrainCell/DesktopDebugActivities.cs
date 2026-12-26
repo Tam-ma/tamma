@@ -140,7 +140,20 @@ public class DesktopDebugAdvanceActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
-        var next = DesktopDebugPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
+        var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
+        var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
+        var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
+        var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
+        var next = DesktopDebugPolicy.Advance(current, outcome, ReceiptJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
+        AutomaticAnswers.RecordStepResultForTempRetry(
+            context, current.Stage, outcome,
+            accepted: next.PendingWait is null
+                && (next.Stage == DesktopDebugPolicy.Complete
+                    || (!next.IsTerminal
+                        && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal)
+                        && !next.RootCauseRejected
+                        && next.Rejection.Count == 0
+                        && !DesktopReviewSettle.IsSettleStage(next.Stage))));
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Review, current.ReviewLoop, next.ReviewLoop);
         DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
@@ -172,9 +185,14 @@ public class DesktopDebugApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
+        var timedOut = TimedOut.GetOrDefault(context);
+        var by = DesktopAuthors.Of(context);
         var next = DesktopDebugPolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context), DesktopAuthors.Of(context),
+            current, timedOut, Choice.GetOrDefault(context), Answer.GetOrDefault(context), by,
             keepCounters: AutomaticAnswers.KeepsCounters(context));
+        AutomaticAnswers.RecordHumanAnswerForTempRetry(
+            context, current.Stage, current.PendingWait?.OriginalReasonCode, timedOut, by,
+            resolvedToWork: !next.IsTerminal && next.PendingWait is null);
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
         DesktopFileIssue.Record(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.FileIssue, current.Filing, next.Filing);
