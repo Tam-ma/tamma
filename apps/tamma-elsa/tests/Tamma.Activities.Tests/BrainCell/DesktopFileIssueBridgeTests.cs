@@ -318,6 +318,51 @@ public class DesktopFileIssueBridgeTests
         (await EventsAsync(r.ElsaInstanceId)).Count(e => e.Kind == F.FollowUpScheduledLedgerKind).Should().Be(1);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Ending_a_run_while_file_issue_is_handed_out_names_it_in_open_actions(bool inAPart)
+    {
+        var start = Start(capabilities: new() { BrainCellCapabilities.FileIssue },
+            workflowId: inAPart ? DesktopCyclePolicy.RootWorkflowId : P.WorkflowId,
+            labels: new() { "tamma:feature" });
+        var root = await StartAsync(start);
+        InternalCellDirectiveResponse at;
+        if (inAPart)
+        {
+            var spawned = await NextAsync(root, DesktopCyclePolicy.Plan, Plain());
+            var child = spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+            at = await DecideAsync(await StuckFromAsync(new InternalCellDirectiveResponse
+            {
+                ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken, WorkflowVersion = "x", PackVersion = "x",
+                Decision = new InternalCellDecision.Execute(child.Step),
+            }), "sum_order");
+        }
+        else
+        {
+            at = await DecideAsync(await StuckFromAsync(root), "sum_order");
+        }
+        Execute(at, F.Stage).ExactCalls.Should().ContainSingle().Which.Should().BeOfType<ExactCall.FileIssue>();
+
+        // Continue stays without open_actions: it returns the live step (or waiting parent).
+        var cont = await Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = start.RunId, Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId,
+        }, default));
+        cont.Ok.Should().BeTrue(cont.Error);
+        Execute(cont.Value!, F.Stage);
+        BrainCellWire.Serialize(cont.Value!).Should().NotContain("open_actions");
+
+        // Cancelling while file_issue is handed out and unreported names file_issue in open_actions.
+        var cancelled = await Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = start.RunId, Caller = Caller(),
+        }, default));
+        cancelled.Ok.Should().BeTrue(cancelled.Error);
+        cancelled.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.OpenActions.Should().Equal(F.ActionKey);
+        cancelled.Value.DoneActions.Should().BeNull();
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private async Task RefusedAsync(string parentRunId, long issue)
