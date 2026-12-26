@@ -1300,21 +1300,26 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         var isCatalog = IsCatalogRun(state);
         var options = OptionsOf(state, directive);
+        var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
+        var isLoopDirectionWait = !isCatalog && DesktopLoopSettle.IsLoopDirectionWait(workflowId, directive)
+            && choice == DesktopLoopSettle.ChoiceRetry;
+        // A direction only the person may give is refused here too, or processing lost capabilities changes the run first.
+        var notAllowed = (isLoopDirectionWait && !string.IsNullOrWhiteSpace(request.Answer))
+            || DesktopLoopSettle.StartsWithDirectionDocumentPrefix(request.Answer)
+                ? BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user")
+                : null;
         if (!isCatalog && (PropString(state, PropMarkedAnswers) == "true" || IsAboutADispute(directive))
             && !AutomaticAnswers.Allows(options, request.AnsweredBy, choice))
-            return null;
-        var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
+            return notAllowed;
         if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode))
-            return null;
+            return notAllowed;
         if (!isCatalog && PropString(state, AutomaticAnswers.HandedOverProperty) == "true")
-            return null;
+            return notAllowed;
         if (isCatalog && !CatalogAnswerRules.Allows(
                 CatalogAnswerRules.For(PropString(state, CatalogAnswerRules.Property), directive.WaitId), request.AnsweredBy, choice,
                 options?.Any(o => o.Orchestrator && string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)) == true))
-            return null;
+            return notAllowed;
 
-        var isLoopDirectionWait = !isCatalog && DesktopLoopSettle.IsLoopDirectionWait(workflowId, directive)
-            && choice == DesktopLoopSettle.ChoiceRetry;
         if (isLoopDirectionWait)
         {
             if (!string.IsNullOrWhiteSpace(request.Answer) && !DesktopLoopSettle.IsDirectionDocument(request.Answer))

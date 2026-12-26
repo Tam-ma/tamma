@@ -90,7 +90,7 @@ public class DesktopDirectionByHashTests
         // Person's text is NEVER replaced or refused even when it looks like a direction document!
         var personWithDoc = C.ApplyHumanResponse(codingStuck, false, L.ChoiceRetry, ValidDirectionDoc, L.ByPerson);
         personWithDoc.Stage.Should().Be(C.Green);
-        personWithDoc.LoopDirection.Should().Be(ValidDirectionDoc, "a person's own text is never replaced");
+        personWithDoc.LoopDirection.Should().Be(DesktopReviewSettle.Text(ValidDirectionDoc), "a person's own text goes through the usual redaction only");
 
         // 2. DesktopDebugPolicy — automatic direction document hash maps to DirectionIsLocal and leaks nowhere.
         var debugSettle = StuckSettle(D.Review);
@@ -129,7 +129,7 @@ public class DesktopDirectionByHashTests
         L.Answer(settle, wait, L.ChoiceRetry, "Sort by raw value", L.ByPerson, requireDirectionDocument: true)
             .Should().BeOfType<LoopAnswer.Continue>().Which.Direction.Should().Be("Sort by raw value");
         L.Answer(settle, wait, L.ChoiceRetry, ValidDirectionDoc, L.ByPerson, requireDirectionDocument: true)
-            .Should().BeOfType<LoopAnswer.Continue>().Which.Direction.Should().Be(ValidDirectionDoc);
+            .Should().BeOfType<LoopAnswer.Continue>().Which.Direction.Should().Be(DesktopReviewSettle.Text(ValidDirectionDoc));
         L.Answer(settle, wait, L.ChoiceRetry, null, L.ByPerson, requireDirectionDocument: true)
             .Should().BeOfType<LoopAnswer.Continue>().Which.Direction.Should().Be(L.PersonsWordsAreLocal);
 
@@ -531,5 +531,41 @@ public class DesktopDirectionByHashBridgeTests
         }, default))).Value!;
         ok.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.Brief
             .Should().Contain(L.DirectionIsLocal).And.NotContain(ValidHex);
+    }
+
+    [Test]
+    public async Task Marked_coding_run_with_its_automatic_round_used_up_refuses_a_direction_before_lost_capabilities_change_the_run()
+    {
+        const string runId = "run-coding-marked-exhausted";
+        var caps = new List<string> { BrainCellCapabilities.MarkedAnswers, BrainCellCapabilities.RefusalDispute };
+        var (cur, seq) = await DriveCodingToStuckWaitAsync(runId, "t-marked", caps);
+        var wait1 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        cur = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId, BookmarkToken = cur.BookmarkToken,
+            WaitId = wait1.WaitId, Choice = L.ChoiceRetry, Answer = ValidDirectionDoc, AnsweredBy = AnsweredBy.Auto, Capabilities = caps,
+        }, default))).Value!;
+        for (var i = 0; i < 4 && cur.Decision is InternalCellDecision.Execute { Step.StageId: C.Green }; i++)
+        {
+            cur = await StepAsync(runId, cur, ++seq, C.Green, CodingGreenOk(), caps);
+            cur = await StepAsync(runId, cur, ++seq, C.Verify, CodingVerifyOk(), caps);
+            cur = await StepAsync(runId, cur, ++seq, C.SelfReview, CodingSelfReviewStuck(), caps);
+        }
+        for (var i = 0; i < 3 && cur.Decision is InternalCellDecision.Execute { Step.StageId: C.SettleOrchestrator }; i++)
+            cur = await StepAsync(runId, cur, ++seq, C.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Failed }, caps);
+        var wait2 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        var before = await SerializedStateAsync(cur.ElsaInstanceId);
+
+        foreach (var answer in new[] { "free text", ValidDirectionDoc })
+        {
+            var refused = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = runId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId, BookmarkToken = cur.BookmarkToken,
+                WaitId = wait2.WaitId, Choice = L.ChoiceRetry, Answer = answer, AnsweredBy = AnsweredBy.Auto,
+                Capabilities = new List<string> { BrainCellCapabilities.MarkedAnswers },
+            }, default));
+            (refused.StatusCode, refused.Error).Should().Be((400, "approval_requires_user"));
+        }
+        (await SerializedStateAsync(cur.ElsaInstanceId)).Should().Be(before, "a refused answer changes nothing");
     }
 }
