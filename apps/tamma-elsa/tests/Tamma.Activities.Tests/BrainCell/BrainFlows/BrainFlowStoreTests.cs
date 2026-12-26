@@ -1753,6 +1753,7 @@ public class BrainFlowStoreClientTests
             e.AddActivitiesFrom<DesktopCycleInitActivity>();
         });
         await using var sp = services.BuildServiceProvider();
+        await sp.GetRequiredService<Elsa.Workflows.Runtime.IRegistriesPopulator>().PopulateAsync();
         using var scope = sp.CreateScope();
         var serializer = scope.ServiceProvider.GetRequiredService<IActivitySerializer>();
         var workflow = BrainFlowLoader.Load(file, scope.ServiceProvider);
@@ -1777,10 +1778,7 @@ public class BrainFlowStoreClientTests
                 IsLatest = true,
                 Name = workflow.WorkflowMetadata.Name ?? file.FlowId,
                 Description = workflow.WorkflowMetadata.Description,
-                Variables = workflow.Variables.Select(v => new Elsa.Workflows.Memory.Variable
-                {
-                    Id = v.Id, Name = v.Name, Value = v.Value, StorageDriverType = v.StorageDriverType,
-                }).ToList(),
+                Variables = workflow.Variables.ToList(),
                 Inputs = workflow.Inputs.ToList(),
                 Outputs = workflow.Outputs.ToList(),
                 Outcomes = workflow.Outcomes.ToList(),
