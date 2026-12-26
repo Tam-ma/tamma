@@ -1172,6 +1172,8 @@ public static partial class DesktopCodingPolicy
                 IsRevision = true,
                 Redesigned = false,
                 DebugRounds = 0,
+                EmptyDebugAnswers = 0,
+                AutomaticRootCause = null,
                 Attempts = new Dictionary<string, int>(),
                 AutoRetriedStages = s.KeepCountsOnAutoRetry ? Array.Empty<string>() : s.AutoRetriedStages,
                 // The decision about a stuck loop is still to come, and it needs what the loop tried.
@@ -1444,6 +1446,8 @@ public static partial class DesktopCodingPolicy
                 IsRevision = true,
                 Redesigned = false,
                 DebugRounds = 0,
+                EmptyDebugAnswers = 0,
+                AutomaticRootCause = null,
                 Attempts = new Dictionary<string, int>(),
                 ProposedRedTestsSha256 = null,
                 ProposedRedChangeReason = null,
@@ -1945,6 +1949,11 @@ public static partial class DesktopCodingPolicy
     private static DesktopCodingState NeedsDebugWait(DesktopCodingState s, string prefix)
     {
         var seq = s.WaitSeq + 1;
+        var personOnly = s.EmptyDebugAnswers >= DesktopLoopSettle.MaxEmptyAnswers;
+        // When the debug hand-off is exhausted, switch away from "needs_debug" to "same_result_after_answer"
+        // so released Desktops (v0.1.70-v0.1.76 driver.rs:8695/8743) show it as a person question (waiting_for="human")
+        // instead of re-entering devrun_handoff and looping into HTTP 400 on the finished debug child.
+        var reason = personOnly ? SameResultAfterAnswer : "needs_debug";
         return s with
         {
             Stage = Green,
@@ -1954,18 +1963,19 @@ public static partial class DesktopCodingPolicy
                 WaitId = $"wait-{Green}-{seq}",
                 Kind = "escalation",
                 Purpose = WaitPurposes.TechnicalStop,
-                ReasonCode = "needs_debug",
+                ReasonCode = reason,
                 Question = prefix + (s.DebugFact is { } fact ? fact + " "
                                : $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its tests. ")
-                           + "Debug it and retry with the root cause, or stop?",
+                           + (personOnly ? "Tell Tamma what to change and continue, or stop?" : "Debug it and retry with the root cause, or stop?"),
                 Options = new[]
                 {
-                    new DesktopWaitOption("retry", "Retry with the root cause"),
+                    new DesktopWaitOption("retry", personOnly ? "Continue with my answer" : "Retry with the root cause"),
                     new DesktopWaitOption("abort", "Stop the run"),
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
-                OriginalReasonCode = "needs_debug",
-                PersonOnly = s.EmptyDebugAnswers >= DesktopLoopSettle.MaxEmptyAnswers,
+                OriginalReasonCode = reason,
+                PersonOnly = personOnly,
+                AutomaticRound = personOnly ? false : null,
             },
         };
     }
