@@ -1328,6 +1328,10 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             $"Timed out waiting for instance '{instanceId}' to reach Status='{expectedStatus}', SubStatus='{expectedSubStatus ?? "*"}', ReasonCode='{expectedDirectiveReasonCode ?? "*"}'.");
     }
 
+    /// <summary>Elsa writes no algorithm or the name <c>None</c> for data that is not compressed.</summary>
+    private static bool IsUncompressed(string? algorithm)
+        => string.IsNullOrEmpty(algorithm) || string.Equals(algorithm, "None", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Reads the live persisted <see cref="CatalogFlowState"/> from an uncompressed workflow
     /// instance row in PostgreSQL. Returns <c>null</c> when the row is absent, compressed, or
@@ -1348,7 +1352,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             return null;
         var data = r.IsDBNull(0) ? null : r.GetString(0);
         var compression = r.IsDBNull(1) ? null : r.GetString(1);
-        if (string.IsNullOrWhiteSpace(data) || !string.IsNullOrEmpty(compression))
+        if (string.IsNullOrWhiteSpace(data) || !IsUncompressed(compression))
             return null;
 
         using var doc = JsonDocument.Parse(data);
@@ -1482,7 +1486,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             compression = r.IsDBNull(1) ? null : r.GetString(1);
         }
 
-        if (!string.IsNullOrEmpty(compression))
+        if (!IsUncompressed(compression))
             throw Mismatch($"instance Data is compressed ('{compression}'); harness expects uncompressed JSON.");
         if (string.IsNullOrWhiteSpace(rawData))
             throw Mismatch("instance Data column is empty.");
