@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Workflows;
@@ -28,6 +31,9 @@ public static class DesktopStepMailbox
 
     /// <summary>Workflow-instance property holding the persisted run/stage event ledger (JSON array).</summary>
     public const string EventsProperty = "Tamma:BrainCell:Events";
+
+    /// <summary>Workflow-instance property holding the monotonic sequence for stream-only events (e.g. wait/skip/bound).</summary>
+    public const string StreamSeqProperty = "Tamma:BrainCell:StreamSeq";
 
     /// <summary>An event list that could not be read, exactly as it was stored. A second one gets <c>:2</c>, and so on.</summary>
     public const string UnreadableEventsProperty = "Tamma:BrainCell:EventsUnreadable";
@@ -537,8 +543,10 @@ public static class DesktopEventLedger
         // How long the wait lasted: the event stream only (the Desktop ledger shape is unchanged).
         if (waitedMs is not null) data["waitedMs"] = waitedMs;
 
-        AddToEventStream(context, $"BRAIN.{kind.ToUpperInvariant()}",
-            outcome is "escalated" or "halted" ? "warning" : "info", now, stageId ?? toStage, data);
+        var eventType = $"BRAIN.{kind.ToUpperInvariant()}";
+        AddToEventStream(context, eventType,
+            outcome is "escalated" or "halted" ? "warning" : "info", now, stageId ?? toStage, data,
+            LedgerEventId(context.WorkflowExecutionContext.Id, nextSeq, eventType));
     }
 
     /// <summary>
@@ -550,7 +558,43 @@ public static class DesktopEventLedger
         string status = "info")
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        AddToEventStream(context, eventType, status, time.GetUtcNow(), stageId, new Dictionary<string, object?>(data));
+        var props = context.WorkflowExecutionContext.Properties;
+        var nextStreamSeq = NextStreamSeq(props);
+        AddToEventStream(context, eventType, status, time.GetUtcNow(), stageId, new Dictionary<string, object?>(data),
+            StreamEventId(context.WorkflowExecutionContext.Id, nextStreamSeq, eventType));
+    }
+
+    /// <summary>
+    /// Deterministic UUID v5-style id for a ledger-backed brain event derived from run,
+    /// ledger sequence number, and event type so a retry after a crash is dropped by the store.
+    /// </summary>
+    public static Guid LedgerEventId(string instanceId, uint seq, string eventType)
+        => DeterministicGuid($"ledger|{instanceId}|{seq}|{eventType}");
+
+    /// <summary>
+    /// Deterministic UUID v5-style id for a stream-only brain event derived from run,
+    /// persisted stream sequence number, and event type.
+    /// </summary>
+    public static Guid StreamEventId(string instanceId, uint streamSeq, string eventType)
+        => DeterministicGuid($"stream|{instanceId}|{streamSeq}|{eventType}");
+
+    private static uint NextStreamSeq(IDictionary<string, object> props)
+    {
+        var current = props.TryGetValue(DesktopStepMailbox.StreamSeqProperty, out var raw)
+            && uint.TryParse(DesktopStepMailbox.ExtractString(raw), NumberStyles.None, CultureInfo.InvariantCulture, out var n)
+            ? n
+            : 0u;
+        var next = current + 1u;
+        props[DesktopStepMailbox.StreamSeqProperty] = next.ToString(CultureInfo.InvariantCulture);
+        return next;
+    }
+
+    private static Guid DeterministicGuid(string input)
+    {
+        var g = SHA256.HashData(Encoding.UTF8.GetBytes(input))[..16];
+        g[7] = (byte)((g[7] & 0x0F) | 0x50); // version 5-style (name-based)
+        g[8] = (byte)((g[8] & 0x3F) | 0x80); // RFC 4122 variant
+        return new Guid(g);
     }
 
     /// <summary>
@@ -583,10 +627,11 @@ public static class DesktopEventLedger
 
     private static void AddToEventStream(
         ActivityExecutionContext context, string eventType, string status, DateTimeOffset now, string? stage,
-        Dictionary<string, object?> data)
+        Dictionary<string, object?> data, Guid id)
     {
         AddToEventStream(context, new TammaEvent
         {
+            Id = id,
             EventType = eventType,
             Status = status,
             Timestamp = now.UtcDateTime,

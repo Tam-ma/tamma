@@ -212,6 +212,8 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
         private readonly NpgsqlConnection _connection;
         private readonly long _key;
         private readonly CancellationTokenSource _handleLostCts = new();
+        private readonly CancellationTokenSource _watcherCts = new();
+        private readonly Task _watcherTask;
         private int _disposed;
 
         public PostgresAdvisoryHandle(NpgsqlConnection connection, long key)
@@ -219,9 +221,36 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
             _connection = connection;
             _key = key;
             _connection.StateChange += OnConnectionStateChange;
+            _watcherTask = WatchConnectionAsync();
         }
 
         public CancellationToken HandleLostToken => _handleLostCts.Token;
+
+        private async Task WatchConnectionAsync()
+        {
+            // Keep an async read pending on the otherwise-idle advisory lock connection so
+            // PostgreSQL backend termination (pg_terminate_backend / 57P01) or TCP EOF fires
+            // HandleLostToken immediately instead of going unnoticed until Dispose.
+            try
+            {
+                while (!_watcherCts.IsCancellationRequested && _connection.State == ConnectionState.Open)
+                    await _connection.WaitAsync(_watcherCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_watcherCts.IsCancellationRequested)
+            {
+                return;
+            }
+            catch
+            {
+                // Server terminated the backend or the socket broke: the advisory lock is gone.
+            }
+
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                try { _handleLostCts.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+        }
 
         private void OnConnectionStateChange(object sender, StateChangeEventArgs e)
         {
@@ -233,10 +262,23 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
             }
         }
 
+        private void StopWatcherSync()
+        {
+            try { _watcherCts.Cancel(); } catch (ObjectDisposedException) { }
+            try { _watcherTask.Wait(TimeSpan.FromSeconds(2)); } catch { }
+        }
+
+        private async Task StopWatcherAsync()
+        {
+            try { _watcherCts.Cancel(); } catch (ObjectDisposedException) { }
+            try { await _watcherTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+        }
+
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             _connection.StateChange -= OnConnectionStateChange;
+            StopWatcherSync();
             try
             {
                 if (_connection.State == ConnectionState.Open)
@@ -253,6 +295,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
             finally
             {
                 _connection.Dispose();
+                _watcherCts.Dispose();
                 _handleLostCts.Dispose();
             }
         }
@@ -261,6 +304,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             _connection.StateChange -= OnConnectionStateChange;
+            await StopWatcherAsync().ConfigureAwait(false);
             try
             {
                 if (_connection.State == ConnectionState.Open)
@@ -277,6 +321,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
             finally
             {
                 await _connection.DisposeAsync().ConfigureAwait(false);
+                _watcherCts.Dispose();
                 _handleLostCts.Dispose();
             }
         }

@@ -122,6 +122,15 @@ Medallion.Threading.IDistributedLockProvider distributedLockProvider =
     new Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider(connectionString, lockMaxPoolSize);
 builder.Services.AddSingleton(distributedLockProvider);
 
+// Durable monotonic per-instance claim fence (public.tamma_brain_run_claims, outside Elsa schema)
+// checked inside the exact EF Core save/delete transactions so a cell whose advisory lock dropped
+// cannot write stale state, bookmarks, child instances, or events after another cell took over.
+var runClaimFence = new Tamma.ElsaServer.BrainCell.PostgresRunClaimFence(connectionString);
+var runClaimSaveInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingSaveChangesInterceptor();
+var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingCommandInterceptor();
+builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IRunClaimFence>(runClaimFence);
+builder.Services.AddSingleton(runClaimFence);
+
 // Add ELSA services
 builder.Services.AddElsa(elsa =>
 {
@@ -130,6 +139,12 @@ builder.Services.AddElsa(elsa =>
         management.UseEntityFrameworkCore(ef =>
         {
             ef.UsePostgreSql(connectionString);
+            var configureDb = ef.DbContextOptionsBuilder;
+            ef.DbContextOptionsBuilder = (sp, db) =>
+            {
+                configureDb(sp, db);
+                db.AddInterceptors(runClaimSaveInterceptor, runClaimCommandInterceptor);
+            };
             ef.RunMigrations = true;
         }));
 
@@ -140,6 +155,12 @@ builder.Services.AddElsa(elsa =>
         runtime.UseEntityFrameworkCore(ef =>
         {
             ef.UsePostgreSql(connectionString);
+            var configureDb = ef.DbContextOptionsBuilder;
+            ef.DbContextOptionsBuilder = (sp, db) =>
+            {
+                configureDb(sp, db);
+                db.AddInterceptors(runClaimSaveInterceptor, runClaimCommandInterceptor);
+            };
             ef.RunMigrations = true;
         });
         runtime.DistributedLockProvider = _ => distributedLockProvider;
@@ -281,7 +302,8 @@ Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler
                     sp.GetService<Tamma.ElsaServer.BrainCell.BrainCellInstanceLocks>(),
                     lockTimeout,
                     sp.GetService<Elsa.Scheduling.IWorkflowScheduler>(),
-                    logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime>>());
+                    logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime>>(),
+                    claimFence: sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>());
             },
             runtimeDescriptor.Lifetime));
     }

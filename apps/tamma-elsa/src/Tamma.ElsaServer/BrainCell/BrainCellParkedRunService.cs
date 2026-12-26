@@ -78,6 +78,21 @@ public sealed class BrainCellParkedRunService(
             options.ParkedRunHours, options.RetentionSweepMinutes);
 
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.RetentionSweepMinutes), time);
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is ElsaBrainCellBridgeService bridge)
+                await bridge.RepairMissingDelayBookmarksAsync(stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Brain cell startup delay-bookmark repair failed ({ErrorType}); continuing.", ex.GetType().Name);
+        }
+
         do
         {
             try
