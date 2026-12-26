@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Elsa.Common.Models;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
@@ -191,11 +192,24 @@ public class WorkflowSeeder : BackgroundService
                 continue;
             }
             var workflow = BrainFlowLoader.Load(file, services);
-            if (SameFlowWithoutHash(rows, file, ComputeSha256(serializer.Serialize(workflow.Root))) is { } same)
+            var canonicalSeedHash = ComputeCanonicalJsonSha256(serializer.Serialize(workflow.Root));
+            if (SameRowWithLegacyHash(rows, file, canonicalSeedHash) is { } legacy)
+            {
+                // Seeded before PostgreSQL StringData became jsonb: canonical content matches, so upgrade the stored hash in place.
+                legacy.CustomProperties = new Dictionary<string, object>(legacy.CustomProperties)
+                {
+                    [SeedHashPropertyKey] = canonicalSeedHash,
+                };
+                await definitions.SaveAsync(legacy, ct).ConfigureAwait(false);
+                usable.Add(file);
+                continue;
+            }
+            if (SameFlowWithoutHash(rows, file, canonicalSeedHash) is { } same)
             {
                 // Seeded from the same file before rows carried its hash: the same flow, so its runs carry on.
                 same.CustomProperties = new Dictionary<string, object>(same.CustomProperties)
                 {
+                    [SeedHashPropertyKey] = canonicalSeedHash,
                     [BrainFlowKeys.FileSha256] = file.Sha256,
                     [BrainFlowKeys.SeededRowId] = same.Id,
                 };
@@ -232,14 +246,27 @@ public class WorkflowSeeder : BackgroundService
                            && FlowVersionOf(r) == file.Version.ToString()
                            && ReadCustomString(r.CustomProperties, BrainFlowKeys.FileSha256) == file.Sha256
                            && ReadCustomString(r.CustomProperties, BrainFlowKeys.SeededRowId) == r.Id
-                           && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == ComputeSha256(r.StringData ?? string.Empty))
+                           && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == ComputeCanonicalJsonSha256(r.StringData ?? string.Empty))
             .MaxBy(r => r.Version);
 
-    private static WorkflowDefinition? SameFlowWithoutHash(IEnumerable<WorkflowDefinition> rows, BrainFlowFile file, string seedHash)
+    /// <summary>
+    /// A row already seeded from <paramref name="file"/> on Elsa 3.5.3 (whose <see cref="SeedHashPropertyKey"/>
+    /// hashed raw pre-jsonb text), whose <c>StringData</c> after PostgreSQL <c>jsonb</c> canonicalization still
+    /// matches <paramref name="canonicalSeedHash"/>. Keeps file hash and row identity checks intact.
+    /// </summary>
+    private static WorkflowDefinition? SameRowWithLegacyHash(IEnumerable<WorkflowDefinition> rows, BrainFlowFile file, string canonicalSeedHash)
+        => rows.Where(r => (r.IsPublished || !r.IsLatest)
+                           && FlowVersionOf(r) == file.Version.ToString()
+                           && ReadCustomString(r.CustomProperties, BrainFlowKeys.FileSha256) == file.Sha256
+                           && ReadCustomString(r.CustomProperties, BrainFlowKeys.SeededRowId) == r.Id
+                           && ComputeCanonicalJsonSha256(r.StringData ?? string.Empty) == canonicalSeedHash)
+            .MaxBy(r => r.Version);
+
+    private static WorkflowDefinition? SameFlowWithoutHash(IEnumerable<WorkflowDefinition> rows, BrainFlowFile file, string canonicalSeedHash)
         => rows.Where(r => (r.IsPublished || !r.IsLatest)
                            && ReadCustomString(r.CustomProperties, BrainFlowKeys.FileSha256) is null
-                           && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == seedHash
-                           && ComputeSha256(r.StringData ?? string.Empty) == seedHash
+                           && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) is not null
+                           && ComputeCanonicalJsonSha256(r.StringData ?? string.Empty) == canonicalSeedHash
                            && BrainFlowCatalog.StampsFor(file).Where(s => s.Key != BrainFlowKeys.FileSha256)
                                .All(s => ReadCustomString(r.CustomProperties, s.Key) == s.Value.ToString()))
             .MinBy(r => r.Version); // The seeded row comes before any Studio copy of it.
@@ -389,7 +416,7 @@ public class WorkflowSeeder : BackgroundService
         var definitionId = workflow.Identity.DefinitionId;
         var name = workflow.WorkflowMetadata.Name ?? definitionId;
         var stringData = activitySerializer.Serialize(workflow.Root);
-        var seedHash = ComputeSha256(stringData);
+        var seedHash = ComputeCanonicalJsonSha256(stringData);
 
         var existing = await definitionStore.FindLastVersionAsync(
             new WorkflowDefinitionFilter { DefinitionId = definitionId }, ct).ConfigureAwait(false);
@@ -510,6 +537,56 @@ public class WorkflowSeeder : BackgroundService
     {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
         return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// SHA-256 of <paramref name="input"/> in a canonical JSON form (compact, object keys sorted by
+    /// <see cref="StringComparer.Ordinal"/>) so PostgreSQL <c>jsonb</c> key reordering and whitespace
+    /// normalization never change the seed hash. Falls back to <see cref="ComputeSha256"/> for non-JSON input.
+    /// </summary>
+    public static string ComputeCanonicalJsonSha256(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return ComputeSha256(input);
+        try
+        {
+            using var doc = JsonDocument.Parse(input);
+            using var buffer = new MemoryStream(input.Length);
+            using (var writer = new Utf8JsonWriter(buffer))
+                WriteCanonicalJson(writer, doc.RootElement);
+            return Convert.ToHexString(SHA256.HashData(buffer.ToArray())).ToLowerInvariant();
+        }
+        catch (JsonException)
+        {
+            return ComputeSha256(input);
+        }
+    }
+
+    private static void WriteCanonicalJson(Utf8JsonWriter writer, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var prop in element.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+                {
+                    writer.WritePropertyName(prop.Name);
+                    WriteCanonicalJson(writer, prop.Value);
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                    WriteCanonicalJson(writer, item);
+                writer.WriteEndArray();
+                break;
+            case JsonValueKind.String:
+                writer.WriteStringValue(element.GetString());
+                break;
+            default:
+                element.WriteTo(writer);
+                break;
+        }
     }
 
     internal static string? ReadCustomString(IDictionary<string, object>? props, string key)

@@ -1726,6 +1726,19 @@ public class BrainFlowStoreClientTests
         await serve;
     }
 
+    [Test]
+    public void CanonicalJsonSeedHash_MatchesPostgresJsonbReordering_AndRejectsTampering()
+    {
+        var original = """{"z":1,"a":{"d":true,"b":"hello"},"arr":[1,{"y":"2","x":"1"}]}""";
+        var pgJsonbFormatted = """{ "a": { "b": "hello", "d": true }, "z": 1, "arr": [ 1, { "x": "1", "y": "2" } ] }""";
+        var tampered = """{"z":2,"a":{"d":true,"b":"hello"},"arr":[1,{"y":"2","x":"1"}]}""";
+
+        WorkflowSeeder.ComputeCanonicalJsonSha256(pgJsonbFormatted)
+            .Should().Be(WorkflowSeeder.ComputeCanonicalJsonSha256(original));
+        WorkflowSeeder.ComputeCanonicalJsonSha256(tampered)
+            .Should().NotBe(WorkflowSeeder.ComputeCanonicalJsonSha256(original));
+    }
+
     private static int FreePort()
     {
         using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
