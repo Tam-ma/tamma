@@ -40,6 +40,12 @@ describe('one line per pair of steps', () => {
     ]);
   });
 
+  it('names up to three routes, however long, and counts more', () => {
+    const wf = (labels: string[]): WorkflowMetadata => ({ id: 'named', name: 'Named', description: '', nodes: [makeNode('A'), makeNode('B', 'terminal')], edges: labels.map((label) => ({ from: 'A', to: 'B', label })) });
+    expect(lines(wf(['not answered', 'earlier answer unusable']))[0]?.label).toBe('not answered, earlier answer unusable');
+    expect(lines(wf(['one', 'two', 'three', 'four']))[0]?.label).toBe('4 routes');
+  });
+
   it('keeps every route of a pair as its own record, also with equal labels, and counts routes, not labels', () => {
     const wf: WorkflowMetadata = {
       id: 'parallel',

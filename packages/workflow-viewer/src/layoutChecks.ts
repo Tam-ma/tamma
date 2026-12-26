@@ -6,9 +6,11 @@ export interface LayoutReport {
   throughBox: string[];
   /** Two lines on top of each other for more than `MAX_OVERLAP` px. */
   onTop: string[];
-  /** Labels over a box or over another label. */
+  /** Labels over a box, over another label or over the arrow tip of another line. */
   labelHits: string[];
-  /** Labels crossed by the line of another route. */
+  /** Labels that do not stand beside the start of their own line. */
+  labelFar: string[];
+  /** Labels that cover a bit of another line. Allowed: a label at the start of its line matters more. */
   labelLines: string[];
   /** Boxes over each other. */
   boxHits: string[];
@@ -21,6 +23,8 @@ export interface LayoutReport {
 }
 
 const MAX_OVERLAP = 4;
+/** The same as in routedLayout.ts, which a script that runs this file directly cannot load from here. */
+const LABEL_GAP = 14;
 /** Closer than this, two lines look like one: a line is up to 2 px wide. */
 const MIN_GAP = 3;
 const EPS = 0.6;
@@ -62,7 +66,7 @@ function enters(s: Segment, box: RoutedBox): boolean {
 
 export function checkLayout(layout: Pick<RoutedLayout, 'nodes' | 'edges'> & Partial<RoutedLayout>): LayoutReport {
   const { nodes, edges } = layout;
-  const report: LayoutReport = { throughBox: [], onTop: [], labelHits: [], labelLines: [], boxHits: [], outside: [], crossings: 0, slanted: 0 };
+  const report: LayoutReport = { throughBox: [], onTop: [], labelHits: [], labelFar: [], labelLines: [], boxHits: [], outside: [], crossings: 0, slanted: 0 };
   const segments: Segment[] = edges.flatMap((e, edge) => e.points.slice(1).map((b, i) => ({ edge, a: e.points[i]!, b })));
   const name = (i: number): string => `${edges[i]!.from} -> ${edges[i]!.to}`;
 
@@ -96,7 +100,13 @@ export function checkLayout(layout: Pick<RoutedLayout, 'nodes' | 'edges'> & Part
 
   const labels = edges.flatMap((e, edge) => (e.labelBox !== undefined ? [{ edge, box: e.labelBox }] : []));
   labels.forEach((l, i) => {
+    const start = edges[l.edge]!.points[0]!;
+    if (Math.max(l.box.x - start.x, start.x - l.box.x - l.box.width) > LABEL_GAP) report.labelFar.push(name(l.edge));
     for (const n of nodes) if (hits(l.box, n)) report.labelHits.push(`${name(l.edge)} | box ${n.id}`);
+    edges.forEach((e, i) => {
+      const end = e.points[e.points.length - 1]!;
+      if (i !== l.edge && hits(l.box, { x: end.x - 4, y: end.y - 8, width: 8, height: 8 })) report.labelHits.push(`${name(l.edge)} | arrow ${name(i)}`);
+    });
     for (const m of labels.slice(i + 1)) if (hits(l.box, m.box)) report.labelHits.push(`${name(l.edge)} | label ${name(m.edge)}`);
     const crossed = new Set(segments.filter((s) => s.edge !== l.edge && enters(s, l.box)).map((s) => s.edge));
     for (const c of crossed) report.labelLines.push(`${name(l.edge)} | line ${name(c)}`);

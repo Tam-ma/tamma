@@ -19,7 +19,10 @@ export type WorkflowNodeKind =
   | 'wait/bookmark'
   | 'gate'
   | 'decision'
-  | 'terminal';
+  | 'terminal'
+  /** Where a part of a larger flow begins, and how it ends. Drawn as a small marker, never as a step. */
+  | 'entry'
+  | 'exit';
 
 /** A single typed input/output port on an activity, with its description. */
 export interface WorkflowPort {
@@ -99,6 +102,14 @@ export interface WorkflowNode {
   stage?: string;
   /** Special case inside the stage (id in `WorkflowStage.groups`); left out for the normal way. */
   group?: string;
+  /** For an `entry`: the code with which the larger flow chooses it. */
+  enterAt?: string;
+  /** For an `exit`: the code of the outcome. Its `name` is the outcome of the step that opens this flow. */
+  outcome?: string;
+  /** Set for the map: how many steps the flow has that this step opens. */
+  stepCount?: number;
+  /** Set for the map: the flow a small marker leads to. */
+  goTo?: string;
   /** True for the shared step that every failed step goes to and comes back from. */
   recovery?: boolean;
 }
@@ -111,6 +122,8 @@ export interface WorkflowEdge {
   label?: string;
   /** `stop`: a person ends the flow here. `resume`: a lost run goes on here. Left out for all others. */
   kind?: 'stop' | 'resume';
+  /** In a flow made of parts: the `entry` of the next part at which this route goes on. */
+  enterAt?: string;
 }
 
 /** Steps used only in a special case, shown under their own heading. */
@@ -129,7 +142,7 @@ export interface WorkflowStage {
   groups?: WorkflowStageGroup[];
 }
 
-/** A few plain words for the way from one stage to another. */
+/** A few plain words for the way from one stage to another; also for a line that stands for several routes between two one-step stages. */
 export interface WorkflowStageLink {
   from: string;
   to: string;
@@ -172,6 +185,8 @@ export interface WorkflowMetadata {
   stageLinks?: WorkflowStageLink[];
   /** Map positions computed when the site was built (see `scripts/add-layouts.js`). */
   layouts?: Partial<Record<LayoutName, RoutedLayout>>;
+  /** The same for a flow with ways in and out that several flows open: its markers name the one the reader came from. */
+  callerLayouts?: Partial<Record<LayoutName, RoutedLayout>>[];
 }
 
 /** Top-level dataset: the full `workflows.json` shape. */
