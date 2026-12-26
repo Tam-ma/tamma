@@ -1269,8 +1269,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (!isCatalog && request.AnsweredBy != AnsweredBy.User && PropString(state, AutomaticAnswers.HandedOverProperty) == "true")
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             // On a person-only wait, a missing author (answered_by: null) must not bypass the person-only guard.
-            // Only stopping the run (abort/stop) or pre-v0.1.68 desktop-requirements clients (which sent neither
-            // capabilities nor answered_by on a person's own click) are allowed without an explicit author.
+            // Only stopping the run (authorless stop choice) or pre-v0.1.66 desktop-requirements clients
+            // (TammaDesktop v0.1.59-v0.1.65 crates/tamma-brain-client/src/requirements.rs:106 hardcoded answered_by: None
+            // with no declared capabilities) reach the policy; AutomaticAnswers.HandOver hands over non-stop
+            // authorless retries on PersonOnly waits so they are limited like automatic retries (never unlimited).
             if (!isCatalog && request.AnsweredBy is null && PropString(state, AutomaticAnswers.PersonOnlyProperty) == "true"
                 && !AutomaticAnswers.IsStopChoice(choice)
                 && !(workflowId == DesktopRequirementsPolicy.WorkflowId && PropString(state, PropClientDeclaredCapabilities) != "true"))

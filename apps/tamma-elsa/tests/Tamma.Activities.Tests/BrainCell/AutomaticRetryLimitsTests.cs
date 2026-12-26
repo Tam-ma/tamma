@@ -702,10 +702,192 @@ public class AutomaticRetryLimitsBridgeTests
     }
 
     [Test]
-    public async Task Authorless_retry_does_not_bypass_person_only_except_pre_v0_1_68_requirements_and_stop()
+    public void Automatic_stop_like_choices_on_person_only_wait_hand_over_across_all_five_policies()
     {
-        // Round-3 Point 3: an answer with answered_by == null on a PersonOnly wait must be refused with 400 (except abort/stop),
-        // while pre-v0.1.68 desktop-requirements (no capabilities, answered_by: null) keeps working.
+        // Astra check 2 point 1: explicit automatic stops (abort, stop, deny, decline, needs-human, needs_human, skip, escalate)
+        // on a PersonOnly wait must hand over to the person and leave the run open across all five coded flows,
+        // while automatic stops on non-PersonOnly waits keep working as before.
+        var stopChoices = new[] { "abort", "stop", "deny", "decline", "needs-human", "needs_human", "skip", "escalate" };
+
+        // 1. Requirements
+        var reqFirst = R.Advance(R.Initial(), W.OutcomeBlocked, null);
+        reqFirst.PendingWait!.PersonOnly.Should().BeFalse();
+        R.ApplyHumanResponse(reqFirst, false, "abort", L.ByOrchestrator).IsTerminal.Should().BeTrue("non-PersonOnly automatic stop stays allowed");
+        var reqPersonOnly = R.Advance(R.ApplyHumanResponse(reqFirst, false, R.ChoiceRetry, L.ByOrchestrator), W.OutcomeBlocked, null);
+        reqPersonOnly.PendingWait!.PersonOnly.Should().BeTrue();
+        foreach (var choice in stopChoices)
+        {
+            var handed = R.ApplyHumanResponse(reqPersonOnly, false, choice, L.ByOrchestrator);
+            handed.IsTerminal.Should().BeFalse($"requirements PersonOnly automatic '{choice}' must leave run open");
+            handed.PendingWait.Should().NotBeNull();
+            handed.PendingWait!.PersonOnly.Should().BeTrue();
+            handed.PendingWait.HandedOver.Should().BeTrue();
+        }
+
+        // 2. Coding
+        var codingFirst = C.Advance(C.Initial("""{"title":"Fix"}""", isChild: false, protocolVersion: "v2") with { Stage = C.Green }, W.OutcomeBlocked, null);
+        codingFirst.PendingWait!.PersonOnly.Should().BeFalse();
+        C.ApplyHumanResponse(codingFirst, false, "abort", null, L.ByOrchestrator).IsTerminal.Should().BeTrue("non-PersonOnly automatic stop stays allowed");
+        var codingPersonOnly = C.Advance(C.ApplyHumanResponse(codingFirst, false, "retry", null, L.ByOrchestrator), W.OutcomeBlocked, null);
+        codingPersonOnly.PendingWait!.PersonOnly.Should().BeTrue();
+        foreach (var choice in stopChoices)
+        {
+            var handed = C.ApplyHumanResponse(codingPersonOnly, false, choice, null, L.ByOrchestrator);
+            handed.IsTerminal.Should().BeFalse($"coding PersonOnly automatic '{choice}' must leave run open");
+            handed.PendingWait!.HandedOver.Should().BeTrue();
+        }
+
+        // 3. Debug
+        var debugFirst = D.Advance(D.Initial(), W.OutcomeBlocked, null);
+        debugFirst.PendingWait!.PersonOnly.Should().BeFalse();
+        D.ApplyHumanResponse(debugFirst, false, D.ChoiceStop, null, L.ByOrchestrator).IsTerminal.Should().BeTrue("non-PersonOnly automatic stop stays allowed");
+        var debugPersonOnly = D.Advance(D.ApplyHumanResponse(debugFirst, false, D.ChoiceRetry, null, L.ByOrchestrator), W.OutcomeBlocked, null);
+        debugPersonOnly.PendingWait!.PersonOnly.Should().BeTrue();
+        foreach (var choice in stopChoices)
+        {
+            var handed = D.ApplyHumanResponse(debugPersonOnly, false, choice, null, L.ByOrchestrator);
+            handed.IsTerminal.Should().BeFalse($"debug PersonOnly automatic '{choice}' must leave run open");
+            handed.PendingWait!.HandedOver.Should().BeTrue();
+        }
+
+        // 4. Triage
+        var triageStart = T.Initial("""{"title":"Bug"}""", "v2") with { RetryLimit = 0 };
+        var triageFirst = T.Advance(triageStart, W.OutcomeBlocked, null);
+        triageFirst.PendingWait!.PersonOnly.Should().BeFalse();
+        T.ApplyHumanResponse(triageFirst, false, "abort", L.ByOrchestrator).PendingWait.Should().BeNull("non-PersonOnly automatic stop stays allowed");
+        var triagePersonOnly = T.Advance(T.ApplyHumanResponse(triageFirst, false, "retry", L.ByOrchestrator), W.OutcomeBlocked, null);
+        triagePersonOnly.PendingWait!.PersonOnly.Should().BeTrue();
+        foreach (var choice in stopChoices)
+        {
+            var handed = T.ApplyHumanResponse(triagePersonOnly, false, choice, L.ByOrchestrator);
+            handed.IsTerminal.Should().BeFalse($"triage PersonOnly automatic '{choice}' must leave run open");
+            handed.PendingWait!.HandedOver.Should().BeTrue();
+        }
+
+        // 5. Issue Cycle
+        var cycleFirst = P.Advance(P.Initial("""{"title":"Fix"}""", isChild: false, protocolVersion: "v2"), W.OutcomeBlocked, null);
+        cycleFirst.PendingWait!.PersonOnly.Should().BeFalse();
+        P.ApplyHumanResponse(cycleFirst, false, "abort", null, L.ByOrchestrator).IsTerminal.Should().BeTrue("non-PersonOnly automatic stop stays allowed");
+        var cyclePersonOnly = P.Advance(P.ApplyHumanResponse(cycleFirst, false, "retry", null, L.ByOrchestrator), W.OutcomeBlocked, null);
+        cyclePersonOnly.PendingWait!.PersonOnly.Should().BeTrue();
+        foreach (var choice in stopChoices)
+        {
+            var handed = P.ApplyHumanResponse(cyclePersonOnly, false, choice, null, L.ByOrchestrator);
+            handed.IsTerminal.Should().BeFalse($"issue-cycle PersonOnly automatic '{choice}' must leave run open");
+            handed.PendingWait!.HandedOver.Should().BeTrue();
+        }
+    }
+
+    [TestCase(R.WorkflowId)]
+    [TestCase(C.WorkflowId)]
+    [TestCase(D.WorkflowId)]
+    [TestCase(T.WorkflowId)]
+    [TestCase(P.RootWorkflowId)]
+    public async Task Automatic_stop_on_person_only_wait_hands_over_and_leaves_run_open_across_all_five_flows(string workflowId)
+    {
+        // End-to-end bridge test without marked_answers (released Desktops):
+        // 1) Non-PersonOnly wait still accepts automatic abort as before.
+        var openRunId = $"run-open-stop-{workflowId}";
+        var curOpen = (await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = openRunId, Caller = Caller, WorkflowId = workflowId,
+            Issue = new IssueContext { Title = "Desktop request" }, ProtocolVersion = "v2",
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = $"thread-open-{workflowId}", Origin = RunOrigin.Chat },
+        }, default))).Value!;
+        uint openSeq = 0;
+        while (curOpen.Decision is InternalCellDecision.Execute exec)
+        {
+            curOpen = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = openRunId, Caller = Caller, ElsaInstanceId = curOpen.ElsaInstanceId,
+                BookmarkToken = curOpen.BookmarkToken, StepSeq = ++openSeq, StageId = exec.Step.StageId,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
+            }, default))).Value!;
+        }
+        var firstWait = curOpen.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        var openAutoAbort = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = openRunId, Caller = Caller, ElsaInstanceId = curOpen.ElsaInstanceId,
+            BookmarkToken = curOpen.BookmarkToken, WaitId = firstWait.WaitId, Choice = "abort", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        if (workflowId == T.WorkflowId)
+            openAutoAbort.Decision.Should().BeOfType<InternalCellDecision.Execute>("triage abort moves to fallback label cleanup");
+        else
+            openAutoAbort.Decision.Should().BeOfType<InternalCellDecision.Escalate>("non-PersonOnly automatic abort stays allowed");
+
+        // 2) PersonOnly wait (same_result_after_answer after automatic retry):
+        //    explicit answered_by: auto, choice: abort must hand over (200 AwaitHuman) and leave the run open.
+        var poRunId = $"run-po-stop-{workflowId}";
+        var cur = (await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = poRunId, Caller = Caller, WorkflowId = workflowId,
+            Issue = new IssueContext { Title = "Desktop request" }, ProtocolVersion = "v2",
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = $"thread-po-{workflowId}", Origin = RunOrigin.Chat },
+        }, default))).Value!;
+        uint seq = 0;
+        while (cur.Decision is InternalCellDecision.Execute exec)
+        {
+            cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = poRunId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+                BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = exec.Step.StageId,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
+            }, default))).Value!;
+        }
+        var w1 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        cur = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = poRunId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = w1.WaitId, Choice = "retry", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        var retryExec = cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject;
+
+        // Same blocked result -> PersonOnly = true.
+        cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = poRunId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = retryExec.Step.StageId,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
+        }, default))).Value!;
+        var w2 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w2.ReasonCode.Should().Be(P.SameResultAfterAnswer);
+
+        // Explicit automatic abort MUST hand over and leave the run open!
+        var handed = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = poRunId, Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, WaitId = w2.WaitId, Choice = "abort", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        var handedWait = handed.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>(
+            $"{workflowId}: automatic abort on PersonOnly wait must hand over and leave run open").Subject.Wait;
+        handedWait.WaitId.Should().Be(w2.WaitId);
+
+        // Once handed over, another automatic abort is refused with 400 and the run stays open.
+        var secondAutoAbort = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = poRunId, Caller = Caller, ElsaInstanceId = handed.ElsaInstanceId,
+            BookmarkToken = handed.BookmarkToken, WaitId = handedWait.WaitId, Choice = "abort", AnsweredBy = AnsweredBy.Auto,
+        }, default));
+        secondAutoAbort.StatusCode.Should().Be(400);
+        secondAutoAbort.Error.Should().Be("approval_requires_user");
+
+        // The person's abort ends the wait cleanly.
+        var userAbort = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = poRunId, Caller = Caller, ElsaInstanceId = handed.ElsaInstanceId,
+            BookmarkToken = handed.BookmarkToken, WaitId = handedWait.WaitId, Choice = "abort", AnsweredBy = AnsweredBy.User,
+        }, default))).Value!;
+        if (workflowId == T.WorkflowId)
+            userAbort.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+        else
+            userAbort.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+    }
+
+    [Test]
+    public async Task Authorless_retry_is_limited_like_automatic_and_hands_over_at_limit()
+    {
+        // Astra check 2 point 2:
+        // 1) On runs with capabilities (e.g. desktop-debug), answered_by: null on PersonOnly is refused with 400 (except stop).
         var started = (await Bridge(b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-null-author", Caller = Caller, WorkflowId = D.WorkflowId,
@@ -756,7 +938,9 @@ public class AutomaticRetryLimitsBridgeTests
         }, default))).Value!;
         nullAbort.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
 
-        // Pre-v0.1.68 desktop-requirements (no capabilities declared at start, answered_by: null) keeps working on person clicks.
+        // 2) Pre-v0.1.66 desktop-requirements (TammaDesktop v0.1.59-v0.1.65 crates/tamma-brain-client/src/requirements.rs:106
+        //    hardcoded answered_by: None and sent no capabilities): authorless retries are limited like automatic ones (1 round),
+        //    then handed over to the person at the limit — NEVER unlimited!
         var reqStart = (await Bridge(b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-old-req-null-author", Caller = Caller, WorkflowId = R.WorkflowId,
@@ -771,12 +955,16 @@ public class AutomaticRetryLimitsBridgeTests
             Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
         }, default))).Value!;
         var rw1 = rb1.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+        // First authorless retry executes once (keeps counts & tracks SameResultAutoAnswered like automatic).
         var reqRetry1 = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
             RunId = "run-old-req-null-author", Caller = Caller, ElsaInstanceId = rb1.ElsaInstanceId,
             BookmarkToken = rb1.BookmarkToken, WaitId = rw1.WaitId, Choice = R.ChoiceRetry, AnsweredBy = null,
         }, default))).Value!;
         reqRetry1.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+
+        // Same blocked result again -> PersonOnly = true.
         var rb2 = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run-old-req-null-author", Caller = Caller, ElsaInstanceId = reqRetry1.ElsaInstanceId,
@@ -784,11 +972,33 @@ public class AutomaticRetryLimitsBridgeTests
             Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
         }, default))).Value!;
         var rw2 = rb2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        var reqRetry2 = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        rw2.ReasonCode.Should().Be(R.SameResultAfterAnswer);
+
+        // Second authorless retry at the limit MUST hand over to the person (AwaitHuman, NOT Execute)!
+        var handedOver = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
             RunId = "run-old-req-null-author", Caller = Caller, ElsaInstanceId = rb2.ElsaInstanceId,
             BookmarkToken = rb2.BookmarkToken, WaitId = rw2.WaitId, Choice = R.ChoiceRetry, AnsweredBy = null,
         }, default))).Value!;
-        reqRetry2.Decision.Should().BeOfType<InternalCellDecision.Execute>("pre-v0.1.68 desktop-requirements with no capabilities and answered_by: null keeps working");
+        var handedWait = handedOver.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>(
+            "authorless retry on PersonOnly must hand over to the person instead of looping").Subject.Wait;
+        handedWait.WaitId.Should().Be(rw2.WaitId);
+
+        // Further authorless retries after handover are rejected with 400 (no unlimited retries).
+        var reqRetry3 = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-old-req-null-author", Caller = Caller, ElsaInstanceId = handedOver.ElsaInstanceId,
+            BookmarkToken = handedOver.BookmarkToken, WaitId = handedWait.WaitId, Choice = R.ChoiceRetry, AnsweredBy = null,
+        }, default));
+        reqRetry3.StatusCode.Should().Be(400);
+        reqRetry3.Error.Should().Be("approval_requires_user");
+
+        // An explicit person retry still succeeds.
+        var userRetry = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-old-req-null-author", Caller = Caller, ElsaInstanceId = handedOver.ElsaInstanceId,
+            BookmarkToken = handedOver.BookmarkToken, WaitId = handedWait.WaitId, Choice = R.ChoiceRetry, AnsweredBy = AnsweredBy.User,
+        }, default))).Value!;
+        userRetry.Decision.Should().BeOfType<InternalCellDecision.Execute>();
     }
 }

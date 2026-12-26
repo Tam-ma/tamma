@@ -41,22 +41,23 @@ public static class AutomaticAnswers
     };
 
     /// <summary>
-    /// The same wait, now the person's alone, when the Orchestrator chose to hand it over (explicit <c>escalate</c>)
-    /// OR sent an automatic answer on a <see cref="PendingHumanWait.PersonOnly"/> wait that has not been handed over yet
-    /// (so released Desktops v0.1.70–v0.1.76 leave <c>RESPOND</c> and show the card to the person instead of getting stuck on HTTP 400);
-    /// null for any other answer. An answer without an author is not the Orchestrator's: an older client may leave it out for a person
-    /// who wants the run to stop.
+    /// The same wait, now the person's alone, when the Orchestrator chose to hand it over (explicit <c>escalate</c>),
+    /// sent ANY explicit automatic answer (including <c>abort</c>, <c>stop</c>, <c>deny</c>, <c>decline</c>,
+    /// <c>needs-human</c>, <c>skip</c>, etc.) on a <see cref="PendingHumanWait.PersonOnly"/> wait that has not been
+    /// handed over yet (so released Desktops v0.1.70–v0.1.76 leave <c>RESPOND</c> and show the card to the person
+    /// instead of getting stuck on HTTP 400), or when a pre-v0.1.66 authorless (<see cref="DesktopLoopSettle.ByUnknown"/>)
+    /// non-stop retry hits a <see cref="PendingHumanWait.PersonOnly"/> wait at the retry limit; null for any other answer.
     /// </summary>
     public static PendingHumanWait? HandOver(PendingHumanWait? wait, bool timedOut, string? choice, string by)
-        => !timedOut && by == DesktopLoopSettle.ByOrchestrator && wait is not null
-           && ((IsEscalate(choice) && wait.Options.Any(o => IsEscalate(o.Id)))
-               || (wait.PersonOnly && !wait.HandedOver && !IsStopChoice(choice)))
+        => !timedOut && wait is not null
+           && ((by == DesktopLoopSettle.ByOrchestrator && IsEscalate(choice) && wait.Options.Any(o => IsEscalate(o.Id)))
+               || (by == DesktopLoopSettle.ByOrchestrator && wait.PersonOnly && !wait.HandedOver)
+               || (by == DesktopLoopSettle.ByUnknown && wait.PersonOnly && !wait.HandedOver && !IsStopChoice(choice) && !IsEscalate(choice)))
             ? wait with { PersonOnly = true, HandedOver = true } : null;
 
-    /// <summary>True when <paramref name="choice"/> ends/stops the run (<c>abort</c> or <c>stop</c>).</summary>
+    /// <summary>True when <paramref name="choice"/> ends/stops the run (used only for authorless compatibility checks; explicit <c>auto</c> stops on <see cref="PendingHumanWait.PersonOnly"/> waits always hand over).</summary>
     public static bool IsStopChoice(string? choice)
-        => string.Equals(choice?.Trim(), Abort, StringComparison.OrdinalIgnoreCase)
-           || string.Equals(choice?.Trim(), "stop", StringComparison.OrdinalIgnoreCase);
+        => choice?.Trim().ToLowerInvariant() is Abort or "stop" or "deny" or "decline" or "needs-human" or "needs_human";
 
     /// <summary>
     /// Reads the one saved rule (<see cref="DesktopStepMailbox.KeepCountsOnAutoRetryProperty"/>) for whether
