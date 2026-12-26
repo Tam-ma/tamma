@@ -77,25 +77,5 @@ public static class DesktopSettleEvents
     };
 
     internal static void Add(ActivityExecutionContext context, string eventType, Dictionary<string, object?> data, string stage)
-    {
-        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        var ev = new TammaEvent
-        {
-            EventType = eventType,
-            Status = "info",
-            Timestamp = time.GetUtcNow().UtcDateTime,
-            ActivityId = context.Activity.Id,
-            ActivityName = context.Activity.Name ?? context.Activity.Type,
-            WorkflowInstanceId = context.WorkflowExecutionContext.Id,
-            Data = data,
-            Tags = new Dictionary<string, object?> { ["component"] = "brain-cell", ["stage"] = stage },
-        };
-        var transient = context.WorkflowExecutionContext.TransientProperties;
-        if (!transient.TryGetValue(EventDrain.EventsKey, out var existing) || existing is not List<TammaEvent> events)
-        {
-            events = new List<TammaEvent>();
-            transient[EventDrain.EventsKey] = events;
-        }
-        events.Add(ev);
-    }
+        => DesktopEventLedger.EmitToEventStream(context, eventType, stage, data);
 }

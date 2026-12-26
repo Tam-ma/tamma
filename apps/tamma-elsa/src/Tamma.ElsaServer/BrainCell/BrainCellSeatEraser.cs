@@ -111,8 +111,9 @@ public sealed class BrainCellSeatEraser(
     }
 
     /// <summary>
-    /// Deletes the caller's instances in one run under its locks. Returns the number deleted, or
-    /// <c>null</c> when a lock was busy.
+    /// Deletes the caller's instances in one run under its locks and durable claims. Returns the
+    /// number deleted, or <c>null</c> when a lock was busy or lost. Claim rows remain behind as
+    /// tombstones so late writers cannot resurrect erased data before tombstone pruning.
     /// </summary>
     private async Task<long?> DeleteRunAsync(string rootId, InternalCaller caller, CancellationToken ct)
     {
@@ -121,31 +122,67 @@ public sealed class BrainCellSeatEraser(
         var store = sp.GetRequiredService<IWorkflowInstanceStore>();
         var distributed = sp.GetService<IDistributedLockProvider>();
         var local = sp.GetService<BrainCellInstanceLocks>();
+        var claimFence = sp.GetService<IRunClaimFence>();
 
-        var held = new Stack<IAsyncDisposable>();
+        var held = new Stack<DesktopCellRetentionService.ClaimedLockHandle>();
+        var claimScopes = new Stack<IDisposable>();
+        var effectiveCt = ct;
         try
         {
-            // Root first (it may already be gone; its lock still guards spawning), then children.
-            held.Push(await DesktopCellRetentionService.AcquireAsync(distributed, local, rootId, ct, LockTimeout).ConfigureAwait(false));
-            foreach (var child in await ChildrenAsync(store, rootId, ct).ConfigureAwait(false))
-                held.Push(await DesktopCellRetentionService.AcquireAsync(distributed, local, child.Id, ct, LockTimeout).ConfigureAwait(false));
+            // Root first (it may already be gone; its lock + claim still guard spawning), then children.
+            // Push each claim lease directly in this method's ExecutionContext (never inside an async
+            // helper) so AsyncLocal flows into BulkDeleteAsync and its EF Core fencing interceptors.
+            var rootHandle = await DesktopCellRetentionService.AcquireAsync(
+                distributed, local, rootId, effectiveCt, LockTimeout, claimFence).ConfigureAwait(false);
+            held.Push(rootHandle);
+            if (rootHandle.Lease is { } rootLease)
+                claimScopes.Push(WorkflowRunClaimContext.Push(rootLease));
+            effectiveCt = rootHandle.Token;
 
-            // Re-read under every lock: the run cannot change now.
-            var root = await store.FindAsync(new WorkflowInstanceFilter { Id = rootId }, ct).ConfigureAwait(false);
-            var children = await ChildrenAsync(store, rootId, ct).ConfigureAwait(false);
+            foreach (var child in await ChildrenAsync(store, rootId, effectiveCt).ConfigureAwait(false))
+            {
+                var childHandle = await DesktopCellRetentionService.AcquireAsync(
+                    distributed, local, child.Id, effectiveCt, LockTimeout, claimFence).ConfigureAwait(false);
+                held.Push(childHandle);
+                if (childHandle.Lease is { } childLease)
+                    claimScopes.Push(WorkflowRunClaimContext.Push(childLease));
+                effectiveCt = childHandle.Token;
+            }
+
+            // Re-read under every lock and durable claim: the run cannot change now.
+            var root = await store.FindAsync(new WorkflowInstanceFilter { Id = rootId }, effectiveCt).ConfigureAwait(false);
+            var children = await ChildrenAsync(store, rootId, effectiveCt).ConfigureAwait(false);
             var ids = children.Where(c => Owns(c, caller)).Select(c => c.Id).ToList();
             if (root is not null && Owns(root, caller)) ids.Add(root.Id);
             if (ids.Count == 0) return 0;
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
-            return await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = ids }, ct).ConfigureAwait(false);
+            var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = ids }, effectiveCt).ConfigureAwait(false);
+            if (claimFence is InMemoryRunClaimFence)
+            {
+                var deletedIds = ids.ToHashSet(StringComparer.Ordinal);
+                foreach (var h in held)
+                    if (h.Lease is { } l && deletedIds.Contains(l.InstanceId))
+                        await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
+            }
+            return deleted;
         }
         catch (TimeoutException)
         {
             return null;
         }
+        catch (RunClaimLostException)
+        {
+            return null;
+        }
+        catch (OperationCanceledException) when (effectiveCt.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            return null;
+        }
         finally
         {
+            while (claimScopes.Count > 0)
+                claimScopes.Pop().Dispose();
             while (held.Count > 0)
                 await held.Pop().DisposeAsync().ConfigureAwait(false);
         }

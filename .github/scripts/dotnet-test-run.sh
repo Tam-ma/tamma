@@ -107,7 +107,7 @@ case "$mode" in
         # Its full-runtime workflow suites run in the `workflow-exec` slice and
         # the whole-cycle crash re-entry suite in `cycle-reentry`.
         Tamma.Activities.Tests)
-          run_project "$proj" --filter "TestCategory!=WorkflowExecution&TestCategory!=CycleReEntry"
+          run_project "$proj" --filter "TestCategory!=WorkflowExecution&TestCategory!=CycleReEntry&TestCategory!=Postgres"
           continue ;;
       esac
       run_project "$proj"
