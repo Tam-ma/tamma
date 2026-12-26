@@ -18,13 +18,10 @@ public static class StartupSchemaReadiness
         => claimFence is not { IsReady: false } && seatStore is not { IsReady: false };
 
     public static bool IsReady(IServiceProvider sp)
-        => sp.GetService<BrainCellOptions>() is { Enabled: false }
-           || IsReady(sp.GetService<IRunClaimFence>(), sp.GetService<ISeatErasureStore>());
+        => IsReady(sp.GetService<IRunClaimFence>(), sp.GetService<ISeatErasureStore>());
 
     public static async Task WaitAsync(IServiceProvider sp, CancellationToken ct)
     {
-        if (sp.GetService<BrainCellOptions>() is { Enabled: false })
-            return;
         if (sp.GetService<IRunClaimFence>() is { IsReady: false } fence)
             await fence.WaitUntilReadyAsync(ct).ConfigureAwait(false);
         if (sp.GetService<ISeatErasureStore>() is { IsReady: false } seatStore)

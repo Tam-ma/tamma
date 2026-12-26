@@ -129,7 +129,9 @@ builder.Services.AddSingleton(distributedLockProvider);
 // advisory lock before the cell reports healthy) checked inside the exact EF Core save/delete
 // transactions so a cell whose advisory lock dropped cannot write stale state, bookmarks,
 // child instances, or events after another cell took over.
-var runClaimFence = new Tamma.ElsaServer.BrainCell.PostgresRunClaimFence(connectionString);
+var runClaimFence = new Tamma.ElsaServer.BrainCell.PostgresRunClaimFence(
+    connectionString,
+    allowLazyInit: !brainCell.Enabled);
 var runClaimSaveInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingSaveChangesInterceptor();
 var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingCommandInterceptor();
 builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IRunClaimFence>(runClaimFence);
@@ -248,10 +250,7 @@ builder.Services.AddElsa(elsa =>
 // Every pool: Elsa's own scheduler can end the process on an overdue wait and lose the wait.
 Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler(builder.Services);
 Tamma.ElsaServer.BrainCell.ErasedRunSkippingWorkflowResumerExtensions.AddErasedRunSkippingWorkflowResumer(builder.Services);
-if (brainCell.Enabled)
-{
-    Tamma.ElsaServer.BrainCell.StartupSchemaGateExtensions.AddSchemaGatedBackgroundExecution(builder.Services);
-}
+Tamma.ElsaServer.BrainCell.StartupSchemaGateExtensions.AddSchemaGatedBackgroundExecution(builder.Services);
 
 // Story 43-14 (D5) — decorate IWorkflowDispatcher so every dispatched
 // sub-workflow inherits the run correlation (the cycle instance id) from the
@@ -726,7 +725,7 @@ if (ScriptedProviderPosture.AssertAllowed(builder.Configuration))
 // schemas are ready, so a permission or schema failure stops a rolling deploy at the first cell.
 var healthChecks = builder.Services.AddHealthChecks()
     .AddCheck("claim-fence", () =>
-        !brainCell.Enabled || runClaimFence.IsReady
+        runClaimFence.IsReady
             ? Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy()
             : Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(
                 runClaimFence.FailureReason ?? "Claim fence schema is not initialized."));

@@ -190,7 +190,11 @@ public sealed class ErasedRunSkippingWorkflowResumer(
         {
             return await seatStore.IsInstanceErasedAsync(instanceId!, ct).ConfigureAwait(false);
         }
-        catch (SeatBusyException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
         {
             return false;
         }

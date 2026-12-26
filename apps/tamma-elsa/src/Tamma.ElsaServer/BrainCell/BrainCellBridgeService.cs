@@ -775,6 +775,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // the run's current step instead of creating a second instance.
         try
         {
+        // Keep the live trigger check here as well as in ReserveOwnerAsync: a repeated start replays
+        // without reaching ReserveOwnerAsync, and this returns 503 before IsSeatErasedAsync can
+        // answer 400 seat_erased while the cached flag is still true.
         if (!StartupSchemaReadiness.IsReady(_runClaimFence, _seatErasureStore)
             || !await _seatErasureStore.VerifyTriggersEnabledAsync(ct).ConfigureAwait(false))
         {

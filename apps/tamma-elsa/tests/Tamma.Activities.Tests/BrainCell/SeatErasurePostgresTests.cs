@@ -4808,7 +4808,9 @@ public class SeatErasurePostgresTests
                 (await store.IsSeatErasedAsync(CellPool.Desktop.ToWire(), "tenant-n5", "seat-n5", default))
                     .Should().BeFalse("normal calls must still work without another probe after a connection blip");
 
-                // Part 2: guards positively missing -> 503 -> guards back -> maintenance recovers without probe or start.
+                // Part 2: while healthy, disabling a guard trigger is noticed automatically within a minute
+                // by the maintenance loop (no probe or start), calls fail with 503, and re-enabling recovers
+                // automatically within the short unhealthy recheck interval.
                 var maintenance = new BrainCellSeatErasureMaintenanceService(
                     sp.GetRequiredService<IServiceScopeFactory>(),
                     sp.GetRequiredService<BrainCellOptions>(),
@@ -4825,8 +4827,17 @@ public class SeatErasurePostgresTests
                             $"""ALTER TABLE "Elsa"."Bookmarks" DISABLE TRIGGER {PostgresSeatErasureStore.GuardTriggerName};""");
                     }
 
-                    (await store.VerifyTriggersEnabledAsync(default)).Should().BeFalse();
-                    store.TriggersHealthy.Should().BeFalse("positively disabled trigger must mark store unhealthy");
+                    // Do NOT call VerifyTriggersEnabledAsync, /health, or /start: advance ~1 minute so
+                    // the maintenance loop's healthy periodic check detects the disabled trigger itself.
+                    var detectDeadline = DateTime.UtcNow.AddSeconds(5);
+                    for (var i = 0; i < 15 && store.TriggersHealthy && DateTime.UtcNow < detectDeadline; i++)
+                    {
+                        clock.Advance(TimeSpan.FromSeconds(5));
+                        await Task.Delay(40);
+                    }
+
+                    store.TriggersHealthy.Should().BeFalse(
+                        "maintenance loop must check triggers at least once a minute while healthy and notice a disabled trigger");
                     await FluentActions.Awaiting(() =>
                             store.IsSeatErasedAsync(CellPool.Desktop.ToWire(), "tenant-n5", "seat-n5", default))
                         .Should().ThrowAsync<SeatBusyException>("disabled trigger must cause calls to fail with 503 seat_busy");
@@ -4857,6 +4868,40 @@ public class SeatErasurePostgresTests
                     await maintenance.StopAsync(default);
                     maintenance.Dispose();
                 }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    [Test]
+    public async Task Non_brain_pool_claim_fence_lazy_init_succeeds_before_seeder_while_brain_pool_requires_startup_init()
+    {
+        var adminConnStr = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConnStr, "se_lazy_claim", async connStr =>
+        {
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop);
+            try
+            {
+                // Brain cell pool (allowLazyInit = false): AcquireAsync before EnsureSchemaAsync must fail closed.
+                var strictFence = new PostgresRunClaimFence(connStr, allowLazyInit: false);
+                strictFence.IsReady.Should().BeFalse();
+                await FluentActions.Awaiting(() => strictFence.AcquireAsync("ordinary-strict-1", createIfMissing: true, default))
+                    .Should().ThrowAsync<InvalidOperationException>();
+
+                // Non-Brain pool (allowLazyInit = true): starts not-ready for /health, initializes on first request,
+                // succeeds without 500, and flips IsReady + WaitUntilReadyAsync for background work and /health.
+                var lazyFence = new PostgresRunClaimFence(connStr, allowLazyInit: true);
+                lazyFence.IsReady.Should().BeFalse("claim-fence health check stays unhealthy until schema is ready");
+                var waiter = lazyFence.WaitUntilReadyAsync(default);
+                waiter.IsCompleted.Should().BeFalse();
+
+                var acq = await lazyFence.AcquireAsync("ordinary-lazy-1", createIfMissing: true, default);
+                acq.Should().NotBeNull("first request on a non-Brain pool must initialize the claim fence lazily");
+                lazyFence.IsReady.Should().BeTrue("lazy init must mark the claim fence ready for /health");
+                await waiter.WaitAsync(TimeSpan.FromSeconds(2));
             }
             finally
             {

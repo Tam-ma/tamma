@@ -793,10 +793,11 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _orderedSweepOffsetSql;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private readonly TaskCompletionSource _readyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly bool _allowLazyInit;
     private volatile bool _initialized;
     private volatile string? _failureReason;
 
-    public PostgresRunClaimFence(string connectionString, string schema = DefaultSchema)
+    public PostgresRunClaimFence(string connectionString, string schema = DefaultSchema, bool allowLazyInit = false)
     {
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new ArgumentException("Connection string is required.", nameof(connectionString));
@@ -805,6 +806,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
         _connectionString = connectionString;
         _schema = schema;
+        _allowLazyInit = allowLazyInit;
         _qualifiedTable = $"\"{schema}\".\"{TableName}\"";
         _instancesTable = $"\"{schema}\".\"WorkflowInstances\"";
         _bookmarksTable = $"\"{schema}\".\"Bookmarks\"";
@@ -1097,7 +1099,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     {
         if (instanceIds.Count == 0)
             return ImmutableHashSet<string>.Empty;
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_findPendingSql, conn);
@@ -1515,15 +1517,16 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
     }
 
-    private void EnsureReadyForRequest()
+    private Task EnsureReadyForRequestAsync(CancellationToken ct)
     {
-        if (!_initialized)
-            throw new InvalidOperationException("Run claim fence is not initialized; call EnsureSchemaAsync at startup.");
+        if (_initialized) return Task.CompletedTask;
+        if (_allowLazyInit) return EnsureSchemaAsync(ct);
+        throw new InvalidOperationException("Run claim fence is not initialized; call EnsureSchemaAsync at startup.");
     }
 
     public async Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
     {
-        EnsureReadyForRequest();
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
@@ -1579,7 +1582,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         Func<CancellationToken, Task<bool>>? deleteBookmarkFallback,
         CancellationToken ct)
     {
-        EnsureReadyForRequest();
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
@@ -1654,7 +1657,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     internal async Task PruneOrphanBookmarksAsync(
         string instanceId, long generation, string[] liveBookmarkIds, CancellationToken ct)
     {
-        EnsureReadyForRequest();
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_pruneOrphanBookmarksSql, conn);
@@ -1666,7 +1669,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct)
     {
-        EnsureReadyForRequest();
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
@@ -1702,7 +1705,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct)
     {
-        EnsureReadyForRequest();
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_checkSql, conn);
@@ -1713,7 +1716,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     public async Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct)
     {
-        EnsureReadyForRequest();
+        await EnsureReadyForRequestAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_pruneSql, conn);

@@ -143,6 +143,7 @@ public sealed class BrainCellSeatErasureMaintenanceService(
 {
     public const int SecondPassBatchSize = 500;
     public static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan HealthyRecheckInterval = TimeSpan.FromMinutes(1);
     public static readonly TimeSpan UnhealthyRecheckInterval = TimeSpan.FromSeconds(5);
 
     public static bool AppliesTo(BrainCellOptions options) => options.Enabled;
@@ -151,25 +152,29 @@ public sealed class BrainCellSeatErasureMaintenanceService(
     {
         if (!AppliesTo(options)) return;
 
-        while (!stoppingToken.IsCancellationRequested)
+        try
         {
-            var bothReady = false;
-            await using (var readyScope = scopeFactory.CreateAsyncScope())
-                bothReady = StartupSchemaReadiness.IsReady(readyScope.ServiceProvider) && seatStore.IsReady;
-            if (bothReady) break;
-            try { await Task.Delay(TimeSpan.FromMilliseconds(250), time, stoppingToken).ConfigureAwait(false); }
-            catch (OperationCanceledException) { return; }
+            await using var readyScope = scopeFactory.CreateAsyncScope();
+            await StartupSchemaReadiness.WaitAsync(readyScope.ServiceProvider, stoppingToken).ConfigureAwait(false);
+            if (!seatStore.IsReady)
+                await seatStore.WaitUntilReadyAsync(stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
         }
 
         DateTimeOffset? lastSweepAt = null;
+        var lastTriggerCheckAt = time.GetUtcNow();
         while (!stoppingToken.IsCancellationRequested)
         {
             var healthy = seatStore.TriggersHealthy;
-            if (!healthy)
+            if (!healthy || time.GetUtcNow() - lastTriggerCheckAt >= HealthyRecheckInterval)
             {
                 try
                 {
                     healthy = await seatStore.VerifyTriggersEnabledAsync(stoppingToken).ConfigureAwait(false);
+                    lastTriggerCheckAt = time.GetUtcNow();
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
                 catch (Exception ex)

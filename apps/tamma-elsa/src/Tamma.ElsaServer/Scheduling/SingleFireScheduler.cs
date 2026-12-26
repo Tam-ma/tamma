@@ -183,8 +183,7 @@ public sealed class SingleFireScheduler(
         try
         {
             await using var scope = scopes.CreateAsyncScope();
-            if (scope.ServiceProvider.GetService<BrainCellOptions>() is not { Enabled: false })
-                await StartupSchemaReadiness.WaitAsync(scope.ServiceProvider, disposeToken).ConfigureAwait(false);
+            await StartupSchemaReadiness.WaitAsync(scope.ServiceProvider, disposeToken).ConfigureAwait(false);
             lock (_gate)
             {
                 if (_disposed || _jobs.GetValueOrDefault(job.Name) != job)

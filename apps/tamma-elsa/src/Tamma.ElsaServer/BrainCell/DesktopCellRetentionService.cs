@@ -241,6 +241,16 @@ public sealed class DesktopCellRetentionService(
                 EffectiveMaxAge(options).TotalHours, options.RunMaxAgeHours, options.RetentionSweepMinutes, PromisedMaxAgeHours);
         }
 
+        try
+        {
+            await using var readyScope = scopeFactory.CreateAsyncScope();
+            await StartupSchemaReadiness.WaitAsync(readyScope.ServiceProvider, stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.RetentionSweepMinutes), time);
         do
         {

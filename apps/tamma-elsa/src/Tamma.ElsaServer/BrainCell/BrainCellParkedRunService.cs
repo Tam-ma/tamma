@@ -102,6 +102,16 @@ public sealed class BrainCellParkedRunService(
             "Brain cell parked-run deadline on: closing runs parked at a client step for {Hours}h, sweeping every {SweepMinutes} min.",
             options.ParkedRunHours, options.RetentionSweepMinutes);
 
+        try
+        {
+            await using var readyScope = scopeFactory.CreateAsyncScope();
+            await StartupSchemaReadiness.WaitAsync(readyScope.ServiceProvider, stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.RetentionSweepMinutes), time);
         await TryRepairMissingDelayBookmarksAsync(stoppingToken).ConfigureAwait(false);
         if (_delayRepairPending)
