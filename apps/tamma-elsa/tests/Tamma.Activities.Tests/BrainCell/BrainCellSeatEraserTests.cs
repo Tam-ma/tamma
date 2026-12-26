@@ -1175,7 +1175,7 @@ public class BrainCellSeatEraserTests
         using (var scope = _provider.CreateScope())
         {
             var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-            var (repaired, failed) = await bridge.RepairPendingDelayTimersAsync(default);
+            var (repaired, failed) = await bridge.RepairMissingDelayBookmarksWithStatusAsync(default);
             (repaired, failed).Should().Be((0, 0));
         }
 
