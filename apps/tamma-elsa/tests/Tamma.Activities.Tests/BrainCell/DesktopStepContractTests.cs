@@ -20,8 +20,9 @@ namespace Tamma.Activities.Tests.BrainCell;
 
 /// <summary>
 /// Behaviour contract tests for the built-in desktop flows against the shared step contract
-/// (<c>Fixtures/contract/server-steps.v1.json</c>). Drives the real Elsa workflows through
-/// <see cref="ElsaBrainCellBridgeService"/> with the capabilities declared in the contract file.
+/// (<c>Fixtures/contract/server-steps.v1.json</c>). Drives the real bridge and policies with sample
+/// workflow definitions using the protocol and capabilities declared in the contract file.
+/// <c>research</c> is a catalog flow (not built into this engine) and is excluded explicitly.
 /// </summary>
 [TestFixture]
 [Category(ElsaRuntimeHarness.Category)]
@@ -31,9 +32,16 @@ public class DesktopStepContractTests
     private const string Tenant = "tenant-contract";
     private const string Seat = "seat-contract";
 
+    /// <summary>Catalog flows present in the contract file that are not built into this engine.</summary>
+    private static readonly IReadOnlyDictionary<string, string> ExcludedCatalogFlows =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["research"] = "catalog flow loaded from the external flow store, not a built-in engine flow",
+        };
+
     /// <summary>
-    /// Capabilities declared for each built-in flow when driving the bridge.
-    /// Must match the <c>capabilities</c> list in <c>server-steps.v1.json</c>.
+    /// Capabilities declared for each built-in flow in the contract. Kept in sync with
+    /// <c>server-steps.v1.json</c>; start requests read capabilities directly from the contract file.
     /// </summary>
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> DeclaredCapabilitiesByFlow =
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
@@ -64,12 +72,30 @@ public class DesktopStepContractTests
             },
         };
 
-    /// <summary>Execute stages not covered by this contract yet.</summary>
+    /// <summary>
+    /// Execute stages deliberately omitted from the contract's step list (the file has no complete
+    /// report for them while clients send no settle answer). Their behaviour without a settle answer
+    /// is verified separately against each flow's <c>questions</c> list.
+    /// </summary>
     private static readonly HashSet<string> StagesNotCoveredYet = new(StringComparer.Ordinal)
     {
         DesktopReviewSettle.TeamStage,
         DesktopReviewSettle.OrchestratorStage,
     };
+
+    /// <summary>
+    /// Engine stages not probed for a given flow under the contract's protocol and capabilities,
+    /// each with an explicit reason so no stage is skipped silently.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<(string Flow, string Stage), string> NonProbedStages =
+        new Dictionary<(string Flow, string Stage), string>
+        {
+            [(DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Approve)] = "wait-only stage (plan_decision), never handed out as execute",
+            [(DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.SplitDecide)] = "v3-only triage stage; contract steps use protocol v2",
+            [(DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.PentesterReviewStage)] = "v3-only triage review seat; contract steps use protocol v2",
+            [(DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Accept)] = "requires capability 'acceptance', not declared in contract",
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.VerifyRefusal)] = "requires capability 'refusal_dispute', not declared in contract",
+        };
 
     /// <summary>
     /// Questions present in the shared contract for another engine version that this engine version
@@ -83,9 +109,40 @@ public class DesktopStepContractTests
             DesktopReviewSettle.OrchestratorStage, "escalation", DesktopReviewSettle.ReasonPerson, new[] { "accept", "escalate" })),
     };
 
+    /// <summary>
+    /// Call fields whose values vary per run/finding and are normalized before deep equality.
+    /// Every other field on every call type is compared verbatim.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, HashSet<string>> VariableCallFields =
+        new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
+        {
+            ["file_issue"] = new(StringComparer.Ordinal) { "title", "body", "finding_ids" },
+        };
+
     private static readonly HashSet<string> ReceiptContainers = new(StringComparer.Ordinal)
     {
         "coding", "debug", "triage", "requirements",
+    };
+
+    /// <summary>
+    /// Inner fields inside a <c>needs</c>-covered array element that are required for that element to be
+    /// valid; every other nested field in a contract report is exercised as optional.
+    /// </summary>
+    private static readonly HashSet<string> RequiredInnerFields = new(StringComparer.Ordinal)
+    {
+        "/requirements/questions/0/text",
+        "/coding/checks/0/id",
+        "/coding/checks/0/status",
+        "/coding/checks/0/evidence",
+        "/debug/checks/0/check",
+        "/debug/checks/0/status",
+        "/debug/checks/0/commands",
+        "/debug/hypotheses/0/id",
+        "/debug/hypotheses/0/rank",
+        "/debug/results/0/id",
+        "/debug/results/0/result",
+        "/debug/results/0/predicted",
+        "/debug/results/0/variables",
     };
 
     private static readonly string FilePath = Path.Combine(
@@ -152,10 +209,26 @@ public class DesktopStepContractTests
 
     private sealed record ContractQuestion(string Stage, string Kind, string ReasonCode, string ChoicesCsv)
     {
+        public string[] Choices => ChoicesCsv.Length == 0 ? Array.Empty<string>() : ChoicesCsv.Split(',');
+
         public static ContractQuestion Create(string stage, string kind, string reasonCode, IEnumerable<string> choices)
             => new(stage, kind, reasonCode, string.Join(",", choices));
 
         public override string ToString() => $"{Stage} ({Kind}/{ReasonCode}: [{ChoicesCsv}])";
+    }
+
+    private sealed record MissingOutcome(string Kind, string? Target = null, int? StatusCode = null, string? ErrorCode = null)
+    {
+        public static readonly MissingOutcome StayOnStage = new("stay");
+        public static MissingOutcome SendBackTo(string stage) => new("send_back", Target: stage);
+        public static MissingOutcome FallbackTo(string signature) => new("fallback", Target: signature);
+        public static MissingOutcome Refused(int statusCode, string errorCode) => new("refused", StatusCode: statusCode, ErrorCode: errorCode);
+    }
+
+    private static List<string> LoadAllFlowIds()
+    {
+        var root = JsonNode.Parse(File.ReadAllText(FilePath))!.AsObject();
+        return root["flows"]!.AsArray().Select(n => n!.AsObject()["flow"]!.GetValue<string>()).ToList();
     }
 
     private static List<ContractFlow> LoadBuiltInFlows()
@@ -166,7 +239,7 @@ public class DesktopStepContractTests
         {
             var o = node!.AsObject();
             var flowId = o["flow"]!.GetValue<string>();
-            if (flowId == "research") continue;
+            if (ExcludedCatalogFlows.ContainsKey(flowId)) continue;
             var caps = o["capabilities"]!.AsArray().Select(c => c!.GetValue<string>()).ToList();
             var steps = o["steps"]!.AsArray().Select(s =>
             {
@@ -215,6 +288,9 @@ public class DesktopStepContractTests
     private static string Slug(string s)
         => new(s.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
 
+    private static string WireKind(HumanWaitKind kind)
+        => JsonNode.Parse(BrainCellWire.Serialize(kind))!.GetValue<string>();
+
     // ── Test case sources ───────────────────────────────────────────────
 
     private static IEnumerable<TestCaseData> StepShapeCases()
@@ -254,27 +330,41 @@ public class DesktopStepContractTests
         foreach (var step in flow.Steps)
         {
             var needs = new HashSet<string>(step.Needs, StringComparer.Ordinal);
-            foreach (var (key, value) in step.Report)
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            void Collect(JsonNode node, string prefix, bool underContainer)
             {
-                if (key is "status" or "documents") continue;
-                var topPtr = "/" + key;
-                if (ReceiptContainers.Contains(key) && value is JsonObject nested)
+                if (node is JsonObject obj)
                 {
-                    foreach (var (nestedKey, _) in nested)
+                    foreach (var (key, value) in obj)
                     {
-                        var ptr = $"/{key}/{nestedKey}";
-                        if (!IsCoveredByNeeds(ptr, needs))
+                        if (prefix.Length == 0 && key is "status" or "documents") continue;
+                        var ptr = $"{prefix}/{key}";
+                        if (prefix.Length == 0 && ReceiptContainers.Contains(key) && value is JsonObject nested)
                         {
-                            yield return new TestCaseData(flow.Flow, step.Stage, ptr)
-                                .SetName($"Optional_field__{Slug(flow.Flow)}__{Slug(step.Stage)}__{Slug(ptr.TrimStart('/'))}");
+                            Collect(nested, ptr, underContainer: true);
+                            continue;
                         }
+                        if (!IsCoveredByNeeds(ptr, needs) && !RequiredInnerFields.Contains(ptr) && seen.Add(ptr))
+                        {
+                            // Yield this field itself as optional.
+                            // Also recurse into nested objects/arrays to exercise nested optional fields.
+                        }
+                        if (value is JsonObject childObj)
+                            Collect(childObj, ptr, underContainer);
+                        else if (value is JsonArray arr && arr.Count > 0 && arr[0] is JsonObject firstElem)
+                            Collect(firstElem, $"{ptr}/0", underContainer);
                     }
                 }
-                else if (!IsCoveredByNeeds(topPtr, needs))
-                {
-                    yield return new TestCaseData(flow.Flow, step.Stage, topPtr)
-                        .SetName($"Optional_field__{Slug(flow.Flow)}__{Slug(step.Stage)}__{Slug(topPtr.TrimStart('/'))}");
-                }
+            }
+
+            Collect(step.Report, string.Empty, underContainer: false);
+
+            // Also inspect nested optional fields inside needs-covered arrays (e.g. /requirements/questions/0/options).
+            foreach (var ptr in seen.OrderBy(p => p, StringComparer.Ordinal))
+            {
+                yield return new TestCaseData(flow.Flow, step.Stage, ptr)
+                    .SetName($"Optional_field__{Slug(flow.Flow)}__{Slug(step.Stage)}__{Slug(ptr.TrimStart('/'))}");
             }
         }
     }
@@ -297,12 +387,63 @@ public class DesktopStepContractTests
         }
     }
 
+    /// <summary>
+    /// Capabilities in <c>server-steps.v1.json</c> that change a built-in flow's reachable steps
+    /// under protocol v2: omitting each one produces a distinct observable behaviour.
+    /// Other declared capabilities (<c>optional_max_turns</c>, <c>reads_stages</c>, <c>for_each</c>,
+    /// <c>calls_and_fill</c>, <c>seats</c>, <c>stage_prompts</c>, <c>settle_choices</c>) are not
+    /// required by these built-in flows on this engine version.
+    /// </summary>
+    private static IEnumerable<TestCaseData> MissingRequiredCapabilityCases()
+    {
+        yield return new TestCaseData(DesktopCyclePolicy.RootWorkflowId, BrainCellCapabilities.FileIssue)
+            .SetName("Missing_capability__desktop_issue_cycle__file_issue");
+        yield return new TestCaseData(DesktopCodingPolicy.WorkflowId, BrainCellCapabilities.FileIssue)
+            .SetName("Missing_capability__desktop_coding__file_issue");
+        yield return new TestCaseData(DesktopDebugPolicy.WorkflowId, BrainCellCapabilities.FileIssue)
+            .SetName("Missing_capability__desktop_debug__file_issue");
+    }
+
+    private static IEnumerable<TestCaseData> SettleWithoutAnswerCases()
+    {
+        yield return new TestCaseData(DesktopCyclePolicy.RootWorkflowId, DesktopReviewSettle.OrchestratorStage)
+            .SetName("Settle_without_answer__desktop_issue_cycle__settle_orchestrator");
+        yield return new TestCaseData(DesktopCodingPolicy.WorkflowId, DesktopReviewSettle.TeamStage)
+            .SetName("Settle_without_answer__desktop_coding__settle");
+        yield return new TestCaseData(DesktopCodingPolicy.WorkflowId, DesktopReviewSettle.OrchestratorStage)
+            .SetName("Settle_without_answer__desktop_coding__settle_orchestrator");
+        yield return new TestCaseData(DesktopDebugPolicy.WorkflowId, DesktopReviewSettle.TeamStage)
+            .SetName("Settle_without_answer__desktop_debug__settle");
+        yield return new TestCaseData(DesktopDebugPolicy.WorkflowId, DesktopReviewSettle.OrchestratorStage)
+            .SetName("Settle_without_answer__desktop_debug__settle_orchestrator");
+    }
+
     private static IEnumerable<TestCaseData> QuestionCoverageCases()
     {
         foreach (var flow in LoadBuiltInFlows())
         {
             yield return new TestCaseData(flow.Flow)
                 .SetName($"Questions_match_contract__{Slug(flow.Flow)}");
+        }
+    }
+
+    private static IEnumerable<TestCaseData> BridgeQuestionCases()
+    {
+        foreach (var flow in LoadBuiltInFlows())
+        {
+            if (flow.Questions is null) continue;
+            var counts = new Dictionary<(string Stage, string Reason), int>();
+            foreach (var q in flow.Questions)
+            {
+                if (QuestionsNotAskedByThisEngineVersion.Contains((flow.Flow, q)))
+                    continue;
+                var key = (q.Stage, q.ReasonCode);
+                counts.TryGetValue(key, out var idx);
+                counts[key] = idx + 1;
+                var suffix = idx == 0 ? string.Empty : $"__v{idx + 1}";
+                yield return new TestCaseData(flow.Flow, q.Stage, q.Kind, q.ReasonCode, q.Choices)
+                    .SetName($"Bridge_question__{Slug(flow.Flow)}__{Slug(q.Stage)}__{Slug(q.ReasonCode)}{suffix}");
+            }
         }
     }
 
@@ -326,6 +467,16 @@ public class DesktopStepContractTests
         => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(FilePath))).ToLowerInvariant()
             .Should().Be(PinnedSha256);
 
+    [Test]
+    public void Only_documented_catalog_flows_are_excluded()
+    {
+        var allIds = LoadAllFlowIds();
+        var builtInIds = LoadBuiltInFlows().Select(f => f.Flow).ToHashSet(StringComparer.Ordinal);
+        var excluded = allIds.Where(id => !builtInIds.Contains(id)).ToList();
+        excluded.Should().BeEquivalentTo(ExcludedCatalogFlows.Keys,
+            "any flow in server-steps.v1.json not covered by DesktopStepContractTests must be explicitly listed with its reason");
+    }
+
     [TestCaseSource(nameof(CapabilityCases))]
     public void Declared_capabilities_match_contract(string flowId)
     {
@@ -340,7 +491,12 @@ public class DesktopStepContractTests
     {
         var flow = FlowOf(flowId);
         var expected = flow.Steps.Single(s => s.Stage == stageId);
-        var at = await ReachStageAsync(flow, stageId);
+        var at = await ReachStageAsync(flow, stageId, expected.Protocol);
+
+        var stored = await StoredStateAsync(at.ElsaInstanceId);
+        stored.Properties[ElsaBrainCellBridgeService.PropProtocolVersion].ToString()
+            .Should().Be(expected.Protocol, $"{flowId}/{stageId} effective protocol");
+
         var step = at.Decision.Should().BeOfType<InternalCellDecision.Execute>(
             $"{flowId}/{stageId} should hand out an execute step").Subject.Step;
 
@@ -365,7 +521,7 @@ public class DesktopStepContractTests
     {
         var flow = FlowOf(flowId);
         var expected = flow.Steps.Single(s => s.Stage == stageId);
-        var at = await ReachStageAsync(flow, stageId);
+        var at = await ReachStageAsync(flow, stageId, expected.Protocol);
 
         var receipt = ParseReceipt(expected.Report);
         var result = await SubmitReceiptAsync(at, stageId, receipt);
@@ -376,38 +532,49 @@ public class DesktopStepContractTests
     }
 
     [TestCaseSource(nameof(NeedsCases))]
-    public async Task Missing_needed_field_changes_outcome_or_does_not_count_as_done(string flowId, string stageId, string pointer)
+    public async Task Missing_needed_field_produces_expected_outcome(string flowId, string stageId, string pointer)
     {
         var flow = FlowOf(flowId);
         var expected = flow.Steps.Single(s => s.Stage == stageId);
+        var expectedOutcome = ExpectedMissingOutcome(flowId, stageId, pointer);
 
-        // Baseline: where the full contract report leads.
-        var baselineAt = await ReachStageAsync(flow, stageId);
-        var baselineResult = await SubmitReceiptAsync(baselineAt, stageId, ParseReceipt(expected.Report));
-        baselineResult.Ok.Should().BeTrue($"{flowId}/{stageId} baseline report should succeed");
-        var baselineKey = OutcomeSignature(flowId, baselineResult.Value!);
-
-        var at = await ReachStageAsync(flow, stageId);
+        var at = await ReachStageAsync(flow, stageId, expected.Protocol);
         var mutated = expected.Report.DeepClone().AsObject();
         RemoveJsonPointer(mutated, pointer).Should().BeTrue(
             $"pointer '{pointer}' must exist in contract report for {flowId}/{stageId}");
 
-        StepReceipt receipt;
-        try
-        {
-            receipt = ParseReceipt(mutated);
-        }
-        catch (JsonException)
-        {
-            // Removing the field makes the receipt unreadable as wire JSON.
-            return;
-        }
-
+        var receipt = ParseReceipt(mutated);
         var result = await SubmitReceiptAsync(at, stageId, receipt);
-        if (!result.Ok)
-            return;
+        var label = $"{flowId}/{stageId} without '{pointer}'";
 
-        AssertDidNotTakeNormalPath(flowId, stageId, pointer, baselineKey, result.Value!);
+        switch (expectedOutcome.Kind)
+        {
+            case "refused":
+                result.Ok.Should().BeFalse($"{label} expected refusal {expectedOutcome.StatusCode}/{expectedOutcome.ErrorCode}");
+                result.StatusCode.Should().Be(expectedOutcome.StatusCode, label);
+                result.Error.Should().Be(expectedOutcome.ErrorCode, label);
+                break;
+
+            case "stay":
+                result.Ok.Should().BeTrue($"{label} should stay on stage, not fail HTTP: {result.StatusCode} {result.Error}");
+                result.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>(label)
+                    .Which.Step.StageId.Should().Be(stageId, label);
+                break;
+
+            case "send_back":
+                result.Ok.Should().BeTrue($"{label} should send back to '{expectedOutcome.Target}': {result.StatusCode} {result.Error}");
+                result.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>(label)
+                    .Which.Step.StageId.Should().Be(expectedOutcome.Target, label);
+                break;
+
+            case "fallback":
+                result.Ok.Should().BeTrue($"{label} should fall back to '{expectedOutcome.Target}': {result.StatusCode} {result.Error}");
+                OutcomeSignature(flowId, result.Value!).Should().Be(expectedOutcome.Target, label);
+                break;
+
+            default:
+                throw new InvalidOperationException($"Unknown expected outcome kind '{expectedOutcome.Kind}'.");
+        }
     }
 
     [TestCaseSource(nameof(OptionalFieldCases))]
@@ -415,7 +582,7 @@ public class DesktopStepContractTests
     {
         var flow = FlowOf(flowId);
         var expected = flow.Steps.Single(s => s.Stage == stageId);
-        var at = await ReachStageAsync(flow, stageId);
+        var at = await ReachStageAsync(flow, stageId, expected.Protocol);
 
         var mutated = expected.Report.DeepClone().AsObject();
         RemoveJsonPointer(mutated, pointer).Should().BeTrue(
@@ -429,13 +596,68 @@ public class DesktopStepContractTests
         AssertMovedOn(flowId, stageId, result.Value!, context: $"without optional '{pointer}'");
     }
 
+    [TestCaseSource(nameof(MissingRequiredCapabilityCases))]
+    public async Task Omitting_required_capability_changes_flow_behaviour(string flowId, string omittedCapability)
+    {
+        omittedCapability.Should().Be(BrainCellCapabilities.FileIssue);
+        var flow = FlowOf(flowId);
+        var reducedCaps = flow.Capabilities.Where(c => !string.Equals(c, omittedCapability, StringComparison.Ordinal)).ToList();
+        reducedCaps.Count.Should().Be(flow.Capabilities.Count - 1, $"{flowId} contract must declare '{omittedCapability}'");
+
+        var r = await ReachStuckSettleOrchestratorAsync(flow, reducedCaps);
+        r = await NextOkAsync(r, DesktopReviewSettle.OrchestratorStage, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        var stuckWait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        r = await RespondOkAsync(r, stuckWait.WaitId, DesktopLoopSettle.ChoiceKnownIssue);
+
+        if (flowId == DesktopCyclePolicy.RootWorkflowId)
+        {
+            // Without file_issue, desktop-issue-cycle skips file_issue and continues straight to delivery (push).
+            StageOf(r).Should().Be(DesktopCyclePolicy.Push,
+                $"without '{omittedCapability}', {flowId} should skip file_issue and move to delivery");
+        }
+        else
+        {
+            // Without file_issue, desktop-coding and desktop-debug complete directly instead of handing out file_issue.
+            r.Decision.Should().BeOfType<InternalCellDecision.Complete>(
+                $"without '{omittedCapability}', {flowId} should complete directly instead of handing out file_issue");
+        }
+    }
+
+    [TestCaseSource(nameof(SettleWithoutAnswerCases))]
+    public async Task Settle_without_answer_leads_to_contracted_question(string flowId, string settleStage)
+    {
+        var flow = FlowOf(flowId);
+        var contractQuestions = flow.Questions!.ToHashSet();
+
+        var r = settleStage == DesktopReviewSettle.TeamStage
+            ? await ReachTeamSettleAsync(flow)
+            : await ReachStuckSettleOrchestratorAsync(flow, flow.Capabilities);
+
+        InternalAwaitHuman? wait = null;
+        for (var i = 0; i < 8; i++)
+        {
+            if (r.Decision is InternalCellDecision.AwaitHuman ah)
+            {
+                wait = ah.Wait;
+                break;
+            }
+            var curStage = StageOf(r);
+            curStage.Should().NotBeNull($"{flowId}/{settleStage} should reach a question without a settle answer");
+            r = await NextOkAsync(r, curStage!, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        }
+
+        wait.Should().NotBeNull($"{flowId}/{settleStage} without a settle answer must reach a question");
+        var actual = ContractQuestion.Create(wait!.StageId, WireKind(wait.Kind), wait.ReasonCode ?? string.Empty, wait.Options.Select(o => o.Id));
+        contractQuestions.Should().Contain(actual,
+            $"{flowId}/{settleStage} without a settle answer produced question {actual} which must be in server-steps.v1.json");
+    }
+
     [TestCaseSource(nameof(FlowCoverageCases))]
     public void Every_engine_execute_stage_is_in_contract(string flowId)
     {
         var flow = FlowOf(flowId);
         var contractStages = flow.Steps.Select(s => s.Stage).ToHashSet(StringComparer.Ordinal);
-        var capabilities = DeclaredCapabilitiesByFlow[flowId];
-        var engineStages = DiscoverEngineExecuteStages(flowId, capabilities);
+        var engineStages = DiscoverEngineExecuteStages(flowId, flow.Capabilities);
 
         var missing = engineStages
             .Where(s => !StagesNotCoveredYet.Contains(s))
@@ -444,7 +666,7 @@ public class DesktopStepContractTests
             .ToList();
 
         missing.Should().BeEmpty(
-            $"engine execute stages for '{flowId}' with capabilities [{string.Join(", ", capabilities)}] must appear in server-steps.v1.json");
+            $"engine execute stages for '{flowId}' with capabilities [{string.Join(", ", flow.Capabilities)}] must appear in server-steps.v1.json");
     }
 
     [TestCaseSource(nameof(QuestionCoverageCases))]
@@ -454,8 +676,7 @@ public class DesktopStepContractTests
         flow.Questions.Should().NotBeNull(
             $"'{flowId}' must include a questions array in server-steps.v1.json (empty array when the flow asks no questions)");
         var contractQuestions = flow.Questions!.ToHashSet();
-        var capabilities = DeclaredCapabilitiesByFlow[flowId];
-        var engineQuestions = DiscoverEngineQuestions(flowId, capabilities);
+        var engineQuestions = DiscoverEngineQuestions(flowId, flow.Capabilities);
 
         var missingFromContract = engineQuestions
             .Where(q => !contractQuestions.Contains(q))
@@ -480,6 +701,20 @@ public class DesktopStepContractTests
             $"QuestionsNotAskedByThisEngineVersion for '{flowId}' should contain only contract entries not asked by this engine version");
     }
 
+    [TestCaseSource(nameof(BridgeQuestionCases))]
+    public async Task Bridge_question_matches_contract(
+        string flowId, string stageId, string expectedKind, string expectedReasonCode, string[] expectedChoices)
+    {
+        var flow = FlowOf(flowId);
+        var wait = await TriggerQuestionThroughBridgeAsync(flow, stageId, expectedKind, expectedReasonCode, expectedChoices);
+
+        wait.StageId.Should().Be(stageId, $"{flowId} wait stage");
+        WireKind(wait.Kind).Should().Be(expectedKind, $"{flowId}/{stageId}/{expectedReasonCode} wait kind");
+        wait.ReasonCode.Should().Be(expectedReasonCode, $"{flowId}/{stageId} wait reason_code");
+        wait.Options.Select(o => o.Id).Should().Equal(expectedChoices,
+            $"{flowId}/{stageId}/{expectedReasonCode} wait choices in exact order");
+    }
+
     [TestCaseSource(nameof(ChildSpawnCases))]
     public async Task Cycle_spawns_contracted_child_flow_at_expected_stage(
         string parentFlowId, string parentStage, string childFlowId, string beginsAt)
@@ -490,7 +725,7 @@ public class DesktopStepContractTests
             ? new List<string> { "tamma:feature" }
             : new List<string> { "tamma:chore", "fanout" };
 
-        var r = await StartAsync(parentFlowId, labels: labels);
+        var r = await StartAsync(flow, labels: labels);
         r = await NextOkAsync(r, DesktopCyclePolicy.Plan, ReportFor(flow, DesktopCyclePolicy.Plan));
         var spawned = r.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>(
             $"{parentFlowId}/{parentStage} should spawn {childFlowId}").Subject.Body;
@@ -499,6 +734,42 @@ public class DesktopStepContractTests
         spawned.Children.Should().NotBeEmpty();
         spawned.Children.Should().OnlyContain(c => c.WorkflowId == childFlowId && c.Step.StageId == beginsAt);
     }
+
+    // ── Expected missing-field outcomes (K2) ────────────────────────────
+
+    private static MissingOutcome ExpectedMissingOutcome(string flowId, string stageId, string pointer) => (flowId, stageId, pointer) switch
+    {
+        (DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Assess, "/requirements/verdict") => MissingOutcome.StayOnStage,
+        (DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Ask, "/requirements/questions") => MissingOutcome.FallbackTo("execute:write"),
+        (DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Write, "/documents/0") => MissingOutcome.StayOnStage,
+
+        (DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Score, "/triage/clarity") => MissingOutcome.StayOnStage,
+        (DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Draft, "/triage/priority" or "/triage/automation" or "/triage/kind") => MissingOutcome.StayOnStage,
+        (DesktopTriagePolicy.WorkflowId, var rev, "/review_approved") when rev.StartsWith("decision.review.", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
+        (DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Decompose, "/triage/child_count") => MissingOutcome.FallbackTo("execute:labels.write:ok"),
+        (DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.CreateChildren, "/triage/child_count") => MissingOutcome.FallbackTo("execute:labels.write:error"),
+
+        (DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Verify, "/tests_passed" or "/lint_passed") => MissingOutcome.SendBackTo(DesktopCyclePolicy.Repair),
+        (DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Review, "/review_approved") => MissingOutcome.SendBackTo(DesktopCyclePolicy.Implement),
+        (DesktopCyclePolicy.ChildWorkflowId, DesktopCyclePolicy.Verify, "/tests_passed" or "/lint_passed") => MissingOutcome.SendBackTo(DesktopCyclePolicy.Repair),
+
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Design, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/documents/0" or "/coding/tests_written" or "/coding/tests_failed" or "/coding/fail_reason" or "/coding/red_tests_sha256") => MissingOutcome.StayOnStage,
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Green, "/tests_passed" or "/coding/red_tests_sha256") => MissingOutcome.StayOnStage,
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Green, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.RedReview, "/review_approved") => MissingOutcome.SendBackTo(DesktopCodingPolicy.Green),
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Refactor, "/tests_passed" or "/coding/red_tests_sha256") => MissingOutcome.StayOnStage,
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Refactor, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, "/tests_passed" or "/lint_passed") => MissingOutcome.SendBackTo(DesktopCodingPolicy.Green),
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, "/review_approved") => MissingOutcome.SendBackTo(DesktopCodingPolicy.Green),
+        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
+
+        (DesktopDebugPolicy.WorkflowId, _, _) => MissingOutcome.StayOnStage,
+
+        _ => throw new InvalidOperationException($"Unclassified needs pointer '{pointer}' for {flowId}/{stageId}; add an explicit expected outcome."),
+    };
 
     // ── Assertions ──────────────────────────────────────────────────────
 
@@ -509,41 +780,37 @@ public class DesktopStepContractTests
         var expectedType = expected["type"]?.GetValue<string>();
         actualType.Should().Be(expectedType, $"{ctx} type");
 
-        switch (expectedType)
+        var normActual = NormalizeCall(actual, ctx);
+        var normExpected = NormalizeCall(expected, ctx);
+
+        JsonNode.DeepEquals(normActual, normExpected).Should().BeTrue(
+            $"{ctx} mismatch:\n  actual:   {actual.ToJsonString()}\n  expected: {expected.ToJsonString()}");
+    }
+
+    private static JsonObject NormalizeCall(JsonObject call, string ctx)
+    {
+        var copy = call.DeepClone().AsObject();
+        var type = copy["type"]?.GetValue<string>() ?? string.Empty;
+        if (!VariableCallFields.TryGetValue(type, out var variableFields))
+            return copy;
+
+        foreach (var field in variableFields)
         {
-            case "file_issue":
-                actual["kind"]?.GetValue<string>().Should().Be(expected["kind"]?.GetValue<string>(), $"{ctx} kind");
-                actual["when"]?.GetValue<string>().Should().Be(expected["when"]?.GetValue<string>(), $"{ctx} when");
-                actual.Select(p => p.Key).Should().BeEquivalentTo(expected.Select(p => p.Key), $"{ctx} field names");
-                actual["code_comment"]!.AsObject().Select(p => p.Key)
-                    .Should().BeEquivalentTo(expected["code_comment"]!.AsObject().Select(p => p.Key), $"{ctx} code_comment field names");
-                break;
-
-            case "provider_turn":
-                actual.Select(p => p.Key).Should().BeEquivalentTo(expected.Select(p => p.Key), $"{ctx} field names");
-                actual["role"]?.GetValue<string>().Should().Be(expected["role"]?.GetValue<string>(), $"{ctx} role");
-                actual["tier"]?.GetValue<string>().Should().Be(expected["tier"]?.GetValue<string>(), $"{ctx} tier");
-                actual["allowed_tools"]!.AsArray().Select(x => x!.GetValue<string>())
-                    .Should().Equal(expected["allowed_tools"]!.AsArray().Select(x => x!.GetValue<string>()), $"{ctx} allowed_tools");
-                break;
-
-            case "verify_gate":
-                actual.Select(p => p.Key).Should().BeEquivalentTo(expected.Select(p => p.Key), $"{ctx} field names");
-                actual["gate_id"]?.GetValue<string>().Should().Be(expected["gate_id"]?.GetValue<string>(), $"{ctx} gate_id");
-                actual["required_checks"]!.AsArray().Select(x => x!.GetValue<string>())
-                    .Should().Equal(expected["required_checks"]!.AsArray().Select(x => x!.GetValue<string>()), $"{ctx} required_checks");
-                break;
-
-            case "git_action":
-                actual.Select(p => p.Key).Should().BeEquivalentTo(expected.Select(p => p.Key), $"{ctx} field names");
-                actual["action_key"]?.GetValue<string>().Should().Be(expected["action_key"]?.GetValue<string>(), $"{ctx} action_key");
-                break;
-
-            default:
-                JsonNode.DeepEquals(actual, expected).Should().BeTrue(
-                    $"{ctx}: actual={actual.ToJsonString()}, expected={expected.ToJsonString()}");
-                break;
+            if (!copy.ContainsKey(field)) continue;
+            if (copy[field] is JsonArray arr)
+            {
+                arr.Count.Should().BeGreaterThan(0, $"{ctx}.{field} should be non-empty");
+                arr.Should().OnlyContain(item => item is JsonValue && !string.IsNullOrWhiteSpace(item.GetValue<string>()),
+                    $"{ctx}.{field} entries should be non-empty strings");
+                copy[field] = new JsonArray("<normalized>");
+            }
+            else
+            {
+                copy[field]?.GetValue<string>().Should().NotBeNullOrWhiteSpace($"{ctx}.{field}");
+                copy[field] = "<normalized>";
+            }
         }
+        return copy;
     }
 
     private static void AssertMovedOn(string flowId, string stageId, InternalCellDirectiveResponse response, string? context = null)
@@ -584,30 +851,12 @@ public class DesktopStepContractTests
     {
         InternalCellDecision.Complete => "complete",
         InternalCellDecision.SpawnSubWorkflows s => $"spawn:{s.Body.StageId}",
-        InternalCellDecision.AwaitHuman w => $"await:{w.Wait.StageId}:{w.Wait.Kind}:{w.Wait.ReasonCode}",
+        InternalCellDecision.AwaitHuman w => $"await:{w.Wait.StageId}:{WireKind(w.Wait.Kind)}:{w.Wait.ReasonCode}",
         InternalCellDecision.Execute e when flowId == DesktopTriagePolicy.WorkflowId && e.Step.StageId == DesktopTriagePolicy.WriteLabels
             => $"execute:{e.Step.StageId}:{(e.Step.Brief.Contains("tamma:error", StringComparison.Ordinal) ? "error" : "ok")}",
         InternalCellDecision.Execute e => $"execute:{e.Step.StageId}",
         var d => d.GetType().Name,
     };
-
-    private static void AssertDidNotTakeNormalPath(
-        string flowId, string stageId, string pointer, string baselineKey, InternalCellDirectiveResponse response)
-    {
-        var label = $"{flowId}/{stageId} without '{pointer}'";
-        var actualKey = OutcomeSignature(flowId, response);
-
-        if (response.Decision is InternalCellDecision.Execute next)
-        {
-            if (next.Step.StageId == stageId || IsSentBackStage(flowId, stageId, next.Step.StageId))
-                return;
-        }
-        if (response.Decision is InternalCellDecision.AwaitHuman wait && wait.Wait.Kind == HumanWaitKind.Escalation)
-            return;
-
-        actualKey.Should().NotBe(baselineKey,
-            $"{label} took the same transition ({baselineKey}) as the complete report");
-    }
 
     private static bool IsNormalHumanWait(string flowId, string stageId, InternalAwaitHuman wait)
         => (flowId, stageId, wait.Kind) switch
@@ -633,7 +882,7 @@ public class DesktopStepContractTests
             _ => false,
         };
 
-    // ── Engine stage discovery (reads directly from policy code) ────────
+    // ── Engine stage discovery (K5: no silent InvalidOperationException) ──
 
     private static HashSet<string> DiscoverEngineExecuteStages(string flowId, IReadOnlyList<string> capabilities)
     {
@@ -653,6 +902,7 @@ public class DesktopStepContractTests
                 var init = DesktopRequirementsPolicy.Initial(protocolVersion: BrainCellProtocolVersion.V2);
                 foreach (var c in PolicyStringConstants(typeof(DesktopRequirementsPolicy)))
                 {
+                    if (NonProbedStages.ContainsKey((flowId, c))) continue;
                     if (AcceptsStep(() => DesktopRequirementsPolicy.StepFor(init with { Stage = c }), c))
                         stages.Add(c);
                 }
@@ -669,10 +919,8 @@ public class DesktopStepContractTests
                 }
                 foreach (var c in candidates)
                 {
-                    // Under protocol v2, split.review.*, split.decide, and decision.review.pentester are not reached (v3 only).
-                    if (c.StartsWith("split.review.", StringComparison.Ordinal)
-                        || c == DesktopTriagePolicy.SplitDecide
-                        || c == DesktopTriagePolicy.PentesterReviewStage)
+                    if (NonProbedStages.ContainsKey((flowId, c))
+                        || c.StartsWith("split.review.", StringComparison.Ordinal))
                         continue;
                     if (AcceptsTriageStep(init, c))
                         stages.Add(c);
@@ -689,7 +937,7 @@ public class DesktopStepContractTests
                     .Concat(SharedPolicyStages());
                 foreach (var c in candidates)
                 {
-                    if (c == DesktopCyclePolicy.Accept && !hasAcceptance) continue;
+                    if (NonProbedStages.ContainsKey((flowId, c))) continue;
                     if (c == DesktopCyclePolicy.FileIssue && !hasFileIssue) continue;
                     var state = init with
                     {
@@ -742,8 +990,8 @@ public class DesktopStepContractTests
                     .Concat(SharedPolicyStages());
                 foreach (var c in candidates)
                 {
+                    if (NonProbedStages.ContainsKey((flowId, c))) continue;
                     if (c == DesktopCodingPolicy.FileIssue && !hasFileIssue) continue;
-                    if (c == DesktopCodingPolicy.VerifyRefusal && !hasRefusalDispute) continue;
                     var state = init with
                     {
                         Stage = c,
@@ -766,6 +1014,7 @@ public class DesktopStepContractTests
                     .Concat(SharedPolicyStages());
                 foreach (var c in candidates)
                 {
+                    if (NonProbedStages.ContainsKey((flowId, c))) continue;
                     if (c == DesktopDebugPolicy.FileIssue && !hasFileIssue) continue;
                     var state = init with
                     {
@@ -787,7 +1036,303 @@ public class DesktopStepContractTests
         return stages;
     }
 
-    // ── Engine question discovery (exercises policy transitions directly) ──
+    // ── Bridge question scenarios (K3: every contract question through the real bridge) ──
+
+    private async Task<InternalAwaitHuman> TriggerQuestionThroughBridgeAsync(
+        ContractFlow flow, string stageId, string expectedKind, string reasonCode, string[] expectedChoices)
+        => flow.Flow switch
+        {
+            DesktopRequirementsPolicy.WorkflowId => await TriggerRequirementsQuestionAsync(flow, stageId, reasonCode),
+            DesktopTriagePolicy.WorkflowId => await TriggerTriageQuestionAsync(flow, stageId, reasonCode),
+            DesktopCyclePolicy.RootWorkflowId => await TriggerCycleQuestionAsync(flow, stageId, reasonCode),
+            DesktopCodingPolicy.WorkflowId => await TriggerCodingQuestionAsync(flow, stageId, reasonCode, expectedChoices),
+            DesktopDebugPolicy.WorkflowId => await TriggerDebugQuestionAsync(flow, stageId, reasonCode),
+            _ => throw new InvalidOperationException($"No bridge question driver for '{flow.Flow}'."),
+        };
+
+    private async Task<InternalAwaitHuman> TriggerRequirementsQuestionAsync(ContractFlow flow, string stageId, string reasonCode)
+    {
+        if (stageId == DesktopRequirementsPolicy.Approve && reasonCode == "requirements_review")
+        {
+            var atWrite = await ReachRequirementsAsync(flow, DesktopRequirementsPolicy.Write);
+            return ExpectWait(await NextOkAsync(atWrite, DesktopRequirementsPolicy.Write, ReportFor(flow, DesktopRequirementsPolicy.Write)));
+        }
+        var at = await ReachRequirementsAsync(flow, stageId);
+        return reasonCode switch
+        {
+            "clarifying_questions" => ExpectWait(await NextOkAsync(at, stageId, ReportFor(flow, stageId))),
+            "blocked" => ExpectWait(await NextOkAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Blocked })),
+            "step_failed" => await FailUntilWaitAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Failed }),
+            "same_result_after_answer" => await SameResultAfterRetryAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Failed }),
+            _ => throw new InvalidOperationException($"Unsupported desktop-requirements question {stageId}/{reasonCode}."),
+        };
+    }
+
+    private async Task<InternalAwaitHuman> TriggerTriageQuestionAsync(ContractFlow flow, string stageId, string reasonCode)
+    {
+        var at = await ReachTriageAsync(flow, stageId);
+        return reasonCode switch
+        {
+            "clarifying_questions" => ExpectWait(await NextOkAsync(at, stageId, ReportFor(flow, stageId))),
+            "step_failed" => await FailUntilWaitAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Failed }),
+            "same_result_after_answer" => await SameResultAfterRetryAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Failed }),
+            _ => throw new InvalidOperationException($"Unsupported desktop-triage question {stageId}/{reasonCode}."),
+        };
+    }
+
+    private async Task<InternalAwaitHuman> TriggerCycleQuestionAsync(ContractFlow flow, string stageId, string reasonCode)
+    {
+        switch (reasonCode)
+        {
+            case "plan_decision_required":
+            {
+                var r = await StartAsync(flow, labels: new List<string> { "tamma:chore", "plan-approval" });
+                return ExpectWait(await NextOkAsync(r, DesktopCyclePolicy.Plan, ReportFor(flow, DesktopCyclePolicy.Plan)));
+            }
+            case "child_escalated":
+            {
+                var parent = await StartAsync(flow, labels: new List<string> { "tamma:feature" });
+                parent = await NextOkAsync(parent, DesktopCyclePolicy.Plan, ReportFor(flow, DesktopCyclePolicy.Plan));
+                var child = parent.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+                var childAt = ChildDirective(child, parent);
+                var childDone = await NextOkAsync(childAt, DesktopCodingPolicy.Design, new StepReceipt { Status = ReceiptStatus.Blocked });
+                childDone.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+                var fanIn = await FanInAsync(parent, child, ChildOutcome.Escalated, new StepReceipt { Status = ReceiptStatus.Succeeded });
+                return ExpectWait(fanIn);
+            }
+            case "child_not_completed":
+            {
+                var parent = await StartAsync(flow, labels: new List<string> { "tamma:feature" });
+                for (var attempt = 0; attempt < 16; attempt++)
+                {
+                    if (parent.Decision is InternalCellDecision.AwaitHuman ah)
+                        return ah.Wait;
+                    if (parent.Decision is InternalCellDecision.Execute ex && ex.Step.StageId == DesktopCyclePolicy.Plan)
+                    {
+                        parent = await NextOkAsync(parent, DesktopCyclePolicy.Plan, ReportFor(flow, DesktopCyclePolicy.Plan));
+                        continue;
+                    }
+                    var child = parent.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+                    await RunCodingChildToCompleteAsync(child, parent);
+                    parent = await FanInAsync(parent, child, ChildOutcome.Completed, new StepReceipt { Status = ReceiptStatus.Failed });
+                }
+                throw new InvalidOperationException("Could not reach desktop-issue-cycle child_not_completed wait.");
+            }
+            case DesktopReviewProgress.StuckReason:
+            {
+                var atSettle = await ReachStuckSettleOrchestratorAsync(flow, flow.Capabilities);
+                return ExpectWait(await NextOkAsync(atSettle, DesktopCyclePolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded }));
+            }
+            case DesktopReviewProgress.RoundCapReason:
+            {
+                var atSettle = await ReachCycleRoundCapSettleOrchestratorAsync(flow);
+                return ExpectWait(await NextOkAsync(atSettle, DesktopCyclePolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded }));
+            }
+        }
+
+        var at = await ReachIssueCycleAsync(flow, stageId);
+        return reasonCode switch
+        {
+            "blocked" => ExpectWait(await NextOkAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Blocked })),
+            "action_approval_required" => ExpectWait(await NextOkAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Blocked, ActionOutcome = ActionOutcome.NeedsApproval })),
+            "action_denied" => ExpectWait(await NextOkAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Blocked, ActionOutcome = ActionOutcome.Denied })),
+            "step_failed" => await FailCycleUntilWaitAsync(flow, at, stageId, new StepReceipt { Status = ReceiptStatus.Failed }),
+            "retries_exhausted" => await FailCycleUntilWaitAsync(flow, at, stageId, new StepReceipt { Status = ReceiptStatus.NeedsRevision }),
+            "unverified_change" => await FailCycleUntilWaitAsync(flow, at, stageId, new StepReceipt { Status = ReceiptStatus.NeedsRevision }),
+            "same_result_after_answer" => await SameResultCycleAsync(flow, at, stageId),
+            _ => throw new InvalidOperationException($"Unsupported desktop-issue-cycle question {stageId}/{reasonCode}."),
+        };
+    }
+
+    private async Task<InternalAwaitHuman> TriggerCodingQuestionAsync(
+        ContractFlow flow, string stageId, string reasonCode, string[] expectedChoices)
+    {
+        switch (reasonCode)
+        {
+            case "needs_debug":
+            {
+                var r = await ReachCodingAsync(flow, DesktopCodingPolicy.Green);
+                for (var i = 0; i < 12; i++)
+                {
+                    if (r.Decision is InternalCellDecision.AwaitHuman ah) return ah.Wait;
+                    var cur = StageOf(r)!;
+                    r = cur == DesktopCodingPolicy.Green
+                        ? await NextOkAsync(r, cur, new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = false })
+                        : await NextOkAsync(r, cur, ReportFor(flow, cur));
+                }
+                throw new InvalidOperationException("Could not reach desktop-coding needs_debug.");
+            }
+            case "red_tests_edited":
+            {
+                var r = await ReachCodingAsync(flow, DesktopCodingPolicy.RedReview);
+                return ExpectWait(await NextOkAsync(r, DesktopCodingPolicy.RedReview, new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    ReviewApproved = false,
+                    Coding = new CodingReceipt { RedChangeRepeat = DesktopCodingPolicy.RedChangeCriterionBacked },
+                }));
+            }
+            case DesktopReviewSettle.ReasonPerson:
+            {
+                var r = await ReachTeamSettleAsync(flow);
+                var wait1 = await ExhaustSettleToWaitAsync(r);
+                if (expectedChoices.Length == 3) return wait1;
+                r = await RespondOkAsync(
+                    new InternalCellDirectiveResponse
+                    {
+                        ElsaInstanceId = _lastInstanceId,
+                        BookmarkToken = _lastBookmarkToken ?? string.Empty,
+                        WorkflowVersion = "x",
+                        PackVersion = "x",
+                        Decision = new InternalCellDecision.AwaitHuman(wait1),
+                    },
+                    wait1.WaitId, DesktopReviewSettle.ChoiceRevise);
+                // Re-trigger red_review cap once more to spend the extra round.
+                r = await TriggerCodingRedReviewCapFromGreenAsync(flow, r);
+                return await ExhaustSettleToWaitAsync(r);
+            }
+            case DesktopReviewProgress.StuckReason:
+            {
+                var r = await ReachStuckSettleOrchestratorAsync(flow, flow.Capabilities);
+                return ExpectWait(await NextOkAsync(r, DesktopCodingPolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded }));
+            }
+            case DesktopReviewProgress.RoundCapReason:
+            {
+                var r = await ReachCodingRoundCapSettleOrchestratorAsync(flow);
+                return ExpectWait(await NextOkAsync(r, DesktopCodingPolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded }));
+            }
+        }
+
+        var at = stageId switch
+        {
+            DesktopCodingPolicy.Settle => await ReachTeamSettleAsync(flow),
+            DesktopCodingPolicy.SettleOrchestrator => await ReachStuckSettleOrchestratorAsync(flow, flow.Capabilities),
+            _ => await ReachCodingAsync(flow, stageId),
+        };
+        return reasonCode switch
+        {
+            "blocked" => ExpectWait(await NextOkAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Blocked })),
+            "action_needs_approval" => ExpectWait(await NextOkAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Blocked, ActionOutcome = ActionOutcome.NeedsApproval })),
+            "action_denied" => ExpectWait(await NextOkAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Blocked, ActionOutcome = ActionOutcome.Denied })),
+            "action_approval_required" => ExpectWait(await NextOkAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Blocked, ActionOutcome = ActionOutcome.NeedsApproval })),
+            "retries_exhausted" => await FailCodingStageUntilWaitAsync(flow, at, stageId),
+            "same_result_after_answer" => await SameResultCodingStageAsync(flow, at, stageId),
+            _ => throw new InvalidOperationException($"Unsupported desktop-coding question {stageId}/{reasonCode}."),
+        };
+    }
+
+    private async Task<InternalAwaitHuman> TriggerDebugQuestionAsync(ContractFlow flow, string stageId, string reasonCode)
+    {
+        switch (reasonCode)
+        {
+            case "clarifying_questions":
+            {
+                var r = await StartAsync(flow);
+                return ExpectWait(await NextOkAsync(r, DesktopDebugPolicy.Intake, new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10 } },
+                    Debug = new DebugReceipt
+                    {
+                        Verdict = DesktopDebugPolicy.VerdictClarify,
+                        Environment = DesktopDebugPolicy.EnvLocal,
+                        Questions = new() { new WaitQuestion { Text = "Which environment?" } },
+                    },
+                }));
+            }
+            case "not_reproduced":
+            {
+                var r = await ReachDebugAsync(flow, DesktopDebugPolicy.Reproduce);
+                var notRepro = new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10 } },
+                    Debug = new DebugReceipt
+                    {
+                        Checks = new() { new DebugCheck { Check = "repro", Status = DesktopDebugPolicy.CheckDone, Commands = 1 } },
+                        Reproduced = false,
+                    },
+                };
+                return await FailUntilWaitAsync(r, DesktopDebugPolicy.Reproduce, notRepro);
+            }
+            case "no_root_cause":
+            {
+                var r = await ReachDebugAsync(flow, DesktopDebugPolicy.Hypothesize);
+                var emptyHyp = new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10 } },
+                    Debug = new DebugReceipt { Hypotheses = new() },
+                };
+                return await FailUntilWaitAsync(r, DesktopDebugPolicy.Hypothesize, emptyHyp);
+            }
+            case "fix_rejected" or "fix_masks_symptom":
+            {
+                var r = await ReachDebugAsync(flow, DesktopDebugPolicy.Verify);
+                var verifyChecks = DesktopDebugPolicy.RequiredChecks[DesktopDebugPolicy.Verify].Report
+                    .Select(c => new DebugCheck { Check = c, Status = DesktopDebugPolicy.CheckDone, Commands = 1 }).ToList();
+                var rejectReceipt = reasonCode == "fix_masks_symptom"
+                    ? new StepReceipt
+                    {
+                        Status = ReceiptStatus.Succeeded,
+                        Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10 } },
+                        TestsPassed = true,
+                        Debug = new DebugReceipt { Checks = verifyChecks, ReproPassed = true, MatchesRootCause = true, Masking = new() { "catch_all" } },
+                    }
+                    : new StepReceipt
+                    {
+                        Status = ReceiptStatus.Succeeded,
+                        Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10 } },
+                        TestsPassed = false,
+                        Debug = new DebugReceipt { Checks = verifyChecks, ReproPassed = true, MatchesRootCause = true, Masking = new() },
+                    };
+                for (var i = 0; i < 30; i++)
+                {
+                    if (r.Decision is InternalCellDecision.AwaitHuman ah) return ah.Wait;
+                    var cur = StageOf(r)!;
+                    r = cur == DesktopDebugPolicy.Verify
+                        ? await NextOkAsync(r, cur, rejectReceipt)
+                        : await NextOkAsync(r, cur, ReportFor(flow, cur));
+                }
+                throw new InvalidOperationException($"Could not reach desktop-debug {reasonCode}.");
+            }
+            case DesktopReviewProgress.StuckReason:
+            {
+                var r = await ReachStuckSettleOrchestratorAsync(flow, flow.Capabilities);
+                return ExpectWait(await NextOkAsync(r, DesktopDebugPolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded }));
+            }
+            case DesktopReviewProgress.RoundCapReason:
+            {
+                var r = await ReachDebugRoundCapSettleOrchestratorAsync(flow);
+                return ExpectWait(await NextOkAsync(r, DesktopDebugPolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded }));
+            }
+        }
+
+        var at = stageId switch
+        {
+            DesktopDebugPolicy.Settle => await ReachTeamSettleAsync(flow),
+            DesktopDebugPolicy.SettleOrchestrator => await ReachStuckSettleOrchestratorAsync(flow, flow.Capabilities),
+            _ => await ReachDebugAsync(flow, stageId),
+        };
+        var emptyDocReceipt = new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            TestsPassed = stageId == DesktopDebugPolicy.Verify ? true : null,
+            ReviewApproved = stageId == DesktopDebugPolicy.Review ? true : null,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 0 } },
+        };
+        return reasonCode switch
+        {
+            "blocked" => ExpectWait(await NextOkAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Blocked })),
+            "action_approval_required" => ExpectWait(await NextOkAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Blocked, ActionOutcome = ActionOutcome.NeedsApproval })),
+            "step_failed" => await FailUntilWaitAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Failed }),
+            "evidence_missing" => await FailUntilWaitAsync(at, stageId, emptyDocReceipt),
+            "same_result_after_answer" => await SameResultAfterRetryAsync(at, stageId, new StepReceipt { Status = ReceiptStatus.Failed }),
+            _ => throw new InvalidOperationException($"Unsupported desktop-debug question {stageId}/{reasonCode}."),
+        };
+    }
+
+    // ── Engine question discovery (extra policy probe for unlisted questions) ──
 
     private static HashSet<ContractQuestion> DiscoverEngineQuestions(string flowId, IReadOnlyList<string> capabilities)
     {
@@ -893,7 +1438,6 @@ public class DesktopStepContractTests
                     }
                 }
 
-                // Fan-out child escalation at implement.
                 var fanOutState = init with { Stage = DesktopCyclePolicy.Implement, DelegatesCoding = true };
                 var childEscJson = JsonSerializer.Serialize(new[]
                 {
@@ -902,7 +1446,6 @@ public class DesktopStepContractTests
                 var childEsc = DesktopCyclePolicy.Advance(fanOutState, WaitForDesktopStepActivity.OutcomeFailed, "{\"status\":\"failed\"}", childEscJson);
                 Record(childEsc.Stage, childEsc.PendingWait);
 
-                // Stuck / round-cap loop settle at settle_orchestrator without settle payload.
                 foreach (var trigger in new[] { DesktopReviewProgress.StuckReason, DesktopReviewProgress.RoundCapReason })
                 {
                     var settle = DesktopReviewSettle.Begin(
@@ -971,7 +1514,6 @@ public class DesktopStepContractTests
                         var key = DesktopCodingPolicy.BudgetKey(st);
                         var maxR = DesktopCodingPolicy.MaxRetriesFor(s, st);
                         var atLimit = s with { Redesigned = true, Attempts = new Dictionary<string, int> { [key] = maxR - 1 } };
-                        // Missing evidence on succeeded receipt keeps stage == st (covers design, red, green, refactor, verify, self_review).
                         var emptySucceeded = "{\"status\":\"succeeded\"}";
                         var exhausted = DesktopCodingPolicy.Advance(atLimit, WaitForDesktopStepActivity.OutcomeSucceeded, emptySucceeded);
                         Record(exhausted.Stage, exhausted.PendingWait);
@@ -986,7 +1528,6 @@ public class DesktopStepContractTests
                     }
                 }
 
-                // needs_debug on green measured failures.
                 var failGreen = init with
                 {
                     Stage = DesktopCodingPolicy.Green,
@@ -995,7 +1536,6 @@ public class DesktopStepContractTests
                 var debugWait = DesktopCodingPolicy.Advance(failGreen, WaitForDesktopStepActivity.OutcomeNeedsRevision, "{\"status\":\"succeeded\",\"tests_passed\":false}");
                 Record(debugWait.Stage, debugWait.PendingWait);
 
-                // red_tests_edited via red_review + criterion_backed (no capability required).
                 var redRev = init with { Stage = DesktopCodingPolicy.RedReview, ProposedRedTestsSha256 = new string('f', 64) };
                 var repeatReceipt = BrainCellWire.Serialize(new StepReceipt
                 {
@@ -1006,7 +1546,6 @@ public class DesktopStepContractTests
                 var redEditWait = DesktopCodingPolicy.Advance(redRev, WaitForDesktopStepActivity.OutcomeNeedsRevision, repeatReceipt);
                 Record(redEditWait.Stage, redEditWait.PendingWait);
 
-                // Capped red_review settle without settle payload (settle exhausts -> settle_orchestrator -> review_settle_person).
                 foreach (var extraUsed in new[] { 0, DesktopReviewSettle.ExtraRounds })
                 {
                     var team = DesktopReviewSettle.Begin(
@@ -1019,7 +1558,6 @@ public class DesktopStepContractTests
                     Record(afterOrc.Stage, afterOrc.PendingWait);
                 }
 
-                // Stuck / round-cap self_review loop settle without settle payload.
                 foreach (var trigger in new[] { DesktopReviewProgress.StuckReason, DesktopReviewProgress.RoundCapReason })
                 {
                     var settle = DesktopReviewSettle.Begin(
@@ -1048,7 +1586,6 @@ public class DesktopStepContractTests
                 var init = DesktopDebugPolicy.Initial(
                     protocolVersion: BrainCellProtocolVersion.V2, fileIssueSupported: hasFileIssue, approvalChanges: hasApprovalChanges);
 
-                // intake clarifying_questions
                 var clarifyReceipt = BrainCellWire.Serialize(new StepReceipt
                 {
                     Status = ReceiptStatus.Succeeded,
@@ -1063,7 +1600,6 @@ public class DesktopStepContractTests
                 var clarified = DesktopDebugPolicy.Advance(init with { Stage = DesktopDebugPolicy.Intake }, WaitForDesktopStepActivity.OutcomeSucceeded, clarifyReceipt);
                 Record(clarified.Stage, clarified.PendingWait);
 
-                // reproduce not_reproduced
                 var reproReceipt = BrainCellWire.Serialize(new StepReceipt
                 {
                     Status = ReceiptStatus.Succeeded,
@@ -1079,7 +1615,6 @@ public class DesktopStepContractTests
                     WaitForDesktopStepActivity.OutcomeSucceeded, reproReceipt);
                 Record(notRepro.Stage, notRepro.PendingWait);
 
-                // hypothesize no_root_cause
                 var emptyHyp = BrainCellWire.Serialize(new StepReceipt
                 {
                     Status = ReceiptStatus.Succeeded,
@@ -1091,7 +1626,6 @@ public class DesktopStepContractTests
                     WaitForDesktopStepActivity.OutcomeSucceeded, emptyHyp);
                 Record(noCause.Stage, noCause.PendingWait);
 
-                // Per-stage blocked, step_failed, evidence_missing, same_result_after_answer.
                 var zeroDoc = BrainCellWire.Serialize(new StepReceipt
                 {
                     Status = ReceiptStatus.Succeeded,
@@ -1108,7 +1642,6 @@ public class DesktopStepContractTests
                     Record(st, DesktopDebugPolicy.Advance(same, WaitForDesktopStepActivity.OutcomeFailed, null).PendingWait);
                 }
 
-                // fix_rejected and fix_masks_symptom from SendBackToFix.
                 var fixOver = init with { Stage = DesktopDebugPolicy.Verify, FixRounds = init.MaxFixRounds, Rehypothesized = true };
                 var verifyChecks = DesktopDebugPolicy.RequiredChecks[DesktopDebugPolicy.Verify].Report
                     .Select(c => new DebugCheck { Check = c, Status = DesktopDebugPolicy.CheckDone, Commands = 1 }).ToList();
@@ -1132,7 +1665,6 @@ public class DesktopStepContractTests
                 var fixMask = DesktopDebugPolicy.Advance(fixOver, WaitForDesktopStepActivity.OutcomeSucceeded, fixMaskReceipt);
                 Record(fixMask.Stage, fixMask.PendingWait);
 
-                // Stuck / round-cap fix review loop settle without settle payload.
                 foreach (var trigger in new[] { DesktopReviewProgress.StuckReason, DesktopReviewProgress.RoundCapReason })
                 {
                     var settle = DesktopReviewSettle.Begin(
@@ -1181,13 +1713,18 @@ public class DesktopStepContractTests
             .Select(v => v!)
             .Distinct(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Calls <paramref name="build"/> for <paramref name="stage"/>. Only the policy's explicit
+    /// <c>"Stage '&lt;name&gt;' has no step."</c> message counts as a non-execute constant; any other
+    /// <see cref="InvalidOperationException"/> propagates so a stage that cannot be probed fails loudly.
+    /// </summary>
     private static bool AcceptsStep(Func<InternalStep> build, string stage)
     {
         try
         {
             return build().StageId == stage;
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex) when (ex.Message == $"Stage '{stage}' has no step.")
         {
             return false;
         }
@@ -1204,7 +1741,7 @@ public class DesktopStepContractTests
                 if (DesktopTriagePolicy.StepFor(init with { Stage = stage, ReviewIndex = i }).StageId == stage)
                     return true;
             }
-            catch (InvalidOperationException) { }
+            catch (InvalidOperationException ex) when (ex.Message == $"Stage '{stage}' has no step.") { }
             catch (IndexOutOfRangeException) { break; }
         }
         return false;
@@ -1212,21 +1749,21 @@ public class DesktopStepContractTests
 
     // ── Flow navigation through the real bridge ─────────────────────────
 
-    private Task<InternalCellDirectiveResponse> ReachStageAsync(ContractFlow flow, string targetStage)
+    private Task<InternalCellDirectiveResponse> ReachStageAsync(ContractFlow flow, string targetStage, string? protocol = null)
         => flow.Flow switch
         {
-            DesktopRequirementsPolicy.WorkflowId => ReachRequirementsAsync(flow, targetStage),
-            DesktopTriagePolicy.WorkflowId => ReachTriageAsync(flow, targetStage),
-            DesktopCyclePolicy.RootWorkflowId => ReachIssueCycleAsync(flow, targetStage),
-            DesktopCyclePolicy.ChildWorkflowId => ReachSubtaskAsync(flow, targetStage),
-            DesktopCodingPolicy.WorkflowId => ReachCodingAsync(flow, targetStage),
-            DesktopDebugPolicy.WorkflowId => ReachDebugAsync(flow, targetStage),
+            DesktopRequirementsPolicy.WorkflowId => ReachRequirementsAsync(flow, targetStage, protocol),
+            DesktopTriagePolicy.WorkflowId => ReachTriageAsync(flow, targetStage, protocol),
+            DesktopCyclePolicy.RootWorkflowId => ReachIssueCycleAsync(flow, targetStage, protocol),
+            DesktopCyclePolicy.ChildWorkflowId => ReachSubtaskAsync(flow, targetStage, protocol),
+            DesktopCodingPolicy.WorkflowId => ReachCodingAsync(flow, targetStage, protocol),
+            DesktopDebugPolicy.WorkflowId => ReachDebugAsync(flow, targetStage, protocol),
             _ => throw new InvalidOperationException($"Unknown flow '{flow.Flow}'."),
         };
 
-    private async Task<InternalCellDirectiveResponse> ReachRequirementsAsync(ContractFlow flow, string target)
+    private async Task<InternalCellDirectiveResponse> ReachRequirementsAsync(ContractFlow flow, string target, string? protocol = null)
     {
-        var r = await StartAsync(flow.Flow);
+        var r = await StartAsync(flow, protocol: protocol);
         if (target == DesktopRequirementsPolicy.Assess) return r;
 
         if (target == DesktopRequirementsPolicy.Write)
@@ -1249,9 +1786,9 @@ public class DesktopStepContractTests
         throw new InvalidOperationException($"Unknown desktop-requirements stage '{target}'.");
     }
 
-    private async Task<InternalCellDirectiveResponse> ReachTriageAsync(ContractFlow flow, string target)
+    private async Task<InternalCellDirectiveResponse> ReachTriageAsync(ContractFlow flow, string target, string? protocol = null)
     {
-        var r = await StartAsync(flow.Flow);
+        var r = await StartAsync(flow, protocol: protocol);
         if (target == DesktopTriagePolicy.Mark) return r;
 
         r = await NextOkAsync(r, DesktopTriagePolicy.Mark, ReportFor(flow, DesktopTriagePolicy.Mark));
@@ -1313,9 +1850,9 @@ public class DesktopStepContractTests
         throw new InvalidOperationException($"Unknown desktop-triage stage '{target}'.");
     }
 
-    private async Task<InternalCellDirectiveResponse> ReachIssueCycleAsync(ContractFlow flow, string target)
+    private async Task<InternalCellDirectiveResponse> ReachIssueCycleAsync(ContractFlow flow, string target, string? protocol = null)
     {
-        var r = await StartAsync(flow.Flow, labels: new List<string> { "tamma:chore" });
+        var r = await StartAsync(flow, labels: new List<string> { "tamma:chore" }, protocol: protocol);
         if (target == DesktopCyclePolicy.Plan) return r;
 
         r = await NextOkAsync(r, DesktopCyclePolicy.Plan, ReportFor(flow, DesktopCyclePolicy.Plan));
@@ -1343,22 +1880,7 @@ public class DesktopStepContractTests
 
         if (target == DesktopCyclePolicy.FileIssue)
         {
-            for (var round = 0; round < 12 && StageOf(r) != DesktopCyclePolicy.SettleOrchestrator; round++)
-            {
-                r = StageOf(r) switch
-                {
-                    DesktopCyclePolicy.Review => await NextOkAsync(r, DesktopCyclePolicy.Review, new StepReceipt
-                    {
-                        Status = ReceiptStatus.NeedsRevision,
-                        ReviewApproved = false,
-                        ReviewIssues = new() { new ReviewIssueRef { Id = "example-1", Severity = "major", Category = "plan" } },
-                    }),
-                    DesktopCyclePolicy.Verify => await NextOkAsync(r, DesktopCyclePolicy.Verify, ReportFor(flow, DesktopCyclePolicy.Verify)),
-                    DesktopCyclePolicy.Sync => await NextOkAsync(r, DesktopCyclePolicy.Sync, new StepReceipt { Status = ReceiptStatus.Succeeded, Changed = false }),
-                    var st => await NextOkAsync(r, st!, ReportFor(flow, st!)),
-                };
-            }
-            StageOf(r).Should().Be(DesktopCyclePolicy.SettleOrchestrator);
+            r = await DriveCycleToSettleOrchestratorAsync(flow, r, progressing: false);
             r = await NextOkAsync(r, DesktopCyclePolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded });
             var stuckWait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
             return await RespondOkAsync(r, stuckWait.WaitId, DesktopLoopSettle.ChoiceKnownIssue);
@@ -1376,24 +1898,19 @@ public class DesktopStepContractTests
         throw new InvalidOperationException($"Unknown desktop-issue-cycle stage '{target}'.");
     }
 
-    private async Task<InternalCellDirectiveResponse> ReachSubtaskAsync(ContractFlow flow, string target)
+    private async Task<InternalCellDirectiveResponse> ReachSubtaskAsync(ContractFlow flow, string target, string? protocol = null)
     {
+        var cycleFlow = FlowOf(DesktopCyclePolicy.RootWorkflowId);
         var parent = await StartAsync(
-            DesktopCyclePolicy.RootWorkflowId,
-            labels: new List<string> { "tamma:chore", "fanout" });
+            cycleFlow,
+            labels: new List<string> { "tamma:chore", "fanout" },
+            protocol: protocol,
+            capabilitiesOverride: flow.Capabilities);
         parent = await NextOkAsync(parent, DesktopCyclePolicy.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded });
         var child = parent.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.First();
         child.WorkflowId.Should().Be(DesktopCyclePolicy.ChildWorkflowId);
 
-        var r = new InternalCellDirectiveResponse
-        {
-            ElsaInstanceId = child.ElsaInstanceId,
-            BookmarkToken = child.BookmarkToken,
-            WorkflowVersion = parent.WorkflowVersion,
-            PackVersion = parent.PackVersion,
-            Decision = new InternalCellDecision.Execute(child.Step),
-            RunContext = parent.RunContext,
-        };
+        var r = ChildDirective(child, parent);
         if (target == DesktopCyclePolicy.Implement) return r;
 
         r = await NextOkAsync(r, DesktopCyclePolicy.Implement, ReportFor(flow, DesktopCyclePolicy.Implement));
@@ -1413,9 +1930,9 @@ public class DesktopStepContractTests
         throw new InvalidOperationException($"Unknown desktop-subtask stage '{target}'.");
     }
 
-    private async Task<InternalCellDirectiveResponse> ReachCodingAsync(ContractFlow flow, string target)
+    private async Task<InternalCellDirectiveResponse> ReachCodingAsync(ContractFlow flow, string target, string? protocol = null)
     {
-        var r = await StartAsync(flow.Flow);
+        var r = await StartAsync(flow, protocol: protocol);
         if (target == DesktopCodingPolicy.Design) return r;
 
         r = await NextOkAsync(r, DesktopCodingPolicy.Design, ReportFor(flow, DesktopCodingPolicy.Design));
@@ -1443,33 +1960,7 @@ public class DesktopStepContractTests
 
         if (target == DesktopCodingPolicy.FileIssue)
         {
-            for (var round = 0; round < 6 && StageOf(r) != DesktopCodingPolicy.SettleOrchestrator; round++)
-            {
-                var rej = flow.Steps.Single(s => s.Stage == DesktopCodingPolicy.SelfReview).Report.DeepClone().AsObject();
-                rej["review_approved"] = false;
-                rej["tests_passed"] = true;
-                rej["review_issues"] = new JsonArray(new JsonObject
-                {
-                    ["id"] = "example-1",
-                    ["severity"] = "major",
-                    ["category"] = "plan",
-                });
-                rej["coding"]!.AsObject()["tests_total"] = 1;
-                rej["coding"]!.AsObject()["change_sha256"] = new string((char)('1' + round), 64);
-                r = await NextOkAsync(r, DesktopCodingPolicy.SelfReview, ParseReceipt(rej));
-                if (StageOf(r) != DesktopCodingPolicy.Green) break;
-
-                var g = flow.Steps.Single(s => s.Stage == DesktopCodingPolicy.Green).Report.DeepClone().AsObject();
-                g["coding"]!.AsObject()["tests_total"] = 1;
-                g["coding"]!.AsObject()["change_sha256"] = new string((char)('a' + round), 64);
-                r = await NextOkAsync(r, DesktopCodingPolicy.Green, ParseReceipt(g));
-
-                var v = flow.Steps.Single(s => s.Stage == DesktopCodingPolicy.Verify).Report.DeepClone().AsObject();
-                v["coding"]!.AsObject()["tests_total"] = 1;
-                r = await NextOkAsync(r, DesktopCodingPolicy.Verify, ParseReceipt(v));
-            }
-
-            StageOf(r).Should().Be(DesktopCodingPolicy.SettleOrchestrator);
+            r = await DriveCodingToSettleOrchestratorAsync(flow, r, progressing: false);
             r = await NextOkAsync(r, DesktopCodingPolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded });
             var stuckWait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
             return await RespondOkAsync(r, stuckWait.WaitId, DesktopLoopSettle.ChoiceKnownIssue);
@@ -1478,9 +1969,9 @@ public class DesktopStepContractTests
         throw new InvalidOperationException($"Unknown desktop-coding stage '{target}'.");
     }
 
-    private async Task<InternalCellDirectiveResponse> ReachDebugAsync(ContractFlow flow, string target)
+    private async Task<InternalCellDirectiveResponse> ReachDebugAsync(ContractFlow flow, string target, string? protocol = null)
     {
-        var r = await StartAsync(flow.Flow);
+        var r = await StartAsync(flow, protocol: protocol);
         if (target == DesktopDebugPolicy.Intake) return r;
 
         r = await NextOkAsync(r, DesktopDebugPolicy.Intake, ReportFor(flow, DesktopDebugPolicy.Intake));
@@ -1519,26 +2010,7 @@ public class DesktopStepContractTests
 
         if (target == DesktopDebugPolicy.FileIssue)
         {
-            for (var round = 0; round < 6 && StageOf(r) != DesktopDebugPolicy.SettleOrchestrator; round++)
-            {
-                r = await NextOkAsync(r, DesktopDebugPolicy.Review, new StepReceipt
-                {
-                    Status = ReceiptStatus.Succeeded,
-                    ReviewApproved = false,
-                    ReviewIssues = new()
-                    {
-                        new ReviewIssueRef { Id = "example-1", Severity = "major", Category = "correctness" },
-                    },
-                });
-                if (StageOf(r) != DesktopDebugPolicy.Fix) break;
-
-                var fixNode = flow.Steps.Single(s => s.Stage == DesktopDebugPolicy.Fix).Report.DeepClone().AsObject();
-                fixNode["documents"]!.AsArray()[0]!.AsObject()["sha256"] = new string((char)('a' + round), 64);
-                r = await NextOkAsync(r, DesktopDebugPolicy.Fix, ParseReceipt(fixNode));
-                r = await NextOkAsync(r, DesktopDebugPolicy.Verify, ReportFor(flow, DesktopDebugPolicy.Verify));
-            }
-
-            StageOf(r).Should().Be(DesktopDebugPolicy.SettleOrchestrator);
+            r = await DriveDebugToSettleOrchestratorAsync(flow, r, progressing: false);
             r = await NextOkAsync(r, DesktopDebugPolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded });
             var stuckWait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
             return await RespondOkAsync(r, stuckWait.WaitId, DesktopLoopSettle.ChoiceKnownIssue);
@@ -1547,27 +2019,409 @@ public class DesktopStepContractTests
         throw new InvalidOperationException($"Unknown desktop-debug stage '{target}'.");
     }
 
+    // ── Bridge scenario helpers for settle, caps, and retries ───────────
+
+    private string _lastInstanceId = string.Empty;
+    private string? _lastBookmarkToken;
+
+    private async Task<InternalAwaitHuman> ExhaustSettleToWaitAsync(InternalCellDirectiveResponse r)
+    {
+        for (var i = 0; i < 8; i++)
+        {
+            if (r.Decision is InternalCellDecision.AwaitHuman ah)
+            {
+                _lastInstanceId = r.ElsaInstanceId;
+                _lastBookmarkToken = r.BookmarkToken;
+                return ah.Wait;
+            }
+            var cur = StageOf(r)!;
+            r = await NextOkAsync(r, cur, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        }
+        throw new InvalidOperationException("Settle did not reach an AwaitHuman wait.");
+    }
+
+    private async Task<InternalCellDirectiveResponse> ReachTeamSettleAsync(ContractFlow flow)
+    {
+        if (flow.Flow == DesktopCodingPolicy.WorkflowId)
+        {
+            var r = await ReachCodingAsync(flow, DesktopCodingPolicy.Green);
+            return await TriggerCodingRedReviewCapFromGreenAsync(flow, r);
+        }
+        if (flow.Flow == DesktopDebugPolicy.WorkflowId)
+        {
+            var r = await ReachDebugAsync(flow, DesktopDebugPolicy.Hypothesize);
+            for (var round = 1; round <= DesktopDebugPolicy.DefaultMaxRounds; round++)
+            {
+                r = await NextOkAsync(r, DesktopDebugPolicy.Hypothesize, ReportFor(flow, DesktopDebugPolicy.Hypothesize));
+                r = await NextOkAsync(r, DesktopDebugPolicy.Experiment, ReportFor(flow, DesktopDebugPolicy.Experiment));
+                r = await NextOkAsync(r, DesktopDebugPolicy.RootCauseStage, ReportFor(flow, DesktopDebugPolicy.RootCauseStage));
+                r = await NextOkAsync(r, DesktopDebugPolicy.RootCauseReview, new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    ReviewApproved = false,
+                    ReviewIssues = new() { new ReviewIssueRef { Id = "rc1", Severity = "minor", Category = "style" } },
+                });
+            }
+            StageOf(r).Should().Be(DesktopDebugPolicy.Settle);
+            return r;
+        }
+        throw new InvalidOperationException($"Flow '{flow.Flow}' has no team settle stage.");
+    }
+
+    private async Task<InternalCellDirectiveResponse> TriggerCodingRedReviewCapFromGreenAsync(ContractFlow flow, InternalCellDirectiveResponse r)
+    {
+        var editedGreen = flow.Steps.Single(s => s.Stage == DesktopCodingPolicy.Green).Report.DeepClone().AsObject();
+        editedGreen["coding"]!.AsObject()["red_tests_sha256"] = new string('f', 64);
+        editedGreen["coding"]!.AsObject()["red_change_reason"] = "The test asserted a removed error code.";
+        for (var i = 0; i < 6 && StageOf(r) != DesktopCodingPolicy.Settle; i++)
+        {
+            if (StageOf(r) == DesktopCodingPolicy.Green)
+                r = await NextOkAsync(r, DesktopCodingPolicy.Green, ParseReceipt(editedGreen));
+            if (StageOf(r) == DesktopCodingPolicy.RedReview)
+            {
+                r = await NextOkAsync(r, DesktopCodingPolicy.RedReview, new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    ReviewApproved = false,
+                    ReviewIssues = new() { new ReviewIssueRef { Id = "t1", Severity = "minor", Category = "style" } },
+                });
+            }
+        }
+        StageOf(r).Should().Be(DesktopCodingPolicy.Settle);
+        return r;
+    }
+
+    private async Task<InternalCellDirectiveResponse> ReachStuckSettleOrchestratorAsync(ContractFlow flow, IReadOnlyList<string> capabilities)
+    {
+        switch (flow.Flow)
+        {
+            case DesktopCyclePolicy.RootWorkflowId:
+            {
+                var r = await StartAsync(flow, labels: new List<string> { "tamma:chore" }, capabilitiesOverride: capabilities);
+                r = await NextOkAsync(r, DesktopCyclePolicy.Plan, ReportFor(flow, DesktopCyclePolicy.Plan));
+                r = await NextOkAsync(r, DesktopCyclePolicy.Implement, ReportFor(flow, DesktopCyclePolicy.Implement));
+                r = await NextOkAsync(r, DesktopCyclePolicy.Verify, ReportFor(flow, DesktopCyclePolicy.Verify));
+                r = await NextOkAsync(r, DesktopCyclePolicy.Sync, ReportFor(flow, DesktopCyclePolicy.Sync));
+                return await DriveCycleToSettleOrchestratorAsync(flow, r, progressing: false);
+            }
+            case DesktopCodingPolicy.WorkflowId:
+            {
+                var r = await StartAsync(flow, capabilitiesOverride: capabilities);
+                foreach (var st in new[] { DesktopCodingPolicy.Design, DesktopCodingPolicy.Red, DesktopCodingPolicy.Green, DesktopCodingPolicy.Refactor, DesktopCodingPolicy.Verify })
+                    r = await NextOkAsync(r, st, ReportFor(flow, st));
+                return await DriveCodingToSettleOrchestratorAsync(flow, r, progressing: false);
+            }
+            case DesktopDebugPolicy.WorkflowId:
+            {
+                var r = await StartAsync(flow, capabilitiesOverride: capabilities);
+                foreach (var st in new[] { DesktopDebugPolicy.Intake, DesktopDebugPolicy.Gather, DesktopDebugPolicy.Reproduce, DesktopDebugPolicy.Hypothesize, DesktopDebugPolicy.Experiment, DesktopDebugPolicy.RootCauseStage, DesktopDebugPolicy.RootCauseReview, DesktopDebugPolicy.Fix, DesktopDebugPolicy.Verify })
+                    r = await NextOkAsync(r, st, ReportFor(flow, st));
+                return await DriveDebugToSettleOrchestratorAsync(flow, r, progressing: false);
+            }
+            default:
+                throw new InvalidOperationException($"Flow '{flow.Flow}' has no settle_orchestrator stage.");
+        }
+    }
+
+    private async Task<InternalCellDirectiveResponse> ReachCycleRoundCapSettleOrchestratorAsync(ContractFlow flow)
+    {
+        var r = await ReachIssueCycleAsync(flow, DesktopCyclePolicy.Review);
+        return await DriveCycleToSettleOrchestratorAsync(flow, r, progressing: true);
+    }
+
+    private async Task<InternalCellDirectiveResponse> ReachCodingRoundCapSettleOrchestratorAsync(ContractFlow flow)
+    {
+        var r = await ReachCodingAsync(flow, DesktopCodingPolicy.SelfReview);
+        return await DriveCodingToSettleOrchestratorAsync(flow, r, progressing: true);
+    }
+
+    private async Task<InternalCellDirectiveResponse> ReachDebugRoundCapSettleOrchestratorAsync(ContractFlow flow)
+    {
+        var r = await ReachDebugAsync(flow, DesktopDebugPolicy.Review);
+        return await DriveDebugToSettleOrchestratorAsync(flow, r, progressing: true);
+    }
+
+    private async Task<InternalCellDirectiveResponse> DriveCycleToSettleOrchestratorAsync(
+        ContractFlow flow, InternalCellDirectiveResponse r, bool progressing)
+    {
+        var reviewRound = 0;
+        for (var step = 0; step < 60 && StageOf(r) != DesktopCyclePolicy.SettleOrchestrator; step++)
+        {
+            var cur = StageOf(r)!;
+            if (cur == DesktopCyclePolicy.Review)
+            {
+                reviewRound++;
+                var issueId = progressing ? $"prog-{reviewRound}" : "example-1";
+                r = await NextOkAsync(r, cur, new StepReceipt
+                {
+                    Status = ReceiptStatus.NeedsRevision,
+                    ReviewApproved = false,
+                    ReviewIssues = new() { new ReviewIssueRef { Id = issueId, Severity = "major", Category = "plan" } },
+                });
+            }
+            else if (cur == DesktopCyclePolicy.Sync)
+            {
+                r = await NextOkAsync(r, cur, new StepReceipt { Status = ReceiptStatus.Succeeded, Changed = false });
+            }
+            else
+            {
+                r = await NextOkAsync(r, cur, ReportFor(flow, cur));
+            }
+        }
+        StageOf(r).Should().Be(DesktopCyclePolicy.SettleOrchestrator);
+        return r;
+    }
+
+    private async Task<InternalCellDirectiveResponse> DriveCodingToSettleOrchestratorAsync(
+        ContractFlow flow, InternalCellDirectiveResponse r, bool progressing)
+    {
+        for (var round = 0; round < 16 && StageOf(r) != DesktopCodingPolicy.SettleOrchestrator; round++)
+        {
+            var rej = flow.Steps.Single(s => s.Stage == DesktopCodingPolicy.SelfReview).Report.DeepClone().AsObject();
+            rej["review_approved"] = false;
+            rej["tests_passed"] = true;
+            var issueId = progressing ? $"prog-{round + 1}" : "example-1";
+            rej["review_issues"] = new JsonArray(new JsonObject
+            {
+                ["id"] = issueId,
+                ["severity"] = "major",
+                ["category"] = "plan",
+            });
+            rej["coding"]!.AsObject()["tests_total"] = 1;
+            rej["coding"]!.AsObject()["change_sha256"] = new string((char)('1' + (round % 9)), 64);
+            r = await NextOkAsync(r, DesktopCodingPolicy.SelfReview, ParseReceipt(rej));
+            if (StageOf(r) != DesktopCodingPolicy.Green) break;
+
+            var g = flow.Steps.Single(s => s.Stage == DesktopCodingPolicy.Green).Report.DeepClone().AsObject();
+            g["coding"]!.AsObject()["tests_total"] = 1;
+            g["coding"]!.AsObject()["change_sha256"] = new string("0123456789abcdef"[round % 16], 64);
+            r = await NextOkAsync(r, DesktopCodingPolicy.Green, ParseReceipt(g));
+
+            var v = flow.Steps.Single(s => s.Stage == DesktopCodingPolicy.Verify).Report.DeepClone().AsObject();
+            v["coding"]!.AsObject()["tests_total"] = 1;
+            r = await NextOkAsync(r, DesktopCodingPolicy.Verify, ParseReceipt(v));
+        }
+        StageOf(r).Should().Be(DesktopCodingPolicy.SettleOrchestrator);
+        return r;
+    }
+
+    private async Task<InternalCellDirectiveResponse> DriveDebugToSettleOrchestratorAsync(
+        ContractFlow flow, InternalCellDirectiveResponse r, bool progressing)
+    {
+        for (var round = 0; round < 16 && StageOf(r) != DesktopDebugPolicy.SettleOrchestrator; round++)
+        {
+            var issueId = progressing ? $"prog-{round + 1}" : "example-1";
+            r = await NextOkAsync(r, DesktopDebugPolicy.Review, new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                ReviewApproved = false,
+                ReviewIssues = new() { new ReviewIssueRef { Id = issueId, Severity = "major", Category = "correctness" } },
+            });
+            if (StageOf(r) != DesktopDebugPolicy.Fix) break;
+
+            var fixNode = flow.Steps.Single(s => s.Stage == DesktopDebugPolicy.Fix).Report.DeepClone().AsObject();
+            fixNode["documents"]!.AsArray()[0]!.AsObject()["sha256"] = new string("0123456789abcdef"[round % 16], 64);
+            r = await NextOkAsync(r, DesktopDebugPolicy.Fix, ParseReceipt(fixNode));
+            r = await NextOkAsync(r, DesktopDebugPolicy.Verify, ReportFor(flow, DesktopDebugPolicy.Verify));
+        }
+        StageOf(r).Should().Be(DesktopDebugPolicy.SettleOrchestrator);
+        return r;
+    }
+
+    private async Task<InternalAwaitHuman> FailUntilWaitAsync(
+        InternalCellDirectiveResponse r, string stageId, StepReceipt receipt)
+    {
+        for (var i = 0; i < 12; i++)
+        {
+            r = await NextOkAsync(r, stageId, receipt);
+            if (r.Decision is InternalCellDecision.AwaitHuman ah)
+                return ah.Wait;
+        }
+        throw new InvalidOperationException($"Stage '{stageId}' did not reach a wait.");
+    }
+
+    private async Task<InternalAwaitHuman> SameResultAfterRetryAsync(
+        InternalCellDirectiveResponse r, string stageId, StepReceipt receipt)
+    {
+        for (var i = 0; i < 12; i++)
+        {
+            r = await NextOkAsync(r, stageId, receipt);
+            if (r.Decision is InternalCellDecision.AwaitHuman ah)
+            {
+                r = await RespondOkAsync(r, ah.Wait.WaitId, "retry", answer: "Try again");
+                return ExpectWait(await NextOkAsync(r, stageId, receipt));
+            }
+        }
+        throw new InvalidOperationException($"Stage '{stageId}' did not reach same_result_after_answer.");
+    }
+
+    private async Task<InternalAwaitHuman> FailCycleUntilWaitAsync(
+        ContractFlow flow, InternalCellDirectiveResponse r, string targetStage, StepReceipt failure)
+    {
+        for (var i = 0; i < 40; i++)
+        {
+            if (r.Decision is InternalCellDecision.AwaitHuman ah)
+                return ah.Wait;
+            var cur = StageOf(r)!;
+            if (cur == targetStage)
+                r = await NextOkAsync(r, cur, failure);
+            else if (targetStage == DesktopCyclePolicy.Repair && cur == DesktopCyclePolicy.Verify)
+                r = await NextOkAsync(r, cur, new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = false, LintPassed = true });
+            else
+                r = await NextOkAsync(r, cur, ReportFor(flow, cur));
+        }
+        throw new InvalidOperationException($"desktop-issue-cycle '{targetStage}' did not reach a wait.");
+    }
+
+    private async Task<InternalAwaitHuman> SameResultCycleAsync(
+        ContractFlow flow, InternalCellDirectiveResponse r, string targetStage)
+    {
+        var failure = new StepReceipt { Status = ReceiptStatus.Failed };
+        for (var i = 0; i < 40; i++)
+        {
+            if (r.Decision is InternalCellDecision.AwaitHuman ah)
+            {
+                r = await RespondOkAsync(r, ah.Wait.WaitId, "retry", answer: "Try again");
+                for (var j = 0; j < 10; j++)
+                {
+                    if (r.Decision is InternalCellDecision.AwaitHuman same)
+                        return same.Wait;
+                    var curAfter = StageOf(r)!;
+                    r = curAfter == targetStage
+                        ? await NextOkAsync(r, curAfter, failure)
+                        : targetStage == DesktopCyclePolicy.Repair && curAfter == DesktopCyclePolicy.Verify
+                            ? await NextOkAsync(r, curAfter, new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = false, LintPassed = true })
+                            : await NextOkAsync(r, curAfter, ReportFor(flow, curAfter));
+                }
+                break;
+            }
+            var cur = StageOf(r)!;
+            r = cur == targetStage
+                ? await NextOkAsync(r, cur, failure)
+                : targetStage == DesktopCyclePolicy.Repair && cur == DesktopCyclePolicy.Verify
+                    ? await NextOkAsync(r, cur, new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = false, LintPassed = true })
+                    : await NextOkAsync(r, cur, ReportFor(flow, cur));
+        }
+        throw new InvalidOperationException($"desktop-issue-cycle '{targetStage}' did not reach same_result_after_answer.");
+    }
+
+    private async Task<InternalAwaitHuman> FailCodingStageUntilWaitAsync(
+        ContractFlow flow, InternalCellDirectiveResponse r, string targetStage)
+    {
+        var missingEvidence = targetStage == DesktopCodingPolicy.Verify
+            ? new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true }
+            : new StepReceipt { Status = ReceiptStatus.Succeeded };
+        for (var i = 0; i < 40; i++)
+        {
+            if (r.Decision is InternalCellDecision.AwaitHuman ah)
+                return ah.Wait;
+            var cur = StageOf(r)!;
+            r = cur == targetStage
+                ? await NextOkAsync(r, cur, missingEvidence)
+                : await NextOkAsync(r, cur, ReportFor(flow, cur));
+        }
+        throw new InvalidOperationException($"desktop-coding '{targetStage}' did not reach retries_exhausted.");
+    }
+
+    private async Task<InternalAwaitHuman> SameResultCodingStageAsync(
+        ContractFlow flow, InternalCellDirectiveResponse r, string targetStage)
+    {
+        var missingEvidence = targetStage == DesktopCodingPolicy.Verify
+            ? new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true }
+            : new StepReceipt { Status = ReceiptStatus.Succeeded };
+        for (var i = 0; i < 40; i++)
+        {
+            if (r.Decision is InternalCellDecision.AwaitHuman ah)
+            {
+                r = await RespondOkAsync(r, ah.Wait.WaitId, "retry", answer: "Try again");
+                for (var j = 0; j < 10; j++)
+                {
+                    if (r.Decision is InternalCellDecision.AwaitHuman same)
+                        return same.Wait;
+                    var curAfter = StageOf(r)!;
+                    r = curAfter == targetStage
+                        ? await NextOkAsync(r, curAfter, missingEvidence)
+                        : await NextOkAsync(r, curAfter, ReportFor(flow, curAfter));
+                }
+                break;
+            }
+            var cur = StageOf(r)!;
+            r = cur == targetStage
+                ? await NextOkAsync(r, cur, missingEvidence)
+                : await NextOkAsync(r, cur, ReportFor(flow, cur));
+        }
+        throw new InvalidOperationException($"desktop-coding '{targetStage}' did not reach same_result_after_answer.");
+    }
+
+    private async Task RunCodingChildToCompleteAsync(InternalChildSpawn child, InternalCellDirectiveResponse parent)
+    {
+        var codingFlow = FlowOf(DesktopCodingPolicy.WorkflowId);
+        var c = ChildDirective(child, parent);
+        foreach (var st in new[]
+        {
+            DesktopCodingPolicy.Design, DesktopCodingPolicy.Red, DesktopCodingPolicy.Green,
+            DesktopCodingPolicy.Refactor, DesktopCodingPolicy.Verify, DesktopCodingPolicy.SelfReview,
+        })
+        {
+            c = await NextOkAsync(c, st, ReportFor(codingFlow, st));
+        }
+        c.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
+    private async Task<InternalCellDirectiveResponse> FanInAsync(
+        InternalCellDirectiveResponse parent, InternalChildSpawn child, ChildOutcome outcome, StepReceipt receipt)
+    {
+        var result = await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "contract",
+            Caller = Caller(),
+            ElsaInstanceId = parent.ElsaInstanceId,
+            BookmarkToken = parent.BookmarkToken,
+            StepSeq = 2,
+            StageId = DesktopCyclePolicy.Implement,
+            Receipt = receipt,
+            Children = new() { new InternalChildResult { ElsaInstanceId = child.ElsaInstanceId, Outcome = outcome } },
+        }, default));
+        result.Ok.Should().BeTrue($"fan-in failed: {result.StatusCode} {result.Error}");
+        return result.Value!;
+    }
+
+    private static InternalCellDirectiveResponse ChildDirective(InternalChildSpawn child, InternalCellDirectiveResponse parent) => new()
+    {
+        ElsaInstanceId = child.ElsaInstanceId,
+        BookmarkToken = child.BookmarkToken,
+        WorkflowVersion = parent.WorkflowVersion,
+        PackVersion = parent.PackVersion,
+        Decision = new InternalCellDecision.Execute(child.Step),
+        RunContext = parent.RunContext,
+    };
+
+    private static InternalAwaitHuman ExpectWait(InternalCellDirectiveResponse response)
+        => response.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
     // ── Bridge & JSON helpers ───────────────────────────────────────────
 
     private async Task<InternalCellDirectiveResponse> StartAsync(
-        string workflowId,
+        ContractFlow flow,
         List<string>? labels = null,
-        string protocol = "v2")
+        string? protocol = null,
+        IReadOnlyList<string>? capabilitiesOverride = null)
     {
-        var capabilities = DeclaredCapabilitiesByFlow[workflowId];
+        var proto = protocol ?? flow.Steps[0].Protocol;
+        var capabilities = (capabilitiesOverride ?? flow.Capabilities).ToList();
         var seq = Interlocked.Increment(ref _runSeq);
         var request = new InternalCellStartRequest
         {
             RunId = $"contract-{seq}",
             Caller = Caller(),
-            WorkflowId = workflowId,
+            WorkflowId = flow.Flow,
             Issue = new IssueContext
             {
                 Title = "Contract step test task",
                 Summary = "Exercise step contract through the bridge.",
                 Labels = labels ?? new List<string>(),
             },
-            ProtocolVersion = protocol,
+            ProtocolVersion = proto,
             RunContext = new RunContext
             {
                 DeviceId = "dev-contract",
@@ -1575,11 +2429,18 @@ public class DesktopStepContractTests
                 ProjectId = "prj-contract",
                 Origin = RunOrigin.Chat,
             },
-            Capabilities = capabilities.ToList(),
+            Capabilities = capabilities,
         };
         var result = await Bridge(b => b.StartAsync(request, default));
-        result.Ok.Should().BeTrue($"start '{workflowId}' failed: {result.StatusCode} {result.Error}");
+        result.Ok.Should().BeTrue($"start '{flow.Flow}' failed: {result.StatusCode} {result.Error}");
         return result.Value!;
+    }
+
+    private async Task<Elsa.Workflows.State.WorkflowState> StoredStateAsync(string instanceId)
+    {
+        using var scope = _provider.CreateScope();
+        var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+        return await client.ExportStateAsync();
     }
 
     private Task<BrainCellResult<InternalCellDirectiveResponse>> SubmitReceiptAsync(

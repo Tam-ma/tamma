@@ -64,4 +64,6 @@ or a missing tool; it is not absent. The gateway passes both on unchanged and re
 at commit `2939be36249f064fb586f56a0b7d8917556d70d2`, unchanged. It lists per desktop flow the capabilities the client
 declares, per step the stage, protocol, role, calls, `reads_stages`, a complete receipt (`report`), and JSON pointers
 (`needs`) for the parts required for the step to count as done, and per flow the questions (`stages`, `kind`,
-`reason_code`, `choices` in order). `DesktopStepContractTests` checks the flows against it and pins its SHA-256.
+`reason_code`, `choices` in order). `DesktopStepContractTests` checks the built-in desktop flows against it through the
+real bridge with sample workflow definitions and pins its SHA-256. The `research` entry is a catalog flow (not built
+into this engine) and is outside the scope of `DesktopStepContractTests`.
