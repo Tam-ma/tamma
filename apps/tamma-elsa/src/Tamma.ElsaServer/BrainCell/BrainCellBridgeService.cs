@@ -409,14 +409,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // Unwrap DistributedLockingWorkflowRuntime: the bridge explicitly acquires
         // `workflow-instance:{id}` around every mutating operation and executes against the raw
         // runtime directly, so no ambient/AsyncLocal re-entrancy state is ever needed or leaked
-        // into DelayFor timers scheduled during a run.
-        _runtime = runtime is DistributedLockingWorkflowRuntime wrapped ? wrapped.Inner : runtime;
+        // into DelayFor timers scheduled during a run. Inherit the decorator's lock providers
+        // so the bridge and DelayFor timers always serialize on the exact same lock.
+        var wrappedRuntime = runtime as DistributedLockingWorkflowRuntime;
+        _runtime = wrappedRuntime is not null ? wrappedRuntime.Inner : runtime;
         _bookmarks = bookmarks;
         _instances = instances;
         _options = options;
-        _locks = locks;
+        _locks = wrappedRuntime?.LocalLocks ?? locks;
         _logger = logger;
-        _distributedLocks = distributedLocks;
+        _distributedLocks = wrappedRuntime is not null ? wrappedRuntime.DistributedLocks : distributedLocks;
         _lockTimeout = lockingOptions?.Value.LockAcquisitionTimeout is { } t && t > TimeSpan.Zero
             ? t
             : runtime is DistributedLockingWorkflowRuntime w

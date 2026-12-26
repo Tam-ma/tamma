@@ -580,9 +580,9 @@ public sealed class DesktopCellRetentionService(
         var key = WorkflowInstanceLock.KeyForInstance(instanceId);
         IAsyncDisposable lockHandle;
         var handleLost = CancellationToken.None;
-        if (distributed is not null)
+        if (WorkflowInstanceLock.IsEffectiveDistributedLock(distributed))
         {
-            var distHandle = await distributed.AcquireLockAsync(key, wait, ct).ConfigureAwait(false);
+            var distHandle = await distributed!.AcquireLockAsync(key, wait, ct).ConfigureAwait(false);
             lockHandle = distHandle;
             handleLost = distHandle.HandleLostToken;
         }

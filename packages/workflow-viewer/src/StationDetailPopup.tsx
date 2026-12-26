@@ -212,7 +212,7 @@ function OverviewTab({
       )}
 
       {node.subWorkflowId && (
-        <Section title="Sub-workflow">
+        <Section title="The flow it opens">
           <div className="twv-subwf">
             <SubWorkflowPill
               workflowId={node.subWorkflowId}
