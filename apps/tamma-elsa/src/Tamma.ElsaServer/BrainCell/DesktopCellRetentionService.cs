@@ -515,8 +515,15 @@ public sealed class DesktopCellRetentionService(
             if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
-            return await manager.BulkDeleteAsync(
+            var deleted = await manager.BulkDeleteAsync(
                 new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, effectiveCt).ConfigureAwait(false);
+            if (claimFence is not null)
+            {
+                foreach (var h in held)
+                    if (h.Lease is { } l)
+                        await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
+            }
+            return deleted;
         }
         catch (TimeoutException)
         {
@@ -611,7 +618,8 @@ public sealed class DesktopCellRetentionService(
                 if (acq is not null)
                 {
                     lease = new RunClaimLease(
-                        instanceId, acq.Generation, handleLost, claimFence, acq.PreviousClaimedBookmarkId);
+                        instanceId, acq.Generation, handleLost, claimFence,
+                        acq.PreviousClaimedBookmarkId, acq.PreviousClaimedInputJson);
                 }
             }
 

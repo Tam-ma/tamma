@@ -460,13 +460,23 @@ public class BrainCellResumeAfterKillTests
         var instanceKey = WorkflowInstanceLock.KeyForInstance(wait.ElsaInstanceId);
         lockProvider.AcquireCount(instanceKey).Should().Be(1, "NextStepAsync acquired the lock once");
 
-        // Delete the human-wait bookmark row (simulating an earlier new-cell kill after fenced claim).
+        // Simulate an earlier new-cell kill right after atomically claiming the human-wait bookmark + storing "approve".
         using (var scope = sp.CreateScope())
         {
+            var bmStore = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
             var prevClaim = (await fence.AcquireAsync(wait.ElsaInstanceId, createIfMissing: false, default))!;
-            await fence.RecordBookmarkClaimAsync(wait.ElsaInstanceId, prevClaim.Generation, wait.BookmarkToken, default);
-            await scope.ServiceProvider.GetRequiredService<IBookmarkStore>()
-                .DeleteAsync(new BookmarkFilter { BookmarkId = wait.BookmarkToken });
+            var approveJson = JsonSerializer.Serialize(new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                [DesktopStepMailbox.InputHumanAnsweredBy] = "user",
+                [DesktopStepMailbox.InputHumanChoice] = "approve",
+                [DesktopStepMailbox.InputHumanWaitId] = humanWait.WaitId,
+            });
+            var claimed = await fence.TryClaimBookmarkAsync(
+                wait.ElsaInstanceId, prevClaim.Generation, wait.BookmarkToken, approveJson,
+                allowUnclaimedRecovery: false,
+                deleteBookmarkFallback: async t => await bmStore.DeleteAsync(new BookmarkFilter { BookmarkId = wait.BookmarkToken }, t) > 0,
+                default);
+            claimed.Outcome.Should().Be(BookmarkClaimOutcome.ClaimedFresh);
         }
 
         // Hold lock #2 (RespondAsync) until lock contender #3 (the real DelayFor timer!) arrives!
@@ -569,10 +579,20 @@ public class BrainCellResumeAfterKillTests
         var instanceKey = WorkflowInstanceLock.KeyForInstance(wait.ElsaInstanceId);
         using (var scope = sp.CreateScope())
         {
+            var bmStore = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
             var prevClaim = (await fence.AcquireAsync(wait.ElsaInstanceId, createIfMissing: false, default))!;
-            await fence.RecordBookmarkClaimAsync(wait.ElsaInstanceId, prevClaim.Generation, wait.BookmarkToken, default);
-            await scope.ServiceProvider.GetRequiredService<IBookmarkStore>()
-                .DeleteAsync(new BookmarkFilter { BookmarkId = wait.BookmarkToken });
+            var approveJson = JsonSerializer.Serialize(new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                [DesktopStepMailbox.InputHumanAnsweredBy] = "user",
+                [DesktopStepMailbox.InputHumanChoice] = "approve",
+                [DesktopStepMailbox.InputHumanWaitId] = humanWait.WaitId,
+            });
+            var claimed = await fence.TryClaimBookmarkAsync(
+                wait.ElsaInstanceId, prevClaim.Generation, wait.BookmarkToken, approveJson,
+                allowUnclaimedRecovery: false,
+                deleteBookmarkFallback: async t => await bmStore.DeleteAsync(new BookmarkFilter { BookmarkId = wait.BookmarkToken }, t) > 0,
+                default);
+            claimed.Outcome.Should().Be(BookmarkClaimOutcome.ClaimedFresh);
         }
 
         // Let the DelayFor timer take lock #2 first, pause it until RespondAsync arrives as contender #3!
@@ -1240,10 +1260,18 @@ public class BrainCellResumeAfterKillTests
                 "when ResumeUnclaimed is off, nothing on the unclaimed run may be modified or pruned");
 
         // A claim recorded by a NEW cell resumes immediately even when ResumeUnclaimed is OFF!
-        var acq = (await fence.AcquireAsync(first.ElsaInstanceId, createIfMissing: false, default))!;
-        await fence.RecordBookmarkClaimAsync(first.ElsaInstanceId, acq.Generation, first.BookmarkToken, default);
-        var resumedFenced = await cellOff.Bridge(b => b.NextStepAsync(NextReq(first, "first"), default));
+        var fencedRun = await StartAsync(cellOff, "plan");
+        using (var scope = cellOff.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("kill right after claim");
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(NextReq(fencedRun, "first"), default))
+                .Should().ThrowAsync<OperationCanceledException>();
+        }
+        fence.HasStoredInput(fencedRun.ElsaInstanceId).Should().BeTrue();
+        var resumedFenced = await cellOff.Bridge(b => b.NextStepAsync(NextReq(fencedRun, "first"), default));
         resumedFenced.Ok.Should().BeTrue($"fenced claim must resume immediately with switch off: {resumedFenced.StatusCode} {resumedFenced.Error}");
+        fence.HasStoredInput(fencedRun.ElsaInstanceId).Should().BeFalse("stored input must be cleared once next state is saved");
 
         // With ResumeUnclaimed ON: a run stuck before the fix (no claim row at all) IS freed!
         await using var cellOn = await CreateCellAsync(resumeUnclaimed: true);
@@ -1427,20 +1455,69 @@ public class BrainCellResumeAfterKillTests
         }
     }
 
-    // ── (12) Round 4 Point 2: content-based deterministic event IDs ─────
+    // ── (12) Round 5 Point 1: first accepted answer counts, stored with claim ──
 
     [Test]
-    public async Task Approve_killed_before_state_save_then_decline_leaves_both_events_and_decline_counts()
+    public async Task Approve_killed_after_claim_then_decline_runs_approve_and_rejects_decline_with_409()
     {
         var capture = new EventCaptureHandler();
-        var abortNextBookmarkSave = false;
+        var fence = new InMemoryRunClaimFence();
         await using var cell = await CreateCellAsync(
             pool: CellPool.Saas,
             eventApi: capture,
             resumeUnclaimed: false,
+            change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+        var s0 = await StartAsync(cell, "plan", CellPool.Saas);
+        var wait = await cell.NextAsync(s0, "first", Done());
+        wait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
+
+        // Approve claims the bookmark and stores the answer in the claim row, then dies right after claim.
+        using (var scope = cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("simulated kill right after claim");
+            await FluentActions.Awaiting(() => bridge.RespondAsync(AnswerReq(wait, "approve", CellPool.Saas), default))
+                .Should().ThrowAsync<OperationCanceledException>();
+        }
+        (await BookmarksOfAsync(cell, wait.ElsaInstanceId)).Select(b => b.Id).Should().NotContain(wait.BookmarkToken);
+        fence.HasStoredInput(wait.ElsaInstanceId).Should().BeTrue();
+
+        // A differing answer ("decline") arrives: the stored "approve" MUST execute and advance the run
+        // to stage "second", while "decline" is NOT reported as accepted (returns 409 not_awaiting_human).
+        var declined = await cell.Bridge(b => b.RespondAsync(AnswerReq(wait, "decline", CellPool.Saas), default));
+        (declined.Ok, declined.StatusCode, declined.Error).Should().Be((false, 409, "not_awaiting_human"));
+
+        fence.HasStoredInput(wait.ElsaInstanceId).Should().BeFalse("stored input must be cleared once next state is saved");
+
+        // Verify the run moved to Execute("second") (approve took effect!) and only "approve" was emitted.
+        var continued = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "run-914",
+            ElsaInstanceId = wait.ElsaInstanceId,
+            Caller = Caller(CellPool.Saas),
+        }, default));
+        continued.Ok.Should().BeTrue($"{continued.StatusCode} {continued.Error}");
+        continued.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+            .Which.Step.StageId.Should().Be("second");
+
+        var resumedEvents = capture.Events.Where(e => e.Type == "BRAIN.RUN.RESUMED").ToList();
+        resumedEvents.Should().ContainSingle("only the first accepted answer (approve) may run and emit");
+        resumedEvents[0].RawJson.Should().Contain("\"approve\"");
+        resumedEvents[0].RawJson.Should().NotContain("\"decline\"");
+    }
+
+    [Test]
+    public async Task Managed_exception_after_claim_restores_bookmark_and_clears_claim_input()
+    {
+        var fence = new InMemoryRunClaimFence();
+        var failNextBookmarkSave = false;
+        await using var cell = await CreateCellAsync(
+            pool: CellPool.Saas,
+            resumeUnclaimed: false,
             change: services =>
             {
-                services.AddSingleton<IRunClaimFence>(new InMemoryRunClaimFence());
+                services.AddSingleton<IRunClaimFence>(fence);
                 var bmDesc = services.Last(d => d.ServiceType == typeof(IBookmarkStore));
                 services.Remove(bmDesc);
                 services.Add(new ServiceDescriptor(
@@ -1450,7 +1527,8 @@ public class BrainCellResumeAfterKillTests
                         var inner = bmDesc.ImplementationFactory is not null
                             ? (IBookmarkStore)bmDesc.ImplementationFactory(sp)
                             : (IBookmarkStore)ActivatorUtilities.CreateInstance(sp, bmDesc.ImplementationType!);
-                        return new AbortOnBookmarkSaveStore(inner, () => abortNextBookmarkSave);
+                        return new AbortOnBookmarkSaveStore(inner, () => failNextBookmarkSave,
+                            () => new InvalidOperationException("transient bookmark store error"));
                     },
                     bmDesc.Lifetime));
             });
@@ -1459,74 +1537,103 @@ public class BrainCellResumeAfterKillTests
         var wait = await cell.NextAsync(s0, "first", Done());
         wait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
 
-        // Snapshot committed WorkflowState before the simulated pre-save kill so we can restore
-        // what PostgreSQL rolls back on SIGKILL (MemoryWorkflowInstanceStore mutates in place).
-        string preKillStateJson;
+        // Snapshot committed WorkflowState before the managed exception (MemoryWorkflowInstanceStore mutates in place).
+        string preFailStateJson;
         using (var scope = cell.Services.CreateScope())
         {
             var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
                 .FindAsync(new WorkflowInstanceFilter { Id = wait.ElsaInstanceId }))!;
-            preKillStateJson = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Serialize(inst.WorkflowState);
+            preFailStateJson = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Serialize(inst.WorkflowState);
         }
 
-        // Approve, then simulate process kill BEFORE WorkflowState commits (after activity ran and drained its event).
-        abortNextBookmarkSave = true;
+        // Trigger a managed exception after claim while generation is still ours:
+        // bookmark row MUST be restored and claim input MUST be cleared!
+        failNextBookmarkSave = true;
         await FluentActions.Awaiting(() => cell.Bridge(b => b.RespondAsync(AnswerReq(wait, "approve", CellPool.Saas), default)))
-            .Should().ThrowAsync<OperationCanceledException>();
-        abortNextBookmarkSave = false;
+            .Should().ThrowAsync<InvalidOperationException>();
+        failNextBookmarkSave = false;
 
-        // Model DB transaction rollback + missing bookmark row left by the pre-save kill.
+        (await BookmarksOfAsync(cell, wait.ElsaInstanceId)).Select(b => b.Id).Should().Contain(wait.BookmarkToken,
+            "managed exception while generation is still ours must restore the bookmark row");
+        fence.HasStoredInput(wait.ElsaInstanceId).Should().BeFalse(
+            "managed exception while generation is still ours must clear the stored claim input");
+
+        // Restore in-memory WorkflowState (modeling DB rollback) and verify a different answer ("decline") now succeeds!
         using (var scope = cell.Services.CreateScope())
         {
             var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
             var inst = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = wait.ElsaInstanceId }))!;
-            inst.WorkflowState = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Deserialize(preKillStateJson);
+            inst.WorkflowState = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Deserialize(preFailStateJson);
             await instStore.SaveAsync(inst);
-            await scope.ServiceProvider.GetRequiredService<IBookmarkStore>()
-                .DeleteAsync(new BookmarkFilter { BookmarkId = wait.BookmarkToken });
         }
-
-        var afterKillResumed = capture.Events.Where(e => e.Type == "BRAIN.RUN.RESUMED").ToList();
-        afterKillResumed.Should().ContainSingle("uncommitted approve drained its event as on main");
-        afterKillResumed[0].RawJson.Should().Contain("\"approve\"");
-
-        // Person now declines instead: must succeed immediately, decline takes effect (ends run instead of
-        // advancing to "second"), and both events carry distinct deterministic IDs in order (last one counts).
         var declined = await cell.Bridge(b => b.RespondAsync(AnswerReq(wait, "decline", CellPool.Saas), default));
-        declined.Ok.Should().BeTrue($"decline after killed approve failed: {declined.StatusCode} {declined.Error}");
-        declined.Value!.Decision.Should().NotBeOfType<InternalCellDecision.Execute>(
-            "decline must end the run rather than advancing to the next stage");
+        declined.Ok.Should().BeTrue($"decline after rolled-back managed failure must succeed: {declined.StatusCode} {declined.Error}");
+        declined.Value!.Decision.Should().NotBeOfType<InternalCellDecision.Execute>();
+    }
+
+    // ── (12b) Round 5 Point 2: refusal changes nothing (children untouched) ──
+
+    [Test]
+    public async Task Refusal_changes_nothing_before_closing_children_and_child_refusal_does_not_cancel_child()
+    {
+        var fence = new InMemoryRunClaimFence();
+        await using var cell = await CreateCellAsync(
+            resumeUnclaimed: false,
+            change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+        // Case A: parent's AwaitChildren bookmark missing with no stored claim ->
+        // expiry must refuse with 409 bookmark_claimed BEFORE closing any children!
+        var startA = await StartAsync(cell, "outer");
+        var spawnedA = await cell.NextAsync(startA, "start", Done());
+        var childA = spawnedA.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+            .Subject.Body.Children.Single();
+        await DeleteBookmarkRowAsync(cell, spawnedA.BookmarkToken);
+
+        var refusedParent = await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-914",
+            Caller = Caller(Pool),
+            ElsaInstanceId = spawnedA.ElsaInstanceId,
+            BookmarkToken = spawnedA.BookmarkToken,
+            ResumeState = ResumeState.Interrupted,
+            Expired = true,
+        }, default));
+        (refusedParent.Ok, refusedParent.StatusCode, refusedParent.Error).Should().Be((false, 409, "bookmark_claimed"));
+
         using (var scope = cell.Services.CreateScope())
         {
-            var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
-                .FindAsync(new WorkflowInstanceFilter { Id = wait.ElsaInstanceId }))!;
-            inst.Status.Should().Be(WorkflowStatus.Finished);
+            var childInst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = childA.ElsaInstanceId }))!;
+            childInst.Status.Should().Be(WorkflowStatus.Running, "refused parent expiry must not close or cancel children");
+            childInst.SubStatus.Should().Be(WorkflowSubStatus.Suspended);
         }
 
-        var resumedEvents = capture.Events.Where(e => e.Type == "BRAIN.RUN.RESUMED").ToList();
-        resumedEvents.Should().HaveCount(2);
-        resumedEvents[0].RawJson.Should().Contain("\"approve\"");
-        resumedEvents[1].RawJson.Should().Contain("\"decline\"");
-        resumedEvents[0].Id.Should().NotBe(resumedEvents[1].Id,
-            "decline must get a distinct deterministic ID from approve so the store never drops the effective answer");
+        // Case B: parent bookmark intact, CHILD's Execute bookmark missing with no stored claim ->
+        // CloseExpiredChildrenAsync must pass 409 bookmark_claimed up and NOT cancel the child!
+        var startB = await StartAsync(cell, "outer");
+        var spawnedB = await cell.NextAsync(startB, "start", Done());
+        var childB = spawnedB.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+            .Subject.Body.Children.Single();
+        await DeleteBookmarkRowAsync(cell, childB.BookmarkToken);
 
-        // Verify EventRepository stores both in order and still drops an exact duplicate of either.
-        var tenantId = Guid.NewGuid();
-        var dbOpts = new DbContextOptionsBuilder<TenantDbContext>().UseInMemoryDatabase("tamma-app-dec-" + Guid.NewGuid().ToString("N")).Options;
-        var factory = new Mock<ITenantDbContextFactory>();
-        factory.Setup(f => f.CreateAsync(tenantId, It.IsAny<CancellationToken>()))
-            .Returns(() => new ValueTask<TenantDbContext>(new TenantDbContext(dbOpts)));
-        var tc = new Mock<ITenantContext>();
-        tc.SetupGet(x => x.TenantId).Returns(tenantId);
-        var repo = new EventRepository(factory.Object, tc.Object);
+        var refusedChild = await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-914",
+            Caller = Caller(Pool),
+            ElsaInstanceId = spawnedB.ElsaInstanceId,
+            BookmarkToken = spawnedB.BookmarkToken,
+            ResumeState = ResumeState.Interrupted,
+            Expired = true,
+        }, default));
+        (refusedChild.Ok, refusedChild.StatusCode, refusedChild.Error).Should().Be((false, 409, "bookmark_claimed"));
 
-        await repo.AppendAsync(new DomainEvent { Id = resumedEvents[0].Id, TenantId = tenantId, Type = resumedEvents[0].Type, Data = resumedEvents[0].RawJson, Tags = "{}", Metadata = "{}" });
-        await repo.AppendAsync(new DomainEvent { Id = resumedEvents[0].Id, TenantId = tenantId, Type = resumedEvents[0].Type, Data = resumedEvents[0].RawJson, Tags = "{}", Metadata = "{}" });
-        await repo.AppendAsync(new DomainEvent { Id = resumedEvents[1].Id, TenantId = tenantId, Type = resumedEvents[1].Type, Data = resumedEvents[1].RawJson, Tags = "{}", Metadata = "{}" });
-
-        await using var verifyDb = new TenantDbContext(dbOpts);
-        var stored = await verifyDb.DomainEvents.OrderBy(e => e.SequenceNumber).ToListAsync();
-        stored.Select(e => e.Id).Should().Equal(resumedEvents[0].Id, resumedEvents[1].Id);
+        using (var scope = cell.Services.CreateScope())
+        {
+            var childInst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = childB.ElsaInstanceId }))!;
+            childInst.Status.Should().Be(WorkflowStatus.Running, "refused child resume must not fall through to CancelAsync");
+            childInst.SubStatus.Should().Be(WorkflowSubStatus.Suspended);
+        }
     }
 
     // ── (13) Round 3 Point 6: delay repair retries after scheduler failure ──
@@ -1852,17 +1959,20 @@ public class BrainCellResumeAfterKillTests
         public void Advance(TimeSpan delta) => _now = _now.Add(delta);
     }
 
-    private sealed class AbortOnBookmarkSaveStore(IBookmarkStore inner, Func<bool> shouldAbort) : IBookmarkStore
+    private sealed class AbortOnBookmarkSaveStore(
+        IBookmarkStore inner, Func<bool> shouldAbort, Func<Exception>? exceptionFactory = null) : IBookmarkStore
     {
         public ValueTask SaveAsync(StoredBookmark record, CancellationToken cancellationToken = default)
         {
-            if (shouldAbort()) throw new OperationCanceledException("simulated kill before WorkflowState save");
+            if (shouldAbort())
+                throw exceptionFactory?.Invoke() ?? new OperationCanceledException("simulated kill before WorkflowState save");
             return inner.SaveAsync(record, cancellationToken);
         }
 
         public ValueTask SaveManyAsync(IEnumerable<StoredBookmark> records, CancellationToken cancellationToken = default)
         {
-            if (shouldAbort()) throw new OperationCanceledException("simulated kill before WorkflowState save");
+            if (shouldAbort())
+                throw exceptionFactory?.Invoke() ?? new OperationCanceledException("simulated kill before WorkflowState save");
             return inner.SaveManyAsync(records, cancellationToken);
         }
 

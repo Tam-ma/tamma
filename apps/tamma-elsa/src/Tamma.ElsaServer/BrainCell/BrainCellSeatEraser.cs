@@ -157,7 +157,14 @@ public sealed class BrainCellSeatEraser(
             if (ids.Count == 0) return 0;
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
-            return await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = ids }, effectiveCt).ConfigureAwait(false);
+            var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = ids }, effectiveCt).ConfigureAwait(false);
+            if (claimFence is not null)
+            {
+                foreach (var h in held)
+                    if (h.Lease is { } l)
+                        await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
+            }
+            return deleted;
         }
         catch (TimeoutException)
         {

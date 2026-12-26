@@ -118,7 +118,8 @@ public static class WorkflowInstanceLock
                         acquisition.Generation,
                         handleLost,
                         claimFence,
-                        acquisition.PreviousClaimedBookmarkId));
+                        acquisition.PreviousClaimedBookmarkId,
+                        acquisition.PreviousClaimedInputJson));
                 }
             }
 

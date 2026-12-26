@@ -45,14 +45,18 @@ namespace Tamma.Activities.Tests.BrainCell;
 /// is set; in CI run by the dedicated PostgreSQL 16 job where skipped tests fail the job).
 /// Covers:
 /// (1) Claim-fence schema creation in <c>"Elsa"</c> under a restricted role with NO rights on <c>public</c>
-///     in its own throwaway database, read-only claim-table rejection, fail-closed health check, and two-process startup;
+///     in its own throwaway database, read-only claim-table rejection, fail-closed health check, and two-process startup (isolated DB);
 /// (2) <c>pg_terminate_backend</c> lock loss + transactional <c>FOR UPDATE</c> claim fencing across
 ///     state, bookmarks (save + delete), child runs, and remote events;
 /// (3) Real <c>SIGKILL</c> after coded fan-out child creation before parent save;
 /// (4) <see cref="BrainCellSeatEraser"/> &amp; retention claim fencing (including live claim bump before delete),
-///     7-day tombstones, pruning, and unknown-id non-creation;
-/// (5) Real <c>SIGKILL</c> pre-save approve -&gt; decline (decline takes effect, both events stored in order);
-/// (6) Missing <c>Elsa.Delay</c> timeout bookmark repair on PostgreSQL.
+///     direct DB verification after each attempt, 7-day tombstones, pruning, and unknown-id non-creation;
+/// (5) Parameterized 6-case real <c>SIGKILL</c> proof (before-claim, after-claim, before-save × step &amp; answer)
+///     with an unkeyed external PostgreSQL effect table and second worker takeover;
+/// (6) Pre-fix stuck run (switch off = untouched, switch on = freed) for step &amp; answer;
+/// (7) Real <c>SIGKILL</c> approve-after-claim -&gt; decline (approve counts, decline refused with 409, 1 effect);
+/// (8) Two concurrent OS workers sending the same request simultaneously (1 effect);
+/// (9) Missing <c>Elsa.Delay</c> timeout bookmark repair on PostgreSQL.
 /// </summary>
 [TestFixture]
 [Category("Postgres")]
@@ -106,7 +110,9 @@ public class BrainCellPostgresTests
         HttpMessageHandler? eventHandler = null,
         Action<IServiceCollection>? customize = null,
         IInterceptor? extraSaveInterceptor = null,
-        BrainFlowFile[]? extraCatalogFlows = null)
+        BrainFlowFile[]? extraCatalogFlows = null,
+        bool resumeUnclaimed = false,
+        bool recordEffects = false)
     {
         IServiceCollection services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
@@ -213,7 +219,13 @@ public class BrainCellPostgresTests
             Key = new byte[32],
             PackVersion = "tamma-elsa@pg-test",
             EnableFullV3 = true,
+            ResumeUnclaimed = resumeUnclaimed,
         });
+        if (recordEffects)
+        {
+            services.AddNotificationHandler<EffectRecorderHandler, Elsa.Workflows.Notifications.ActivityExecuted>(
+                _ => new EffectRecorderHandler(connStr));
+        }
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
@@ -296,7 +308,7 @@ public class BrainCellPostgresTests
                 await ExecAsync(isoAdmin, $"GRANT CONNECT ON DATABASE \"{isolatedDbName}\" TO {elsaOnlyRole}, {noDdlRole};");
                 await ExecAsync(isoAdmin, $"REVOKE ALL ON SCHEMA public FROM {elsaOnlyRole}, {noDdlRole};");
                 await ExecAsync(isoAdmin, $"GRANT USAGE, CREATE ON SCHEMA \"Elsa\" TO {elsaOnlyRole};");
-                await ExecAsync(isoAdmin, $"GRANT SELECT ON ALL TABLES IN SCHEMA \"Elsa\" TO {elsaOnlyRole};");
+                await ExecAsync(isoAdmin, $"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA \"Elsa\" TO {elsaOnlyRole};");
                 await ExecAsync(isoAdmin, $"GRANT USAGE ON SCHEMA \"Elsa\" TO {noDdlRole};");
                 await ExecAsync(isoAdmin, $"REVOKE CREATE ON SCHEMA \"Elsa\" FROM {noDdlRole};");
             }
@@ -335,7 +347,11 @@ public class BrainCellPostgresTests
 
             var acq = (await elsaOnlyFence.AcquireAsync("role-test-inst", createIfMissing: true, CancellationToken.None))!;
             acq.Generation.Should().Be(1);
-            await elsaOnlyFence.RecordBookmarkClaimAsync("role-test-inst", acq.Generation, "bm-1", CancellationToken.None);
+            var claimRes = await elsaOnlyFence.TryClaimBookmarkAsync(
+                "role-test-inst", acq.Generation, "bm-1", "{\"ok\":\"1\"}",
+                allowUnclaimedRecovery: true, deleteBookmarkFallback: null, CancellationToken.None);
+            claimRes.Outcome.Should().Be(BookmarkClaimOutcome.ClaimedUnclaimedRecovery);
+            await elsaOnlyFence.ClearBookmarkClaimAsync("role-test-inst", acq.Generation, CancellationToken.None);
             (await elsaOnlyFence.IsCurrentAsync("role-test-inst", acq.Generation, CancellationToken.None)).Should().BeTrue();
 
             // 3. Read-only role (SELECT only on existing claim table) MUST NOT count as ready!
@@ -382,29 +398,26 @@ public class BrainCellPostgresTests
 
     // ── (2) Two OS processes starting simultaneously ────────────────────
 
+    // ── (2) Two OS processes starting simultaneously (isolated DB) ──────
+
     [Test]
     public async Task Two_processes_starting_simultaneously_create_claim_table_once_under_advisory_lock()
     {
-        var connStr = RequireConnStr();
-        await using (var conn = new NpgsqlConnection(connStr))
+        var adminConnStr = RequireConnStr();
+        await WithIsolatedDatabaseAsync(adminConnStr, "sim", async isoConnStr =>
         {
-            await conn.OpenAsync();
-            await ExecAsync(conn, """DROP TABLE IF EXISTS "Elsa"."tamma_brain_run_claims";""");
-        }
+            var p1 = StartWorkerProcess(isoConnStr, "ensure-schema", "");
+            var p2 = StartWorkerProcess(isoConnStr, "ensure-schema", "");
+            await Task.WhenAll(p1.WaitForExitAsync(), p2.WaitForExitAsync()).WaitAsync(TimeSpan.FromSeconds(60));
 
-        var p1 = StartWorkerProcess(connStr, "ensure-schema", "");
-        var p2 = StartWorkerProcess(connStr, "ensure-schema", "");
-        await Task.WhenAll(p1.WaitForExitAsync(), p2.WaitForExitAsync()).WaitAsync(TimeSpan.FromSeconds(60));
+            var out1 = await p1.StandardOutput.ReadToEndAsync();
+            var err1 = await p1.StandardError.ReadToEndAsync();
+            var out2 = await p2.StandardOutput.ReadToEndAsync();
+            var err2 = await p2.StandardError.ReadToEndAsync();
+            p1.ExitCode.Should().Be(0, $"worker 1 failed:\n{out1}\n{err1}");
+            p2.ExitCode.Should().Be(0, $"worker 2 failed:\n{out2}\n{err2}");
 
-        var out1 = await p1.StandardOutput.ReadToEndAsync();
-        var err1 = await p1.StandardError.ReadToEndAsync();
-        var out2 = await p2.StandardOutput.ReadToEndAsync();
-        var err2 = await p2.StandardError.ReadToEndAsync();
-        p1.ExitCode.Should().Be(0, $"worker 1 failed:\n{out1}\n{err1}");
-        p2.ExitCode.Should().Be(0, $"worker 2 failed:\n{out2}\n{err2}");
-
-        await using (var conn = new NpgsqlConnection(connStr))
-        {
+            await using var conn = new NpgsqlConnection(isoConnStr);
             await conn.OpenAsync();
             await using var cmd = new NpgsqlCommand("""
                 SELECT EXISTS (
@@ -413,7 +426,7 @@ public class BrainCellPostgresTests
                 );
                 """, conn);
             (await cmd.ExecuteScalarAsync()).Should().Be(true);
-        }
+        });
     }
 
     // ── (3) Real pg_terminate_backend + durable transactional fencing ───
@@ -427,21 +440,7 @@ public class BrainCellPostgresTests
         var sinkA = new CaptureHandler();
         var sinkB = new CaptureHandler();
 
-        var (spA, hostedA, fenceA) = await BuildPgHostAsync(connStr, CellPool.Saas, eventHandler: sinkA, customize: services =>
-        {
-            var bmDesc = services.Last(d => d.ServiceType == typeof(IBookmarkStore));
-            services.Remove(bmDesc);
-            services.Add(new ServiceDescriptor(
-                typeof(IBookmarkStore),
-                sp =>
-                {
-                    var inner = bmDesc.ImplementationFactory is not null
-                        ? (IBookmarkStore)bmDesc.ImplementationFactory(sp)
-                        : (IBookmarkStore)ActivatorUtilities.CreateInstance(sp, bmDesc.ImplementationType!);
-                    return new PauseAfterClaimBookmarkStore(inner, pausedAfterClaim, releaseA.Task);
-                },
-                bmDesc.Lifetime));
-        });
+        var (spA, hostedA, fenceA) = await BuildPgHostAsync(connStr, CellPool.Saas, eventHandler: sinkA);
         var (spB, hostedB, _) = await BuildPgHostAsync(connStr, CellPool.Saas, eventHandler: sinkB);
         var caller = CallerFor(CellPool.Saas);
 
@@ -477,8 +476,13 @@ public class BrainCellPostgresTests
             var taskA = Task.Run(async () =>
             {
                 using var scope = spA.CreateScope();
-                return await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
-                    .NextStepAsync(req, CancellationToken.None);
+                var bridgeA = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                bridgeA.AfterBookmarkClaimForTesting = async () =>
+                {
+                    pausedAfterClaim.TrySetResult();
+                    await releaseA.Task;
+                };
+                return await bridgeA.NextStepAsync(req, CancellationToken.None);
             });
             await pausedAfterClaim.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
@@ -626,7 +630,9 @@ public class BrainCellPostgresTests
     [Test]
     public async Task Seat_eraser_and_retention_fence_stale_writers_leave_tombstones_prune_old_ones_and_skip_unknown_ids()
     {
-        var connStr = RequireConnStr();
+        var adminConnStr = RequireConnStr();
+        await WithIsolatedDatabaseAsync(adminConnStr, "erase", async connStr =>
+        {
         var bumpNextDelete = false;
         PostgresRunClaimFence? fenceRef = null;
         var (sp, hosted, fence) = await BuildPgHostAsync(connStr, CellPool.Desktop, customize: services =>
@@ -695,29 +701,67 @@ public class BrainCellPostgresTests
             // First erase attempt: another writer takes a newer claim right before BulkDeleteAsync runs ->
             // RunClaimFencingCommandInterceptor MUST reject the SQL DELETE and leave the run intact!
             bumpNextDelete = true;
+            BrainCellResult<EraseSeatResponse> blocked;
             using (var scope = sp.CreateScope())
             {
                 var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
-                var blocked = await eraser.EraseAsync(caller, default);
-                (blocked.Ok, blocked.StatusCode, blocked.Error).Should().Be((false, 503, "seat_busy"));
+                blocked = await eraser.EraseAsync(caller, default);
             }
+            // Check DB directly after blocked attempt (before checking status/count):
+            long instAfterBlocked, bmAfterBlocked;
+            bool ownerReadableAfterBlocked;
             await using (var conn = new NpgsqlConnection(connStr))
             {
                 await conn.OpenAsync();
-                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", run.ElsaInstanceId)))
-                    .Should().Be(1, "BulkDeleteAsync must be fenced by PostgreSQL interceptor when another writer bumped the claim");
+                instAfterBlocked = Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", run.ElsaInstanceId)));
+                bmAfterBlocked = Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "WorkflowInstanceId" = @id""", ("id", run.ElsaInstanceId)));
             }
+            using (var scope = sp.CreateScope())
+            {
+                var found = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                    .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId });
+                ownerReadableAfterBlocked = found is not null
+                    && string.Equals(ElsaBrainCellBridgeService.PropString(found.WorkflowState, ElsaBrainCellBridgeService.PropSeat), seatId, StringComparison.Ordinal);
+            }
+            TestContext.Progress.WriteLine($"[erase-diag] attempt1(blocked): ok={blocked.Ok} status={blocked.StatusCode} err={blocked.Error} dbInst={instAfterBlocked} dbBm={bmAfterBlocked} ownerReadable={ownerReadableAfterBlocked}");
+            instAfterBlocked.Should().Be(1, "blocked erase must leave WorkflowInstances row untouched");
+            bmAfterBlocked.Should().BeGreaterThanOrEqualTo(1, "blocked erase must leave Bookmarks rows untouched");
+            ownerReadableAfterBlocked.Should().BeTrue("blocked erase must leave owner properties readable");
+            (blocked.Ok, blocked.StatusCode, blocked.Error).Should().Be((false, 503, "seat_busy"));
 
             var staleAcq = (await fence.AcquireAsync(run.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
 
             // Second erase attempt succeeds without interference.
+            BrainCellResult<EraseSeatResponse> erased;
             using (var scope = sp.CreateScope())
             {
                 var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
-                var erased = await eraser.EraseAsync(caller, default);
-                erased.Ok.Should().BeTrue($"{erased.StatusCode} {erased.Error}");
-                erased.Value!.Deleted.Should().Be(1);
+                erased = await eraser.EraseAsync(caller, default);
             }
+            // Check DB directly after second attempt BEFORE checking reported Deleted count:
+            long instAfterSecond, bmAfterSecond;
+            bool ownerReadableAfterSecond;
+            object? claimInputAfterSecond;
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync();
+                instAfterSecond = Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", run.ElsaInstanceId)));
+                bmAfterSecond = Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "WorkflowInstanceId" = @id""", ("id", run.ElsaInstanceId)));
+                claimInputAfterSecond = await ScalarAsync(conn, """SELECT claimed_input_json FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", run.ElsaInstanceId));
+            }
+            using (var scope = sp.CreateScope())
+            {
+                var found = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                    .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId });
+                ownerReadableAfterSecond = found is not null
+                    && string.Equals(ElsaBrainCellBridgeService.PropString(found.WorkflowState, ElsaBrainCellBridgeService.PropSeat), seatId, StringComparison.Ordinal);
+            }
+            TestContext.Progress.WriteLine($"[erase-diag] attempt2(clean): ok={erased.Ok} status={erased.StatusCode} reportedDeleted={erased.Value?.Deleted} dbInst={instAfterSecond} dbBm={bmAfterSecond} ownerReadable={ownerReadableAfterSecond}");
+            erased.Ok.Should().BeTrue($"{erased.StatusCode} {erased.Error}");
+            instAfterSecond.Should().Be(0, $"dbInst={instAfterSecond}, ownerReadable={ownerReadableAfterSecond}, reportedDeleted={erased.Value?.Deleted}");
+            bmAfterSecond.Should().Be(0, "bookmarks must be gone after clean erase");
+            erased.Value!.Deleted.Should().Be(1, $"dbInst={instAfterSecond}, ownerReadable={ownerReadableAfterSecond}, reportedDeleted={erased.Value?.Deleted}");
+            (claimInputAfterSecond is null or DBNull).Should().BeTrue("stored claim input must be cleared on erasure");
 
             // Tombstone remains with bumped generation and blocks the stale writer from resurrecting the run!
             using (WorkflowRunClaimContext.Push(new RunClaimLease(run.ElsaInstanceId, staleAcq.Generation, CancellationToken.None, fence)))
@@ -760,6 +804,7 @@ public class BrainCellPostgresTests
         {
             await StopPgHostAsync(sp, hosted);
         }
+        });
     }
 
     // ── (6) Missing Elsa.Delay bookmark repair on PostgreSQL ────────────
@@ -844,100 +889,471 @@ public class BrainCellPostgresTests
         }
     }
 
-    // ── (7) Real SIGKILL: pre-save approve -> decline (both events in order, decline counts) ──
+    // ── (7) Coordinator Proof: 6-case real SIGKILL (before-claim, after-claim, before-save × step & answer) ──
 
-    [Test]
-    public async Task Real_SIGKILL_approve_before_save_then_decline_leaves_both_events_and_decline_counts()
+    [TestCase("step", "before-claim")]
+    [TestCase("step", "after-claim")]
+    [TestCase("step", "before-save")]
+    [TestCase("answer", "before-claim")]
+    [TestCase("answer", "after-claim")]
+    [TestCase("answer", "before-save")]
+    public async Task Real_SIGKILL_recovery_across_all_three_kill_points_for_step_and_answer(string kind, string killPoint)
     {
-        var connStr = RequireConnStr();
+        var adminConnStr = RequireConnStr();
         const string gateFlowId = "pg-gate-916";
         var caller = CallerFor(CellPool.Saas);
         using var eventServer = new LocalEventCaptureServer();
-        var (sp, hosted, _) = await BuildPgHostAsync(
-            connStr, CellPool.Saas, eventApiUrl: eventServer.BaseUrl,
-            extraCatalogFlows: new[] { MakeGateCatalogFlow(gateFlowId) });
 
-        try
+        await WithIsolatedDatabaseAsync(adminConnStr, $"k_{kind}_{killPoint.Replace("-", "")}", async isoConnStr =>
         {
-            // Approve -> SIGKILL BEFORE WorkflowState save -> decline -> decline takes effect,
-            // and both events arrive in order with distinct deterministic IDs (last one counts).
-            InternalCellDirectiveResponse waitA;
-            using (var scope = sp.CreateScope())
+            var (sp, hosted, _) = await BuildPgHostAsync(
+                isoConnStr, CellPool.Saas, eventApiUrl: eventServer.BaseUrl,
+                extraCatalogFlows: new[] { MakeGateCatalogFlow(gateFlowId) },
+                recordEffects: true);
+            try
             {
-                var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-                var s0 = (await bridge.StartAsync(new InternalCellStartRequest
+                await CreateEffectLogTableAsync(isoConnStr);
+
+                InternalCellDirectiveResponse target;
+                using (var scope = sp.CreateScope())
                 {
-                    RunId = "run-pg-ev-a-" + Guid.NewGuid().ToString("N")[..8],
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var s0 = (await bridge.StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = $"run-pg-kill-{kind}-{killPoint}",
+                        Caller = caller,
+                        WorkflowId = gateFlowId,
+                        Issue = new IssueContext { Title = $"Kill {kind} {killPoint}", Summary = string.Empty, Labels = new(), Language = "csharp" },
+                        ProtocolVersion = "v3",
+                        RunContext = new RunContext { DeviceId = "d1", ThreadId = "t1", ProjectId = "p1", Origin = RunOrigin.Chat },
+                        Capabilities = new() { BrainCellCapabilities.FullV3 },
+                    }, default)).Value!;
+
+                    target = kind == "step"
+                        ? s0
+                        : (await bridge.NextStepAsync(new InternalCellNextStepRequest
+                        {
+                            RunId = $"run-pg-kill-{kind}-{killPoint}",
+                            Caller = caller,
+                            ElsaInstanceId = s0.ElsaInstanceId,
+                            BookmarkToken = s0.BookmarkToken,
+                            StepSeq = 1,
+                            StageId = "first",
+                            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
+                        }, default)).Value!;
+                }
+
+                var waitId = kind == "answer"
+                    ? ((InternalCellDecision.AwaitHuman)target.Decision).Wait.WaitId
+                    : string.Empty;
+                var effectsBefore = await EffectCountAsync(isoConnStr, target.ElsaInstanceId);
+
+                // Worker 1 executes and is SIGKILLed at the exact requested point.
+                var marker = Path.Combine(Path.GetTempPath(), $"tamma-r5-kill-{Guid.NewGuid():N}.txt");
+                var worker1 = StartWorkerProcess(
+                    isoConnStr, "kill-transition",
+                    $"{kind}|{killPoint}|{target.ElsaInstanceId}|{target.BookmarkToken}|{waitId}|{marker}|{eventServer.BaseUrl}|{gateFlowId}");
+                try
+                {
+                    await WaitForFileAsync(marker, worker1, TimeSpan.FromSeconds(45));
+                    worker1.Kill(entireProcessTree: true);
+                    await worker1.WaitForExitAsync();
+                }
+                finally
+                {
+                    if (File.Exists(marker)) File.Delete(marker);
+                }
+
+                // Worker 2 (separate OS process) takes over and sends the exact same request again.
+                var resultFile = Path.Combine(Path.GetTempPath(), $"tamma-r5-res-{Guid.NewGuid():N}.txt");
+                var worker2 = StartWorkerProcess(
+                    isoConnStr, "replay-transition",
+                    $"{kind}|{target.ElsaInstanceId}|{target.BookmarkToken}|{waitId}|{resultFile}|{eventServer.BaseUrl}|{gateFlowId}|approve");
+                try
+                {
+                    await worker2.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+                    var out2 = await worker2.StandardOutput.ReadToEndAsync();
+                    var err2 = await worker2.StandardError.ReadToEndAsync();
+                    worker2.ExitCode.Should().Be(0, $"worker 2 failed:\n{out2}\n{err2}");
+                    var outcome = (await File.ReadAllTextAsync(resultFile)).Trim();
+                    outcome.Should().Be(kind == "step" ? "ok:await_human" : "ok:execute:last");
+                }
+                finally
+                {
+                    if (File.Exists(resultFile)) File.Delete(resultFile);
+                }
+
+                var effectsDelta = await EffectCountAsync(isoConnStr, target.ElsaInstanceId) - effectsBefore;
+                await using var conn = new NpgsqlConnection(isoConnStr);
+                await conn.OpenAsync();
+                var storedInput = await ScalarAsync(conn,
+                    """SELECT claimed_input_json FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""",
+                    ("id", target.ElsaInstanceId));
+                var bmCount = Convert.ToInt64(await ScalarAsync(conn,
+                    """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "WorkflowInstanceId" = @id""",
+                    ("id", target.ElsaInstanceId)));
+
+                (storedInput is null or DBNull).Should().BeTrue("stored input must be cleared after state commit");
+                bmCount.Should().Be(1, "no orphan bookmarks may remain after recovery");
+
+                TestContext.Progress.WriteLine($"[sigkill-6] kind={kind} killPoint={killPoint} externalEffectDelta={effectsDelta} bookmarks={bmCount}");
+                if (killPoint == "before-save")
+                {
+                    // Elsa executes activities before PersistWorkflowInstanceMiddleware commits WorkflowInstances;
+                    // a non-idempotent unkeyed external write in the burst therefore runs twice across a pre-save SIGKILL,
+                    // while all BrainCell-owned effects (bookmarks, ledger, deterministic event IDs) deduplicate to 1.
+                    effectsDelta.Should().Be(2, "unkeyed autocommit write inside activity executes once before pre-save SIGKILL and once on replay");
+                    var distinctEventIds = eventServer.EventsFor(target.ElsaInstanceId, kind == "step" ? "BRAIN.AWAITING_HUMAN" : "BRAIN.RUN.RESUMED")
+                        .Select(e => e.Id).Distinct().Count();
+                    distinctEventIds.Should().Be(1, "BrainCell event IDs deduplicate to 1 even across pre-save SIGKILL");
+                }
+                else
+                {
+                    effectsDelta.Should().Be(1, $"external unkeyed effect table must have exactly 1 row for {kind}/{killPoint}");
+                }
+            }
+            finally
+            {
+                await StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    // ── (8) Coordinator Proof: pre-fix stuck run (switch off = untouched, switch on = freed) ──
+
+    [Test]
+    public async Task Pre_fix_stuck_run_is_untouched_with_switch_off_and_freed_with_switch_on_for_step_and_answer()
+    {
+        var adminConnStr = RequireConnStr();
+        const string gateFlowId = "pg-gate-916";
+        var caller = CallerFor(CellPool.Saas);
+
+        await WithIsolatedDatabaseAsync(adminConnStr, "prefix", async isoConnStr =>
+        {
+            await CreateEffectLogTableAsync(isoConnStr);
+
+            // Create a stuck run at step "first" (bookmark deleted directly in SQL, no claim stored, orphan bookmark present).
+            var (spOff, hostedOff, _) = await BuildPgHostAsync(
+                isoConnStr, CellPool.Saas, extraCatalogFlows: new[] { MakeGateCatalogFlow(gateFlowId) },
+                resumeUnclaimed: false, recordEffects: true);
+            InternalCellDirectiveResponse s0;
+            try
+            {
+                using (var scope = spOff.CreateScope())
+                {
+                    s0 = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = "run-pg-prefix",
+                        Caller = caller,
+                        WorkflowId = gateFlowId,
+                        Issue = new IssueContext { Title = "Pre-fix stuck", Summary = string.Empty, Labels = new(), Language = "csharp" },
+                        ProtocolVersion = "v3",
+                        RunContext = new RunContext { DeviceId = "d1", ThreadId = "t1", ProjectId = "p1", Origin = RunOrigin.Chat },
+                        Capabilities = new() { BrainCellCapabilities.FullV3 },
+                    }, default)).Value!;
+                }
+
+                await SimulatePreFixStuckBookmarkAsync(isoConnStr, s0.ElsaInstanceId, s0.BookmarkToken, "orphan-step-prefix");
+
+                // Switch OFF: refused with 409 bookmark_claimed, orphan untouched, 0 effects!
+                using (var scope = spOff.CreateScope())
+                {
+                    var refused = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = "run-pg-prefix",
+                        Caller = caller,
+                        ElsaInstanceId = s0.ElsaInstanceId,
+                        BookmarkToken = s0.BookmarkToken,
+                        StepSeq = 1,
+                        StageId = "first",
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
+                    }, default);
+                    (refused.Ok, refused.StatusCode, refused.Error).Should().Be((false, 409, "bookmark_claimed"));
+                }
+                (await BookmarkExistsAsync(isoConnStr, "orphan-step-prefix")).Should().BeTrue("switch OFF must not prune or modify stuck run");
+                (await EffectCountAsync(isoConnStr, s0.ElsaInstanceId)).Should().Be(0);
+            }
+            finally
+            {
+                await StopPgHostAsync(spOff, hostedOff);
+            }
+
+            // Switch ON: frees the stuck step run -> moves to AwaitHuman("ask") with 1 effect!
+            InternalCellDirectiveResponse wait;
+            var (spOn, hostedOn, _) = await BuildPgHostAsync(
+                isoConnStr, CellPool.Saas, extraCatalogFlows: new[] { MakeGateCatalogFlow(gateFlowId) },
+                resumeUnclaimed: true, recordEffects: true);
+            try
+            {
+                using (var scope = spOn.CreateScope())
+                {
+                    var freed = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = "run-pg-prefix",
+                        Caller = caller,
+                        ElsaInstanceId = s0.ElsaInstanceId,
+                        BookmarkToken = s0.BookmarkToken,
+                        StepSeq = 1,
+                        StageId = "first",
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
+                    }, default);
+                    freed.Ok.Should().BeTrue($"{freed.StatusCode} {freed.Error}");
+                    wait = freed.Value!;
+                }
+                wait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
+                (await BookmarkExistsAsync(isoConnStr, "orphan-step-prefix")).Should().BeFalse();
+                (await EffectCountAsync(isoConnStr, s0.ElsaInstanceId)).Should().Be(1);
+            }
+            finally
+            {
+                await StopPgHostAsync(spOn, hostedOn);
+            }
+
+            // Now simulate a pre-fix stuck human answer at "ask"!
+            await SimulatePreFixStuckBookmarkAsync(isoConnStr, wait.ElsaInstanceId, wait.BookmarkToken, "orphan-wait-prefix");
+            var waitId = ((InternalCellDecision.AwaitHuman)wait.Decision).Wait.WaitId;
+
+            var (spOff2, hostedOff2, _) = await BuildPgHostAsync(
+                isoConnStr, CellPool.Saas, extraCatalogFlows: new[] { MakeGateCatalogFlow(gateFlowId) },
+                resumeUnclaimed: false, recordEffects: true);
+            try
+            {
+                using var scope = spOff2.CreateScope();
+                var refused = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().RespondAsync(new InternalCellRespondRequest
+                {
+                    RunId = "run-pg-prefix",
+                    Caller = caller,
+                    ElsaInstanceId = wait.ElsaInstanceId,
+                    BookmarkToken = wait.BookmarkToken,
+                    WaitId = waitId,
+                    Choice = "approve",
+                    AnsweredBy = AnsweredBy.User,
+                }, default);
+                (refused.Ok, refused.StatusCode, refused.Error).Should().Be((false, 409, "bookmark_claimed"));
+                (await BookmarkExistsAsync(isoConnStr, "orphan-wait-prefix")).Should().BeTrue();
+                (await EffectCountAsync(isoConnStr, s0.ElsaInstanceId)).Should().Be(1);
+            }
+            finally
+            {
+                await StopPgHostAsync(spOff2, hostedOff2);
+            }
+
+            var (spOn2, hostedOn2, _) = await BuildPgHostAsync(
+                isoConnStr, CellPool.Saas, extraCatalogFlows: new[] { MakeGateCatalogFlow(gateFlowId) },
+                resumeUnclaimed: true, recordEffects: true);
+            try
+            {
+                using var scope = spOn2.CreateScope();
+                var freed = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().RespondAsync(new InternalCellRespondRequest
+                {
+                    RunId = "run-pg-prefix",
+                    Caller = caller,
+                    ElsaInstanceId = wait.ElsaInstanceId,
+                    BookmarkToken = wait.BookmarkToken,
+                    WaitId = waitId,
+                    Choice = "approve",
+                    AnsweredBy = AnsweredBy.User,
+                }, default);
+                freed.Ok.Should().BeTrue($"{freed.StatusCode} {freed.Error}");
+                freed.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+                    .Which.Step.StageId.Should().Be("last");
+                (await EffectCountAsync(isoConnStr, s0.ElsaInstanceId)).Should().Be(2);
+            }
+            finally
+            {
+                await StopPgHostAsync(spOn2, hostedOn2);
+            }
+        });
+    }
+
+    // ── (9) Coordinator Proof: approve -> SIGKILL -> decline (approve counts, decline refused) ──
+
+    [Test]
+    public async Task Real_SIGKILL_approve_after_claim_then_decline_applies_approve_and_refuses_decline()
+    {
+        var adminConnStr = RequireConnStr();
+        const string gateFlowId = "pg-gate-916";
+        var caller = CallerFor(CellPool.Saas);
+        using var eventServer = new LocalEventCaptureServer();
+
+        await WithIsolatedDatabaseAsync(adminConnStr, "appdec", async isoConnStr =>
+        {
+            var (sp, hosted, _) = await BuildPgHostAsync(
+                isoConnStr, CellPool.Saas, eventApiUrl: eventServer.BaseUrl,
+                extraCatalogFlows: new[] { MakeGateCatalogFlow(gateFlowId) },
+                recordEffects: true);
+            try
+            {
+                await CreateEffectLogTableAsync(isoConnStr);
+
+                InternalCellDirectiveResponse waitA;
+                using (var scope = sp.CreateScope())
+                {
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var s0 = (await bridge.StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = "run-pg-appdec",
+                        Caller = caller,
+                        WorkflowId = gateFlowId,
+                        Issue = new IssueContext { Title = "Approve then decline", Summary = string.Empty, Labels = new(), Language = "csharp" },
+                        ProtocolVersion = "v3",
+                        RunContext = new RunContext { DeviceId = "d1", ThreadId = "t1", ProjectId = "p1", Origin = RunOrigin.Chat },
+                        Capabilities = new() { BrainCellCapabilities.FullV3 },
+                    }, default)).Value!;
+                    waitA = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = "run-pg-appdec",
+                        Caller = caller,
+                        ElsaInstanceId = s0.ElsaInstanceId,
+                        BookmarkToken = s0.BookmarkToken,
+                        StepSeq = 1,
+                        StageId = "first",
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
+                    }, default)).Value!;
+                }
+
+                var waitIdA = ((InternalCellDecision.AwaitHuman)waitA.Decision).Wait.WaitId;
+                var effectsBefore = await EffectCountAsync(isoConnStr, waitA.ElsaInstanceId);
+
+                // Worker 1 claims "approve" and is SIGKILLed right after claim.
+                var marker = Path.Combine(Path.GetTempPath(), $"tamma-appdec-{Guid.NewGuid():N}.txt");
+                var worker1 = StartWorkerProcess(
+                    isoConnStr, "kill-transition",
+                    $"answer|after-claim|{waitA.ElsaInstanceId}|{waitA.BookmarkToken}|{waitIdA}|{marker}|{eventServer.BaseUrl}|{gateFlowId}");
+                try
+                {
+                    await WaitForFileAsync(marker, worker1, TimeSpan.FromSeconds(45));
+                    worker1.Kill(entireProcessTree: true);
+                    await worker1.WaitForExitAsync();
+                }
+                finally
+                {
+                    if (File.Exists(marker)) File.Delete(marker);
+                }
+
+                // Verify claim row holds the stored approve input and bookmark row is gone.
+                await using (var conn = new NpgsqlConnection(isoConnStr))
+                {
+                    await conn.OpenAsync();
+                    ((string?)await ScalarAsync(conn, """SELECT claimed_bookmark_id FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", waitA.ElsaInstanceId)))
+                        .Should().Be(waitA.BookmarkToken);
+                    (await ScalarAsync(conn, """SELECT claimed_input_json FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", waitA.ElsaInstanceId)))
+                        .Should().BeOfType<string>();
+                }
+
+                // Worker 2 sends "decline": "approve" MUST execute and advance to "last",
+                // while "decline" MUST be rejected with 409 not_awaiting_human!
+                using (var scope = sp.CreateScope())
+                {
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var declined = await bridge.RespondAsync(new InternalCellRespondRequest
+                    {
+                        RunId = "run-pg-appdec",
+                        Caller = caller,
+                        ElsaInstanceId = waitA.ElsaInstanceId,
+                        BookmarkToken = waitA.BookmarkToken,
+                        WaitId = waitIdA,
+                        Choice = "decline",
+                        AnsweredBy = AnsweredBy.User,
+                    }, default);
+                    (declined.Ok, declined.StatusCode, declined.Error).Should().Be((false, 409, "not_awaiting_human"));
+
+                    var cont = await bridge.ContinueAsync(new InternalCellContinueRequest
+                    {
+                        RunId = "run-pg-appdec",
+                        ElsaInstanceId = waitA.ElsaInstanceId,
+                        Caller = caller,
+                    }, default);
+                    cont.Ok.Should().BeTrue($"{cont.StatusCode} {cont.Error}");
+                    cont.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+                        .Which.Step.StageId.Should().Be("last");
+                }
+
+                (await EffectCountAsync(isoConnStr, waitA.ElsaInstanceId) - effectsBefore).Should().Be(1);
+                var resumed = eventServer.EventsFor(waitA.ElsaInstanceId, "BRAIN.RUN.RESUMED");
+                resumed.Should().ContainSingle();
+                resumed[0].RawJson.Should().Contain("\"approve\"");
+                resumed[0].RawJson.Should().NotContain("\"decline\"");
+            }
+            finally
+            {
+                await StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    // ── (10) Coordinator Proof: two workers send the same request simultaneously -> 1 effect ──
+
+    [Test]
+    public async Task Two_workers_concurrent_same_request_produces_one_effect_on_Postgres()
+    {
+        var adminConnStr = RequireConnStr();
+        const string gateFlowId = "pg-gate-916";
+        var caller = CallerFor(CellPool.Saas);
+
+        await WithIsolatedDatabaseAsync(adminConnStr, "race2", async isoConnStr =>
+        {
+            var (sp, hosted, _) = await BuildPgHostAsync(
+                isoConnStr, CellPool.Saas, extraCatalogFlows: new[] { MakeGateCatalogFlow(gateFlowId) },
+                recordEffects: true);
+            InternalCellDirectiveResponse s0;
+            try
+            {
+                await CreateEffectLogTableAsync(isoConnStr);
+                using var scope = sp.CreateScope();
+                s0 = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().StartAsync(new InternalCellStartRequest
+                {
+                    RunId = "run-pg-race2",
                     Caller = caller,
                     WorkflowId = gateFlowId,
-                    Issue = new IssueContext { Title = "Event A", Summary = string.Empty, Labels = new(), Language = "csharp" },
+                    Issue = new IssueContext { Title = "Concurrent race", Summary = string.Empty, Labels = new(), Language = "csharp" },
                     ProtocolVersion = "v3",
                     RunContext = new RunContext { DeviceId = "d1", ThreadId = "t1", ProjectId = "p1", Origin = RunOrigin.Chat },
                     Capabilities = new() { BrainCellCapabilities.FullV3 },
                 }, default)).Value!;
-                waitA = (await bridge.NextStepAsync(new InternalCellNextStepRequest
-                {
-                    RunId = "run-pg-ev-a",
-                    Caller = caller,
-                    ElsaInstanceId = s0.ElsaInstanceId,
-                    BookmarkToken = s0.BookmarkToken,
-                    StepSeq = 1,
-                    StageId = "first",
-                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
-                }, default)).Value!;
-            }
-
-            var waitIdA = ((InternalCellDecision.AwaitHuman)waitA.Decision).Wait.WaitId;
-            var markerA = Path.Combine(Path.GetTempPath(), $"tamma-ev-a-{Guid.NewGuid():N}.txt");
-            var workerA = StartWorkerProcess(
-                connStr, "kill-before-save-approve",
-                $"{waitA.ElsaInstanceId}|{waitA.BookmarkToken}|{waitIdA}|{markerA}|{eventServer.BaseUrl}|{gateFlowId}");
-            try
-            {
-                await WaitForFileAsync(markerA, workerA, TimeSpan.FromSeconds(45));
-                workerA.Kill(entireProcessTree: true);
-                await workerA.WaitForExitAsync();
             }
             finally
             {
-                if (File.Exists(markerA)) File.Delete(markerA);
+                await StopPgHostAsync(sp, hosted);
             }
 
-            // Person now declines: succeeds immediately and ends the run (decline takes effect!).
-            using (var scope = sp.CreateScope())
+            var ready1 = Path.Combine(Path.GetTempPath(), $"tamma-r1-{Guid.NewGuid():N}.txt");
+            var ready2 = Path.Combine(Path.GetTempPath(), $"tamma-r2-{Guid.NewGuid():N}.txt");
+            var goFile = Path.Combine(Path.GetTempPath(), $"tamma-go-{Guid.NewGuid():N}.txt");
+            var res1 = Path.Combine(Path.GetTempPath(), $"tamma-o1-{Guid.NewGuid():N}.txt");
+            var res2 = Path.Combine(Path.GetTempPath(), $"tamma-o2-{Guid.NewGuid():N}.txt");
+            var p1 = StartWorkerProcess(isoConnStr, "race-step", $"{s0.ElsaInstanceId}|{s0.BookmarkToken}|{gateFlowId}|{ready1}|{goFile}|{res1}");
+            var p2 = StartWorkerProcess(isoConnStr, "race-step", $"{s0.ElsaInstanceId}|{s0.BookmarkToken}|{gateFlowId}|{ready2}|{goFile}|{res2}");
+            try
             {
-                var declined = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().RespondAsync(new InternalCellRespondRequest
+                await Task.WhenAll(
+                    WaitForFileAsync(ready1, p1, TimeSpan.FromSeconds(45)),
+                    WaitForFileAsync(ready2, p2, TimeSpan.FromSeconds(45)));
+                await File.WriteAllTextAsync(goFile, "go");
+                await Task.WhenAll(p1.WaitForExitAsync(), p2.WaitForExitAsync()).WaitAsync(TimeSpan.FromSeconds(60));
+
+                var out1 = await p1.StandardOutput.ReadToEndAsync();
+                var err1 = await p1.StandardError.ReadToEndAsync();
+                var out2 = await p2.StandardOutput.ReadToEndAsync();
+                var err2 = await p2.StandardError.ReadToEndAsync();
+                p1.ExitCode.Should().Be(0, $"worker 1 failed:\n{out1}\n{err1}");
+                p2.ExitCode.Should().Be(0, $"worker 2 failed:\n{out2}\n{err2}");
+
+                var outcomes = new[]
                 {
-                    RunId = "run-pg-ev-a",
-                    Caller = caller,
-                    ElsaInstanceId = waitA.ElsaInstanceId,
-                    BookmarkToken = waitA.BookmarkToken,
-                    WaitId = waitIdA,
-                    Choice = "decline",
-                    AnsweredBy = AnsweredBy.User,
-                }, default);
-                declined.Ok.Should().BeTrue($"{declined.StatusCode} {declined.Error}");
-                declined.Value!.Decision.Should().NotBeOfType<InternalCellDecision.Execute>(
-                    "decline must end the run instead of advancing to the next stage");
+                    (await File.ReadAllTextAsync(res1)).Trim(),
+                    (await File.ReadAllTextAsync(res2)).Trim(),
+                }.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                outcomes.Should().Equal("409:awaiting_human", "ok:await_human");
+                (await EffectCountAsync(isoConnStr, s0.ElsaInstanceId)).Should().Be(1,
+                    "concurrent duplicate requests from two OS workers must produce exactly 1 external effect");
             }
-            await using (var conn = new NpgsqlConnection(connStr))
+            finally
             {
-                await conn.OpenAsync();
-                ((string)(await ScalarAsync(conn, """SELECT "Status" FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", waitA.ElsaInstanceId)))!)
-                    .Should().Be("Finished");
+                foreach (var f in new[] { ready1, ready2, goFile, res1, res2 })
+                    if (File.Exists(f)) File.Delete(f);
             }
-
-            var resumedA = eventServer.EventsFor(waitA.ElsaInstanceId, "BRAIN.RUN.RESUMED");
-            resumedA.Should().HaveCount(2, "uncommitted approve and committed decline both arrive in order");
-            resumedA[0].RawJson.Should().Contain("\"approve\"");
-            resumedA[1].RawJson.Should().Contain("\"decline\"");
-            resumedA[0].Id.Should().NotBe(resumedA[1].Id,
-                "decline must get a distinct deterministic ID so the event store never drops it");
-        }
-        finally
-        {
-            await StopPgHostAsync(sp, hosted);
-        }
+        });
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────
@@ -1027,22 +1443,98 @@ public class BrainCellPostgresTests
         return await cmd.ExecuteScalarAsync();
     }
 
-    private sealed class PauseAfterClaimBookmarkStore(IBookmarkStore inner, TaskCompletionSource paused, Task release) : IBookmarkStore
+    private static async Task WithIsolatedDatabaseAsync(string adminConnStr, string label, Func<string, Task> test)
     {
-        private int _tripped;
-        public ValueTask SaveAsync(StoredBookmark record, CancellationToken ct = default) => inner.SaveAsync(record, ct);
-        public ValueTask SaveManyAsync(IEnumerable<StoredBookmark> records, CancellationToken ct = default) => inner.SaveManyAsync(records, ct);
-        public ValueTask<StoredBookmark?> FindAsync(BookmarkFilter filter, CancellationToken ct = default) => inner.FindAsync(filter, ct);
-        public ValueTask<IEnumerable<StoredBookmark>> FindManyAsync(BookmarkFilter filter, CancellationToken ct = default) => inner.FindManyAsync(filter, ct);
-        public async ValueTask<long> DeleteAsync(BookmarkFilter filter, CancellationToken ct = default)
+        var dbName = $"tamma_r5_{label}_{Guid.NewGuid():N}"[..36];
+        var isoConnStr = new NpgsqlConnectionStringBuilder(adminConnStr) { Database = dbName }.ConnectionString;
+        await using (var admin = new NpgsqlConnection(adminConnStr))
         {
-            var count = await inner.DeleteAsync(filter, ct).ConfigureAwait(false);
-            if (!string.IsNullOrEmpty(filter.BookmarkId) && count > 0 && Interlocked.Exchange(ref _tripped, 1) == 0)
-            {
-                paused.TrySetResult();
-                await release.ConfigureAwait(false);
-            }
-            return count;
+            await admin.OpenAsync();
+            await ExecAsync(admin, $"CREATE DATABASE \"{dbName}\";");
+        }
+        try
+        {
+            await test(isoConnStr);
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await using var admin = new NpgsqlConnection(adminConnStr);
+            await admin.OpenAsync();
+            await ExecAsync(admin, $"DROP DATABASE IF EXISTS \"{dbName}\" WITH (FORCE);");
+        }
+    }
+
+    private static async Task CreateEffectLogTableAsync(string connStr)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync();
+        await ExecAsync(conn, $"""
+            CREATE SCHEMA IF NOT EXISTS "Elsa";
+            CREATE TABLE IF NOT EXISTS "Elsa"."{EffectRecorderHandler.TableName}" (
+                instance_id TEXT NOT NULL,
+                at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """);
+    }
+
+    private static async Task<long> EffectCountAsync(string connStr, string instanceId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync();
+        return Convert.ToInt64(await ScalarAsync(conn,
+            $"""SELECT COUNT(*) FROM "Elsa"."{EffectRecorderHandler.TableName}" WHERE instance_id = @id""",
+            ("id", instanceId)));
+    }
+
+    private static async Task SimulatePreFixStuckBookmarkAsync(string connStr, string instanceId, string bookmarkId, string orphanId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync();
+        // Copy bookmark row as an orphan with a different Id, then delete the real bookmark row
+        // and clear claim_bookmark_id/claimed_input_json (simulating a run stuck before this fix).
+        await using (var cmd = new NpgsqlCommand("""
+            INSERT INTO "Elsa"."Bookmarks"
+            SELECT * FROM jsonb_populate_record(
+                NULL::"Elsa"."Bookmarks",
+                (SELECT to_jsonb(b) || jsonb_build_object('Id', @orphan::text, 'Hash', 'orphan-hash'::text)
+                 FROM "Elsa"."Bookmarks" AS b WHERE b."Id" = @bm LIMIT 1)
+            );
+            DELETE FROM "Elsa"."Bookmarks" WHERE "Id" = @bm AND "WorkflowInstanceId" = @id;
+            DELETE FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id;
+            """, conn))
+        {
+            cmd.Parameters.AddWithValue("bm", bookmarkId);
+            cmd.Parameters.AddWithValue("id", instanceId);
+            cmd.Parameters.AddWithValue("orphan", orphanId);
+            await cmd.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task<bool> BookmarkExistsAsync(string connStr, string bookmarkId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync();
+        return Convert.ToInt64(await ScalarAsync(conn,
+            """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "Id" = @bm""", ("bm", bookmarkId))) > 0;
+    }
+
+    internal sealed class EffectRecorderHandler(string connStr)
+        : Elsa.Mediator.Contracts.INotificationHandler<Elsa.Workflows.Notifications.ActivityExecuted>
+    {
+        public const string TableName = "tamma_r5_effect_log";
+
+        public async Task HandleAsync(Elsa.Workflows.Notifications.ActivityExecuted notification, CancellationToken cancellationToken)
+        {
+            if (notification.ActivityExecutionContext.Activity is not AdvanceCatalogFlow)
+                return;
+            var instId = notification.ActivityExecutionContext.WorkflowExecutionContext.Id;
+            await using var conn = new NpgsqlConnection(connStr);
+            await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await using var cmd = new NpgsqlCommand(
+                $"""INSERT INTO "Elsa"."{TableName}" (instance_id, at_utc) VALUES (@id, NOW());""", conn);
+            cmd.Parameters.AddWithValue("id", instId);
+            await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -1203,27 +1695,153 @@ public class BrainCellKillWorker
                 }
                 break;
             }
-            case "kill-before-save-approve":
+            case "kill-transition":
             {
-                var (instId, bm, waitId, marker, eventUrl, gateFlowId) = (parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]);
-                var pauseInterceptor = new PauseBeforeInstanceSaveInterceptor(instId, marker);
+                var (kind, killPoint, instId, bm, waitId, marker, eventUrl, gateFlowId) =
+                    (parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7]);
+                IInterceptor? saveInterceptor = killPoint == "before-save"
+                    ? new PauseBeforeInstanceSaveInterceptor(instId, marker)
+                    : null;
                 var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
-                    connStr, CellPool.Saas, eventApiUrl: eventUrl, extraSaveInterceptor: pauseInterceptor,
-                    extraCatalogFlows: new[] { BrainCellPostgresTests.MakeGateCatalogFlow(gateFlowId) });
+                    connStr, CellPool.Saas, eventApiUrl: eventUrl, extraSaveInterceptor: saveInterceptor,
+                    extraCatalogFlows: new[] { BrainCellPostgresTests.MakeGateCatalogFlow(gateFlowId) },
+                    recordEffects: true);
+                try
+                {
+                    using var scope = sp.CreateScope();
+                    var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    if (killPoint == "before-claim")
+                    {
+                        bridge.BeforeBookmarkClaimForTesting = async () =>
+                        {
+                            await File.WriteAllTextAsync(marker, $"pid:{Environment.ProcessId}");
+                            await Task.Delay(Timeout.Infinite);
+                        };
+                    }
+                    else if (killPoint == "after-claim")
+                    {
+                        bridge.AfterBookmarkClaimForTesting = async () =>
+                        {
+                            await File.WriteAllTextAsync(marker, $"pid:{Environment.ProcessId}");
+                            await Task.Delay(Timeout.Infinite);
+                        };
+                    }
+
+                    if (kind == "step")
+                    {
+                        await bridge.NextStepAsync(new InternalCellNextStepRequest
+                        {
+                            RunId = "run-pg-kill",
+                            Caller = BrainCellPostgresTests.CallerFor(CellPool.Saas),
+                            ElsaInstanceId = instId,
+                            BookmarkToken = bm,
+                            StepSeq = 1,
+                            StageId = "first",
+                            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
+                        }, CancellationToken.None);
+                    }
+                    else
+                    {
+                        await bridge.RespondAsync(new InternalCellRespondRequest
+                        {
+                            RunId = "run-pg-kill",
+                            Caller = BrainCellPostgresTests.CallerFor(CellPool.Saas),
+                            ElsaInstanceId = instId,
+                            BookmarkToken = bm,
+                            WaitId = waitId,
+                            Choice = "approve",
+                            AnsweredBy = AnsweredBy.User,
+                        }, CancellationToken.None);
+                    }
+                }
+                finally
+                {
+                    await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+                }
+                break;
+            }
+            case "replay-transition":
+            {
+                var (kind, instId, bm, waitId, resultFile, eventUrl, gateFlowId, choice) =
+                    (parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7]);
+                var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                    connStr, CellPool.Saas, eventApiUrl: eventUrl,
+                    extraCatalogFlows: new[] { BrainCellPostgresTests.MakeGateCatalogFlow(gateFlowId) },
+                    recordEffects: true);
                 try
                 {
                     using var scope = sp.CreateScope();
                     var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-                    await bridge.RespondAsync(new InternalCellRespondRequest
+                    BrainCellResult<InternalCellDirectiveResponse> res = kind == "step"
+                        ? await bridge.NextStepAsync(new InternalCellNextStepRequest
+                        {
+                            RunId = "run-pg-kill",
+                            Caller = BrainCellPostgresTests.CallerFor(CellPool.Saas),
+                            ElsaInstanceId = instId,
+                            BookmarkToken = bm,
+                            StepSeq = 1,
+                            StageId = "first",
+                            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
+                        }, CancellationToken.None)
+                        : await bridge.RespondAsync(new InternalCellRespondRequest
+                        {
+                            RunId = "run-pg-kill",
+                            Caller = BrainCellPostgresTests.CallerFor(CellPool.Saas),
+                            ElsaInstanceId = instId,
+                            BookmarkToken = bm,
+                            WaitId = waitId,
+                            Choice = choice,
+                            AnsweredBy = AnsweredBy.User,
+                        }, CancellationToken.None);
+
+                    var summary = !res.Ok
+                        ? $"{res.StatusCode}:{res.Error}"
+                        : res.Value!.Decision switch
+                        {
+                            InternalCellDecision.AwaitHuman => "ok:await_human",
+                            InternalCellDecision.Execute ex => $"ok:execute:{ex.Step.StageId}",
+                            _ => $"ok:{res.Value.Decision.GetType().Name}",
+                        };
+                    await File.WriteAllTextAsync(resultFile, summary);
+                }
+                finally
+                {
+                    await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+                }
+                break;
+            }
+            case "race-step":
+            {
+                var (instId, bm, gateFlowId, readyFile, goFile, resultFile) =
+                    (parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]);
+                var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                    connStr, CellPool.Saas,
+                    extraCatalogFlows: new[] { BrainCellPostgresTests.MakeGateCatalogFlow(gateFlowId) },
+                    recordEffects: true);
+                try
+                {
+                    await File.WriteAllTextAsync(readyFile, $"pid:{Environment.ProcessId}");
+                    var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+                    while (!File.Exists(goFile) && DateTimeOffset.UtcNow < deadline)
+                        await Task.Delay(10);
+
+                    using var scope = sp.CreateScope();
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var res = await bridge.NextStepAsync(new InternalCellNextStepRequest
                     {
-                        RunId = "run-pg-ev-a",
+                        RunId = "run-pg-race2",
                         Caller = BrainCellPostgresTests.CallerFor(CellPool.Saas),
                         ElsaInstanceId = instId,
                         BookmarkToken = bm,
-                        WaitId = waitId,
-                        Choice = "approve",
-                        AnsweredBy = AnsweredBy.User,
+                        StepSeq = 1,
+                        StageId = "first",
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
                     }, CancellationToken.None);
+
+                    var summary = !res.Ok
+                        ? $"{res.StatusCode}:{res.Error}"
+                        : res.Value!.Decision is InternalCellDecision.AwaitHuman ? "ok:await_human" : "ok:other";
+                    await File.WriteAllTextAsync(resultFile, summary);
                 }
                 finally
                 {
