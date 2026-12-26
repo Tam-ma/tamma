@@ -27,7 +27,7 @@ public class DesktopRequirementsVersionBridgeTests
 {
     private const string Settles = BrainCellCapabilities.RequirementsSettledBy;
     private const string Parent = "desktop-issue-cycle";
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
 
     [SetUp]
     public async Task SetUp()
@@ -53,8 +53,7 @@ public class DesktopRequirementsVersionBridgeTests
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
     }
 
     [TearDown]

@@ -25,7 +25,7 @@ public class ApprovalChangesBridgeTests
     /// <summary>As the gateway says it, on every request.</summary>
     private static bool? Said(List<string>? capabilities) => capabilities?.Contains(BrainCellCapabilities.ApprovalChanges);
     private static readonly List<string> Older = new() { BrainCellCapabilities.MarkedAnswers };
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
     private MovableClock _clock = null!;
 
     [SetUp]
@@ -51,8 +51,7 @@ public class ApprovalChangesBridgeTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddSingleton<DesktopCellRetentionMetrics>();
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
         await SampleFlowCell.SeedAsync(_provider);
     }
 

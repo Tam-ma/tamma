@@ -1,0 +1,229 @@
+name: Brain Cell Real-Process Kill Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/tamma-elsa/**'
+      - '.github/workflows/brain-cell-kill-tests.yml'
+      - '.github/scripts/dotnet-test-run.sh'
+  pull_request:
+    branches: [main, feat/wave-a]
+    paths:
+      - 'apps/tamma-elsa/**'
+      - '.github/workflows/brain-cell-kill-tests.yml'
+      - '.github/scripts/dotnet-test-run.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: brain-cell-real-kill-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Cell Server & Kill Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/tamma-elsa
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: |
+          dotnet restore src/Tamma.ElsaServer/Tamma.ElsaServer.csproj
+          dotnet restore tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj
+
+      - name: Publish Tamma.ElsaServer once
+        run: dotnet publish src/Tamma.ElsaServer/Tamma.ElsaServer.csproj --no-restore -c Release -o out/server
+
+      - name: Build real-kill test assembly once
+        run: dotnet build tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj --no-restore -c Release -o out/tests
+
+      - name: Upload built server and tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: cell-real-kill-binaries
+          path: apps/tamma-elsa/out
+          retention-days: 1
+
+  real-kill:
+    name: Real Kill (${{ matrix.suite }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: issue-cycle
+            filter: TestCategory=RealKillIssueCycle
+            expected_count: 10
+          - suite: coding
+            filter: TestCategory=RealKillCoding
+            expected_count: 7
+          - suite: debug
+            filter: TestCategory=RealKillDebug
+            expected_count: 7
+          - suite: requirements
+            filter: TestCategory=RealKillRequirements
+            expected_count: 7
+          - suite: triage
+            filter: TestCategory=RealKillTriage
+            expected_count: 7
+          - suite: catalog-basic
+            filter: TestCategory=RealKillCatalogBasic
+            expected_count: 7
+          - suite: catalog-fanout
+            filter: TestCategory=RealKillCatalogFanOut
+            expected_count: 9
+          - suite: nested-subflow
+            filter: TestCategory=RealKillNestedSubFlow
+            expected_count: 7
+          - suite: upgrade-gate
+            filter: TestCategory=RealKillUpgradeGate
+            expected_count: 14
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: tamma_cell_pg_test
+          POSTGRES_DB: tamma_cell_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tamma_cell_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Download built server and tests
+        uses: actions/download-artifact@v4
+        with:
+          name: cell-real-kill-binaries
+          path: out
+
+      - name: Run real-process kill tests (exact count, zero skips)
+        env:
+          SUITE: ${{ matrix.suite }}
+          FILTER: ${{ matrix.filter }}
+          EXPECTED_COUNT: ${{ matrix.expected_count }}
+          TAMMA_CELL_SERVER_DLL: ${{ github.workspace }}/out/server/Tamma.ElsaServer.dll
+          TAMMA_PG_TEST_CONN: Host=127.0.0.1;Port=5432;Database=tamma_cell_test;Username=postgres;Password=tamma_cell_pg_test;Pooling=true
+          TAMMA_PG_RESTART_CMD: "cid=$(docker ps --filter ancestor=postgres:16-alpine --format '{{.ID}}' | head -n1); test -n \"$cid\" && docker restart \"$cid\" >/dev/null && for i in $(seq 1 60); do docker exec \"$cid\" pg_isready -U postgres -d tamma_cell_test >/dev/null 2>&1 && exit 0; sleep 0.5; done; exit 1"
+        run: |
+          set -euo pipefail
+          mkdir -p TestResults
+          dotnet vstest out/tests/Tamma.Activities.Tests.dll \
+            --TestCaseFilter:"$FILTER" \
+            --ResultsDirectory:TestResults \
+            --logger:"trx;LogFileName=real-kill-${SUITE}.trx" \
+            --logger:"console;verbosity=normal" \
+            --Blame \
+            -- RunConfiguration.TreatNoTestsAsError=true
+
+          python3 - "TestResults/real-kill-${SUITE}.trx" "$EXPECTED_COUNT" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+
+          trx = sys.argv[1]
+          expected = int(sys.argv[2])
+          root = ET.parse(trx).getroot()
+          ns = {"t": root.tag.split("}")[0].strip("{")} if "}" in root.tag else {}
+          counters = root.find(".//t:Counters", ns) if ns else root.find(".//Counters")
+          if counters is None:
+              sys.exit(f"ERROR: missing Counters in {trx}")
+
+          total = int(counters.attrib.get("total", "0"))
+          executed = int(counters.attrib.get("executed", "0"))
+          passed = int(counters.attrib.get("passed", "0"))
+          failed = int(counters.attrib.get("failed", "0"))
+          not_executed = int(counters.attrib.get("notExecuted", "0"))
+          skipped = total - executed
+
+          print(f"TRX summary: expected={expected} total={total} executed={executed} passed={passed} failed={failed} notExecuted={not_executed} skipped={skipped}")
+          if total != expected or failed > 0 or not_executed > 0 or skipped > 0 or passed != expected:
+              sys.exit(f"ERROR: real-kill suite count/pass check failed (expected={expected}, total={total}, passed={passed}, failed={failed}, skipped={skipped}, notExecuted={not_executed})")
+          PY
+
+          mkdir -p suite-status
+          printf '%s=%s\n' "$SUITE" "$EXPECTED_COUNT" > "suite-status/${SUITE}.ok"
+
+      - name: Upload suite pass marker
+        uses: actions/upload-artifact@v4
+        with:
+          name: cell-real-kill-pass-${{ matrix.suite }}
+          path: suite-status/${{ matrix.suite }}.ok
+          retention-days: 1
+
+      - name: Upload test results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cell-real-kill-results-${{ matrix.suite }}
+          path: TestResults/**
+          if-no-files-found: ignore
+
+  real-kill-summary:
+    name: Real Kill Summary
+    if: always()
+    needs: [build, real-kill]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download suite pass markers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cell-real-kill-pass-*
+          path: suite-markers
+          merge-multiple: true
+        continue-on-error: true
+
+      - name: Verify build and all 9 real-kill suites passed
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          MATRIX_RESULT: ${{ needs.real-kill.result }}
+        run: |
+          set -euo pipefail
+          echo "build=${BUILD_RESULT} real-kill=${MATRIX_RESULT}"
+          required=(
+            "issue-cycle=10"
+            "coding=7"
+            "debug=7"
+            "requirements=7"
+            "triage=7"
+            "catalog-basic=7"
+            "catalog-fanout=9"
+            "nested-subflow=7"
+            "upgrade-gate=14"
+          )
+          missing=0
+          for entry in "${required[@]}"; do
+            suite="${entry%%=*}"
+            marker="suite-markers/${suite}.ok"
+            if [ ! -f "$marker" ] || [ "$(cat "$marker")" != "$entry" ]; then
+              echo "MISSING OR MISMATCHED SUITE: expected ${entry}, got $(cat "$marker" 2>/dev/null || echo 'absent')"
+              missing=1
+            else
+              echo "OK: ${entry}"
+            fi
+          done
+          if [ "${BUILD_RESULT}" != "success" ] || [ "${MATRIX_RESULT}" != "success" ] || [ "$missing" -ne 0 ]; then
+            echo "ERROR: Real Kill Summary failed (build=${BUILD_RESULT}, real-kill=${MATRIX_RESULT}, missing=${missing})."
+            exit 1
+          fi
