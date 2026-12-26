@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Runtime;
@@ -39,6 +40,14 @@ public class DesktopStepContractTests
             ["research"] = "catalog flow loaded from the external flow store, not a built-in engine flow",
         };
 
+    /// <summary>Built-in flows registered in <see cref="ElsaBrainCellBridgeService"/> that are outside the desktop step contract.</summary>
+    private static readonly IReadOnlyDictionary<string, string> BuiltInFlowsOutsideContract =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [RepoGitPolicy.GitCommitPushId] = "standalone repo-git flow, not part of the desktop step contract",
+            [RepoGitPolicy.RepoHygieneId] = "standalone repo-git flow, not part of the desktop step contract",
+        };
+
     /// <summary>
     /// Capabilities declared for each built-in flow in the contract. Kept in sync with
     /// <c>server-steps.v1.json</c>; start requests read capabilities directly from the contract file.
@@ -73,14 +82,17 @@ public class DesktopStepContractTests
         };
 
     /// <summary>
-    /// Execute stages deliberately omitted from the contract's step list (the file has no complete
-    /// report for them while clients send no settle answer). Their behaviour without a settle answer
-    /// is verified separately against each flow's <c>questions</c> list.
+    /// Execute stages deliberately omitted from the contract's step list, keyed by (flow, stage)
+    /// (the file has no complete report for them while clients send no settle answer). Their behaviour
+    /// without a settle answer is verified separately against each flow's <c>questions</c> list.
     /// </summary>
-    private static readonly HashSet<string> StagesNotCoveredYet = new(StringComparer.Ordinal)
+    private static readonly HashSet<(string Flow, string Stage)> StagesNotCoveredYet = new()
     {
-        DesktopReviewSettle.TeamStage,
-        DesktopReviewSettle.OrchestratorStage,
+        (DesktopCyclePolicy.RootWorkflowId, DesktopReviewSettle.OrchestratorStage),
+        (DesktopCodingPolicy.WorkflowId, DesktopReviewSettle.TeamStage),
+        (DesktopCodingPolicy.WorkflowId, DesktopReviewSettle.OrchestratorStage),
+        (DesktopDebugPolicy.WorkflowId, DesktopReviewSettle.TeamStage),
+        (DesktopDebugPolicy.WorkflowId, DesktopReviewSettle.OrchestratorStage),
     };
 
     /// <summary>
@@ -93,21 +105,13 @@ public class DesktopStepContractTests
             [(DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Approve)] = "wait-only stage (plan_decision), never handed out as execute",
             [(DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.SplitDecide)] = "v3-only triage stage; contract steps use protocol v2",
             [(DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.PentesterReviewStage)] = "v3-only triage review seat; contract steps use protocol v2",
+            [(DesktopTriagePolicy.WorkflowId, "split.review.product_owner")] = "v3-only triage split review seat; contract steps use protocol v2",
+            [(DesktopTriagePolicy.WorkflowId, "split.review.tester")] = "v3-only triage split review seat; contract steps use protocol v2",
+            [(DesktopTriagePolicy.WorkflowId, "split.review.pentester")] = "v3-only triage split review seat; contract steps use protocol v2",
+            [(DesktopTriagePolicy.WorkflowId, "split.review.devops")] = "v3-only triage split review seat; contract steps use protocol v2",
             [(DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Accept)] = "requires capability 'acceptance', not declared in contract",
             [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.VerifyRefusal)] = "requires capability 'refusal_dispute', not declared in contract",
         };
-
-    /// <summary>
-    /// Questions present in the shared contract for another engine version that this engine version
-    /// does not ask. Kept explicit so no stale contract entry goes unnoticed.
-    /// </summary>
-    private static readonly HashSet<(string Flow, ContractQuestion Question)> QuestionsNotAskedByThisEngineVersion = new()
-    {
-        (DesktopDebugPolicy.WorkflowId, ContractQuestion.Create(
-            DesktopReviewSettle.OrchestratorStage, "escalation", DesktopReviewSettle.ReasonPerson, new[] { "accept", "revise", "escalate" })),
-        (DesktopDebugPolicy.WorkflowId, ContractQuestion.Create(
-            DesktopReviewSettle.OrchestratorStage, "escalation", DesktopReviewSettle.ReasonPerson, new[] { "accept", "escalate" })),
-    };
 
     /// <summary>
     /// Call fields whose values vary per run/finding and are normalized before deep equality.
@@ -125,25 +129,31 @@ public class DesktopStepContractTests
     };
 
     /// <summary>
-    /// Inner fields inside a <c>needs</c>-covered array element that are required for that element to be
-    /// valid; every other nested field in a contract report is exercised as optional.
+    /// Index-normalized inner fields inside array elements that are required for that element to be
+    /// valid; every other nested field across all array elements in a contract report is exercised as optional.
     /// </summary>
     private static readonly HashSet<string> RequiredInnerFields = new(StringComparer.Ordinal)
     {
-        "/requirements/questions/0/text",
-        "/coding/checks/0/id",
-        "/coding/checks/0/status",
-        "/coding/checks/0/evidence",
-        "/debug/checks/0/check",
-        "/debug/checks/0/status",
-        "/debug/checks/0/commands",
-        "/debug/hypotheses/0/id",
-        "/debug/hypotheses/0/rank",
-        "/debug/results/0/id",
-        "/debug/results/0/result",
-        "/debug/results/0/predicted",
-        "/debug/results/0/variables",
+        "/documents/*/kind",
+        "/documents/*/sha256",
+        "/documents/*/byte_len",
+        "/requirements/questions/*/text",
+        "/coding/checks/*/id",
+        "/coding/checks/*/status",
+        "/coding/checks/*/evidence",
+        "/debug/checks/*/check",
+        "/debug/checks/*/status",
+        "/debug/checks/*/commands",
+        "/debug/hypotheses/*/id",
+        "/debug/hypotheses/*/rank",
+        "/debug/results/*/id",
+        "/debug/results/*/result",
+        "/debug/results/*/predicted",
+        "/debug/results/*/variables",
     };
+
+    private static bool IsRequiredInnerField(string pointer)
+        => RequiredInnerFields.Contains(Regex.Replace(pointer, @"/\d+(?=/|$)", "/*"));
 
     private static readonly string FilePath = Path.Combine(
         AppContext.BaseDirectory, "BrainCell", "Fixtures", "contract", "server-steps.v1.json");
@@ -332,35 +342,52 @@ public class DesktopStepContractTests
             var needs = new HashSet<string>(step.Needs, StringComparer.Ordinal);
             var seen = new HashSet<string>(StringComparer.Ordinal);
 
-            void Collect(JsonNode node, string prefix, bool underContainer)
+            void Collect(JsonNode node, string prefix)
             {
-                if (node is JsonObject obj)
+                if (node is not JsonObject obj) return;
+                foreach (var (key, value) in obj)
                 {
-                    foreach (var (key, value) in obj)
+                    if (prefix.Length == 0 && key == "status") continue;
+                    var ptr = $"{prefix}/{key}";
+                    if (prefix.Length == 0 && key == "documents" && value is JsonArray docs)
                     {
-                        if (prefix.Length == 0 && key is "status" or "documents") continue;
-                        var ptr = $"{prefix}/{key}";
-                        if (prefix.Length == 0 && ReceiptContainers.Contains(key) && value is JsonObject nested)
+                        for (var i = 0; i < docs.Count; i++)
                         {
-                            Collect(nested, ptr, underContainer: true);
-                            continue;
+                            var docPtr = $"/documents/{i}";
+                            if (!IsCoveredByNeeds(docPtr, needs))
+                                seen.Add(docPtr);
+                            else if (docs[i] is JsonObject docObj)
+                                Collect(docObj, docPtr);
                         }
-                        if (!IsCoveredByNeeds(ptr, needs) && !RequiredInnerFields.Contains(ptr) && seen.Add(ptr))
+                        continue;
+                    }
+                    if (prefix.Length == 0 && ReceiptContainers.Contains(key) && value is JsonObject nested)
+                    {
+                        Collect(nested, ptr);
+                        continue;
+                    }
+                    if (!IsCoveredByNeeds(ptr, needs) && !IsRequiredInnerField(ptr))
+                        seen.Add(ptr);
+                    if (value is JsonObject childObj)
+                    {
+                        Collect(childObj, ptr);
+                    }
+                    else if (value is JsonArray arr)
+                    {
+                        for (var i = 0; i < arr.Count; i++)
                         {
-                            // Yield this field itself as optional.
-                            // Also recurse into nested objects/arrays to exercise nested optional fields.
+                            var elemPtr = $"{ptr}/{i}";
+                            if (!IsCoveredByNeeds(ptr, needs) && !IsCoveredByNeeds(elemPtr, needs) && !IsRequiredInnerField(elemPtr))
+                                seen.Add(elemPtr);
+                            if (arr[i] is JsonObject elemObj)
+                                Collect(elemObj, elemPtr);
                         }
-                        if (value is JsonObject childObj)
-                            Collect(childObj, ptr, underContainer);
-                        else if (value is JsonArray arr && arr.Count > 0 && arr[0] is JsonObject firstElem)
-                            Collect(firstElem, $"{ptr}/0", underContainer);
                     }
                 }
             }
 
-            Collect(step.Report, string.Empty, underContainer: false);
+            Collect(step.Report, string.Empty);
 
-            // Also inspect nested optional fields inside needs-covered arrays (e.g. /requirements/questions/0/options).
             foreach (var ptr in seen.OrderBy(p => p, StringComparer.Ordinal))
             {
                 yield return new TestCaseData(flow.Flow, step.Stage, ptr)
@@ -406,16 +433,11 @@ public class DesktopStepContractTests
 
     private static IEnumerable<TestCaseData> SettleWithoutAnswerCases()
     {
-        yield return new TestCaseData(DesktopCyclePolicy.RootWorkflowId, DesktopReviewSettle.OrchestratorStage)
-            .SetName("Settle_without_answer__desktop_issue_cycle__settle_orchestrator");
-        yield return new TestCaseData(DesktopCodingPolicy.WorkflowId, DesktopReviewSettle.TeamStage)
-            .SetName("Settle_without_answer__desktop_coding__settle");
-        yield return new TestCaseData(DesktopCodingPolicy.WorkflowId, DesktopReviewSettle.OrchestratorStage)
-            .SetName("Settle_without_answer__desktop_coding__settle_orchestrator");
-        yield return new TestCaseData(DesktopDebugPolicy.WorkflowId, DesktopReviewSettle.TeamStage)
-            .SetName("Settle_without_answer__desktop_debug__settle");
-        yield return new TestCaseData(DesktopDebugPolicy.WorkflowId, DesktopReviewSettle.OrchestratorStage)
-            .SetName("Settle_without_answer__desktop_debug__settle_orchestrator");
+        foreach (var (flowId, stageId) in StagesNotCoveredYet.OrderBy(x => x.Flow, StringComparer.Ordinal).ThenBy(x => x.Stage, StringComparer.Ordinal))
+        {
+            yield return new TestCaseData(flowId, stageId)
+                .SetName($"Settle_without_answer__{Slug(flowId)}__{Slug(stageId)}");
+        }
     }
 
     private static IEnumerable<TestCaseData> QuestionCoverageCases()
@@ -423,7 +445,7 @@ public class DesktopStepContractTests
         foreach (var flow in LoadBuiltInFlows())
         {
             yield return new TestCaseData(flow.Flow)
-                .SetName($"Questions_match_contract__{Slug(flow.Flow)}");
+                .SetName($"Questions_on_exercised_paths_match_contract__{Slug(flow.Flow)}");
         }
     }
 
@@ -435,8 +457,6 @@ public class DesktopStepContractTests
             var counts = new Dictionary<(string Stage, string Reason), int>();
             foreach (var q in flow.Questions)
             {
-                if (QuestionsNotAskedByThisEngineVersion.Contains((flow.Flow, q)))
-                    continue;
                 var key = (q.Stage, q.ReasonCode);
                 counts.TryGetValue(key, out var idx);
                 counts[key] = idx + 1;
@@ -468,13 +488,34 @@ public class DesktopStepContractTests
             .Should().Be(PinnedSha256);
 
     [Test]
-    public void Only_documented_catalog_flows_are_excluded()
+    public void Contract_flows_match_engine_registry_and_explicit_exclusions()
     {
-        var allIds = LoadAllFlowIds();
-        var builtInIds = LoadBuiltInFlows().Select(f => f.Flow).ToHashSet(StringComparer.Ordinal);
-        var excluded = allIds.Where(id => !builtInIds.Contains(id)).ToList();
-        excluded.Should().BeEquivalentTo(ExcludedCatalogFlows.Keys,
+        var engineBuiltIn = ElsaBrainCellBridgeService.RootWorkflows.Keys
+            .Concat(ElsaBrainCellBridgeService.ChildWorkflows.Keys)
+            .Where(id => !BuiltInFlowsOutsideContract.ContainsKey(id))
+            .ToHashSet(StringComparer.Ordinal);
+        var allContractIds = LoadAllFlowIds().ToHashSet(StringComparer.Ordinal);
+        var builtInContractIds = LoadBuiltInFlows().Select(f => f.Flow).ToHashSet(StringComparer.Ordinal);
+
+        allContractIds.Except(builtInContractIds).Should().BeEquivalentTo(ExcludedCatalogFlows.Keys,
             "any flow in server-steps.v1.json not covered by DesktopStepContractTests must be explicitly listed with its reason");
+
+        builtInContractIds.Should().BeEquivalentTo(engineBuiltIn,
+            "the built-in flows in server-steps.v1.json must match ElsaBrainCellBridgeService.RootWorkflows/ChildWorkflows minus explicit exclusions");
+    }
+
+    [Test]
+    public void Expected_missing_outcomes_match_contract_needs_exactly()
+    {
+        var contractNeeds = LoadBuiltInFlows()
+            .SelectMany(f => f.Steps.SelectMany(s => s.Needs.Select(p => (f.Flow, s.Stage, Pointer: p))))
+            .ToHashSet();
+        var expectedNeeds = ExpectedMissingOutcomes.Keys.ToHashSet();
+
+        contractNeeds.Except(expectedNeeds).Should().BeEmpty(
+            "every (flow, stage, pointer) in server-steps.v1.json needs must have an explicit expected outcome");
+        expectedNeeds.Except(contractNeeds).Should().BeEmpty(
+            "every expected missing-field outcome must still exist in server-steps.v1.json needs");
     }
 
     [TestCaseSource(nameof(CapabilityCases))]
@@ -529,6 +570,7 @@ public class DesktopStepContractTests
             $"{flowId}/{stageId} rejected contract report: {result.StatusCode} {result.Error}");
 
         AssertMovedOn(flowId, stageId, result.Value!);
+        await AssertRecordedOutcomeAsync(flow, stageId, expected.Report, result.Value!);
     }
 
     [TestCaseSource(nameof(NeedsCases))]
@@ -657,48 +699,47 @@ public class DesktopStepContractTests
     {
         var flow = FlowOf(flowId);
         var contractStages = flow.Steps.Select(s => s.Stage).ToHashSet(StringComparer.Ordinal);
-        var engineStages = DiscoverEngineExecuteStages(flowId, flow.Capabilities);
+        var engineStages = DiscoverEngineExecuteStages(flowId, flow.Capabilities, FlowProtocol(flow));
 
         var missing = engineStages
-            .Where(s => !StagesNotCoveredYet.Contains(s))
+            .Where(s => !StagesNotCoveredYet.Contains((flowId, s)))
             .Where(s => !contractStages.Contains(s))
             .OrderBy(s => s, StringComparer.Ordinal)
             .ToList();
 
         missing.Should().BeEmpty(
             $"engine execute stages for '{flowId}' with capabilities [{string.Join(", ", flow.Capabilities)}] must appear in server-steps.v1.json");
+
+        var staleNotCovered = StagesNotCoveredYet
+            .Where(x => x.Flow == flowId && (!engineStages.Contains(x.Stage) || contractStages.Contains(x.Stage)))
+            .Select(x => x.Stage)
+            .ToList();
+        staleNotCovered.Should().BeEmpty(
+            $"StagesNotCoveredYet for '{flowId}' should contain only engine stages absent from server-steps.v1.json");
     }
 
     [TestCaseSource(nameof(QuestionCoverageCases))]
-    public void Questions_match_contract(string flowId)
+    public void Questions_on_exercised_paths_match_contract(string flowId)
     {
         var flow = FlowOf(flowId);
         flow.Questions.Should().NotBeNull(
             $"'{flowId}' must include a questions array in server-steps.v1.json (empty array when the flow asks no questions)");
         var contractQuestions = flow.Questions!.ToHashSet();
-        var engineQuestions = DiscoverEngineQuestions(flowId, flow.Capabilities);
+        var engineQuestions = DiscoverEngineQuestions(flowId, flow.Capabilities, FlowProtocol(flow));
 
         var missingFromContract = engineQuestions
             .Where(q => !contractQuestions.Contains(q))
             .OrderBy(q => q.ToString(), StringComparer.Ordinal)
             .ToList();
         missingFromContract.Should().BeEmpty(
-            $"every question the engine asks for '{flowId}' must appear in server-steps.v1.json");
+            $"every question the engine asks on the paths exercised for '{flowId}' must appear in server-steps.v1.json");
 
         var notAskedByThisEngine = contractQuestions
             .Where(q => !engineQuestions.Contains(q))
-            .Where(q => !QuestionsNotAskedByThisEngineVersion.Contains((flowId, q)))
             .OrderBy(q => q.ToString(), StringComparer.Ordinal)
             .ToList();
         notAskedByThisEngine.Should().BeEmpty(
-            $"contract questions for '{flowId}' not asked by this engine version must be listed in QuestionsNotAskedByThisEngineVersion");
-
-        var staleAllowlist = QuestionsNotAskedByThisEngineVersion
-            .Where(x => x.Flow == flowId && (!contractQuestions.Contains(x.Question) || engineQuestions.Contains(x.Question)))
-            .Select(x => x.Question.ToString())
-            .ToList();
-        staleAllowlist.Should().BeEmpty(
-            $"QuestionsNotAskedByThisEngineVersion for '{flowId}' should contain only contract entries not asked by this engine version");
+            $"every question in server-steps.v1.json for '{flowId}' must be asked by this engine version on the paths exercised");
     }
 
     [TestCaseSource(nameof(BridgeQuestionCases))]
@@ -735,41 +776,138 @@ public class DesktopStepContractTests
         spawned.Children.Should().OnlyContain(c => c.WorkflowId == childFlowId && c.Step.StageId == beginsAt);
     }
 
-    // ── Expected missing-field outcomes (K2) ────────────────────────────
+    // ── Expected missing-field outcomes (K2 / N2: exact 1-to-1 map with server-steps.v1.json needs) ──
 
-    private static MissingOutcome ExpectedMissingOutcome(string flowId, string stageId, string pointer) => (flowId, stageId, pointer) switch
+    private static readonly IReadOnlyDictionary<(string Flow, string Stage, string Pointer), MissingOutcome> ExpectedMissingOutcomes =
+        new Dictionary<(string Flow, string Stage, string Pointer), MissingOutcome>
+        {
+            // desktop-requirements (3)
+            [(DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Assess, "/requirements/verdict")] = MissingOutcome.StayOnStage,
+            [(DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Ask, "/requirements/questions")] = MissingOutcome.FallbackTo("execute:write"),
+            [(DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Write, "/documents/0")] = MissingOutcome.StayOnStage,
+
+            // desktop-triage (10)
+            [(DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Score, "/triage/clarity")] = MissingOutcome.StayOnStage,
+            [(DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Draft, "/triage/priority")] = MissingOutcome.StayOnStage,
+            [(DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Draft, "/triage/automation")] = MissingOutcome.StayOnStage,
+            [(DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Draft, "/triage/kind")] = MissingOutcome.StayOnStage,
+            [(DesktopTriagePolicy.WorkflowId, "decision.review.developer", "/review_approved")] = MissingOutcome.StayOnStage,
+            [(DesktopTriagePolicy.WorkflowId, "decision.review.tester", "/review_approved")] = MissingOutcome.StayOnStage,
+            [(DesktopTriagePolicy.WorkflowId, "decision.review.security", "/review_approved")] = MissingOutcome.StayOnStage,
+            [(DesktopTriagePolicy.WorkflowId, "decision.review.devops", "/review_approved")] = MissingOutcome.StayOnStage,
+            [(DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Decompose, "/triage/child_count")] = MissingOutcome.FallbackTo("execute:labels.write:ok"),
+            [(DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.CreateChildren, "/triage/child_count")] = MissingOutcome.FallbackTo("execute:labels.write:error"),
+
+            // desktop-issue-cycle (3)
+            [(DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Verify, "/tests_passed")] = MissingOutcome.SendBackTo(DesktopCyclePolicy.Repair),
+            [(DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Verify, "/lint_passed")] = MissingOutcome.SendBackTo(DesktopCyclePolicy.Repair),
+            [(DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Review, "/review_approved")] = MissingOutcome.SendBackTo(DesktopCyclePolicy.Implement),
+
+            // desktop-subtask (2)
+            [(DesktopCyclePolicy.ChildWorkflowId, DesktopCyclePolicy.Verify, "/tests_passed")] = MissingOutcome.SendBackTo(DesktopCyclePolicy.Repair),
+            [(DesktopCyclePolicy.ChildWorkflowId, DesktopCyclePolicy.Verify, "/lint_passed")] = MissingOutcome.SendBackTo(DesktopCyclePolicy.Repair),
+
+            // desktop-coding (40)
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Design, "/coding/checks/0")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Design, "/coding/checks/1")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Design, "/coding/checks/2")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Design, "/coding/checks/3")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Design, "/coding/checks/4")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/documents/0")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/coding/checks/0")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/coding/checks/1")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/coding/checks/2")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/coding/checks/3")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/coding/checks/4")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/coding/tests_written")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/coding/tests_failed")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/coding/fail_reason")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/coding/red_tests_sha256")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Green, "/tests_passed")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Green, "/coding/checks/0")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Green, "/coding/checks/1")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Green, "/coding/red_tests_sha256")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.RedReview, "/review_approved")] = MissingOutcome.SendBackTo(DesktopCodingPolicy.Green),
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Refactor, "/tests_passed")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Refactor, "/coding/checks/0")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Refactor, "/coding/red_tests_sha256")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, "/tests_passed")] = MissingOutcome.SendBackTo(DesktopCodingPolicy.Green),
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, "/lint_passed")] = MissingOutcome.SendBackTo(DesktopCodingPolicy.Green),
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, "/coding/checks/0")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, "/coding/checks/1")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, "/coding/checks/2")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, "/coding/checks/3")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, "/coding/checks/4")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, "/coding/checks/5")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, "/coding/checks/6")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, "/review_approved")] = MissingOutcome.SendBackTo(DesktopCodingPolicy.Green),
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, "/coding/checks/0")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, "/coding/checks/1")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, "/coding/checks/2")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, "/coding/checks/3")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, "/coding/checks/4")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, "/coding/checks/5")] = MissingOutcome.StayOnStage,
+            [(DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, "/coding/checks/6")] = MissingOutcome.StayOnStage,
+
+            // desktop-debug (45)
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Intake, "/documents/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Intake, "/debug/verdict")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Intake, "/debug/environment")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Gather, "/documents/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Gather, "/debug/checks/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Gather, "/debug/checks/1")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Gather, "/debug/checks/2")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Gather, "/debug/checks/3")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Gather, "/debug/checks/4")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Gather, "/debug/evidence")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Instrument, "/documents/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Instrument, "/debug/checks/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Instrument, "/debug/checks/1")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Instrument, "/debug/instrumentation_added")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Reproduce, "/documents/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Reproduce, "/debug/checks/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Reproduce, "/debug/reproduced")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Hypothesize, "/documents/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Hypothesize, "/debug/hypotheses")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Experiment, "/documents/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Experiment, "/debug/instrumentation_added")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Experiment, "/debug/results")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.RootCauseStage, "/documents/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.RootCauseStage, "/debug/sections")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.RootCauseReview, "/review_approved")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Fix, "/documents/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Fix, "/documents/1")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Fix, "/tests_passed")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Fix, "/debug/checks/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Fix, "/debug/checks/1")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Fix, "/debug/checks/2")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Fix, "/debug/checks/3")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Fix, "/debug/checks/4")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Fix, "/debug/repro_passed")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Fix, "/debug/instrumentation")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Verify, "/documents/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Verify, "/tests_passed")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Verify, "/debug/checks/0")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Verify, "/debug/checks/1")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Verify, "/debug/checks/2")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Verify, "/debug/checks/3")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Verify, "/debug/repro_passed")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Verify, "/debug/matches_root_cause")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Verify, "/debug/masking")] = MissingOutcome.StayOnStage,
+            [(DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Review, "/review_approved")] = MissingOutcome.StayOnStage,
+        };
+
+    private static MissingOutcome ExpectedMissingOutcome(string flowId, string stageId, string pointer)
+        => ExpectedMissingOutcomes.TryGetValue((flowId, stageId, pointer), out var outcome)
+            ? outcome
+            : throw new InvalidOperationException($"Unclassified needs pointer '{pointer}' for {flowId}/{stageId}; add an explicit expected outcome.");
+
+    private static string FlowProtocol(ContractFlow flow)
     {
-        (DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Assess, "/requirements/verdict") => MissingOutcome.StayOnStage,
-        (DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Ask, "/requirements/questions") => MissingOutcome.FallbackTo("execute:write"),
-        (DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Write, "/documents/0") => MissingOutcome.StayOnStage,
-
-        (DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Score, "/triage/clarity") => MissingOutcome.StayOnStage,
-        (DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Draft, "/triage/priority" or "/triage/automation" or "/triage/kind") => MissingOutcome.StayOnStage,
-        (DesktopTriagePolicy.WorkflowId, var rev, "/review_approved") when rev.StartsWith("decision.review.", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
-        (DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Decompose, "/triage/child_count") => MissingOutcome.FallbackTo("execute:labels.write:ok"),
-        (DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.CreateChildren, "/triage/child_count") => MissingOutcome.FallbackTo("execute:labels.write:error"),
-
-        (DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Verify, "/tests_passed" or "/lint_passed") => MissingOutcome.SendBackTo(DesktopCyclePolicy.Repair),
-        (DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Review, "/review_approved") => MissingOutcome.SendBackTo(DesktopCyclePolicy.Implement),
-        (DesktopCyclePolicy.ChildWorkflowId, DesktopCyclePolicy.Verify, "/tests_passed" or "/lint_passed") => MissingOutcome.SendBackTo(DesktopCyclePolicy.Repair),
-
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Design, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, "/documents/0" or "/coding/tests_written" or "/coding/tests_failed" or "/coding/fail_reason" or "/coding/red_tests_sha256") => MissingOutcome.StayOnStage,
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Red, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Green, "/tests_passed" or "/coding/red_tests_sha256") => MissingOutcome.StayOnStage,
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Green, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.RedReview, "/review_approved") => MissingOutcome.SendBackTo(DesktopCodingPolicy.Green),
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Refactor, "/tests_passed" or "/coding/red_tests_sha256") => MissingOutcome.StayOnStage,
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Refactor, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, "/tests_passed" or "/lint_passed") => MissingOutcome.SendBackTo(DesktopCodingPolicy.Green),
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.Verify, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, "/review_approved") => MissingOutcome.SendBackTo(DesktopCodingPolicy.Green),
-        (DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, var p) when p.StartsWith("/coding/checks/", StringComparison.Ordinal) => MissingOutcome.StayOnStage,
-
-        (DesktopDebugPolicy.WorkflowId, _, _) => MissingOutcome.StayOnStage,
-
-        _ => throw new InvalidOperationException($"Unclassified needs pointer '{pointer}' for {flowId}/{stageId}; add an explicit expected outcome."),
-    };
+        var protocols = flow.Steps.Select(s => s.Protocol).Distinct(StringComparer.Ordinal).ToList();
+        protocols.Should().ContainSingle($"{flow.Flow} contract steps should declare a single protocol version");
+        return protocols[0];
+    }
 
     // ── Assertions ──────────────────────────────────────────────────────
 
@@ -847,6 +985,89 @@ public class DesktopStepContractTests
         }
     }
 
+    /// <summary>
+    /// Verifies recorded outcomes for steps whose receipt can be accepted as invalid or fall back while
+    /// the flow still moves on (e.g. <c>file_issue</c> recording <c>not_filed (invalid_receipt)</c>,
+    /// action outcomes, or split/ask fallbacks).
+    /// </summary>
+    private async Task AssertRecordedOutcomeAsync(
+        ContractFlow flow, string stageId, JsonObject expectedReport, InternalCellDirectiveResponse response)
+    {
+        var label = $"{flow.Flow}/{stageId}";
+        var events = await EventsAsync(response.ElsaInstanceId);
+
+        if (expectedReport["action_outcome"]?.GetValue<string>() is { } expectedActionOutcome)
+        {
+            events.Should().Contain(
+                e => e.Kind == DesktopRunEventKinds.ActionOutcome
+                     && e.StageId == stageId
+                     && e.ActionOutcome == expectedActionOutcome,
+                $"{label} full report must record action_outcome '{expectedActionOutcome}'");
+        }
+
+        if (stageId == DesktopFileIssue.Stage)
+        {
+            var expectedFiled = expectedReport["filed_issue"]!.AsObject();
+            var expectedNumber = expectedFiled["number"]!.GetValue<long>();
+            var expectedDocLocation = expectedFiled["doc_location"]!.GetValue<string>();
+            var expectedReused = expectedFiled["reused"]!.GetValue<bool>();
+
+            events.Should().Contain(e => e.Kind == DesktopFileIssue.FiledLedgerKind,
+                $"{label} full report must record a filed deferral");
+            events.Should().NotContain(e => e.Kind == DesktopFileIssue.NotFiledLedgerKind,
+                $"{label} full report must not be recorded as not_filed");
+
+            DeferralResult? deferral;
+            if (flow.Flow == DesktopCyclePolicy.RootWorkflowId)
+            {
+                StageOf(response).Should().Be(DesktopCyclePolicy.Push, $"{label} should proceed to push");
+                var delivery = response;
+                delivery = await NextOkAsync(delivery, DesktopCyclePolicy.Push, ReportFor(flow, DesktopCyclePolicy.Push));
+                delivery = await NextOkAsync(delivery, DesktopCyclePolicy.OpenPr, ReportFor(flow, DesktopCyclePolicy.OpenPr));
+                delivery = await NextOkAsync(delivery, DesktopCyclePolicy.Merge, ReportFor(flow, DesktopCyclePolicy.Merge));
+                deferral = delivery.Decision.Should().BeOfType<InternalCellDecision.Complete>(
+                    $"{label} delivery should complete with the recorded deferral").Subject.Body!.Deferral;
+            }
+            else
+            {
+                deferral = response.Decision.Should().BeOfType<InternalCellDecision.Complete>(
+                    $"{label} should complete with the recorded deferral").Subject.Body!.Deferral;
+            }
+
+            deferral.Should().NotBeNull($"{label} completion must carry a deferral");
+            deferral!.Filed.Should().BeTrue($"{label} full report must be filed, not '{deferral.NotFiledReason}'");
+            deferral.NotFiledReason.Should().BeNull(label);
+            deferral.IssueNumber.Should().Be(expectedNumber, $"{label} filed issue number");
+            deferral.DocLocation.Should().Be(expectedDocLocation, $"{label} filed doc_location");
+            deferral.Reused.Should().Be(expectedReused, $"{label} filed reused flag");
+            return;
+        }
+
+        switch (flow.Flow, stageId)
+        {
+            case (DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Push):
+                StageOf(response).Should().Be(DesktopCyclePolicy.OpenPr, $"{label} full report must advance to open_pull_request, not fall back to merge");
+                break;
+            case (DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.OpenPr):
+                StageOf(response).Should().Be(DesktopCyclePolicy.Merge, $"{label} full report must advance to merge");
+                break;
+            case (DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Merge):
+                response.Decision.Should().BeOfType<InternalCellDecision.Complete>($"{label} full report must complete, not end not_delivered");
+                break;
+            case (DesktopTriagePolicy.WorkflowId, DesktopTriagePolicy.Decompose):
+                StageOf(response).Should().Be(DesktopTriagePolicy.CreateChildren, $"{label} full report must advance to split.create, not cancel the split");
+                break;
+            case (DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Ask):
+                response.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>(label)
+                    .Which.Wait.ReasonCode.Should().Be(DesktopRequirementsPolicy.ReasonQuestions, $"{label} full report must ask clarifying questions, not fall back to write");
+                break;
+            case (DesktopRequirementsPolicy.WorkflowId, DesktopRequirementsPolicy.Write):
+                response.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>(label)
+                    .Which.Wait.Kind.Should().Be(HumanWaitKind.PlanDecision, $"{label} full report must ask for plan decision");
+                break;
+        }
+    }
+
     private static string OutcomeSignature(string flowId, InternalCellDirectiveResponse response) => response.Decision switch
     {
         InternalCellDecision.Complete => "complete",
@@ -882,9 +1103,9 @@ public class DesktopStepContractTests
             _ => false,
         };
 
-    // ── Engine stage discovery (K5: no silent InvalidOperationException) ──
+    // ── Engine stage discovery (K5 / N4 / N5: no silent InvalidOperationException, contract protocol) ──
 
-    private static HashSet<string> DiscoverEngineExecuteStages(string flowId, IReadOnlyList<string> capabilities)
+    private static HashSet<string> DiscoverEngineExecuteStages(string flowId, IReadOnlyList<string> capabilities, string protocolVersion)
     {
         var hasFileIssue = BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.FileIssue);
         var hasAcceptance = BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.Acceptance);
@@ -899,7 +1120,7 @@ public class DesktopStepContractTests
         {
             case DesktopRequirementsPolicy.WorkflowId:
             {
-                var init = DesktopRequirementsPolicy.Initial(protocolVersion: BrainCellProtocolVersion.V2);
+                var init = DesktopRequirementsPolicy.Initial(protocolVersion: protocolVersion);
                 foreach (var c in PolicyStringConstants(typeof(DesktopRequirementsPolicy)))
                 {
                     if (NonProbedStages.ContainsKey((flowId, c))) continue;
@@ -911,17 +1132,19 @@ public class DesktopStepContractTests
 
             case DesktopTriagePolicy.WorkflowId:
             {
-                var init = DesktopTriagePolicy.Initial(issueJson, BrainCellProtocolVersion.V2);
+                var init = DesktopTriagePolicy.Initial(issueJson, protocolVersion);
                 var candidates = PolicyStringConstants(typeof(DesktopTriagePolicy)).ToHashSet(StringComparer.Ordinal);
                 for (var i = 0; i < 16; i++)
                 {
-                    try { candidates.Add(DesktopTriagePolicy.ReviewStage(i, v3: false)); } catch (IndexOutOfRangeException) { break; }
+                    try { candidates.Add(DesktopTriagePolicy.ReviewStage(i, v3: init.IsV3)); } catch (IndexOutOfRangeException) { break; }
+                }
+                for (var i = 0; i < 16; i++)
+                {
+                    try { candidates.Add(DesktopTriagePolicy.SplitReviewStage(i)); } catch (IndexOutOfRangeException) { break; }
                 }
                 foreach (var c in candidates)
                 {
-                    if (NonProbedStages.ContainsKey((flowId, c))
-                        || c.StartsWith("split.review.", StringComparison.Ordinal))
-                        continue;
+                    if (NonProbedStages.ContainsKey((flowId, c))) continue;
                     if (AcceptsTriageStep(init, c))
                         stages.Add(c);
                 }
@@ -931,7 +1154,7 @@ public class DesktopStepContractTests
             case DesktopCyclePolicy.RootWorkflowId:
             {
                 var init = DesktopCyclePolicy.Initial(
-                    issueJson, isChild: false, protocolVersion: BrainCellProtocolVersion.V2,
+                    issueJson, isChild: false, protocolVersion: protocolVersion,
                     acceptanceSupported: hasAcceptance, fileIssueSupported: hasFileIssue);
                 var candidates = PolicyStringConstants(typeof(DesktopCyclePolicy))
                     .Concat(SharedPolicyStages());
@@ -954,7 +1177,7 @@ public class DesktopStepContractTests
             case DesktopCyclePolicy.ChildWorkflowId:
             {
                 var init = DesktopCyclePolicy.Initial(
-                    issueJson, isChild: true, protocolVersion: BrainCellProtocolVersion.V2,
+                    issueJson, isChild: true, protocolVersion: protocolVersion,
                     acceptanceSupported: hasAcceptance, fileIssueSupported: hasFileIssue);
                 var queue = new Queue<DesktopCycleState>();
                 var visited = new HashSet<string>(StringComparer.Ordinal);
@@ -984,7 +1207,7 @@ public class DesktopStepContractTests
             case DesktopCodingPolicy.WorkflowId:
             {
                 var init = DesktopCodingPolicy.Initial(
-                    issueJson, isChild: false, protocolVersion: BrainCellProtocolVersion.V2,
+                    issueJson, isChild: false, protocolVersion: protocolVersion,
                     fileIssueSupported: hasFileIssue, refusalDisputeSupported: hasRefusalDispute);
                 var candidates = PolicyStringConstants(typeof(DesktopCodingPolicy))
                     .Concat(SharedPolicyStages());
@@ -1009,7 +1232,7 @@ public class DesktopStepContractTests
             case DesktopDebugPolicy.WorkflowId:
             {
                 var init = DesktopDebugPolicy.Initial(
-                    protocolVersion: BrainCellProtocolVersion.V2, fileIssueSupported: hasFileIssue);
+                    protocolVersion: protocolVersion, fileIssueSupported: hasFileIssue);
                 var candidates = PolicyStringConstants(typeof(DesktopDebugPolicy))
                     .Concat(SharedPolicyStages());
                 foreach (var c in candidates)
@@ -1036,7 +1259,7 @@ public class DesktopStepContractTests
         return stages;
     }
 
-    // ── Bridge question scenarios (K3: every contract question through the real bridge) ──
+    // ── Bridge question scenarios (K3 / N1: every contract question through the real bridge) ──
 
     private async Task<InternalAwaitHuman> TriggerQuestionThroughBridgeAsync(
         ContractFlow flow, string stageId, string expectedKind, string reasonCode, string[] expectedChoices)
@@ -1046,7 +1269,7 @@ public class DesktopStepContractTests
             DesktopTriagePolicy.WorkflowId => await TriggerTriageQuestionAsync(flow, stageId, reasonCode),
             DesktopCyclePolicy.RootWorkflowId => await TriggerCycleQuestionAsync(flow, stageId, reasonCode),
             DesktopCodingPolicy.WorkflowId => await TriggerCodingQuestionAsync(flow, stageId, reasonCode, expectedChoices),
-            DesktopDebugPolicy.WorkflowId => await TriggerDebugQuestionAsync(flow, stageId, reasonCode),
+            DesktopDebugPolicy.WorkflowId => await TriggerDebugQuestionAsync(flow, stageId, reasonCode, expectedChoices),
             _ => throw new InvalidOperationException($"No bridge question driver for '{flow.Flow}'."),
         };
 
@@ -1221,10 +1444,39 @@ public class DesktopStepContractTests
         };
     }
 
-    private async Task<InternalAwaitHuman> TriggerDebugQuestionAsync(ContractFlow flow, string stageId, string reasonCode)
+    private async Task<InternalAwaitHuman> TriggerDebugQuestionAsync(ContractFlow flow, string stageId, string reasonCode, string[] expectedChoices)
     {
         switch (reasonCode)
         {
+            case DesktopReviewSettle.ReasonPerson:
+            {
+                var r = await ReachTeamSettleAsync(flow);
+                r = await NextOkAsync(r, DesktopDebugPolicy.Settle, new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    Settle = new SettleReceipt { Votes = new List<SettleVoteReceipt>() },
+                });
+                var resp1 = await NextOkAsync(r, DesktopDebugPolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded });
+                var wait1 = ExpectWait(resp1);
+                if (expectedChoices.Length == 3) return wait1;
+
+                r = await RespondOkAsync(resp1, wait1.WaitId, DesktopReviewSettle.ChoiceRevise);
+                r = await NextOkAsync(r, DesktopDebugPolicy.Hypothesize, ReportFor(flow, DesktopDebugPolicy.Hypothesize));
+                r = await NextOkAsync(r, DesktopDebugPolicy.Experiment, ReportFor(flow, DesktopDebugPolicy.Experiment));
+                r = await NextOkAsync(r, DesktopDebugPolicy.RootCauseStage, ReportFor(flow, DesktopDebugPolicy.RootCauseStage));
+                r = await NextOkAsync(r, DesktopDebugPolicy.RootCauseReview, new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    ReviewApproved = false,
+                    ReviewIssues = new() { new ReviewIssueRef { Id = "rc1", Severity = "minor", Category = "style" } },
+                });
+                r = await NextOkAsync(r, DesktopDebugPolicy.Settle, new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    Settle = new SettleReceipt { Votes = new List<SettleVoteReceipt>() },
+                });
+                return ExpectWait(await NextOkAsync(r, DesktopDebugPolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded }));
+            }
             case "clarifying_questions":
             {
                 var r = await StartAsync(flow);
@@ -1332,9 +1584,9 @@ public class DesktopStepContractTests
         };
     }
 
-    // ── Engine question discovery (extra policy probe for unlisted questions) ──
+    // ── Engine question discovery on the paths exercised (extra policy probe for unlisted questions) ──
 
-    private static HashSet<ContractQuestion> DiscoverEngineQuestions(string flowId, IReadOnlyList<string> capabilities)
+    private static HashSet<ContractQuestion> DiscoverEngineQuestions(string flowId, IReadOnlyList<string> capabilities, string protocolVersion)
     {
         var found = new HashSet<ContractQuestion>();
         void Record(string stage, PendingHumanWait? wait)
@@ -1348,14 +1600,14 @@ public class DesktopStepContractTests
         var hasApprovalChanges = BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.ApprovalChanges);
         var hasRedTestsEdited = BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.RedTestsEdited);
         var issueJson = BrainCellWire.Serialize(new IssueContext { Title = "Question probe" });
-        var stages = DiscoverEngineExecuteStages(flowId, capabilities);
+        var stages = DiscoverEngineExecuteStages(flowId, capabilities, protocolVersion);
         var filing = SampleFiling();
 
         switch (flowId)
         {
             case DesktopRequirementsPolicy.WorkflowId:
             {
-                var init = DesktopRequirementsPolicy.Initial(protocolVersion: BrainCellProtocolVersion.V2);
+                var init = DesktopRequirementsPolicy.Initial(protocolVersion: protocolVersion);
                 foreach (var st in stages)
                 {
                     var s = init with { Stage = st };
@@ -1388,12 +1640,16 @@ public class DesktopStepContractTests
 
             case DesktopTriagePolicy.WorkflowId:
             {
-                var init = DesktopTriagePolicy.Initial(issueJson, BrainCellProtocolVersion.V2);
+                var init = DesktopTriagePolicy.Initial(issueJson, protocolVersion);
                 foreach (var st in stages)
                 {
                     var s = init with { Stage = st };
+                    Record(st, DesktopTriagePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeBlocked, null).PendingWait);
                     var atLimit = s with { Attempts = new Dictionary<string, int> { [st] = init.RetryLimit } };
+                    Record(st, DesktopTriagePolicy.Advance(atLimit, WaitForDesktopStepActivity.OutcomeBlocked, null).PendingWait);
                     Record(st, DesktopTriagePolicy.Advance(atLimit, WaitForDesktopStepActivity.OutcomeFailed, null).PendingWait);
+                    var sameBlocked = s with { AnsweredResultCode = $"{st}|Blocked" };
+                    Record(st, DesktopTriagePolicy.Advance(sameBlocked, WaitForDesktopStepActivity.OutcomeBlocked, null).PendingWait);
                     var same = s with { AnsweredResultCode = $"{st}|Failed" };
                     Record(st, DesktopTriagePolicy.Advance(same, WaitForDesktopStepActivity.OutcomeFailed, null).PendingWait);
                 }
@@ -1405,11 +1661,11 @@ public class DesktopStepContractTests
             case DesktopCyclePolicy.RootWorkflowId:
             {
                 var init = DesktopCyclePolicy.Initial(
-                    issueJson, isChild: false, protocolVersion: BrainCellProtocolVersion.V2,
+                    issueJson, isChild: false, protocolVersion: protocolVersion,
                     acceptanceSupported: hasAcceptance, fileIssueSupported: hasFileIssue, approvalChanges: hasApprovalChanges);
                 var nonCodeIssue = BrainCellWire.Serialize(new IssueContext { Title = "Question probe chore", Labels = new() { "tamma:chore" } });
                 var initNonCode = DesktopCyclePolicy.Initial(
-                    nonCodeIssue, isChild: false, protocolVersion: BrainCellProtocolVersion.V2,
+                    nonCodeIssue, isChild: false, protocolVersion: protocolVersion,
                     acceptanceSupported: hasAcceptance, fileIssueSupported: hasFileIssue, approvalChanges: hasApprovalChanges);
                 var planApprovalIssue = BrainCellWire.Serialize(new IssueContext { Title = "Plan approval", Labels = new() { "plan-approval" } });
                 var planWait = DesktopCyclePolicy.Advance(init with { IssueJson = planApprovalIssue, Stage = DesktopCyclePolicy.Plan }, WaitForDesktopStepActivity.OutcomeSucceeded, "{\"status\":\"succeeded\"}");
@@ -1472,7 +1728,7 @@ public class DesktopStepContractTests
             case DesktopCyclePolicy.ChildWorkflowId:
             {
                 var init = DesktopCyclePolicy.Initial(
-                    issueJson, isChild: true, protocolVersion: BrainCellProtocolVersion.V2,
+                    issueJson, isChild: true, protocolVersion: protocolVersion,
                     acceptanceSupported: hasAcceptance, fileIssueSupported: hasFileIssue, approvalChanges: hasApprovalChanges);
                 foreach (var st in stages)
                 foreach (var outcome in new[]
@@ -1493,7 +1749,7 @@ public class DesktopStepContractTests
             case DesktopCodingPolicy.WorkflowId:
             {
                 var init = DesktopCodingPolicy.Initial(
-                    issueJson, isChild: false, protocolVersion: BrainCellProtocolVersion.V2,
+                    issueJson, isChild: false, protocolVersion: protocolVersion,
                     fileIssueSupported: hasFileIssue, redTestsEditedSupported: hasRedTestsEdited,
                     approvalChanges: hasApprovalChanges);
                 var commitStages = new HashSet<string>(StringComparer.Ordinal)
@@ -1584,7 +1840,7 @@ public class DesktopStepContractTests
             case DesktopDebugPolicy.WorkflowId:
             {
                 var init = DesktopDebugPolicy.Initial(
-                    protocolVersion: BrainCellProtocolVersion.V2, fileIssueSupported: hasFileIssue, approvalChanges: hasApprovalChanges);
+                    protocolVersion: protocolVersion, fileIssueSupported: hasFileIssue, approvalChanges: hasApprovalChanges);
 
                 var clarifyReceipt = BrainCellWire.Serialize(new StepReceipt
                 {
@@ -1664,6 +1920,22 @@ public class DesktopStepContractTests
                 });
                 var fixMask = DesktopDebugPolicy.Advance(fixOver, WaitForDesktopStepActivity.OutcomeSucceeded, fixMaskReceipt);
                 Record(fixMask.Stage, fixMask.PendingWait);
+
+                foreach (var extraUsed in new[] { 0, DesktopReviewSettle.ExtraRounds })
+                {
+                    var team = DesktopReviewSettle.Begin(
+                        1, DesktopDebugPolicy.RootCauseReview, DesktopReviewSettle.Team,
+                        new List<SettleIssue> { new("r1", "minor", "style") }, 1, extraUsed, new string('a', 64));
+                    var atOrc = DesktopDebugPolicy.Advance(
+                        init with { Stage = DesktopDebugPolicy.Settle, Settle = team },
+                        WaitForDesktopStepActivity.OutcomeSucceeded,
+                        "{\"status\":\"succeeded\",\"settle\":{\"votes\":[]}}");
+                    var person = DesktopDebugPolicy.Advance(
+                        atOrc,
+                        WaitForDesktopStepActivity.OutcomeSucceeded,
+                        "{\"status\":\"succeeded\"}");
+                    Record(person.Stage, person.PendingWait);
+                }
 
                 foreach (var trigger in new[] { DesktopReviewProgress.StuckReason, DesktopReviewProgress.RoundCapReason })
                 {
@@ -2481,6 +2753,18 @@ public class DesktopStepContractTests
         }, default));
         result.Ok.Should().BeTrue($"respond '{choice}' failed: {result.StatusCode} {result.Error}");
         return result.Value!;
+    }
+
+    private async Task<List<RunEventDto>> EventsAsync(string instanceId)
+    {
+        var result = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = "contract",
+            Caller = Caller(),
+            ElsaInstanceId = instanceId,
+        }, default));
+        result.Ok.Should().BeTrue($"events for '{instanceId}' failed: {result.StatusCode} {result.Error}");
+        return result.Value!.Events;
     }
 
     private async Task<BrainCellResult<T>> Bridge<T>(Func<IBrainCellBridgeService, Task<BrainCellResult<T>>> call)
