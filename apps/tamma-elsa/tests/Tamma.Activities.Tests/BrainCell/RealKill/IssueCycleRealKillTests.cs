@@ -28,6 +28,12 @@ public class IssueCycleRealKillTests
     public async Task OneTimeSetUp()
         => _harness = await PostgresKillHarness.CreateTemplateAsync();
 
+    [SetUp]
+    public void SetUp() => RealCellFailureLogScope.BeginTest();
+
+    [TearDown]
+    public void TearDown() => RealCellFailureLogScope.DumpIfFailed();
+
     [OneTimeTearDown]
     public async Task OneTimeTearDown()
     {
@@ -165,7 +171,7 @@ public class IssueCycleRealKillTests
     private static async Task<InternalCellDirectiveResponse> MustOk(Task<BridgeHttpResponse<InternalCellDirectiveResponse>> call)
     {
         var res = await call.ConfigureAwait(false);
-        res.Ok.Should().BeTrue($"expected 200 OK, got {res.StatusCode} ({res.ErrorCode})");
+        res.Ok.Should().BeTrue($"expected 200 OK, got {res.SafeSummary}");
         return res.Value!;
     }
 

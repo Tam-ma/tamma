@@ -6,9 +6,10 @@ using Tamma.ElsaServer.BrainCell;
 namespace Tamma.Activities.Tests.BrainCell.RealKill;
 
 /// <summary>Result of one signed HTTP call to <c>/internal/brain/v1/*</c>.</summary>
-internal sealed record BridgeHttpResponse<T>(int StatusCode, T? Value, string? ErrorCode)
+internal sealed record BridgeHttpResponse<T>(int StatusCode, T? Value, string? ErrorCode, string? Reason = null)
 {
     public bool Ok => StatusCode == 200 && Value is not null;
+    public string SafeSummary => Reason is { Length: > 0 } ? $"{StatusCode} ({ErrorCode}: {Reason})" : $"{StatusCode} ({ErrorCode})";
 }
 
 /// <summary>
@@ -97,17 +98,20 @@ internal sealed class SignedBridgeHttpClient : IDisposable
         }
 
         string? errCode = null;
+        string? reason = null;
         try
         {
             using var doc = JsonDocument.Parse(respBytes);
             if (doc.RootElement.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String)
                 errCode = errEl.GetString();
+            if (doc.RootElement.TryGetProperty("reason", out var rEl) && rEl.ValueKind == JsonValueKind.String)
+                reason = rEl.GetString();
         }
         catch
         {
             // Non-JSON error body; keep errCode null.
         }
-        return new BridgeHttpResponse<TResponse>(status, null, errCode);
+        return new BridgeHttpResponse<TResponse>(status, null, errCode, reason);
     }
 
     public void Dispose() => _http.Dispose();

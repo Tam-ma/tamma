@@ -1,12 +1,52 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.RegularExpressions;
+using NUnit.Framework;
+using NUnit.Framework.Interfaces;
 using Tamma.ElsaServer.BrainCell;
 
 namespace Tamma.Activities.Tests.BrainCell.RealKill;
+
+/// <summary>
+/// Collects sanitized Warning/Error/Fatal log lines from every <see cref="RealCellServerProcess"/>
+/// started during a test and prints them only when the test fails.
+/// </summary>
+internal static class RealCellFailureLogScope
+{
+    private static readonly ConcurrentQueue<(string Label, List<string> Lines)> s_entries = new();
+
+    public static void BeginTest()
+    {
+        while (s_entries.TryDequeue(out _)) { }
+    }
+
+    public static void Record(string label, List<string> lines)
+    {
+        if (lines.Count > 0)
+            s_entries.Enqueue((label, lines));
+    }
+
+    public static void DumpIfFailed()
+    {
+        var entries = new List<(string Label, List<string> Lines)>();
+        while (s_entries.TryDequeue(out var entry))
+            entries.Add(entry);
+
+        if (TestContext.CurrentContext.Result.Outcome.Status != TestStatus.Failed || entries.Count == 0)
+            return;
+
+        TestContext.Progress.WriteLine("── Cell server Warning+ logs (sanitized) ──");
+        foreach (var (label, lines) in entries)
+        {
+            TestContext.Progress.WriteLine($"[{label}]");
+            foreach (var line in lines)
+                TestContext.Progress.WriteLine($"  {line}");
+        }
+    }
+}
 
 /// <summary>
 /// Manages an actual <c>Tamma.ElsaServer</c> OS process configured as a Brain cell against a real
@@ -17,13 +57,17 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
     public const string ServerDllEnvVar = "TAMMA_CELL_SERVER_DLL";
 
     private static readonly Regex RedactSecretPattern = new(
-        @"(Password|Pwd|Key|Secret|Token|Authorization|Sig)\s*[=:]\s*[^\s;,""]+",
+        @"(Password|Pwd|Key|Secret|Token|Authorization|Sig|Host|Username|User Id)\s*[=:]\s*[^\s;,""]+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex WarningOrAbovePattern = new(
+        @"\[(WRN|ERR|FTL)\]|^\s*(warn|fail|crit|error|Unhandled exception)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly Process _process;
     private readonly string _workDir;
-    private readonly List<string> _sanitizedErrors = new();
-    private readonly object _errLock = new();
+    private readonly List<string> _sanitizedLogs = new();
+    private readonly object _logLock = new();
     private bool _disposed;
 
     public int Port { get; }
@@ -122,30 +166,34 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         psi.Environment["TAMMA_BRAIN_CELL_ENABLE_FULL_V3"] = enableFullV3 ? "true" : "false";
         psi.Environment["TAMMA_BRAIN_CELL_RESUME_UNCLAIMED"] = resumeUnclaimed ? "true" : "false";
         psi.Environment["TAMMA_BRAIN_PACK_VERSION"] = "tamma-elsa@real-kill";
-        // Keep server output minimal and avoid printing run content in logs.
-        psi.Environment["Serilog__MinimumLevel__Default"] = "Error";
-        psi.Environment["Serilog__MinimumLevel__Override__Microsoft"] = "Error";
-        psi.Environment["Serilog__MinimumLevel__Override__Elsa"] = "Error";
+        // Warning and above only; never prints request/run bodies.
+        psi.Environment["Serilog__MinimumLevel__Default"] = "Warning";
+        psi.Environment["Serilog__MinimumLevel__Override__Microsoft"] = "Warning";
+        psi.Environment["Serilog__MinimumLevel__Override__Elsa"] = "Warning";
         psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
 
         var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch Tamma.ElsaServer process.");
         var instance = new RealCellServerProcess(process, workDir, port, cellId, pool, cellKey);
 
-        process.OutputDataReceived += (_, _) => { };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (string.IsNullOrWhiteSpace(e.Data)) return;
-            var safe = SanitizeLine(e.Data);
-            lock (instance._errLock)
-            {
-                if (instance._sanitizedErrors.Count < 40)
-                    instance._sanitizedErrors.Add(safe);
-            }
-        };
+        process.OutputDataReceived += (_, e) => instance.CaptureLine(e.Data, fromStderr: false);
+        process.ErrorDataReceived += (_, e) => instance.CaptureLine(e.Data, fromStderr: true);
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
         return instance;
+    }
+
+    private void CaptureLine(string? data, bool fromStderr)
+    {
+        if (string.IsNullOrWhiteSpace(data)) return;
+        if (!fromStderr && !WarningOrAbovePattern.IsMatch(data)) return;
+        var safe = SanitizeLine(data);
+        lock (_logLock)
+        {
+            if (_sanitizedLogs.Count >= 60)
+                _sanitizedLogs.RemoveAt(0);
+            _sanitizedLogs.Add(safe);
+        }
     }
 
     /// <summary>Waits until <c>GET /internal/brain/v1/health</c> answers 200 OK.</summary>
@@ -220,14 +268,14 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
 
     public string GetSafeDiagnostics()
     {
-        lock (_errLock)
-            return _sanitizedErrors.Count == 0 ? "(no stderr)" : string.Join(" | ", _sanitizedErrors.Take(10));
+        lock (_logLock)
+            return _sanitizedLogs.Count == 0 ? "(no warning/error logs)" : string.Join(" | ", _sanitizedLogs.TakeLast(12));
     }
 
     private static string SanitizeLine(string line)
     {
         var redacted = RedactSecretPattern.Replace(line, "$1=[REDACTED]");
-        return redacted.Length > 200 ? redacted[..200] : redacted;
+        return redacted.Length > 240 ? redacted[..240] : redacted;
     }
 
     private static int AllocateFreeLoopbackPort()
@@ -255,6 +303,11 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         }
         finally
         {
+            List<string> snapshot;
+            lock (_logLock)
+                snapshot = _sanitizedLogs.ToList();
+            RealCellFailureLogScope.Record($"{CellId} (pid {Pid})", snapshot);
+
             _process.Dispose();
             try
             {

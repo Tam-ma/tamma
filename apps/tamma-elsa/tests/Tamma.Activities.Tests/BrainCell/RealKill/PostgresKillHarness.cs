@@ -34,6 +34,9 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     public const string CatalogBasicFlowId = "kill-catalog-basic";
     public const string CatalogFanOutFlowId = "kill-catalog-fanout";
     public const string CatalogChildFlowId = "sample-kill-child";
+    public const string CatalogNestedRootFlowId = "kill-catalog-nested-root";
+    public const string CatalogNestedMidFlowId = "sample-kill-mid";
+    public const string CatalogNestedLeafFlowId = "sample-kill-leaf";
 
     private const int TriggerAdvisoryClassId = 71916;
     private static int s_nextTrapObjId = 1000;
@@ -124,7 +127,12 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     public static BrainFlowFile[] BuildAllTestFlows()
     {
         var list = new List<BrainFlowFile>();
-        list.AddRange(SampleFlowCell.Flows);
+        // SampleFlows wires Init.waitTimeoutSeconds to a Variable expression because PrepareStep outputs
+        // waitTimeoutSeconds; BrainFlowValidator.FloorProblems requires safety-bounded inputs to be literals
+        // (or omitted so the policy uses its default). Strip non-literal waitTimeoutSeconds on Init so every
+        // sample coded flow passes the real server's BrainFlowValidator.
+        foreach (var sample in SampleFlowCell.Flows)
+            list.Add(SanitizeInitSafetyInputs(sample));
 
         // Plain catalog flow: work -> human gate (no timeout) -> work -> complete
         var basicSpec = """
@@ -196,7 +204,98 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             },
         });
 
+        // 2-level nested catalog sub-flows (root -> mid -> leaf with a human question).
+        const string noInputsContract = """
+        {
+          "inputs": [],
+          "outputs": [
+            { "name": "status", "meaning": "Result.", "codes": ["done"] }
+          ]
+        }
+        """;
+        var leafSpec = """
+        {
+          "stages": [
+            { "stage_id": "leaf_work", "title": "Leaf work", "role": "developer", "kind": "work", "max_retries": 0 },
+            { "stage_id": "leaf_ask", "title": "Leaf ask", "role": "developer", "kind": "gate", "max_retries": 0, "timeout": "none" },
+            { "stage_id": "leaf_done", "title": "Leaf done", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(CatalogNestedLeafFlowId, leafSpec, subflowContract: noInputsContract));
+
+        var midSpec = $$"""
+        {
+          "stages": [
+            { "stage_id": "mid_start", "title": "Mid start", "role": "developer", "kind": "work", "max_retries": 0 },
+            {
+              "stage_id": "call_leaf",
+              "title": "Call leaf",
+              "role": "developer",
+              "kind": "work",
+              "max_retries": 0,
+              "sub_flow": { "workflow_id": "{{CatalogNestedLeafFlowId}}", "version": "1.0.0", "inputs": {} },
+              "routes": { "completed": "next", "escalated": "escalate", "halted": "halt" }
+            },
+            { "stage_id": "mid_done", "title": "Mid done", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(CatalogNestedMidFlowId, midSpec, subflowContract: noInputsContract) with
+        {
+            Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
+            {
+                [CatalogNestedLeafFlowId] = FlowSemVer.Parse("1.0.0"),
+            },
+        });
+
+        var nestedRootSpec = $$"""
+        {
+          "stages": [
+            { "stage_id": "root_start", "title": "Root start", "role": "developer", "kind": "work", "max_retries": 0 },
+            {
+              "stage_id": "call_mid",
+              "title": "Call mid",
+              "role": "developer",
+              "kind": "work",
+              "max_retries": 0,
+              "sub_flow": { "workflow_id": "{{CatalogNestedMidFlowId}}", "version": "1.0.0", "inputs": {} },
+              "routes": { "completed": "next", "escalated": "escalate", "halted": "halt" }
+            },
+            { "stage_id": "root_done", "title": "Root done", "role": "developer", "kind": "work", "max_retries": 0 }
+          ]
+        }
+        """;
+        list.Add(MakeCatalogFlow(CatalogNestedRootFlowId, nestedRootSpec) with
+        {
+            Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal)
+            {
+                [CatalogNestedMidFlowId] = FlowSemVer.Parse("1.0.0"),
+            },
+        });
+
         return SampleSubFlows.WithEngines(list);
+    }
+
+    private static BrainFlowFile SanitizeInitSafetyInputs(BrainFlowFile file)
+    {
+        var root = JsonNode.Parse(file.Json)!.AsObject();
+        var activities = root["root"]?["activities"] as JsonArray;
+        var changed = false;
+        if (activities is not null)
+        {
+            foreach (var node in activities.OfType<JsonObject>())
+            {
+                if (node["id"]?.GetValue<string>() != "Init") continue;
+                if (node["waitTimeoutSeconds"] is JsonObject wt
+                    && wt["expression"]?["type"]?.GetValue<string>() != "Literal")
+                {
+                    node.Remove("waitTimeoutSeconds");
+                    changed = true;
+                }
+            }
+        }
+        return changed ? BrainFlowCatalog.Parse(root.ToJsonString()) with { Calls = file.Calls } : file;
     }
 
     private static BrainFlowFile MakeCatalogFlow(string id, string specJson, string? subflowContract = null)

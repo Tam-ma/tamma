@@ -76,6 +76,20 @@ jobs:
         include:
           - suite: issue-cycle
             filter: TestCategory=RealKillIssueCycle
+          - suite: coding
+            filter: TestCategory=RealKillCoding
+          - suite: debug
+            filter: TestCategory=RealKillDebug
+          - suite: requirements
+            filter: TestCategory=RealKillRequirements
+          - suite: triage
+            filter: TestCategory=RealKillTriage
+          - suite: catalog-basic
+            filter: TestCategory=RealKillCatalogBasic
+          - suite: catalog-fanout
+            filter: TestCategory=RealKillCatalogFanOut
+          - suite: nested-subflow
+            filter: TestCategory=RealKillNestedSubFlow
     services:
       postgres:
         image: postgres:16-alpine
@@ -108,15 +122,7 @@ jobs:
           FILTER: ${{ matrix.filter }}
           TAMMA_CELL_SERVER_DLL: ${{ github.workspace }}/out/server/Tamma.ElsaServer.dll
           TAMMA_PG_TEST_CONN: Host=127.0.0.1;Port=5432;Database=tamma_cell_test;Username=postgres;Password=tamma_cell_pg_test;Pooling=true
-          TAMMA_PG_RESTART_CMD: >-
-            cid=$(docker ps --filter "ancestor=postgres:16-alpine" --format '{{.ID}}' | head -n1);
-            test -n "$cid";
-            docker restart "$cid" >/dev/null;
-            for i in $(seq 1 60); do
-              docker exec "$cid" pg_isready -U postgres -d tamma_cell_test >/dev/null 2>&1 && exit 0;
-              sleep 0.5;
-            done;
-            exit 1
+          TAMMA_PG_RESTART_CMD: "cid=$(docker ps --filter ancestor=postgres:16-alpine --format '{{.ID}}' | head -n1); test -n \"$cid\" && docker restart \"$cid\" >/dev/null && for i in $(seq 1 60); do docker exec \"$cid\" pg_isready -U postgres -d tamma_cell_test >/dev/null 2>&1 && exit 0; sleep 0.5; done; exit 1"
         run: |
           set -euo pipefail
           mkdir -p TestResults
