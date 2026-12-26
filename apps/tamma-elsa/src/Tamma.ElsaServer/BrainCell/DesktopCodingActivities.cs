@@ -104,6 +104,7 @@ public class DesktopCodingPrepareStepActivity : Activity
     {
         var state = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
         StageId.Set(context, state.Stage);
+        StageOutputs.ClearStepRequestsActionOutcome(context);
         AutomaticAnswers.SetOnWait(context, state.PendingWait);
         WaitPurposes.SetOnWait(context, state.PendingWait?.Purpose);
         DesktopRefusalEvents.SetMeasuredFailure(context, DesktopCodingPolicy.MeasuredFailureOf(state));
@@ -131,8 +132,11 @@ public class DesktopCodingPrepareStepActivity : Activity
             return;
         }
 
-        StepJson.Set(context, DesktopCodingPolicy.StepJsonFor(state));
+        var stepJson = DesktopCodingPolicy.StepJsonFor(state);
+        StepJson.Set(context, stepJson);
         FanOutJson.Set(context, DesktopCodingPolicy.FanOutJsonFor(state));
+        if (!string.IsNullOrWhiteSpace(stepJson))
+            StageOutputs.SetStepRequestsActionOutcome(context, state.Stage, DesktopCodingPolicy.OutputsOf(state.Stage));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }

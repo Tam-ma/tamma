@@ -75,6 +75,7 @@ public class DesktopTriagePrepareStepActivity : Activity
     {
         var state = DesktopTriagePolicy.Deserialize(TriageStateJson.Get(context));
         StageId.Set(context, state.Stage);
+        StageOutputs.ClearStepRequestsActionOutcome(context);
         AutomaticAnswers.SetOnWait(context, state.PendingWait);
         WaitPurposes.SetOnWait(context, state.PendingWait?.Purpose);
 
@@ -98,7 +99,10 @@ public class DesktopTriagePrepareStepActivity : Activity
             return;
         }
 
-        StepJson.Set(context, DesktopTriagePolicy.StepJsonFor(state));
+        var stepJson = DesktopTriagePolicy.StepJsonFor(state);
+        StepJson.Set(context, stepJson);
+        if (!string.IsNullOrWhiteSpace(stepJson))
+            StageOutputs.SetStepRequestsActionOutcome(context, state.Stage, DesktopTriagePolicy.OutputsOf(state.Stage));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }

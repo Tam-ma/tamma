@@ -86,6 +86,7 @@ public class DesktopRequirementsPrepareStepActivity : Activity
     {
         var state = DesktopRequirementsPolicy.Deserialize(RequirementsStateJson.Get(context));
         StageId.Set(context, state.Stage);
+        StageOutputs.ClearStepRequestsActionOutcome(context);
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RoundProperty] = state.Rounds;
         AutomaticAnswers.SetOnWait(context, state.PendingWait);
         WaitPurposes.SetOnWait(context, state.PendingWait?.Purpose);
@@ -115,7 +116,10 @@ public class DesktopRequirementsPrepareStepActivity : Activity
             return;
         }
 
-        StepJson.Set(context, DesktopRequirementsPolicy.StepJsonFor(state));
+        var stepJson = DesktopRequirementsPolicy.StepJsonFor(state);
+        StepJson.Set(context, stepJson);
+        if (!string.IsNullOrWhiteSpace(stepJson))
+            StageOutputs.SetStepRequestsActionOutcome(context, state.Stage, DesktopRequirementsPolicy.OutputsOf(state.Stage));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }
