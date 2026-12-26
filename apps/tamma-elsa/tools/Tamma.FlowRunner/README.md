@@ -14,8 +14,9 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
             [--store memory] [--flows <dir>]
   replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
-  manifest  --flows <dir>
-  batch     --out <dir> [--parallel N]
+  manifest         --flows <dir>
+  delivers-changes --flows <dir>
+  batch            --out <dir> [--parallel N]
 ```
 
 - **dry-run**: every AI turn and Desktop action is stubbed. An `execute` directive gets a
@@ -43,6 +44,12 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   bridge starts: `roots` (`workflow_id`, `flow_id`, `desktop_only`) and `children` (`workflow_id`, `flow_id`).
   The roots are the coded flows and every other flow in the folder. A flow with `tamma:subflow` is one of the
   `children` instead: a dry run of it alone ends as `not_a_root`; `desktop_only` is of its newest version.
+- **delivers-changes**: prints one deterministic JSON document listing every flow version in
+  `--flows <dir>` (including switched-off versions), whether it lands code in the repository
+  (`delivers_changes`), the reasons (including through started child flows at any depth), and any
+  unclassified tool or action names (`unknown`). Exits `0` when clean, `3` when any flow has
+  entries in `unknown` (still printing the full JSON), `1` when a required child flow version is
+  missing (nothing on stdout), and `2` on usage or unreadable folder errors.
 - **batch**: many dry runs in one process, which is about twice as fast as a process for each. Stdin
   has one run per line, `{"id": "a", "args": ["dry-run", "--definition", "…"]}`. Each run writes its
   events to `<out>/<id>.jsonl`, the same events as on its own. As it ends, one line goes to stdout:

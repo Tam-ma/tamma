@@ -1026,7 +1026,7 @@ tell them apart from a stage that deploys. `read_only` does:
   host (such as pull request comments) and the tracker without a shell. Any other name is refused, also one the engine does not know.
 - Not with `proof_kind: action_done`, `human_approval_action` or `action_key`: a step that only reads has no action to prove or
   approve. The other proofs are allowed, such as `tests_passed` and `lint_passed`, which run the project's own confirmed checks.
-- A shell in such a stage does not count as a change: not for the rules on repeated stages, nor for `delivers_changes`.
+- A shell in such a stage does not count as a change for the rules on repeated stages.
 
 The client must declare the capability `read_only_steps`, also when only a child flow has such a stage. An older client would
 ignore the field and let the step change something, so without it: `422 client_update_required`, no run is made, and the
@@ -1251,10 +1251,11 @@ The request says what a start would say:
   an older version is listed instead, when there is one.
 - A flow with `"enabled": false` in the index , or that starts such a flow at any depth, is listed with `"available": false`. Its start answers `409 WORKFLOW.NOT_AVAILABLE`.
 - `workflow_version` and `pack_version` are what the answer to a start says. `roles` has each role once, in stage order.
-- `delivers_changes` is `true` when a stage of the flow, or of a flow it starts, can change something outside the run's own
-  worktree: a call with `changes_something` in the activity catalog, an `action_key`, a `human_approval_action` (not on a gate),
-  the proof `action_done`, or a tool other than `read`, `grep`, `glob`, `edit` and `write`. A shell counts, since nobody can say
-  what it does. A `next_flow` does not count.
+- `delivers_changes` is `true` when a stage of the flow, or of a flow it starts at any depth, lands code in the repository:
+  a call, `action_key`, non-gate `human_approval_action`, or allowed tool that commits, pushes, opens or merges a pull request,
+  publishes a release from the repository, rewrites repository history, or applies repository hygiene (or any name unknown to
+  the engine's lists). Reading, web, editing files in the worktree only, tests, gates, a shell by itself, actions outside the
+  repository (tracker, messages, documents, deploys, infrastructure, databases, secrets), and `next_flow` do not count.
 - Nothing about stages, briefs, limits, routes or reasons is in the answer. A cell without flows answers `503`
   with `{"error": "flow_unavailable"}` and nothing more.
 - The answer to a start has the same `delivers_changes`, also when the start is sent again. Other answers do not have it.

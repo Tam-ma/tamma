@@ -17,8 +17,8 @@ public sealed class BrainFlowFacts
         TargetInputs = BrainFlowSubflows.TargetInputsOf(file);
         RefusalFlows = BrainFlowValidator.RefusalFlowsOf(file);
         AsksUntilAnswered = BrainFlowValidator.AsksUntilAnswered(file);
-        var coded = CodedStepsOf(file.FlowId, protocolVersion: null);
-        DeliversChanges = (Spec is null && coded is null) || Spec?.Stages.Any(CatalogFlowPolicy.ReachesOutside) == true || coded?.Any(ReachesOutside) == true;
+        var delivery = BrainFlowDelivery.InspectOwn(file, Spec);
+        DeliversChanges = delivery.DeliversChanges;
         _roles = new[] { BrainCellProtocolVersion.V1, BrainCellProtocolVersion.V2, BrainCellProtocolVersion.V3 }
             .ToDictionary(v => v, v => RolesOf(Spec, file.FlowId, v), StringComparer.Ordinal);
     }
@@ -36,8 +36,9 @@ public sealed class BrainFlowFacts
     public bool AsksUntilAnswered { get; }
 
     /// <summary>
-    /// A stage of this version can change something outside the run's own worktree (a commit, a push, a pull
-    /// request, a merge, a tracker or production change). True when nobody can say. The flows it starts are not looked at.
+    /// A stage of this version lands code in the repository (commits, pushes, opens or merges a pull
+    /// request, publishes a repository release, rewrites history, or applies repository hygiene).
+    /// True when nobody can say. The flows it starts are checked when pinning sub-flows.
     /// </summary>
     public bool DeliversChanges { get; }
 
@@ -50,21 +51,12 @@ public sealed class BrainFlowFacts
                 : CodedStepsOf(flowId, protocolVersion)?.Select(s => s.Role) ?? Enumerable.Empty<BrainRole>())
             .Distinct().ToList();
 
-    /// <summary>A step without a call has its action in its brief (the tracker steps of triage).</summary>
-    private static bool ReachesOutside(InternalStep step) => step.ExactCalls.Count == 0 || step.ExactCalls.Any(call => call switch
-    {
-        ExactCall.ProviderTurn turn => CatalogFlowPolicy.ReachOutside(turn.AllowedTools),
-        ExactCall.VerifyGate => false,
-        ExactCall.GitAction git => CatalogCalls.Find(CatalogCalls.GitAction, git.ActionKey)?.Changes ?? true,
-        _ => true,
-    });
-
     /// <summary>
     /// The steps of a coded root, in stage order; null for any other flow. Left out: the steps that need a
     /// review that ran out of rounds or a deferred finding (settle, file_issue), which every one of these
     /// flows that has them also has a commit before.
     /// </summary>
-    private static IReadOnlyList<InternalStep>? CodedStepsOf(string flowId, string? protocolVersion)
+    internal static IReadOnlyList<InternalStep>? CodedStepsOf(string flowId, string? protocolVersion)
     {
         var issue = BrainCellWire.Serialize(new IssueContext { Title = "catalog" });
         switch (flowId)

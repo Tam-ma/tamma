@@ -13,8 +13,9 @@ namespace Tamma.FlowRunner;
 ///   dry-run  --definition &lt;file&gt; [--engine N] [--break &lt;activity&gt;…|--step] [--title t] [--label l]… [--protocol v1|v2|v3] [--stubs <stubs.json>] [--capability <name>]… [--input <name=value>]… [--views]
 ///   sandbox  --definition &lt;file&gt; --script &lt;replies.json&gt; [--engine N] [--break …|--step] [--store memory]
 ///   replay   --definition &lt;file&gt; --recording &lt;run.jsonl&gt; [--against &lt;file&gt;] [--engine N]
-///   manifest --flows &lt;dir&gt;
-///   batch    --out &lt;dir&gt; [--parallel N]
+///   manifest         --flows &lt;dir&gt;
+///   delivers-changes --flows &lt;dir&gt;
+///   batch            --out &lt;dir&gt; [--parallel N]
 /// </code>
 /// Events go to stdout as JSON lines; control lines are read from stdin while paused.
 /// </summary>
@@ -26,6 +27,7 @@ public static class Program
     public const int ExitFailed = 1;
     public const int ExitUsage = 2;
     public const int ExitNeedsNewerEngine = 3;
+    public const int ExitUnknown = 3;
     public const int ExitNotFinished = 4;
 
     public static Task<int> Main(string[] args) => RunAsync(args, Console.In, Console.Out, Console.Error, CancellationToken.None);
@@ -77,6 +79,34 @@ public static class Program
                 await stderr.WriteLineAsync($"cannot read the flows: {e.Message}").ConfigureAwait(false);
                 return ExitUsage;
             }
+        }
+
+        if (options.Command == "delivers-changes")
+        {
+            IReadOnlyList<BrainFlowFile> files;
+            try
+            {
+                files = BrainFlowCatalog.LoadDirectory(options.FlowsDir!);
+            }
+            catch (Exception e) when (IsUnreadable(e))
+            {
+                await stderr.WriteLineAsync($"cannot read the flows: {e.Message}").ConfigureAwait(false);
+                return ExitUsage;
+            }
+
+            IReadOnlyList<BrainFlowDelivery.FlowResult> results;
+            try
+            {
+                results = BrainFlowDelivery.InspectAll(files);
+            }
+            catch (BrainFlowDelivery.MissingChildFlowException e)
+            {
+                await stderr.WriteLineAsync(e.Message).ConfigureAwait(false);
+                return ExitFailed;
+            }
+
+            await stdout.WriteAsync(DeliversChangesText(results)).ConfigureAwait(false);
+            return results.Any(r => r.Unknown.Count > 0) ? ExitUnknown : ExitOk;
         }
 
         BrainFlowFile flow;
@@ -313,6 +343,38 @@ public static class Program
         }).Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
     }
 
+    /// <summary>Deterministic JSON report of <c>delivers_changes</c>, reasons, and unknown names for every flow version.</summary>
+    private static string DeliversChangesText(IReadOnlyList<BrainFlowDelivery.FlowResult> results)
+    {
+        var doc = new JsonObject
+        {
+            ["format"] = 1,
+            ["engine"] = BrainEngine.ApiVersion,
+            ["flows"] = new JsonArray(results.Select(r => (JsonNode)new JsonObject
+            {
+                ["id"] = r.FlowId,
+                ["version"] = r.Version.ToString(),
+                ["delivers_changes"] = r.DeliversChanges,
+                ["reasons"] = new JsonArray(r.Reasons.Select(reason => (JsonNode)new JsonObject
+                {
+                    ["stage"] = reason.Stage,
+                    ["tool"] = reason.Tool,
+                    ["via"] = new JsonArray(reason.Via.Select(v => (JsonNode)v).ToArray()),
+                }).ToArray()),
+                ["unknown"] = new JsonArray(r.Unknown.Select(u => (JsonNode)new JsonObject
+                {
+                    ["stage"] = u.Stage,
+                    ["tool"] = u.Tool,
+                }).ToArray()),
+            }).ToArray()),
+        };
+        return doc.ToJsonString(new System.Text.Json.JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }).Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
+    }
+
     /// <summary>Why <paramref name="flow"/> cannot run on <paramref name="engine"/>, or null when it can.</summary>
     public static JsonObject? EngineRefusal(BrainFlowFile flow, int engine)
     {
@@ -394,14 +456,15 @@ public sealed record Options
           sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
                     [--store memory] [--flows <dir>]
           replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
-          manifest  --flows <dir>
-          batch     --out <dir> [--parallel N]
+          manifest         --flows <dir>
+          delivers-changes --flows <dir>
+          batch            --out <dir> [--parallel N]
 
         Events are JSON lines on stdout. While paused at a breakpoint, stdin takes:
           resume | step | abort | breakpoints [<activity> ...]
         A batch reads one dry run per stdin line, {"id": "...", "args": ["dry-run", ...]}, and writes
         <out>/<id>.jsonl for each, plus one stdout line {"id", "exit", "stderr"} as it ends.
-        Exit codes: 0 ok, 1 replay found differences, 2 usage, 3 needs a newer engine, 4 run did not finish.
+        Exit codes: 0 ok, 1 replay differences or check error, 2 usage, 3 needs a newer engine or unknown tool/action name, 4 run did not finish.
         """;
 
     public required string Command { get; init; }
@@ -427,7 +490,7 @@ public sealed record Options
     {
         if (args.Length == 0) throw new UsageException("no command");
         var command = args[0];
-        if (command is not ("dry-run" or "sandbox" or "replay" or "manifest" or "batch"))
+        if (command is not ("dry-run" or "sandbox" or "replay" or "manifest" or "delivers-changes" or "batch"))
             throw new UsageException($"unknown command '{command}'");
 
         string? definition = null, script = null, recording = null, against = null, flows = null, title = null, protocol = null, store = null, stubs = null, outDir = null;
@@ -489,8 +552,8 @@ public sealed record Options
                 if (args[i] is not ("--out" or "--parallel")) throw new UsageException($"{args[i]} goes into the args of a run, not of the batch");
         }
         else if (outDir is not null || parallel is not null) throw new UsageException("--out and --parallel go with batch");
-        if (command is not ("manifest" or "batch") && definition is null) throw new UsageException($"{command} needs --definition <file>: the runner has no flows of its own");
-        if (command == "manifest" && flows is null) throw new UsageException("manifest needs --flows <dir>: the runner has no flows of its own");
+        if (command is not ("manifest" or "delivers-changes" or "batch") && definition is null) throw new UsageException($"{command} needs --definition <file>: the runner has no flows of its own");
+        if (command is "manifest" or "delivers-changes" && flows is null) throw new UsageException($"{command} needs --flows <dir>: the runner has no flows of its own");
         if (command == "sandbox" && script is null) throw new UsageException("sandbox needs --script <replies.json>");
         if (command == "replay" && recording is null) throw new UsageException("replay needs --recording <run.jsonl>");
         if (command == "replay" && (step || breaks.Count > 0)) throw new UsageException("replay runs without breakpoints");

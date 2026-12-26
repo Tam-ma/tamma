@@ -341,7 +341,7 @@ public class BrainCellWorkflowCatalogTests
             listed.ToDictionary(w => w.Key, w => w.Value.DeliversChanges).Should().BeEquivalentTo(new Dictionary<string, bool>
             {
                 ["desktop-coding"] = true, ["desktop-debug"] = true, ["desktop-issue-cycle"] = true, ["desktop-requirements"] = false,
-                ["desktop-triage"] = true, ["git-commit-push"] = true, ["repo-hygiene"] = true,
+                ["desktop-triage"] = false, ["git-commit-push"] = true, ["repo-hygiene"] = true,
             });
             listed.Keys.Should().BeEquivalentTo(ElsaBrainCellBridgeService.RootWorkflows.Keys, "a new coded flow must say it too");
             listed.Values.Should().OnlyContain(w => w.Roles.Count > 0 && w.Roles.Distinct().Count() == w.Roles.Count);
@@ -441,18 +441,39 @@ public class BrainCellWorkflowCatalogTests
 
     [TestCase("", "work", false)]
     [TestCase(""" "allowed_tools": ["read", "edit", "write"] """, "work", false, TestName = "Edits in the worktree do not count")]
-    [TestCase(""" "allowed_tools": ["read", "bash"] """, "work", true, TestName = "A shell can do anything")]
+    [TestCase(""" "allowed_tools": ["read", "git_read", "forge_read", "tracker_read", "web_fetch", "web_search"] """, "work", false, TestName = "Reading history, the code host, the tracker or the web does not count")]
+    [TestCase(""" "allowed_tools": ["read", "bash"] """, "work", false, TestName = "A shell by itself does not count")]
+    [TestCase(""" "allowed_tools": ["git_read", "git_commit"] """, "work", true, TestName = "A git commit tool counts")]
+    [TestCase(""" "allowed_tools": ["git_merge_local"] """, "work", true, TestName = "A local merge tool counts")]
+    [TestCase(""" "allowed_tools": ["git_history_rewrite"] """, "work", true, TestName = "A history rewrite tool counts")]
     [TestCase(""" "allowed_tools": ["something-new"] """, "work", true, TestName = "An unknown tool counts")]
     [TestCase(""" "after": [{"type": "verify_gate", "checks": ["tests"]}] """, "work", false, TestName = "A check does not count")]
     [TestCase(""" "after": [{"type": "git_action", "key": "commit"}] """, "work", true, TestName = "A commit counts")]
     [TestCase(""" "call": {"type": "project_probe", "key": "agent_instructions"} """, "bookkeeping", false, TestName = "A probe does not count")]
     [TestCase(""" "call": {"type": "git_action", "key": "merge"} """, "bookkeeping", true, TestName = "A merge counts")]
-    [TestCase(""" "call": {"type": "tracker_action", "key": "triage.mark"} """, "bookkeeping", true, TestName = "A tracker change counts")]
-    [TestCase(""" "action_key": "sample.act" """, "bookkeeping", true, TestName = "An action key counts")]
-    [TestCase(""" "human_approval_action": "sample.act" """, "work", true, TestName = "An action a person approves counts")]
+    [TestCase(""" "reads_stages": ["first"], "call": {"type": "tracker_action", "key": "git.release.publish", "params": {"items": {"from": "first.items"}}} """, "bookkeeping", true, TestName = "Publishing a release counts")]
+    [TestCase(""" "call": {"type": "tracker_action", "key": "triage.mark"} """, "bookkeeping", false, TestName = "A tracker change does not count")]
+    [TestCase(""" "action_key": "tracker.doc.publish" """, "bookkeeping", false, TestName = "A document action outside the repository does not count")]
+    [TestCase(""" "action_key": "deploy.production" """, "bookkeeping", false, TestName = "A deploy action outside the repository does not count")]
+    [TestCase(""" "action_key": "message.send.team" """, "bookkeeping", false, TestName = "A message action outside the repository does not count")]
+    [TestCase(""" "action_key": "secret.rotate" """, "bookkeeping", false, TestName = "A secret action outside the repository does not count")]
+    [TestCase(""" "action_key": "git.push" """, "bookkeeping", true, TestName = "A push action key counts")]
+    [TestCase(""" "action_key": "forge.pr.create" """, "bookkeeping", true, TestName = "Opening a pull request counts")]
+    [TestCase(""" "action_key": "sample.act" """, "bookkeeping", true, TestName = "An unknown action key counts")]
+    [TestCase(""" "human_approval_action": "deploy.production" """, "work", false, TestName = "Approving a deploy does not count")]
+    [TestCase(""" "human_approval_action": "infra.apply" """, "work", false, TestName = "Approving an infrastructure change does not count")]
+    [TestCase(""" "human_approval_action": "db.migrate.production" """, "work", false, TestName = "Approving a database migration does not count")]
+    [TestCase(""" "human_approval_action": "git.history.rewrite" """, "work", true, TestName = "Approving a history rewrite on a non-gate stage counts")]
+    [TestCase(""" "human_approval_action": "sample.act" """, "work", true, TestName = "An unknown approval action on a non-gate stage counts")]
+    [TestCase(""" "human_approval_action": "forge.pr.merge.default" """, "gate", false, TestName = "A gate only asks even for a landing action")]
     [TestCase(""" "human_approval_action": "sample.act" """, "gate", false, TestName = "A gate only asks")]
     public void What_a_stage_changes(string fields, string kind, bool delivers)
-        => new BrainFlowFacts(SampleSubFlows.File("sample", Flow("", S("first"), S("a", fields, kind)))).DeliversChanges.Should().Be(delivers);
+    {
+        var file = SampleSubFlows.File("sample", Flow("", S("first"), S("a", fields, kind)));
+        var facts = new BrainFlowFacts(file);
+        facts.Spec.Should().NotBeNull("test fixture must be a valid spec");
+        facts.DeliversChanges.Should().Be(delivers);
+    }
 
     [Test]
     public void A_flow_nobody_can_read_counts_as_one_that_delivers()
