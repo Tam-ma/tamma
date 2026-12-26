@@ -367,7 +367,7 @@ public sealed class TaskFlowRouterTests
 
     // ── Minimal in-process Elsa host for live routing proofs ──────────────
 
-    private static async Task<ServiceProvider> BuildRuntimeHostAsync()
+    private static async Task<ElsaRuntimeHarness.Host> BuildRuntimeHostAsync()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -418,11 +418,7 @@ public sealed class TaskFlowRouterTests
             elsa.UseWorkflows(w => w.UseTammaEventPersistence());
         });
 
-        var sp = services.BuildServiceProvider();
-        await sp.GetRequiredService<IRegistriesPopulator>().PopulateAsync(CancellationToken.None);
-        foreach (var h in sp.GetServices<IHostedService>())
-            await h.StartAsync(CancellationToken.None);
-        return sp;
+        return await ElsaRuntimeHarness.StartHostAsync(services);
     }
 
     private static async Task RunCycleAsync(IServiceProvider sp, string workItemJson)
@@ -431,17 +427,12 @@ public sealed class TaskFlowRouterTests
         using (var d = JsonDocument.Parse(workItemJson))
             if (d.RootElement.TryGetProperty("number", out var n)) issueNumber = n.GetInt32();
 
-        var client = await sp.GetRequiredService<IWorkflowRuntime>().CreateClientAsync();
-        await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        await ElsaRuntimeHarness.RunUntilDoneAsync(sp, "single-issue-cycle", new Dictionary<string, object>
         {
-            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId("single-issue-cycle"),
-            Input = new Dictionary<string, object>
-            {
-                ["repository"] = "acme/web",
-                ["issueNumber"] = issueNumber,
-                ["tenantId"] = Guid.NewGuid().ToString("D"),
-                ["workItemJson"] = workItemJson,
-            },
+            ["repository"] = "acme/web",
+            ["issueNumber"] = issueNumber,
+            ["tenantId"] = Guid.NewGuid().ToString("D"),
+            ["workItemJson"] = workItemJson,
         });
     }
 

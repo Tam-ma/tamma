@@ -589,27 +589,100 @@ public class BrainCellSubFlowBridgeTests
     [Test]
     public async Task A_child_that_never_got_to_a_step_is_started_afresh_under_the_same_id()
     {
-        await CellAsync(Parent(), Child());
-        await TryStartAsync("plan", "run-crash", Crash);
-        var half = (await InstancesAsync()).Single(i => i.ParentWorkflowInstanceId is not null);
-        half.SubStatus = WorkflowSubStatus.Pending;
-        half.WorkflowState.SubStatus = WorkflowSubStatus.Pending;
-        half.WorkflowState.ExecutionLogSequence = 0;
-        half.WorkflowState.ActivityExecutionContexts.Clear();
-        foreach (var k in half.WorkflowState.Properties.Keys
-            .Where(k => !ElsaBrainCellBridgeService.InitialChildProperties.Contains(k)).ToList())
-            half.WorkflowState.Properties.Remove(k);
-        half.WorkflowState.Bookmarks.Clear();
-        using (var scope = _cell.Services.CreateScope())
+        var interceptChildCreate = true;
+        string? createdChildId = null;
+        _cell = await BuildCellAsync(Pool, new[] { Parent(), Child() }, change: services =>
         {
-            await scope.ServiceProvider.GetRequiredService<IBookmarkStore>()
-                .DeleteAsync(new BookmarkFilter { WorkflowInstanceId = half.Id });
-            await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(half);
-        }
+            BrainCellResumeAfterKillTests.DecorateWorkflowRuntime(services, inner =>
+                BrainCellResumeAfterKillTests.CreateOnlyChildRuntimeProxy.Wrap(inner, (childId, req) =>
+                {
+                    if (interceptChildCreate && !string.IsNullOrEmpty(req.ParentId))
+                    {
+                        interceptChildCreate = false;
+                        createdChildId = childId;
+                        return true;
+                    }
+                    return false;
+                }));
+        });
 
-        var child = ChildOf(await StartAsync(runId: "run-crash"));
-        child.ElsaInstanceId.Should().Be(half.Id);
-        (await _cell.NextAsync(child, "look", Step("found"))).Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        var allCapabilities = new List<string>
+        {
+            BrainCellCapabilities.FullV3,
+            BrainCellCapabilities.FileIssue,
+            BrainCellCapabilities.MarkedAnswers,
+            BrainCellCapabilities.TemporaryErrorRetry,
+            BrainCellCapabilities.ApprovalChanges,
+            BrainCellCapabilities.RefusalDispute,
+            BrainCellCapabilities.RefusalFlows,
+            BrainCellCapabilities.StagePrompts,
+            BrainCellCapabilities.CallsAndFill,
+            BrainCellCapabilities.ForEachFlows,
+        };
+
+        var startTemplate = StartRequest("plan", Pool);
+        var started = await BridgeAsync(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-create-only-all-caps",
+            Caller = startTemplate.Caller,
+            WorkflowId = "plan",
+            Issue = startTemplate.Issue,
+            ProtocolVersion = startTemplate.ProtocolVersion,
+            Capabilities = allCapabilities,
+            RunContext = startTemplate.RunContext,
+        }, default));
+        started.Ok.Should().BeTrue($"start failed: {started.StatusCode} {started.Error}");
+        var first = started.Value!;
+
+        var interrupted = await BridgeAsync(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-create-only-all-caps",
+            Caller = startTemplate.Caller,
+            ElsaInstanceId = first.ElsaInstanceId,
+            BookmarkToken = first.BookmarkToken,
+            StepSeq = 1,
+            StageId = "first",
+            Receipt = Step(),
+            Capabilities = allCapabilities,
+            ApprovalChanges = true,
+        }, default));
+        interrupted.Ok.Should().BeFalse();
+        createdChildId.Should().NotBeNull();
+
+        var createdRow = (await InstancesAsync()).Single(i => string.Equals(i.Id, createdChildId, StringComparison.Ordinal));
+        createdRow.SubStatus.Should().Be(WorkflowSubStatus.Pending);
+        createdRow.WorkflowState.ExecutionLogSequence.Should().Be(0);
+        createdRow.WorkflowState.Properties.Should().ContainKey(ElsaBrainCellBridgeService.PropTemporaryErrorRetryEligible);
+        createdRow.WorkflowState.Properties.Should().ContainKey(ElsaBrainCellBridgeService.PropFileIssue);
+        createdRow.WorkflowState.Properties.Should().ContainKey(ElsaBrainCellBridgeService.PropMarkedAnswers);
+        createdRow.WorkflowState.Properties.Should().ContainKey(ElsaBrainCellBridgeService.PropRefusalDispute);
+
+        var resumed = await BridgeAsync(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "run-create-only-all-caps",
+            Caller = startTemplate.Caller,
+            ElsaInstanceId = first.ElsaInstanceId,
+            Capabilities = allCapabilities,
+            ApprovalChanges = true,
+        }, default));
+        resumed.Ok.Should().BeTrue($"unstarted child created with all optional capabilities must start afresh: {resumed.StatusCode} {resumed.Error}");
+        var child = ChildOf(resumed.Value!);
+        child.ElsaInstanceId.Should().Be(createdChildId);
+
+        var completed = await BridgeAsync(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-create-only-all-caps",
+            Caller = startTemplate.Caller,
+            ElsaInstanceId = child.ElsaInstanceId,
+            BookmarkToken = child.BookmarkToken,
+            StepSeq = 1,
+            StageId = "look",
+            Receipt = Step("found"),
+            Capabilities = allCapabilities,
+            ApprovalChanges = true,
+        }, default));
+        completed.Ok.Should().BeTrue($"child completion failed: {completed.StatusCode} {completed.Error}");
+        completed.Value!.Decision.Should().BeOfType<InternalCellDecision.Complete>();
     }
 
     [Test]
