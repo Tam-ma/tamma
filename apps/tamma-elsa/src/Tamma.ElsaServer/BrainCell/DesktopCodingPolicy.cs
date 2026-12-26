@@ -1001,7 +1001,7 @@ public static partial class DesktopCodingPolicy
             var personOnly = sameBlocked && s.SameResultAutoAnswered == blockedResult;
             var autoRound = !personOnly;
             return sameBlocked
-                ? AskWait(tracked, s.Stage, SameResultAfterAnswer,
+                ? AskWait(tracked, s.Stage, "blocked",
                     $"The {s.Stage} step is still blocked right after your answer.{LastResult(tracked)} What should Tamma do differently?",
                     personOnly: personOnly, automaticRound: autoRound)
                 : AskWait(tracked, s.Stage, "blocked",
@@ -1220,7 +1220,8 @@ public static partial class DesktopCodingPolicy
         var remembered = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
                          || (s.KeepCountsOnAutoRetry && s.PendingWait.Purpose == WaitPurposes.TechnicalStop)
             ? s.LastResultCode : null;
-        if (keep && c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
+        var isNeedsDebugWait = s.PendingWait.ReasonCode == "needs_debug" || s.PendingWait.OriginalReasonCode == "needs_debug";
+        if (keep && c == "retry" && !isNeedsDebugWait)
             return cleared with
             {
                 IsRevision = true,
@@ -1230,7 +1231,7 @@ public static partial class DesktopCodingPolicy
                 AnsweredResultCode = s.KeepCountsOnAutoRetry ? remembered : null,
                 SameResultAutoAnswered = s.KeepCountsOnAutoRetry ? remembered : null,
             };
-        if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
+        if (c == "retry" && !isNeedsDebugWait)
             // The person answered a "not done" question: the counters start over and the run carries on.
             return cleared with
             {
@@ -2039,7 +2040,7 @@ public static partial class DesktopCodingPolicy
                     new DesktopWaitOption("abort", "Stop the run"),
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
-                OriginalReasonCode = reason,
+                OriginalReasonCode = "needs_debug",
                 PersonOnly = personOnly,
                 AutomaticRound = personOnly ? false : null,
             },

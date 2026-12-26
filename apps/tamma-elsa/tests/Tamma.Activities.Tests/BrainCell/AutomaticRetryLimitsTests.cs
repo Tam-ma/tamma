@@ -95,7 +95,7 @@ public class AutomaticRetryLimitsTests
         r1.PendingWait!.ReasonCode.Should().Be("blocked");
         var rAuto = R.ApplyHumanResponse(r1, false, R.ChoiceRetry, L.ByOrchestrator);
         var r2 = R.Advance(rAuto, W.OutcomeBlocked, null);
-        r2.PendingWait!.ReasonCode.Should().Be(R.SameResultAfterAnswer);
+        r2.PendingWait!.ReasonCode.Should().Be("blocked");
         r2.PendingWait.PersonOnly.Should().BeTrue();
         r2.PendingWait.AutomaticRound.Should().BeFalse();
 
@@ -105,7 +105,7 @@ public class AutomaticRetryLimitsTests
         c1.PendingWait.AutomaticRound.Should().BeTrue();
         var cAuto = C.ApplyHumanResponse(c1, false, "retry", null, L.ByOrchestrator);
         var c2 = C.Advance(cAuto, W.OutcomeBlocked, null);
-        c2.PendingWait!.ReasonCode.Should().Be(C.SameResultAfterAnswer);
+        c2.PendingWait!.ReasonCode.Should().Be("blocked");
         c2.PendingWait.PersonOnly.Should().BeTrue();
         c2.PendingWait.AutomaticRound.Should().BeFalse();
 
@@ -115,7 +115,7 @@ public class AutomaticRetryLimitsTests
         d1.PendingWait.AutomaticRound.Should().BeTrue();
         var dAuto = D.ApplyHumanResponse(d1, false, D.ChoiceRetry, null, L.ByOrchestrator);
         var d2 = D.Advance(dAuto, W.OutcomeBlocked, null);
-        d2.PendingWait!.ReasonCode.Should().Be(D.SameResultAfterAnswer);
+        d2.PendingWait!.ReasonCode.Should().Be("blocked");
         d2.PendingWait.PersonOnly.Should().BeTrue();
         d2.PendingWait.AutomaticRound.Should().BeFalse();
 
@@ -124,7 +124,7 @@ public class AutomaticRetryLimitsTests
         p1.PendingWait!.ReasonCode.Should().Be("blocked");
         var pAuto = P.ApplyHumanResponse(p1, false, "retry", null, L.ByOrchestrator);
         var p2 = P.Advance(pAuto, W.OutcomeBlocked, null);
-        p2.PendingWait!.ReasonCode.Should().Be(P.SameResultAfterAnswer);
+        p2.PendingWait!.ReasonCode.Should().Be("blocked");
         p2.PendingWait.PersonOnly.Should().BeTrue();
         p2.PendingWait.AutomaticRound.Should().BeFalse();
     }
@@ -605,7 +605,7 @@ public class AutomaticRetryLimitsBridgeTests
         }, default))).Value!;
         retried.Decision.Should().BeOfType<InternalCellDecision.Execute>();
 
-        // Blocked again at the same stage -> same_result_after_answer, PersonOnly = true, AutomaticRound = false.
+        // Blocked again at the same stage -> keeps reason "blocked" with PersonOnly = true, AutomaticRound = false.
         var blocked2 = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run-dbg-blocked", Caller = Caller, ElsaInstanceId = retried.ElsaInstanceId,
@@ -613,7 +613,7 @@ public class AutomaticRetryLimitsBridgeTests
             Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
         }, default))).Value!;
         var wait2 = blocked2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        wait2.ReasonCode.Should().Be(D.SameResultAfterAnswer);
+        wait2.ReasonCode.Should().Be("blocked");
         wait2.Options.Single(o => o.Id == D.ChoiceRetry).Orchestrator.Should().BeFalse("second blocked goes to the person");
 
         var refused = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
@@ -850,7 +850,7 @@ public class AutomaticRetryLimitsBridgeTests
             Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
         }, default))).Value!;
         var w2 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        w2.ReasonCode.Should().Be(P.SameResultAfterAnswer);
+        w2.ReasonCode.Should().Be(workflowId == T.WorkflowId ? P.SameResultAfterAnswer : "blocked");
 
         // Explicit automatic abort MUST hand over and leave the run open!
         var handed = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
@@ -919,7 +919,7 @@ public class AutomaticRetryLimitsBridgeTests
             Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
         }, default))).Value!;
         var w2 = b2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        w2.ReasonCode.Should().Be(D.SameResultAfterAnswer);
+        w2.ReasonCode.Should().Be("blocked");
 
         // Authorless retry (answered_by: null) MUST NOT get past PersonOnly!
         var nullRetry = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
@@ -972,7 +972,7 @@ public class AutomaticRetryLimitsBridgeTests
             Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
         }, default))).Value!;
         var rw2 = rb2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        rw2.ReasonCode.Should().Be(R.SameResultAfterAnswer);
+        rw2.ReasonCode.Should().Be("blocked");
 
         // Second authorless retry at the limit MUST hand over to the person (AwaitHuman, NOT Execute)!
         var handedOver = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
@@ -1018,42 +1018,59 @@ public class AutomaticRetryLimitsBridgeTests
         }, default))).Value!;
 
         // Walk design -> red -> green (3 failing attempts -> needs_debug wait).
+        static List<CodingCheck> AllDone(string stage)
+            => C.RequiredChecks(stage)
+                .Select(id => new CodingCheck { Id = id, Status = C.StatusDone, Evidence = $"ran {id}: ok" })
+                .ToList();
+
         uint seq = 0;
         var designExec = cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject;
+        designExec.Step.StageId.Should().Be(C.Design);
         cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
-            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = designExec.Step.StageId,
-            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
-        }, default))).Value!;
-
-        var redExec = cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject;
-        cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
-            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = redExec.Step.StageId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = C.Design,
             Receipt = new StepReceipt
             {
                 Status = ReceiptStatus.Succeeded,
-                Coding = new CodingReceipt { TestsTotal = 2, TestsFailed = 1, RedTestsSha256 = new string('a', 64) },
+                Coding = new CodingReceipt { Checks = AllDone(C.Design) },
+            },
+        }, default))).Value!;
+
+        var redExec = cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject;
+        redExec.Step.StageId.Should().Be(C.Red);
+        cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = cur.ElsaInstanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = C.Red,
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                TestsPassed = false,
+                Documents = new() { new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = new string('d', 64), ByteLen = 10 } },
+                Coding = new CodingReceipt
+                {
+                    Checks = AllDone(C.Red),
+                    TestsWritten = 2,
+                    TestsFailed = 2,
+                    FailReason = C.FailAssertion,
+                    RedTestsSha256 = new string('a', 64),
+                },
             },
         }, default))).Value!;
 
         async Task<InternalCellDirectiveResponse> FailGreenToNeedsDebugAsync(InternalCellDirectiveResponse state)
         {
             var r = state;
-            while (r.Decision is InternalCellDecision.Execute exec)
+            for (var i = 0; i < C.DefaultMaxGreenAttempts; i++)
             {
+                var exec = r.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject;
+                exec.Step.StageId.Should().Be(C.Green);
                 r = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
                 {
                     RunId = "run-coding-needs-debug-loop", Caller = Caller, ElsaInstanceId = r.ElsaInstanceId,
-                    BookmarkToken = r.BookmarkToken, StepSeq = ++seq, StageId = exec.Step.StageId,
-                    Receipt = new StepReceipt
-                    {
-                        Status = ReceiptStatus.NeedsRevision,
-                        TestsPassed = false,
-                        Coding = new CodingReceipt { TestsTotal = 2, TestsFailed = 1, ChangeSha256 = new string('b', 64) },
-                    },
+                    BookmarkToken = r.BookmarkToken, StepSeq = ++seq, StageId = C.Green,
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = false },
                 }, default))).Value!;
             }
             return r;

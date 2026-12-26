@@ -448,7 +448,7 @@ public static partial class DesktopRequirementsPolicy
             };
             var personOnly = sameBlocked && s.SameResultAutoAnswered == blockedResult;
             return sameBlocked
-                ? AskWait(tracked, s.Stage, SameResultAfterAnswer,
+                ? AskWait(tracked, s.Stage, "blocked",
                     $"The {s.Stage} step is still blocked right after your answer. Fix what blocks it on this computer and continue, or stop?",
                     personOnly: personOnly, automaticRound: !personOnly)
                 : AskPerson(tracked, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
