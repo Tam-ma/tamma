@@ -213,12 +213,13 @@ public class WorkflowSeeder : BackgroundService
             if (SameFlowWithoutHash(rows, file, canonicalStringDataHash, expectedMetadataHash) is { } same)
             {
                 // Seeded from the same file before rows carried its hash: the same flow, so its runs carry on.
-                same.CustomProperties = new Dictionary<string, object>(same.CustomProperties)
+                var updatedProps = new Dictionary<string, object>(same.CustomProperties)
                 {
-                    [SeedHashPropertyKey] = ComputeRowSeedHash(same),
                     [BrainFlowKeys.FileSha256] = file.Sha256,
                     [BrainFlowKeys.SeededRowId] = same.Id,
                 };
+                same.CustomProperties = updatedProps;
+                updatedProps[SeedHashPropertyKey] = ComputeRowSeedHash(same);
                 await definitions.SaveAsync(same, ct).ConfigureAwait(false);
                 usable.Add(file);
                 continue;
@@ -252,7 +253,7 @@ public class WorkflowSeeder : BackgroundService
                            && FlowVersionOf(r) == file.Version.ToString()
                            && ReadCustomString(r.CustomProperties, BrainFlowKeys.FileSha256) == file.Sha256
                            && ReadCustomString(r.CustomProperties, BrainFlowKeys.SeededRowId) == r.Id
-                           && MatchesFileStamps(r, file)
+                           && ReadCustomString(r.CustomProperties, BrainFlowKeys.FlowchartExecutionMode) == file.FlowchartExecutionMode
                            && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == ComputeRowSeedHash(r))
             .MaxBy(r => r.Version);
 
@@ -482,13 +483,13 @@ public class WorkflowSeeder : BackgroundService
         // Each version owns its properties: a new draft can share the previous row's dictionary
         // (in-memory stores), and the older version must keep its own flow version stamp.
         draft.CustomProperties = new Dictionary<string, object>(draft.CustomProperties);
-        draft.CustomProperties[SeedHashPropertyKey] = ComputeRowSeedHash(draft);
         draft.CustomProperties.Remove(BrainFlowKeys.Subflows); // Only stamped when the file has some.
         draft.CustomProperties.Remove(BrainFlowKeys.CatalogSpec); // Only stamped when the file declares one.
         draft.CustomProperties.Remove(BrainFlowKeys.FlowchartExecutionMode); // Explicitly set or cleared from the verified file.
         foreach (var (key, value) in BrainFlowCatalog.StampsFor(file))
             draft.CustomProperties[key] = value;
         draft.CustomProperties[BrainFlowKeys.SeededRowId] = draft.Id;
+        draft.CustomProperties[SeedHashPropertyKey] = ComputeRowSeedHash(draft);
 
         var publishResult = await publisher.PublishAsync(draft, ct).ConfigureAwait(false);
         if (!publishResult.Succeeded)
@@ -574,10 +575,31 @@ public class WorkflowSeeder : BackgroundService
 
     /// <summary>
     /// SHA-256 of a seeded <see cref="WorkflowDefinition"/>'s canonical <c>StringData</c> together with
-    /// its persisted variables and definition metadata (name, description, inputs, outputs, outcomes, options).
+    /// its persisted variables, definition metadata, and custom properties (excluding <see cref="SeedHashPropertyKey"/>).
     /// </summary>
     public static string ComputeRowSeedHash(WorkflowDefinition row)
-        => ComputeSha256($"{ComputeCanonicalJsonSha256(row.StringData ?? string.Empty)}:{ComputeMetadataHash(row)}");
+        => ComputeSha256($"{ComputeCanonicalJsonSha256(row.StringData ?? string.Empty)}:{ComputeMetadataHash(row)}:{ComputeCustomPropertiesHash(row.CustomProperties)}");
+
+    private static string ComputeCustomPropertiesHash(IDictionary<string, object>? props)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            if (props is not null)
+            {
+                foreach (var (key, value) in props
+                    .Where(kv => !string.Equals(kv.Key, SeedHashPropertyKey, StringComparison.Ordinal))
+                    .OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                {
+                    writer.WritePropertyName(key);
+                    WriteCanonicalValue(writer, value);
+                }
+            }
+            writer.WriteEndObject();
+        }
+        return Convert.ToHexString(SHA256.HashData(buffer.ToArray())).ToLowerInvariant();
+    }
 
     /// <summary>Canonical SHA-256 of a <see cref="WorkflowDefinition"/>'s variables and metadata.</summary>
     internal static string ComputeMetadataHash(WorkflowDefinition row)
