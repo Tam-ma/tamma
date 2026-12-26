@@ -110,9 +110,16 @@ public interface IRunClaimFence
 
     /// <summary>
     /// Returns the subset of <paramref name="instanceIds"/> that currently hold a durably claimed
-    /// bookmark with stored accepted input awaiting state save. Read-only; acquires no instance lock.
+    /// bookmark awaiting state save. Read-only; acquires no instance lock.
     /// </summary>
     Task<IReadOnlySet<string>> FindPendingClaimIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
+        => Task.FromResult<IReadOnlySet<string>>(ImmutableHashSet<string>.Empty);
+
+    /// <summary>
+    /// Returns all instance ids that currently hold a durably claimed bookmark awaiting state save.
+    /// Read-only; acquires no instance lock.
+    /// </summary>
+    Task<IReadOnlySet<string>> GetPendingClaimIdsAsync(CancellationToken ct)
         => Task.FromResult<IReadOnlySet<string>>(ImmutableHashSet<string>.Empty);
 }
 
@@ -234,9 +241,22 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         HashSet<string>? pending = null;
         foreach (var id in instanceIds)
         {
-            if (_entries.TryGetValue(id, out var e)
-                && !string.IsNullOrEmpty(e.ClaimedBookmarkId)
-                && !string.IsNullOrEmpty(e.ClaimedInputJson))
+            if (_entries.TryGetValue(id, out var e) && !string.IsNullOrEmpty(e.ClaimedBookmarkId))
+            {
+                pending ??= new HashSet<string>(StringComparer.Ordinal);
+                pending.Add(id);
+            }
+        }
+        return Task.FromResult<IReadOnlySet<string>>(pending ?? (IReadOnlySet<string>)ImmutableHashSet<string>.Empty);
+    }
+
+    public Task<IReadOnlySet<string>> GetPendingClaimIdsAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        HashSet<string>? pending = null;
+        foreach (var (id, e) in _entries)
+        {
+            if (!string.IsNullOrEmpty(e.ClaimedBookmarkId))
             {
                 pending ??= new HashSet<string>(StringComparer.Ordinal);
                 pending.Add(id);
@@ -406,6 +426,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _checkSql;
     private readonly string _lockCheckSql;
     private readonly string _findPendingSql;
+    private readonly string _getAllPendingSql;
     private readonly string _pruneSql;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private volatile bool _initialized;
@@ -530,8 +551,13 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             SELECT instance_id
             FROM {_qualifiedTable}
             WHERE instance_id = ANY(@ids)
-              AND claimed_bookmark_id IS NOT NULL
-              AND claimed_input_json IS NOT NULL;
+              AND claimed_bookmark_id IS NOT NULL;
+            """;
+
+        _getAllPendingSql = $"""
+            SELECT instance_id
+            FROM {_qualifiedTable}
+            WHERE claimed_bookmark_id IS NOT NULL;
             """;
 
         _pruneSql = $"""
@@ -556,6 +582,22 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_findPendingSql, conn);
         cmd.Parameters.AddWithValue("ids", instanceIds.ToArray());
+        HashSet<string>? pending = null;
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            pending ??= new HashSet<string>(StringComparer.Ordinal);
+            pending.Add(reader.GetString(0));
+        }
+        return pending ?? (IReadOnlySet<string>)ImmutableHashSet<string>.Empty;
+    }
+
+    public async Task<IReadOnlySet<string>> GetPendingClaimIdsAsync(CancellationToken ct)
+    {
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_getAllPendingSql, conn);
         HashSet<string>? pending = null;
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))

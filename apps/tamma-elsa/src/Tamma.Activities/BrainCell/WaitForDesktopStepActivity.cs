@@ -457,26 +457,48 @@ public class WaitForDesktopStepActivity : Activity
         ChildResultsJson.Set(context, (string?)null);
 
         EndWait(context, stage, outcome);
-        var (actionKey, actionOutcome) = ExtractActionFields(receipt, outcome);
-        if (actionKey is not null || actionOutcome is not null)
-        {
-            // What the step asked for goes on record, not what the client calls it. With several actions the client says which one.
-            var own = (context.GetProperty<string>(ActionKeysProperty) ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries);
-            actionKey = own.Length == 1 ? own[0] : own.FirstOrDefault(k => k == actionKey);
-        }
-        if (actionKey is not null || actionOutcome is not null)
+        var own = (context.GetProperty<string>(ActionKeysProperty) ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries);
+        var takesNothingToDo = context.GetProperty<string>(TakesNothingToDoProperty) == "true";
+        if (AttributeActionOutcome(receipt, outcome, own, takesNothingToDo) is { } attributed)
         {
             DesktopEventLedger.Append(
                 context,
                 DesktopRunEventKinds.ActionOutcome,
                 stageId: stage,
-                actionKey: actionKey,
-                actionOutcome: actionOutcome,
-                reasonCode: actionOutcome == DesktopActionOutcomes.NothingToDo && context.GetProperty<string>(TakesNothingToDoProperty) == "true" ? DesktopActionOutcomes.ReasonNothingToCommit : null);
+                actionKey: attributed.ActionKey,
+                actionOutcome: attributed.ActionOutcome,
+                reasonCode: attributed.ReasonCode);
         }
 
         _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
         await context.CompleteActivityWithOutcomesAsync(outcome);
+    }
+
+    /// <summary>
+    /// Attributes the action outcome event for a step receipt using the actions declared by the
+    /// step itself (never trusting an arbitrary client-supplied action key).
+    /// </summary>
+    public static (string? ActionKey, string? ActionOutcome, string? ReasonCode)? AttributeActionOutcome(
+        string? receiptJson,
+        string routedOutcome,
+        IReadOnlyList<string> stepActionKeys,
+        bool takesNothingToDo)
+    {
+        var (actionKey, actionOutcome) = ExtractActionFields(receiptJson, routedOutcome);
+        if (actionKey is null && actionOutcome is null)
+            return null;
+
+        // What the step asked for goes on record, not what the client calls it. With several actions the client says which one.
+        actionKey = stepActionKeys.Count == 1
+            ? stepActionKeys[0]
+            : stepActionKeys.FirstOrDefault(k => k == actionKey);
+        if (actionKey is null && actionOutcome is null)
+            return null;
+
+        var reasonCode = actionOutcome == DesktopActionOutcomes.NothingToDo && takesNothingToDo
+            ? DesktopActionOutcomes.ReasonNothingToCommit
+            : null;
+        return (actionKey, actionOutcome, reasonCode);
     }
 
     /// <summary>
@@ -961,7 +983,7 @@ public class WaitForDesktopStepActivity : Activity
             .OfType<string>().Distinct(StringComparer.Ordinal).ToList();
     }
 
-    private static bool TakesNothingToDo(string stepJson)
+    public static bool TakesNothingToDo(string stepJson)
     {
         using var doc = JsonDocument.Parse(stepJson);
         return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("accepts_action_outcomes", out var taken)

@@ -44,12 +44,27 @@ public static partial class RunContextRules
     public static string Serialize(RunContext ctx) => BrainCellWire.Serialize(ctx);
 
     /// <summary>Reads a stored context; null when absent or unreadable.</summary>
-    public static RunContext? Read(object? stored)
+    public static RunContext? Read(object? stored) => TryRead(stored).Context;
+
+    /// <summary>
+    /// Reads a stored context, distinguishing absence (no context stored) from an unreadable stored
+    /// value so filtered listings can mark the response incomplete (<c>more: true</c>).
+    /// </summary>
+    public static (RunContext? Context, bool Unreadable) TryRead(object? stored)
     {
+        if (stored is null) return (null, false);
         var json = DesktopStepMailbox.ExtractString(stored);
-        if (string.IsNullOrWhiteSpace(json)) return null;
-        try { return BrainCellWire.Deserialize<RunContext>(json); }
-        catch (JsonException) { return null; }
+        if (json is null) return (null, true);
+        if (string.IsNullOrWhiteSpace(json)) return (null, false);
+        try
+        {
+            var ctx = BrainCellWire.Deserialize<RunContext>(json);
+            return ctx is not null ? (ctx, false) : (null, true);
+        }
+        catch (JsonException)
+        {
+            return (null, true);
+        }
     }
 
     public static string OriginWire(RunOrigin origin) => origin switch
