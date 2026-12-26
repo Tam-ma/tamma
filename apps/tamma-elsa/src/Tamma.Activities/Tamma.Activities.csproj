@@ -20,8 +20,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Elsa" Version="3.11.1" />
-    <PackageReference Include="Elsa.Http" Version="3.11.1" />
+    <PackageReference Include="Elsa" Version="3.11.3" />
+    <PackageReference Include="Elsa.Http" Version="3.11.3" />
     <!-- WaitForCIResultsActivity (TestingWorkflow) and BlockerDiagnosis
          DetectProgress/EscalateToSenior use DelayActivityExecutionContextExtensions.DelayFor
          (Elsa.Scheduling) to arm a timeout bookmark alongside the work bookmark. The Delay
@@ -30,7 +30,7 @@
          hanging forever (survives a VPS restart mid-wait, unlike an in-memory IWorkflowScheduler
          timer). UseScheduling() is wired in Tamma.ElsaServer; this reference only exposes the
          DelayFor extension at compile time. -->
-    <PackageReference Include="Elsa.Scheduling" Version="3.11.1" />
+    <PackageReference Include="Elsa.Scheduling" Version="3.11.3" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="9.0.11" />
     <!-- #284: the run's tenant on every log line (Serilog LogContext); same version Serilog.AspNetCore 8 uses. -->
     <PackageReference Include="Serilog" Version="3.1.1" />
