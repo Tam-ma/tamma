@@ -596,10 +596,9 @@ public class BrainCellSubFlowBridgeTests
         half.WorkflowState.SubStatus = WorkflowSubStatus.Pending;
         half.WorkflowState.ExecutionLogSequence = 0;
         half.WorkflowState.ActivityExecutionContexts.Clear();
-        half.WorkflowState.Properties.Remove(DesktopStepMailbox.DirectiveProperty);
-        half.WorkflowState.Properties.Remove(DesktopStepMailbox.StepWaitProperty);
-        half.WorkflowState.Properties.Remove(DesktopStepMailbox.AnsweredAtProperty);
-        half.WorkflowState.Properties[DesktopStepMailbox.EventsProperty] = "[]";
+        foreach (var k in half.WorkflowState.Properties.Keys
+            .Where(k => !ElsaBrainCellBridgeService.InitialChildProperties.Contains(k)).ToList())
+            half.WorkflowState.Properties.Remove(k);
         half.WorkflowState.Bookmarks.Clear();
         using (var scope = _cell.Services.CreateScope())
         {

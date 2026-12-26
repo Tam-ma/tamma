@@ -689,9 +689,11 @@ public class BrainCellTimerLockRegressionTests
     public async Task TestHost_Disposal_TimesOutClearlyWhenInFlightTaskDoesNotFinish()
     {
         var clock = new ControlledTimerClock(new DateTimeOffset(2026, 7, 1, 13, 0, 0, TimeSpan.Zero));
+        var hostedStopped = false;
         IServiceCollection services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<Microsoft.Extensions.Hosting.IHostedService>(new TrackingHostedService(() => hostedStopped = true));
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowManagement();
@@ -724,11 +726,20 @@ public class BrainCellTimerLockRegressionTests
                 .Should().ThrowAsync<TimeoutException>();
             ex.Which.Message.Should().Contain(nameof(CallbackTask),
                 "drain timeout must throw a clear TimeoutException naming the in-flight scheduled task type");
+            hostedStopped.Should().BeTrue("hosted services must still stop even after a scheduler drain timeout");
+            FluentActions.Invoking(() => host.CreateScope()).Should().Throw<ObjectDisposedException>(
+                "service provider must still be disposed even after a scheduler drain timeout");
         }
         finally
         {
             releaseStuckTask.TrySetResult();
         }
+    }
+
+    private sealed class TrackingHostedService(Action onStop) : Microsoft.Extensions.Hosting.IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken) { onStop(); return Task.CompletedTask; }
     }
 
     private sealed class ControlledTimerClock(DateTimeOffset start) : TimeProvider

@@ -46,8 +46,18 @@ internal static class ElsaRuntimeHarness
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            await StopAsync(provider).ConfigureAwait(false);
+            Exception? stopFailure = null;
+            try
+            {
+                await StopAsync(provider).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                stopFailure = ex;
+            }
             await provider.DisposeAsync().ConfigureAwait(false);
+            if (stopFailure is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(stopFailure).Throw();
         }
 
         public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -111,14 +121,28 @@ internal static class ElsaRuntimeHarness
     public static async Task StopAsync(IServiceProvider provider)
     {
         var scheduler = provider.GetService<IScheduler>() as DrainingTestScheduler;
+        Exception? firstFailure = null;
+
         if (scheduler is not null)
-            await scheduler.StopAndDrainAsync().ConfigureAwait(false);
+        {
+            try { await scheduler.StopAndDrainAsync().ConfigureAwait(false); }
+            catch (Exception ex) { firstFailure ??= ex; }
+        }
 
         foreach (var hosted in provider.GetServices<IHostedService>().Reverse())
-            await hosted.StopAsync(CancellationToken.None).ConfigureAwait(false);
+        {
+            try { await hosted.StopAsync(CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception ex) { firstFailure ??= ex; }
+        }
 
-        if (scheduler is not null)
-            await scheduler.StopAndDrainAsync().ConfigureAwait(false);
+        if (scheduler is not null && firstFailure is null)
+        {
+            try { await scheduler.StopAndDrainAsync().ConfigureAwait(false); }
+            catch (Exception ex) { firstFailure ??= ex; }
+        }
+
+        if (firstFailure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstFailure).Throw();
     }
 
     internal sealed class DrainingTestScheduler(IScheduler inner) : IScheduler
