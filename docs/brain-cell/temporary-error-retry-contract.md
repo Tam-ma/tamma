@@ -169,7 +169,7 @@ This document is the single source of truth for the Desktop and `tamma-brain` ga
       { "id": "confirm_done", "label": "Continue: I confirmed the action already happened", "orchestrator": false },
       { "id": "abort", "label": "Stop this work", "orchestrator": false }
     ],
-    "timeout_seconds": 0
+    "expires_at_ms": 0
   }
 }
 ```

@@ -468,8 +468,7 @@ public class TemporaryErrorRetryPostgresTests
 
             var contRes = await contTask;
             contRes.Ok.Should().BeTrue();
-            contRes.Value!.Decision.Should().Match<InternalCellDecision>(
-                d => d is InternalCellDecision.WaitRetry or InternalCellDecision.Execute);
+            (contRes.Value!.Decision is InternalCellDecision.WaitRetry or InternalCellDecision.Execute).Should().BeTrue();
 
             // Once Execute is visible, submit TWO concurrent valid receipts on worker1 and worker2 (valid receipt race):
             // exactly one succeeds (Complete) and the loser gets 409 (instance_finished or stale_bookmark)!

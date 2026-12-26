@@ -92,6 +92,15 @@ public class TemporaryErrorRetryBridgeTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
 
+        var elsaRuntime = services.Last(d => d.ServiceType == typeof(IWorkflowRuntime));
+        services.Remove(elsaRuntime);
+        services.Add(new ServiceDescriptor(typeof(IWorkflowRuntime), sp => new DistributedLockingWorkflowRuntime(
+            (IWorkflowRuntime)(elsaRuntime.ImplementationFactory?.Invoke(sp) ?? ActivatorUtilities.CreateInstance(sp, elsaRuntime.ImplementationType!)),
+            locks: null,
+            sp.GetRequiredService<BrainCellInstanceLocks>(),
+            workflowScheduler: sp.GetService<IWorkflowScheduler>(),
+            timeoutRescheduleDelay: TimeSpan.FromMilliseconds(50)), elsaRuntime.Lifetime));
+
         var cell = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(cell);
         var allFlows = SampleFlowCell.Flows.Concat(extraFlows).ToArray();
@@ -252,7 +261,7 @@ public class TemporaryErrorRetryBridgeTests
             var legacyResume = await Bridge(cell1, b => b.RespondAsync(new InternalCellRespondRequest
             {
                 RunId = "run-restart-retry", Caller = Caller, ElsaInstanceId = instanceId,
-                BookmarkToken = waitBookmark, ResumeState = ResumeState.Paused,
+                BookmarkToken = waitBookmark, ResumeState = ResumeState.Suspended,
             }, default));
             legacyResume.StatusCode.Should().Be(422);
             legacyResume.Error.Should().Be("client_update_required");
@@ -426,7 +435,7 @@ public class TemporaryErrorRetryBridgeTests
               "call": { "type": "git_action", "key": "push" }, "max_retries": 0,
               "routes": {
                 "pass": "complete",
-                "failed": { "ask": { "answers": "orchestrator", "timeout": "none", "choices": { "retry": "retry", "abort": "escalate" } } }
+                "failed": { "ask": { "timeout": "none", "choices": { "retry": "retry", "abort": "escalate" } } }
               }
             }
           ]
@@ -472,7 +481,7 @@ public class TemporaryErrorRetryBridgeTests
               "call": { "type": "git_action", "key": "push" }, "max_retries": 0,
               "routes": {
                 "pass": "complete",
-                "failed": { "ask": { "reason": "custom_fail", "answers": "orchestrator", "timeout": "none", "choices": { "retry": "retry", "abort": "escalate" } } }
+                "failed": { "ask": { "reason": "custom_fail", "answers": "orchestrator", "timeout": "none", "choices": { "abort": "escalate" } } }
               }
             }
           ]
@@ -648,11 +657,17 @@ public class TemporaryErrorRetryBridgeTests
         confirmedPr.DeliveredViaPr.Should().BeTrue();
         confirmedPr.Said.Should().Contain(s => s.What.Contains("Person confirmed external action", StringComparison.Ordinal));
 
-        // Cycle on Implement: confirm_done MUST NOT skip Verify!
-        var cycleAtImpl = DesktopCyclePolicy.Initial("""{"title":"Fix"}""", isChild: false, protocolVersion: "v2") with { Stage = DesktopCyclePolicy.Implement };
+        // Cycle on Implement (direct non-fan-out stage): confirm_done MUST NOT skip Verify!
+        var cycleAtImpl = DesktopCyclePolicy.Initial("""{"title":"Fix"}""", isChild: false, protocolVersion: "v2") with
+        {
+            Stage = DesktopCyclePolicy.Implement,
+            DelegatesCoding = false,
+        };
         var implWait = DesktopCyclePolicy.Advance(
             cycleAtImpl, WaitForDesktopStepActivity.OutcomeFailed, """{"status":"failed"}""",
             lastingErrorReason: StepErrorClassifier.RiskyActionUnverified);
+        implWait.PendingWait.Should().NotBeNull();
+        implWait.PendingWait!.Options.Select(o => o.Id).Should().Equal("check_again", "confirm_done", "abort");
         var confirmedImpl = DesktopCyclePolicy.ApplyHumanResponse(implWait, false, AutomaticAnswers.ChoiceConfirmDone, null, DesktopLoopSettle.ByPerson);
         confirmedImpl.Stage.Should().Be(DesktopCyclePolicy.Verify, "confirm_done on Implement must still run normal Verify checks");
         confirmedImpl.Said.Should().Contain(s => s.What.Contains("Person confirmed external action", StringComparison.Ordinal));
@@ -913,6 +928,10 @@ public class TemporaryErrorRetryBridgeTests
         var parentFlow = SampleSubFlows.File("retry-parent", """
         {
           "stages": [
+            { "stage_id": "prep", "title": "Prep", "role": "architect", "kind": "work",
+              "allowed_tools": ["read"], "max_retries": 0,
+              "routes": { "pass": "next", "failed": "escalate" }
+            },
             { "stage_id": "run_child", "title": "Run child", "role": "architect", "kind": "work",
               "sub_flow": { "workflow_id": "sample-retry-child", "version": "1.0.0", "inputs": {} },
               "routes": { "completed": "next", "escalated": "escalate", "halted": "halt" }
@@ -950,7 +969,14 @@ public class TemporaryErrorRetryBridgeTests
             Issue = new IssueContext { Title = "Parent" }, ProtocolVersion = "v2",
             RunContext = Context(), Capabilities = RetryCaps,
         }, default))).Value!;
-        var spawned = parentStart.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
+        var parentSpawn = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-parent-retry", Caller = Caller, ElsaInstanceId = parentStart.ElsaInstanceId,
+            BookmarkToken = parentStart.BookmarkToken, StepSeq = 1, StageId = "prep",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var spawned = parentSpawn.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         var child = spawned.Children.Single();
 
         var childPaused = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
@@ -965,7 +991,7 @@ public class TemporaryErrorRetryBridgeTests
         var resumeNoCap = await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
         {
             RunId = "run-parent-retry", Caller = Caller, ElsaInstanceId = child.ElsaInstanceId,
-            BookmarkToken = childPaused.BookmarkToken, ResumeState = ResumeState.Paused,
+            BookmarkToken = childPaused.BookmarkToken, ResumeState = ResumeState.Suspended,
             Capabilities = new List<string> { BrainCellCapabilities.CallsAndFill },
         }, default));
         resumeNoCap.StatusCode.Should().Be(422);
@@ -1026,10 +1052,12 @@ public class TemporaryErrorRetryBridgeTests
         InternalCellDirectiveResponse? stopped = null;
         for (var i = 0; i < 60; i++)
         {
-            var cont = (await Bridge(cell2, b => b.ContinueAsync(new InternalCellContinueRequest
+            var contRes = await Bridge(cell2, b => b.ContinueAsync(new InternalCellContinueRequest
             {
                 RunId = "run-late-limit", Caller = Caller, ElsaInstanceId = instanceId, Capabilities = RetryCaps,
-            }, default))).Value!;
+            }, default));
+            contRes.Ok.Should().BeTrue($"ContinueAsync returned {contRes.StatusCode} {contRes.Error} {contRes.Reason}");
+            var cont = contRes.Value!;
             if (cont.Decision is InternalCellDecision.Escalate) { stopped = cont; break; }
             cont.Decision.Should().NotBeOfType<InternalCellDecision.Execute>("past retry_time_limit_seconds must never hand out work");
             await Task.Delay(50);

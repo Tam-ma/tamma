@@ -81,7 +81,7 @@ public sealed record EffectCheckAction(
     [property: JsonPropertyName("call_index")] int CallIndex,
     [property: JsonPropertyName("action_key")] string ActionKey,
     [property: JsonPropertyName("check_kind")] string CheckKind,
-    [property: JsonPropertyName("target"), property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EffectCheckTarget? Target = null);
+    [property: JsonPropertyName("target"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EffectCheckTarget? Target = null);
 
 /// <summary>
 /// Structured proof of an already-applied external action returned inside <c>effect_check_result.actions[].proof</c>.
