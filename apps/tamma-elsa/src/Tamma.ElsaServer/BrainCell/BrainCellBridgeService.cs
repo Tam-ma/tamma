@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Workflows;
+using Elsa.Workflows.Activities.Flowchart.Activities;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
@@ -581,6 +582,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             properties[PropRequiresEngine] = flow.RequiresEngine.ToString(CultureInfo.InvariantCulture);
             if (WorkflowSeeder.ReadCustomString(flowRow.CustomProperties, BrainFlowKeys.FileSha256) is { } flowSha256)
                 properties[PropFlowSha256] = flowSha256;
+            if (WorkflowSeeder.ReadCustomString(flowRow.CustomProperties, Flowchart.ExecutionModePropertyKey) is { } flowchartMode)
+                properties[Flowchart.ExecutionModePropertyKey] = flowchartMode;
             var (needs, refused) = await CheckNeedsAsync(flows, flow, request.Capabilities, ct).ConfigureAwait(false);
             if (needs is null) return refused!;
             if (needs.Subflows.Count > 0)
@@ -2464,6 +2467,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (pin.Prompts is { } prompts) childFlow[PropPrompts] = JsonSerializer.Serialize(prompts);
             childFlow[PropRequiresEngine] = pin.RequiresEngine.ToString(CultureInfo.InvariantCulture);
             if (pin.Subflows is { Count: > 0 } own) childFlow[PropSubflows] = JsonSerializer.Serialize(own, BrainCellWire.Options);
+            if (pin.FlowchartMode is { } childFlowchartMode) childFlow[Flowchart.ExecutionModePropertyKey] = childFlowchartMode;
         }
         return new CreateAndRunWorkflowInstanceRequest
         {
@@ -2949,7 +2953,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // Of this flow alone: it has the rules of engine 23 about a missing tool.
         [property: JsonPropertyName("missing_tool_rules"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool MissingToolRules = false,
         // The flow, or one below it, is requirements without a limit on question rounds.
-        [property: JsonPropertyName("asks_until_answered"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AsksUntilAnswered = false);
+        [property: JsonPropertyName("asks_until_answered"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AsksUntilAnswered = false,
+        // Per-definition Flowchart execution mode (e.g. "TokenBased") copied onto child instance properties at start.
+        [property: JsonPropertyName("flowchart_mode"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FlowchartMode = null);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -3007,7 +3013,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 FactsOf(sub)?.Spec is { } subSpec && !CatalogFlowPolicy.HasRepeatedChanges(subSpec) && all.Values.All(s => s.Repeatable),
                 ofRefusal,
                 HasMissingToolRules(sub),
-                AsksUntilAnswered(sub) || below.Values.Any(s => s.AsksUntilAnswered));
+                AsksUntilAnswered(sub) || below.Values.Any(s => s.AsksUntilAnswered),
+                WorkflowSeeder.ReadCustomString(subRow.CustomProperties, Flowchart.ExecutionModePropertyKey));
         }
         return (pins, null);
     }

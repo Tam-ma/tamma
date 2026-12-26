@@ -102,6 +102,48 @@ public class LoopGraphExecutionTests
         graph.Should().BeOfType<FlowGraph>(string.Format(why, AnyBranchJoin.GraphProperty));
     }
 
+    /// <summary>
+    /// In Elsa 3.11+ token-based mode, <c>ActivityExtensions.GetMergeModeAsync</c> checks
+    /// <c>activity.Type == "Elsa.FlowJoin"</c>. Because <see cref="AnyBranchJoin"/> has type
+    /// <c>Tamma.Flow.AnyBranchJoin</c>, it must set <see cref="MergeMode.Race"/> explicitly so a
+    /// racing branch immediately fires the join and cancels the losing branch.
+    /// </summary>
+    [Test]
+    public async Task AnyBranchJoin_GetsRaceBehavior_InTokenBasedMode()
+    {
+        var fork = new FlowFork { Id = "Fork", Branches = new(["A", "B"]) };
+        var waitA = new Scripted { Id = "WaitA", Suspend = true, Next = _ => null };
+        var waitB = new Scripted { Id = "WaitB", Suspend = true, Next = _ => null };
+        var join = new AnyBranchJoin { Id = "Join" };
+        var after = new Scripted { Id = "AfterWait", Suspend = true, Next = _ => null };
+        var flowchart = new Flowchart
+        {
+            Id = "TokenRace",
+            Start = fork,
+            Activities = { fork, waitA, waitB, join, after },
+            Connections =
+            {
+                new Connection(new Endpoint(fork, "A"), new Endpoint(waitA)),
+                new Connection(new Endpoint(fork, "B"), new Endpoint(waitB)),
+                new Connection(waitA, join),
+                new Connection(waitB, join),
+                new Connection(join, after),
+            },
+        };
+
+        var workflow = Workflow.FromActivity(flowchart);
+        await using var provider = Provider();
+        var runner = provider.GetRequiredService<IWorkflowRunner>();
+        var first = await runner.RunAsync(workflow, new RunWorkflowOptions
+        {
+            Properties = new Dictionary<string, object> { [Flowchart.ExecutionModePropertyKey] = "TokenBased" },
+        });
+        var bmA = first.WorkflowState.Bookmarks.Single(b => b.ActivityId == "WaitA").Id;
+        var second = await runner.RunAsync(workflow, first.WorkflowState, new RunWorkflowOptions { BookmarkId = bmA });
+
+        second.WorkflowState.Bookmarks.Select(b => b.ActivityId).Should().Equal("AfterWait");
+    }
+
     /// <summary>A step that dispatches a child, holds other steps, or creates a bookmark.</summary>
     private static bool Waits(IActivity activity) =>
         activity is Elsa.Workflows.Runtime.Activities.DispatchWorkflow or Container || BookmarkCreators.Value.Contains(activity.GetType().Name);

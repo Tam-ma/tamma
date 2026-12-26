@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Activities.Flowchart.Activities;
+using Elsa.Workflows.Activities.Flowchart.Extensions;
 using Elsa.Workflows.Activities.Flowchart.Models;
 using Elsa.Workflows.Attributes;
 using Elsa.Workflows.Models;
@@ -31,6 +32,9 @@ public sealed class AnyBranchJoin : FlowJoin
 
     public AnyBranchJoin([CallerFilePath] string? source = null, [CallerLineNumber] int? line = null) : base(source, line)
     {
+        // Token-based mode inspects activity.Type == "Elsa.FlowJoin" before reading FlowJoin.Mode;
+        // set MergeMode.Race explicitly so this subclass also gets Race semantics in token mode.
+        this.SetMergeMode(MergeMode.Race);
         Mode = new Input<FlowJoinMode>(ctx =>
         {
             if (ctx.TryGetWorkflowExecutionContext(out var workflow)) CountArrival(workflow);
