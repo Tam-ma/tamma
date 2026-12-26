@@ -689,7 +689,9 @@ public class BrainCellPostgresTests
                     .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId }))!;
             }
 
-            var staleAcq = (await fence.AcquireAsync(run.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
+            var staleAcq = await fence.AcquireAsync(run.ElsaInstanceId, createIfMissing: false, CancellationToken.None);
+            staleAcq.Should().NotBeNull("existing instance must acquire a live claim generation before erase");
+            staleAcq!.Generation.Should().BeGreaterOrEqualTo(1);
 
             // Verify erasure and subsequent write refusal.
             BrainCellResult<EraseSeatResponse> erased;
@@ -746,7 +748,9 @@ public class BrainCellPostgresTests
                     .FindAsync(new WorkflowInstanceFilter { Id = retRun.ElsaInstanceId }))!;
             }
 
-            var staleRetAcq = (await fence.AcquireAsync(retRun.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
+            var staleRetAcq = await fence.AcquireAsync(retRun.ElsaInstanceId, createIfMissing: false, CancellationToken.None);
+            staleRetAcq.Should().NotBeNull("existing instance must acquire a live claim generation before retention delete");
+            staleRetAcq!.Generation.Should().BeGreaterOrEqualTo(1);
             await using (var conn = new NpgsqlConnection(connStr))
             {
                 await conn.OpenAsync();

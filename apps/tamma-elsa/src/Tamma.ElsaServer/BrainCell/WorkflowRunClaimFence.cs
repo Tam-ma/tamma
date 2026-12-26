@@ -773,6 +773,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _bookmarksTable;
     private readonly string _acquireExistingSql;
     private readonly string _acquireCreateSql;
+    private readonly string _updateExistingClaimSql;
     private readonly string _lockSingleClaimSql;
     private readonly string _deleteBookmarkSql;
     private readonly string _pruneOrphanBookmarksSql;
@@ -831,6 +832,15 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             ON CONFLICT (instance_id) DO UPDATE
             SET generation = {_qualifiedTable}.generation + 1,
                 updated_at = NOW()
+            RETURNING generation, claimed_bookmark_id, claimed_input_json;
+            """;
+
+        // Used after _lockSingleClaimSql has already locked the existing claim row FOR UPDATE.
+        _updateExistingClaimSql = $"""
+            UPDATE {_qualifiedTable}
+            SET generation = generation + 1,
+                updated_at = NOW()
+            WHERE instance_id = @id
             RETURNING generation, claimed_bookmark_id, claimed_input_json;
             """;
 
@@ -1530,14 +1540,14 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 exists = await lockReader.ReadAsync(ct).ConfigureAwait(false);
             }
 
-            if (!exists && !createIfMissing)
-            {
-                await tx.CommitAsync(ct).ConfigureAwait(false);
-                return null;
-            }
+            var sql = exists
+                ? _updateExistingClaimSql
+                : createIfMissing
+                    ? _acquireCreateSql
+                    : _acquireExistingSql;
 
             RunClaimAcquisition? result = null;
-            await using (var cmd = new NpgsqlCommand(exists ? _acquireExistingSql : _acquireCreateSql, conn, tx))
+            await using (var cmd = new NpgsqlCommand(sql, conn, tx))
             {
                 cmd.Parameters.AddWithValue("id", instanceId);
                 await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
