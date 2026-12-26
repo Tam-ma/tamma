@@ -24,7 +24,7 @@ public class CatalogScriptRealKillTests
         Pool = CellPool.Desktop,
     };
 
-    private sealed class StepTracker
+    internal sealed class StepTracker
     {
         private readonly HashSet<(string InstanceId, string StageId, string BookmarkToken)> _seenTokens = new();
         private readonly Dictionary<(string FlowId, string StageId), int> _counts = new();
@@ -45,17 +45,12 @@ public class CatalogScriptRealKillTests
             return step;
         }
 
-        public void RecordResponse(InternalCellDirectiveResponse resp, string? flowId = null)
+        public void RecordSpawnChildren(InternalCellDirectiveResponse resp)
         {
-            switch (resp.Decision)
+            if (resp.Decision is InternalCellDecision.SpawnSubWorkflows spawn)
             {
-                case InternalCellDecision.Execute exec when flowId is not null:
-                    RecordStep(flowId, resp.ElsaInstanceId, exec.Step.StageId, resp.BookmarkToken);
-                    break;
-                case InternalCellDecision.SpawnSubWorkflows spawn:
-                    foreach (var child in spawn.Body.Children)
-                        RecordStep(child.WorkflowId, child.ElsaInstanceId, child.Step.StageId, child.BookmarkToken);
-                    break;
+                foreach (var child in spawn.Body.Children)
+                    RecordStep(child.WorkflowId, child.ElsaInstanceId, child.Step.StageId, child.BookmarkToken);
             }
         }
 
@@ -168,23 +163,26 @@ public class CatalogScriptRealKillTests
         Decision = new InternalCellDecision.Execute(child.Step),
     };
 
-    private static InternalChildSpawn ExpectSingleSpawn(
+    internal static InternalChildSpawn ExpectSingleSpawn(
         InternalCellDirectiveResponse resp,
         string expectedStageId,
         string expectedWorkflowId,
         string expectedFirstStep,
         StepTracker tracker)
     {
-        tracker.RecordResponse(resp);
+        tracker.RecordSpawnChildren(resp);
         var body = resp.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         body.StageId.Should().Be(expectedStageId);
         var child = body.Children.Should().ContainSingle().Subject;
         child.WorkflowId.Should().Be(expectedWorkflowId);
         child.Step.StageId.Should().Be(expectedFirstStep);
+        var state = body.ChildStates.Should().ContainSingle().Subject;
+        state.ChildRunId.Should().Be(child.ElsaInstanceId);
+        state.State.Should().Be(ChildRunState.Running);
         return child;
     }
 
-    private static void ExpectWaitingForOpenChild(
+    internal static void ExpectWaitingForOpenChild(
         InternalCellDirectiveResponse resp,
         string expectedStageId,
         string expectedBookmarkToken,
@@ -193,7 +191,7 @@ public class CatalogScriptRealKillTests
         StepTracker tracker,
         bool expectNoExecutableChildren = true)
     {
-        tracker.RecordResponse(resp);
+        tracker.RecordSpawnChildren(resp);
         resp.BookmarkToken.Should().Be(expectedBookmarkToken);
         var body = resp.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         body.StageId.Should().Be(expectedStageId);
@@ -204,21 +202,54 @@ public class CatalogScriptRealKillTests
         state.State.Should().Be(expectedState);
     }
 
-    private static void ExpectWaitingForFinishedChild(
+    internal static void ExpectWaitingForFinishedChild(
         InternalCellDirectiveResponse resp,
         string expectedStageId,
         string expectedBookmarkToken,
         string finishedChildId,
         StepTracker tracker)
     {
-        tracker.RecordResponse(resp);
+        tracker.RecordSpawnChildren(resp);
         resp.BookmarkToken.Should().Be(expectedBookmarkToken);
         var body = resp.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         body.StageId.Should().Be(expectedStageId);
         body.Children.Should().BeEmpty("a finished child awaiting report must not be handed out as executable");
         (body.ChildStates ?? new List<ChildStateDto>())
             .Where(s => s.State != ChildRunState.Ended)
-            .Should().NotContain(s => s.ChildRunId == finishedChildId, "a finished child must not appear in ChildStates as open");
+            .Should().BeEmpty($"no open child may appear in ChildStates while finished child '{finishedChildId}' awaits report");
+    }
+
+    internal static void AssertActiveTreeHasNoExecutableSteps(ActiveRunDto rootRun, StepTracker tracker)
+    {
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        Walk(rootRun);
+
+        void Walk(ActiveRunDto node)
+        {
+            if (!visited.Add(node.ElsaInstanceId))
+                return;
+            if (node.Decision is InternalCellDecision.Execute exec)
+            {
+                tracker.RecordStep(
+                    string.IsNullOrEmpty(node.FlowId) ? node.WorkflowId : node.FlowId,
+                    node.ElsaInstanceId,
+                    exec.Step.StageId,
+                    node.BookmarkToken);
+                (node.Decision is InternalCellDecision.Execute).Should().BeFalse(
+                    $"active node '{node.ElsaInstanceId}' must not expose an executable step while a question is open");
+            }
+            if (node.Decision is InternalCellDecision.SpawnSubWorkflows spawn)
+            {
+                foreach (var child in spawn.Body.Children)
+                    tracker.RecordStep(child.WorkflowId, child.ElsaInstanceId, child.Step.StageId, child.BookmarkToken);
+                spawn.Body.Children.Should().BeEmpty(
+                    $"active node '{node.ElsaInstanceId}' must not expose executable child steps while a question is open");
+            }
+            node.WaitingFor.Should().NotBe("step",
+                $"active node '{node.ElsaInstanceId}' must not be waiting on an executable step while a question is open");
+            foreach (var child in node.Children ?? Enumerable.Empty<ActiveRunDto>())
+                Walk(child);
+        }
     }
 
     private static InternalAwaitHuman ExpectNoTimeoutAsk(
@@ -460,8 +491,7 @@ public class CatalogScriptRealKillTests
     {
         _harness = await PostgresKillHarness.CreateTemplateAsync();
 
-        // Run a fast schema/JSON compatibility probe first so any engine-upgrade mismatch
-        // fails explicitly instead of looking like changed workflow behaviour.
+        // Check the harness against a newly started sample workflow.
         await using var probeDb = await _harness.CreateTestDbAsync("sc_compat");
         var key = RealCellServerProcess.CreateTestCellKey();
         await using var probeServer = RealCellServerProcess.Start(probeDb.ConnectionString, key, resumeUnclaimed: false, cellId: "sc-compat");
@@ -469,6 +499,14 @@ public class CatalogScriptRealKillTests
         using var probeClient = new SignedBridgeHttpClient(probeServer);
         var started = await MustOk(probeClient.StartAsync(StartMainReq("rk-sc-compat", "t-sc-compat")));
         ExpectExecute(started, "prepare");
+        var continued = await MustOk(probeClient.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "rk-sc-compat",
+            Caller = ScriptCaller,
+            ElsaInstanceId = started.ElsaInstanceId,
+        }));
+        ExpectExecute(continued, "prepare");
+        continued.BookmarkToken.Should().Be(started.BookmarkToken);
         await PostgresKillHarness.VerifyHarnessCompatibilityAsync(
             probeDb.ConnectionString,
             started.ElsaInstanceId,
@@ -740,7 +778,8 @@ public class CatalogScriptRealKillTests
                 ThreadId = "t-sc04-w3",
             });
             active.Ok.Should().BeTrue(active.SafeSummary);
-            active.Value!.Runs.Should().ContainSingle(r => r.RunId == runId && r.ElsaInstanceId == mainId);
+            var activeRoot = active.Value!.Runs.Should().ContainSingle(r => r.RunId == runId && r.ElsaInstanceId == mainId).Subject;
+            AssertActiveTreeHasNoExecutableSteps(activeRoot, tracker);
 
             var atWorkOn = await MustOk(client2.RespondAsync(
                 RespondReq(ScriptCaller, runId, turnCont, wait.WaitId, "answer", AnsweredBy.User, answer: null)));
@@ -811,6 +850,16 @@ public class CatalogScriptRealKillTests
             partCont.BookmarkToken.Should().Be(partAtWait.BookmarkToken);
             var partWaitAfter = ExpectNoTimeoutAsk(partCont, "check_draft", "needs_answer", "answer", "stop");
             AssertSameQuestion(partWaitAfter, wait);
+
+            var activeL2 = await client2.ActiveAsync(new InternalCellActiveRequest
+            {
+                Caller = ScriptCaller,
+                DeviceId = "dev-rk-scripts-1",
+                ThreadId = "t-sc04-w2",
+            });
+            activeL2.Ok.Should().BeTrue(activeL2.SafeSummary);
+            var activeRootL2 = activeL2.Value!.Runs.Should().ContainSingle(r => r.RunId == runId && r.ElsaInstanceId == mainId).Subject;
+            AssertActiveTreeHasNoExecutableSteps(activeRootL2, tracker);
 
             var atSaveAnswer = await MustOk(client2.RespondAsync(
                 RespondReq(ScriptCaller, runId, partCont, wait.WaitId, "answer", AnsweredBy.User, answer: null)));
@@ -907,7 +956,7 @@ public class CatalogScriptRealKillTests
             repeatStop.ErrorCode.Should().BeOneOf("not_awaiting_human", "stale_bookmark");
 
             var stillWorkOn = await ContinueAsync(client2, runId, turnId);
-            stillWorkOn.BookmarkToken.Should().Be(atWorkOn.BookmarkToken);
+            stillWorkOn.BookmarkToken.Should().Be(atWorkOn.BookmarkToken, "Both responses must identify the same open work_on step.");
             tracker.RecordExecute(PostgresKillHarness.SampleTurnFlowId, stillWorkOn, "work_on");
 
             var atSaveUsage = await MustOk(client2.NextStepAsync(
@@ -929,6 +978,9 @@ public class CatalogScriptRealKillTests
                 NextReq(ScriptCaller, runId, atWrite, "write", ResultReceipt("done")))))
                 .Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
+            (await PostgresKillHarness.GetAllInstanceIdsAsync(db.ConnectionString))
+                .Should().BeEquivalentTo(new[] { mainId, partId, turnId });
+
             await AssertCompletedInstanceAsync(client2, db.ConnectionString, runId, turnId, "finished",
                 new[] { "get_prompt", "work", "work_on", "save_usage" }, Array.Empty<string>(),
                 expectedResumes: new[] { (wait.WaitId, "answer", AnsweredBy.User) });
@@ -938,7 +990,7 @@ public class CatalogScriptRealKillTests
                 new[] { "prepare", "ask_part", "write" }, new[] { partId });
 
             tracker.Count(PostgresKillHarness.SampleTurnFlowId, "work").Should().Be(1, "work must not run again");
-            tracker.Count(PostgresKillHarness.SampleTurnFlowId, "work_on").Should().Be(1, "work_on must be handed out once");
+            tracker.Count(PostgresKillHarness.SampleTurnFlowId, "work_on").Should().Be(1, "Both responses must identify the same open work_on step.");
         }
 
         // Level 2 answer (sample-part: check_draft -> save_answer)
@@ -1001,6 +1053,9 @@ public class CatalogScriptRealKillTests
             (await MustOk(client2.NextStepAsync(
                 NextReq(ScriptCaller, runId, atWrite, "write", ResultReceipt("done")))))
                 .Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+            (await PostgresKillHarness.GetAllInstanceIdsAsync(db.ConnectionString))
+                .Should().BeEquivalentTo(new[] { mainId, partId, turnId });
 
             await AssertCompletedInstanceAsync(client2, db.ConnectionString, runId, turnId, "finished",
                 new[] { "get_prompt", "work", "save_usage" }, Array.Empty<string>());
@@ -1223,6 +1278,12 @@ public class CatalogScriptRealKillTests
             var atCheckDraft = await ContinueAsync(c3, runId, partId);
             tracker.RecordExecute(PostgresKillHarness.SamplePartFlowId, atCheckDraft, "check_draft");
 
+            var partState = await PostgresKillHarness.GetCatalogFlowStateAsync(db.ConnectionString, partId);
+            partState.WorkflowId.Should().Be(PostgresKillHarness.SamplePartFlowId);
+            partState.CurrentStageId.Should().Be("check_draft");
+            partState.Results.Should().ContainKey("draft_turn")
+                .WhoseValue.Should().Be("finished");
+
             var dupReportTurn = await c3.NextStepAsync(NextReq(
                 ScriptCaller, runId, handles.PartWaitingTurn, "draft_turn", PassReceipt(BrainRole.Orchestrator),
                 new() { new InternalChildResult { ElsaInstanceId = turnId, Outcome = ChildOutcome.Completed } }));
@@ -1264,6 +1325,12 @@ public class CatalogScriptRealKillTests
 
         var atWrite = await ContinueAsync(c5, runId, mainId);
         tracker.RecordExecute(PostgresKillHarness.SampleMainFlowId, atWrite, "write");
+
+        var mainState = await PostgresKillHarness.GetCatalogFlowStateAsync(db.ConnectionString, mainId);
+        mainState.WorkflowId.Should().Be(PostgresKillHarness.SampleMainFlowId);
+        mainState.CurrentStageId.Should().Be("write");
+        mainState.Results.Should().ContainKey("ask_part")
+            .WhoseValue.Should().Be("nothing_open");
 
         var dupReportPart = await c5.NextStepAsync(NextReq(
             ScriptCaller, runId, handles.MainWaitingPart, "ask_part", PassReceipt(BrainRole.Orchestrator),
@@ -1570,6 +1637,9 @@ public class CatalogScriptRealKillTests
         mainFinish.Outcome.Should().Be("halted");
         mainFinish.ReasonCode.Should().Be("cancelled");
 
+        (await PostgresKillHarness.GetAllInstanceIdsAsync(db.ConnectionString))
+            .Should().BeEquivalentTo(new[] { mainId, partId, turnId });
+
         foreach (var id in new[] { mainId, partId, turnId })
             (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, id)).Should().BeEmpty();
 
@@ -1761,14 +1831,17 @@ public class CatalogScriptRealKillTests
 
         var atSaveUsage = await MustOk(client.NextStepAsync(
             NextReq(ScriptCaller, runIdA, atWorkOn, "work_on", PassReceipt())));
+        tracker.RecordExecute(PostgresKillHarness.SampleTurnFlowId, atSaveUsage, "save_usage");
         (await MustOk(client.NextStepAsync(
             NextReq(ScriptCaller, runIdA, atSaveUsage, "save_usage", PassReceipt()))))
             .Decision.Should().BeOfType<InternalCellDecision.Complete>();
         var atCheckDraft = await ReportChildAsync(client, runIdA, handlesA.PartWaitingTurn, "draft_turn", turnIdA);
+        tracker.RecordExecute(PostgresKillHarness.SamplePartFlowId, atCheckDraft, "check_draft");
         (await MustOk(client.NextStepAsync(
             NextReq(ScriptCaller, runIdA, atCheckDraft, "check_draft", ResultReceipt("none")))))
             .Decision.Should().BeOfType<InternalCellDecision.Complete>();
         var atWrite = await ReportChildAsync(client, runIdA, handlesA.MainWaitingPart, "ask_part", partIdA);
+        tracker.RecordExecute(PostgresKillHarness.SampleMainFlowId, atWrite, "write");
         (await MustOk(client.NextStepAsync(
             NextReq(ScriptCaller, runIdA, atWrite, "write", ResultReceipt("done")))))
             .Decision.Should().BeOfType<InternalCellDecision.Complete>();
@@ -1815,11 +1888,9 @@ public class CatalogScriptRealKillTests
         lateAnswer1.BookmarkToken.Should().Be(expectedDoneToken);
         var lateHalt1 = lateAnswer1.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason;
         lateHalt1.Code.Should().Be(HaltCode.Cancelled);
-        (await CaptureTreeLogicalSnapshotAsync(client, db.ConnectionString, runIdB, treeB))
-            .Should().BeEquivalentTo(beforePartB, opt => opt.WithStrictOrdering());
-        foreach (var id in treeB)
-            (await PostgresKillHarness.ClaimInputContainsAsync(db.ConnectionString, id, "answer"))
-                .Should().BeFalse("A late answer must leave no pending input.");
+        var afterLate1 = await CaptureTreeLogicalSnapshotAsync(client, db.ConnectionString, runIdB, treeB);
+        afterLate1.Should().BeEquivalentTo(beforePartB, opt => opt.WithStrictOrdering());
+        afterLate1.Instances.Should().OnlyContain(i => !i.HasClaimedInput, "A late answer must leave no pending input.");
 
         var lateAnswer2 = await MustOk(client.RespondAsync(
             RespondReq(ScriptCaller, runIdB, turnAtWaitB, waitB.WaitId, "answer", AnsweredBy.User, answer: null)));
@@ -1830,11 +1901,9 @@ public class CatalogScriptRealKillTests
         var lateHalt2 = lateAnswer2.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason;
         lateHalt2.Code.Should().Be(HaltCode.Cancelled);
         lateHalt2.Message.Should().Be(lateHalt1.Message);
-        (await CaptureTreeLogicalSnapshotAsync(client, db.ConnectionString, runIdB, treeB))
-            .Should().BeEquivalentTo(beforePartB, opt => opt.WithStrictOrdering());
-        foreach (var id in treeB)
-            (await PostgresKillHarness.ClaimInputContainsAsync(db.ConnectionString, id, "answer"))
-                .Should().BeFalse("A late answer must leave no pending input.");
+        var afterLate2 = await CaptureTreeLogicalSnapshotAsync(client, db.ConnectionString, runIdB, treeB);
+        afterLate2.Should().BeEquivalentTo(beforePartB, opt => opt.WithStrictOrdering());
+        afterLate2.Instances.Should().OnlyContain(i => !i.HasClaimedInput, "A late answer must leave no pending input.");
 
         var lateFanInPart = await client.NextStepAsync(NextReq(
             ScriptCaller, runIdB, handlesB.PartWaitingTurn, "draft_turn", PassReceipt(BrainRole.Orchestrator),
@@ -1897,8 +1966,9 @@ public class CatalogScriptRealKillTests
             // Target B: level-2 question open (timeout: none).
             (handlesB, partAtWaitB, waitB) = await DriveToLevel2QuestionAsync(client1, runIdB, "t-sc14-b", trackerB);
 
-            // Canary 1: finished 3-level run (30 days old -> Desktop retention sweep deletes it).
+            // Prepare two control runs and backdate the test timestamps. Wait for both startup checks.
             var c1Start = await MustOk(client1.StartAsync(StartMainReq(canaryRetentionRunId, "t-sc14-ret")));
+            trackerCanary.RecordExecute(PostgresKillHarness.SampleMainFlowId, c1Start, "prepare");
             var c1MainWaiting = await MustOk(client1.NextStepAsync(
                 NextReq(ScriptCaller, canaryRetentionRunId, c1Start, "prepare", PassReceipt())));
             var (c1PartId, c1TurnId, c1AtWrite) = await RunOnePartRoundToWriteAsync(
@@ -1908,8 +1978,8 @@ public class CatalogScriptRealKillTests
                 .Decision.Should().BeOfType<InternalCellDecision.Complete>();
             canaryRetentionIds = new[] { c1Start.ElsaInstanceId, c1PartId, c1TurnId };
 
-            // Canary 2: parked at client step 'prepare' (30h old -> parked-run sweep closes it run_expired).
             var c2Start = await MustOk(client1.StartAsync(StartMainReq(canaryParkedRunId, "t-sc14-park")));
+            trackerCanary.RecordExecute(PostgresKillHarness.SampleMainFlowId, c2Start, "prepare");
             canaryParkedMainId = c2Start.ElsaInstanceId;
 
             var exitCode = await server1.SigTermAsync();
@@ -1929,18 +1999,27 @@ public class CatalogScriptRealKillTests
             handlesB.TurnCurrent.ElsaInstanceId,
         };
 
-        // Move timestamps 30 days into the past for Run A, Run B, and the retention canary,
-        // and 30 hours into the past for the parked-run canary (past 24h parked window, below 46h retention window).
+        // Every backdated instance fits inside a single sweep batch/page of both services.
+        var allBeforeSweeps = await PostgresKillHarness.GetAllInstanceIdsAsync(db.ConnectionString);
+        allBeforeSweeps.Should().HaveCount(10);
+        allBeforeSweeps.Count.Should().BeLessThan(DesktopCellRetentionService.BatchSize);
+        allBeforeSweeps.Count.Should().BeLessThan(BrainCellParkedRunService.DefaultPageSize);
+        allBeforeSweeps.Count.Should().BeLessThan(BrainCellParkedRunService.DefaultMaxCandidatesPerSweep);
+
         await PostgresKillHarness.BackdateInstanceTimestampsAsync(db.ConnectionString, runAIds, TimeSpan.FromDays(30));
         await PostgresKillHarness.BackdateInstanceTimestampsAsync(db.ConnectionString, runBIds, TimeSpan.FromDays(30));
         await PostgresKillHarness.BackdateInstanceTimestampsAsync(db.ConnectionString, canaryRetentionIds, TimeSpan.FromDays(30));
         await PostgresKillHarness.BackdateInstanceTimestampsAsync(db.ConnectionString, new[] { canaryParkedMainId }, TimeSpan.FromHours(30));
 
-        // Start a fresh Desktop cell so both BrainCellParkedRunService and DesktopCellRetentionService run their startup sweeps.
-        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "sc14-c2");
+        await using var server2 = RealCellServerProcess.Start(
+            db.ConnectionString, key, resumeUnclaimed: false, cellId: "sc14-c2", captureSweepSummaries: true);
         await server2.WaitReadyAsync();
 
-        // Wait deterministically until both sweeps have proven they ran against the backdated rows.
+        var retentionSummary = await server2.WaitForRetentionSweepSummaryAsync();
+        retentionSummary.Should().Be((3L, 0L, 0L), "retention sweep must finish cleanly after deleting the 3-instance control run");
+        var parkedSummary = await server2.WaitForParkedSweepSummaryAsync();
+        parkedSummary.Should().Be((1, 0), "parked-run sweep must finish cleanly after expiring the single control run");
+
         foreach (var id in canaryRetentionIds)
             await PostgresKillHarness.WaitUntilInstanceDeletedAsync(db.ConnectionString, id);
         await PostgresKillHarness.WaitUntilInstanceStatusAsync(
@@ -1969,7 +2048,10 @@ public class CatalogScriptRealKillTests
             DeviceId = "dev-rk-scripts-1",
         });
         active.Ok.Should().BeTrue(active.SafeSummary);
-        active.Value!.Runs.Select(r => r.RunId).Should().Contain(new[] { runIdA, runIdB });
+        var activeRunA = active.Value!.Runs.Should().ContainSingle(r => r.RunId == runIdA).Subject;
+        var activeRunB = active.Value.Runs.Should().ContainSingle(r => r.RunId == runIdB).Subject;
+        AssertActiveTreeHasNoExecutableSteps(activeRunA, trackerA);
+        AssertActiveTreeHasNoExecutableSteps(activeRunB, trackerB);
 
         // Answering Run A completes all three levels cleanly as written.
         var atWorkOnA = await MustOk(client2.RespondAsync(
@@ -1977,18 +2059,26 @@ public class CatalogScriptRealKillTests
         trackerA.RecordExecute(PostgresKillHarness.SampleTurnFlowId, atWorkOnA, "work_on");
         var atSaveUsageA = await MustOk(client2.NextStepAsync(
             NextReq(ScriptCaller, runIdA, atWorkOnA, "work_on", PassReceipt())));
+        trackerA.RecordExecute(PostgresKillHarness.SampleTurnFlowId, atSaveUsageA, "save_usage");
         (await MustOk(client2.NextStepAsync(
             NextReq(ScriptCaller, runIdA, atSaveUsageA, "save_usage", PassReceipt()))))
             .Decision.Should().BeOfType<InternalCellDecision.Complete>();
         var atCheckDraftA = await ReportChildAsync(client2, runIdA, handlesA.PartWaitingTurn, "draft_turn", turnAtWaitA.ElsaInstanceId);
+        trackerA.RecordExecute(PostgresKillHarness.SamplePartFlowId, atCheckDraftA, "check_draft");
         (await MustOk(client2.NextStepAsync(
             NextReq(ScriptCaller, runIdA, atCheckDraftA, "check_draft", ResultReceipt("none")))))
             .Decision.Should().BeOfType<InternalCellDecision.Complete>();
         var atWriteA = await ReportChildAsync(client2, runIdA, handlesA.MainWaitingPart, "ask_part", handlesA.PartWaitingTurn.ElsaInstanceId);
+        trackerA.RecordExecute(PostgresKillHarness.SampleMainFlowId, atWriteA, "write");
         (await MustOk(client2.NextStepAsync(
             NextReq(ScriptCaller, runIdA, atWriteA, "write", ResultReceipt("done")))))
             .Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
+        await AssertCompletedInstanceAsync(client2, db.ConnectionString, runIdA, turnAtWaitA.ElsaInstanceId, "finished",
+            new[] { "get_prompt", "work", "work_on", "save_usage" }, Array.Empty<string>(),
+            expectedResumes: new[] { (waitA.WaitId, "answer", AnsweredBy.User) });
+        await AssertCompletedInstanceAsync(client2, db.ConnectionString, runIdA, handlesA.PartWaitingTurn.ElsaInstanceId, "nothing_open",
+            new[] { "open_part", "draft_turn", "check_draft" }, new[] { turnAtWaitA.ElsaInstanceId });
         await AssertCompletedInstanceAsync(client2, db.ConnectionString, runIdA, handlesA.MainWaitingPart.ElsaInstanceId, "written",
             new[] { "prepare", "ask_part", "write" }, new[] { handlesA.PartWaitingTurn.ElsaInstanceId });
 
@@ -2000,12 +2090,25 @@ public class CatalogScriptRealKillTests
             NextReq(ScriptCaller, runIdB, atSaveAnswerB, "save_answer", PassReceipt()))))
             .Decision.Should().BeOfType<InternalCellDecision.Complete>();
         var atWriteB = await ReportChildAsync(client2, runIdB, handlesB.MainWaitingPart, "ask_part", partAtWaitB.ElsaInstanceId);
+        trackerB.RecordExecute(PostgresKillHarness.SampleMainFlowId, atWriteB, "write");
         (await MustOk(client2.NextStepAsync(
             NextReq(ScriptCaller, runIdB, atWriteB, "write", ResultReceipt("done")))))
             .Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
+        await AssertCompletedInstanceAsync(client2, db.ConnectionString, runIdB, handlesB.TurnCurrent.ElsaInstanceId, "finished",
+            new[] { "get_prompt", "work", "save_usage" }, Array.Empty<string>());
+        await AssertCompletedInstanceAsync(client2, db.ConnectionString, runIdB, partAtWaitB.ElsaInstanceId, "answered",
+            new[] { "open_part", "draft_turn", "check_draft", "save_answer" }, new[] { handlesB.TurnCurrent.ElsaInstanceId },
+            expectedResumes: new[] { (waitB.WaitId, "answer", AnsweredBy.User) });
         await AssertCompletedInstanceAsync(client2, db.ConnectionString, runIdB, handlesB.MainWaitingPart.ElsaInstanceId, "written",
             new[] { "prepare", "ask_part", "write" }, new[] { partAtWaitB.ElsaInstanceId });
+
+        (await PostgresKillHarness.GetAllInstanceIdsAsync(db.ConnectionString))
+            .Should().BeEquivalentTo(runAIds.Concat(runBIds).Append(canaryParkedMainId));
+        trackerA.Count(PostgresKillHarness.SampleTurnFlowId, "work").Should().Be(1);
+        trackerA.Count(PostgresKillHarness.SampleTurnFlowId, "work_on").Should().Be(1);
+        trackerB.Count(PostgresKillHarness.SamplePartFlowId, "check_draft").Should().Be(1);
+        trackerB.Count(PostgresKillHarness.SamplePartFlowId, "save_answer").Should().Be(1);
     }
 
     // ── Script 15: Second round resumes and rejects first round reports ──
@@ -2043,8 +2146,9 @@ public class CatalogScriptRealKillTests
             (part1Id, turn1Id, mainAtWrite1) = await RunOnePartRoundToWriteAsync(c1, runId, mainWaitingPart1, tracker);
 
             var mainStateAfterRound1 = await PostgresKillHarness.GetCatalogFlowStateAsync(db.ConnectionString, mainId);
-            mainStateAfterRound1.Should().NotBeNull();
-            mainStateAfterRound1!.Results.Should().ContainKey("ask_part")
+            mainStateAfterRound1.WorkflowId.Should().Be(PostgresKillHarness.SampleMainFlowId);
+            mainStateAfterRound1.CurrentStageId.Should().Be("write");
+            mainStateAfterRound1.Results.Should().ContainKey("ask_part")
                 .WhoseValue.Should().Be("nothing_open", "round 1 must record part1's nothing_open outcome");
 
             var part1Evs = await c1.EventsAsync(new InternalCellEventsRequest { RunId = runId, Caller = ScriptCaller, ElsaInstanceId = part1Id });
@@ -2142,8 +2246,9 @@ public class CatalogScriptRealKillTests
         tracker.RecordExecute(PostgresKillHarness.SampleMainFlowId, mainAtWrite2, "write");
 
         var mainStateAfterRound2 = await PostgresKillHarness.GetCatalogFlowStateAsync(db.ConnectionString, mainId);
-        mainStateAfterRound2.Should().NotBeNull();
-        mainStateAfterRound2!.Results.Should().ContainKey("ask_part")
+        mainStateAfterRound2.WorkflowId.Should().Be(PostgresKillHarness.SampleMainFlowId);
+        mainStateAfterRound2.CurrentStageId.Should().Be("write");
+        mainStateAfterRound2.Results.Should().ContainKey("ask_part")
             .WhoseValue.Should().Be("answered", "round 2 must record part2's answered outcome, not round 1's nothing_open");
 
         (await MustOk(c3.NextStepAsync(
@@ -2266,9 +2371,9 @@ public class CatalogScriptRealKillTests
         seenPartIds.Should().HaveCount(23);
         seenTurnIds.Should().HaveCount(23);
         var expectedAllIds = new[] { mainId }.Concat(seenPartIds).Concat(seenTurnIds).ToList();
-        expectedAllIds.Should().HaveCount(47, "1 main + 23 parts + 23 turns");
         (await PostgresKillHarness.GetAllInstanceIdsAsync(db.ConnectionString))
-            .Should().BeEquivalentTo(expectedAllIds, "exact persisted instance set must match all 23 rounds");
+            .Should().HaveCount(47, "1 main + 23 parts + 23 turns")
+            .And.BeEquivalentTo(expectedAllIds, "exact persisted instance set must match all 23 rounds");
         (await PostgresKillHarness.GetChildInstanceIdsAsync(db.ConnectionString, mainId))
             .Should().BeEquivalentTo(seenPartIds);
         foreach (var partId in seenPartIds)

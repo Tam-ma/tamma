@@ -1332,12 +1332,8 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     private static bool IsUncompressed(string? algorithm)
         => string.IsNullOrEmpty(algorithm) || string.Equals(algorithm, "None", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Reads the live persisted <see cref="CatalogFlowState"/> from an uncompressed workflow
-    /// instance row in PostgreSQL. Returns <c>null</c> when the row is absent, compressed, or
-    /// carries no readable catalog flow state.
-    /// </summary>
-    public static async Task<CatalogFlowState?> GetCatalogFlowStateAsync(string connStr, string instanceId)
+    /// <summary>Read the sample workflow state for comparison.</summary>
+    public static async Task<CatalogFlowState> GetCatalogFlowStateAsync(string connStr, string instanceId)
     {
         await using var conn = new NpgsqlConnection(connStr);
         await conn.OpenAsync().ConfigureAwait(false);
@@ -1349,80 +1345,112 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         cmd.Parameters.AddWithValue("id", instanceId);
         await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
         if (!await r.ReadAsync().ConfigureAwait(false))
-            return null;
+            throw new InvalidOperationException($"Workflow instance '{instanceId}' was not found in \"Elsa\".\"WorkflowInstances\".");
         var data = r.IsDBNull(0) ? null : r.GetString(0);
         var compression = r.IsDBNull(1) ? null : r.GetString(1);
-        if (string.IsNullOrWhiteSpace(data) || !IsUncompressed(compression))
-            return null;
+        if (!IsUncompressed(compression))
+            throw new InvalidOperationException($"Workflow instance '{instanceId}' Data is compressed ('{compression}'); harness expects uncompressed JSON.");
+        if (string.IsNullOrWhiteSpace(data))
+            throw new InvalidOperationException($"Workflow instance '{instanceId}' Data column is empty.");
 
         using var doc = JsonDocument.Parse(data);
         return ExtractCatalogFlowState(doc.RootElement);
     }
 
-    private static CatalogFlowState? ExtractCatalogFlowState(JsonElement root)
+    internal static CatalogFlowState ExtractCatalogFlowState(JsonElement root, string variableId = "state")
     {
-        CatalogFlowState? best = null;
-        var bestFromProperties = false;
+        const string varsKey = Elsa.Workflows.WorkflowInstanceStorageDriver.VariablesDictionaryStateKey;
+        if (root.ValueKind != JsonValueKind.Object
+            || !TryGetPropertyIgnoreCase(root, "activityExecutionContexts", out var aecsRaw))
+            throw new InvalidOperationException("WorkflowState JSON is missing 'activityExecutionContexts'.");
 
-        if (root.ValueKind == JsonValueKind.Object)
+        JsonElement aecsArray;
+        if (aecsRaw.ValueKind == JsonValueKind.Array)
+            aecsArray = aecsRaw;
+        else if (aecsRaw.ValueKind == JsonValueKind.Object
+            && TryGetPropertyIgnoreCase(aecsRaw, "$values", out var valuesEl)
+            && valuesEl.ValueKind == JsonValueKind.Array)
+            aecsArray = valuesEl;
+        else
+            throw new InvalidOperationException($"WorkflowState 'activityExecutionContexts' must be an array or $values wrapper, got {aecsRaw.ValueKind}.");
+
+        var rootContexts = new List<JsonElement>();
+        foreach (var ctx in aecsArray.EnumerateArray())
         {
-            foreach (var prop in root.EnumerateObject())
-                Visit(prop.Value, inProperties: string.Equals(prop.Name, "properties", StringComparison.OrdinalIgnoreCase));
+            if (ctx.ValueKind != JsonValueKind.Object)
+                continue;
+            if (!TryGetPropertyIgnoreCase(ctx, "parentContextId", out var parentId)
+                || parentId.ValueKind == JsonValueKind.Null)
+                rootContexts.Add(ctx);
         }
-        return best;
 
-        void Visit(JsonElement el, bool inProperties)
+        if (rootContexts.Count == 0)
+            throw new InvalidOperationException("WorkflowState JSON has no root activity execution context (parentContextId == null).");
+        if (rootContexts.Count > 1)
+            throw new InvalidOperationException($"WorkflowState JSON has {rootContexts.Count} root activity execution contexts; expected exactly 1.");
+
+        var rootCtx = rootContexts[0];
+        if (!TryGetPropertyIgnoreCase(rootCtx, "properties", out var props)
+            || props.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("Root activity execution context is missing the 'properties' object.");
+
+        if (!TryGetPropertyIgnoreCase(props, varsKey, out var varsRaw))
+            throw new InvalidOperationException($"Root activity execution context properties is missing the '{varsKey}' dictionary.");
+
+        var varsObj = UnwrapValueObject(varsRaw);
+        if (varsObj.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException($"Root activity execution context properties['{varsKey}'] must be an object, got {varsObj.ValueKind}.");
+
+        var matches = new List<(string Key, JsonElement Value)>();
+        var suffix = ":" + variableId;
+        foreach (var entry in varsObj.EnumerateObject())
         {
-            switch (el.ValueKind)
+            if (string.Equals(entry.Name, variableId, StringComparison.Ordinal)
+                || entry.Name.EndsWith(suffix, StringComparison.Ordinal))
+                matches.Add((entry.Name, entry.Value));
+        }
+
+        if (matches.Count == 0)
+            throw new InvalidOperationException($"Workflow variable '{variableId}' was not found in root activity execution context properties['{varsKey}'].");
+        if (matches.Count > 1)
+            throw new InvalidOperationException(
+                $"Workflow variable '{variableId}' is ambiguous in root activity execution context properties['{varsKey}'] ({matches.Count} entries: {string.Join(", ", matches.Select(m => m.Key))}).");
+
+        var rawVal = UnwrapValueObject(matches[0].Value);
+        if (rawVal.ValueKind != JsonValueKind.String)
+            throw new InvalidOperationException($"Workflow variable '{matches[0].Key}' must be a JSON string, got {rawVal.ValueKind}.");
+
+        return CatalogFlowPolicy.Deserialize(rawVal.GetString());
+
+        static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
+        {
+            foreach (var prop in obj.EnumerateObject())
             {
-                case JsonValueKind.String:
+                if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
                 {
-                    var s = el.GetString();
-                    if (s is not null && s.Length > 20 && s[0] == '{'
-                        && s.Contains("\"workflowId\"", StringComparison.Ordinal)
-                        && s.Contains("\"stageIndex\"", StringComparison.Ordinal))
-                    {
-                        try
-                        {
-                            var parsed = CatalogFlowPolicy.Deserialize(s);
-                            if (best is null
-                                || parsed.Steps > best.Steps
-                                || (parsed.Steps == best.Steps && parsed.StageIndex > best.StageIndex)
-                                || (parsed.Steps == best.Steps && parsed.StageIndex == best.StageIndex
-                                    && (parsed.Results?.Count ?? 0) > (best.Results?.Count ?? 0))
-                                || (parsed.Steps == best.Steps && parsed.StageIndex == best.StageIndex
-                                    && (parsed.Results?.Count ?? 0) == (best.Results?.Count ?? 0)
-                                    && inProperties && !bestFromProperties))
-                            {
-                                best = parsed;
-                                bestFromProperties = inProperties;
-                            }
-                        }
-                        catch (Exception)
-                        {
-                            // Ignore non-state JSON strings.
-                        }
-                    }
-                    break;
+                    value = prop.Value;
+                    return true;
                 }
-                case JsonValueKind.Object:
-                    foreach (var prop in el.EnumerateObject())
-                        Visit(prop.Value, inProperties);
-                    break;
-                case JsonValueKind.Array:
-                    foreach (var item in el.EnumerateArray())
-                        Visit(item, inProperties);
-                    break;
             }
+            value = default;
+            return false;
+        }
+
+        static JsonElement UnwrapValueObject(JsonElement el)
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+                return el;
+            foreach (var prop in el.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, "_value", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(prop.Name, "value", StringComparison.OrdinalIgnoreCase))
+                    return prop.Value;
+            }
+            return el;
         }
     }
 
-    /// <summary>
-    /// Verifies that the PostgreSQL schema, columns, and uncompressed <c>Data</c> JSON paths read
-    /// by this harness exist and are readable for a freshly started workflow instance. Fails fast
-    /// with a clear compatibility error if an engine upgrade changes the schema or serialization
-    /// format, so a harness mismatch is never mistaken for changed workflow behavior.
-    /// </summary>
+    /// <summary>Check the harness against a newly started sample workflow.</summary>
     public static async Task VerifyHarnessCompatibilityAsync(
         string connStr,
         string startedInstanceId,
@@ -1430,103 +1458,87 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         string expectedWorkflowId,
         string expectedStageId)
     {
-        static Exception Mismatch(string detail)
-            => new InvalidOperationException($"Harness compatibility check failed — harness does not fit this engine version: {detail}");
-
-        await using var conn = new NpgsqlConnection(connStr);
-        await conn.OpenAsync().ConfigureAwait(false);
-
-        var requiredColumns = new (string Table, string Column)[]
-        {
-            ("WorkflowInstances", "Id"),
-            ("WorkflowInstances", "ParentWorkflowInstanceId"),
-            ("WorkflowInstances", "Status"),
-            ("WorkflowInstances", "SubStatus"),
-            ("WorkflowInstances", "CreatedAt"),
-            ("WorkflowInstances", "UpdatedAt"),
-            ("WorkflowInstances", "Data"),
-            ("WorkflowInstances", "DataCompressionAlgorithm"),
-            ("Bookmarks", "Id"),
-            ("Bookmarks", "WorkflowInstanceId"),
-            ("tamma_brain_run_claims", "instance_id"),
-            ("tamma_brain_run_claims", "generation"),
-            ("tamma_brain_run_claims", "claimed_bookmark_id"),
-            ("tamma_brain_run_claims", "claimed_input_json"),
-        };
-
-        var existingColumns = new HashSet<(string Table, string Column)>();
-        await using (var colCmd = new NpgsqlCommand("""
-            SELECT table_name, column_name
-            FROM information_schema.columns
-            WHERE table_schema = 'Elsa';
-            """, conn))
-        await using (var r = await colCmd.ExecuteReaderAsync().ConfigureAwait(false))
-        {
-            while (await r.ReadAsync().ConfigureAwait(false))
-                existingColumns.Add((r.GetString(0), r.GetString(1)));
-        }
-
-        var missing = requiredColumns.Where(c => !existingColumns.Contains(c)).ToList();
-        if (missing.Count > 0)
-            throw Mismatch("missing required column(s): " + string.Join(", ", missing.Select(m => $"\"Elsa\".\"{m.Table}\".\"{m.Column}\"")));
-
-        string? rawData;
-        string? compression;
-        await using (var rowCmd = new NpgsqlCommand("""
-            SELECT "Data", "DataCompressionAlgorithm"
-            FROM "Elsa"."WorkflowInstances"
-            WHERE "Id" = @id;
-            """, conn))
-        {
-            rowCmd.Parameters.AddWithValue("id", startedInstanceId);
-            await using var r = await rowCmd.ExecuteReaderAsync().ConfigureAwait(false);
-            if (!await r.ReadAsync().ConfigureAwait(false))
-                throw Mismatch($"freshly started instance '{startedInstanceId}' was not found in \"Elsa\".\"WorkflowInstances\".");
-            rawData = r.IsDBNull(0) ? null : r.GetString(0);
-            compression = r.IsDBNull(1) ? null : r.GetString(1);
-        }
-
-        if (!IsUncompressed(compression))
-            throw Mismatch($"instance Data is compressed ('{compression}'); harness expects uncompressed JSON.");
-        if (string.IsNullOrWhiteSpace(rawData))
-            throw Mismatch("instance Data column is empty.");
+        static Exception Mismatch(string detail, Exception? inner = null)
+            => new InvalidOperationException(
+                $"Harness compatibility check failed — harness does not fit this engine version: {detail}", inner);
 
         try
         {
-            using var doc = JsonDocument.Parse(rawData);
-            if (!doc.RootElement.TryGetProperty("properties", out var props)
-                || props.ValueKind != JsonValueKind.Object
-                || !props.TryGetProperty(DesktopStepMailbox.DirectiveProperty, out var dirProp))
-                throw Mismatch($"instance Data JSON lacks properties['{DesktopStepMailbox.DirectiveProperty}'].");
+            await using var conn = new NpgsqlConnection(connStr);
+            await conn.OpenAsync().ConfigureAwait(false);
 
-            var dirRaw = dirProp.ValueKind == JsonValueKind.String ? dirProp.GetString() : dirProp.GetRawText();
-            var directive = DesktopStepMailbox.Read(dirRaw);
-            if (directive is null
-                || directive.Kind != DesktopDirectiveKinds.Execute
-                || directive.StageId != expectedStageId
-                || directive.BookmarkId != expectedBookmarkId)
-                throw Mismatch($"instance directive could not be read as expected execute step '{expectedStageId}'.");
+            var requiredColumns = new (string Table, string Column)[]
+            {
+                ("WorkflowInstances", "Id"),
+                ("WorkflowInstances", "ParentWorkflowInstanceId"),
+                ("WorkflowInstances", "Status"),
+                ("WorkflowInstances", "SubStatus"),
+                ("WorkflowInstances", "CreatedAt"),
+                ("WorkflowInstances", "UpdatedAt"),
+                ("WorkflowInstances", "Data"),
+                ("WorkflowInstances", "DataCompressionAlgorithm"),
+                ("Bookmarks", "Id"),
+                ("Bookmarks", "WorkflowInstanceId"),
+                ("tamma_brain_run_claims", "instance_id"),
+                ("tamma_brain_run_claims", "generation"),
+                ("tamma_brain_run_claims", "claimed_bookmark_id"),
+                ("tamma_brain_run_claims", "claimed_input_json"),
+            };
 
-            var flowState = ExtractCatalogFlowState(doc.RootElement);
-            if (flowState is null
-                || flowState.WorkflowId != expectedWorkflowId
-                || flowState.CurrentStageId != expectedStageId)
-                throw Mismatch($"persisted CatalogFlowState for '{expectedWorkflowId}' at '{expectedStageId}' could not be read from Data JSON.");
+            var existingColumns = new HashSet<(string Table, string Column)>();
+            await using (var colCmd = new NpgsqlCommand("""
+                SELECT table_name, column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'Elsa';
+                """, conn))
+            await using (var r = await colCmd.ExecuteReaderAsync().ConfigureAwait(false))
+            {
+                while (await r.ReadAsync().ConfigureAwait(false))
+                    existingColumns.Add((r.GetString(0), r.GetString(1)));
+            }
+
+            var missing = requiredColumns.Where(c => !existingColumns.Contains(c)).ToList();
+            if (missing.Count > 0)
+                throw Mismatch("missing required column(s): " + string.Join(", ", missing.Select(m => $"\"Elsa\".\"{m.Table}\".\"{m.Column}\"")));
+
+            // Exercise every harness reader on the newly started probe run.
+            var snapshot = await GetInstanceSnapshotAsync(connStr, startedInstanceId).ConfigureAwait(false);
+            if (snapshot is null)
+                throw Mismatch($"GetInstanceSnapshotAsync returned null for freshly started instance '{startedInstanceId}'.");
+            if (!string.Equals(snapshot.Status, "Running", StringComparison.Ordinal))
+                throw Mismatch($"expected probe instance Status='Running', got '{snapshot.Status}'.");
+            if (snapshot.Directive is null
+                || snapshot.Directive.Kind != DesktopDirectiveKinds.Execute
+                || snapshot.Directive.StageId != expectedStageId
+                || snapshot.Directive.BookmarkId != expectedBookmarkId)
+                throw Mismatch($"GetInstanceSnapshotAsync directive did not match expected execute step '{expectedStageId}'.");
+
+            var (claimGen, claimedBookmarkId, hasClaimedInput) = await GetClaimRowAsync(connStr, startedInstanceId).ConfigureAwait(false);
+            if (!claimGen.HasValue)
+                throw Mismatch($"GetClaimRowAsync found no claim row for freshly started instance '{startedInstanceId}'.");
+            if (claimedBookmarkId is not null || hasClaimedInput)
+                throw Mismatch($"GetClaimRowAsync found unexpected pending claim state on freshly started instance '{startedInstanceId}'.");
+
+            var flowState = await GetCatalogFlowStateAsync(connStr, startedInstanceId).ConfigureAwait(false);
+            if (!string.Equals(flowState.WorkflowId, expectedWorkflowId, StringComparison.Ordinal)
+                || !string.Equals(flowState.CurrentStageId, expectedStageId, StringComparison.Ordinal))
+                throw Mismatch($"GetCatalogFlowStateAsync returned '{flowState.WorkflowId}' at '{flowState.CurrentStageId}' instead of '{expectedWorkflowId}' at '{expectedStageId}'.");
+
+            var bookmarks = await GetBookmarkIdsAsync(connStr, startedInstanceId).ConfigureAwait(false);
+            if (!bookmarks.Contains(expectedBookmarkId, StringComparer.Ordinal))
+                throw Mismatch($"expected bookmark '{expectedBookmarkId}' was not found in \"Elsa\".\"Bookmarks\".");
         }
-        catch (JsonException ex)
+        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Harness compatibility check failed", StringComparison.Ordinal))
         {
-            throw Mismatch($"instance Data is not valid JSON ({ex.GetType().Name}).");
+            throw;
         }
-
-        var bookmarks = await GetBookmarkIdsAsync(connStr, startedInstanceId).ConfigureAwait(false);
-        if (!bookmarks.Contains(expectedBookmarkId, StringComparer.Ordinal))
-            throw Mismatch($"expected bookmark '{expectedBookmarkId}' was not found in \"Elsa\".\"Bookmarks\".");
+        catch (Exception ex) when (ex is PostgresException or JsonException or InvalidOperationException or FormatException or InvalidCastException)
+        {
+            throw Mismatch($"{ex.GetType().Name}: {ex.Message}", ex);
+        }
     }
 
-    /// <summary>
-    /// Backdates <c>CreatedAt</c> and <c>UpdatedAt</c> on the named workflow instances in PostgreSQL
-    /// by <paramref name="age"/> relative to the database server's current clock.
-    /// </summary>
+    /// <summary>Backdate the selected test instances.</summary>
     public static async Task BackdateInstanceTimestampsAsync(
         string connStr, IReadOnlyCollection<string> instanceIds, TimeSpan age)
     {
@@ -1545,7 +1557,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         updated.Should().Be(instanceIds.Count, "every target workflow instance row must exist when backdating timestamps");
     }
 
-    /// <summary>Waits deterministically until <paramref name="instanceId"/> is removed from <c>"Elsa"."WorkflowInstances"</c>.</summary>
+    /// <summary>Wait for the selected test instance to disappear.</summary>
     public static async Task WaitUntilInstanceDeletedAsync(
         string connStr, string instanceId, TimeSpan? timeout = null)
     {
@@ -2056,22 +2068,38 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
 
     private static async Task WaitForElsaTablesAsync(string connStr, TimeSpan timeout)
     {
+        var requiredTables = new[]
+        {
+            "WorkflowDefinitions",
+            "WorkflowInstances",
+            "Bookmarks",
+            "KeyValuePairs",
+            "tamma_brain_run_claims",
+        };
+        var found = new HashSet<string>(StringComparer.Ordinal);
         var deadline = DateTimeOffset.UtcNow + timeout;
         while (DateTimeOffset.UtcNow < deadline)
         {
+            found.Clear();
             await using var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connStr) { Pooling = false }.ConnectionString);
             await conn.OpenAsync().ConfigureAwait(false);
             await using var cmd = new NpgsqlCommand("""
-                SELECT COUNT(*)
+                SELECT table_name
                 FROM information_schema.tables
                 WHERE table_schema = 'Elsa'
-                  AND table_name IN ('WorkflowDefinitions', 'WorkflowInstances', 'Bookmarks', 'KeyValuePairs', 'tamma_brain_run_claims');
+                  AND table_name = ANY(@tables);
                 """, conn);
-            if (Convert.ToInt64(await cmd.ExecuteScalarAsync().ConfigureAwait(false)) == 5)
+            cmd.Parameters.AddWithValue("tables", requiredTables);
+            await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
+            while (await r.ReadAsync().ConfigureAwait(false))
+                found.Add(r.GetString(0));
+            if (found.Count == requiredTables.Length)
                 return;
             await Task.Delay(100).ConfigureAwait(false);
         }
-        throw new TimeoutException("Timed out waiting for Elsa PostgreSQL tables to be migrated by Tamma.ElsaServer.");
+        var missing = requiredTables.Where(t => !found.Contains(t)).Select(t => $"\"Elsa\".\"{t}\"");
+        throw new InvalidOperationException(
+            $"Harness compatibility check failed — harness does not fit this engine version: timed out waiting for required table(s): {string.Join(", ", missing)}.");
     }
 
     private static string EscapeLiteral(string value) => value.Replace("'", "''");
