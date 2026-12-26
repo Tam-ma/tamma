@@ -35,39 +35,17 @@ public static partial class CatalogFlowPolicy
     }
 
     /// <summary>
-    /// <c>safe_to_repeat</c> in flow data can only forbid (<c>false</c>), never allow a non-reading step:
-    /// <c>safe_to_repeat: true</c> on a stage that is not reading-only is refused when the flow is loaded.
+    /// <c>safe_to_repeat</c> in flow data only forbids automatic retry (<c>false</c>); <c>true</c> is not part of the schema.
     /// </summary>
-    private static void ValidateSafeToRepeat(List<CatalogStageSpec> stages, List<string> errors)
+    private static void ValidateSafeToRepeat(List<CatalogStageSpec> stages, string specJson, List<string> errors)
     {
-        foreach (var stage in stages)
+        using var doc = JsonDocument.Parse(specJson);
+        var written = doc.RootElement.GetProperty("stages").EnumerateArray().ToList();
+        for (var i = 0; i < stages.Count; i++)
         {
-            if (stage.SafeToRepeat != true) continue;
-            if (!IsReadingOnlyStage(stage))
-                errors.Add($"stage '{stage.StageId}': safe_to_repeat cannot be true on a stage that is not reading-only");
+            if (!written[i].TryGetProperty("safe_to_repeat", out var value)) continue;
+            if (value.ValueKind != JsonValueKind.False)
+                errors.Add($"stage '{stages[i].StageId}': safe_to_repeat is false or left out");
         }
-    }
-
-    private static bool IsReadingOnlyStage(CatalogStageSpec stage)
-    {
-        if (stage.SubFlow is not null || stage.ForEach is not null
-            || stage.ActionKey is not null || stage.HumanApprovalAction is not null
-            || stage.ProofKind == CatalogProofKinds.ActionDone)
-            return false;
-
-        if (stage.Call is { } call)
-            return !call.Changes;
-
-        if (!stage.IsAiStage)
-            return false;
-
-        var tools = stage.AllowedTools ?? s_defaultAiTools;
-        if (tools.Count == 0 || tools.Any(t => !Tamma.Activities.BrainCell.SafeStepRetryPolicy.IsReadingTool(t)))
-            return false;
-
-        if (stage.After is { Count: > 0 } after && after.Any(c => c.Changes))
-            return false;
-
-        return true;
     }
 }

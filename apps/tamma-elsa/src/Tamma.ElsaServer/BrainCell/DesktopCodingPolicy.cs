@@ -906,12 +906,10 @@ public static partial class DesktopCodingPolicy
     public static DesktopCodingState Advance(
         DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null)
     {
-        if (!s.IsTerminal && !IsDebugFanOut(s)
-            && (s.Stage != FileIssue || lastingErrorReason == StepErrorClassifier.AccountLimit)
+        if (!s.IsTerminal && !IsDebugFanOut(s) && s.Stage != FileIssue
             && outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
-            var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
-            var result = $"{s.Stage}|{route.ReasonCode}";
+            var result = $"{s.Stage}|{lastingErrorReason}";
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
             var next = s with
             {
@@ -921,19 +919,17 @@ public static partial class DesktopCodingPolicy
                 AnsweredResultCode = same ? result : null,
                 SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
             };
-            // account_limit never ends a run, including in subtasks (desktop-coding already has WaitForHumanResponse) and file_issue.
-            var canAskHere = route.ReasonCode == StepErrorClassifier.AccountLimit ? s.IsAtLeastV2 : CanAsk(s);
-            if (!canAskHere)
-                return Terminal(next, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
+            if (!CanAsk(s))
+                return Terminal(next, Escalate, lastingErrorReason, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason));
             if (same)
             {
                 var personOnly = s.SameResultAutoAnswered == result;
                 return AskWait(next, s.Stage, SameResultAfterAnswer,
-                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                    personOnly: personOnly, automaticRound: !personOnly, originalReason: route.ReasonCode);
+                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                    personOnly: personOnly, automaticRound: !personOnly, originalReason: lastingErrorReason);
             }
-            return AskWait(next, s.Stage, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                originalReason: route.ReasonCode);
+            return AskWait(next, s.Stage, lastingErrorReason, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                originalReason: lastingErrorReason);
         }
         return AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
     }
@@ -1921,7 +1917,7 @@ public static partial class DesktopCodingPolicy
 
     private static DesktopCodingState AskWait(
         DesktopCodingState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null,
-        IReadOnlyList<DesktopWaitOption>? options = null, string? originalReason = null)
+        string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -1935,7 +1931,7 @@ public static partial class DesktopCodingPolicy
                 Purpose = reason == ActionNeedsApproval ? WaitPurposes.Approval : WaitPurposes.TechnicalStop,
                 ReasonCode = reason,
                 Question = question,
-                Options = options ?? new[]
+                Options = new[]
                 {
                     new DesktopWaitOption("retry", "Continue with my answer", ActionKey: reason == ActionNeedsApproval ? WaitActions.Commit : null),
                     new DesktopWaitOption("abort", "Stop this work"),

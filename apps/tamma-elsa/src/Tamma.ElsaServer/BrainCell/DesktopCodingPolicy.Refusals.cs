@@ -532,28 +532,25 @@ public static partial class DesktopCodingPolicy
         if (s.Refusal is not { Flow: { } flow, Outcome: { } settled } r) return Terminal(s, Escalate, "unknown_stage", "No refusal started a flow.");
         // Also when the client went on without the support and the flow was not cancelled: what it brings no longer counts.
         var result = s.DisputesOn && s.RefusalFlowsSupported ? receipt?.Result : null;
-        if (flow == DesktopRefusals.ToolAvailability)
-        {
-            var toolRoute = LastingErrorRouter.RouteToolAvailabilityResult(
-                result,
-                endedByPerson: EndedByPerson(childResultsJson),
-                allowInstallRequested: s.MissingToolRulesSupported);
-            if (toolRoute.Action == ToolAvailabilityAction.StopRun)
-                return Terminal(Went(DesktopRefusals.Person), Escalate, RefusalDisputed, $"The {DesktopAuthors.Name(DesktopLoopSettle.ByPerson)} stopped this work.");
-            if (toolRoute.Action == ToolAvailabilityAction.AskPerson && result == DesktopRefusals.NotAvailable)
-                return RefusalWait(Went(DesktopRefusals.Person) with { Refusal = r with { PersonOnly = true } });
-            if (result is DesktopRefusals.Available or DesktopRefusals.Alternative
-                && r.ToolSha256 is { } tool && ChildOf(childResultsJson) is { EndedByPerson: false, AnsweredByPerson: false } child && s.VouchedTools.All(t => t.ToolSha256 != tool))
-                s = s with { VouchedTools = s.VouchedTools.Append(new VouchedTool(tool, child.InstanceId)).ToList() };
-            s = Went(DesktopRefusals.SameStage) with { Stage = r.BackTo, IsRevision = true };
-            return toolRoute.StepNote is null ? s : s with { LastNotes = toolRoute.StepNote, LastNotesBy = null };
-        }
-
         var note = (flow, result) switch
         {
             (DesktopRefusals.RequirementQuestion, DesktopRefusals.Answered) => "The question about the requirement was answered (answered). Go on with that answer.",
+            (DesktopRefusals.ToolAvailability, DesktopRefusals.Available) => "The missing tool was looked into (available): it can be used. Go on with it.",
+            (DesktopRefusals.ToolAvailability, DesktopRefusals.Alternative) => "The missing tool was looked into (alternative): use the other tool that was named.",
+            (DesktopRefusals.ToolAvailability, DesktopRefusals.ProceedWithout) => "The missing tool was looked into (proceed_without): go on without the checks that need it.",
+            // Only on the person's own choice: a step or the Orchestrator that says so changes nothing.
+            (DesktopRefusals.ToolAvailability, DesktopRefusals.InstallRequested) when s.MissingToolRulesSupported && EndedByPerson(childResultsJson)
+                => "The person chose to install the missing tool (install_requested). Install it the way they chose, as a normal action under the run's action levels, then go on with it.",
             _ => null,
         };
+        // The flow alone cannot say that a person stopped it: the cell has to have it on record that their choice ended it.
+        if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.StoppedByPerson && EndedByPerson(childResultsJson))
+            return Terminal(Went(DesktopRefusals.Person), Escalate, RefusalDisputed, $"The {DesktopAuthors.Name(DesktopLoopSettle.ByPerson)} stopped this work.");
+        if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.NotAvailable)
+            return RefusalWait(Went(DesktopRefusals.Person) with { Refusal = r with { PersonOnly = true } });
+        if (flow == DesktopRefusals.ToolAvailability && result is DesktopRefusals.Available or DesktopRefusals.Alternative
+            && r.ToolSha256 is { } tool && ChildOf(childResultsJson) is { EndedByPerson: false, AnsweredByPerson: false } child && s.VouchedTools.All(t => t.ToolSha256 != tool))
+            s = s with { VouchedTools = s.VouchedTools.Append(new VouchedTool(tool, child.InstanceId)).ToList() };
         s = Went(DesktopRefusals.SameStage) with { Stage = r.BackTo, IsRevision = true };
         return note is null ? s : s with { LastNotes = note, LastNotesBy = null };
 

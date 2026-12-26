@@ -176,8 +176,8 @@ public class PrepareCatalogStep : Activity
         else
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RetryBackoffSecondsProperty);
 
-        if (state.CurrentStage?.SafeToRepeat is { } safeToRepeat)
-            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.StepSafeToRepeatProperty] = safeToRepeat ? "true" : "false";
+        if (state.CurrentStage?.SafeToRepeat == false)
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.StepSafeToRepeatProperty] = "false";
         else
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepSafeToRepeatProperty);
 

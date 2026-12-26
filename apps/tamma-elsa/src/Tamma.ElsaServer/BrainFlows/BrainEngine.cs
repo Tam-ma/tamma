@@ -151,7 +151,7 @@ public static class BrainEngine
     /// <summary>Flow- or stage-level wall-clock retry time limit (seconds, default max(1200, sum)) counted from first failure.</summary>
     public const string SpecRetryTimeLimit = "retry_time_limit_seconds";
 
-    /// <summary>Stage-level declaration (<c>bool</c>) saying whether a step has no effect outside the working copy and is safe to repeat automatically.</summary>
+    /// <summary>Stage-level opt-out (<c>false</c> only) forbidding automatic retries of temporary errors on that stage.</summary>
     public const string SpecSafeToRepeat = "stages.safe_to_repeat";
 
     /// <summary>

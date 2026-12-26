@@ -253,7 +253,7 @@ public sealed record CatalogStageSpec
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? RetryTimeLimitSeconds { get; init; }
 
-    /// <summary>Optional flow-level declaration saying whether this stage has no effect outside the working copy and is safe to repeat automatically on temporary errors.</summary>
+    /// <summary>Optional flow-level opt-out (<c>false</c> only) forbidding automatic temporary-error retries on this stage.</summary>
     [JsonPropertyName("safe_to_repeat")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? SafeToRepeat { get; init; }
@@ -619,7 +619,7 @@ public static partial class CatalogFlowPolicy
         ValidateSeats(spec.Stages, errors);
         ValidatePrompts(spec.Stages, errors);
         ValidateReadOnly(spec.Stages, specJson, errors);
-        ValidateSafeToRepeat(spec.Stages, errors);
+        ValidateSafeToRepeat(spec.Stages, specJson, errors);
         if (spec.UsesRoutes)
         {
             ValidateRoutes(spec, specJson, errors);
@@ -1141,7 +1141,7 @@ public static partial class CatalogFlowPolicy
         if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
 
         var bumped = state with { WaitSeq = state.WaitSeq + 1 };
-        if (state.Spec.UsesRoutes || state.PendingAsk is not null) return RouteBudget(RouteHumanResponse(bumped, stage, timedOut, choice?.Trim(), by == DesktopLoopSettle.ByPerson, by == DesktopLoopSettle.ByOrchestrator),
+        if (state.Spec.UsesRoutes) return RouteBudget(RouteHumanResponse(bumped, stage, timedOut, choice?.Trim(), by == DesktopLoopSettle.ByPerson, by == DesktopLoopSettle.ByOrchestrator),
             (state.PendingAsk is { } ask ? ask.CanUndo || ask.NeverStarted : stage.IsGate) ? stage : null, state.PendingAsk?.NeverStarted == true);
 
         // Nobody else approves or declines: the person is asked again.
@@ -1222,26 +1222,6 @@ public static partial class CatalogFlowPolicy
         var nextSteps = state.Steps + 1;
         // What the stage reported last time no longer holds, whatever this receipt says.
         var progressed = NewAttempt(state, stage.StageId) with { Steps = nextSteps, StagesWithResult = routed ? WithResult(state, stage) : state.StagesWithResult };
-
-        // account_limit means ALL usable accounts are exhausted: ALWAYS wait with "retry" as a choice,
-        // even when the flow's own failure route would end the run (including cleanup/finally stages and sub-flows).
-        if (lastingErrorReason == StepErrorClassifier.AccountLimit)
-        {
-            var failedRoute = routed ? RouteFor(stage, CatalogRouteKeys.Failed) : null;
-            var orchestratorOk = failedRoute?.Kind == CatalogRouteKind.Ask && failedRoute.Ask?.Orchestrator == true;
-            return progressed with
-            {
-                PendingAsk = new CatalogPendingAsk
-                {
-                    Key = CatalogRouteKeys.Failed,
-                    ReasonCode = StepErrorClassifier.AccountLimit,
-                    Choices = null,
-                    CanUndo = true,
-                    NoTimeout = failedRoute?.Ask?.NoTimeout == true || stage.TimeoutSeconds is not > 0,
-                    Orchestrator = orchestratorOk,
-                },
-            };
-        }
 
         var refused = receipt is not null && UnfinishedKey(outcome, receipt) is CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval;
         if (!refused) progressed = WithCount(WithNewList(progressed, stage), stage, receipt?.Targets);
@@ -1354,8 +1334,7 @@ public static partial class CatalogFlowPolicy
         {
             if (!string.IsNullOrWhiteSpace(lastingErrorReason))
             {
-                // Temporary retries exhausted, Retry-After exceeded window, unverified risky action,
-                // missing tool, or account limit: counts as a lasting error immediately carrying the reason.
+                // Reading-only step exhausted backoff retries or Retry-After exceeded window: fail immediately carrying the reason.
                 return Fail(progressed, stage, lastingErrorReason, $"Stage '{stage.StageId}' failed ({lastingErrorReason}).");
             }
             return FailOrRetry(progressed, stage, "stage_failed", $"Stage '{stage.StageId}' failed.", mayRetry);

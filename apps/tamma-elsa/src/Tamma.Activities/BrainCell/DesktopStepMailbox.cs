@@ -66,10 +66,10 @@ public static class DesktopStepMailbox
     /// <summary>Optional JSON schedule (pauses + time_limit_seconds) overriding <see cref="RetryBackoffSchedule.Default"/>.</summary>
     public const string RetryBackoffSecondsProperty = "Tamma:BrainCell:RetryBackoffSeconds";
 
-    /// <summary>Closed lasting-error reason recorded when a step exhausts temporary retries, hits a <c>Retry-After</c> cutoff, hits a temporary error on a non-safe step, or reports <c>tool_missing</c> / <c>account_limit</c>.</summary>
+    /// <summary>Closed lasting-error reason recorded when a reading-only step exhausts temporary retries or hits a <c>Retry-After</c> cutoff.</summary>
     public const string LastingErrorReasonProperty = "Tamma:BrainCell:LastingErrorReason";
 
-    /// <summary>Optional flow-declared safety override (<c>"true"</c> | <c>"false"</c>) for automatic temporary-error retries on the active stage.</summary>
+    /// <summary>Optional flow-declared safety override (<c>"false"</c>) forbidding automatic temporary-error retries on the active stage.</summary>
     public const string StepSafeToRepeatProperty = "Tamma:BrainCell:StepSafeToRepeat";
 
     /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>

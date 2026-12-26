@@ -107,7 +107,6 @@ public static class AutomaticAnswers
     private static bool IsRetryableLastingErrorReason(string? reasonCode)
         => reasonCode is StepErrorClassifier.TemporaryErrorExhausted
             or StepErrorClassifier.RetryAfterExceedsWindow
-            or StepErrorClassifier.ToolMissing
             or StepErrorClassifier.AccountLimit;
 
     /// <summary>One each: past a blocked step, where the counters stay (<see cref="KeepsCounters"/>), until a step succeeds; and in a stuck review.</summary>
@@ -140,19 +139,13 @@ public static class AutomaticAnswers
         return DesktopStepMailbox.ExtractString(raw);
     }
 
-    /// <summary>Builds a concise question for a lasting step error on a coded flow.</summary>
+    /// <summary>Builds a concise question when a reading-only step stops retrying temporary errors on a coded flow.</summary>
     public static string FormatLastingErrorQuestion(string stage, string reasonCode) => reasonCode switch
     {
         StepErrorClassifier.RetryAfterExceedsWindow =>
             $"The {stage} step was asked to wait longer than its retry window allows. Fix what stops it or wait and continue, or stop?",
         StepErrorClassifier.TemporaryErrorExhausted =>
             $"The {stage} step still hit a temporary error after all automatic retries. Fix what stops it and continue, or stop?",
-        StepErrorClassifier.ToolMissing =>
-            $"The {stage} step failed because a required tool is missing. Install the tool on this computer and continue, or stop?",
-        StepErrorClassifier.AccountLimit =>
-            $"All usable accounts for the {stage} step hit their account limit. Restore or add an account and try again, or stop?",
-        StepErrorClassifier.Network or StepErrorClassifier.Timeout or StepErrorClassifier.ServerError or StepErrorClassifier.Busy or StepErrorClassifier.RateLimit =>
-            $"The {stage} step hit a temporary error ({reasonCode}) and cannot be repeated automatically. Check its state and continue, or stop?",
         _ =>
             $"The {stage} step stopped with error '{reasonCode}'. Fix what stops it and continue, or stop?",
     };

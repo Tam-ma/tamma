@@ -892,9 +892,8 @@ public static partial class DesktopDebugPolicy
         if (DesktopAssumptions.Of(receiptJson) is { Count: > 0 } assumed)
             next = next with { Assumptions = DesktopAssumptions.Merge(s.Assumptions, assumed) };
 
-        // The file_issue step decides only whether the deferral was filed: the fix is done either way (except account_limit, which waits with retry).
-        if (s.Stage == FileIssue && s.Filing is { } filing
-            && !(outcome == WaitForDesktopStepActivity.OutcomeFailed && lastingErrorReason == StepErrorClassifier.AccountLimit))
+        // The file_issue step decides only whether the deferral was filed: the fix is done either way.
+        if (s.Stage == FileIssue && s.Filing is { } filing)
         {
             var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, Read(receiptJson));
             if (!needsApproval) return FinishFiling(next with { Filing = f });
@@ -906,8 +905,7 @@ public static partial class DesktopDebugPolicy
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
-            var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
-            var result = $"{s.Stage}|{route.ReasonCode}";
+            var result = $"{s.Stage}|{lastingErrorReason}";
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
             var tracked = next with
             {
@@ -919,12 +917,12 @@ public static partial class DesktopDebugPolicy
             {
                 var personOnly = s.SameResultAutoAnswered == result;
                 return AskWait(tracked, s.Stage, SameResultAfterAnswer,
-                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                    personOnly: personOnly, automaticRound: !personOnly, originalReason: route.ReasonCode);
+                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                    personOnly: personOnly, automaticRound: !personOnly, originalReason: lastingErrorReason);
             }
-            return AskWait(tracked, s.Stage, route.ReasonCode,
-                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                originalReason: route.ReasonCode);
+            return AskWait(tracked, s.Stage, lastingErrorReason,
+                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                originalReason: lastingErrorReason);
         }
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
         {
@@ -1461,7 +1459,7 @@ public static partial class DesktopDebugPolicy
 
     private static DesktopDebugState AskWait(
         DesktopDebugState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null,
-        IReadOnlyList<DesktopWaitOption>? options = null, string? originalReason = null)
+        string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -1475,7 +1473,7 @@ public static partial class DesktopDebugPolicy
                 Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = reason,
                 Question = question,
-                Options = options ?? new[]
+                Options = new[]
                 {
                     new DesktopWaitOption(ChoiceRetry, "Continue: I added what is needed on this computer"),
                     new DesktopWaitOption(ChoiceStop, "Stop this work"),

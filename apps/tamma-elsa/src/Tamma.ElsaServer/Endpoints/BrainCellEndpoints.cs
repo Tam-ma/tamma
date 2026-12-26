@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
 using Tamma.ElsaServer.BrainFlows.Store;
@@ -96,7 +95,6 @@ public static class BrainCellEndpoints
     /// <summary>Registers the cell services. Throws when enabled but misconfigured (fail closed).</summary>
     public static BrainCellOptions AddBrainCell(this IServiceCollection services, IConfiguration configuration)
     {
-        WaitForDesktopStepActivity.CallChangesLookup = CatalogCalls.ChangesOf;
         var options = BrainCellOptions.FromConfiguration(configuration);
         services.AddSingleton(options);
         services.TryAddSingleton(TimeProvider.System);

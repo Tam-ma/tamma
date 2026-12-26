@@ -11,16 +11,17 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class TemporaryErrorRetryUnitTests
 {
     private static string StepJson(params ExactCall[] calls)
+        => StepJsonFor("work", calls);
+
+    private static string StepJsonFor(string stageId, params ExactCall[] calls)
         => BrainCellWire.Serialize(new InternalStep
         {
-            StageId = "work",
+            StageId = stageId,
             Role = BrainRole.Developer,
             RecommendedTier = ModelTier.Balanced,
             Brief = "Run calls",
             ExactCalls = calls.ToList(),
         });
-
-    private static bool? CatalogLookup(string type, string? key) => CatalogCalls.ChangesOf(type, key);
 
     // ── Closed reason_code set (Contract — NO synonyms) ─────────────────
 
@@ -118,25 +119,58 @@ public class TemporaryErrorRetryUnitTests
         SafeStepRetryPolicy.HasReportedDone(receipt).Should().BeTrue();
     }
 
-    // ── Part 1 SafeStepRetryPolicy: reading-only calls only ────────────
+    [Test]
+    public void Account_limit_with_done_calls_still_classifies_as_account_limit_with_has_done_calls()
+    {
+        var withCallDone = StepErrorClassifier.Classify("""{"status":"failed","reason_code":"account_limit","calls":[{"id":"call-0","status":"done"}]}""");
+        withCallDone.Kind.Should().Be(StepErrorKind.AccountLimit);
+        withCallDone.HasDoneCalls.Should().BeTrue();
+
+        var withActionDone = StepErrorClassifier.Classify("""{"status":"failed","reason_code":"account_limit","action_outcome":"done"}""");
+        withActionDone.Kind.Should().Be(StepErrorKind.AccountLimit);
+        withActionDone.HasDoneCalls.Should().BeTrue();
+
+        var withoutDone = StepErrorClassifier.Classify("""{"status":"failed","reason_code":"account_limit"}""");
+        withoutDone.Kind.Should().Be(StepErrorKind.AccountLimit);
+        withoutDone.HasDoneCalls.Should().BeFalse();
+    }
+
+    // ── Part 1 SafeStepRetryPolicy: pure reading AI steps only (no catalog calls) ─
 
     [Test]
-    public void Only_reading_only_steps_count_as_safe_to_repeat()
+    public void Only_pure_reading_ai_steps_count_as_safe_to_repeat_and_no_catalog_calls_ever_do()
     {
         var readOnlyTurn = StepJson(new ExactCall.ProviderTurn(BrainRole.Architect, ModelTier.Balanced, new[] { "read", "grep", "glob" }));
-        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyTurn, null, CatalogLookup).Should().BeTrue();
+        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyTurn).Should().BeTrue();
 
         var extendedReadTurn = StepJson(new ExactCall.ProviderTurn(BrainRole.Architect, ModelTier.Balanced, new[] { "read", "git_read", "forge_read", "tracker_read" }));
-        SafeStepRetryPolicy.IsSafeToRepeat(extendedReadTurn, null, CatalogLookup).Should().BeTrue();
+        SafeStepRetryPolicy.IsSafeToRepeat(extendedReadTurn).Should().BeTrue();
 
-        var verifyStep = StepJson(new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }));
-        SafeStepRetryPolicy.IsSafeToRepeat(verifyStep, null, CatalogLookup).Should().BeTrue();
+        // NO catalog calls are retried automatically in Part 1 (verify_gate & project_probe execute project code;
+        // local_flow.run prepares worktrees; hygiene/git/forge/tracker actions are catalog calls).
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.ProjectProbe(new[] { ProjectProbeKind.GitStatus }))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.HygieneAction(HygieneOp.Scan))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.TrackerAction(CatalogCalls.LocalFlowRun))).Should().BeFalse();
 
-        var probeStep = StepJson(new ExactCall.ProjectProbe(new[] { ProjectProbeKind.GitStatus }));
-        SafeStepRetryPolicy.IsSafeToRepeat(probeStep, null, CatalogLookup).Should().BeTrue();
+        // Desktop-dispatched mutating stage names are excluded even if carrying a reading-only provider_turn.
+        foreach (var excluded in new[] { "sync", "triage.mark", "triage.unmark", "labels.write", "split.create" })
+        {
+            var step = StepJsonFor(excluded, new ExactCall.ProviderTurn(BrainRole.Architect, ModelTier.Balanced, new[] { "read", "grep", "glob" }));
+            SafeStepRetryPolicy.IsSafeToRepeat(step).Should().BeFalse($"Desktop dispatches stage '{excluded}' specially");
+        }
 
-        var hygieneCheck = StepJson(new ExactCall.HygieneAction(HygieneOp.Check));
-        SafeStepRetryPolicy.IsSafeToRepeat(hygieneCheck, null, CatalogLookup).Should().BeTrue();
+        // On the wire after_calls is a whole number (> 0 means post-turn calls exist -> NOT reading-only).
+        var withAfterCalls = BrainCellWire.Serialize(new InternalStep
+        {
+            StageId = "work",
+            Role = BrainRole.Architect,
+            RecommendedTier = ModelTier.Balanced,
+            Brief = "With after calls",
+            AfterCalls = 1,
+            ExactCalls = new() { new ExactCall.ProviderTurn(BrainRole.Architect, ModelTier.Balanced, new[] { "read", "grep", "glob" }) },
+        });
+        SafeStepRetryPolicy.IsSafeToRepeat(withAfterCalls).Should().BeFalse("steps with after_calls > 0 are never reading-only");
     }
 
     [Test]
@@ -144,10 +178,10 @@ public class TemporaryErrorRetryUnitTests
     {
         // edit and write are NEVER safe to repeat in Part 1 (reading-only only).
         var editTurn = StepJson(new ExactCall.ProviderTurn(BrainRole.Developer, ModelTier.Balanced, new[] { "read", "edit" }));
-        SafeStepRetryPolicy.IsSafeToRepeat(editTurn, null, CatalogLookup).Should().BeFalse("edit is not reading-only");
+        SafeStepRetryPolicy.IsSafeToRepeat(editTurn).Should().BeFalse("edit is not reading-only");
 
         var writeTurn = StepJson(new ExactCall.ProviderTurn(BrainRole.Developer, ModelTier.Balanced, new[] { "read", "write" }));
-        SafeStepRetryPolicy.IsSafeToRepeat(writeTurn, null, CatalogLookup).Should().BeFalse("write is not reading-only");
+        SafeStepRetryPolicy.IsSafeToRepeat(writeTurn).Should().BeFalse("write is not reading-only");
 
         // read_only flag on InternalStep NEVER bypasses the allowed_tools check!
         var readOnlyWithBash = BrainCellWire.Serialize(new InternalStep
@@ -159,7 +193,7 @@ public class TemporaryErrorRetryUnitTests
             ReadOnly = true,
             ExactCalls = new() { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, new[] { "read", "bash" }) },
         });
-        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyWithBash, null, CatalogLookup)
+        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyWithBash)
             .Should().BeFalse("read_only must still check every tool; bash is never safe");
 
         var readOnlyEmptyTools = BrainCellWire.Serialize(new InternalStep
@@ -171,72 +205,49 @@ public class TemporaryErrorRetryUnitTests
             ReadOnly = true,
             ExactCalls = new() { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, Array.Empty<string>()) },
         });
-        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyEmptyTools, null, CatalogLookup).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyEmptyTools).Should().BeFalse();
 
         // Triage creates issues / writes labels / unmarks with empty exact_calls (DesktopTriagePolicy.cs:358-396).
-        var emptyCalls = StepJson();
-        SafeStepRetryPolicy.IsSafeToRepeat(emptyCalls, null, CatalogLookup)
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson())
             .Should().BeFalse("empty exact_calls must NEVER count as safe");
 
         // Cycle implements, repairs, and merges/commits via bash (DesktopCyclePolicy.cs:595-605).
         var bashStep = StepJson(new ExactCall.ProviderTurn(
             BrainRole.Implementer, ModelTier.Balanced, new[] { "read", "grep", "glob", "edit", "write", "bash" }));
-        SafeStepRetryPolicy.IsSafeToRepeat(bashStep, null, CatalogLookup)
+        SafeStepRetryPolicy.IsSafeToRepeat(bashStep)
             .Should().BeFalse("bash tool can run git commit/push/merge and must NEVER count as safe");
 
         // Mutating git/forge/hygiene/tracker calls.
-        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.GitAction("push")), null, CatalogLookup).Should().BeFalse();
-        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.GitAction("commit")), null, CatalogLookup).Should().BeFalse();
-        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.ForgeAction("open_pull_request")), null, CatalogLookup).Should().BeFalse();
-        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.HygieneAction(HygieneOp.Apply)), null, CatalogLookup).Should().BeFalse();
-        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.TrackerAction("unknown.mutating.call")), null, CatalogLookup).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.GitAction("push"))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.GitAction("commit"))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.ForgeAction("open_pull_request"))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.HygieneAction(HygieneOp.Apply))).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.TrackerAction("unknown.mutating.call"))).Should().BeFalse();
 
-        // Real coded policy steps: Cycle Sync (bash) and Triage CreateChildren (empty calls) are NOT safe; Cycle Verify IS safe.
+        // Real coded policy steps: Cycle Sync (excluded stage + bash), Cycle Verify (catalog verify_gate),
+        // and Triage CreateChildren (excluded stage + empty calls) are NOT safe; Cycle Plan (pure reading AI) IS safe.
         var cycleSync = DesktopCyclePolicy.StepFor(DesktopCyclePolicy.Initial("""{"title":"Fix"}""", false, protocolVersion: "v2") with { Stage = DesktopCyclePolicy.Sync });
-        SafeStepRetryPolicy.IsSafeToRepeat(BrainCellWire.Serialize(cycleSync), null, CatalogLookup).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(BrainCellWire.Serialize(cycleSync)).Should().BeFalse();
 
         var cycleVerify = DesktopCyclePolicy.StepFor(DesktopCyclePolicy.Initial("""{"title":"Fix"}""", false, protocolVersion: "v2") with { Stage = DesktopCyclePolicy.Verify });
-        SafeStepRetryPolicy.IsSafeToRepeat(BrainCellWire.Serialize(cycleVerify), null, CatalogLookup).Should().BeTrue();
+        SafeStepRetryPolicy.IsSafeToRepeat(BrainCellWire.Serialize(cycleVerify)).Should().BeFalse("verify_gate runs project code");
+
+        var cyclePlan = DesktopCyclePolicy.StepFor(DesktopCyclePolicy.Initial("""{"title":"Fix"}""", false, protocolVersion: "v2") with { Stage = DesktopCyclePolicy.Plan });
+        SafeStepRetryPolicy.IsSafeToRepeat(BrainCellWire.Serialize(cyclePlan)).Should().BeTrue();
 
         var triageCreate = DesktopTriagePolicy.StepFor(DesktopTriagePolicy.Initial("""{"title":"Epic"}""", "v2") with { Stage = DesktopTriagePolicy.CreateChildren });
-        SafeStepRetryPolicy.IsSafeToRepeat(BrainCellWire.Serialize(triageCreate), null, CatalogLookup).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(BrainCellWire.Serialize(triageCreate)).Should().BeFalse();
     }
 
     [Test]
-    public void Safe_to_repeat_can_only_forbid_and_true_on_non_reading_stage_is_rejected_on_load()
+    public void Safe_to_repeat_stays_only_as_false_and_true_is_rejected_on_every_stage()
     {
         var readOnlyTurn = StepJson(new ExactCall.ProviderTurn(BrainRole.Architect, ModelTier.Balanced, new[] { "read", "grep", "glob" }));
-        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyTurn, stageDeclaredSafe: false, CatalogLookup).Should().BeFalse();
-        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyTurn, stageDeclaredSafe: true, CatalogLookup).Should().BeTrue();
+        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyTurn, stageDeclaredSafe: false).Should().BeFalse();
+        SafeStepRetryPolicy.IsSafeToRepeat(readOnlyTurn, stageDeclaredSafe: null).Should().BeTrue();
 
-        // safe_to_repeat: true NEVER allows edit, bash, push, or empty calls!
-        var editTurn = StepJson(new ExactCall.ProviderTurn(BrainRole.Developer, ModelTier.Balanced, new[] { "read", "edit" }));
-        SafeStepRetryPolicy.IsSafeToRepeat(editTurn, stageDeclaredSafe: true, CatalogLookup).Should().BeFalse();
-        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(), stageDeclaredSafe: true, CatalogLookup).Should().BeFalse();
-        SafeStepRetryPolicy.IsSafeToRepeat(StepJson(new ExactCall.GitAction("push")), stageDeclaredSafe: true, CatalogLookup).Should().BeFalse();
-
-        // Flow loader validation refuses safe_to_repeat: true on non-reading stages.
-        var editFlow = """
-        {
-          "stages": [
-            { "stage_id": "code", "title": "Code", "role": "developer", "kind": "work",
-              "allowed_tools": ["read", "edit"], "safe_to_repeat": true }
-          ]
-        }
-        """;
-        CatalogFlowPolicy.ValidateSpec(editFlow).Should().Contain(e => e.Contains("safe_to_repeat"));
-
-        var pushFlow = """
-        {
-          "stages": [
-            { "stage_id": "push_it", "title": "Push", "role": "developer", "kind": "bookkeeping",
-              "call": { "type": "git_action", "key": "push" }, "safe_to_repeat": true }
-          ]
-        }
-        """;
-        CatalogFlowPolicy.ValidateSpec(pushFlow).Should().Contain(e => e.Contains("safe_to_repeat"));
-
-        var readFlow = """
+        // Flow loader validation refuses safe_to_repeat: true on EVERY stage (even reading-only stages).
+        var readWithTrue = """
         {
           "stages": [
             { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
@@ -244,13 +255,23 @@ public class TemporaryErrorRetryUnitTests
           ]
         }
         """;
-        CatalogFlowPolicy.ValidateSpec(readFlow).Should().BeEmpty();
+        CatalogFlowPolicy.ValidateSpec(readWithTrue).Should().Contain(e => e.Contains("safe_to_repeat is false or left out"));
+
+        var editWithTrue = """
+        {
+          "stages": [
+            { "stage_id": "code", "title": "Code", "role": "developer", "kind": "work",
+              "allowed_tools": ["read", "edit"], "safe_to_repeat": true }
+          ]
+        }
+        """;
+        CatalogFlowPolicy.ValidateSpec(editWithTrue).Should().Contain(e => e.Contains("safe_to_repeat is false or left out"));
 
         var forbidFlow = """
         {
           "stages": [
-            { "stage_id": "push_it", "title": "Push", "role": "developer", "kind": "bookkeeping",
-              "call": { "type": "git_action", "key": "push" }, "safe_to_repeat": false }
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "safe_to_repeat": false }
           ]
         }
         """;
@@ -331,36 +352,6 @@ public class TemporaryErrorRetryUnitTests
         var parsed = RetryBackoffSchedule.FromJson(sched.ToJson());
         parsed.PausesSeconds.Should().Equal(5, 15);
         parsed.TimeLimitMs.Should().Be(300_000);
-    }
-
-    // ── account_limit & tool-availability routing ───────────────────────
-
-    [Test]
-    public void Account_limit_routes_as_waiting_lasting_error_to_orchestrator_or_person_not_stop()
-    {
-        var withAuth = LastingErrorRouter.Route(StepErrorClassifier.AccountLimit, orchestratorAuthorized: true);
-        withAuth.Target.Should().Be(LastingErrorTarget.Orchestrator);
-        withAuth.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
-
-        var withoutAuth = LastingErrorRouter.Route(StepErrorClassifier.AccountLimit, orchestratorAuthorized: false);
-        withoutAuth.Target.Should().Be(LastingErrorTarget.Person);
-
-        var afterAuto = LastingErrorRouter.Route(StepErrorClassifier.AccountLimit, orchestratorAuthorized: true, sameResultAlreadyAutoAnswered: true);
-        afterAuto.Target.Should().Be(LastingErrorTarget.Person);
-    }
-
-    [TestCase(LastingErrorRouter.ToolOutcomeAvailable, false, ToolAvailabilityAction.RepeatStep)]
-    [TestCase(LastingErrorRouter.ToolOutcomeAlternative, false, ToolAvailabilityAction.RepeatStep)]
-    [TestCase(LastingErrorRouter.ToolOutcomeProceedWithout, false, ToolAvailabilityAction.RepeatStep)]
-    [TestCase(LastingErrorRouter.ToolOutcomeInstallRequested, true, ToolAvailabilityAction.RepeatStep)]
-    [TestCase(LastingErrorRouter.ToolOutcomeInstallRequested, false, ToolAvailabilityAction.AskPerson)]
-    [TestCase(LastingErrorRouter.ToolOutcomeNotAvailable, true, ToolAvailabilityAction.AskPerson)]
-    [TestCase(LastingErrorRouter.ToolOutcomeStoppedByPerson, true, ToolAvailabilityAction.StopRun)]
-    [TestCase(LastingErrorRouter.ToolOutcomeStoppedByPerson, false, ToolAvailabilityAction.AskPerson)]
-    public void Tool_availability_outcomes_route_as_specified(string outcome, bool endedByPerson, ToolAvailabilityAction expected)
-    {
-        var route = LastingErrorRouter.RouteToolAvailabilityResult(outcome, endedByPerson);
-        route.Action.Should().Be(expected);
     }
 
     // ── Centralized DesktopStepRetryState markers ───────────────────────
@@ -452,78 +443,6 @@ public class TemporaryErrorRetryUnitTests
         var catB = CatalogFlowPolicy.Advance(catInit, WaitForDesktopStepActivity.OutcomeFailed, withReason);
         (catB.StageIndex, catB.IsTerminal, catB.PendingAsk?.ReasonCode, catB.Attempts.GetValueOrDefault("push_it"))
             .Should().Be((catA.StageIndex, catA.IsTerminal, catA.PendingAsk?.ReasonCode, catA.Attempts.GetValueOrDefault("push_it")));
-    }
-
-    // ── Round-6 Point 5: account_limit never ends a run (including subtasks, file_issue, Accept/Verify/Sync) ─
-
-    [Test]
-    public void Account_limit_never_ends_any_policy_including_subtasks_and_file_issue_and_retry_repeats_same_stage()
-    {
-        var filing = new DesktopFiling
-        {
-            Kind = DesktopFindingRisk.TechDebt, When = "backlog", By = DesktopLoopSettle.ByPerson,
-            Title = "Defer", Body = "Body",
-        };
-
-        // 1. DesktopCodingPolicy: subtask (IsChild = true) AND FileIssue!
-        var codingChild = DesktopCodingPolicy.Initial("""{"title":"Sub"}""", isChild: true, protocolVersion: "v2") with { Stage = DesktopCodingPolicy.Green };
-        var codingChildWait = DesktopCodingPolicy.Advance(codingChild, WaitForDesktopStepActivity.OutcomeFailed, null, lastingErrorReason: StepErrorClassifier.AccountLimit);
-        codingChildWait.IsTerminal.Should().BeFalse("account_limit must never end a desktop-coding subtask");
-        codingChildWait.PendingWait!.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
-        codingChildWait.PendingWait.Options.Select(o => o.Id).Should().Contain("retry");
-        var codingChildRetried = DesktopCodingPolicy.ApplyHumanResponse(codingChildWait, false, "retry", null);
-        codingChildRetried.Stage.Should().Be(DesktopCodingPolicy.Green);
-
-        var codingFileIssue = DesktopCodingPolicy.Initial("""{"title":"Root"}""", isChild: false, protocolVersion: "v2") with
-        {
-            Stage = DesktopCodingPolicy.FileIssue, Filing = filing,
-        };
-        var codingFileWait = DesktopCodingPolicy.Advance(codingFileIssue, WaitForDesktopStepActivity.OutcomeFailed, null, lastingErrorReason: StepErrorClassifier.AccountLimit);
-        codingFileWait.IsTerminal.Should().BeFalse("account_limit must never end desktop-coding file_issue");
-        codingFileWait.PendingWait!.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
-        var codingFileRetried = DesktopCodingPolicy.ApplyHumanResponse(codingFileWait, false, "retry", null);
-        codingFileRetried.Stage.Should().Be(DesktopCodingPolicy.FileIssue);
-        codingFileRetried.Filing.Should().Be(filing);
-
-        // 2. DesktopCyclePolicy: subtask (desktop-subtask), Verify, Sync, Accept, and FileIssue!
-        foreach (var (stage, isChild, withFiling) in new[]
-        {
-            (DesktopCyclePolicy.Implement, true, false),
-            (DesktopCyclePolicy.Verify, false, false),
-            (DesktopCyclePolicy.Sync, false, false),
-            (DesktopCyclePolicy.Accept, false, false),
-            (DesktopCyclePolicy.FileIssue, false, true),
-        })
-        {
-            var cycle = DesktopCyclePolicy.Initial("""{"title":"Cycle"}""", isChild: isChild, protocolVersion: "v2") with
-            {
-                Stage = stage, Filing = withFiling ? filing : null,
-            };
-            var waited = DesktopCyclePolicy.Advance(cycle, WaitForDesktopStepActivity.OutcomeFailed, null, lastingErrorReason: StepErrorClassifier.AccountLimit);
-            waited.IsTerminal.Should().BeFalse($"account_limit must never end desktop-cycle stage '{stage}' (isChild={isChild})");
-            waited.PendingWait!.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
-            waited.PendingWait.Options.Select(o => o.Id).Should().Contain("retry");
-            var retried = DesktopCyclePolicy.ApplyHumanResponse(waited, false, "retry", null);
-            retried.Stage.Should().Be(stage, $"retry on account_limit must re-run exact stage '{stage}'");
-        }
-
-        // 3. DesktopDebugPolicy: FileIssue (and subtask — Debug has no IsChild restriction)!
-        var debugFile = DesktopDebugPolicy.Initial() with { Stage = DesktopDebugPolicy.FileIssue, Filing = filing };
-        var debugFileWait = DesktopDebugPolicy.Advance(debugFile, WaitForDesktopStepActivity.OutcomeFailed, null, lastingErrorReason: StepErrorClassifier.AccountLimit);
-        debugFileWait.IsTerminal.Should().BeFalse("account_limit must never end desktop-debug file_issue");
-        debugFileWait.PendingWait!.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
-        DesktopDebugPolicy.ApplyHumanResponse(debugFileWait, false, DesktopDebugPolicy.ChoiceRetry).Stage.Should().Be(DesktopDebugPolicy.FileIssue);
-
-        // 4. DesktopRequirementsPolicy & DesktopTriagePolicy
-        var reqWait = DesktopRequirementsPolicy.Advance(DesktopRequirementsPolicy.Initial(), WaitForDesktopStepActivity.OutcomeFailed, null, lastingErrorReason: StepErrorClassifier.AccountLimit);
-        reqWait.IsTerminal.Should().BeFalse();
-        reqWait.PendingWait!.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
-        DesktopRequirementsPolicy.ApplyHumanResponse(reqWait, false, DesktopRequirementsPolicy.ChoiceRetry).Stage.Should().Be(DesktopRequirementsPolicy.Assess);
-
-        var triageWait = DesktopTriagePolicy.Advance(DesktopTriagePolicy.Initial("""{"title":"Bug"}""", "v2"), WaitForDesktopStepActivity.OutcomeFailed, null, lastingErrorReason: StepErrorClassifier.AccountLimit);
-        triageWait.IsTerminal.Should().BeFalse();
-        triageWait.PendingWait!.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
-        DesktopTriagePolicy.ApplyHumanResponse(triageWait, false, "retry").Stage.Should().Be(triageWait.Stage);
     }
 
     // ── Contract doc JSON examples validated directly against wire DTOs ──

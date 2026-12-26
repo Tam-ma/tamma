@@ -1294,9 +1294,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 && request.AnsweredBy == AnsweredBy.Auto)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "proceed_requires_user");
 
+            var catalogRule = directive.WaitReasonCode == StepErrorClassifier.AccountLimit
+                ? (PropString(state, AutomaticAnswers.PersonOnlyProperty) == "true"
+                    ? CatalogAnswerRules.PersonOnly
+                    : CatalogAnswerRules.Orchestrator)
+                : CatalogAnswerRules.For(PropString(state, CatalogAnswerRules.Property), directive.WaitId);
             if (isCatalog && request.ReasonCode is null
                 && !CatalogAnswerRules.Allows(
-                    CatalogAnswerRules.For(PropString(state, CatalogAnswerRules.Property), directive.WaitId), request.AnsweredBy, choice,
+                    catalogRule, request.AnsweredBy, choice,
                     options?.Any(o => o.Orchestrator && string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)) == true))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
 

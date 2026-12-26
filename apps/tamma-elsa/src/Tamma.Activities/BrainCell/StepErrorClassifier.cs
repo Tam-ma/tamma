@@ -24,7 +24,8 @@ public enum StepErrorKind
 /// <param name="Kind">Error category.</param>
 /// <param name="ReasonCode">Closed canonical reason code (or null when <see cref="StepErrorKind.None"/>).</param>
 /// <param name="RetryAfterMs">Optional server-requested wait in milliseconds when reported by a temporary error.</param>
-public sealed record StepErrorClassification(StepErrorKind Kind, string? ReasonCode, long? RetryAfterMs = null);
+/// <param name="HasDoneCalls">True when the full receipt reported <c>action_outcome: "done"</c> or any entry in <c>calls[]</c> with <c>status: "done"</c>.</param>
+public sealed record StepErrorClassification(StepErrorKind Kind, string? ReasonCode, long? RetryAfterMs = null, bool HasDoneCalls = false);
 
 /// <summary>
 /// Fail-closed classifier for step receipts (Round-3 closed contract).
@@ -111,10 +112,7 @@ public static class StepErrorClassifier
             if (status == "succeeded")
                 return new StepErrorClassification(StepErrorKind.None, null);
 
-            // Once an action has reported done, it must never be treated as a retryable error.
             var actionOutcome = ReadString(root, "action_outcome");
-            if (actionOutcome == "done")
-                return new StepErrorClassification(StepErrorKind.None, null);
             if (actionOutcome == "denied")
                 return new StepErrorClassification(StepErrorKind.Lasting, ActionDenied);
             if (actionOutcome == "needs_approval")
@@ -125,7 +123,19 @@ public static class StepErrorClassifier
             if (HasCallWithStatus(root, "needs_approval"))
                 return new StepErrorClassification(StepErrorKind.Lasting, ApprovalMissing);
 
-            // Only a "failed" receipt can ever be a temporary error, account limit, or missing tool.
+            // account_limit on a failed receipt is always classified as AccountLimit even if earlier calls
+            // in the step reported done; WaitForDesktopStepActivity uses HasDoneCalls to warn the person
+            // and forbid automatic retry.
+            var hasDoneCalls = actionOutcome == "done" || HasCallWithStatus(root, "done");
+            var reasonCode = ReadString(root, "reason_code");
+            if (status == "failed" && reasonCode == AccountLimit)
+                return new StepErrorClassification(StepErrorKind.AccountLimit, AccountLimit, HasDoneCalls: hasDoneCalls);
+
+            // Once an action has reported done, it must never be treated as a retryable error.
+            if (actionOutcome == "done")
+                return new StepErrorClassification(StepErrorKind.None, null, HasDoneCalls: true);
+
+            // Only a "failed" receipt can ever be a temporary error or missing tool.
             // "needs_revision" and "blocked" are never retried by backoff.
             if (status == "needs_revision")
                 return new StepErrorClassification(StepErrorKind.Lasting, WrongResult);
@@ -139,12 +149,8 @@ public static class StepErrorClassifier
             if (HasFailedCheckOrRefusal(root))
                 return new StepErrorClassification(StepErrorKind.Lasting, CheckFailed);
 
-            var reasonCode = ReadString(root, "reason_code");
             if (reasonCode is not null)
             {
-                if (reasonCode == AccountLimit)
-                    return new StepErrorClassification(StepErrorKind.AccountLimit, AccountLimit);
-
                 if (reasonCode == ToolMissing)
                     return new StepErrorClassification(StepErrorKind.MissingTool, ToolMissing);
 

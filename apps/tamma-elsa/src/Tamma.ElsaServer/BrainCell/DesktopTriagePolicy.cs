@@ -469,8 +469,7 @@ public static class DesktopTriagePolicy
 
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
-            var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
-            var result = $"{s.Stage}|{route.ReasonCode}";
+            var result = $"{s.Stage}|{lastingErrorReason}";
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
             var tracked = next with
             {
@@ -484,17 +483,17 @@ public static class DesktopTriagePolicy
                 {
                     var personOnly = s.SameResultAutoAnswered == result;
                     return AskStepWait(tracked, SameResultAfterAnswer,
-                        AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                        personOnly: personOnly, automaticRound: !personOnly, originalReason: route.ReasonCode);
+                        AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                        personOnly: personOnly, automaticRound: !personOnly, originalReason: lastingErrorReason);
                 }
-                return AskStepWait(tracked, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                    originalReason: route.ReasonCode);
+                return AskStepWait(tracked, lastingErrorReason, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                    originalReason: lastingErrorReason);
             }
             return s.Stage switch
             {
                 Unmark => Terminal(tracked, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
                 WriteLabels => Go(tracked with { ReasonCode = "labels_not_written" }, Unmark),
-                _ => Fail(tracked, route.ReasonCode),
+                _ => Fail(tracked, lastingErrorReason),
             };
         }
 
@@ -811,7 +810,7 @@ public static class DesktopTriagePolicy
 
     private static DesktopTriageState AskStepWait(
         DesktopTriageState s, string reason, string? question, bool personOnly = false, bool? automaticRound = null,
-        IReadOnlyList<DesktopWaitOption>? options = null, string? originalReason = null)
+        string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -824,7 +823,7 @@ public static class DesktopTriagePolicy
                 Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = reason,
                 Question = question ?? $"Triage cannot get past its {s.Stage} step. Fix what stops it on this computer and continue, or stop and mark the issue with an error label?",
-                Options = options ?? new[]
+                Options = new[]
                 {
                     new DesktopWaitOption("retry", "Continue: I fixed what stops it"),
                     new DesktopWaitOption("abort", "Stop triage"),

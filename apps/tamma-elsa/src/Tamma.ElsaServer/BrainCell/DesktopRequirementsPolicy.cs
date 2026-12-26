@@ -405,8 +405,7 @@ public static partial class DesktopRequirementsPolicy
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
-            var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
-            var result = $"{s.Stage}|{route.ReasonCode}";
+            var result = $"{s.Stage}|{lastingErrorReason}";
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
             var tracked = next with
             {
@@ -418,12 +417,12 @@ public static partial class DesktopRequirementsPolicy
             {
                 var personOnly = s.SameResultAutoAnswered == result;
                 return AskWait(tracked, s.Stage, SameResultAfterAnswer,
-                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                    personOnly: personOnly, automaticRound: !personOnly, originalReason: route.ReasonCode);
+                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                    personOnly: personOnly, automaticRound: !personOnly, originalReason: lastingErrorReason);
             }
-            return AskWait(tracked, s.Stage, route.ReasonCode,
-                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                originalReason: route.ReasonCode);
+            return AskWait(tracked, s.Stage, lastingErrorReason,
+                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                originalReason: lastingErrorReason);
         }
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
         {
@@ -737,7 +736,7 @@ public static partial class DesktopRequirementsPolicy
 
     private static DesktopRequirementsState AskWait(
         DesktopRequirementsState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null,
-        IReadOnlyList<DesktopWaitOption>? options = null, string? originalReason = null)
+        string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -751,7 +750,7 @@ public static partial class DesktopRequirementsPolicy
                 Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = reason,
                 Question = question,
-                Options = options ?? new[]
+                Options = new[]
                 {
                     new DesktopWaitOption(ChoiceRetry, "Continue: I added what is needed on this computer"),
                     new DesktopWaitOption(ChoiceStop, "Stop this work"),

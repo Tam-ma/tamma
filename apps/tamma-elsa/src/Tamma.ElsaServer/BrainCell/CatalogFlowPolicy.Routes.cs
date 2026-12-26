@@ -179,19 +179,18 @@ public static partial class CatalogFlowPolicy
                 return End(state, DesktopDirectiveKinds.Halt, ReasonCancelled, $"A person stopped the flow of stage '{stage.StageId}'.");
 
             case CatalogRouteKind.Ask:
-                var askReason = route.Ask?.Reason ?? cause.Reason ?? cause.NeverStarted ?? ReasonAsked;
-                var routed = LastingErrorRouter.Route(askReason, orchestratorAuthorized: route.Ask?.Orchestrator == true && !cause.Declined);
                 return state with
                 {
                     PendingAsk = new CatalogPendingAsk
                     {
                         Key = cause.Key,
-                        ReasonCode = routed.ReasonCode,
+                        ReasonCode = route.Ask?.Reason ?? cause.Reason ?? cause.NeverStarted ?? ReasonAsked,
                         Choices = route.Ask?.Choices,
                         CanUndo = cause.CanUndo,
                         NeverStarted = cause.NeverStarted is not null,
                         NoTimeout = route.Ask?.NoTimeout == true,
-                        Orchestrator = routed.Target == LastingErrorTarget.Orchestrator,
+                        // What comes after a person's "no" is the person's to say.
+                        Orchestrator = route.Ask?.Orchestrator == true && !cause.Declined,
                         QuestionsFrom = route.Ask?.QuestionsFrom,
                     },
                 };
@@ -480,8 +479,7 @@ public static partial class CatalogFlowPolicy
             $"ask-{stage.StageId}-{state.WaitSeq + 1}",
             stage.StageId,
             approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.Call?.Key ?? stage.StageId : string.Empty,
-            approval ? $"'{stage.Title}' needs your approval. Allow it?"
-                : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
+            approval ? $"'{stage.Title}' needs your approval. Allow it?" : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
             OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf),
                 id => MayPickItself(state, stage, ask, id),
                 // The one ask that is about an action: the client says it still needs approval, and what runs the step again gives it.

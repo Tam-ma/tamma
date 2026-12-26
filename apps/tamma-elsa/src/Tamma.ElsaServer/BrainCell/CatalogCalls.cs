@@ -295,10 +295,6 @@ public static partial class CatalogCalls
     internal static CallKey? Find(string? type, string? key)
         => type is not null && key is not null && s_keys.TryGetValue(type, out var keys) ? keys.FirstOrDefault(k => k.Key == key) : null;
 
-    /// <summary>Whether the catalog marks this call as changing something (<c>false</c> = reading-only, <c>null</c> = unknown).</summary>
-    public static bool? ChangesOf(string? type, string? key)
-        => type == VerifyGate ? Verify.Changes : Find(type, key)?.Changes;
-
     private static string Wire<T>(T value) where T : struct, Enum => JsonNamingPolicy.SnakeCaseLower.ConvertName(value.ToString());
 
     /// <summary>A branch or remote branch name, written so that no git command can read it as an option.</summary>
