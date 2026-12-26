@@ -125,13 +125,18 @@ public sealed class BrainCellSeatEraser(
         var claimFence = sp.GetService<IRunClaimFence>();
 
         var held = new Stack<DesktopCellRetentionService.ClaimedLockHandle>();
+        var claimScopes = new Stack<IDisposable>();
         var effectiveCt = ct;
         try
         {
             // Root first (it may already be gone; its lock + claim still guard spawning), then children.
+            // Push each claim lease directly in this method's ExecutionContext (never inside an async
+            // helper) so AsyncLocal flows into BulkDeleteAsync and its EF Core fencing interceptors.
             var rootHandle = await DesktopCellRetentionService.AcquireAsync(
                 distributed, local, rootId, effectiveCt, LockTimeout, claimFence).ConfigureAwait(false);
             held.Push(rootHandle);
+            if (rootHandle.Lease is { } rootLease)
+                claimScopes.Push(WorkflowRunClaimContext.Push(rootLease));
             effectiveCt = rootHandle.Token;
 
             foreach (var child in await ChildrenAsync(store, rootId, effectiveCt).ConfigureAwait(false))
@@ -139,6 +144,8 @@ public sealed class BrainCellSeatEraser(
                 var childHandle = await DesktopCellRetentionService.AcquireAsync(
                     distributed, local, child.Id, effectiveCt, LockTimeout, claimFence).ConfigureAwait(false);
                 held.Push(childHandle);
+                if (childHandle.Lease is { } childLease)
+                    claimScopes.Push(WorkflowRunClaimContext.Push(childLease));
                 effectiveCt = childHandle.Token;
             }
 
@@ -166,6 +173,8 @@ public sealed class BrainCellSeatEraser(
         }
         finally
         {
+            while (claimScopes.Count > 0)
+                claimScopes.Pop().Dispose();
             while (held.Count > 0)
                 await held.Pop().DisposeAsync().ConfigureAwait(false);
         }

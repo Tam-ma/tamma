@@ -13,9 +13,6 @@ using Elsa.Workflows.Runtime.Results;
 using Elsa.Workflows.State;
 using Medallion.Threading;
 using Microsoft.Extensions.Logging;
-using Tamma.Activities.BrainCell;
-using Tamma.Activities.Core;
-using Tamma.Activities.LlmCall;
 
 namespace Tamma.ElsaServer.BrainCell;
 
@@ -119,7 +116,7 @@ public static class WorkflowInstanceLock
                     claimScope = WorkflowRunClaimContext.Push(new RunClaimLease(
                         instanceId,
                         acquisition.Generation,
-                        effectiveCt,
+                        handleLost,
                         claimFence,
                         acquisition.PreviousClaimedBookmarkId));
                 }
@@ -205,8 +202,6 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     private readonly TimeSpan _timeoutRescheduleDelay;
     private readonly ILogger<DistributedLockingWorkflowRuntime>? _logger;
     private readonly IRunClaimFence? _claimFence;
-    private readonly TammaApiClient? _events;
-    private readonly ICellCapabilityPolicy? _capabilities;
 
     public DistributedLockingWorkflowRuntime(
         IWorkflowRuntime inner,
@@ -216,9 +211,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         IWorkflowScheduler? workflowScheduler = null,
         TimeSpan? timeoutRescheduleDelay = null,
         ILogger<DistributedLockingWorkflowRuntime>? logger = null,
-        IRunClaimFence? claimFence = null,
-        TammaApiClient? events = null,
-        ICellCapabilityPolicy? capabilities = null)
+        IRunClaimFence? claimFence = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
@@ -230,8 +223,6 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
             : WorkflowInstanceLock.DefaultTimeoutRescheduleDelay;
         _logger = logger;
         _claimFence = claimFence;
-        _events = events;
-        _capabilities = capabilities;
     }
 
     /// <summary>
@@ -253,7 +244,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     private IWorkflowClient Wrap(IWorkflowClient inner)
         => new DistributedLockingWorkflowClient(
             inner, _distributedLocks, _localLocks, _lockTimeout,
-            _workflowScheduler, _timeoutRescheduleDelay, _logger, _claimFence, _events, _capabilities);
+            _workflowScheduler, _timeoutRescheduleDelay, _logger, _claimFence);
 
     public Task<CanStartWorkflowResult> CanStartWorkflowAsync(string definitionId, StartWorkflowRuntimeParams? options = null)
         => _inner.CanStartWorkflowAsync(definitionId, options);
@@ -318,8 +309,6 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
     private readonly TimeSpan _timeoutRescheduleDelay;
     private readonly ILogger? _logger;
     private readonly IRunClaimFence? _claimFence;
-    private readonly TammaApiClient? _events;
-    private readonly ICellCapabilityPolicy? _capabilities;
 
     public DistributedLockingWorkflowClient(
         IWorkflowClient inner,
@@ -329,9 +318,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         IWorkflowScheduler? workflowScheduler = null,
         TimeSpan? timeoutRescheduleDelay = null,
         ILogger? logger = null,
-        IRunClaimFence? claimFence = null,
-        TammaApiClient? events = null,
-        ICellCapabilityPolicy? capabilities = null)
+        IRunClaimFence? claimFence = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
@@ -341,8 +328,6 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         _timeoutRescheduleDelay = timeoutRescheduleDelay ?? WorkflowInstanceLock.DefaultTimeoutRescheduleDelay;
         _logger = logger;
         _claimFence = claimFence;
-        _events = events;
-        _capabilities = capabilities;
     }
 
     public string WorkflowInstanceId => _inner.WorkflowInstanceId;
@@ -394,20 +379,7 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                         }
                     }
 
-                    var prevDefer = EventPersistenceMiddleware.DeferBrainCellEventDrain.Value;
-                    EventPersistenceMiddleware.DeferBrainCellEventDrain.Value = true;
-                    RunWorkflowInstanceResponse runResult;
-                    try
-                    {
-                        runResult = await _inner.RunInstanceAsync(request!, lockCt).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        EventPersistenceMiddleware.DeferBrainCellEventDrain.Value = prevDefer;
-                    }
-
-                    await FlushSavedEventsAsync(lockCt).ConfigureAwait(false);
-                    return runResult;
+                    return await _inner.RunInstanceAsync(request!, lockCt).ConfigureAwait(false);
                 }, _claimFence).ConfigureAwait(false);
         }
         catch (TimeoutException ex) when (!string.IsNullOrEmpty(request?.BookmarkId) && _workflowScheduler is not null)
@@ -450,32 +422,6 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         => WorkflowInstanceLock.RunAsync(
             _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
             lockCt => _inner.CreateAndRunInstanceAsync(request, lockCt), _claimFence, createClaimIfMissing: true);
-
-    private async Task FlushSavedEventsAsync(CancellationToken ct)
-    {
-        if (_events is null || _capabilities is { AllowsRemoteEventDrain: false }) return;
-        try
-        {
-            var state = await _inner.ExportStateAsync(ct).ConfigureAwait(false);
-            var pending = DesktopEventLedger.ReadPendingEvents(state.Properties);
-            if (pending.Count == 0) return;
-            if (WorkflowRunClaimContext.IsAnyLeaseLost
-                || !await WorkflowRunClaimContext.VerifyCurrentAsync(ct).ConfigureAwait(false))
-                return;
-            var records = pending.Select(p => EventPersistenceMiddleware.ToWireRecord(p.ToTammaEvent())).ToList();
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(5));
-            if (!await _events.AppendEventsAsync(records, EventPersistenceMiddleware.CellTenant(state.Properties), timeout.Token).ConfigureAwait(false))
-                return;
-            if (DesktopEventLedger.RemovePendingEvents(state.Properties, pending.Select(p => p.Id).ToHashSet()))
-                await _inner.ImportStateAsync(state, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not RunClaimLostException && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
-        {
-            _logger?.LogWarning("Post-save brain event flush failed for {InstanceId} ({Error}); retained for retry",
-                WorkflowInstanceId, ex.GetType().Name);
-        }
-    }
 
     public Task CancelAsync(CancellationToken cancellationToken = default)
         => WorkflowInstanceLock.RunAsync(

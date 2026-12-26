@@ -51,16 +51,6 @@ public sealed class BrainCellOptions
     public const int DefaultParkedRunHours = 24;
     public const int MaxRetentionSweepMinutes = 24 * 60;
 
-    /// <summary>
-    /// Rolling-upgrade grace window (seconds) before a new cell may recover a missing bookmark row
-    /// that has no fenced bookmark claim from a new cell (e.g. claimed by an older cell during a
-    /// mixed-image rollout, or stuck before claim fencing existed).
-    /// Derived from gateway cell HTTP timeout (<c>TAMMA_BRAIN_CELL_TIMEOUT_MS</c> = 5 s) plus two
-    /// Npgsql default command timeouts (30 s each for bookmark + state persistence) = 60 s.
-    /// </summary>
-    public const int DefaultUnclaimedResumeGraceSeconds = 60;
-    public const int MaxUnclaimedResumeGraceSeconds = 3600;
-
     public bool Enabled { get; set; }
     public CellPool Pool { get; set; }
     public string CellId { get; set; } = string.Empty;
@@ -106,11 +96,13 @@ public sealed class BrainCellOptions
     public bool EnableFullV3 { get; set; }
 
     /// <summary>
-    /// Seconds a run's saved state must remain unchanged before a new cell recovers a missing
-    /// bookmark row that was not claimed by a fenced cell (mixed-image rolling safety).
-    /// Default <see cref="DefaultUnclaimedResumeGraceSeconds"/> (60 s).
+    /// Whether this cell may recover a missing bookmark row that has no fenced bookmark claim
+    /// from a new cell (<c>TAMMA_BRAIN_CELL_RESUME_UNCLAIMED</c> / <c>BrainCell:ResumeUnclaimed</c>).
+    /// Default <c>false</c> so the first rolling deploy with mixed old/new images never resumes a
+    /// run an older cell may still be working on; turn on once no old cell image is running to
+    /// also free runs that got stuck before claim fencing existed.
     /// </summary>
-    public int UnclaimedResumeGraceSeconds { get; set; } = DefaultUnclaimedResumeGraceSeconds;
+    public bool ResumeUnclaimed { get; set; }
 
     /// <summary>Hides the key from accidental <c>ToString()</c> logging.</summary>
     public override string ToString() => $"BrainCellOptions(Enabled={Enabled}, Pool={Pool.ToWire()}, CellId={CellId}, EnableFullV3={EnableFullV3})";
@@ -222,14 +214,9 @@ public sealed class BrainCellOptions
         if (!string.IsNullOrWhiteSpace(rawEnableFullV3))
             options.EnableFullV3 = ParseBool(rawEnableFullV3, "TAMMA_BRAIN_CELL_ENABLE_FULL_V3");
 
-        var rawGrace = Pick("TAMMA_BRAIN_CELL_UNCLAIMED_RESUME_GRACE_SECONDS", "UnclaimedResumeGraceSeconds");
-        if (!string.IsNullOrWhiteSpace(rawGrace))
-        {
-            if (!int.TryParse(rawGrace.Trim(), out var grace) || grace < 0 || grace > MaxUnclaimedResumeGraceSeconds)
-                throw new InvalidOperationException(
-                    $"TAMMA_BRAIN_CELL_UNCLAIMED_RESUME_GRACE_SECONDS (BrainCell:UnclaimedResumeGraceSeconds) must be an integer in [0, {MaxUnclaimedResumeGraceSeconds}].");
-            options.UnclaimedResumeGraceSeconds = grace;
-        }
+        var rawResumeUnclaimed = Pick("TAMMA_BRAIN_CELL_RESUME_UNCLAIMED", "ResumeUnclaimed");
+        if (!string.IsNullOrWhiteSpace(rawResumeUnclaimed))
+            options.ResumeUnclaimed = ParseBool(rawResumeUnclaimed, "TAMMA_BRAIN_CELL_RESUME_UNCLAIMED");
 
         return options;
     }

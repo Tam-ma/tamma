@@ -257,10 +257,10 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     /// <summary>
     /// Minimum age of a tombstone row (whose workflow instance is gone from
-    /// <c>"Elsa"."WorkflowInstances"</c>) before sweeps may prune it. Well beyond any possible
-    /// in-flight request or lock timeout so no late writer can ever resurrect an erased run.
+    /// <c>"Elsa"."WorkflowInstances"</c>) before sweeps may prune it (7 days: negligible storage,
+    /// guaranteed longer than any possible late writer).
     /// </summary>
-    public static readonly TimeSpan DefaultTombstoneRetention = TimeSpan.FromHours(1);
+    public static readonly TimeSpan DefaultTombstoneRetention = TimeSpan.FromDays(7);
 
     private static readonly Regex SafeIdentifier = new("^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.Compiled);
 
@@ -378,9 +378,11 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             await conn.OpenAsync(ct).ConfigureAwait(false);
 
             // Check first without running DDL so a role with no CREATE privilege succeeds when
-            // the table is already present.
+            // the table is already present — and verify INSERT/UPDATE/DELETE in a rolled-back
+            // transaction so a read-only table never counts as ready.
             if (await TableReadyAsync(conn, ct).ConfigureAwait(false))
             {
+                await VerifyWriteAccessAsync(conn, ct).ConfigureAwait(false);
                 _failureReason = null;
                 _initialized = true;
                 return;
@@ -398,6 +400,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             {
                 if (await TableReadyAsync(conn, ct).ConfigureAwait(false))
                 {
+                    await VerifyWriteAccessAsync(conn, ct).ConfigureAwait(false);
                     _failureReason = null;
                     _initialized = true;
                     return;
@@ -433,6 +436,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                     await alterTable.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
 
+                await VerifyWriteAccessAsync(conn, ct).ConfigureAwait(false);
                 _failureReason = null;
                 _initialized = true;
             }
@@ -461,6 +465,28 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         finally
         {
             _initGate.Release();
+        }
+    }
+
+    private async Task VerifyWriteAccessAsync(NpgsqlConnection conn, CancellationToken ct)
+    {
+        await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var cmd = new NpgsqlCommand($"""
+                INSERT INTO {_qualifiedTable} (instance_id, generation, claimed_bookmark_id, updated_at)
+                VALUES ('__tamma_claim_probe__', 1, NULL, NOW())
+                ON CONFLICT (instance_id) DO UPDATE
+                SET generation = {_qualifiedTable}.generation + 1,
+                    claimed_bookmark_id = EXCLUDED.claimed_bookmark_id,
+                    updated_at = NOW();
+                DELETE FROM {_qualifiedTable} WHERE instance_id = '__tamma_claim_probe__';
+                """, conn, tx);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
         }
     }
 
@@ -551,6 +577,8 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         DbConnection connection, DbTransaction transaction, IReadOnlyList<RunClaimLease> leases, CancellationToken ct)
     {
         if (leases.Count == 0) return;
+        // Caller cancellation stays an OperationCanceledException; only a lost lock handle throws RunClaimLostException.
+        ct.ThrowIfCancellationRequested();
         // Deduplicate by instance id keeping the newest (innermost) lease on the stack.
         var expected = new Dictionary<string, RunClaimLease>(StringComparer.Ordinal);
         foreach (var lease in leases)

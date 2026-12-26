@@ -243,14 +243,6 @@ public static class EventPersistenceMiddleware
     public static readonly AsyncLocal<Func<CancellationToken, Task<bool>>?> FlushFence = new();
 
     /// <summary>
-    /// When <c>true</c>, brain-cell activities persist their SaaS stream events into
-    /// <c>WorkflowState.Properties["Tamma:BrainCell:PendingEvents"]</c> instead of draining over
-    /// HTTP before Elsa saves <c>WorkflowState</c>. The bridge / locking runtime flushes those
-    /// saved events AFTER state commit and clears confirmed ids.
-    /// </summary>
-    public static readonly AsyncLocal<bool> DeferBrainCellEventDrain = new();
-
-    /// <summary>
     /// Shared drain: flush the new tamma:events via the API client. Never
     /// throws. On failure the cursor stays put (retry next flush / at the
     /// workflow backstop) and the ERROR is throttled — first failure ERROR,
@@ -272,9 +264,6 @@ public static class EventPersistenceMiddleware
             // flush still drains them. Not an error condition.
             return;
         }
-
-        if (DeferBrainCellEventDrain.Value)
-            return;
 
         if (FlushFence.Value is { } fence)
         {

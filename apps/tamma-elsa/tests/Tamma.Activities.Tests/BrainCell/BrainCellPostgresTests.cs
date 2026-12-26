@@ -44,13 +44,14 @@ namespace Tamma.Activities.Tests.BrainCell;
 /// Real PostgreSQL 16 integration tests for #914 / #916 (activated when <c>TAMMA_PG_TEST_CONN</c>
 /// is set; in CI run by the dedicated PostgreSQL 16 job where skipped tests fail the job).
 /// Covers:
-/// (1) Claim-fence schema creation in <c>"Elsa"</c> under a restricted role with NO rights on <c>public</c>,
-///     fail-closed health check on permission error, and two-process simultaneous startup;
+/// (1) Claim-fence schema creation in <c>"Elsa"</c> under a restricted role with NO rights on <c>public</c>
+///     in its own throwaway database, read-only claim-table rejection, fail-closed health check, and two-process startup;
 /// (2) <c>pg_terminate_backend</c> lock loss + transactional <c>FOR UPDATE</c> claim fencing across
 ///     state, bookmarks (save + delete), child runs, and remote events;
 /// (3) Real <c>SIGKILL</c> after coded fan-out child creation before parent save;
-/// (4) <see cref="BrainCellSeatEraser"/> &amp; retention claim fencing, tombstones, pruning, and unknown-id non-creation;
-/// (5) Real <c>SIGKILL</c> pre-save approve -&gt; decline (store shows only decline) and post-save pre-flush -&gt; continue;
+/// (4) <see cref="BrainCellSeatEraser"/> &amp; retention claim fencing (including live claim bump before delete),
+///     7-day tombstones, pruning, and unknown-id non-creation;
+/// (5) Real <c>SIGKILL</c> pre-save approve -&gt; decline (decline takes effect, both events stored in order);
 /// (6) Missing <c>Elsa.Delay</c> timeout bookmark repair on PostgreSQL.
 /// </summary>
 [TestFixture]
@@ -200,9 +201,7 @@ public class BrainCellPostgresTests
                     sp.GetRequiredService<BrainCellInstanceLocks>(),
                     TimeSpan.FromSeconds(15),
                     sp.GetService<IWorkflowScheduler>(),
-                    claimFence: sp.GetRequiredService<IRunClaimFence>(),
-                    events: sp.GetService<TammaApiClient>(),
-                    capabilities: sp.GetService<ICellCapabilityPolicy>());
+                    claimFence: sp.GetRequiredService<IRunClaimFence>());
             },
             runtimeDesc.Lifetime));
 
@@ -259,49 +258,49 @@ public class BrainCellPostgresTests
         await sp.DisposeAsync();
     }
 
-    // ── (1) Restricted role (no right on public) + fail-closed health ───
+    // ── (1) Restricted role (isolated DB, no right on public, read-only rejected) ──
 
     [Test]
-    public async Task Restricted_role_without_create_on_public_creates_claim_table_in_Elsa_and_unauthorized_role_fails_health()
+    public async Task Restricted_role_without_create_on_public_creates_claim_table_in_Elsa_and_readonly_or_unauthorized_role_fails_health()
     {
         var adminConnStr = RequireConnStr();
-        // Ensure Elsa migrations ran at least once so schema "Elsa" exists.
-        var (bootSp, bootHosted, _) = await BuildPgHostAsync(adminConnStr, CellPool.Desktop);
-        await StopPgHostAsync(bootSp, bootHosted);
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var isolatedDbName = $"tamma_r4_role_{suffix}";
+        var elsaOnlyRole = $"tamma_r4_elsa_{suffix}";
+        var noDdlRole = $"tamma_r4_noddl_{suffix}";
+        const string rolePass = "tamma_r4_throwaway_pass";
 
-        const string elsaOnlyRole = "tamma_r3_elsa_only";
-        const string noDdlRole = "tamma_r3_no_ddl";
-        const string rolePass = "tamma_r3_throwaway_pass";
+        var isolatedAdminConn = new NpgsqlConnectionStringBuilder(adminConnStr) { Database = isolatedDbName, Pooling = false }.ConnectionString;
+        var elsaOnlyConn = new NpgsqlConnectionStringBuilder(isolatedAdminConn) { Username = elsaOnlyRole, Password = rolePass, Pooling = false }.ConnectionString;
+        var noDdlConn = new NpgsqlConnectionStringBuilder(isolatedAdminConn) { Username = noDdlRole, Password = rolePass, Pooling = false }.ConnectionString;
 
-        var baseBuilder = new NpgsqlConnectionStringBuilder(adminConnStr);
-        var elsaOnlyConn = new NpgsqlConnectionStringBuilder(adminConnStr) { Username = elsaOnlyRole, Password = rolePass, Pooling = false }.ConnectionString;
-        var noDdlConn = new NpgsqlConnectionStringBuilder(adminConnStr) { Username = noDdlRole, Password = rolePass, Pooling = false }.ConnectionString;
-
-        await using (var admin = new NpgsqlConnection(adminConnStr))
+        await using (var rootAdmin = new NpgsqlConnection(adminConnStr))
         {
-            await admin.OpenAsync();
-            await ExecAsync(admin, """DROP TABLE IF EXISTS "Elsa"."tamma_brain_run_claims";""");
-            await ExecAsync(admin, "REVOKE CREATE ON SCHEMA public FROM PUBLIC;");
-            await ExecAsync(admin, $"""
-                DO $$ BEGIN
-                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{elsaOnlyRole}') THEN
-                        CREATE ROLE {elsaOnlyRole} LOGIN PASSWORD '{rolePass}';
-                    END IF;
-                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{noDdlRole}') THEN
-                        CREATE ROLE {noDdlRole} LOGIN PASSWORD '{rolePass}';
-                    END IF;
-                END $$;
-                """);
-            await ExecAsync(admin, $"GRANT CONNECT ON DATABASE \"{baseBuilder.Database}\" TO {elsaOnlyRole}, {noDdlRole};");
-            await ExecAsync(admin, $"REVOKE ALL ON SCHEMA public FROM {elsaOnlyRole}, {noDdlRole};");
-            await ExecAsync(admin, $"GRANT USAGE, CREATE ON SCHEMA \"Elsa\" TO {elsaOnlyRole};");
-            await ExecAsync(admin, $"GRANT SELECT ON ALL TABLES IN SCHEMA \"Elsa\" TO {elsaOnlyRole};");
-            await ExecAsync(admin, $"GRANT USAGE ON SCHEMA \"Elsa\" TO {noDdlRole};");
-            await ExecAsync(admin, $"REVOKE CREATE ON SCHEMA \"Elsa\" FROM {noDdlRole};");
+            await rootAdmin.OpenAsync();
+            await ExecAsync(rootAdmin, $"CREATE DATABASE \"{isolatedDbName}\";");
+            await ExecAsync(rootAdmin, $"CREATE ROLE {elsaOnlyRole} LOGIN PASSWORD '{rolePass}';");
+            await ExecAsync(rootAdmin, $"CREATE ROLE {noDdlRole} LOGIN PASSWORD '{rolePass}';");
         }
 
         try
         {
+            // Run Elsa migrations in the isolated throwaway DB so schema "Elsa" exists, then drop the claim table.
+            var (bootSp, bootHosted, _) = await BuildPgHostAsync(isolatedAdminConn, CellPool.Desktop);
+            await StopPgHostAsync(bootSp, bootHosted);
+
+            await using (var isoAdmin = new NpgsqlConnection(isolatedAdminConn))
+            {
+                await isoAdmin.OpenAsync();
+                await ExecAsync(isoAdmin, """DROP TABLE IF EXISTS "Elsa"."tamma_brain_run_claims";""");
+                await ExecAsync(isoAdmin, "REVOKE CREATE ON SCHEMA public FROM PUBLIC;");
+                await ExecAsync(isoAdmin, $"GRANT CONNECT ON DATABASE \"{isolatedDbName}\" TO {elsaOnlyRole}, {noDdlRole};");
+                await ExecAsync(isoAdmin, $"REVOKE ALL ON SCHEMA public FROM {elsaOnlyRole}, {noDdlRole};");
+                await ExecAsync(isoAdmin, $"GRANT USAGE, CREATE ON SCHEMA \"Elsa\" TO {elsaOnlyRole};");
+                await ExecAsync(isoAdmin, $"GRANT SELECT ON ALL TABLES IN SCHEMA \"Elsa\" TO {elsaOnlyRole};");
+                await ExecAsync(isoAdmin, $"GRANT USAGE ON SCHEMA \"Elsa\" TO {noDdlRole};");
+                await ExecAsync(isoAdmin, $"REVOKE CREATE ON SCHEMA \"Elsa\" FROM {noDdlRole};");
+            }
+
             // 1. Role WITHOUT CREATE on "Elsa" or public: WorkflowSeeder fails closed and /health returns 503!
             var noDdlFence = new PostgresRunClaimFence(noDdlConn);
             var readiness = new WorkflowSeedReadiness();
@@ -339,27 +338,45 @@ public class BrainCellPostgresTests
             await elsaOnlyFence.RecordBookmarkClaimAsync("role-test-inst", acq.Generation, "bm-1", CancellationToken.None);
             (await elsaOnlyFence.IsCurrentAsync("role-test-inst", acq.Generation, CancellationToken.None)).Should().BeTrue();
 
-            // 3. Once table exists, even a role with NO CREATE privilege anywhere succeeds (checks existence first)!
-            await using (var admin = new NpgsqlConnection(adminConnStr))
+            // 3. Read-only role (SELECT only on existing claim table) MUST NOT count as ready!
+            await using (var isoAdmin = new NpgsqlConnection(isolatedAdminConn))
             {
-                await admin.OpenAsync();
-                await ExecAsync(admin, $"GRANT SELECT, INSERT, UPDATE, DELETE ON \"Elsa\".\"tamma_brain_run_claims\" TO {noDdlRole};");
+                await isoAdmin.OpenAsync();
+                await ExecAsync(isoAdmin, $"GRANT SELECT ON \"Elsa\".\"tamma_brain_run_claims\" TO {noDdlRole};");
             }
-            var existingOnlyFence = new PostgresRunClaimFence(noDdlConn);
-            await existingOnlyFence.EnsureSchemaAsync(CancellationToken.None);
-            existingOnlyFence.IsReady.Should().BeTrue();
+            var readOnlyFence = new PostgresRunClaimFence(noDdlConn);
+            await FluentActions.Awaiting(() => readOnlyFence.EnsureSchemaAsync(CancellationToken.None))
+                .Should().ThrowAsync<PostgresException>()
+                .Where(ex => ex.SqlState == "42501");
+            readOnlyFence.IsReady.Should().BeFalse("a read-only claim table must never count as ready");
+
+            // 4. Once DML rights (INSERT/UPDATE/DELETE) are granted, no-CREATE role passes write probe and becomes ready!
+            await using (var isoAdmin = new NpgsqlConnection(isolatedAdminConn))
+            {
+                await isoAdmin.OpenAsync();
+                await ExecAsync(isoAdmin, $"GRANT SELECT, INSERT, UPDATE, DELETE ON \"Elsa\".\"tamma_brain_run_claims\" TO {noDdlRole};");
+            }
+            var dmlFence = new PostgresRunClaimFence(noDdlConn);
+            await dmlFence.EnsureSchemaAsync(CancellationToken.None);
+            dmlFence.IsReady.Should().BeTrue();
+
+            // Rolled-back write probe must leave zero probe rows behind.
+            await using (var isoAdmin = new NpgsqlConnection(isolatedAdminConn))
+            {
+                await isoAdmin.OpenAsync();
+                Convert.ToInt64(await ScalarAsync(isoAdmin,
+                    """SELECT COUNT(*) FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = '__tamma_claim_probe__'"""))
+                    .Should().Be(0);
+            }
         }
         finally
         {
-            await using var admin = new NpgsqlConnection(adminConnStr);
-            await admin.OpenAsync();
-            await ExecAsync(admin, """DROP TABLE IF EXISTS "Elsa"."tamma_brain_run_claims";""");
-            await ExecAsync(admin, "GRANT CREATE ON SCHEMA public TO PUBLIC;");
-            await ExecAsync(admin, $"REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA \"Elsa\" FROM {elsaOnlyRole}, {noDdlRole};");
-            await ExecAsync(admin, $"REVOKE ALL PRIVILEGES ON SCHEMA \"Elsa\" FROM {elsaOnlyRole}, {noDdlRole};");
-            await ExecAsync(admin, $"REVOKE ALL PRIVILEGES ON DATABASE \"{baseBuilder.Database}\" FROM {elsaOnlyRole}, {noDdlRole};");
-            await ExecAsync(admin, $"DROP ROLE IF EXISTS {elsaOnlyRole};");
-            await ExecAsync(admin, $"DROP ROLE IF EXISTS {noDdlRole};");
+            NpgsqlConnection.ClearAllPools();
+            await using var rootAdmin = new NpgsqlConnection(adminConnStr);
+            await rootAdmin.OpenAsync();
+            await ExecAsync(rootAdmin, $"DROP DATABASE IF EXISTS \"{isolatedDbName}\" WITH (FORCE);");
+            await ExecAsync(rootAdmin, $"DROP ROLE IF EXISTS {elsaOnlyRole};");
+            await ExecAsync(rootAdmin, $"DROP ROLE IF EXISTS {noDdlRole};");
         }
     }
 
@@ -604,13 +621,36 @@ public class BrainCellPostgresTests
         }
     }
 
-    // ── (5) Eraser/retention claims, tombstones, pruning, unknown ids ───
+    // ── (5) Eraser/retention claims, live bump fencing, 7-day tombstones, unknown ids ──
 
     [Test]
     public async Task Seat_eraser_and_retention_fence_stale_writers_leave_tombstones_prune_old_ones_and_skip_unknown_ids()
     {
         var connStr = RequireConnStr();
-        var (sp, hosted, fence) = await BuildPgHostAsync(connStr, CellPool.Desktop);
+        var bumpNextDelete = false;
+        PostgresRunClaimFence? fenceRef = null;
+        var (sp, hosted, fence) = await BuildPgHostAsync(connStr, CellPool.Desktop, customize: services =>
+        {
+            var mgrDesc = services.Last(d => d.ServiceType == typeof(IWorkflowInstanceManager));
+            services.Remove(mgrDesc);
+            services.Add(new ServiceDescriptor(
+                typeof(IWorkflowInstanceManager),
+                s =>
+                {
+                    var inner = mgrDesc.ImplementationFactory is not null
+                        ? (IWorkflowInstanceManager)mgrDesc.ImplementationFactory(s)
+                        : (IWorkflowInstanceManager)ActivatorUtilities.CreateInstance(s, mgrDesc.ImplementationType!);
+                    return BrainCellResumeAfterKillTests.BulkDeleteProxy.Wrap(inner, async (ids, ct) =>
+                    {
+                        if (!bumpNextDelete) return;
+                        bumpNextDelete = false;
+                        foreach (var id in ids)
+                            await fenceRef!.AcquireAsync(id, createIfMissing: false, ct);
+                    });
+                },
+                mgrDesc.Lifetime));
+        });
+        fenceRef = fence;
         var seatId = "seat-erase-" + Guid.NewGuid().ToString("N")[..8];
         var caller = CallerFor(CellPool.Desktop, seatId);
         try
@@ -635,7 +675,7 @@ public class BrainCellPostgresTests
                     .Should().Be(0, "unknown ids must never create claim rows");
             }
 
-            // Start a run, grab a stale writer generation (gen=1), then erase the seat.
+            // Start a run, grab a stale writer generation (gen=1).
             InternalCellDirectiveResponse run;
             WorkflowInstance snapshot;
             using (var scope = sp.CreateScope())
@@ -652,9 +692,25 @@ public class BrainCellPostgresTests
                     .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId }))!;
             }
 
-            var staleAcq = (await fence.AcquireAsync(run.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
-            staleAcq.Generation.Should().Be(1);
+            // First erase attempt: another writer takes a newer claim right before BulkDeleteAsync runs ->
+            // RunClaimFencingCommandInterceptor MUST reject the SQL DELETE and leave the run intact!
+            bumpNextDelete = true;
+            using (var scope = sp.CreateScope())
+            {
+                var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
+                var blocked = await eraser.EraseAsync(caller, default);
+                (blocked.Ok, blocked.StatusCode, blocked.Error).Should().Be((false, 503, "seat_busy"));
+            }
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync();
+                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", run.ElsaInstanceId)))
+                    .Should().Be(1, "BulkDeleteAsync must be fenced by PostgreSQL interceptor when another writer bumped the claim");
+            }
 
+            var staleAcq = (await fence.AcquireAsync(run.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
+
+            // Second erase attempt succeeds without interference.
             using (var scope = sp.CreateScope())
             {
                 var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
@@ -663,7 +719,7 @@ public class BrainCellPostgresTests
                 erased.Value!.Deleted.Should().Be(1);
             }
 
-            // Tombstone remains with bumped generation (2) and blocks the stale gen=1 writer from resurrecting the run!
+            // Tombstone remains with bumped generation and blocks the stale writer from resurrecting the run!
             using (WorkflowRunClaimContext.Push(new RunClaimLease(run.ElsaInstanceId, staleAcq.Generation, CancellationToken.None, fence)))
             {
                 using var scope = sp.CreateScope();
@@ -678,10 +734,11 @@ public class BrainCellPostgresTests
                 Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", run.ElsaInstanceId)))
                     .Should().Be(0, "erased run must not be resurrected");
                 Convert.ToInt64(await ScalarAsync(conn, """SELECT generation FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", run.ElsaInstanceId)))
-                    .Should().Be(2);
+                    .Should().Be(staleAcq.Generation + 1);
             }
 
-            // Fresh tombstone is NOT pruned inside retention window; once past cutoff it IS pruned!
+            // Fresh tombstone is NOT pruned inside 7-day retention window; once past cutoff it IS pruned!
+            PostgresRunClaimFence.DefaultTombstoneRetention.Should().Be(TimeSpan.FromDays(7));
             await fence.PruneExpiredTombstonesAsync(DateTimeOffset.UtcNow - PostgresRunClaimFence.DefaultTombstoneRetention, CancellationToken.None);
             await using (var conn = new NpgsqlConnection(connStr))
             {
@@ -787,10 +844,10 @@ public class BrainCellPostgresTests
         }
     }
 
-    // ── (7) Real SIGKILL: pre-save approve -> decline & post-save pre-flush -> continue ──
+    // ── (7) Real SIGKILL: pre-save approve -> decline (both events in order, decline counts) ──
 
     [Test]
-    public async Task Real_SIGKILL_approve_before_save_then_decline_and_save_before_flush_then_continue()
+    public async Task Real_SIGKILL_approve_before_save_then_decline_leaves_both_events_and_decline_counts()
     {
         var connStr = RequireConnStr();
         const string gateFlowId = "pg-gate-916";
@@ -802,7 +859,8 @@ public class BrainCellPostgresTests
 
         try
         {
-            // Part A: Approve -> SIGKILL BEFORE WorkflowState save -> decline -> store shows ONLY decline.
+            // Approve -> SIGKILL BEFORE WorkflowState save -> decline -> decline takes effect,
+            // and both events arrive in order with distinct deterministic IDs (last one counts).
             InternalCellDirectiveResponse waitA;
             using (var scope = sp.CreateScope())
             {
@@ -845,9 +903,7 @@ public class BrainCellPostgresTests
                 if (File.Exists(markerA)) File.Delete(markerA);
             }
 
-            eventServer.EventsFor(waitA.ElsaInstanceId, "BRAIN.RUN.RESUMED").Should().BeEmpty(
-                "killed before state save: approval must NOT have reached event store");
-
+            // Person now declines: succeeds immediately and ends the run (decline takes effect!).
             using (var scope = sp.CreateScope())
             {
                 var declined = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().RespondAsync(new InternalCellRespondRequest
@@ -861,81 +917,22 @@ public class BrainCellPostgresTests
                     AnsweredBy = AnsweredBy.User,
                 }, default);
                 declined.Ok.Should().BeTrue($"{declined.StatusCode} {declined.Error}");
+                declined.Value!.Decision.Should().NotBeOfType<InternalCellDecision.Execute>(
+                    "decline must end the run instead of advancing to the next stage");
+            }
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync();
+                ((string)(await ScalarAsync(conn, """SELECT "Status" FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", waitA.ElsaInstanceId)))!)
+                    .Should().Be("Finished");
             }
 
             var resumedA = eventServer.EventsFor(waitA.ElsaInstanceId, "BRAIN.RUN.RESUMED");
-            resumedA.Should().ContainSingle();
-            resumedA[0].RawJson.Should().Contain("\"decline\"");
-            resumedA[0].RawJson.Should().NotContain("\"approve\"");
-
-            // Part B: Approve -> WorkflowState SAVED -> SIGKILL BEFORE flush -> continue twice -> exactly one event!
-            InternalCellDirectiveResponse waitB;
-            using (var scope = sp.CreateScope())
-            {
-                var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-                var s0 = (await bridge.StartAsync(new InternalCellStartRequest
-                {
-                    RunId = "run-pg-ev-b-" + Guid.NewGuid().ToString("N")[..8],
-                    Caller = caller,
-                    WorkflowId = gateFlowId,
-                    Issue = new IssueContext { Title = "Event B", Summary = string.Empty, Labels = new(), Language = "csharp" },
-                    ProtocolVersion = "v3",
-                    RunContext = new RunContext { DeviceId = "d1", ThreadId = "t1", ProjectId = "p1", Origin = RunOrigin.Chat },
-                    Capabilities = new() { BrainCellCapabilities.FullV3 },
-                }, default)).Value!;
-                waitB = (await bridge.NextStepAsync(new InternalCellNextStepRequest
-                {
-                    RunId = "run-pg-ev-b",
-                    Caller = caller,
-                    ElsaInstanceId = s0.ElsaInstanceId,
-                    BookmarkToken = s0.BookmarkToken,
-                    StepSeq = 1,
-                    StageId = "first",
-                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
-                }, default)).Value!;
-            }
-
-            var waitIdB = ((InternalCellDecision.AwaitHuman)waitB.Decision).Wait.WaitId;
-            var markerB = Path.Combine(Path.GetTempPath(), $"tamma-ev-b-{Guid.NewGuid():N}.txt");
-            var workerB = StartWorkerProcess(
-                connStr, "kill-before-flush-approve",
-                $"{waitB.ElsaInstanceId}|{waitB.BookmarkToken}|{waitIdB}|{markerB}|{eventServer.BaseUrl}|{gateFlowId}");
-            try
-            {
-                await WaitForFileAsync(markerB, workerB, TimeSpan.FromSeconds(45));
-                workerB.Kill(entireProcessTree: true);
-                await workerB.WaitForExitAsync();
-            }
-            finally
-            {
-                if (File.Exists(markerB)) File.Delete(markerB);
-            }
-
-            eventServer.EventsFor(waitB.ElsaInstanceId, "BRAIN.RUN.RESUMED").Should().BeEmpty(
-                "killed after state save and before event flush");
-
-            using (var scope = sp.CreateScope())
-            {
-                var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-                var c1 = await bridge.ContinueAsync(new InternalCellContinueRequest
-                {
-                    RunId = "run-pg-ev-b",
-                    ElsaInstanceId = waitB.ElsaInstanceId,
-                    Caller = caller,
-                }, default);
-                c1.Ok.Should().BeTrue($"{c1.StatusCode} {c1.Error}");
-                var c2 = await bridge.ContinueAsync(new InternalCellContinueRequest
-                {
-                    RunId = "run-pg-ev-b",
-                    ElsaInstanceId = waitB.ElsaInstanceId,
-                    Caller = caller,
-                }, default);
-                c2.Ok.Should().BeTrue($"{c2.StatusCode} {c2.Error}");
-            }
-
-            var resumedB = eventServer.EventsFor(waitB.ElsaInstanceId, "BRAIN.RUN.RESUMED");
-            resumedB.Should().ContainSingle("continue flushes saved event once and never duplicates it");
-            resumedB[0].RawJson.Should().Contain("\"approve\"");
+            resumedA.Should().HaveCount(2, "uncommitted approve and committed decline both arrive in order");
+            resumedA[0].RawJson.Should().Contain("\"approve\"");
+            resumedA[1].RawJson.Should().Contain("\"decline\"");
+            resumedA[0].Id.Should().NotBe(resumedA[1].Id,
+                "decline must get a distinct deterministic ID so the event store never drops it");
         }
         finally
         {
@@ -1220,38 +1217,6 @@ public class BrainCellKillWorker
                     await bridge.RespondAsync(new InternalCellRespondRequest
                     {
                         RunId = "run-pg-ev-a",
-                        Caller = BrainCellPostgresTests.CallerFor(CellPool.Saas),
-                        ElsaInstanceId = instId,
-                        BookmarkToken = bm,
-                        WaitId = waitId,
-                        Choice = "approve",
-                        AnsweredBy = AnsweredBy.User,
-                    }, CancellationToken.None);
-                }
-                finally
-                {
-                    await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
-                }
-                break;
-            }
-            case "kill-before-flush-approve":
-            {
-                var (instId, bm, waitId, marker, eventUrl, gateFlowId) = (parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]);
-                var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
-                    connStr, CellPool.Saas, eventApiUrl: eventUrl,
-                    extraCatalogFlows: new[] { BrainCellPostgresTests.MakeGateCatalogFlow(gateFlowId) });
-                try
-                {
-                    using var scope = sp.CreateScope();
-                    var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-                    bridge.BeforeFlushSavedEventsForTesting = async () =>
-                    {
-                        await File.WriteAllTextAsync(marker, $"pid:{Environment.ProcessId}");
-                        await Task.Delay(Timeout.Infinite);
-                    };
-                    await bridge.RespondAsync(new InternalCellRespondRequest
-                    {
-                        RunId = "run-pg-ev-b",
                         Caller = BrainCellPostgresTests.CallerFor(CellPool.Saas),
                         ElsaInstanceId = instId,
                         BookmarkToken = bm,

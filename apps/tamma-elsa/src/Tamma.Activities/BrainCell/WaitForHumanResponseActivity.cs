@@ -168,6 +168,7 @@ public class WaitForHumanResponseActivity : Activity
             ExpiresAtMs = noTimeout ? null : expiresAtMs,
             Questions = questions.Count > 0 ? questions : null,
         };
+        DesktopEventLedger.AnchorTurn(context);
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
             DesktopStepMailbox.Serialize(directive);
 

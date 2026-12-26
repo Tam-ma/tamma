@@ -480,13 +480,18 @@ public sealed class DesktopCellRetentionService(
         var claimFence = sp.GetService<IRunClaimFence>();
 
         var held = new Stack<ClaimedLockHandle>();
+        var claimScopes = new Stack<IDisposable>();
         var effectiveCt = ct;
         try
         {
-            // Root first, then everything below it in id order.
+            // Root first, then everything below it in id order. Push each claim lease directly in
+            // this method's ExecutionContext (never inside async AcquireAsync) so AsyncLocal flows
+            // into BulkDeleteAsync and its EF Core fencing interceptors.
             var rootHandle = await AcquireAsync(distributed, local, rootId, effectiveCt, claimFence: claimFence)
                 .ConfigureAwait(false);
             held.Push(rootHandle);
+            if (rootHandle.Lease is { } rootLease)
+                claimScopes.Push(WorkflowRunClaimContext.Push(rootLease));
             effectiveCt = rootHandle.Token;
 
             var run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
@@ -496,6 +501,8 @@ public sealed class DesktopCellRetentionService(
                 var childHandle = await AcquireAsync(distributed, local, childId, effectiveCt, claimFence: claimFence)
                     .ConfigureAwait(false);
                 held.Push(childHandle);
+                if (childHandle.Lease is { } childLease)
+                    claimScopes.Push(WorkflowRunClaimContext.Push(childLease));
                 effectiveCt = childHandle.Token;
             }
 
@@ -525,6 +532,8 @@ public sealed class DesktopCellRetentionService(
         }
         finally
         {
+            while (claimScopes.Count > 0)
+                claimScopes.Pop().Dispose();
             while (held.Count > 0)
                 await held.Pop().DisposeAsync().ConfigureAwait(false);
         }
@@ -532,24 +541,24 @@ public sealed class DesktopCellRetentionService(
 
     internal sealed class ClaimedLockHandle(
         IAsyncDisposable lockHandle,
-        IDisposable? claimScope,
         CancellationTokenSource? linkedCts,
-        CancellationToken token) : IAsyncDisposable
+        CancellationToken token,
+        RunClaimLease? lease) : IAsyncDisposable
     {
         public CancellationToken Token { get; } = token;
+        public RunClaimLease? Lease { get; } = lease;
 
         public async ValueTask DisposeAsync()
         {
-            claimScope?.Dispose();
             linkedCts?.Dispose();
             await lockHandle.DisposeAsync().ConfigureAwait(false);
         }
     }
 
     /// <summary>
-    /// The bridge's per-instance lock paired with a durable claim generation and lock-loss
-    /// cancellation token, waiting at most <see cref="LockTimeout"/>. Does not create claim rows
-    /// for unknown instance ids.
+    /// Acquires the bridge's per-instance lock and durable claim generation, returning the
+    /// <see cref="RunClaimLease"/> for the caller to push onto <see cref="WorkflowRunClaimContext"/>
+    /// in its own <see cref="ExecutionContext"/>. Does not create claim rows for unknown instance ids.
     /// </summary>
     internal static async Task<ClaimedLockHandle> AcquireAsync(
         IDistributedLockProvider? distributed, BrainCellInstanceLocks? local, string instanceId, CancellationToken ct,
@@ -585,7 +594,6 @@ public sealed class DesktopCellRetentionService(
         }
 
         CancellationTokenSource? linkedCts = null;
-        IDisposable? claimScope = null;
         try
         {
             var effectiveCt = ct;
@@ -595,22 +603,22 @@ public sealed class DesktopCellRetentionService(
                 effectiveCt = linkedCts.Token;
             }
 
+            RunClaimLease? lease = null;
             if (claimFence is not null)
             {
                 var acq = await claimFence.AcquireAsync(instanceId, createIfMissing: false, effectiveCt)
                     .ConfigureAwait(false);
                 if (acq is not null)
                 {
-                    claimScope = WorkflowRunClaimContext.Push(new RunClaimLease(
-                        instanceId, acq.Generation, effectiveCt, claimFence, acq.PreviousClaimedBookmarkId));
+                    lease = new RunClaimLease(
+                        instanceId, acq.Generation, handleLost, claimFence, acq.PreviousClaimedBookmarkId);
                 }
             }
 
-            return new ClaimedLockHandle(lockHandle, claimScope, linkedCts, effectiveCt);
+            return new ClaimedLockHandle(lockHandle, linkedCts, effectiveCt, lease);
         }
         catch
         {
-            claimScope?.Dispose();
             linkedCts?.Dispose();
             await lockHandle.DisposeAsync().ConfigureAwait(false);
             throw;

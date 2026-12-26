@@ -123,9 +123,9 @@ public class RepoGitReportActivity : CodeActivity
             DesktopStepMailbox.Serialize(RepoGitPolicy.TerminalDirective(s));
         context.WorkflowExecutionContext.Output[RepoGitPolicy.OutcomeOutput] = s.Outcome!;
         var reportEventType = RepoGitPolicy.EventType(s);
-        DesktopEventLedger.EmitOrDefer(context, new TammaEvent
+        TammaEventEmitter.Emit(context, context.Activity, null, new TammaEvent
         {
-            Id = DesktopEventLedger.StreamEventId(context.WorkflowExecutionContext.Id, 0, reportEventType),
+            Id = DesktopEventLedger.StreamEventId(context.WorkflowExecutionContext.Id, "report", reportEventType, "report", s.Outcome),
             EventType = reportEventType,
             Status = s.Outcome is RepoGitPolicy.GitOutcomes.Failed or RepoGitPolicy.GitOutcomes.BlockedSecret
                 or RepoGitPolicy.HygieneOutcomes.SecretTrackedRotate ? "error" : "success",

@@ -1,15 +1,12 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Elsa.Common.Entities;
-using Elsa.Common.Models;
 using Elsa.Scheduling;
 using Elsa.Scheduling.Bookmarks;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
-using Elsa.Workflows.Management.Models;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
@@ -446,66 +443,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
     }
 
-    /// <summary>
-    /// Defers remote SaaS event draining while a brain-cell workflow executes so events are
-    /// persisted atomically with <see cref="WorkflowState"/> and flushed only AFTER the state
-    /// save commits.
-    /// </summary>
-    private static IDisposable DeferEvents()
-    {
-        var previous = EventPersistenceMiddleware.DeferBrainCellEventDrain.Value;
-        EventPersistenceMiddleware.DeferBrainCellEventDrain.Value = true;
-        return new RestoreDeferredEvents(previous);
-    }
-
-    private sealed class RestoreDeferredEvents(bool previous) : IDisposable
-    {
-        public void Dispose() => EventPersistenceMiddleware.DeferBrainCellEventDrain.Value = previous;
-    }
-
-    /// <summary>Test seam: runs right after state is saved and before saved brain events are flushed.</summary>
-    internal Func<Task>? BeforeFlushSavedEventsForTesting { get; set; }
-
-    /// <summary>
-    /// Flushes any unconfirmed brain-cell events from the saved <paramref name="state"/> AFTER
-    /// the state save has committed, then clears confirmed ids from the saved state. Never sends
-    /// events if the claim lease was lost; on HTTP failure leaves the ids in saved state so the
-    /// next call resends the exact same saved ids.
-    /// </summary>
-    private async Task FlushSavedEventsAsync(IWorkflowClient client, WorkflowState state, CancellationToken ct)
-    {
-        if (!SendsEvents) return;
-        var pending = DesktopEventLedger.ReadPendingEvents(state.Properties);
-        if (pending.Count == 0) return;
-
-        if (BeforeFlushSavedEventsForTesting is { } hook)
-            await hook().ConfigureAwait(false);
-
-        try
-        {
-            if (WorkflowRunClaimContext.IsAnyLeaseLost
-                || !await WorkflowRunClaimContext.VerifyCurrentAsync(ct).ConfigureAwait(false))
-                return;
-
-            var records = pending.Select(p => EventPersistenceMiddleware.ToWireRecord(p.ToTammaEvent())).ToList();
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(EndEventTimeout);
-            if (!await _events!.AppendEventsAsync(records, EventPersistenceMiddleware.CellTenant(state.Properties), timeout.Token).ConfigureAwait(false))
-            {
-                _logger.LogWarning("Brain cell deferred events for instance {InstanceId} were not saved; retained for retry", state.Id);
-                return;
-            }
-
-            if (DesktopEventLedger.RemovePendingEvents(state.Properties, pending.Select(p => p.Id).ToHashSet()))
-                await client.ImportStateAsync(state, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not RunClaimLostException and not OperationCanceledException)
-        {
-            _logger.LogWarning("Brain cell deferred event flush failed for instance {InstanceId} ({Error}); retained for retry",
-                state.Id, ex.GetType().Name);
-        }
-    }
-
     // ── start ───────────────────────────────────────────────────────────
 
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> StartAsync(
@@ -705,19 +642,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (flow.File is { } offering && BrainFlowSubflows.NextFlowsOf(offering) is { Count: > 0 } next)
                 properties[PropNextFlows] = JsonSerializer.Serialize(next.ToDictionary(n => n.Key, n => n.Value.ToString()));
             var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
-            using (DeferEvents())
+            await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
             {
-                await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
-                {
-                    WorkflowDefinitionHandle = handle,
-                    CorrelationId = request.RunId,
-                    Input = input,
-                    Properties = properties,
-                }, ct).ConfigureAwait(false);
-            }
+                WorkflowDefinitionHandle = handle,
+                CorrelationId = request.RunId,
+                Input = input,
+                Properties = properties,
+            }, ct).ConfigureAwait(false);
 
             var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
-            await FlushSavedEventsAsync(client, state, ct).ConfigureAwait(false);
             _logger.LogDebug(
                 "Brain cell started {WorkflowId} instance {InstanceId} for run {RunId}",
                 request.WorkflowId, state.Id, request.RunId);
@@ -1024,7 +957,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
             if (state!.Status == WorkflowStatus.Finished)
             {
-                await FlushSavedEventsAsync(client!, state, lockCt).ConfigureAwait(false);
                 await ResendEndEventsAsync(state, lockCt).ConfigureAwait(false);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
             }
@@ -1103,7 +1035,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (resumed is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(resumed.Value.Status, resumed.Value.Code);
 
             var next = await client!.ExportStateAsync(lockCt).ConfigureAwait(false);
-            await FlushSavedEventsAsync(client, next, lockCt).ConfigureAwait(false);
             return await RespondAsync(client, next, lockCt).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
@@ -1199,7 +1130,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 if (state!.Status == WorkflowStatus.Finished)
                 {
-                    await FlushSavedEventsAsync(client!, state, lockCt).ConfigureAwait(false);
                     await ResendEndEventsAsync(state, lockCt).ConfigureAwait(false);
                     // A resume asks where the run stands and brings nothing new, so it always hears how the run ended.
                     if (IsReplayableEnding(directive) || HasEnding(state))
@@ -1237,7 +1167,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         return BrainCellResult<InternalCellDirectiveResponse>.Fail(refused.Value.Status, refused.Value.Code);
 
                     var finished = await client!.ExportStateAsync(lockCt).ConfigureAwait(false);
-                    await FlushSavedEventsAsync(client, finished, lockCt).ConfigureAwait(false);
                     return await RespondAsync(client, finished, lockCt).ConfigureAwait(false);
                 }
 
@@ -1266,7 +1195,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // surface that clear terminal outcome to the caller instead of an opaque 409.
             if (state!.Status == WorkflowStatus.Finished)
             {
-                await FlushSavedEventsAsync(client!, state, lockCt).ConfigureAwait(false);
                 await ResendEndEventsAsync(state, lockCt).ConfigureAwait(false);
                 if (IsReplayableEnding(directive) || EndedByCell(state))
                     return await RespondAsync(client!, state, lockCt).ConfigureAwait(false);
@@ -1345,7 +1273,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (resumed is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(resumed.Value.Status, resumed.Value.Code);
 
             var next = await client!.ExportStateAsync(lockCt).ConfigureAwait(false);
-            await FlushSavedEventsAsync(client, next, lockCt).ConfigureAwait(false);
             return await RespondAsync(client, next, lockCt).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
@@ -1862,7 +1789,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
             if (state!.Status == WorkflowStatus.Finished)
             {
-                await FlushSavedEventsAsync(client!, state, lockCt).ConfigureAwait(false);
                 await ResendEndEventsAsync(state, lockCt).ConfigureAwait(false);
                 return IsReplayableEnding(DirectiveOf(state)) || HasEnding(state)
                     ? await RespondAsync(client!, state, lockCt).ConfigureAwait(false)
@@ -1889,7 +1815,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 AtMs = _time.GetUtcNow().ToUnixTimeMilliseconds(), Kind = DesktopRunEventKinds.Continued, StageId = DirectiveOf(state)?.StageId,
             }, _logger, state.Id);
             await client.ImportStateAsync(state, lockCt).ConfigureAwait(false);
-            await FlushSavedEventsAsync(client, state, lockCt).ConfigureAwait(false);
             return answer;
         }).ConfigureAwait(false);
 
@@ -2101,7 +2026,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (IsCatalogRun(state)) state.Properties[BrainRunEndEvent.EndProperty] = string.Empty;
         // Saved first: the event says what the run keeps, and can go out again from there.
         await client.ImportStateAsync(state, ct).ConfigureAwait(false);
-        await FlushSavedEventsAsync(client, state, ct).ConfigureAwait(false);
         await SendEndEventsAsync(state).ConfigureAwait(false);
     }
 
@@ -2522,12 +2446,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (existing is null)
                 {
                     var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
-                    using (DeferEvents())
-                    {
-                        await childClient.CreateAndRunInstanceAsync(ChildRequestOf(parentState, child, definitionId), ct).ConfigureAwait(false);
-                    }
+                    await childClient.CreateAndRunInstanceAsync(ChildRequestOf(parentState, child, definitionId), ct).ConfigureAwait(false);
                     childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
-                    await FlushSavedEventsAsync(childClient, childState, ct).ConfigureAwait(false);
                 }
                 else
                 {
@@ -2566,7 +2486,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
 
         var after = await parent.ExportStateAsync(ct).ConfigureAwait(false);
-        await FlushSavedEventsAsync(parent, after, ct).ConfigureAwait(false);
         var awaiting = DesktopStepMailbox.Read(Prop(after, DesktopStepMailbox.DirectiveProperty));
         if (awaiting is not { Kind: DesktopDirectiveKinds.AwaitChildren, BookmarkId: not null })
             return Faulted(after);
@@ -2717,7 +2636,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
 
         var after = await parent.ExportStateAsync(ct).ConfigureAwait(false);
-        await FlushSavedEventsAsync(parent, after, ct).ConfigureAwait(false);
         return DesktopStepMailbox.Read(Prop(after, DesktopStepMailbox.DirectiveProperty)) is { Kind: DesktopDirectiveKinds.AwaitChildren, BookmarkId: not null } awaiting
             ? await SubFlowEnvelopeAsync(after, awaiting, ct).ConfigureAwait(false)
             : Faulted(after);
@@ -2737,12 +2655,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 var request = ChildRequestOf(parentState, child, child.WorkflowId);
                 request.Properties![PropDepth] = (DepthOf(parentState.Properties) + 1).ToString(CultureInfo.InvariantCulture);
                 var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
-                using (DeferEvents())
-                {
-                    await childClient.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
-                }
+                await childClient.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
                 var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
-                await FlushSavedEventsAsync(childClient, childState, ct).ConfigureAwait(false);
                 if (DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty)) is null)
                     throw new InvalidOperationException("child did not reach a first step");
             }
@@ -3056,42 +2970,26 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var instanceRows = (await _bookmarks.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = state.Id }, ct)
             .ConfigureAwait(false)).ToList();
         var stored = instanceRows.FirstOrDefault(b => string.Equals(b.Id, bookmarkId, StringComparison.Ordinal));
+
+        // Mixed-image rolling safety: a missing bookmark row without a fenced claim from a new cell
+        // may belong to an older cell still working on this run. Refuse with today's 409
+        // bookmark_claimed (without pruning bookmarks or modifying anything) unless either a new
+        // cell recorded claiming this bookmark or TAMMA_BRAIN_CELL_RESUME_UNCLAIMED is turned on.
+        if (stored is null)
+        {
+            var claimedByFencedCell = WorkflowRunClaimContext.CurrentLeaseFor(state.Id) is { } lease
+                && string.Equals(lease.PreviousClaimedBookmarkId, bookmarkId, StringComparison.Ordinal);
+            if (!claimedIsFine || (!claimedByFencedCell && !_options.ResumeUnclaimed))
+                return (409, "bookmark_claimed");
+        }
+
+        // Only prune orphan bookmark rows once we know we are resuming this instance.
         var orphanIds = instanceRows.Where(b => !liveIds.Contains(b.Id)).Select(b => b.Id).ToList();
         if (orphanIds.Count > 0)
             await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkIds = orphanIds }, ct).ConfigureAwait(false);
 
-        if (stored is null && !claimedIsFine) return (409, "bookmark_claimed");
-
-        // Mixed-image rolling safety: a missing bookmark row may belong to an older cell (which
-        // writes no fenced bookmark claim) still working on this run. Resume immediately only when
-        // a fenced new cell previously recorded claiming this bookmark; otherwise wait until the
-        // saved instance is older than UnclaimedResumeGraceSeconds (60 s default) and answer with
-        // the existing retryable 503 instance_unavailable until then.
-        if (stored is null && _runClaimFence is not null)
-        {
-            var lease = WorkflowRunClaimContext.CurrentLeaseFor(state.Id);
-            var claimedByFencedCell = lease is not null
-                && string.Equals(lease.PreviousClaimedBookmarkId, bookmarkId, StringComparison.Ordinal);
-            if (!claimedByFencedCell)
-            {
-                var grace = TimeSpan.FromSeconds(_options.UnclaimedResumeGraceSeconds);
-                if (grace > TimeSpan.Zero)
-                {
-                    var inst = await _instances.FindAsync(new WorkflowInstanceFilter { Id = state.Id }, ct)
-                        .ConfigureAwait(false);
-                    if (inst is not null && (_time.GetUtcNow() - inst.UpdatedAt) < grace)
-                    {
-                        _logger.LogInformation(
-                            "Brain cell deferring recovery of unclaimed missing bookmark on instance {InstanceId} within rolling grace window ({GraceSeconds}s)",
-                            state.Id, _options.UnclaimedResumeGraceSeconds);
-                        return (503, "instance_unavailable");
-                    }
-                }
-            }
-        }
-
         // Record the fenced bookmark claim BEFORE deleting the bookmark row so a new-cell crash
-        // after claim is distinguishable from an older cell's unfenced claim on recovery.
+        // after claim can always be resumed immediately even with ResumeUnclaimed off.
         if (_runClaimFence is not null && WorkflowRunClaimContext.CurrentLeaseFor(state.Id) is { } activeLease)
             await _runClaimFence.RecordBookmarkClaimAsync(state.Id, activeLease.Generation, bookmarkId, ct)
                 .ConfigureAwait(false);
@@ -3103,12 +3001,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         try
         {
-            RunWorkflowInstanceResponse response;
-            using (DeferEvents())
-            {
-                response = await client.RunInstanceAsync(
-                    new RunWorkflowInstanceRequest { BookmarkId = bookmarkId, Input = input }, ct).ConfigureAwait(false);
-            }
+            var response = await client.RunInstanceAsync(
+                new RunWorkflowInstanceRequest { BookmarkId = bookmarkId, Input = input }, ct).ConfigureAwait(false);
             if (response.Status == WorkflowStatus.Finished && response.SubStatus == WorkflowSubStatus.Faulted)
                 _logger.LogError("Brain cell instance {InstanceId} faulted on resume", state.Id);
         }
@@ -3123,6 +3017,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private const string DelayBookmarkName = "Elsa.Delay";
     private const int DelayRepairBatchSize = 100;
+
+    /// <summary>Test seam for exercising multi-batch delay repair.</summary>
+    internal int DelayRepairBatchSizeForTesting { get; set; } = DelayRepairBatchSize;
+
+    /// <summary>Test seam invoked between delay-repair batches (e.g. to finish an earlier run).</summary>
+    internal Func<Task>? AfterDelayRepairBatchForTesting { get; set; }
 
     /// <summary>
     /// Repairs any <c>Elsa.Delay</c> timeout bookmark present in <paramref name="state"/> whose row
@@ -3221,22 +3121,25 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             WorkflowStatus = WorkflowStatus.Running,
             WorkflowSubStatus = WorkflowSubStatus.Suspended,
         };
-        var order = new WorkflowInstanceOrder<string>(x => x.Id, OrderDirection.Ascending);
+
+        // Snapshot all suspended ids once in sorted order and process by id chunks (keyset-safe:
+        // a run finishing between batches never shifts offsets or skips a subsequent run).
+        var allIds = (await _instances.FindManyIdsAsync(filter, ct).ConfigureAwait(false))
+            .OrderBy(id => id, StringComparer.Ordinal)
+            .ToList();
 
         var totalRepaired = 0;
         var totalFailed = 0;
-        for (var offset = 0; ; offset += DelayRepairBatchSize)
+        var batchSize = Math.Max(1, DelayRepairBatchSizeForTesting);
+        foreach (var chunk in allIds.Chunk(batchSize))
         {
-            var page = await _instances.SummarizeManyAsync(filter, PageArgs.FromRange(offset, DelayRepairBatchSize), order, ct)
-                .ConfigureAwait(false);
-            if (page.Items.Count == 0) break;
-
-            var ids = page.Items.Select(s => s.Id).ToList();
-            var batch = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Ids = ids }, ct)
+            var batch = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Ids = chunk }, ct)
                 .ConfigureAwait(false)).ToList();
 
             var timed = batch
-                .Where(i => IsRunOf(i.WorkflowState, _options.Pool)
+                .Where(i => i.Status == WorkflowStatus.Running
+                            && i.SubStatus == WorkflowSubStatus.Suspended
+                            && IsRunOf(i.WorkflowState, _options.Pool)
                             && i.WorkflowState.Bookmarks.Any(b => string.Equals(b.Name, DelayBookmarkName, StringComparison.Ordinal)))
                 .ToList();
 
@@ -3276,7 +3179,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 }
             }
 
-            if (page.Items.Count < DelayRepairBatchSize) break;
+            if (AfterDelayRepairBatchForTesting is { } hook)
+                await hook().ConfigureAwait(false);
         }
 
         return (totalRepaired, totalFailed);
