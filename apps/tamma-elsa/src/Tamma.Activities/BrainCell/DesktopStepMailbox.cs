@@ -81,7 +81,16 @@ public static class DesktopStepMailbox
     /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>
     public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";
 
-    /// <summary>Resume input for step receipts (when temporary_error_retry is active): Unix ms when the cell first accepted the receipt (anchors the retry window on kill recovery).</summary>
+    /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>check_before_repeat</c> AND the run is eligible.</summary>
+    public const string InputCheckBeforeRepeat = "brainCellCheckBeforeRepeat";
+
+    /// <summary>Resume input: dedicated <see cref="EffectCheckResult"/> JSON answering a <c>check_effect</c> decision (NOT a step receipt).</summary>
+    public const string InputEffectCheckResult = "brainCellEffectCheckResult";
+
+    /// <summary>Resume input: full unstripped wire <c>StepReceipt</c> JSON (kept intact before policy receipt shortening for proof/check validation).</summary>
+    public const string InputRawReceipt = "brainCellRawReceipt";
+
+    /// <summary>Resume input for step receipts (when temporary_error_retry or check_before_repeat is active): Unix ms when the cell first accepted the receipt (anchors the retry window on kill recovery).</summary>
     public const string InputReceiptAcceptedAtMs = "brainCellReceiptAcceptedAtMs";
 
     /// <summary>Workflow input: the validated wire <c>run_context</c> JSON (absent when the start named none).</summary>
@@ -190,6 +199,9 @@ public static class DesktopDirectiveKinds
     /// <summary>Suspended on a durable Elsa backoff timer waiting to retry a step after a temporary error.</summary>
     public const string RetryWait = "retry_wait";
 
+    /// <summary>Suspended asking Desktop to verify whether a risky external action already happened before repeating (<c>check_before_repeat</c>).</summary>
+    public const string CheckEffect = "check_effect";
+
     public const string Complete = "complete";
     public const string NotDelivered = "not_delivered";
     public const string Escalate = "escalate";
@@ -277,6 +289,10 @@ public sealed record DesktopStepDirective
     /// <summary><see cref="DesktopDirectiveKinds.RetryWait"/>: total retry pauses in the schedule.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? RetryMaxAttempts { get; init; }
+
+    /// <summary><see cref="DesktopDirectiveKinds.CheckEffect"/>: ordered pre-step saved external actions Desktop must inspect.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<EffectCheckAction>? EffectCheckActions { get; init; }
 
     /// <summary><see cref="DesktopDirectiveKinds.AwaitHuman"/> fields.</summary>
     public string? WaitId { get; init; }
@@ -439,6 +455,11 @@ public sealed record DesktopRunEvent
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
 
+    /// <summary><c>step.effect_check_requested</c> / <c>step.effect_confirmed</c>: external check kind.</summary>
+    [JsonPropertyName("check_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CheckKind { get; init; }
+
     [JsonPropertyName("origin")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Origin { get; init; }
@@ -523,6 +544,12 @@ public static class DesktopRunEventKinds
 
     /// <summary>Automatic retries for a temporary error stopped (exhausted or Retry-After exceeded window).</summary>
     public const string RetryExhausted = "step.retry_exhausted";
+
+    /// <summary>Cell asked Desktop to verify whether risky external action(s) happened before repeating (<c>check_before_repeat</c>).</summary>
+    public const string EffectCheckRequested = "step.effect_check_requested";
+
+    /// <summary>A person explicitly confirmed via <c>confirm_done</c> that the risky external action(s) already happened.</summary>
+    public const string EffectConfirmed = "step.effect_confirmed";
 }
 
 /// <summary>
@@ -554,7 +581,8 @@ public static class DesktopEventLedger
         string? reasonCode = null,
         string? origin = null,
         long? waitedMs = null,
-        string? acceptance = null)
+        string? acceptance = null,
+        string? checkKind = null)
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var now = time.GetUtcNow();
@@ -572,6 +600,7 @@ public static class DesktopEventLedger
             AnsweredBy = answeredBy,
             Outcome = outcome,
             ReasonCode = reasonCode,
+            CheckKind = checkKind,
             Origin = origin,
             Acceptance = acceptance,
         }, LoggerOf(context), context.WorkflowExecutionContext.Id);
@@ -588,6 +617,7 @@ public static class DesktopEventLedger
         if (answeredBy is not null) data["answeredBy"] = answeredBy;
         if (outcome is not null) data["outcome"] = outcome;
         if (reasonCode is not null) data["reasonCode"] = reasonCode;
+        if (checkKind is not null) data["checkKind"] = checkKind;
         if (origin is not null) data["origin"] = origin;
         if (acceptance is not null) data["acceptance"] = acceptance;
         if (PropertyText(context.WorkflowExecutionContext.Properties, DesktopStepMailbox.FlowIdProperty) is { } flowId) data["flowId"] = flowId;

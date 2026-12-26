@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 27;
+    public const int ApiVersion = 28;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -144,6 +144,9 @@ public static class BrainEngine
 
     /// <summary>Engine version introducing durable temporary-error retry with backoff and time limit for safe-to-repeat steps.</summary>
     public const int EngineTemporaryErrorRetry = 27;
+
+    /// <summary>Engine version introducing <c>check_before_repeat</c> (<c>check_effect</c>, <c>effect_check_result</c>, proofs, <c>check_again</c>, <c>confirm_done</c>).</summary>
+    public const int EngineCheckBeforeRepeat = 28;
 
     /// <summary>Flow- or stage-level pause schedule (seconds) for automatic retries of temporary errors.</summary>
     public const string SpecRetryBackoff = "retry_backoff_seconds";

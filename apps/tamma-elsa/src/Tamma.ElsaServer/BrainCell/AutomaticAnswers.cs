@@ -29,6 +29,12 @@ public static class AutomaticAnswers
     /// <summary>"Hand it to a person". From the person it ends the run; from the Orchestrator it is the question that changes hands (<see cref="HandOver"/>).</summary>
     public const string Escalate = "escalate";
 
+    /// <summary>Part 2 (<c>check_before_repeat</c>): re-run read-only <c>check_effect</c> instead of blindly repeating a risky step.</summary>
+    public const string ChoiceCheckAgain = "check_again";
+
+    /// <summary>Part 2 (<c>check_before_repeat</c>): person-only confirmation that the risky external action already happened.</summary>
+    public const string ChoiceConfirmDone = "confirm_done";
+
     /// <summary>
     /// The same wait, now the person's alone, when the Orchestrator chose to hand it over (explicit <c>escalate</c>),
     /// sent ANY explicit automatic answer (including <c>abort</c>, <c>stop</c>, <c>deny</c>, <c>decline</c>,
@@ -85,6 +91,7 @@ public static class AutomaticAnswers
     private static bool MayPick(string? workflowId, DesktopStepDirective wait, string option, IReadOnlyList<Assumption>? assumptions, bool roundLeft)
         => (roundLeft && wait.WaitReasonCode == DesktopCyclePolicy.SameResultAfterAnswer && option == DesktopLoopSettle.ChoiceRetry)
         || (roundLeft && IsRetryableLastingErrorReason(wait.WaitReasonCode) && option == DesktopLoopSettle.ChoiceRetry)
+        || (roundLeft && wait.WaitReasonCode == StepErrorClassifier.RiskyActionUnverified && option == ChoiceCheckAgain)
         || workflowId switch
         {
             DesktopRequirementsPolicy.WorkflowId => (wait.WaitReasonCode, option) switch

@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 27,
+  "engine_version": 28,
   "engines": [
     {
       "engine": 1,
@@ -433,6 +433,17 @@
         "retry_time_limit_seconds",
         "stages.safe_to_repeat"
       ]
+    },
+    {
+      "engine": 28,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": []
     }
   ],
   "activities": [

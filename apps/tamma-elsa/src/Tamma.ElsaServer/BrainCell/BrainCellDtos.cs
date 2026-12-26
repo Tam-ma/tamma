@@ -1134,7 +1134,16 @@ public sealed record InternalCellNextStepRequest
     [JsonPropertyName("bookmark_token")] public required string BookmarkToken { get; init; }
     [JsonPropertyName("step_seq")] public required uint StepSeq { get; init; }
     [JsonPropertyName("stage_id")] public required string StageId { get; init; }
-    [JsonPropertyName("receipt")] public required StepReceipt Receipt { get; init; }
+
+    /// <summary>Step receipt answering an <c>execute</c> / fan-in decision. Mutually exclusive with <see cref="EffectCheckResult"/>.</summary>
+    [JsonPropertyName("receipt")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StepReceipt? Receipt { get; init; }
+
+    /// <summary>Dedicated effect-check payload answering a <c>check_effect</c> decision (<c>check_before_repeat</c>). Mutually exclusive with <see cref="Receipt"/>.</summary>
+    [JsonPropertyName("effect_check_result")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EffectCheckResult? EffectCheckResult { get; init; }
 
     /// <summary>Rust: <c>skip_serializing_if = "Vec::is_empty"</c> — keep <c>null</c> for "empty".</summary>
     [JsonPropertyName("children")]
@@ -1577,6 +1586,11 @@ public sealed class RunEventDto
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+
+    /// <summary><c>step.effect_check_requested</c> / <c>step.effect_confirmed</c>: external check kind.</summary>
+    [JsonPropertyName("check_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CheckKind { get; init; }
 
     /// <summary><c>run.context_bound</c> only: <c>chat</c> | <c>issue</c> | <c>connector</c>.</summary>
     [JsonPropertyName("origin")]
@@ -2498,6 +2512,7 @@ public abstract record InternalCellDecision
     public const string KindSpawnSubWorkflows = "spawn_sub_workflows";
     public const string KindAwaitHuman = "await_human";
     public const string KindWaitRetry = "wait_retry";
+    public const string KindCheckEffect = "check_effect";
 
     [JsonIgnore] public abstract string Kind { get; }
 
@@ -2542,6 +2557,12 @@ public abstract record InternalCellDecision
     {
         public override string Kind => KindWaitRetry;
     }
+
+    /// <summary>Non-terminal read-only external check before repeating a risky step (<see cref="BrainCellCapabilities.CheckBeforeRepeat"/>).</summary>
+    public sealed record CheckEffect(EffectCheckBody Check) : InternalCellDecision
+    {
+        public override string Kind => KindCheckEffect;
+    }
 }
 
 /// <summary>Body of a <c>wait_retry</c> decision: visible while the cell waits on a durable backoff timer.</summary>
@@ -2552,6 +2573,17 @@ public sealed class RetryWaitBody
     [JsonPropertyName("retry_at_ms")] public required long RetryAtMs { get; init; }
     [JsonPropertyName("attempt")] public required int Attempt { get; init; }
     [JsonPropertyName("max_attempts")] public required int MaxAttempts { get; init; }
+}
+
+/// <summary>
+/// Body of a <c>check_effect</c> decision: asks Desktop to inspect each pre-saved risky action in
+/// <see cref="Actions"/> and answer with <see cref="EffectCheckResult"/> (never a step receipt).
+/// </summary>
+public sealed class EffectCheckBody
+{
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("reason_code")] public required string ReasonCode { get; init; }
+    [JsonPropertyName("actions")] public List<EffectCheckAction> Actions { get; init; } = new();
 }
 
 /// <summary>serde <c>#[serde(tag = "kind", content = "body", rename_all = "snake_case")]</c>.</summary>
@@ -2582,6 +2614,7 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             InternalCellDecision.KindSpawnSubWorkflows => new InternalCellDecision.SpawnSubWorkflows(Body<SpawnSubWorkflowsBody>()),
             InternalCellDecision.KindAwaitHuman => new InternalCellDecision.AwaitHuman(Body<InternalAwaitHuman>()),
             InternalCellDecision.KindWaitRetry => new InternalCellDecision.WaitRetry(Body<RetryWaitBody>()),
+            InternalCellDecision.KindCheckEffect => new InternalCellDecision.CheckEffect(Body<EffectCheckBody>()),
             _ => throw new JsonException("unknown decision kind"),
         };
     }
@@ -2615,6 +2648,10 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             case InternalCellDecision.WaitRetry r:
                 writer.WritePropertyName("body");
                 JsonSerializer.Serialize(writer, r.Retry, options);
+                break;
+            case InternalCellDecision.CheckEffect c:
+                writer.WritePropertyName("body");
+                JsonSerializer.Serialize(writer, c.Check, options);
                 break;
             case InternalCellDecision.Complete { Body: { } completeBody }:
                 writer.WritePropertyName("body");
@@ -2885,6 +2922,13 @@ public static class BrainCellCapabilities
     /// Without it the client gets today's behaviour.
     /// </summary>
     public const string TemporaryErrorRetry = "temporary_error_retry";
+
+    /// <summary>
+    /// Part 2 capability (#917, independent of <see cref="TemporaryErrorRetry"/>): the client handles
+    /// <c>check_effect</c>, <c>effect_check_result</c>, structured proofs, <c>check_again</c>, and
+    /// <c>confirm_done</c> before repeating mutating external steps.
+    /// </summary>
+    public const string CheckBeforeRepeat = "check_before_repeat";
 
     /// <summary>
     /// The person can answer <c>request_changes</c> at the approval of a commit, push, pull request or merge, the client does the

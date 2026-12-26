@@ -19,8 +19,11 @@ public enum RiskyRetryVerdict
     /// <summary>The step has risky action(s) that must be checked on Desktop before any repeat or continuation.</summary>
     NeedsCheck,
 
-    /// <summary>Check failed, was incomplete/contradictory, lacked exact matching proof, or reported <c>unknown</c>: never repeat blindly.</summary>
+    /// <summary>Check failed or reported <c>unknown</c> without contradiction: never repeat blindly.</summary>
     CannotVerify,
+
+    /// <summary>Check answer was contradictory, malformed, mismatched fixed targets/head SHA, or contradicted prior receipt: must go straight to a person, never repeat.</summary>
+    Contradictory,
 }
 
 /// <summary>Fixed identity of the intended external operation carried in <c>check_effect.actions[].target</c>.</summary>
@@ -50,6 +53,10 @@ public sealed record EffectCheckTarget
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ExpectedTreeId { get; init; }
 
+    [JsonPropertyName("expected_head_sha")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedHeadSha { get; init; }
+
     [JsonPropertyName("pr_number")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? PrNumber { get; init; }
@@ -68,20 +75,23 @@ public sealed record EffectCheckTarget
 
     [JsonIgnore]
     public bool IsEmpty => Repository is null && RemoteRef is null && BaseRef is null && HeadRef is null
-        && ExpectedParentId is null && ExpectedTreeId is null && PrNumber is null && IssueId is null
+        && ExpectedParentId is null && ExpectedTreeId is null && ExpectedHeadSha is null && PrNumber is null && IssueId is null
         && CommentId is null && Environment is null;
 }
 
 /// <summary>
 /// One ordered external action the cell asks Desktop to inspect in a <c>check_effect</c> decision.
 /// Duplicate actions keep their own <see cref="CallIndex"/> and <see cref="ActionId"/> (never collapsed).
+/// For <c>after_calls</c> entries, <see cref="ReceiptCallIndex"/> holds the 0-based index matching
+/// <c>StepReceipt.calls[].id</c> (<c>"call-0"</c>, <c>"call-1"</c>, ...).
 /// </summary>
 public sealed record EffectCheckAction(
     [property: JsonPropertyName("action_id")] string ActionId,
     [property: JsonPropertyName("call_index")] int CallIndex,
     [property: JsonPropertyName("action_key")] string ActionKey,
     [property: JsonPropertyName("check_kind")] string CheckKind,
-    [property: JsonPropertyName("target"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EffectCheckTarget? Target = null);
+    [property: JsonPropertyName("target"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EffectCheckTarget? Target = null,
+    [property: JsonPropertyName("receipt_call_index"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ReceiptCallIndex = null);
 
 /// <summary>
 /// Structured proof of an already-applied external action returned inside <c>effect_check_result.actions[].proof</c>.
@@ -253,7 +263,12 @@ public static class RiskyActionRetryGuard
                 return actions;
 
             var readOnly = root.TryGetProperty("read_only", out var ro) && ro.ValueKind == JsonValueKind.True;
+            var stageId = ReadString(root, "stage_id");
             var hasExactCalls = false;
+            int? afterCallsCount = root.TryGetProperty("after_calls", out var acProp)
+                && acProp.ValueKind == JsonValueKind.Number && acProp.TryGetInt32(out var ac) && ac > 0
+                ? ac
+                : null;
 
             // 1. Real wire exact_calls shape (BrainCellDtos.cs ExactCallConverter):
             //    - git_action:     { type: "git_action", action_key, base_ref?, params? }
@@ -266,6 +281,11 @@ public static class RiskyActionRetryGuard
             //    - verify_gate / project_probe / done_facts / verify_refusal: read-only, skipped.
             if (root.TryGetProperty("exact_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
             {
+                var totalExactCalls = calls.GetArrayLength();
+                var afterStart = afterCallsCount is { } k && k <= totalExactCalls ? totalExactCalls - k : (int?)null;
+                int? RelativeReceiptIndex(int exactIdx)
+                    => afterStart is { } start && exactIdx >= start ? exactIdx - start : null;
+
                 var callIndex = 0;
                 foreach (var call in calls.EnumerateArray())
                 {
@@ -274,6 +294,7 @@ public static class RiskyActionRetryGuard
                     hasExactCalls = true;
                     var type = ReadString(call, "type");
                     if (type is null) continue;
+                    var receiptIdx = RelativeReceiptIndex(idx);
 
                     switch (type)
                     {
@@ -285,7 +306,6 @@ public static class RiskyActionRetryGuard
 
                         case "provider_turn":
                         {
-                            if (readOnly) continue;
                             if (call.TryGetProperty("allowed_tools", out var tools) && tools.ValueKind == JsonValueKind.Array)
                             {
                                 var toolIdx = 0;
@@ -318,7 +338,8 @@ public static class RiskyActionRetryGuard
                                     idx,
                                     actionKey,
                                     ClassifySingleActionKind(actionKey),
-                                    ExtractTarget(call)));
+                                    ExtractTarget(call),
+                                    receiptIdx));
                             }
                             continue;
                         }
@@ -337,7 +358,8 @@ public static class RiskyActionRetryGuard
                                     idx,
                                     actionKey,
                                     ClassifySingleActionKind(actionKey),
-                                    ExtractTarget(call)));
+                                    ExtractTarget(call),
+                                    receiptIdx));
                             }
                             continue;
                         }
@@ -349,7 +371,8 @@ public static class RiskyActionRetryGuard
                                 idx,
                                 "file_issue",
                                 CheckIssue,
-                                ExtractTarget(call)));
+                                ExtractTarget(call),
+                                receiptIdx));
                             continue;
                         }
 
@@ -365,7 +388,8 @@ public static class RiskyActionRetryGuard
                                     idx,
                                     actionKey,
                                     ClassifySingleActionKind(actionKey),
-                                    ExtractTarget(call)));
+                                    ExtractTarget(call),
+                                    receiptIdx));
                             }
                             continue;
                         }
@@ -378,7 +402,8 @@ public static class RiskyActionRetryGuard
                                 $"call-{idx}",
                                 idx,
                                 $"mcp:{server}:{tool}",
-                                CheckExternal));
+                                CheckExternal,
+                                ReceiptCallIndex: receiptIdx));
                             continue;
                         }
 
@@ -394,12 +419,27 @@ public static class RiskyActionRetryGuard
                                     idx,
                                     key,
                                     ClassifySingleActionKind(key),
-                                    ExtractTarget(call)));
+                                    ExtractTarget(call),
+                                    receiptIdx));
                             }
                             continue;
                         }
                     }
                 }
+            }
+
+            // 1b. Desktop stage-name-dispatched mutating handlers (SafeStepRetryPolicy.ExcludedStageNames):
+            //     triage.mark / triage.unmark / labels.write / split.create mutate tracker state even with empty exact_calls;
+            //     sync mutates git branch state even on provider_turn.
+            if (stageId is not null && SafeStepRetryPolicy.ExcludedStageNames.Contains(stageId)
+                && !actions.Any(a => string.Equals(a.ActionKey, stageId, StringComparison.OrdinalIgnoreCase)))
+            {
+                var checkKind = string.Equals(stageId, "sync", StringComparison.Ordinal) ? CheckCommit : CheckIssue;
+                actions.Add(new EffectCheckAction(
+                    $"stage-{stageId}",
+                    -1,
+                    stageId,
+                    checkKind));
             }
 
             // 2. Step-level action_key / approval_policy.action_key when not already represented by exact_calls.
@@ -429,7 +469,7 @@ public static class RiskyActionRetryGuard
             }
 
             // 3. Fallback: top-level allowed_tools (if present without exact_calls).
-            if (!hasExactCalls && !readOnly && root.TryGetProperty("allowed_tools", out var topTools) && topTools.ValueKind == JsonValueKind.Array)
+            if (!hasExactCalls && root.TryGetProperty("allowed_tools", out var topTools) && topTools.ValueKind == JsonValueKind.Array)
             {
                 var toolIdx = 0;
                 foreach (var tool in topTools.EnumerateArray())
@@ -492,8 +532,11 @@ public static class RiskyActionRetryGuard
         if (expectedActions.Count == 0)
             return new RiskyRetryDecision(RiskyRetryVerdict.SafeToRetry, IsRisky: false, expectedActions, null);
 
-        if (result is null || !string.Equals(result.Status, StatusSucceeded, StringComparison.Ordinal) || result.Actions is not { Count: > 0 })
+        if (result is null || !string.Equals(result.Status, StatusSucceeded, StringComparison.Ordinal))
             return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+
+        if (result.Actions is not { Count: > 0 })
+            return new RiskyRetryDecision(RiskyRetryVerdict.Contradictory, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
 
         var expectedById = expectedActions.ToDictionary(a => a.ActionId, StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -501,36 +544,51 @@ public static class RiskyActionRetryGuard
 
         var allNotApplied = true;
         var allAlreadyAppliedWithProof = true;
+        var sawNotApplied = false;
+        var sawAlreadyApplied = false;
+        var sawUnknown = false;
 
         foreach (var item in result.Actions)
         {
             if (item is null || string.IsNullOrEmpty(item.ActionId) || !expectedById.TryGetValue(item.ActionId, out var expected))
-                return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+                return new RiskyRetryDecision(RiskyRetryVerdict.Contradictory, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
             if (!seen.Add(item.ActionId))
-                return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+                return new RiskyRetryDecision(RiskyRetryVerdict.Contradictory, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
             if (!IsValidEffectStatus(item.EffectStatus))
-                return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+                return new RiskyRetryDecision(RiskyRetryVerdict.Contradictory, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
 
             if (item.EffectStatus == EffectNotApplied)
             {
-                // Point 4: not_applied doesn't count if there is contradicting proof or the first receipt already said done!
-                if (item.Proof is not null || receiptAlreadyDone || ReceiptReportedCallDone(originalReceiptJson, expected.CallIndex))
-                    return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+                sawNotApplied = true;
+                // Contradiction: not_applied with proof attached OR when the original receipt already reported the action done.
+                if (item.Proof is not null || receiptAlreadyDone || ReceiptReportedCallDone(originalReceiptJson, expected))
+                    return new RiskyRetryDecision(RiskyRetryVerdict.Contradictory, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
                 allAlreadyAppliedWithProof = false;
             }
             else if (item.EffectStatus == EffectAlreadyApplied)
             {
+                sawAlreadyApplied = true;
                 allNotApplied = false;
                 if (!IsValidProof(expected, item.Proof))
-                    return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+                    return new RiskyRetryDecision(RiskyRetryVerdict.Contradictory, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
             }
             else
             {
-                return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+                // Valid "unknown" status; keep checking remaining entries for contradictions before deciding CannotVerify vs Contradictory.
+                sawUnknown = true;
+                allNotApplied = false;
+                allAlreadyAppliedWithProof = false;
             }
         }
 
         if (seen.Count != expectedActions.Count)
+            return new RiskyRetryDecision(RiskyRetryVerdict.Contradictory, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+
+        // Mixed already_applied + not_applied across a step's actions is a partial/contradictory state -> straight to a person!
+        if (sawNotApplied && sawAlreadyApplied)
+            return new RiskyRetryDecision(RiskyRetryVerdict.Contradictory, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+
+        if (sawUnknown)
             return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
 
         if (allNotApplied)
@@ -539,12 +597,12 @@ public static class RiskyActionRetryGuard
         if (allAlreadyAppliedWithProof)
             return new RiskyRetryDecision(RiskyRetryVerdict.AlreadyApplied, IsRisky: true, expectedActions, StepErrorClassifier.ActionAlreadyApplied);
 
-        return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+        return new RiskyRetryDecision(RiskyRetryVerdict.Contradictory, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
     }
 
     /// <summary>
-    /// Validates structured proof fields against <paramref name="expected"/>'s <c>check_kind</c> and <c>target</c>.
-    /// <c>external</c> can NEVER prove success (always returns <c>false</c>).
+    /// Validates structured proof fields against <paramref name="expected"/>'s <c>check_kind</c> and pre-step fixed
+    /// <c>target</c> (including <c>expected_head_sha</c>). <c>external</c> can NEVER prove success (always <c>false</c>).
     /// </summary>
     public static bool IsValidProof(EffectCheckAction expected, EffectCheckProof? proof)
     {
@@ -556,13 +614,15 @@ public static class RiskyActionRetryGuard
                 && IsFullCommitSha(proof.ParentId)
                 && IsFullCommitSha(proof.TreeId)
                 && MatchesOptionalHex(target?.ExpectedParentId, proof.ParentId)
-                && MatchesOptionalHex(target?.ExpectedTreeId, proof.TreeId),
+                && MatchesOptionalHex(target?.ExpectedTreeId, proof.TreeId)
+                && MatchesOptionalHex(target?.ExpectedHeadSha, proof.CommitId),
 
             CheckPush => IsSafeRepo(proof.Repository)
                 && IsSafeRef(proof.RemoteRef)
                 && IsFullCommitSha(proof.HeadSha)
                 && MatchesOptionalExact(target?.Repository, proof.Repository, ignoreCase: true)
-                && MatchesOptionalExact(target?.RemoteRef, proof.RemoteRef, ignoreCase: false),
+                && MatchesOptionalExact(target?.RemoteRef, proof.RemoteRef, ignoreCase: false)
+                && MatchesOptionalHex(target?.ExpectedHeadSha, proof.HeadSha),
 
             CheckPullRequest => IsSafeRepo(proof.Repository)
                 && proof.PrNumber is > 0
@@ -572,13 +632,15 @@ public static class RiskyActionRetryGuard
                 && MatchesOptionalExact(target?.Repository, proof.Repository, ignoreCase: true)
                 && (target?.PrNumber is null || target.PrNumber == proof.PrNumber)
                 && MatchesOptionalExact(target?.BaseRef, proof.BaseRef, ignoreCase: false)
-                && MatchesOptionalExact(target?.HeadRef, proof.HeadRef, ignoreCase: false),
+                && MatchesOptionalExact(target?.HeadRef, proof.HeadRef, ignoreCase: false)
+                && MatchesOptionalHex(target?.ExpectedHeadSha, proof.HeadSha),
 
             CheckMerge => IsSafeRepo(proof.Repository)
                 && proof.PrNumber is > 0
                 && IsFullCommitSha(proof.MergeCommitSha)
                 && MatchesOptionalExact(target?.Repository, proof.Repository, ignoreCase: true)
-                && (target?.PrNumber is null || target.PrNumber == proof.PrNumber),
+                && (target?.PrNumber is null || target.PrNumber == proof.PrNumber)
+                && (target?.ExpectedHeadSha is null || (IsFullCommitSha(proof.HeadSha) && MatchesOptionalHex(target.ExpectedHeadSha, proof.HeadSha))),
 
             CheckIssue => IsSafeRepo(proof.Repository)
                 && IsSafeOpaqueId(proof.IssueId)
@@ -595,9 +657,10 @@ public static class RiskyActionRetryGuard
             CheckDeploy => IsSafeOpaqueId(proof.Environment)
                 && IsSafeOpaqueId(proof.DeploymentId)
                 && IsFullCommitSha(proof.HeadSha)
-                && MatchesOptionalExact(target?.Environment, proof.Environment, ignoreCase: true),
+                && MatchesOptionalExact(target?.Environment, proof.Environment, ignoreCase: true)
+                && MatchesOptionalHex(target?.ExpectedHeadSha, proof.HeadSha),
 
-            // Contract: `external` can never prove success, so it always counts as unknown.
+            // Contract: `external` can never prove success, so it always counts as contradictory/unprovable.
             CheckExternal => false,
             _ => false,
         };
@@ -615,15 +678,22 @@ public static class RiskyActionRetryGuard
                 return true;
             if (actions is { Count: > 0 } && root.TryGetProperty("calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
             {
-                var riskyIndices = new HashSet<int>(actions.Where(a => a.CallIndex >= 0).Select(a => a.CallIndex));
+                var hasRelative = actions.Any(a => a.ReceiptCallIndex is not null);
+                var riskyIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var a in actions)
+                {
+                    if (a.ReceiptCallIndex is { } relIdx)
+                        riskyIds.Add($"call-{relIdx}");
+                    else if (!hasRelative && a.CallIndex >= 0)
+                        riskyIds.Add($"call-{a.CallIndex}");
+                }
                 foreach (var c in calls.EnumerateArray())
                 {
                     if (c.ValueKind != JsonValueKind.Object) continue;
                     var status = ReadString(c, "status");
                     if (!string.Equals(status, "done", StringComparison.OrdinalIgnoreCase)) continue;
                     var id = ReadString(c, "id");
-                    if (id is not null && id.StartsWith("call-", StringComparison.Ordinal)
-                        && int.TryParse(id.AsSpan(5), out var idx) && riskyIndices.Contains(idx))
+                    if (id is not null && riskyIds.Contains(id))
                         return true;
                 }
             }
@@ -632,9 +702,10 @@ public static class RiskyActionRetryGuard
         return false;
     }
 
-    private static bool ReceiptReportedCallDone(string? receiptJson, int callIndex)
+    private static bool ReceiptReportedCallDone(string? receiptJson, EffectCheckAction action)
     {
-        if (callIndex < 0 || string.IsNullOrWhiteSpace(receiptJson)) return false;
+        var idx = action.ReceiptCallIndex ?? (action.CallIndex >= 0 ? action.CallIndex : -1);
+        if (idx < 0 || string.IsNullOrWhiteSpace(receiptJson)) return false;
         try
         {
             using var doc = JsonDocument.Parse(receiptJson);
@@ -642,7 +713,7 @@ public static class RiskyActionRetryGuard
                 || !doc.RootElement.TryGetProperty("calls", out var calls)
                 || calls.ValueKind != JsonValueKind.Array)
                 return false;
-            var wantedId = $"call-{callIndex}";
+            var wantedId = $"call-{idx}";
             foreach (var c in calls.EnumerateArray())
             {
                 if (c.ValueKind != JsonValueKind.Object) continue;
@@ -685,7 +756,8 @@ public static class RiskyActionRetryGuard
             HeadRef = FromParams("head_ref", "head"),
             ExpectedParentId = FromParams("expected_parent_id", "parent_id"),
             ExpectedTreeId = FromParams("expected_tree_id", "tree_id"),
-            PrNumber = LongFromParams("pr_number", "number", "pull_request"),
+            ExpectedHeadSha = FromParams("expected_head_sha", "head_sha", "commit", "expected_commit_sha"),
+            PrNumber = LongFromParams("pr_number", "number", "pull_request", "pr"),
             IssueId = FromParams("issue_id", "issue"),
             CommentId = FromParams("comment_id", "comment"),
             Environment = FromParams("environment", "env"),
@@ -769,10 +841,13 @@ public static class RiskyActionRetryGuard
     private static bool IsExternalOrMutatingTool(string toolName)
     {
         var t = toolName.ToLowerInvariant();
-        if (t is "read" or "grep" or "glob" or "ls" or "find" or "list" or "search" or "view")
+        if (t is "read" or "grep" or "glob" or "ls" or "find" or "list" or "search" or "view"
+            or "git_read" or "forge_read" or "tracker_read")
             return false;
         if (t is "edit" or "write" or "create" or "delete" or "patch" or "multiedit" or "notebookedit")
             return false;
+        if (t is "bash" or "shell" or "terminal" or "exec")
+            return true;
         return t.Contains("git", StringComparison.Ordinal)
             || t.Contains("gh", StringComparison.Ordinal)
             || t.Contains("push", StringComparison.Ordinal)

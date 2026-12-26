@@ -224,7 +224,7 @@ it isn't a full list. State on 26 December 2026; whoever closes a gap removes it
 | Each step its own activity | Catalog flows keep their steps in one spec that a few general activities work through | One activity per step. Rebuilding such a flow means new files, not only a new page. |
 | Waiting without a limit | An approval without "no limit" ends after 1 hour; a run without news from the computer after 24 hours | No limit |
 | Retry pauses | Built in the engine for steps that only read; not live yet, the app has to support it too | Built in, for steps that only read first |
-| Check before repeating a change | Draft | Every step that changes something |
+| Check before repeating a change | Built in the engine behind its capability; not live yet, the gateway and app have to support it too | Every step that changes something |
 | A kill inside a nested flow | Not proven | Proven at every depth |
 | Depth | 3 levels | Enough for the deepest real path, checked before a flow is published |
 | Values for a called flow | Fixed text | The four kinds above |
