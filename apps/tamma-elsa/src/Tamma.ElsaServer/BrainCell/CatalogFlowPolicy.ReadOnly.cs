@@ -52,8 +52,7 @@ public static partial class CatalogFlowPolicy
     {
         if (stage.SubFlow is not null || stage.ForEach is not null
             || stage.ActionKey is not null || stage.HumanApprovalAction is not null
-            || stage.ProofKind == CatalogProofKinds.ActionDone
-            || stage.Kind == CatalogStageKinds.HumanGate)
+            || stage.ProofKind == CatalogProofKinds.ActionDone)
             return false;
 
         if (stage.Call is { } call)
