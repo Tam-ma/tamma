@@ -9,11 +9,11 @@
   width: 100%;
   height: 100%;
   min-height: 320px;
-  background: #0c0c0e;
-  border: 1px solid #27272a;
+  background: var(--twv-canvas, #0c0c0e);
+  border: 1px solid var(--twv-edge, #27272a);
   border-radius: 12px;
   overflow: hidden;
-  color: #e4e4e7;
+  color: var(--twv-text, #e4e4e7);
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
 }
 
@@ -37,7 +37,7 @@
   padding: 8px 14px;
   font-size: 12px;
   line-height: 1.4;
-  color: #fde68a;
+  color: var(--twv-back-text, #fde68a);
   background: rgba(245, 158, 11, 0.12);
   border-bottom: 1px solid rgba(245, 158, 11, 0.35);
 }
@@ -45,111 +45,170 @@
 .twv-empty {
   padding: 2rem;
   text-align: center;
-  color: #71717a;
+  color: var(--twv-faint, #71717a);
 }
 
-/* --- Node --- */
+/* --- Node --- sizes must match NORMAL in routedLayout.ts --- */
 .twv-node {
-  width: 210px;
   box-sizing: border-box;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--twv-bg, rgba(82, 82, 91, 0.18));
-  border: 1px solid color-mix(in srgb, var(--twv-accent, #a1a1aa) 45%, transparent);
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
-  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  padding: 12px 11px;
+  border-radius: 9px;
+  background: var(--twv-card, #18181b);
+  border: 1px solid var(--twv-edge-strong, #3f3f46);
+  color: var(--twv-text, #e4e4e7);
+  cursor: pointer;
+  transition: opacity 0.12s ease, border-color 0.12s ease;
 }
-.twv-node[data-selected='true'] {
-  border-color: var(--twv-accent, #a1a1aa);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--twv-accent, #a1a1aa) 60%, transparent);
-}
-.twv-node-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-.twv-node-icon {
-  width: 15px;
-  height: 15px;
-  flex: 0 0 auto;
-  color: var(--twv-accent, #a1a1aa);
-}
-.twv-node-label {
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.2;
-  color: #e4e4e7;
+.twv-node[data-kind='terminal'] { border-radius: 24px; }
+.twv-node:hover, .twv-node[data-hot='true'] { border-color: var(--twv-muted, #a1a1aa); }
+.twv-node[data-selected='true'] { border-color: var(--twv-focus, #60a5fa); box-shadow: 0 0 0 2px color-mix(in srgb, var(--twv-focus, #60a5fa) 45%, transparent); }
+.twv-node-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.twv-node-head:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: 6px; border-radius: 4px; }
+.twv-node-icon { width: 16px; height: 16px; flex: 0 0 auto; color: color-mix(in srgb, var(--twv-accent, #a1a1aa) var(--twv-tint, 100%), black); }
+.twv-node-label { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 17px; font-weight: 500; }
+/* Lines are broken for common system fonts; a much wider font is cut, never drawn outside the box. */
+.twv-node-label > span, .twv-station-label > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.twv-node-sub { position: absolute; right: 6px; bottom: 2px; font-size: 11px; color: var(--twv-link, #93c5fd); }
+
+.twv-markers { display: grid; column-gap: 10px; margin-top: 6px; }
+.twv-marker {
+  display: block;
+  height: 18px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--twv-muted, #a1a1aa);
+  font: 11px/18px inherit;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: left;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  cursor: pointer;
 }
-.twv-node-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
+.twv-marker:hover { color: var(--twv-text, #fafafa); text-decoration: underline; }
+.twv-marker:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: -1px; border-radius: 3px; }
+
+/* --- Lines: neutral forward, orange back, nothing else has colour --- */
+.twv-line { fill: none; stroke: var(--twv-line, #71717a); stroke-width: 1.4; stroke-linecap: round; pointer-events: none; }
+.twv-line-tip { fill: var(--twv-line, #71717a); pointer-events: none; }
+.twv-line[data-main='true'] { stroke-width: 2; }
+.twv-line[data-back='true'] { stroke: var(--twv-back, #f59e0b); }
+.twv-line-tip[data-back='true'] { fill: var(--twv-back, #f59e0b); }
+.twv-line[data-hot='true'] { stroke-width: 2.6; }
+.twv-line[data-hot='true']:not([data-back='true']) { stroke: var(--twv-text, #fafafa); }
+.twv-line-tip[data-hot='true']:not([data-back='true']) { fill: var(--twv-text, #fafafa); }
+.twv-line-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
+.twv-line-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--twv-canvas, #0c0c0e);
+  color: var(--twv-text-soft, #d4d4d8);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  pointer-events: all;
+  cursor: pointer;
 }
+.twv-line-label[data-back='true'] { color: var(--twv-back-text, #fbbf24); }
+.twv-line-label[data-hot='true'] { color: var(--twv-text, #fafafa); }
+
+/* Pointing at a step or a line dims everything it does not touch. */
+[data-dim='true'] .twv-line:not([data-hot='true']),
+[data-dim='true'] .twv-line-tip:not([data-hot='true']) { opacity: 0.18; }
+/* Only the text fades: the label's background must go on covering its line. */
+[data-dim='true'] .twv-line-label:not([data-hot='true']) { color: color-mix(in srgb, var(--twv-text-soft, #d4d4d8) 30%, var(--twv-canvas, #0c0c0e)); }
+[data-dim='true'] .twv-node:not([data-hot='true']):not([data-selected='true']),
+[data-dim='true'] .twv-station-box:not([data-hot='true']) { opacity: 0.45; }
+
 .twv-tag {
   font-size: 9px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
-  color: #a1a1aa;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--twv-text, #fafafa) 6%, transparent);
+  color: var(--twv-muted, #a1a1aa);
+  border: 1px solid var(--twv-edge, #27272a);
 }
-.twv-tag-link { color: #93c5fd; border-color: rgba(96, 165, 250, 0.35); }
-.twv-tag-api { color: #6ee7b7; border-color: rgba(52, 211, 153, 0.35); }
-.twv-tag-start { color: #86efac; border-color: rgba(34, 197, 94, 0.35); }
+.twv-tag-start { color: color-mix(in srgb, #86efac var(--twv-tint, 100%), black); border-color: rgba(34, 197, 94, 0.35); }
+.twv-handle { width: 1px !important; height: 1px !important; min-width: 0 !important; min-height: 0 !important; opacity: 0; pointer-events: none !important; }
 
-.twv-handle {
-  width: 7px !important;
-  height: 7px !important;
-  background: #52525b !important;
-  border: 0 !important;
+/* A row above the map, so it never covers a step. */
+.twv-view { flex: 0 0 auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid var(--twv-edge, #27272a); }
+.twv-view button, .twv-switch {
+  min-height: 28px;
+  box-sizing: border-box;
+  padding: 4px 10px;
+  border: 1px solid var(--twv-edge, #27272a);
+  border-radius: 7px;
+  background: var(--twv-card, #18181b);
+  color: var(--twv-text-soft, #d4d4d8);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.twv-view button:hover { color: var(--twv-text, #fafafa); border-color: var(--twv-edge-strong, #3f3f46); }
+.twv-view button:focus-visible, .twv-switch:focus-within { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: 1px; }
+.twv-switch { display: inline-flex; align-items: center; gap: 6px; }
+.twv-switch input { margin: 0; accent-color: var(--twv-focus, #60a5fa); }
+.twv-wait { position: absolute; inset: 0; display: grid; place-items: center; z-index: 4; color: var(--twv-muted, #a1a1aa); font-size: 13px; pointer-events: none; }
+.twv-dots { --xy-background-pattern-color: var(--twv-edge, #27272a); }
+
+/* Light pages. Every colour above falls back to its dark value. */
+.twv-root[data-theme='light'],
+.twv-map-root[data-theme='light'] {
+  --twv-canvas: #f8fafc; --twv-surface: #ffffff; --twv-card: #ffffff; --twv-raised: #f1f5f9;
+  --twv-edge: #e2e8f0; --twv-edge-soft: #e2e8f0; --twv-edge-strong: #cbd5e1; --twv-line: #64748b;
+  --twv-text: #0f172a; --twv-text-soft: #334155; --twv-muted: #475569; --twv-faint: #64748b;
+  --twv-link: #1d4ed8; --twv-type: #92400e; --twv-back: #c2410c; --twv-back-text: #9a3412; --twv-focus: #2563eb; --twv-tint: 72%;
+  --twv-veil: rgba(255, 255, 255, 0.9);
 }
 
 /* --- Legend --- */
-/* Anchored top-left so it never overlaps the React Flow <Controls> (which sit
-   bottom-left and include the fit-view / "fullscreen" button). */
+/* A strip below the map, so it never covers a step. */
 .twv-legend {
-  position: absolute;
-  left: 10px;
-  top: 10px;
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   gap: 8px 12px;
-  max-width: 70%;
   padding: 6px 10px;
-  background: rgba(9, 9, 11, 0.85);
-  border: 1px solid #27272a;
-  border-radius: 8px;
-  backdrop-filter: blur(4px);
-  font-size: 10px;
-  color: #a1a1aa;
+  background: var(--twv-veil, rgba(9, 9, 11, 0.85));
+  border-top: 1px solid var(--twv-edge, #27272a);
+  font-size: 11px;
+  color: var(--twv-muted, #a1a1aa);
   z-index: 5;
 }
 .twv-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.twv-legend-back { width: 14px; height: 2px; background: var(--twv-back, #f59e0b); }
+.twv-hint { color: var(--twv-muted, #a1a1aa); font-size: 11px; }
+.twv-view .twv-hint { margin-inline-end: auto; }
 .twv-legend-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 
 /* --- React Flow control/minimap theming --- */
 .twv-controls button {
-  background: #18181b !important;
-  border-color: #27272a !important;
-  color: #a1a1aa !important;
+  background: var(--twv-card, #18181b) !important;
+  border-color: var(--twv-edge, #27272a) !important;
+  color: var(--twv-muted, #a1a1aa) !important;
 }
-.twv-controls button:hover { background: #27272a !important; }
-.twv-minimap { background: #09090b !important; border: 1px solid #27272a !important; border-radius: 8px; }
+.twv-controls button:hover { background: var(--twv-edge, #27272a) !important; }
+.twv-minimap { background: var(--twv-canvas, #09090b) !important; border: 1px solid var(--twv-edge, #27272a) !important; border-radius: 8px; }
 
 /* --- Detail panel --- */
 .twv-panel {
   flex: 0 0 360px;
   max-width: 360px;
-  border-left: 1px solid #27272a;
-  background: #0a0a0c;
+  border-left: 1px solid var(--twv-edge, #27272a);
+  background: var(--twv-surface, #0a0a0c);
   display: flex;
   flex-direction: column;
   max-height: 100%;
@@ -161,33 +220,33 @@
   justify-content: space-between;
   gap: 10px;
   padding: 14px 16px;
-  border-bottom: 1px solid #1f1f23;
+  border-bottom: 1px solid var(--twv-edge-soft, #1f1f23);
 }
 .twv-panel-title { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
 .twv-panel-kind-dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex: 0 0 auto; }
-.twv-panel-name { font-size: 15px; font-weight: 600; color: #fafafa; line-height: 1.25; }
-.twv-panel-class { font-size: 11px; color: #71717a; font-family: ui-monospace, SFMono-Regular, monospace; }
+.twv-panel-name { font-size: 15px; font-weight: 600; color: var(--twv-text, #fafafa); line-height: 1.25; }
+.twv-panel-class { font-size: 11px; color: var(--twv-faint, #71717a); font-family: ui-monospace, SFMono-Regular, monospace; }
 .twv-panel-close {
   background: transparent;
   border: 0;
-  color: #71717a;
+  color: var(--twv-faint, #71717a);
   font-size: 22px;
   line-height: 1;
   cursor: pointer;
   padding: 0 4px;
 }
-.twv-panel-close:hover { color: #e4e4e7; }
+.twv-panel-close:hover { color: var(--twv-text, #e4e4e7); }
 .twv-panel-body { padding: 14px 16px; overflow-y: auto; }
 .twv-panel-badges { display: flex; gap: 6px; margin-bottom: 10px; }
-.twv-panel-desc { font-size: 13px; color: #a1a1aa; line-height: 1.5; margin: 0 0 14px; }
-.twv-panel-empty { font-size: 12px; color: #71717a; font-style: italic; }
+.twv-panel-desc { font-size: 13px; color: var(--twv-muted, #a1a1aa); line-height: 1.5; margin: 0 0 14px; }
+.twv-panel-empty { font-size: 12px; color: var(--twv-faint, #71717a); font-style: italic; }
 
 .twv-section { margin-bottom: 16px; }
 .twv-section-title {
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: #71717a;
+  color: var(--twv-faint, #71717a);
   margin: 0 0 8px;
   font-weight: 600;
 }
@@ -195,39 +254,39 @@
 .twv-ports { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .twv-port {
   background: rgba(255, 255, 255, 0.025);
-  border: 1px solid #1f1f23;
+  border: 1px solid var(--twv-edge-soft, #1f1f23);
   border-radius: 8px;
   padding: 7px 9px;
 }
 .twv-port-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.twv-port-name { font-size: 12px; font-weight: 500; color: #e4e4e7; }
+.twv-port-name { font-size: 12px; font-weight: 500; color: var(--twv-text, #e4e4e7); }
 .twv-port-type {
   font-size: 11px;
-  color: #fbbf24;
+  color: var(--twv-type, #fbbf24);
   font-family: ui-monospace, SFMono-Regular, monospace;
   background: rgba(245, 158, 11, 0.1);
   padding: 1px 5px;
   border-radius: 4px;
   white-space: nowrap;
 }
-.twv-port-desc { font-size: 11px; color: #a1a1aa; margin-top: 4px; line-height: 1.45; }
+.twv-port-desc { font-size: 11px; color: var(--twv-muted, #a1a1aa); margin-top: 4px; line-height: 1.45; }
 
 .twv-chips, .twv-panel-badges { display: flex; flex-wrap: wrap; gap: 5px; }
 .twv-chip {
   font-size: 11px;
-  color: #d4d4d8;
+  color: var(--twv-text-soft, #d4d4d8);
   background: rgba(255, 255, 255, 0.05);
-  border: 1px solid #27272a;
+  border: 1px solid var(--twv-edge, #27272a);
   border-radius: 6px;
   padding: 2px 7px;
 }
 
 .twv-interactions { list-style: disc; margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
-.twv-interactions li { font-size: 12px; color: #a1a1aa; line-height: 1.4; }
+.twv-interactions li { font-size: 12px; color: var(--twv-muted, #a1a1aa); line-height: 1.4; }
 
 .twv-kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
-.twv-kv-key { font-size: 11px; color: #71717a; }
-.twv-kv-val { font-size: 12px; color: #d4d4d8; margin: 0; word-break: break-word; }
+.twv-kv-key { font-size: 11px; color: var(--twv-faint, #71717a); }
+.twv-kv-val { font-size: 12px; color: var(--twv-text-soft, #d4d4d8); margin: 0; word-break: break-word; }
 .twv-mono { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; }
 
 .twv-subwf { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -247,33 +306,33 @@
 }
 .twv-subwf-pill code {
   font-size: 12px;
-  color: #bfdbfe;
+  color: var(--twv-link, #bfdbfe);
   background: none;
   border: none;
   padding: 0;
   font-family: ui-monospace, SFMono-Regular, monospace;
 }
-.twv-subwf-arrow { color: #93c5fd; font-size: 13px; line-height: 1; }
+.twv-subwf-arrow { color: var(--twv-link, #93c5fd); font-size: 13px; line-height: 1; }
 .twv-subwf-pill:hover { background: rgba(59, 130, 246, 0.24); border-color: rgba(96, 165, 250, 0.6); }
-.twv-subwf-pill:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+.twv-subwf-pill:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: 2px; }
 .twv-subwf-pill-disabled {
   background: rgba(82, 82, 91, 0.12);
   border-color: rgba(82, 82, 91, 0.3);
   cursor: default;
 }
-.twv-subwf-pill-disabled code { color: #a1a1aa; }
-.twv-subwf-unresolved { font-size: 11px; color: #71717a; }
+.twv-subwf-pill-disabled code { color: var(--twv-muted, #a1a1aa); }
+.twv-subwf-unresolved { font-size: 11px; color: var(--twv-faint, #71717a); }
 
 /* Stack panel below the canvas on narrow screens. */
 @media (max-width: 720px) {
+  .twv-minimap { display: none; }
   .twv-root { flex-direction: column; }
-  .twv-panel { flex-basis: auto; max-width: none; max-height: 360px; border-left: 0; border-top: 1px solid #27272a; }
+  .twv-panel { flex-basis: auto; max-width: none; max-height: 360px; border-left: 0; border-top: 1px solid var(--twv-edge, #27272a); }
 }
 
 /* =========================================================================
-   Subway / transit MAP view (<WorkflowMap />). Static, mobile-first,
-   vertical-scroll. No zoom, no pan. All class names prefixed `twv-map-` /
-   `twv-station` / `twv-popup`.
+   Map for phones (<WorkflowMap />): scrolls, no zoom, no dragging. All class
+   names prefixed `twv-map-` / `twv-station` / `twv-popup`.
    ========================================================================= */
 
 .twv-map-root {
@@ -281,61 +340,29 @@
   width: 100%;
   height: 100%;
   min-height: 100%;
-  background: #0c0c0e;
-  color: #e4e4e7;
+  background: var(--twv-canvas, #0c0c0e);
+  color: var(--twv-text, #e4e4e7);
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
   overflow: hidden;
   display: flex;
   flex-direction: column;
 }
 
-/* The only scroll surface — vertical only, never horizontal. */
+/* The only scroll surface. Sideways only when the map would be too small to read. */
 .twv-map-scroll {
   flex: 1 1 auto;
   width: 100%;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: auto;
   -webkit-overflow-scrolling: touch;
 }
 
-.twv-map-canvas {
-  position: relative;
-  width: 100%;
-  min-height: 100%;
-}
-
-.twv-map-rails {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  z-index: 1;
-}
-/* The visible rail is decorative; a wide transparent hit-path takes the clicks.
-   Stations sit above (z-index 3), so a rail is only clickable in the gaps. */
-.twv-rail-line { pointer-events: none; }
-.twv-rail-hit {
-  stroke: transparent;
-  stroke-width: 16;
-  pointer-events: all;
-  cursor: pointer;
-  outline: none;
-}
-.twv-rail:hover .twv-rail-line,
-.twv-rail:has(.twv-rail-hit:focus-visible) .twv-rail-line {
-  opacity: 1;
-  stroke-width: 5;
-  filter: drop-shadow(0 0 4px currentColor);
-}
-/* Selected rail: keep it lit while its transition panel is open. */
-.twv-rail-hit[data-selected='true'] + .twv-rail-line,
-.twv-rail:has(.twv-rail-hit[data-selected='true']) .twv-rail-line {
-  opacity: 1;
-  stroke-width: 5;
-}
-.react-flow__edge:focus-visible .react-flow__edge-path {
-  stroke: #93c5fd !important;
-  stroke-width: 3 !important;
-}
+.twv-map-canvas { position: relative; min-height: 100%; }
+.twv-map-plane { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.twv-map-rails { position: absolute; inset: 0; }
+/* The visible line is decorative; a wide transparent path takes the clicks. */
+.twv-rail-hit { stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; outline: none; }
+.twv-rail:has(.twv-rail-hit:focus-visible) .twv-line,
+.react-flow__edge:focus-visible .twv-line { stroke: var(--twv-focus, #60a5fa); stroke-width: 3; }
 
 /* Transition (link) panel — source → target flow + trigger. */
 .twv-link-flow {
@@ -354,171 +381,75 @@
   min-width: 120px;
   text-align: left;
   padding: 10px 12px;
-  border: 1px solid #2a2a31;
+  border: 1px solid var(--twv-edge, #2a2a31);
   border-radius: 10px;
-  background-color: #16161b;
-  color: #e4e4e7;
+  background-color: var(--twv-card, #16161b);
+  color: var(--twv-text, #e4e4e7);
   cursor: pointer;
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 .twv-link-step:hover {
-  border-color: #3f3f46;
-  background-color: #1d1d23;
+  border-color: var(--twv-edge-strong, #3f3f46);
+  background-color: var(--twv-raised, #1d1d23);
 }
 .twv-link-step-role {
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: #71717a;
+  color: var(--twv-faint, #71717a);
 }
 .twv-link-step-name { font-size: 14px; font-weight: 600; line-height: 1.3; }
 .twv-link-flow-arrow {
   align-self: center;
   font-size: 18px;
-  color: #71717a;
+  color: var(--twv-faint, #71717a);
 }
-.twv-panel-hint { font-size: 12px; color: #71717a; margin: 14px 0 0; }
+.twv-panel-hint { font-size: 12px; color: var(--twv-faint, #71717a); margin: 14px 0 0; }
 
-.twv-map-rail-label {
+/* --- Step on the phone map --- sizes must match COMPACT in routedLayout.ts --- */
+.twv-station-box {
   position: absolute;
-  transform: translateY(-50%);
-  z-index: 2;
-  font-size: 9px;
-  line-height: 1;
-  padding: 2px 5px;
-  border-radius: 4px;
-  background: rgba(9, 9, 11, 0.92);
-  border: 1px solid #27272a;
-  color: #d4d4d8;
-  white-space: nowrap;
-  pointer-events: auto;
-  cursor: pointer;
-  max-width: 96px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* --- Station card --- */
-.twv-station {
-  position: absolute;
-  z-index: 3;
   box-sizing: border-box;
   display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 56px;
-  padding: 6px 8px;
-  border-radius: 12px;
-  /* OPAQUE card: a solid base under the per-kind tint so the rails (drawn
-     behind, z-index 1) are occluded by the card body and only show BETWEEN
-     stations — not bleeding through a translucent card body. */
-  background-color: #16161b;
-  background-image: linear-gradient(var(--twv-bg, transparent), var(--twv-bg, transparent));
-  border: 1.5px solid color-mix(in srgb, var(--twv-accent, #a1a1aa) 55%, transparent);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
-  color: #e4e4e7;
-  text-align: left;
-  cursor: pointer;
+  flex-direction: column;
+  border-radius: 9px;
+  border: 1px solid var(--twv-edge-strong, #3f3f46);
+  background: var(--twv-card, #16161b);
+  transition: opacity 0.12s ease;
+}
+/* The kind is a dot, as in the legend; outlines stay neutral. */
+.twv-station-box::before { content: ''; position: absolute; top: 4px; left: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--twv-accent, #a1a1aa); }
+.twv-station-box .twv-markers { margin: 0 7px 6px; }
+.twv-station {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 7px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--twv-text, #e4e4e7);
   font: inherit;
-  transition: border-color 0.12s ease, box-shadow 0.12s ease, transform 0.08s ease;
+  text-align: center;
+  cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-.twv-station:hover { border-color: var(--twv-accent, #a1a1aa); }
-.twv-station:active { transform: scale(0.97); }
-.twv-station:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--twv-accent, #a1a1aa) 50%, transparent);
-}
-.twv-station[data-selected='true'] {
-  border-color: var(--twv-accent, #a1a1aa);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--twv-accent, #a1a1aa) 65%, transparent),
-    0 3px 12px rgba(0, 0, 0, 0.5);
-}
-
-/* Sub-workflow "interchange" look: double-ring dot + dashed border accent. */
-.twv-station[data-sub='true'] {
-  border-style: dashed;
-}
-
-.twv-station-dot {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: #0c0c0e;
-  border: 2px solid var(--twv-accent, #a1a1aa);
-  color: var(--twv-accent, #a1a1aa);
-}
-.twv-station[data-sub='true'] .twv-station-dot {
-  box-shadow: 0 0 0 2px #0c0c0e, 0 0 0 3.5px var(--twv-accent, #a1a1aa);
-}
-.twv-station-dot svg { width: 14px; height: 14px; }
-
-.twv-station-label {
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.15;
-  color: #e4e4e7;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  word-break: break-word;
-}
-
-/* Compact (narrow-lane) stations: stack a small dot above a wider, 3-line
-   label so the name stays legible even when many lanes share a phone width. */
-.twv-station[data-compact='true'] {
-  flex-direction: column;
-  gap: 3px;
-  padding: 5px 4px;
-  align-items: stretch;
-}
-.twv-station[data-compact='true'] .twv-station-dot {
-  width: 18px;
-  height: 18px;
-  border-width: 1.5px;
-  align-self: center;
-}
-.twv-station[data-compact='true'] .twv-station-dot svg { width: 11px; height: 11px; }
-.twv-station[data-compact='true'] .twv-station-label {
-  font-size: 9.5px;
-  line-height: 1.1;
-  text-align: center;
-  -webkit-line-clamp: 3;
-}
-.twv-station[data-compact='true'] .twv-station-badge {
-  position: absolute;
-  top: 3px;
-  right: 4px;
-  margin: 0;
-  font-size: 10px;
-}
-
-.twv-station-badge {
-  flex: 0 0 auto;
-  margin-left: auto;
-  font-size: 12px;
-  line-height: 1;
-  color: #93c5fd;
-}
-.twv-station-badge-api { color: #6ee7b7; font-weight: 700; }
+.twv-station:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: 1px; }
+.twv-station[data-selected='true'] { box-shadow: 0 0 0 2px var(--twv-focus, #60a5fa); }
+.twv-station-label { display: block; font-size: 12px; line-height: 15px; font-weight: 500; }
+.twv-station[data-sub='true'] .twv-station-label { text-decoration: underline; text-decoration-color: var(--twv-faint, #71717a); text-underline-offset: 3px; }
 
 /* --- Map legend (static strip at the top of the immersive page) --- */
 .twv-map-legend {
   flex: 0 0 auto;
+  align-items: center;
   display: flex;
   flex-wrap: wrap;
   gap: 6px 12px;
   padding: 8px 12px;
-  border-top: 1px solid #1f1f23;
-  background: rgba(9, 9, 11, 0.95);
+  border-top: 1px solid var(--twv-edge-soft, #1f1f23);
+  background: var(--twv-veil, rgba(9, 9, 11, 0.85));
   font-size: 10px;
-  color: #a1a1aa;
+  color: var(--twv-muted, #a1a1aa);
 }
 
 /* =========================================================================
@@ -540,15 +471,15 @@
   backdrop-filter: blur(2px);
 }
 .twv-popup-backdrop[data-variant='fullscreen'] {
-  background: #0a0a0c;
+  background: var(--twv-surface, #0a0a0c);
 }
 
 .twv-popup {
   display: flex;
   flex-direction: column;
-  background: #0a0a0c;
-  color: #e4e4e7;
-  border: 1px solid #27272a;
+  background: var(--twv-surface, #0a0a0c);
+  color: var(--twv-text, #e4e4e7);
+  border: 1px solid var(--twv-edge, #27272a);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
 }
 /* Centred modal on desktop. */
@@ -578,7 +509,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px 16px 12px;
-  border-bottom: 1px solid #1f1f23;
+  border-bottom: 1px solid var(--twv-edge-soft, #1f1f23);
 }
 .twv-popup-title { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
 .twv-popup-title-text { min-width: 0; }
@@ -593,10 +524,10 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: #a1a1aa;
+  color: var(--twv-muted, #a1a1aa);
   cursor: pointer;
 }
-.twv-popup-close:hover { background: rgba(255, 255, 255, 0.06); color: #fafafa; }
+.twv-popup-close:hover { background: rgba(255, 255, 255, 0.06); color: var(--twv-text, #fafafa); }
 /* On full-screen the close button is fixed top-right for easy thumb reach. */
 .twv-popup[data-variant='fullscreen'] .twv-popup-close {
   position: fixed;
@@ -610,13 +541,13 @@
   display: flex;
   gap: 4px;
   padding: 8px 12px 0;
-  border-bottom: 1px solid #1f1f23;
+  border-bottom: 1px solid var(--twv-edge-soft, #1f1f23);
 }
 .twv-popup-tab {
   appearance: none;
   border: 0;
   background: transparent;
-  color: #71717a;
+  color: var(--twv-faint, #71717a);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -625,9 +556,9 @@
   cursor: pointer;
   border-radius: 6px 6px 0 0;
 }
-.twv-popup-tab:hover:not(:disabled) { color: #d4d4d8; }
-.twv-popup-tab[data-active='true'] { color: #fafafa; border-bottom-color: #60a5fa; }
-.twv-popup-tab:disabled { color: #3f3f46; cursor: not-allowed; }
+.twv-popup-tab:hover:not(:disabled) { color: var(--twv-text-soft, #d4d4d8); }
+.twv-popup-tab[data-active='true'] { color: var(--twv-text, #fafafa); border-bottom-color: var(--twv-focus, #60a5fa); }
+.twv-popup-tab:disabled { color: var(--twv-edge-strong, #3f3f46); cursor: not-allowed; }
 
 .twv-popup-body {
   flex: 1 1 auto;
@@ -642,7 +573,7 @@
   gap: 5px;
   margin-top: 8px;
   font-size: 12px;
-  color: #93c5fd;
+  color: var(--twv-link, #93c5fd);
   text-decoration: none;
   padding: 4px 9px;
   border: 1px solid rgba(96, 165, 250, 0.35);
@@ -653,13 +584,13 @@
 .twv-code-snippet {
   margin: 0;
   padding: 10px 12px;
-  background: #09090b;
-  border: 1px solid #1f1f23;
+  background: var(--twv-canvas, #09090b);
+  border: 1px solid var(--twv-edge-soft, #1f1f23);
   border-radius: 8px;
   overflow-x: auto;
   font-size: 11px;
   line-height: 1.5;
-  color: #d4d4d8;
+  color: var(--twv-text-soft, #d4d4d8);
   font-family: ui-monospace, SFMono-Regular, monospace;
   white-space: pre;
 }

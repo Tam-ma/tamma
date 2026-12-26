@@ -19,6 +19,7 @@ export interface KindDescriptor {
   icon: string;
 }
 
+/** Orange is not used here: on the map it only means "goes back". */
 export const KIND_DESCRIPTORS: Record<WorkflowNodeKind, KindDescriptor> = {
   activity: {
     kind: 'activity',
@@ -44,8 +45,8 @@ export const KIND_DESCRIPTORS: Record<WorkflowNodeKind, KindDescriptor> = {
   'wait/bookmark': {
     kind: 'wait/bookmark',
     label: 'Wait / Bookmark',
-    color: '#fbbf24',
-    bg: 'rgba(245,158,11,0.12)',
+    color: '#22d3ee',
+    bg: 'rgba(34,211,238,0.12)',
     icon: 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z',
   },
   gate: {
@@ -58,8 +59,8 @@ export const KIND_DESCRIPTORS: Record<WorkflowNodeKind, KindDescriptor> = {
   decision: {
     kind: 'decision',
     label: 'Decision',
-    color: '#f59e0b',
-    bg: 'rgba(245,158,11,0.12)',
+    color: '#a78bfa',
+    bg: 'rgba(167,139,250,0.12)',
     icon: 'M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
   },
   terminal: {

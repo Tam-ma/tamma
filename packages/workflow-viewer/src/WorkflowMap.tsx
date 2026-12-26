@@ -1,8 +1,13 @@
-import { useCallback, useMemo, useRef, useState, useEffect } from 'react';
+import { useCallback, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react';
 import './styles.css';
 
-import type { GroupedRoute, WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
-import { buildMapLayout, type MapLayout } from './mapLayout';
+import type { WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
+import { arrowTip } from './edges';
+import { hotSteps, routeKey, sameRoute, touchesRoute, useFocusTracking, type Focus, type RouteRef } from './highlight';
+import { entryStep, hasFailureRoutes, roundedPath, shiftAt, shownRoutes, type RoutedLayout, type RoutedPoint } from './routedLayout';
+import { BackLegend } from './BackLegend';
+import { RouteMarkers } from './RouteMarkers';
+import { useRoutedLayout } from './useRoutedLayout';
 import { StationDetailPopup } from './StationDetailPopup';
 import { LinkDetailPopup } from './LinkDetailPopup';
 import { kindOf, KIND_ORDER, KIND_DESCRIPTORS } from './kinds';
@@ -25,10 +30,8 @@ export interface WorkflowMapProps {
    * navigation only.
    */
   subWorkflowHref?: (workflowId: string) => string | undefined;
-}
-
-function routeIdentityKey(workflowId: string, from: string, to: string): string {
-  return `${workflowId}\u0000${from}\u0000${to}`;
+  /** Colours for a dark (default) or light page. */
+  theme?: 'dark' | 'light';
 }
 
 function stepIdentityKey(workflowId: string, stepId: string): string {
@@ -36,14 +39,10 @@ function stepIdentityKey(workflowId: string, stepId: string): string {
 }
 
 type FocusOrigin =
-  | { kind: 'route'; workflowId: string; from: string; to: string; element: Element | null }
+  | { kind: 'route'; workflowId: string; route: RouteRef; element: Element | null }
   | { kind: 'step'; workflowId: string; stepId: string; element: Element | null };
 
-interface SelectedRoutePair {
-  workflowId: string;
-  from: string;
-  to: string;
-}
+type SelectedRoute = RouteRef & { workflowId: string };
 
 function findByAttr(root: Element | null, attr: string, expected: string): Element | null {
   if (!root) return null;
@@ -65,14 +64,11 @@ function normalizeDataset(
 }
 
 /**
- * Subway / transit-map workflow view. STATIC and mobile-first: NO zoom, NO pan.
- * The user simply scrolls down. Stations are fixed-scale HTML cards positioned
- * by lane (x, a fraction of container width so it always fits the viewport) and
- * row (y, scrolls vertically). Connections are orthogonal SVG "rails" with
- * rounded corners, colour-coded per subway "line".
+ * The map for reading by scrolling, made for phones: no zoom and no dragging. It uses the
+ * same routed layout as `<WorkflowViewer />` with smaller boxes and gaps, as wide as the screen.
  *
  * Selection is controlled via `stepId`/`onStepChange` (deep-link friendly), and
- * sub-workflow stations navigate via `onNavigate`. Tapping a station opens a
+ * sub-workflow steps navigate via `onNavigate`. Tapping a step opens a
  * floating popup (full-screen on phones, centred modal on desktop).
  */
 export function WorkflowMap({
@@ -81,6 +77,7 @@ export function WorkflowMap({
   stepId,
   onStepChange,
   onNavigate,
+  theme = 'dark',
   subWorkflowHref,
 }: WorkflowMapProps) {
   const workflows = useMemo(() => normalizeDataset(metadata), [metadata]);
@@ -95,12 +92,17 @@ export function WorkflowMap({
     return workflows[0];
   }, [workflows, workflowId]);
 
-  const layout = useMemo<MapLayout>(
-    () => (workflow ? buildMapLayout(workflow) : { stations: [], rails: [], laneCount: 0, rowCount: 0 }),
-    [workflow],
-  );
+  const [showFailures, setShowFailures] = useState(false);
+  const canHide = workflow !== undefined && hasFailureRoutes(workflow);
+  const { layout, failed } = useRoutedLayout(workflow, { failureRoutes: showFailures && canHide, compact: true });
+  // The routes the reader can see: details and highlights never speak of a hidden one.
+  const routes = useMemo(() => (workflow ? shownRoutes(workflow, showFailures && canHide) : []), [workflow, showFailures, canHide]);
+  const routesRef = useRef(routes);
+  routesRef.current = routes;
+  const names = useMemo(() => new Map(workflow?.nodes.map((n) => [n.id, n.name]) ?? []), [workflow]);
+  const { pointed, handlers } = useFocusTracking();
 
-  // Measure container width so lane x-positions can be fractions of it.
+  // Measure the container, so that the map is as wide as the screen.
   const regionRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -116,6 +118,46 @@ export function WorkflowMap({
     return () => ro.disconnect();
   }, []);
 
+  // As wide as the screen, but never so small that names cannot be read: then the map scrolls sideways.
+  const scale = layout !== undefined && layout.width > 0 && width > 0 ? Math.min(MAX_SCALE, Math.max(width / layout.width, MIN_SCALE)) : 1;
+  /*
+   * Opens at the first step. After that the point in the middle of the screen stays there: when
+   * failure routes come or go, and when the screen is turned. That point is kept in map
+   * coordinates, because the browser cuts the scroll position before a new size can be read.
+   */
+  const shown = useRef<{ id: string; layout: RoutedLayout; width: number; middle: RoutedPoint; left: number; top: number; moved: boolean }>(undefined);
+  const middleOf = useCallback(
+    (el: HTMLElement, map: RoutedLayout): RoutedPoint => ({
+      x: (el.scrollLeft + width / 2 - Math.max(0, (width - map.width * scale) / 2)) / scale,
+      y: (el.scrollTop + el.clientHeight / 2) / scale,
+    }),
+    [width, scale],
+  );
+  useLayoutEffect(() => {
+    const el = wrapRef.current;
+    const last = shown.current;
+    if (el === null || workflow === undefined || layout === undefined || width === 0) return;
+    if (last?.layout === layout && last.width === width) return;
+    const same = last?.id === workflow.id;
+    if (same && (last.moved || last.width === width)) {
+      const shift = shiftAt(last.middle, last.layout, layout);
+      el.scrollLeft = (last.middle.x + shift.x) * scale + Math.max(0, (width - layout.width * scale) / 2) - width / 2;
+      el.scrollTop = (last.middle.y + shift.y) * scale - el.clientHeight / 2;
+    } else {
+      const entry = entryStep(workflow, layout);
+      el.scrollLeft = entry !== undefined ? (entry.x + entry.width / 2) * scale - width / 2 : 0;
+      el.scrollTop = entry !== undefined ? Math.max(0, entry.y - 60) * scale : 0;
+    }
+    shown.current = { id: workflow.id, layout, width, middle: middleOf(el, layout), left: el.scrollLeft, top: el.scrollTop, moved: same && last.moved };
+  }, [workflow, layout, width, scale, middleOf]);
+  const handleScroll = useCallback(() => {
+    const el = wrapRef.current;
+    const at = shown.current;
+    if (el === null || at === undefined || at.layout !== layout || at.width !== width) return;
+    if (Math.abs(el.scrollLeft - at.left) <= 1 && Math.abs(el.scrollTop - at.top) <= 1) return;
+    shown.current = { ...at, middle: middleOf(el, at.layout), left: el.scrollLeft, top: el.scrollTop, moved: true };
+  }, [layout, width, middleOf]);
+
   const selectedNode = useMemo<WorkflowNode | undefined>(() => {
     if (!stepId || !workflow) return undefined;
     return workflow.nodes.find((n) => n.id === stepId);
@@ -123,7 +165,7 @@ export function WorkflowMap({
 
   // Key the open transition popup by stable (workflowId, from, to) identity so
   // reordering edges never drops the popup or loses focus restoration.
-  const [selectedRoute, setSelectedRoute] = useState<SelectedRoutePair | null>(null);
+  const [selectedRoute, setSelectedRoute] = useState<SelectedRoute | null>(null);
   const originFocusRef = useRef<FocusOrigin | null>(null);
   const activeWorkflowId = workflow?.id;
 
@@ -142,11 +184,11 @@ export function WorkflowMap({
     if (
       selectedRoute !== null &&
       selectedRoute.workflowId === activeWorkflowId &&
-      !layout.rails.some((r) => r.from === selectedRoute.from && r.to === selectedRoute.to)
+      !routes.some((r) => sameRoute(r, selectedRoute))
     ) {
       setSelectedRoute(null);
     }
-  }, [selectedRoute, activeWorkflowId, layout.rails]);
+  }, [selectedRoute, activeWorkflowId, routes]);
 
   const resolveOriginFocus = useCallback((): Element | null => {
     const origin = originFocusRef.current;
@@ -155,15 +197,11 @@ export function WorkflowMap({
       return region;
     }
     if (origin.kind === 'route') {
-      const key = routeIdentityKey(origin.workflowId, origin.from, origin.to);
-      if (
-        origin.element !== null &&
-        origin.element.isConnected &&
-        origin.element.getAttribute('data-route-key') === key
-      ) {
-        return origin.element;
-      }
-      return findByAttr(region, 'data-route-key', key) ?? region;
+      // A route that is gone may still be on the screen until the new map is ready.
+      if (!routesRef.current.some((r) => sameRoute(r, origin.route))) return region;
+      const key = routeKey(origin.route);
+      if (origin.element !== null && origin.element.isConnected && origin.element.getAttribute('data-route') === key) return origin.element;
+      return findByAttr(region, 'data-route', key) ?? region;
     }
     const key = stepIdentityKey(origin.workflowId, origin.stepId);
     if (
@@ -193,20 +231,19 @@ export function WorkflowMap({
   );
   const handleClose = useCallback(() => onStepChange?.(null), [onStepChange]);
   const handleRailOpen = useCallback(
-    (from: string, to: string, triggerEl?: Element | null) => {
+    ({ from, to, marker }: RouteRef, triggerEl?: Element | null) => {
       if (activeWorkflowId === undefined) return;
       onStepChange?.(null); // close any open step panel
       originFocusRef.current = {
         kind: 'route',
         workflowId: activeWorkflowId,
-        from,
-        to,
+        route: { from, to, marker },
         element: triggerEl ?? null,
       };
       setSelectedRoute((cur) =>
-        cur !== null && cur.workflowId === activeWorkflowId && cur.from === from && cur.to === to
+        cur !== null && cur.workflowId === activeWorkflowId && sameRoute(cur, { from, to, marker })
           ? null
-          : { workflowId: activeWorkflowId, from, to },
+          : { workflowId: activeWorkflowId, from, to, marker },
       );
     },
     [activeWorkflowId, onStepChange],
@@ -228,9 +265,9 @@ export function WorkflowMap({
   if (!workflow) {
     return <div className="twv-empty">No workflow metadata available.</div>;
   }
-  if (layout.stations.length === 0) {
+  if (workflow.nodes.length === 0) {
     return (
-      <div className="twv-map-root">
+      <div className="twv-map-root" data-theme={theme}>
         <div className="twv-empty">
           No diagram metadata for this workflow — its graph could not be parsed.
         </div>
@@ -238,14 +275,23 @@ export function WorkflowMap({
     );
   }
 
-  const geom = computeGeometry(layout, width);
+  const map: RoutedLayout = layout ?? { key: '', width: 0, height: 0, nodes: [], edges: [] };
+  const left = Math.max(0, (width - map.width * scale) / 2);
+  const stepById = new Map(workflow.nodes.map((n) => [n.id, n]));
   const kindsPresent = new Set(workflow.nodes.map((n) => n.kind));
-  const selectedRail =
+  const selected =
     selectedRoute !== null && selectedRoute.workflowId === workflow.id
-      ? geom.railPaths.find(
-          (rp) => rp.from === selectedRoute.from && rp.to === selectedRoute.to,
-        )
+      ? routes.find((r) => sameRoute(r, selectedRoute))
       : undefined;
+  const focus: Focus | undefined =
+    pointed ??
+    (selected !== undefined ? { from: selected.from, to: selected.to, marker: selected.marker } : map.nodes.some((n) => n.id === stepId) ? { step: stepId! } : undefined);
+  const hot = focus !== undefined ? hotSteps(focus, routes) : new Set<string>();
+  const describe = (from: string, to: string, label: string | undefined, count: number): string => {
+    const way = `from ${names.get(from) ?? from} to ${names.get(to) ?? to}`;
+    if (count > 1) return `Routes ${way}: ${count}`;
+    return label !== undefined && label !== '' ? `Route ${way}: ${label}` : `Route ${way}`;
+  };
 
   return (
     <div
@@ -254,156 +300,136 @@ export function WorkflowMap({
       role="region"
       aria-label={`Workflow map: ${workflow.name}`}
       tabIndex={-1}
+      data-theme={theme}
     >
       {workflow.note !== undefined && workflow.note !== '' && (
         <div className="twv-notice" role="note">
           {workflow.note}
         </div>
       )}
-      <div className="twv-map-scroll" ref={wrapRef}>
+      <div className="twv-map-scroll" ref={wrapRef} onScroll={handleScroll}>
+        {layout === undefined && (
+          <div className="twv-wait" role="status">
+            {failed ? 'The map could not be drawn. Reload the page to try again.' : 'Drawing the map…'}
+          </div>
+        )}
         <div
           className="twv-map-canvas"
-          style={{ height: geom.totalHeight }}
+          dir="ltr"
+          data-dim={focus !== undefined ? 'true' : undefined}
+          style={{ width: Math.max(map.width * scale, width), height: map.height * scale }}
+          {...handlers}
         >
-          {/* Rails (SVG overlay, behind stations — interactive hit paths remain accessible) */}
-          <svg
-            className="twv-map-rails"
-            width={width || '100%'}
-            height={geom.totalHeight}
-            viewBox={`0 0 ${width || 1} ${geom.totalHeight}`}
-            preserveAspectRatio="none"
-            role="group"
-            aria-label="Workflow routes"
-          >
-            <defs aria-hidden="true">
-              {/* Direction arrowhead — inherits each rail's stroke colour. */}
-              <marker
-                id="twv-rail-arrow"
-                viewBox="0 0 10 10"
-                refX="8.5"
-                refY="5"
-                markerWidth="7"
-                markerHeight="7"
-                markerUnits="userSpaceOnUse"
-                orient="auto"
-              >
-                <path d="M0.5 0.5 L9 5 L0.5 9.5 z" fill="context-stroke" />
-              </marker>
-            </defs>
-            {geom.railPaths.map((rp) => (
-              <g key={rp.id} className="twv-rail">
-                {/* visible rail — decorative; clicks & keyboard focus are handled by the hit path */}
-                <path
-                  className="twv-rail-line"
-                  d={rp.d}
-                  fill="none"
-                  stroke={rp.color}
-                  strokeWidth={rp.isBackEdge ? 2 : 3}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeDasharray={rp.isBackEdge ? '6 5' : undefined}
-                  opacity={rp.isBackEdge ? 0.85 : 0.95}
-                  markerEnd="url(#twv-rail-arrow)"
-                  aria-hidden="true"
-                />
-                {/* wide invisible hit area — reachable with Tab, opens with Click / Enter / Space */}
-                <path
-                  className="twv-rail-hit"
-                  d={rp.hitD}
-                  fill={rp.hitFill}
-                  role="button"
-                  tabIndex={0}
-                  aria-haspopup="dialog"
-                  aria-label={rp.ariaLabel}
-                  data-route-key={routeIdentityKey(workflow.id, rp.from, rp.to)}
-                  data-selected={
-                    selectedRoute !== null &&
-                    selectedRoute.workflowId === workflow.id &&
-                    selectedRoute.from === rp.from &&
-                    selectedRoute.to === rp.to
-                      ? 'true'
-                      : 'false'
-                  }
-                  onClick={(e) => handleRailOpen(rp.from, rp.to, e.currentTarget)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleRailOpen(rp.from, rp.to, e.currentTarget);
-                    }
+          <div className="twv-map-plane" style={{ width: map.width, height: map.height, transform: `translate(${left}px, 0) scale(${scale})` }}>
+            <svg className="twv-map-rails" width={map.width} height={map.height} viewBox={`0 0 ${map.width} ${map.height}`} role="group" aria-label="Workflow routes">
+              {map.edges.map((route) => {
+                const d = roundedPath(route.points, 6);
+                const isHot = focus !== undefined && touchesRoute(focus, { from: route.from, to: route.to });
+                const state = { 'data-back': route.back ? 'true' : undefined, 'data-main': route.main ? 'true' : undefined, 'data-hot': isHot ? 'true' : undefined };
+                const name = describe(route.from, route.to, route.label, route.routes?.length ?? 1);
+                return (
+                  <g key={`${route.from}\u0000${route.to}`} className="twv-rail">
+                    <path className="twv-line" d={d} aria-hidden="true" {...state} />
+                    <path className="twv-line-tip" d={arrowTip(route.points)} aria-hidden="true" {...state} />
+                    {/* wide invisible hit area — reachable with Tab, opens with Click / Enter / Space */}
+                    <path
+                      className="twv-rail-hit"
+                      d={d}
+                      fill="none"
+                      role="button"
+                      tabIndex={0}
+                      aria-haspopup="dialog"
+                      aria-label={name}
+                      data-route={routeKey({ from: route.from, to: route.to })}
+                      onClick={(e) => handleRailOpen({ from: route.from, to: route.to }, e.currentTarget)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleRailOpen({ from: route.from, to: route.to }, e.currentTarget);
+                        }
+                      }}
+                    >
+                      <title>{name}</title>
+                    </path>
+                  </g>
+                );
+              })}
+            </svg>
+
+            {/* Labels are decorative; screen readers read the name of the line. */}
+            {map.edges.map((route) =>
+              route.labelBox === undefined ? null : (
+                <span
+                  key={route.id}
+                  className="twv-line-label"
+                  data-route={routeKey({ from: route.from, to: route.to })}
+                  data-back={route.back ? 'true' : undefined}
+                  data-hot={focus !== undefined && touchesRoute(focus, { from: route.from, to: route.to }) ? 'true' : undefined}
+                  style={{
+                    transform: `translate(${route.labelBox.x}px, ${route.labelBox.y}px)`,
+                    width: route.labelBox.width,
+                    height: route.labelBox.height,
                   }}
+                  aria-hidden="true"
+                  title={route.label}
+                  onClick={() => handleRailOpen({ from: route.from, to: route.to })}
                 >
-                  <title>{rp.title}</title>
-                </path>
-              </g>
-            ))}
-          </svg>
-
-          {/* Rail labels (HTML, decorative visual summary — screen readers read the route button) */}
-          {geom.railLabels.map((rl) => (
-            <span
-              key={rl.id}
-              className="twv-map-rail-label"
-              style={{ left: rl.x, top: rl.y }}
-              aria-hidden="true"
-              onClick={() => handleRailOpen(rl.from, rl.to)}
-            >
-              {rl.label}
-            </span>
-          ))}
-
-          {/* Stations */}
-          {geom.stations.map((s) => {
-            const k = kindOf(s.node.kind);
-            const isSub =
-              s.node.kind === 'dispatch-subworkflow' || Boolean(s.node.subWorkflowId);
-            const isApi = s.node.kind === 'api-call' || Boolean(s.node.api);
-            return (
-              <button
-                type="button"
-                key={s.node.id}
-                className="twv-station"
-                data-step-key={stepIdentityKey(workflow.id, s.node.id)}
-                data-kind={s.node.kind}
-                data-selected={s.node.id === stepId ? 'true' : 'false'}
-                data-sub={isSub ? 'true' : 'false'}
-                data-compact={s.width < 108 ? 'true' : 'false'}
-                style={{
-                  left: s.x,
-                  top: s.y,
-                  width: s.width,
-                  '--twv-accent': k.color,
-                  '--twv-bg': k.bg,
-                } as React.CSSProperties}
-                onClick={(e) => handleStationClick(s.node.id, e.currentTarget)}
-                aria-label={`${s.node.name} (${k.label})`}
-                title={s.node.name}
-              >
-                <span className="twv-station-dot" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" d={k.icon} />
-                  </svg>
+                  <span dir="auto">{route.labelText}</span>
                 </span>
-                <span className="twv-station-label">{s.node.name}</span>
-                {isSub && s.node.subWorkflowResolves && (
-                  <span className="twv-station-badge" aria-hidden="true">↳</span>
-                )}
-                {isApi && !isSub && (
-                  <span className="twv-station-badge twv-station-badge-api" aria-hidden="true">∞</span>
-                )}
-              </button>
-            );
-          })}
+              ),
+            )}
+
+            {map.nodes.map((box) => {
+              const node = stepById.get(box.id);
+              if (node === undefined) return null;
+              const k = kindOf(node.kind);
+              return (
+                <div
+                  key={box.id}
+                  className="twv-station-box"
+                  data-hot={hot.has(box.id) ? 'true' : undefined}
+                  style={{ left: box.x, top: box.y, width: box.width, height: box.height, '--twv-accent': k.color } as React.CSSProperties}
+                >
+                  <button
+                    type="button"
+                    className="twv-station"
+                    data-step-key={stepIdentityKey(workflow.id, box.id)}
+                    data-kind={node.kind}
+                    data-selected={box.id === stepId ? 'true' : 'false'}
+                    data-sub={node.kind === 'dispatch-subworkflow' || Boolean(node.subWorkflowId) ? 'true' : 'false'}
+                    onClick={(e) => handleStationClick(box.id, e.currentTarget)}
+                    aria-label={`${node.name} (${k.label})`}
+                    title={node.name}
+                  >
+                    <span className="twv-station-label" dir="auto">
+                      {box.lines.map((line, i) => (
+                        <span key={i}>{line}</span>
+                      ))}
+                    </span>
+                  </button>
+                  <RouteMarkers box={box} names={names} onOpen={handleRailOpen} />
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Legend (static, top of the immersive page) */}
-      <div className="twv-map-legend" aria-label="Station kinds">
+      <div className="twv-map-legend">
+        {canHide && (
+          <label className="twv-switch">
+            <input type="checkbox" checked={showFailures} onChange={(e) => setShowFailures(e.target.checked)} />
+            Show failure and stop routes
+          </label>
+        )}
         {KIND_ORDER.filter((k) => kindsPresent.has(k)).map((k) => (
           <span key={k} className="twv-legend-item">
             <span className="twv-legend-dot" style={{ background: KIND_DESCRIPTORS[k].color }} />
             {KIND_DESCRIPTORS[k].label}
           </span>
         ))}
+        {map.edges.some((e) => e.back) && <BackLegend />}
+        {width > 0 && map.width * scale > width + 1 && <span className="twv-hint">Wider than the screen: swipe to see the rest</span>}
       </div>
 
       {selectedNode && (
@@ -417,13 +443,13 @@ export function WorkflowMap({
         />
       )}
 
-      {selectedRail && !selectedNode && (
+      {selected && !selectedNode && (
         <LinkDetailPopup
-          source={{ id: selectedRail.from, name: selectedRail.fromName }}
-          target={{ id: selectedRail.to, name: selectedRail.toName }}
-          trigger={selectedRail.trigger}
-          routes={selectedRail.routes}
-          color={selectedRail.color}
+          source={{ id: selected.from, name: names.get(selected.from) ?? selected.from }}
+          target={{ id: selected.to, name: names.get(selected.to) ?? selected.to }}
+          trigger={selected.label}
+          routes={selected.routes}
+          color="#71717a"
           onClose={handleLinkClose}
           onGoToStep={handleGoToStep}
           resolveReturnFocus={resolveOriginFocus}
@@ -434,229 +460,8 @@ export function WorkflowMap({
   );
 }
 
+/** Below this, names in the boxes cannot be read on a phone. */
+const MIN_SCALE = 0.85;
+const MAX_SCALE = 1.35;
+
 export default WorkflowMap;
-
-// ---------------------------------------------------------------------------
-// Geometry: turn the abstract (row, lane) layout into pixel positions.
-// Lanes are fractions of the measured container width (→ no horizontal scroll,
-// fits any viewport). Rows have a fixed vertical pitch (→ scroll down).
-// ---------------------------------------------------------------------------
-
-interface StationGeom {
-  node: WorkflowNode;
-  x: number;
-  y: number;
-  width: number;
-  cx: number; // centre x of the station dot (for rails)
-  cy: number; // centre y
-}
-interface RailPath {
-  id: string;
-  d: string;
-  hitD: string;
-  hitFill: 'none' | 'transparent';
-  color: string;
-  isBackEdge: boolean;
-  /** Source node id of the transition. */
-  from: string;
-  /** Destination node id of the transition. */
-  to: string;
-  /** Source step display name. */
-  fromName: string;
-  /** Target step display name. */
-  toName: string;
-  /** Trigger / branch condition, when the edge is conditional. */
-  trigger?: string;
-  /** Every individual route record when multiple parallel routes share this rail. */
-  routes?: readonly GroupedRoute[];
-  /** Accessible button label for keyboard and screen reader users. */
-  ariaLabel: string;
-  /** Hover tooltip, e.g. "Validate → Gather Context  ·  when: Valid". */
-  title: string;
-}
-interface RailLabel {
-  id: string;
-  from: string;
-  to: string;
-  label: string;
-  x: number;
-  y: number;
-}
-interface Geometry {
-  stations: StationGeom[];
-  railPaths: RailPath[];
-  railLabels: RailLabel[];
-  totalHeight: number;
-}
-
-/** Subway-line palette (small, distinct). Rails pick a colour by lane index. */
-const LINE_COLORS = [
-  '#60a5fa', // blue
-  '#f472b6', // pink
-  '#34d399', // green
-  '#fbbf24', // amber
-  '#a78bfa', // violet
-  '#22d3ee', // cyan
-  '#fb923c', // orange
-  '#4ade80', // lime
-  '#e879f9', // fuchsia
-  '#f87171', // red
-];
-
-const ROW_PITCH = 92; // vertical px between row centres
-const TOP_PAD = 36;
-const SIDE_PAD = 14;
-const STATION_H = 56;
-const CORNER = 12; // rounded-corner radius for rails
-
-function computeGeometry(layout: MapLayout, width: number): Geometry {
-  const w = width || 360;
-  const lanes = Math.max(1, layout.laneCount);
-  const inner = Math.max(120, w - SIDE_PAD * 2);
-  const lanePitch = inner / lanes;
-  // Station width tracks the lane pitch, with a floor so labels stay legible.
-  // For very wide fan-outs the floor would push cards past the lane centres;
-  // clamp the floor to the pitch so a station never exceeds its lane (→ no
-  // edge clipping / no horizontal scroll regardless of lane count).
-  const minW = Math.min(64, lanePitch);
-  const stationW = Math.min(168, Math.max(minW, lanePitch - 8));
-
-  const laneCenterX = (lane: number): number =>
-    SIDE_PAD + lanePitch * (lane + 0.5);
-  const rowCenterY = (row: number): number => TOP_PAD + row * ROW_PITCH;
-
-  const stations: StationGeom[] = layout.stations.map((s) => {
-    const cx = laneCenterX(s.lane);
-    const cy = rowCenterY(s.row);
-    return {
-      node: s.node,
-      x: cx - stationW / 2,
-      y: cy - STATION_H / 2,
-      width: stationW,
-      cx,
-      cy,
-    };
-  });
-  const byId = new Map(stations.map((s) => [s.node.id, s]));
-
-  const railPaths: RailPath[] = [];
-  const railLabels: RailLabel[] = [];
-  for (const rail of layout.rails) {
-    const a = byId.get(rail.from);
-    const b = byId.get(rail.to);
-    if (!a || !b) continue;
-    const color = LINE_COLORS[rail.line % LINE_COLORS.length]!;
-    const { d, hitD, hitFill, labelX, labelY } = orthogonalPath(a, b, rail.isBackEdge, w);
-    // Link info: always name the source AND target step; surface the trigger
-    // (branch condition / event) only when it adds information — a trigger that
-    // just repeats the target step name is noise, so drop it.
-    const routes =
-      rail.routes !== undefined && rail.routes.length > 1 ? rail.routes : undefined;
-    const trigger =
-      rail.label !== undefined &&
-      rail.label !== '' &&
-      (routes !== undefined || rail.label !== b.node.name)
-        ? rail.label
-        : undefined;
-    const ariaLabel =
-      routes !== undefined
-        ? `Routes from ${a.node.name} to ${b.node.name}: ${routes.length}`
-        : trigger !== undefined
-          ? `Route from ${a.node.name} to ${b.node.name}: ${trigger}`
-          : `Route from ${a.node.name} to ${b.node.name}`;
-    const routeSummaryText =
-      routes !== undefined
-        ? routes.map((r) => (r.label !== undefined && r.label !== '' ? r.label : 'Unconditional')).join(', ')
-        : undefined;
-    railPaths.push({
-      id: rail.id,
-      d,
-      hitD,
-      hitFill,
-      color,
-      isBackEdge: rail.isBackEdge,
-      from: rail.from,
-      to: rail.to,
-      fromName: a.node.name,
-      toName: b.node.name,
-      ...(trigger !== undefined ? { trigger } : {}),
-      ...(routes !== undefined ? { routes } : {}),
-      ariaLabel,
-      title:
-        routeSummaryText !== undefined
-          ? `${a.node.name} → ${b.node.name}  ·  ${routes!.length} routes (${routeSummaryText})`
-          : trigger !== undefined
-            ? `${a.node.name} → ${b.node.name}  ·  when: ${trigger}`
-            : `${a.node.name} → ${b.node.name}`,
-    });
-    if (trigger) {
-      railLabels.push({ id: rail.id, from: rail.from, to: rail.to, label: trigger, x: labelX, y: labelY });
-    }
-  }
-
-  const maxRow = Math.max(0, ...layout.stations.map((s) => s.row));
-  const totalHeight = TOP_PAD + maxRow * ROW_PITCH + STATION_H / 2 + TOP_PAD;
-
-  return { stations, railPaths, railLabels, totalHeight };
-}
-
-/**
- * Build an orthogonal rail (vertical segments + a horizontal jog with rounded
- * 90° corners) from station `a`'s bottom to station `b`'s top. Same-lane edges
- * are straight verticals. Back-edges (loop-backs) bow out to the side so they
- * don't overlap the forward trunk.
- */
-function orthogonalPath(
-  a: StationGeom,
-  b: StationGeom,
-  isBackEdge: boolean,
-  maxX: number,
-): { d: string; hitD: string; hitFill: 'none' | 'transparent'; labelX: number; labelY: number } {
-  const startY = a.cy + STATION_H / 2;
-  const endY = b.cy - STATION_H / 2;
-
-  if (isBackEdge) {
-    // Loop-back (retry/return): exit the RIGHT EDGE of `a`, run vertically in a
-    // side gutter, and re-enter the RIGHT EDGE of `b`. Dashed styling + the
-    // arrowhead show the return direction. The gutter sits just outside the
-    // wider of the two cards and is clamped to the canvas so it never overflows.
-    const aRight = a.cx + a.width / 2;
-    const bRight = b.cx + b.width / 2;
-    const gutter = Math.min(maxX - 6, Math.max(aRight, bRight) + 22);
-    const ay = a.cy;
-    const by = b.cy;
-    const r = Math.min(CORNER, Math.abs(ay - by) / 2);
-    const up = ay > by ? -1 : 1; // vertical direction a → b
-    const d = [
-      `M ${aRight} ${ay}`,
-      `H ${gutter - r}`,
-      `Q ${gutter} ${ay} ${gutter} ${ay + up * r}`,
-      `V ${by - up * r}`,
-      `Q ${gutter} ${by} ${gutter - r} ${by}`,
-      `H ${bRight}`,
-    ].join(' ');
-    return { d, hitD: d, hitFill: 'none', labelX: Math.min(gutter + 4, maxX - 44), labelY: (ay + by) / 2 };
-  }
-
-  if (Math.abs(a.cx - b.cx) < 1) {
-    // Straight vertical: give the invisible hit path a real 16px-wide box so
-    // browsers, screen readers, and touch hit-testing never see a 0-width path.
-    const d = `M ${a.cx} ${startY} V ${endY}`;
-    const hitD = `M ${a.cx - 8} ${startY} H ${a.cx + 8} V ${endY} H ${a.cx - 8} Z`;
-    return { d, hitD, hitFill: 'transparent', labelX: a.cx + 8, labelY: (startY + endY) / 2 };
-  }
-
-  // Orthogonal: down to a mid-y, horizontal jog with rounded corners, then down.
-  const midY = (startY + endY) / 2;
-  const r = Math.min(CORNER, Math.abs(b.cx - a.cx) / 2, Math.abs(endY - startY) / 2);
-  const dir = b.cx > a.cx ? 1 : -1;
-  const d = [
-    `M ${a.cx} ${startY}`,
-    `V ${midY - r}`,
-    `Q ${a.cx} ${midY} ${a.cx + dir * r} ${midY}`,
-    `H ${b.cx - dir * r}`,
-    `Q ${b.cx} ${midY} ${b.cx} ${midY + r}`,
-    `V ${endY}`,
-  ].join(' ');
-  return { d, hitD: d, hitFill: 'none', labelX: (a.cx + b.cx) / 2, labelY: midY - 8 };
-}

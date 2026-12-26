@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { WorkflowDataset } from '@tamma/workflow-viewer';
 import { pageRoute, publicPages, wikiOf, wikis } from '../src/public-pages';
@@ -66,4 +66,7 @@ for (const workflow of dataset.workflows) {
 }
 dataset.workflowCount = dataset.workflows.length;
 dataset.inventoryCount = dataset.workflows.filter((w) => w.inInventory).length;
+// Map positions are computed here, so readers never download the layout library.
 writeFileSync(metadata, JSON.stringify(dataset));
+execFileSync(process.execPath, [join(root, 'packages/workflow-viewer/scripts/add-layouts.js'), metadata], { cwd: root });
+copyFileSync(join(root, 'packages/workflow-viewer/THIRD_PARTY_NOTICES.md'), join(site, 'public/third-party-notices.txt'));

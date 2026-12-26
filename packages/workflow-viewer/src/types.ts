@@ -9,6 +9,8 @@
  * fetches data.
  */
 
+import type { LayoutName, RoutedLayout } from './routedLayout';
+
 /** Node kinds. Each maps to a distinct color/icon in the viewer. */
 export type WorkflowNodeKind =
   | 'activity'
@@ -93,6 +95,12 @@ export interface WorkflowNode {
   api?: WorkflowApiDetail;
   /** Resolved backing source file/line (the "Code" tab). */
   code?: WorkflowCodeRef;
+  /** Stage this step belongs to (id in `WorkflowMetadata.stages`). */
+  stage?: string;
+  /** Special case inside the stage (id in `WorkflowStage.groups`); left out for the normal way. */
+  group?: string;
+  /** True for the shared step that every failed step goes to and comes back from. */
+  recovery?: boolean;
 }
 
 /** A directed edge between two nodes, optionally labelled by an outcome. */
@@ -101,6 +109,31 @@ export interface WorkflowEdge {
   to: string;
   /** Branch label (e.g. an outcome name) shown on the edge. */
   label?: string;
+  /** `stop`: a person ends the flow here. `resume`: a lost run goes on here. Left out for all others. */
+  kind?: 'stop' | 'resume';
+}
+
+/** Steps used only in a special case, shown under their own heading. */
+export interface WorkflowStageGroup {
+  id: string;
+  name: string;
+  /** Step these steps belong beside, e.g. the tool calls of one AI turn. */
+  beside?: string;
+}
+
+/** A stage of a workflow. The order of stages, and of steps in the file, is the reading order. */
+export interface WorkflowStage {
+  id: string;
+  name: string;
+  summary?: string;
+  groups?: WorkflowStageGroup[];
+}
+
+/** A few plain words for the way from one stage to another. */
+export interface WorkflowStageLink {
+  from: string;
+  to: string;
+  label: string;
 }
 
 /** A single workflow: its graph plus catalogue metadata. */
@@ -133,6 +166,12 @@ export interface WorkflowMetadata {
   nodes: WorkflowNode[];
   /** Graph edges. */
   edges: WorkflowEdge[];
+  /** Stages in reading order. */
+  stages?: WorkflowStage[];
+  /** Words for the ways between stages. */
+  stageLinks?: WorkflowStageLink[];
+  /** Map positions computed when the site was built (see `scripts/add-layouts.js`). */
+  layouts?: Partial<Record<LayoutName, RoutedLayout>>;
 }
 
 /** Top-level dataset: the full `workflows.json` shape. */
