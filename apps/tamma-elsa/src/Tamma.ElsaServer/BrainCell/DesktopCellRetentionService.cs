@@ -531,7 +531,7 @@ public sealed class DesktopCellRetentionService(
                 }
 
                 return await seatStore.DeleteInstancesByIdsAsync(
-                    ids, deleteClaimRows: true, deleteOwnerRows: true, effectiveCt, sp,
+                    ids, deleteOwnerRows: true, effectiveCt, sp,
                     preserveErasedOwners: true, seatBarrier: seatBarrier).ConfigureAwait(false);
             }
 

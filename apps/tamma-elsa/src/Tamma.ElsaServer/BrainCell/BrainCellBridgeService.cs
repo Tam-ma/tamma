@@ -544,6 +544,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // the run's current step instead of creating a second instance.
         try
         {
+        if (!_seatErasureStore.IsReady
+            || !await _seatErasureStore.VerifyTriggersEnabledAsync(ct).ConfigureAwait(false))
+        {
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
+        }
         if (await _seatErasureStore.IsSeatErasedAsync(
                 _options.Pool.ToWire(), request.Caller.TenantId, request.Caller.SeatId, ct).ConfigureAwait(false))
         {
@@ -737,7 +742,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // Only here: a child's offer is not for the client.
             if (flow.File is { } offering && BrainFlowSubflows.NextFlowsOf(offering) is { Count: > 0 } next)
                 properties[PropNextFlows] = JsonSerializer.Serialize(next.ToDictionary(n => n.Key, n => n.Value.ToString()));
-            var instanceId = Guid.NewGuid().ToString("N");
+            var instanceId = $"{SeatErasureKeys.BrainInstanceIdPrefix}{Guid.NewGuid():N}";
             await ReserveOwnerOrThrowAsync(
                 instanceId, instanceId, request.Caller.TenantId, request.Caller.SeatId, ct).ConfigureAwait(false);
             var client = await _runtime.CreateClientAsync(instanceId, ct).ConfigureAwait(false);
@@ -781,7 +786,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
         }
-        catch (Exception ex) when (SeatErasureErrors.IsSeatBusy(ex) || SeatErasureErrors.IsRetryableDbConflict(ex))
+        catch (Exception ex) when (SeatErasureErrors.IsSeatBusy(ex)
+            || SeatErasureErrors.IsRetryableDbConflict(ex)
+            || SeatErasureErrors.IsDbUnavailable(ex))
         {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         }
@@ -2201,7 +2208,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             instanceId = request.ElsaInstanceId
                          ?? (await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false))?.Id;
         }
-        catch (Exception ex) when (SeatErasureErrors.IsSeatBusy(ex) || SeatErasureErrors.IsRetryableDbConflict(ex))
+        catch (Exception ex) when (SeatErasureErrors.IsSeatBusy(ex)
+            || SeatErasureErrors.IsRetryableDbConflict(ex)
+            || SeatErasureErrors.IsDbUnavailable(ex))
         {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         }
@@ -3007,8 +3016,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// existing ids unchanged.
     /// </summary>
     private static string FanOutChildId(WorkflowState parent, DesktopStepDirective directive, int index)
-        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes($"{parent.Id}:{directive.BookmarkId}:fanout:{index}")))[..32].ToLowerInvariant();
+        => $"{SeatErasureKeys.BrainInstanceIdPrefix}{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{parent.Id}:{directive.BookmarkId}:fanout:{index}")))[..32].ToLowerInvariant()}";
 
     private async Task<BrainCellResult<InternalCellDirectiveResponse>> SpawnAsync(
         IWorkflowClient parent, WorkflowState parentState, DesktopStepDirective directive, CancellationToken ct)
@@ -3234,8 +3243,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// asking again after a crash finds the same child, and coming back to the stage makes a new one.
     /// </summary>
     private static string SubFlowChildId(WorkflowState parent, DesktopStepDirective directive, DesktopChildRequest child)
-        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes($"{parent.Id}:{directive.BookmarkId}{(child.Target is { } n ? $":{n}" : "")}")))[..32].ToLowerInvariant();
+        => $"{SeatErasureKeys.BrainInstanceIdPrefix}{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{parent.Id}:{directive.BookmarkId}{(child.Target is { } n ? $":{n}" : "")}")))[..32].ToLowerInvariant()}";
 
     private static string? TargetIdOf(DesktopChildRequest child) => child.Target is { } n ? CatalogTargets.IdOf(n) : null;
 
@@ -4283,13 +4292,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
 
         // Same 404 for "missing" and "someone else's": an instance id discloses nothing.
-        // Note: pre-#588 instances did not stamp PropSeat; allow empty ownerSeat only for
-        // backward compatibility with in-flight instances started before this upgrade (all new
-        // runs stamp PropSeat at StartAsync and enforce exact seat equality).
         var ownerSeat = PropString(state, PropSeat);
         if (!string.Equals(PropString(state, PropTenant), tenantId, StringComparison.Ordinal)
             || !string.Equals(PropString(state, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal)
-            || (!string.IsNullOrEmpty(ownerSeat) && !string.Equals(ownerSeat, seatId, StringComparison.Ordinal)))
+            || string.IsNullOrEmpty(ownerSeat)
+            || !string.Equals(ownerSeat, seatId, StringComparison.Ordinal))
             return (null, null, (404, "unknown_instance"));
 
         return (client, state, null);

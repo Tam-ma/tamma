@@ -108,8 +108,7 @@ public class BackgroundActorRegistrationSweepTests
             // 2026-12-15 (review of #758) — re-queues saved document decisions after a restart,
             // registered in Tamma.ElsaServer/Program.cs on every engine.
             BackgroundActor.EarlyDocumentDecisionSweep,
-            // 2026-12-26 — post-retention seat erasure cleanup and startup owner check,
-            // registered in Tamma.ElsaServer/Program.cs in every enabled cell.
+            // Register scheduled seat-erasure maintenance.
             BackgroundActor.BrainCellSeatErasureMaintenanceService,
         };
 

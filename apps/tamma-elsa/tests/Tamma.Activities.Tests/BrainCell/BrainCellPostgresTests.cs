@@ -114,7 +114,8 @@ public class BrainCellPostgresTests
         bool resumeUnclaimed = false,
         bool recordEffects = false,
         int? maxLockPoolSize = null,
-        bool installSeatSchema = true)
+        bool installSeatSchema = true,
+        Action<Elsa.Features.Services.IModule>? customizeElsa = null)
     {
         IServiceCollection services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
@@ -189,9 +190,11 @@ public class BrainCellPostgresTests
             elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
             elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
             elsa.UseWorkflows(w => w.UseTammaEventPersistence());
+            customizeElsa?.Invoke(elsa);
         });
 
         services.AddSingleFireScheduler();
+        services.AddErasedRunSkippingWorkflowResumer();
 
         var runtimeDesc = services.Last(d => d.ServiceType == typeof(IWorkflowRuntime));
         services.Remove(runtimeDesc);

@@ -227,7 +227,7 @@ public class ActionWirePinTests
             "early-document-decision-sweep",
             // 2026-12-22 — reads the signed prompt store.
             "published-prompt-refresher",
-            // 2026-12-26 — post-retention seat erasure cleanup and startup owner check.
+            // Register scheduled seat-erasure maintenance.
             "brain-cell-seat-erasure-maintenance-service");
     }
 

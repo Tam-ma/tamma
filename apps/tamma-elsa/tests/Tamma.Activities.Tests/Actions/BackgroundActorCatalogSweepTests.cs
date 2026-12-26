@@ -116,7 +116,7 @@ public class BackgroundActorCatalogSweepTests
         // 39 → 40 (2026-12-15, review of #758: + EarlyDocumentDecisionSweep (Tamma.ElsaServer.Handlers), re-queues saved document decisions after a restart — every engine.)
         // 40 → 41 (2026-12-22: + PublishedPromptRefresher (Tamma.Api), reads the signed prompt store.)
         // 41 → 40 (2026-12-22: - AgentSeeder (Tamma.ElsaServer), prompts live in the prompt store.)
-        // 40 → 41 (2026-12-26: + BrainCellSeatErasureMaintenanceService (Tamma.ElsaServer.BrainCell), post-retention cleanup for erased seats and startup owner check — every enabled cell.)
+        // Register scheduled seat-erasure maintenance.
         HostedServiceTypes().Should().HaveCount(41);
     }
 }

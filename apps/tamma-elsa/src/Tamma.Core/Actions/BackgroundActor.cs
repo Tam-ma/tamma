@@ -228,9 +228,7 @@ public enum BackgroundActor
     /// checks the signed prompt store on an interval and keeps its last good set in Postgres.</summary>
     [Wire("published-prompt-refresher")] PublishedPromptRefresher,
 
-    /// <summary><c>Tamma.ElsaServer.BrainCell.BrainCellSeatErasureMaintenanceService</c> — 2026-12-26:
-    /// every enabled cell. Verifies owner rows at startup, runs the post-retention second pass for
-    /// erased seats, and prunes expired erasure marks.</summary>
+    /// <summary>Runs the scheduled second cleanup pass and expires completed marks.</summary>
     [Wire("brain-cell-seat-erasure-maintenance-service")] BrainCellSeatErasureMaintenanceService,
 }
 

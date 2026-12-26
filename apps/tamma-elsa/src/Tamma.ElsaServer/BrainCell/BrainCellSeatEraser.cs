@@ -16,10 +16,10 @@ public sealed class BrainCellSeatEraser(
     public const string BusyError = "seat_busy";
     public const int BatchSize = 500;
 
-    /// <summary>Lifetime of the hashed erasure mark (65 min, renewed on repeated erase).</summary>
+    /// <summary>Start exclusion interval.</summary>
     public static readonly TimeSpan SeatEraseGrace = TimeSpan.FromMinutes(65);
 
-    /// <summary>Retention of erased owner rows after the last erase of a seat before the second pass removes them (24 h).</summary>
+    /// <summary>Delay before the second cleanup pass.</summary>
     public static readonly TimeSpan ErasedOwnerRetention = TimeSpan.FromHours(24);
 
     /// <summary>Single request deadline covering all lock waits and database work (fits inside the gateway's 15 s).</summary>
@@ -79,7 +79,7 @@ public sealed class BrainCellSeatEraser(
             {
                 var bmIds = new List<string>();
                 deleted += await seatStore.DeleteInstancesByIdsAsync(
-                    batch, deleteClaimRows: true, deleteOwnerRows: false, deadlineCt, sp,
+                    batch, deleteOwnerRows: false, deadlineCt, sp,
                     preserveErasedOwners: false, deletedBookmarkIds: bmIds).ConfigureAwait(false);
                 batchBookmarks.Add((batch, bmIds));
             }
@@ -91,7 +91,15 @@ public sealed class BrainCellSeatEraser(
                     return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
             }
 
-            // (f) Clear tenant and seat ids on erased owner rows (keep instance_id, seat_hash, erased_at for 24 h).
+            // Verify no prefixed instance or claim lacks an owner row.
+            var unowned = await seatStore.CountUnownedBrainRowsAsync(BatchSize, deadlineCt, sp).ConfigureAwait(false);
+            if (unowned > 0)
+            {
+                logger.LogWarning("Seat erase stopped: {Count} prefixed run row(s) lack an owner record.", unowned);
+                return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+            }
+
+            // Complete first-pass cleanup.
             foreach (var batch in instanceIds.Chunk(BatchSize))
                 await seatStore.ClearErasedOwnerIdentifiersAsync(batch, deadlineCt).ConfigureAwait(false);
 
@@ -114,10 +122,7 @@ public sealed class BrainCellSeatEraser(
     }
 }
 
-/// <summary>
-/// Scheduled background cleanup for enabled Brain cells: removes aged erased owner rows for this
-/// pool and prunes expired erasure marks.
-/// </summary>
+/// <summary>Complete first-pass cleanup.</summary>
 public sealed class BrainCellSeatErasureMaintenanceService(
     IServiceScopeFactory scopeFactory,
     BrainCellOptions options,
@@ -162,11 +167,7 @@ public sealed class BrainCellSeatErasureMaintenanceService(
         catch (OperationCanceledException) { return false; }
     }
 
-    /// <summary>
-    /// Removes erased owner rows of this pool whose <c>erased_at</c> is at least 24 hours old
-    /// after deleting all per-instance tables by id once more in the same transaction, then prunes
-    /// expired erasure marks.
-    /// </summary>
+    /// <summary>Run scheduled cleanup and expire completed marks.</summary>
     public async Task<int> RunSecondPassOnceAsync(CancellationToken ct)
     {
         if (!AppliesTo(options)) return 0;

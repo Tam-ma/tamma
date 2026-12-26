@@ -1,15 +1,23 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Elsa.Common.Models;
+using Elsa.Extensions;
+using Elsa.Features.Services;
 using Elsa.Scheduling;
+using Elsa.Scheduling.Activities;
 using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Tasks;
+using Elsa.Workflows;
+using Elsa.Workflows.Activities;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Models;
+using Elsa.Workflows.Options;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
+using Elsa.Workflows.Runtime.Messages;
 using FluentAssertions;
 using Medallion.Threading;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -154,15 +162,17 @@ public class SeatErasurePostgresTests
     private static async Task InstallHoldTriggerAsync(
         string connStr, string table, string triggerEvent, string matchColumn, string matchValue, long gateKey)
     {
+        var isDelete = triggerEvent.Equals("DELETE", StringComparison.OrdinalIgnoreCase);
+        var rowRef = isDelete ? "OLD" : "NEW";
         await using var conn = new NpgsqlConnection(connStr);
         await conn.OpenAsync();
         await BrainCellPostgresTests.ExecAsync(conn, $"""
             CREATE OR REPLACE FUNCTION "Elsa".tamma_test_hold_write() RETURNS trigger AS $$
             BEGIN
-                IF NEW."{matchColumn}" = '{matchValue.Replace("'", "''")}' THEN
+                IF {rowRef}."{matchColumn}" = '{matchValue.Replace("'", "''")}' THEN
                     PERFORM pg_advisory_xact_lock({gateKey});
                 END IF;
-                RETURN NEW;
+                RETURN {rowRef};
             END;
             $$ LANGUAGE plpgsql;
 
@@ -228,8 +238,9 @@ public class SeatErasurePostgresTests
 
     private static async Task<string> SeedBookmarkTemplateJsonAsync(IServiceProvider sp, string connStr, string templateId = "tpl-bm-seed")
     {
+        const string tplInstId = "tbr-tpl-inst";
         var seatStore = sp.GetRequiredService<ISeatErasureStore>();
-        await seatStore.ReserveOwnerAsync("tpl-inst", "tpl-inst", CellPool.Desktop.ToWire(), "tpl-tenant", "tpl-seat", TimeSpan.FromSeconds(5), default);
+        await seatStore.ReserveOwnerAsync(tplInstId, tplInstId, CellPool.Desktop.ToWire(), "tpl-tenant", "tpl-seat", TimeSpan.FromSeconds(5), default);
         try
         {
             using (var scope = sp.CreateScope())
@@ -239,7 +250,7 @@ public class SeatErasurePostgresTests
                     Id = templateId,
                     Name = "Test",
                     Hash = "h",
-                    WorkflowInstanceId = "tpl-inst",
+                    WorkflowInstanceId = tplInstId,
                     CreatedAt = DateTimeOffset.UtcNow,
                 }, default);
             }
@@ -255,7 +266,7 @@ public class SeatErasurePostgresTests
             await using var conn = new NpgsqlConnection(connStr);
             await conn.OpenAsync();
             await BrainCellPostgresTests.ExecAsync(conn,
-                $"""DELETE FROM "Elsa"."{PostgresSeatErasureStore.OwnersTableName}" WHERE instance_id = 'tpl-inst';""");
+                $"""DELETE FROM "Elsa"."{PostgresSeatErasureStore.OwnersTableName}" WHERE instance_id = '{tplInstId}';""");
         }
     }
 
@@ -347,9 +358,9 @@ public class SeatErasurePostgresTests
                     }
                 }
 
-                await RunReuseCaseAsync("after_commit", "inst-reuse-commit", "seat-reuse-1", rollbackFirst: false, reopenPooled: false);
-                await RunReuseCaseAsync("after_rollback", "inst-reuse-rollback", "seat-reuse-2", rollbackFirst: true, reopenPooled: false);
-                await RunReuseCaseAsync("pooled_reopen", "inst-reuse-reopen", "seat-reuse-3", rollbackFirst: false, reopenPooled: true);
+                await RunReuseCaseAsync("after_commit", "tbr-inst-reuse-commit", "seat-reuse-1", rollbackFirst: false, reopenPooled: false);
+                await RunReuseCaseAsync("after_rollback", "tbr-inst-reuse-rollback", "seat-reuse-2", rollbackFirst: true, reopenPooled: false);
+                await RunReuseCaseAsync("pooled_reopen", "tbr-inst-reuse-reopen", "seat-reuse-3", rollbackFirst: false, reopenPooled: true);
             }
             finally
             {
@@ -569,7 +580,7 @@ public class SeatErasurePostgresTests
                 var caller = SeatCaller(tenantId, seatId);
 
                 InternalCellDirectiveResponse runNext, runRespond, runContinue;
-                const string unclaimedId = "zzzz-live-unclaimed-1";
+                const string unclaimedId = "tbr-zzzz-live-unclaimed-1";
                 using (var scope = spA.CreateScope())
                 {
                     var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
@@ -1502,7 +1513,7 @@ public class SeatErasurePostgresTests
                         "child-no-root-pg", "missing-root-pg", CellPool.Desktop.ToWire(), tenantId, otherSeat, TimeSpan.FromSeconds(5), default, parentId: "missing-root-pg"))
                     .Should().ThrowAsync<SeatOwnerConflictException>();
 
-                const string halfChildId = "half-child-pg-1";
+                const string halfChildId = "tbr-half-child-pg-1";
                 await seatStore.ReserveOwnerAsync(halfChildId, keepSeatRun.ElsaInstanceId, CellPool.Desktop.ToWire(), tenantId, otherSeat, TimeSpan.FromSeconds(5), default, parentId: keepSeatRun.ElsaInstanceId);
                 using (var scope = spDesktop.CreateScope())
                 {
@@ -1535,7 +1546,7 @@ public class SeatErasurePostgresTests
                 }
 
                 // Child that already saved a directive is NOT half-started and must NOT be deleted.
-                const string liveChildId = "live-child-pg-1";
+                const string liveChildId = "tbr-live-child-pg-1";
                 await seatStore.ReserveOwnerAsync(liveChildId, keepSeatRun.ElsaInstanceId, CellPool.Desktop.ToWire(), tenantId, otherSeat, TimeSpan.FromSeconds(5), default, parentId: keepSeatRun.ElsaInstanceId);
                 using (var scope = spDesktop.CreateScope())
                 {
@@ -1812,6 +1823,74 @@ public class SeatErasurePostgresTests
                 await store.EnsureSchemaAsync();
                 (await store.VerifyTriggersEnabledAsync()).Should().BeTrue();
 
+                // Trigger with a WHEN condition -> VerifyTriggersEnabledAsync and StartAsync both refuse.
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    await BrainCellPostgresTests.ExecAsync(conn, $"""
+                        DROP TRIGGER {PostgresSeatErasureStore.GuardTriggerName} ON "Elsa"."WorkflowInstances";
+                        CREATE TRIGGER {PostgresSeatErasureStore.GuardTriggerName}
+                        BEFORE INSERT OR UPDATE ON "Elsa"."WorkflowInstances"
+                        FOR EACH ROW WHEN (NEW."Id" IS NOT NULL)
+                        EXECUTE FUNCTION "Elsa".{PostgresSeatErasureStore.GuardFunctionName}();
+                        """);
+                }
+                using (var scope = sp.CreateScope())
+                {
+                    var startWhen = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .StartAsync(StartReq("run-when-cond", caller, "WhenCondStart", "dev-trg"), default);
+                    startWhen.StatusCode.Should().Be(503);
+                    startWhen.Error.Should().Be(BrainCellSeatEraser.BusyError);
+                }
+                (await store.VerifyTriggersEnabledAsync()).Should().BeFalse("trigger with WHEN condition must fail readiness");
+                await store.EnsureSchemaAsync();
+                (await store.VerifyTriggersEnabledAsync()).Should().BeTrue();
+
+                // Trigger restricted to UPDATE OF single column -> VerifyTriggersEnabledAsync and StartAsync both refuse.
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    await BrainCellPostgresTests.ExecAsync(conn, $"""
+                        DROP TRIGGER {PostgresSeatErasureStore.GuardTriggerName} ON "Elsa"."WorkflowInstances";
+                        CREATE TRIGGER {PostgresSeatErasureStore.GuardTriggerName}
+                        BEFORE INSERT OR UPDATE OF "Data" ON "Elsa"."WorkflowInstances"
+                        FOR EACH ROW EXECUTE FUNCTION "Elsa".{PostgresSeatErasureStore.GuardFunctionName}();
+                        """);
+                }
+                using (var scope = sp.CreateScope())
+                {
+                    var startUpdateOf = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .StartAsync(StartReq("run-update-of", caller, "UpdateOfStart", "dev-trg"), default);
+                    startUpdateOf.StatusCode.Should().Be(503);
+                    startUpdateOf.Error.Should().Be(BrainCellSeatEraser.BusyError);
+                }
+                (await store.VerifyTriggersEnabledAsync()).Should().BeFalse("UPDATE OF single-column trigger must fail readiness");
+                await store.EnsureSchemaAsync();
+                (await store.VerifyTriggersEnabledAsync()).Should().BeTrue();
+
+                // Longer version string that only begins with our version marker (e.g. =40) must fail readiness.
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    await BrainCellPostgresTests.ExecAsync(conn, $"""
+                        CREATE OR REPLACE FUNCTION "Elsa".{PostgresSeatErasureStore.GuardFunctionName}()
+                        RETURNS trigger AS $$
+                        -- {PostgresSeatErasureStore.GuardFunctionVersionMarker}0
+                        BEGIN RETURN NEW; END;
+                        $$ LANGUAGE plpgsql;
+                        """);
+                }
+                using (var scope = sp.CreateScope())
+                {
+                    var startLongVer = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .StartAsync(StartReq("run-long-ver", caller, "LongVerStart", "dev-trg"), default);
+                    startLongVer.StatusCode.Should().Be(503);
+                    startLongVer.Error.Should().Be(BrainCellSeatEraser.BusyError);
+                }
+                (await store.VerifyTriggersEnabledAsync()).Should().BeFalse("longer version prefix must fail readiness");
+                await store.EnsureSchemaAsync();
+                (await store.VerifyTriggersEnabledAsync()).Should().BeTrue();
+
                 // Drop one trigger -> unhealthy & erase returns 503 seat_busy.
                 await using (var conn = new NpgsqlConnection(connStr))
                 {
@@ -1853,7 +1932,7 @@ public class SeatErasurePostgresTests
             try
             {
                 // 1. Inserting a Brain WorkflowInstance without an owner row fails with P0410 (never half-written).
-                const string unownedBrainId = "unowned-brain-insert-1";
+                const string unownedBrainId = "tbr-unowned-brain-insert-1";
                 using (var scope = sp.CreateScope())
                 {
                     var ex = await FluentActions.Awaiting(() =>
@@ -2019,7 +2098,7 @@ public class SeatErasurePostgresTests
                 }
 
                 // 3. A writer waiting on the owner row while that owner row is deleted wakes up and is refused with P0410.
-                const string waitInstId = "wait-owner-del-1";
+                const string waitInstId = "tbr-wait-owner-del-1";
                 var bmTpl = await SeedBookmarkTemplateJsonAsync(sp, connStr, "tpl-bm-wait-del");
                 await seatStore.ReserveOwnerAsync(waitInstId, waitInstId, CellPool.Desktop.ToWire(), "tenant-wd", "seat-wd", TimeSpan.FromSeconds(5), default);
 
@@ -2224,10 +2303,10 @@ public class SeatErasurePostgresTests
         });
     }
 
-    // ── Deadlock with two connections and gates, with either side as victim, maps to retryable 503 ──
+    // ── Database conflicts are classified as retryable ──
 
     [Test]
-    public async Task Deadlock_between_two_connections_with_either_victim_maps_to_retryable_503()
+    public async Task Database_conflicts_are_classified_as_retryable()
     {
         var adminConn = RequireConnStr();
         await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "se_deadlock", async connStr =>
@@ -2343,7 +2422,7 @@ public class SeatErasurePostgresTests
                 });
                 var delTask = Task.Run(async () =>
                 {
-                    try { await seatStore.DeleteInstancesByIdsAsync(new[] { run1.ElsaInstanceId }, deleteClaimRows: true, deleteOwnerRows: false, default); }
+                    try { await seatStore.DeleteInstancesByIdsAsync(new[] { run1.ElsaInstanceId }, deleteOwnerRows: false, default); }
                     catch (SeatBusyException) { }
                 });
                 await Task.WhenAll(claimTask, delTask);
@@ -2508,13 +2587,15 @@ public class SeatErasurePostgresTests
             var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop, maxLockPoolSize: 4);
             try
             {
-                const string tenantId = "tenant-10k";
-                const string seatId = "seat-10k";
+                const string tenantId = "tenant-bulk-victim";
+                const string seatId = "seat-bulk-victim";
+                const string otherTenantId = "tenant-concurrent-other";
+                const string otherSeatId = "seat-concurrent-other";
                 const int count = 10_000;
                 var caller = SeatCaller(tenantId, seatId);
                 var seatHash = SeatErasureKeys.ComputeSeatHash(CellPool.Desktop.ToWire(), tenantId, seatId);
 
-                const string tplInstId = "tpl-10k-inst";
+                const string tplInstId = "tbr-tpl-10k-inst";
                 const string tplBmId = "tpl-10k-bm";
                 var seatStore = sp.GetRequiredService<ISeatErasureStore>();
                 await seatStore.ReserveOwnerAsync(tplInstId, tplInstId, CellPool.Desktop.ToWire(), tenantId, seatId, TimeSpan.FromSeconds(5), default);
@@ -2544,13 +2625,13 @@ public class SeatErasurePostgresTests
                     await using var seed = new NpgsqlCommand($"""
                         INSERT INTO "Elsa"."{PostgresSeatErasureStore.OwnersTableName}"
                             (instance_id, root_id, pool, tenant_id, seat_id, seat_hash, created_at)
-                        SELECT 'inst-10k-' || g, 'inst-10k-' || g, 'desktop', @tenant, @seat, @hash, NOW()
+                        SELECT 'tbr-10k-' || g, 'tbr-10k-' || g, 'desktop', @tenant, @seat, @hash, NOW()
                         FROM generate_series(1, {count}) g;
 
                         INSERT INTO "Elsa"."WorkflowInstances"
                         SELECT (jsonb_populate_record(
                             NULL::"Elsa"."WorkflowInstances",
-                            to_jsonb(tpl) || jsonb_build_object('Id', 'inst-10k-' || g)
+                            to_jsonb(tpl) || jsonb_build_object('Id', 'tbr-10k-' || g)
                         )).*
                         FROM "Elsa"."WorkflowInstances" tpl, generate_series(1, {count}) g
                         WHERE tpl."Id" = @tplInst;
@@ -2558,13 +2639,13 @@ public class SeatErasurePostgresTests
                         INSERT INTO "Elsa"."Bookmarks"
                         SELECT (jsonb_populate_record(
                             NULL::"Elsa"."Bookmarks",
-                            to_jsonb(tpl) || jsonb_build_object('Id', 'bm-10k-' || g, 'WorkflowInstanceId', 'inst-10k-' || g)
+                            to_jsonb(tpl) || jsonb_build_object('Id', 'bm-10k-' || g, 'WorkflowInstanceId', 'tbr-10k-' || g)
                         )).*
                         FROM "Elsa"."Bookmarks" tpl, generate_series(1, {count}) g
                         WHERE tpl."Id" = @tplBm;
 
                         INSERT INTO "Elsa"."{PostgresRunClaimFence.TableName}" (instance_id, generation, updated_at)
-                        SELECT 'inst-10k-' || g, 1, NOW() FROM generate_series(1, {count}) g;
+                        SELECT 'tbr-10k-' || g, 1, NOW() FROM generate_series(1, {count}) g;
 
                         DELETE FROM "Elsa"."Bookmarks" WHERE "Id" = @tplBm;
                         DELETE FROM "Elsa"."WorkflowInstances" WHERE "Id" = @tplInst;
@@ -2578,20 +2659,31 @@ public class SeatErasurePostgresTests
                     await seed.ExecuteNonQueryAsync();
                 }
 
-                // Run a second seat starting and continuing runs concurrently while the 10,000-run erase executes.
-                var otherCaller = SeatCaller("tenant-10k-other", "seat-10k-other");
+                // Deterministic gates prove overlap: erase signals after batch 1 and waits for the other seat
+                // to complete a live start+continue pair before batch 2 runs; the other seat keeps running across batches 2..20.
+                var eraseEnteredBatches = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var otherCompletedMidErase = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var gatedStore = new GatedBatchStore(seatStore, batchToGate: 2, eraseEnteredBatches, otherCompletedMidErase);
+                var gatedEraser = new BrainCellSeatEraser(
+                    sp.GetRequiredService<IServiceScopeFactory>(),
+                    sp.GetRequiredService<BrainCellOptions>(),
+                    NullLogger<BrainCellSeatEraser>.Instance,
+                    gatedStore);
+
+                var otherCaller = SeatCaller(otherTenantId, otherSeatId);
                 using var stopOther = new CancellationTokenSource();
                 var otherOps = 0;
                 var slowestOtherMs = 0.0;
                 var otherSeatTask = Task.Run(async () =>
                 {
+                    await eraseEnteredBatches.Task.WaitAsync(TimeSpan.FromSeconds(15));
                     var idx = 0;
                     while (!stopOther.IsCancellationRequested)
                     {
                         var opSw = Stopwatch.StartNew();
                         using var scope = sp.CreateScope();
                         var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-                        var started = await bridge.StartAsync(StartReq($"run-10k-other-{++idx}", otherCaller, "OtherSeat", "dev-other"), default);
+                        var started = await bridge.StartAsync(StartReq($"run-other-{++idx}", otherCaller, "OtherSeat", "dev-other"), default);
                         started.Ok.Should().BeTrue($"{started.StatusCode} {started.Error}");
                         opSw.Stop();
                         if (opSw.Elapsed.TotalMilliseconds > slowestOtherMs) slowestOtherMs = opSw.Elapsed.TotalMilliseconds;
@@ -2602,7 +2694,7 @@ public class SeatErasurePostgresTests
                         opSw.Restart();
                         var cont = await bridge.ContinueAsync(new InternalCellContinueRequest
                         {
-                            RunId = $"run-10k-other-{idx}",
+                            RunId = $"run-other-{idx}",
                             Caller = otherCaller,
                             ElsaInstanceId = started.Value!.ElsaInstanceId,
                         }, default);
@@ -2610,14 +2702,14 @@ public class SeatErasurePostgresTests
                         opSw.Stop();
                         if (opSw.Elapsed.TotalMilliseconds > slowestOtherMs) slowestOtherMs = opSw.Elapsed.TotalMilliseconds;
                         Interlocked.Increment(ref otherOps);
+                        otherCompletedMidErase.TrySetResult(true);
                     }
                 });
 
                 var sw = Stopwatch.StartNew();
                 try
                 {
-                    using var scope = sp.CreateScope();
-                    var res = await scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>().EraseAsync(caller, default);
+                    var res = await gatedEraser.EraseAsync(caller, default);
                     sw.Stop();
                     res.Ok.Should().BeTrue($"{res.StatusCode} {res.Error}");
                     res.Value!.Erased.Should().BeTrue();
@@ -2625,11 +2717,17 @@ public class SeatErasurePostgresTests
                 }
                 finally
                 {
+                    eraseEnteredBatches.TrySetResult(true);
+                    otherCompletedMidErase.TrySetResult(true);
                     stopOther.Cancel();
                     await otherSeatTask;
                 }
 
-                otherOps.Should().BeGreaterThan(0, "second seat must complete work while the 10k erase runs");
+                otherCompletedMidErase.Task.IsCompletedSuccessfully.Should().BeTrue(
+                    "second seat must complete start+continue while the 10k erase is mid-batch");
+                otherOps.Should().BeGreaterOrEqualTo(2, "second seat must complete work while the 10k erase runs");
+                slowestOtherMs.Should().BeLessThan(10_000,
+                    $"other seat slowest answer ({slowestOtherMs:0.00}ms) must stay well below 10s during 10k bulk erase");
                 TestContext.Progress.WriteLine(
                     $"[bulk-10k-other-seat] erase_s={sw.Elapsed.TotalSeconds:0.00} other_ops={otherOps} slowest_other_ms={slowestOtherMs:0.00}");
 
@@ -2638,6 +2736,331 @@ public class SeatErasurePostgresTests
                     $"erasing {count} instances took {sw.Elapsed.TotalSeconds:0.00}s");
 
                 await AssertNothingInElsaSchemaAsync(connStr, tenantId, seatId);
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                            """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "Data" LIKE @p;""",
+                            ("p", $"%{otherTenantId}%")))
+                        .Should().BeGreaterThan(0, "concurrent other seat runs must remain untouched");
+                }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    // ── Non-Brain workflow through real decorated runtime across two cells, with bookmark, records, and timer ──
+
+    [Test]
+    public async Task Non_brain_workflow_runs_resumes_on_other_cell_fires_timer_and_finishes_even_with_pool_marker_in_data()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "se_non_brain_rt", async connStr =>
+        {
+            static void RegisterNonBrain(IModule elsa)
+            {
+                elsa.AddActivity<WaitSignalActivity>();
+                elsa.AddWorkflow<OrdinaryNonBrainWorkflow>();
+            }
+
+            var (spA, hostedA, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop, customizeElsa: RegisterNonBrain);
+            var (spB, hostedB, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop, customizeElsa: RegisterNonBrain);
+            try
+            {
+                foreach (var markerValue in new[] { "ordinary-payload", $"contains {ElsaBrainCellBridgeService.PropPool} as value" })
+                {
+                    string instanceId;
+                    string bookmarkId;
+                    using (var scope = spA.CreateScope())
+                    {
+                        var runtime = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+                        var client = await runtime.CreateClientAsync(null, default);
+                        await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+                        {
+                            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(OrdinaryNonBrainWorkflow.DefId, VersionOptions.Latest),
+                            Input = new Dictionary<string, object> { ["Note"] = markerValue },
+                        }, default);
+                        var state = await client.ExportStateAsync(default);
+                        instanceId = state.Id;
+                        SeatErasureKeys.IsBrainInstanceId(instanceId).Should().BeFalse("ordinary workflow must not carry tbr- prefix");
+                        state.Status.Should().Be(WorkflowStatus.Running);
+                        state.SubStatus.Should().Be(WorkflowSubStatus.Suspended);
+
+                        var bms = (await scope.ServiceProvider.GetRequiredService<IBookmarkStore>()
+                            .FindManyAsync(new BookmarkFilter { WorkflowInstanceId = instanceId }, default)).ToList();
+                        bms.Should().ContainSingle();
+                        bookmarkId = bms[0].Id;
+                    }
+
+                    // Verify bookmark & execution records exist in PostgreSQL with zero owner row.
+                    await using (var conn = new NpgsqlConnection(connStr))
+                    {
+                        await conn.OpenAsync();
+                        Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                                $"""SELECT COUNT(*) FROM "Elsa"."{PostgresSeatErasureStore.OwnersTableName}" WHERE instance_id = @id;""", ("id", instanceId)))
+                            .Should().Be(0);
+                        Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                                """SELECT COUNT(*) FROM "Elsa"."ActivityExecutionRecords" WHERE "WorkflowInstanceId" = @id;""", ("id", instanceId)))
+                            .Should().BeGreaterThan(0);
+                    }
+
+                    // Resume on Cell B -> enters Delay timer -> timer fires -> finishes cleanly.
+                    using (var scope = spB.CreateScope())
+                    {
+                        var runtime = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+                        var client = await runtime.CreateClientAsync(instanceId, default);
+                        await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = bookmarkId }, default);
+                    }
+
+                    var finished = false;
+                    var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15);
+                    while (DateTimeOffset.UtcNow < deadline)
+                    {
+                        using var scope = spB.CreateScope();
+                        var inst = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                            .FindAsync(new WorkflowInstanceFilter { Id = instanceId }, default);
+                        if (inst?.Status == WorkflowStatus.Finished)
+                        {
+                            finished = true;
+                            break;
+                        }
+                        await Task.Delay(50);
+                    }
+                    finished.Should().BeTrue($"ordinary workflow ({markerValue}) must resume on Cell B, fire timer, and finish");
+                }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(spB, hostedB);
+                await BrainCellPostgresTests.StopPgHostAsync(spA, hostedA);
+            }
+        });
+    }
+
+    // ── BookmarkQueueProcessor skips erased Brain run and delivers subsequent live item ──
+
+    [Test]
+    public async Task BookmarkQueueProcessor_skips_erased_brain_item_and_delivers_later_item()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "se_bmq_skip", async connStr =>
+        {
+            static void RegisterNonBrain(IModule elsa)
+            {
+                elsa.AddActivity<WaitSignalActivity>();
+                elsa.AddWorkflow<OrdinaryNonBrainWorkflow>();
+            }
+
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop, customizeElsa: RegisterNonBrain);
+            try
+            {
+                var erasedCaller = SeatCaller("tenant-bmq", "seat-bmq-erased");
+                InternalCellDirectiveResponse erasedRun;
+                using (var scope = sp.CreateScope())
+                {
+                    erasedRun = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .StartAsync(StartReq("run-bmq-erased", erasedCaller, "BmqErased", "dev-bmq"), default)).Value!;
+                }
+
+                // Start a live ordinary workflow with a bookmark that BookmarkQueueProcessor will resume.
+                string liveInstId;
+                string liveBmId;
+                using (var scope = sp.CreateScope())
+                {
+                    var runtime = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+                    var client = await runtime.CreateClientAsync(null, default);
+                    await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+                    {
+                        WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(OrdinaryNonBrainWorkflow.DefId, VersionOptions.Latest),
+                        Input = new Dictionary<string, object> { ["Note"] = "live-item" },
+                    }, default);
+                    liveInstId = (await client.ExportStateAsync(default)).Id;
+                    liveBmId = (await scope.ServiceProvider.GetRequiredService<IBookmarkStore>()
+                        .FindManyAsync(new BookmarkFilter { WorkflowInstanceId = liveInstId }, default)).Single().Id;
+                }
+
+                // Enqueue BOTH items BEFORE marking erasedRun's owner erased (so item 1 has an earlier CreatedAt).
+                using (var scope = sp.CreateScope())
+                {
+                    var qStore = scope.ServiceProvider.GetRequiredService<IBookmarkQueueStore>();
+                    await qStore.AddAsync(new BookmarkQueueItem
+                    {
+                        Id = "bmq-pg-1-erased",
+                        WorkflowInstanceId = erasedRun.ElsaInstanceId,
+                        BookmarkId = erasedRun.BookmarkToken,
+                        CreatedAt = DateTimeOffset.UtcNow.AddSeconds(-10),
+                    }, default);
+                    await qStore.AddAsync(new BookmarkQueueItem
+                    {
+                        Id = "bmq-pg-2-live",
+                        WorkflowInstanceId = liveInstId,
+                        BookmarkId = liveBmId,
+                        CreatedAt = DateTimeOffset.UtcNow.AddSeconds(-5),
+                    }, default);
+                }
+
+                // Mark owner erased (leaving erasedRun's bookmark in place so inner resume would hit P0410).
+                await sp.GetRequiredService<ISeatErasureStore>()
+                    .MarkSeatOwnersErasedAndListIdsAsync(CellPool.Desktop.ToWire(), erasedCaller.TenantId, erasedCaller.SeatId, TimeSpan.FromSeconds(5), default);
+
+                using (var scope = sp.CreateScope())
+                {
+                    var processor = scope.ServiceProvider.GetRequiredService<IBookmarkQueueProcessor>();
+                    await processor.ProcessAsync(default);
+                }
+
+                // Second item was delivered: its bookmark was consumed and its queue entry removed.
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                            """SELECT COUNT(*) FROM "Elsa"."BookmarkQueueItems" WHERE "Id" = 'bmq-pg-2-live';"""))
+                        .Should().Be(0, "second queued item must be delivered and removed from queue");
+                    Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                            """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "Id" = @bm;""", ("bm", liveBmId)))
+                        .Should().Be(0, "second queued item must have consumed the live workflow's bookmark");
+                }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    // ── Live readiness on replay + fresh start, connection failure -> 503, recovery without health check or DDL ──
+
+    [Test]
+    public async Task Start_checks_readiness_live_for_replay_and_fresh_maps_connection_failure_and_recovers_without_ddl()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "se_live_ready", async connStr =>
+        {
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop);
+            try
+            {
+                var caller = SeatCaller("tenant-lr", "seat-lr");
+                InternalCellDirectiveResponse first;
+                using (var scope = sp.CreateScope())
+                {
+                    first = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .StartAsync(StartReq("run-lr-1", caller, "LiveReady1", "dev-lr"), default)).Value!;
+                }
+
+                // Disable one trigger -> BOTH replayed start and fresh start refuse with 503 seat_busy.
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    await BrainCellPostgresTests.ExecAsync(conn, $"""
+                        ALTER TABLE "Elsa"."Bookmarks" DISABLE TRIGGER {PostgresSeatErasureStore.GuardTriggerName};
+                        """);
+                }
+                using (var scope = sp.CreateScope())
+                {
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var replayBlocked = await bridge.StartAsync(StartReq("run-lr-1", caller, "LiveReady1", "dev-lr"), default);
+                    (replayBlocked.Ok, replayBlocked.StatusCode, replayBlocked.Error).Should().Be((false, 503, BrainCellSeatEraser.BusyError));
+
+                    var freshBlocked = await bridge.StartAsync(StartReq("run-lr-2", caller, "LiveReady2", "dev-lr"), default);
+                    (freshBlocked.Ok, freshBlocked.StatusCode, freshBlocked.Error).Should().Be((false, 503, BrainCellSeatEraser.BusyError));
+                }
+
+                // Re-enable trigger directly in PostgreSQL: NO health check, NO EnsureSchemaAsync, NO restart -> starts recover immediately.
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    await BrainCellPostgresTests.ExecAsync(conn, $"""
+                        ALTER TABLE "Elsa"."Bookmarks" ENABLE TRIGGER {PostgresSeatErasureStore.GuardTriggerName};
+                        """);
+                }
+                using (var scope = sp.CreateScope())
+                {
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var replayRecovered = await bridge.StartAsync(StartReq("run-lr-1", caller, "LiveReady1", "dev-lr"), default);
+                    replayRecovered.Ok.Should().BeTrue($"{replayRecovered.StatusCode} {replayRecovered.Error}");
+                    replayRecovered.Value!.ElsaInstanceId.Should().Be(first.ElsaInstanceId);
+
+                    var freshRecovered = await bridge.StartAsync(StartReq("run-lr-2", caller, "LiveReady2", "dev-lr"), default);
+                    freshRecovered.Ok.Should().BeTrue($"{freshRecovered.StatusCode} {freshRecovered.Error}");
+                }
+
+                // Unreachable connection -> StartAsync returns 503 seat_busy, never an unhandled exception.
+                var brokenStore = new PostgresSeatErasureStore("Host=127.0.0.1;Port=1;Database=none;Timeout=1");
+                using (var scope = sp.CreateScope())
+                {
+                    var scopedSp = scope.ServiceProvider;
+                    var brokenBridge = new ElsaBrainCellBridgeService(
+                        scopedSp.GetRequiredService<IWorkflowRuntime>(),
+                        scopedSp.GetRequiredService<IBookmarkStore>(),
+                        scopedSp.GetRequiredService<IWorkflowInstanceStore>(),
+                        scopedSp.GetRequiredService<IWorkflowDefinitionStore>(),
+                        scopedSp.GetRequiredService<BrainFlowStoreState>(),
+                        scopedSp.GetRequiredService<BrainCellOptions>(),
+                        scopedSp.GetRequiredService<BrainCellInstanceLocks>(),
+                        NullLogger<ElsaBrainCellBridgeService>.Instance,
+                        seatErasureStore: brokenStore,
+                        services: scopedSp);
+                    var brokenRes = await brokenBridge.StartAsync(StartReq("run-lr-broken", caller, "Broken", "dev-lr"), default);
+                    (brokenRes.Ok, brokenRes.StatusCode, brokenRes.Error).Should().Be((false, 503, BrainCellSeatEraser.BusyError));
+                }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    // ── Unknown owner: deleting an owner row after a start prevents erase from confirming erased ──
+
+    [Test]
+    public async Task Erase_refuses_when_prefixed_instance_or_claim_has_no_owner_row()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "se_unowned_erase", async connStr =>
+        {
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop);
+            try
+            {
+                var caller = SeatCaller("tenant-uo", "seat-uo");
+                InternalCellDirectiveResponse run;
+                using (var scope = sp.CreateScope())
+                {
+                    run = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .StartAsync(StartReq("run-uo-1", caller, "UnownedAfterStart", "dev-uo"), default)).Value!;
+                }
+
+                // Delete the owner row after the start.
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    await BrainCellPostgresTests.ExecAsync(conn,
+                        $"""DELETE FROM "Elsa"."{PostgresSeatErasureStore.OwnersTableName}" WHERE instance_id = @id;""",
+                        ("id", run.ElsaInstanceId));
+                }
+
+                var eraserLog = new CapturingLogger<BrainCellSeatEraser>();
+                var eraser = new BrainCellSeatEraser(
+                    sp.GetRequiredService<IServiceScopeFactory>(),
+                    sp.GetRequiredService<BrainCellOptions>(),
+                    eraserLog,
+                    sp.GetRequiredService<ISeatErasureStore>());
+
+                var res = await eraser.EraseAsync(caller, default);
+                res.Ok.Should().BeFalse("unowned prefixed instance must prevent returning erased");
+                res.StatusCode.Should().Be(503);
+                res.Error.Should().Be(BrainCellSeatEraser.BusyError);
+
+                eraserLog.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.Message.Contains("1"));
+                foreach (var entry in eraserLog.Entries)
+                {
+                    entry.Message.Should().NotContain(run.ElsaInstanceId);
+                    entry.Message.Should().NotContain(caller.TenantId);
+                    entry.Message.Should().NotContain(caller.SeatId);
+                }
             }
             finally
             {
@@ -2723,6 +3146,74 @@ public class SeatErasurePostgresTests
                 await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
             }
         });
+    }
+
+    public sealed class WaitSignalActivity : Elsa.Workflows.Activity
+    {
+        protected override void Execute(ActivityExecutionContext context)
+            => context.CreateBookmark(new CreateBookmarkArgs { BookmarkName = "ordinary-wait", Callback = OnResumeAsync });
+
+        private static ValueTask OnResumeAsync(ActivityExecutionContext context)
+            => context.CompleteActivityAsync();
+    }
+
+    public sealed class OrdinaryNonBrainWorkflow : WorkflowBase
+    {
+        public const string DefId = "ordinary-non-brain-test-workflow";
+
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            builder.DefinitionId = DefId;
+            var note = builder.WithVariable<string>("Note", string.Empty);
+            builder.Root = new Sequence
+            {
+                Activities =
+                {
+                    new SetVariable<string>(note, ctx => ctx.GetInput<string>("Note") ?? string.Empty),
+                    new WaitSignalActivity(),
+                    new Delay(TimeSpan.FromMilliseconds(250)),
+                },
+            };
+        }
+    }
+
+    private sealed class GatedBatchStore(
+        ISeatErasureStore inner,
+        int batchToGate,
+        TaskCompletionSource<bool> onBatchReached,
+        TaskCompletionSource<bool> releaseGate) : ISeatErasureStore
+    {
+        private int _batchCount;
+        public bool IsReady => inner.IsReady;
+        public bool TriggersHealthy => inner.TriggersHealthy;
+        public string? FailureReason => inner.FailureReason;
+        public Task EnsureSchemaAsync(CancellationToken ct = default) => inner.EnsureSchemaAsync(ct);
+        public Task<bool> VerifyTriggersEnabledAsync(CancellationToken ct = default) => inner.VerifyTriggersEnabledAsync(ct);
+        public Task ReserveOwnerAsync(string instanceId, string rootId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct, string? parentId = null)
+            => inner.ReserveOwnerAsync(instanceId, rootId, pool, tenantId, seatId, timeout, ct, parentId);
+        public Task<string?> TryGetRootIdAsync(string instanceId, CancellationToken ct) => inner.TryGetRootIdAsync(instanceId, ct);
+        public Task<bool> IsInstanceErasedAsync(string instanceId, CancellationToken ct) => inner.IsInstanceErasedAsync(instanceId, ct);
+        public Task<IReadOnlySet<string>> GetErasedInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => inner.GetErasedInstanceIdsAsync(instanceIds, ct);
+        public Task CleanupHalfStartedChildAsync(string childId, string parentId, string rootId, string expectedDefinitionId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct, IServiceProvider? services = null)
+            => inner.CleanupHalfStartedChildAsync(childId, parentId, rootId, expectedDefinitionId, pool, tenantId, seatId, timeout, ct, services);
+        public Task<bool> IsSeatErasedAsync(string pool, string tenantId, string seatId, CancellationToken ct) => inner.IsSeatErasedAsync(pool, tenantId, seatId, ct);
+        public Task MarkSeatErasedAsync(string pool, string tenantId, string seatId, TimeSpan grace, CancellationToken ct) => inner.MarkSeatErasedAsync(pool, tenantId, seatId, grace, ct);
+        public Task AcquireAndReleaseExclusiveSeatBarrierAsync(string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct) => inner.AcquireAndReleaseExclusiveSeatBarrierAsync(pool, tenantId, seatId, timeout, ct);
+        public Task<IReadOnlyList<string>> MarkSeatOwnersErasedAndListIdsAsync(string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct) => inner.MarkSeatOwnersErasedAndListIdsAsync(pool, tenantId, seatId, timeout, ct);
+        public async Task<long> DeleteInstancesByIdsAsync(IReadOnlyCollection<string> instanceIds, bool deleteOwnerRows, CancellationToken ct, IServiceProvider? services = null, bool preserveErasedOwners = false, IList<string>? deletedBookmarkIds = null, (string Pool, string TenantId, string SeatId)? seatBarrier = null)
+        {
+            if (Interlocked.Increment(ref _batchCount) == batchToGate)
+            {
+                onBatchReached.TrySetResult(true);
+                await releaseGate.Task.WaitAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+            }
+            return await inner.DeleteInstancesByIdsAsync(instanceIds, deleteOwnerRows, ct, services, preserveErasedOwners, deletedBookmarkIds, seatBarrier).ConfigureAwait(false);
+        }
+        public Task<bool> AnyInstanceRowsExistAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct, IServiceProvider? services = null, IReadOnlyCollection<string>? bookmarkIds = null) => inner.AnyInstanceRowsExistAsync(instanceIds, ct, services, bookmarkIds);
+        public Task<long> CountUnownedBrainRowsAsync(int limit, CancellationToken ct, IServiceProvider? services = null) => inner.CountUnownedBrainRowsAsync(limit, ct, services);
+        public Task ClearErasedOwnerIdentifiersAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => inner.ClearErasedOwnerIdentifiersAsync(instanceIds, ct);
+        public Task<int> RunSecondPassBatchAsync(string pool, DateTimeOffset erasedBefore, int limit, CancellationToken ct, IServiceProvider? services = null) => inner.RunSecondPassBatchAsync(pool, erasedBefore, limit, ct, services);
+        public Task<int> PruneExpiredMarksAsync(CancellationToken ct) => inner.PruneExpiredMarksAsync(ct);
     }
 
     private sealed class CapturingLogger<T> : ILogger<T>

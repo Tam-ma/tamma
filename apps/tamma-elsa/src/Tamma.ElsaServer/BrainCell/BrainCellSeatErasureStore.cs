@@ -65,6 +65,17 @@ public static class SeatErasureErrors
         return false;
     }
 
+    public static bool IsDbUnavailable(Exception ex)
+    {
+        if (IsInstanceErased(ex)) return false;
+        for (var cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is NpgsqlException or System.Net.Sockets.SocketException or IOException)
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>Check whether child initialization reached its first step.</summary>
     internal static bool IsHalfStartedInstanceData(string? data)
     {
@@ -91,9 +102,15 @@ public static class SeatErasureErrors
     }
 }
 
-/// <summary>Key and hash helpers for seat erasure. Raw tenant/seat ids never enter the erasure mark table.</summary>
+/// <summary>Derives coordination keys for seat erasure.</summary>
 public static class SeatErasureKeys
 {
+    /// <summary>Constant prefix carried by every Brain workflow instance id.</summary>
+    public const string BrainInstanceIdPrefix = "tbr-";
+
+    public static bool IsBrainInstanceId(string? instanceId)
+        => instanceId is not null && instanceId.StartsWith(BrainInstanceIdPrefix, StringComparison.Ordinal);
+
     public static string ComputeSeatHash(string pool, string tenantId, string seatId)
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{pool}\0{tenantId}\0{seatId}"))).ToLowerInvariant();
 
@@ -104,11 +121,7 @@ public static class SeatErasureKeys
     public static string SeatMarkKey(string seatHash) => $"seat:{seatHash}";
 }
 
-/// <summary>
-/// Backing store for per-run ownership (<c>tamma_brain_run_owners</c>), short-lived hashed seat
-/// erasure marks (<c>tamma_brain_seat_erasures</c>), database write-guard triggers, and the single
-/// shared delete path across all per-instance tables.
-/// </summary>
+/// <summary>Coordinates run ownership, write checks and cleanup.</summary>
 public interface ISeatErasureStore
 {
     bool IsReady { get; }
@@ -136,7 +149,6 @@ public interface ISeatErasureStore
         string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct);
     Task<long> DeleteInstancesByIdsAsync(
         IReadOnlyCollection<string> instanceIds,
-        bool deleteClaimRows,
         bool deleteOwnerRows,
         CancellationToken ct,
         IServiceProvider? services = null,
@@ -146,6 +158,7 @@ public interface ISeatErasureStore
     Task<bool> AnyInstanceRowsExistAsync(
         IReadOnlyCollection<string> instanceIds, CancellationToken ct, IServiceProvider? services = null,
         IReadOnlyCollection<string>? bookmarkIds = null);
+    Task<long> CountUnownedBrainRowsAsync(int limit, CancellationToken ct, IServiceProvider? services = null);
     Task ClearErasedOwnerIdentifiersAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct);
 
     Task<int> RunSecondPassBatchAsync(
@@ -172,6 +185,7 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
         ? "seat_erasure_unready"
         : TriggersHealthy ? null : "seat_erasure_triggers_missing";
     public IReadOnlyDictionary<string, OwnerRow> OwnersForTesting => _owners;
+    public bool RemoveOwnerForTesting(string instanceId) => _owners.TryRemove(instanceId, out _);
 
     public Task EnsureSchemaAsync(CancellationToken ct = default)
     {
@@ -322,7 +336,7 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
                 throw new SeatOwnerConflictException("Child instance owner does not match.");
         }
 
-        await DeleteInstancesByIdsAsync(new[] { childId }, deleteClaimRows: true, deleteOwnerRows: false, ct, services).ConfigureAwait(false);
+        await DeleteInstancesByIdsAsync(new[] { childId }, deleteOwnerRows: false, ct, services).ConfigureAwait(false);
     }
 
     public Task<bool> IsSeatErasedAsync(string pool, string tenantId, string seatId, CancellationToken ct)
@@ -372,7 +386,7 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
     }
 
     public async Task<long> DeleteInstancesByIdsAsync(
-        IReadOnlyCollection<string> instanceIds, bool deleteClaimRows, bool deleteOwnerRows,
+        IReadOnlyCollection<string> instanceIds, bool deleteOwnerRows,
         CancellationToken ct, IServiceProvider? services = null,
         bool preserveErasedOwners = false, IList<string>? deletedBookmarkIds = null,
         (string Pool, string TenantId, string SeatId)? seatBarrier = null)
@@ -447,16 +461,7 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
                     deleted = await inst.DeleteAsync(new WorkflowInstanceFilter { Ids = ids }, ct).ConfigureAwait(false);
 
                 if (services.GetService<IRunClaimFence>() is InMemoryRunClaimFence fence)
-                {
-                    if (deleteClaimRows)
-                        fence.RemoveClaimsForTesting(ids);
-                    else
-                    {
-                        foreach (var lease in WorkflowRunClaimContext.CurrentLeases)
-                            if (ids.Contains(lease.InstanceId, StringComparer.Ordinal))
-                                await fence.ClearBookmarkClaimAsync(lease.InstanceId, lease.Generation, CancellationToken.None).ConfigureAwait(false);
-                    }
-                }
+                    fence.RemoveClaimsForTesting(ids);
             }
 
             if (deleteOwnerRows)
@@ -499,6 +504,37 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
         return false;
     }
 
+    public async Task<long> CountUnownedBrainRowsAsync(int limit, CancellationToken ct, IServiceProvider? services = null)
+    {
+        EnsureReadyForRequest();
+        if (services is null || limit <= 0) return 0;
+        long count = 0;
+        if (services.GetService<IWorkflowInstanceStore>() is { } instStore)
+        {
+            var summaries = await instStore.SummarizeManyAsync(new WorkflowInstanceFilter(), ct).ConfigureAwait(false);
+            foreach (var s in summaries)
+            {
+                if (SeatErasureKeys.IsBrainInstanceId(s.Id) && !_owners.ContainsKey(s.Id))
+                {
+                    count++;
+                    if (count >= limit) return count;
+                }
+            }
+        }
+        if (services.GetService<IRunClaimFence>() is InMemoryRunClaimFence fence)
+        {
+            foreach (var id in fence.ClaimIdsForTesting)
+            {
+                if (SeatErasureKeys.IsBrainInstanceId(id) && !_owners.ContainsKey(id))
+                {
+                    count++;
+                    if (count >= limit) return count;
+                }
+            }
+        }
+        return count;
+    }
+
     public Task ClearErasedOwnerIdentifiersAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
     {
         EnsureReadyForRequest();
@@ -528,7 +564,7 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
         }
         if (ids.Count == 0) return 0;
 
-        await DeleteInstancesByIdsAsync(ids, deleteClaimRows: true, deleteOwnerRows: true, ct, services).ConfigureAwait(false);
+        await DeleteInstancesByIdsAsync(ids, deleteOwnerRows: true, ct, services).ConfigureAwait(false);
         return ids.Count;
     }
 
@@ -555,7 +591,9 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     public const string OwnersTableName = "tamma_brain_run_owners";
     public const string GuardFunctionName = "tamma_guard_erased_instance";
     public const string GuardTriggerName = "trg_tamma_guard_erased_instance";
-    public const string GuardFunctionVersionMarker = "tamma_guard_version=3";
+    public const string GuardFunctionVersionMarker = "tamma_guard_version=4";
+    private static readonly string GuardFunctionVersionRegex =
+        $@"(^|\r?\n)[ \t]*--[ \t]*{Regex.Escape(GuardFunctionVersionMarker)}[ \t]*(\r?\n|$)";
     public const string SchemaLockName = "tamma:seat-erasure:schema";
 
     private const int StartupDdlLockTimeoutMs = 5_000;
@@ -706,19 +744,8 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         finally { _initGate.Release(); }
     }
 
-    private static string CodedBrainDefinitionsSqlArray()
-    {
-        var defs = ElsaBrainCellBridgeService.RootWorkflows.Values
-            .Concat(ElsaBrainCellBridgeService.ChildWorkflows.Values)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(x => x, StringComparer.Ordinal)
-            .Select(d => $"'{d.Replace("'", "''", StringComparison.Ordinal)}'");
-        return $"ARRAY[{string.Join(",", defs)}]::text[]";
-    }
-
     private async Task InstallGuardTriggersAsync(NpgsqlConnection conn, CancellationToken ct)
     {
-        var codedDefs = CodedBrainDefinitionsSqlArray();
         await ExecAsync(conn, null, $"""
             CREATE OR REPLACE FUNCTION "{_schema}".{GuardFunctionName}()
             RETURNS trigger AS $$
@@ -726,18 +753,11 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             DECLARE
                 v_id text;
                 v_erased_at timestamptz;
-                v_def_id text;
-                v_inst_data text;
-                v_is_brain boolean;
             BEGIN
                 IF TG_TABLE_NAME = 'WorkflowInstances' THEN
                     v_id := NEW."Id";
                 ELSIF TG_TABLE_NAME = '{PostgresRunClaimFence.TableName}' THEN
                     v_id := NEW.instance_id;
-                    -- The start-up write check of the claims table; always rolled back.
-                    IF v_id = '{PostgresRunClaimFence.ProbeInstanceId}' THEN
-                        RETURN NEW;
-                    END IF;
                 ELSIF TG_TABLE_NAME = 'BookmarkQueueItems' THEN
                     v_id := NEW."WorkflowInstanceId";
                     IF (v_id IS NULL OR v_id = '') AND NEW."BookmarkId" IS NOT NULL AND NEW."BookmarkId" <> '' THEN
@@ -754,7 +774,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                     v_id := NEW."WorkflowInstanceId";
                 END IF;
 
-                IF v_id IS NULL OR v_id = '' THEN
+                IF v_id IS NULL OR v_id = '' OR LEFT(v_id, {SeatErasureKeys.BrainInstanceIdPrefix.Length}) <> '{SeatErasureKeys.BrainInstanceIdPrefix}' THEN
                     RETURN NEW;
                 END IF;
 
@@ -763,42 +783,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                 WHERE o.instance_id = v_id
                 FOR SHARE;
 
-                IF FOUND THEN
-                    IF v_erased_at IS NOT NULL THEN
-                        RAISE EXCEPTION 'tamma_instance_erased' USING ERRCODE = '{SeatErasureErrors.ErasedSqlState}';
-                    END IF;
-                    RETURN NEW;
-                END IF;
-
-                -- No owner row exists for v_id: claims are strictly Brain-only and always require an active owner row.
-                IF TG_TABLE_NAME = '{PostgresRunClaimFence.TableName}' THEN
-                    RAISE EXCEPTION 'tamma_instance_erased' USING ERRCODE = '{SeatErasureErrors.ErasedSqlState}';
-                END IF;
-
-                IF TG_TABLE_NAME = 'WorkflowInstances' THEN
-                    v_def_id := NEW."DefinitionId";
-                    v_inst_data := NEW."Data";
-                ELSE
-                    SELECT w."DefinitionId", w."Data" INTO v_def_id, v_inst_data
-                    FROM "{_schema}"."WorkflowInstances" w
-                    WHERE w."Id" = v_id
-                    FOR SHARE;
-                    IF NOT FOUND THEN
-                        RAISE EXCEPTION 'tamma_instance_erased' USING ERRCODE = '{SeatErasureErrors.ErasedSqlState}';
-                    END IF;
-                END IF;
-
-                v_is_brain := (v_inst_data IS NOT NULL AND v_inst_data LIKE '%"{ElsaBrainCellBridgeService.PropPool}"%')
-                    OR (v_def_id IS NOT NULL AND v_def_id = ANY({codedDefs}))
-                    OR (v_def_id IS NOT NULL AND EXISTS (
-                        SELECT 1
-                        FROM "{_schema}"."WorkflowDefinitions" d
-                        WHERE d."DefinitionId" = v_def_id
-                          AND (d."Data" LIKE '%"{BrainFlows.BrainFlowKeys.FlowVersion}"%'
-                               OR d."Data" LIKE '%"{BrainFlows.BrainFlowKeys.CatalogSpec}"%')
-                    ));
-
-                IF v_is_brain THEN
+                IF NOT FOUND OR v_erased_at IS NOT NULL THEN
                     RAISE EXCEPTION 'tamma_instance_erased' USING ERRCODE = '{SeatErasureErrors.ErasedSqlState}';
                 END IF;
 
@@ -822,6 +807,8 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             await using (var cmd = BuildCmd(conn, null, """
                 SELECT t.tgenabled::text,
                        ((t.tgtype & 23) = 23 AND (t.tgtype & 64) = 0
+                        AND t.tgqual IS NULL
+                        AND COALESCE(cardinality(t.tgattr::int2[]), 0) = 0
                         AND pn.nspname = @s AND p.proname = @fn AND p.pronargs = 0) AS matches_spec
                 FROM pg_trigger t
                 INNER JOIN pg_class c ON c.oid = t.tgrelid
@@ -875,28 +862,36 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     public async Task<bool> VerifyTriggersEnabledAsync(CancellationToken ct = default)
     {
         bool ok;
+        string? reason = null;
         try
         {
             await using var conn = new NpgsqlConnection(_connectionString);
             await conn.OpenAsync(ct).ConfigureAwait(false);
-            ok = await CheckGuardsReadyOnConnAsync(conn, null, ct).ConfigureAwait(false);
+            ok = await TablesReadyAsync(conn, ct).ConfigureAwait(false)
+                && await CheckGuardsReadyOnConnAsync(conn, null, ct).ConfigureAwait(false);
+            if (!ok) reason = "seat_erasure_triggers_missing";
         }
-        catch (PostgresException ex) when (ex.SqlState is "42501" or "42P01")
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or System.Net.Sockets.SocketException or IOException)
         {
             ok = false;
+            reason = "seat_erasure_store_unavailable";
         }
 
-        await SetTriggerHealthAsync(ok, ct).ConfigureAwait(false);
+        await SetTriggerHealthAsync(ok, reason, ct).ConfigureAwait(false);
         return ok;
     }
 
-    private async Task SetTriggerHealthAsync(bool ok, CancellationToken ct)
+    private async Task SetTriggerHealthAsync(bool ok, string? reason, CancellationToken ct)
     {
         await _initGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             _triggersHealthy = ok;
-            _failureReason = ok ? null : "seat_erasure_triggers_missing";
+            _failureReason = ok ? null : (reason ?? "seat_erasure_triggers_missing");
         }
         finally { _initGate.Release(); }
     }
@@ -904,7 +899,8 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     /// <summary>
     /// Single readiness predicate used by startup, start reservations, erasure, and health checks:
     /// verifies in one query that every guarded table has an enabled <c>BEFORE INSERT OR UPDATE</c>
-    /// <c>FOR EACH ROW</c> trigger bound to this schema's current versioned guard function.
+    /// <c>FOR EACH ROW</c> trigger (no <c>WHEN</c> condition, no column list) bound to this schema's
+    /// current versioned guard function.
     /// </summary>
     private async Task<bool> CheckGuardsReadyOnConnAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, CancellationToken ct)
         => await ScalarAsync(conn, tx, """
@@ -921,17 +917,19 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
               AND t.tgenabled IN ('O', 'A')
               AND (t.tgtype & 23) = 23
               AND (t.tgtype & 64) = 0
+              AND t.tgqual IS NULL
+              AND COALESCE(cardinality(t.tgattr::int2[]), 0) = 0
               AND pn.nspname = @s
               AND p.proname = @fn
               AND p.pronargs = 0
-              AND p.prosrc LIKE @ver;
+              AND p.prosrc ~ @ver;
             """, ct,
             ("expected", GuardedTables.Count),
             ("s", _schema),
             ("tables", GuardedTables.ToArray()),
             ("trg", GuardTriggerName),
             ("fn", GuardFunctionName),
-            ("ver", $"%{GuardFunctionVersionMarker}%")).ConfigureAwait(false) is true;
+            ("ver", GuardFunctionVersionRegex)).ConfigureAwait(false) is true;
 
     private async Task<bool> TablesReadyAsync(NpgsqlConnection conn, CancellationToken ct)
         => await ScalarAsync(conn, null, """
@@ -974,12 +972,13 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             || string.IsNullOrWhiteSpace(pool) || string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(seatId))
             throw new SeatOwnerConflictException("Ownership identifiers must be non-empty.");
 
-        EnsureReadyForRequest();
+        if (!_initialized)
+            throw new SeatBusyException(_failureReason ?? "Seat erasure store is not initialized.");
         var seatHash = SeatErasureKeys.ComputeSeatHash(pool, tenantId, seatId);
         var lockKey = SeatErasureKeys.ComputeAdvisoryLockKey(pool, tenantId, seatId);
         var now = _time.GetUtcNow().UtcDateTime;
         var isChild = !string.Equals(instanceId, rootId, StringComparison.Ordinal) || !string.IsNullOrWhiteSpace(parentId);
-        var triggersFailed = false;
+        bool? triggerCheckResult = null;
 
         try
         {
@@ -990,9 +989,10 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
 
                 if (!await CheckGuardsReadyOnConnAsync(conn, tx, opCt).ConfigureAwait(false))
                 {
-                    triggersFailed = true;
+                    triggerCheckResult = false;
                     throw new SeatBusyException("One or more seat-erasure database triggers are missing or disabled.");
                 }
+                triggerCheckResult = true;
 
                 if (await ScalarAsync(conn, tx, $"SELECT EXISTS (SELECT 1 FROM {_erasuresTable} WHERE entry_key = @k AND expires_at > @now);", opCt,
                         ("k", SeatErasureKeys.SeatMarkKey(seatHash)), ("now", now)).ConfigureAwait(false) is true)
@@ -1074,8 +1074,8 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         }
         finally
         {
-            if (triggersFailed)
-                await SetTriggerHealthAsync(false, CancellationToken.None).ConfigureAwait(false);
+            if (triggerCheckResult is { } ok)
+                await SetTriggerHealthAsync(ok, ok ? null : "seat_erasure_triggers_missing", CancellationToken.None).ConfigureAwait(false);
         }
     }
 
@@ -1198,7 +1198,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
 
             await DeleteTablesLockedInTxAsync(
                 conn, tx, new[] { childId }, bmIds,
-                deleteClaimRows: true, deleteOwnerRows: false, preserveErasedOwners: false, opCt).ConfigureAwait(false);
+                deleteOwnerRows: false, preserveErasedOwners: false, opCt).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
 
@@ -1262,7 +1262,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     }
 
     public async Task<long> DeleteInstancesByIdsAsync(
-        IReadOnlyCollection<string> instanceIds, bool deleteClaimRows, bool deleteOwnerRows,
+        IReadOnlyCollection<string> instanceIds, bool deleteOwnerRows,
         CancellationToken ct, IServiceProvider? services = null,
         bool preserveErasedOwners = false, IList<string>? deletedBookmarkIds = null,
         (string Pool, string TenantId, string SeatId)? seatBarrier = null)
@@ -1273,7 +1273,9 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         var leases = WorkflowRunClaimContext.CurrentLeases;
 
         await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(ct).ConfigureAwait(false);
+        try { await conn.OpenAsync(ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or System.Net.Sockets.SocketException or IOException)
+        { throw new SeatBusyException("PostgreSQL delete could not open connection.", ex); }
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
         try
         {
@@ -1318,11 +1320,16 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             }
 
             var deleted = await DeleteTablesLockedInTxAsync(
-                conn, tx, ids, bmIds, deleteClaimRows, deleteOwnerRows, preserveErasedOwners, ct).ConfigureAwait(false);
+                conn, tx, ids, bmIds, deleteOwnerRows, preserveErasedOwners, ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
             return deleted;
         }
-        catch (PostgresException ex) when (ex.SqlState is "42501" or "42P01" or "55P03" or "40P01" or "40001")
+        catch (PostgresException ex) when (string.Equals(ex.SqlState, SeatErasureErrors.ErasedSqlState, StringComparison.Ordinal))
+        {
+            try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            throw;
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or System.Net.Sockets.SocketException or IOException)
         {
             try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
             throw new SeatBusyException("PostgreSQL delete could not complete cleanly.", ex);
@@ -1349,7 +1356,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
 
     private async Task<long> DeleteTablesLockedInTxAsync(
         NpgsqlConnection conn, NpgsqlTransaction tx, string[] ids, string[] bmIds,
-        bool deleteClaimRows, bool deleteOwnerRows, bool preserveErasedOwners, CancellationToken ct)
+        bool deleteOwnerRows, bool preserveErasedOwners, CancellationToken ct)
     {
         // Delete queue items attached directly or via one of the run's bookmarks, and verify none
         // remain in this same transaction BEFORE deleting the bookmarks.
@@ -1375,18 +1382,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         await ExecAsync(conn, tx, $"""DELETE FROM {_activityRecordsTable} WHERE "WorkflowInstanceId" = ANY(@ids);""", ct, ("ids", ids)).ConfigureAwait(false);
         await ExecAsync(conn, tx, $"""DELETE FROM {_executionLogsTable} WHERE "WorkflowInstanceId" = ANY(@ids);""", ct, ("ids", ids)).ConfigureAwait(false);
         var deleted = await ExecAsync(conn, tx, $"""DELETE FROM {_instancesTable} WHERE "Id" = ANY(@ids);""", ct, ("ids", ids)).ConfigureAwait(false);
-
-        if (deleteClaimRows)
-        {
-            await ExecAsync(conn, tx, $"DELETE FROM {_claimsTable} WHERE instance_id = ANY(@ids);", ct, ("ids", ids)).ConfigureAwait(false);
-        }
-        else
-        {
-            await ExecAsync(conn, tx, $"""
-                UPDATE {_claimsTable} SET claimed_bookmark_id = NULL, claimed_input_json = NULL, updated_at = NOW()
-                WHERE instance_id = ANY(@ids) AND (claimed_bookmark_id IS NOT NULL OR claimed_input_json IS NOT NULL);
-                """, ct, ("ids", ids)).ConfigureAwait(false);
-        }
+        await ExecAsync(conn, tx, $"DELETE FROM {_claimsTable} WHERE instance_id = ANY(@ids);", ct, ("ids", ids)).ConfigureAwait(false);
 
         if (deleteOwnerRows)
         {
@@ -1397,6 +1393,30 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         }
 
         return deleted;
+    }
+
+    public Task<long> CountUnownedBrainRowsAsync(int limit, CancellationToken ct, IServiceProvider? services = null)
+    {
+        if (limit <= 0) return Task.FromResult(0L);
+        var bounded = Math.Clamp(limit, 1, 10_000);
+        var prefixPattern = $"{SeatErasureKeys.BrainInstanceIdPrefix}%";
+        return WithConnAsync(async conn => Convert.ToInt64(await ScalarAsync(conn, null, $"""
+            SELECT
+                (SELECT COUNT(*) FROM (
+                    SELECT 1
+                    FROM {_instancesTable} w
+                    WHERE w."Id" LIKE @prefix
+                      AND NOT EXISTS (SELECT 1 FROM {_ownersTable} o WHERE o.instance_id = w."Id")
+                    LIMIT @lim
+                ) wi)
+              + (SELECT COUNT(*) FROM (
+                    SELECT 1
+                    FROM {_claimsTable} c
+                    WHERE c.instance_id LIKE @prefix
+                      AND NOT EXISTS (SELECT 1 FROM {_ownersTable} o WHERE o.instance_id = c.instance_id)
+                    LIMIT @lim
+                ) ci);
+            """, ct, ("prefix", prefixPattern), ("lim", bounded)).ConfigureAwait(false)), ct);
     }
 
     public Task<bool> AnyInstanceRowsExistAsync(
@@ -1487,7 +1507,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             var lockedBmIds = bmByInstance.Where(x => lockedSet.Contains(x.InstanceId)).Select(x => x.BookmarkId).ToArray();
             await DeleteTablesLockedInTxAsync(
                 conn, tx, lockedArr, lockedBmIds,
-                deleteClaimRows: true, deleteOwnerRows: true, preserveErasedOwners: false, ct).ConfigureAwait(false);
+                deleteOwnerRows: true, preserveErasedOwners: false, ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
             return lockedIds.Count;
         }
@@ -1504,12 +1524,16 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     {
         EnsureReadyForRequest();
         await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(ct).ConfigureAwait(false);
         try
         {
+            await conn.OpenAsync(ct).ConfigureAwait(false);
             return await work(conn).ConfigureAwait(false);
         }
-        catch (PostgresException ex) when (ex.SqlState is "42501" or "42P01" or "55P03" or "40P01" or "40001")
+        catch (PostgresException ex) when (string.Equals(ex.SqlState, SeatErasureErrors.ErasedSqlState, StringComparison.Ordinal))
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or System.Net.Sockets.SocketException or IOException)
         {
             throw new SeatBusyException("PostgreSQL seat operation could not complete.", ex);
         }
@@ -1524,6 +1548,8 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         try { await conn.OpenAsync(opCt).ConfigureAwait(false); }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && deadlineCts.IsCancellationRequested)
         { throw new SeatBusyException("Timed out opening PostgreSQL connection for seat operation.", ex); }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or System.Net.Sockets.SocketException or IOException)
+        { throw new SeatBusyException("Could not open PostgreSQL connection for seat operation.", ex); }
 
         await using var tx = await conn.BeginTransactionAsync(opCt).ConfigureAwait(false);
         try
@@ -1531,7 +1557,12 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             await work(conn, tx, opCt).ConfigureAwait(false);
             await tx.CommitAsync(opCt).ConfigureAwait(false);
         }
-        catch (PostgresException ex) when (ex.SqlState is "55P03" or "40P01" or "40001" or "42501" or "42P01")
+        catch (PostgresException ex) when (string.Equals(ex.SqlState, SeatErasureErrors.ErasedSqlState, StringComparison.Ordinal))
+        {
+            try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            throw;
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or System.Net.Sockets.SocketException or IOException)
         {
             try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
             throw new SeatBusyException("PostgreSQL transaction could not complete.", ex);

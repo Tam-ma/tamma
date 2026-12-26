@@ -1,3 +1,4 @@
+using System.Reflection;
 using Elsa.Scheduling;
 using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Tasks;
@@ -139,6 +140,33 @@ public sealed class SingleFireScheduler(
         _ = RunAsync(job);
     }
 
+    private static readonly FieldInfo? ResumeRequestField =
+        typeof(ResumeWorkflowTask).GetField("_request", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    private static string? TryGetResumeInstanceId(ITask task)
+        => task is ResumeWorkflowTask
+            && ResumeRequestField?.GetValue(task) is ScheduleExistingWorkflowInstanceRequest req
+                ? req.WorkflowInstanceId
+                : null;
+
+    private static async Task<bool> IsPositivelyErasedBrainRunAsync(IServiceProvider sp, ITask task)
+    {
+        var instanceId = TryGetResumeInstanceId(task);
+        if (!SeatErasureKeys.IsBrainInstanceId(instanceId))
+            return false;
+        var seatStore = sp.GetService<ISeatErasureStore>();
+        if (seatStore is null)
+            return false;
+        try
+        {
+            return await seatStore.IsInstanceErasedAsync(instanceId!, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private async Task RunAsync(Job job)
     {
         var startedAt = time.GetUtcNow();
@@ -146,9 +174,24 @@ public sealed class SingleFireScheduler(
         try
         {
             await using var scope = scopes.CreateAsyncScope();
-            await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, CancellationToken.None)).ConfigureAwait(false);
+            try
+            {
+                await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, CancellationToken.None)).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+            {
+                if (await IsPositivelyErasedBrainRunAsync(scope.ServiceProvider, job.Task).ConfigureAwait(false))
+                {
+                    gone = true;
+                    logger.LogInformation("Scheduled task {Name}: its run no longer exists", job.Name);
+                }
+                else
+                {
+                    throw;
+                }
+            }
         }
-        catch (Exception ex) when (ex is WorkflowInstanceNotFoundException || SeatErasureErrors.IsInstanceErased(ex))
+        catch (WorkflowInstanceNotFoundException)
         {
             gone = true;
             logger.LogInformation("Scheduled task {Name}: its run no longer exists", job.Name);
