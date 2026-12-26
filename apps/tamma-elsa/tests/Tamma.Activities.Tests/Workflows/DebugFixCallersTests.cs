@@ -81,6 +81,7 @@ public class DebugFixCallersTests
     {
         DesktopDebugPolicy.RequiredChecks[DesktopDebugPolicy.Fix].Report.Should().Equal(DebugChecklist.FixReport);
         DesktopDebugPolicy.RequiredChecks[DesktopDebugPolicy.Fix].MustRun.Should().Equal(DebugChecklist.FixMustRun);
+        DesktopDebugPolicy.MustRunAllowingNotApplicable[DesktopDebugPolicy.Fix].Should().BeEquivalentTo(DebugChecklist.FixAllowNotApplicableWithCommands);
         DesktopDebugPolicy.RequiredChecks[DesktopDebugPolicy.Verify].Report.Should().Equal(DebugChecklist.VerifyReport);
         DesktopDebugPolicy.RequiredChecks[DesktopDebugPolicy.Verify].MustRun.Should().Equal(DebugChecklist.VerifyMustRun);
         DesktopDebugPolicy.MaskingCodes.Should().BeEquivalentTo(DebugChecklist.MaskingCodes);

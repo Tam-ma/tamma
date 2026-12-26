@@ -348,6 +348,25 @@ public static partial class DesktopReviewSettle
 
     public static bool IsSettleStage(string stage) => stage is TeamStage or OrchestratorStage;
 
+    /// <summary>
+    /// True when a settle step that did not return a usable settle answer has used up its tries
+    /// (or repeated after an answer) and should move on without waiting for another settle attempt.
+    /// </summary>
+    public static bool ExhaustedWithoutAnswer(
+        string stage, ReviewSettle? settle, int attemptsAfterThis, int maxAttempts, string? answeredResultCode)
+        => IsSettleStage(stage) && settle is not null
+           && (answeredResultCode?.StartsWith(stage + "|", StringComparison.Ordinal) == true
+               || attemptsAfterThis >= maxAttempts);
+
+    /// <summary>
+    /// Advances a settle when its step produced no usable answer: after the team vote the
+    /// Orchestrator decides; after the Orchestrator the person decides.
+    /// </summary>
+    public static ReviewSettle DecideWithoutAnswer(string stage, ReviewSettle settle)
+        => stage == TeamStage ? Tally(settle, null)
+            : settle.Trigger is not null ? DecideLoop(settle, null)
+            : DecideByOrchestrator(settle, null);
+
     public static int LevelOf(string? actionKey) => actionKey is not null && Levels.TryGetValue(actionKey, out var l) ? l : int.MaxValue;
 
     /// <summary>The stricter (higher-level) of two actions.</summary>
