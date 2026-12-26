@@ -1,9 +1,14 @@
 import { useEffect, useRef } from 'react';
 import { kindOf } from './kinds';
 import type { WorkflowNode } from './types';
+import { WaysOut, type WayOut } from './WaysOut';
 
 export interface NodeDetailPanelProps {
   node: WorkflowNode;
+  /** Where the step can lead; without it only the names of the outcomes are shown. */
+  ways?: readonly WayOut[] | undefined;
+  /** Name of the flow this step opens; without it the id is shown. */
+  subWorkflowName?: string | undefined;
   /** Called when the user closes the panel. */
   onClose: () => void;
   /**
@@ -16,12 +21,14 @@ export interface NodeDetailPanelProps {
 }
 
 /**
- * Side panel rendering EVERY piece of a node's metadata: typed inputs/outputs
+ * The details below the map, with EVERY piece of a node's metadata: typed inputs/outputs
  * with descriptions, branch outcomes, interactions, the sub-workflow link, and
  * (for api-call nodes) the endpoint detail.
  */
 export function NodeDetailPanel({
   node,
+  ways = [],
+  subWorkflowName,
   onClose,
   onOpenSubWorkflow,
   autoFocus,
@@ -58,7 +65,7 @@ export function NodeDetailPanel({
           />
           <div>
             <div className="twv-panel-name">{node.name}</div>
-            <code className="twv-panel-class">{node.className}</code>
+            {node.className !== '' && <code className="twv-panel-class">{node.className}</code>}
           </div>
         </div>
         <button
@@ -80,11 +87,17 @@ export function NodeDetailPanel({
 
         {node.description && <p className="twv-panel-desc">{node.description}</p>}
 
+        {(ways.length > 0 || node.outcomes.length > 0) && (
+          <Section title="What can come next">
+            <WaysOut ways={ways} outcomes={node.outcomes} />
+          </Section>
+        )}
+
         {/* Sub-workflow cross-navigation */}
         {node.subWorkflowId && (
-          <Section title="Sub-workflow">
+          <Section title="The flow it opens">
             <div className="twv-subwf">
-              <code>{node.subWorkflowId}</code>
+              {subWorkflowName !== undefined ? <span>{subWorkflowName}</span> : <code>{node.subWorkflowId}</code>}
               {node.subWorkflowVersion && (
                 <span className="twv-tag">{node.subWorkflowVersion}</span>
               )}
@@ -151,17 +164,6 @@ export function NodeDetailPanel({
           </Section>
         )}
 
-        {/* Outcomes */}
-        {node.outcomes.length > 0 && (
-          <Section title="Outcomes">
-            <div className="twv-chips">
-              {node.outcomes.map((o) => (
-                <span key={o} className="twv-chip">{o}</span>
-              ))}
-            </div>
-          </Section>
-        )}
-
         {/* Interactions */}
         {node.interactions.length > 0 && (
           <Section title="Interactions">
@@ -176,6 +178,7 @@ export function NodeDetailPanel({
         {node.inputs.length === 0 &&
           node.outputs.length === 0 &&
           node.outcomes.length === 0 &&
+          ways.length === 0 &&
           node.interactions.length === 0 &&
           !node.api &&
           !node.subWorkflowId && (

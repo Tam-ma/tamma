@@ -10,8 +10,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import ELK from 'elkjs/lib/elk.bundled.js';
-import { oneLevel } from '../src/oneLevel.ts';
-import { hasFailureRoutes, layoutName, layoutWorkflow } from '../src/routedLayout.ts';
+import { oneLevel, parentsOf } from '../src/oneLevel.ts';
+import { hasFailureRoutes, layoutKey, layoutName, layoutWorkflow } from '../src/routedLayout.ts';
 
 /** Adds `layouts` to every workflow that has steps. Changes the dataset it is given. */
 export async function addLayouts(dataset) {
@@ -20,15 +20,31 @@ export async function addLayouts(dataset) {
     if (workflow.nodes.length === 0) continue;
     // The map that is drawn: one level, with step counts and the markers of a part.
     const map = oneLevel(dataset.workflows, workflow);
-    workflow.layouts = {};
-    for (const failureRoutes of hasFailureRoutes(map) ? [false, true] : [false]) {
-      for (const compact of [false, true]) {
-        const options = { failureRoutes, compact };
-        workflow.layouts[layoutName(options)] = await layoutWorkflow(map, engine, options);
-      }
+    const layouts = await layoutsOf(map, engine);
+    // The markers name the flow the reader came from, so each one that opens this flow has its own map.
+    const others = new Map();
+    for (const parent of parentsOf(dataset.workflows, workflow.id)) {
+      const seen = oneLevel(dataset.workflows, workflow, parent.id);
+      if (layoutKey(seen) !== layoutKey(map)) others.set(layoutKey(seen), seen);
     }
+    const callerLayouts = [];
+    for (const seen of others.values()) callerLayouts.push(await layoutsOf(seen, engine));
+    workflow.layouts = layouts;
+    if (callerLayouts.length > 0) workflow.callerLayouts = callerLayouts;
+    else delete workflow.callerLayouts;
   }
   return dataset;
+}
+
+async function layoutsOf(map, engine) {
+  const layouts = {};
+  for (const failureRoutes of hasFailureRoutes(map) ? [false, true] : [false]) {
+    for (const compact of [false, true]) {
+      const options = { failureRoutes, compact };
+      layouts[layoutName(options)] = await layoutWorkflow(map, engine, options);
+    }
+  }
+  return layouts;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
