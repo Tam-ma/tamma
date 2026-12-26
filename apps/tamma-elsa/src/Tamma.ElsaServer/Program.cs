@@ -721,8 +721,9 @@ if (ScriptedProviderPosture.AssertAllowed(builder.Configuration))
 // RecordDiagnostics* and the tenant-lifecycle cleanup path. ProviderAllowlist is
 // KEPT — LlmCallWorkflow still filters the provider chain through it; no key.)
 
-// Health checks: a Brain cell does not report healthy until its claim-fence and seat-erasure
-// schemas are ready, so a permission or schema failure stops a rolling deploy at the first cell.
+// Health checks: no cell reports healthy until its claim-fence schema is ready, and a Brain cell also
+// waits for its seat-erasure schema and triggers, so a permission or schema failure stops a rolling
+// deploy at the first cell.
 var healthChecks = builder.Services.AddHealthChecks()
     .AddCheck("claim-fence", () =>
         runClaimFence.IsReady

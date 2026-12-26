@@ -4829,10 +4829,16 @@ public class SeatErasurePostgresTests
 
                     // Do NOT call VerifyTriggersEnabledAsync, /health, or /start: advance ~1 minute so
                     // the maintenance loop's healthy periodic check detects the disabled trigger itself.
-                    var detectDeadline = DateTime.UtcNow.AddSeconds(5);
-                    for (var i = 0; i < 15 && store.TriggersHealthy && DateTime.UtcNow < detectDeadline; i++)
+                    // An advance is lost while the loop isn't waiting on the clock yet, so allow more than a
+                    // minute, but stay below the 5-minute sweep interval; then only wait for the answer.
+                    var detectDeadline = DateTime.UtcNow.AddSeconds(15);
+                    for (var advanced = TimeSpan.Zero; store.TriggersHealthy && DateTime.UtcNow < detectDeadline;)
                     {
-                        clock.Advance(TimeSpan.FromSeconds(5));
+                        if (advanced < TimeSpan.FromMinutes(4))
+                        {
+                            clock.Advance(TimeSpan.FromSeconds(5));
+                            advanced += TimeSpan.FromSeconds(5);
+                        }
                         await Task.Delay(40);
                     }
 
