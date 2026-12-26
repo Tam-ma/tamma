@@ -198,8 +198,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// child flow has, with a space between. Not set without one. The stored name is from engine 19.
     /// </summary>
     public const string PropCallCapabilities = "Tamma:BrainCell:LocalFlows";
+    /// <summary>Set when the client declared any capability at start (Desktop v0.1.68+ always sends <c>answered_by</c>; only v0.1.60–v0.1.65 <c>desktop-requirements</c> sent neither).</summary>
+    public const string PropClientDeclaredCapabilities = "Tamma:BrainCell:ClientDeclaredCapabilities";
     /// <summary>Set when the client declared <see cref="BrainCellCapabilities.MarkedAnswers"/>.</summary>
     public const string PropMarkedAnswers = "Tamma:BrainCell:MarkedAnswers";
+    /// <summary>Set on runs started with #910 rules: automatic retries keep counts and same-result rules apply across all coded flows. Absent on old runs; <c>"false"</c> on children of old parents.</summary>
+    public const string PropKeepCountsOnAutoRetry = DesktopStepMailbox.KeepCountsOnAutoRetryProperty;
     /// <summary>Set when the client declared <see cref="BrainCellCapabilities.ApprovalChanges"/> and the run, or one below it, asks for approvals. Fixed for the run.</summary>
     public const string PropApprovalChanges = "Tamma:BrainCell:ApprovalChanges";
     /// <summary><c>"true"</c> while the client can dispute refusals; <c>"false"</c> once it stopped declaring it.</summary>
@@ -610,8 +614,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 input[DesktopFileIssue.InputSupported] = true;
                 properties[PropFileIssue] = "true";
             }
+            if (request.Capabilities is { Count: > 0 })
+                properties[PropClientDeclaredCapabilities] = "true";
             if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.MarkedAnswers))
                 properties[PropMarkedAnswers] = "true";
+            properties[PropKeepCountsOnAutoRetry] = "true";
             if (request.FollowUpOf is { } of)
                 input[DesktopFileIssue.InputFollowUpOf] = BrainCellWire.Serialize(of);
             if (request.WorkflowId == RepoGitPolicy.GitCommitPushId)
@@ -1358,13 +1365,24 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return (null, (400, "accept_requires_user"));
 
         var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
-        if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode) && request.AnsweredBy != AnsweredBy.User)
+        var keepCounts = PropString(state, PropKeepCountsOnAutoRetry) == "true";
+        if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode, keepCountsOnAutoRetry: keepCounts)
+            && request.AnsweredBy != AnsweredBy.User)
             return (null, (400, "approval_requires_user"));
         // To want something else before the work goes out is the person's wish, also in a client that does not read the marks.
         if (!isCatalog && ApprovalChanges.IsChoice(choice) && request.AnsweredBy != AnsweredBy.User)
             return (null, (400, "approval_requires_user"));
         // Once the Orchestrator handed a question over, only the person answers it. An older client says "auto", so it can say "user".
         if (!isCatalog && request.AnsweredBy != AnsweredBy.User && PropString(state, AutomaticAnswers.HandedOverProperty) == "true")
+            return (null, (400, "approval_requires_user"));
+        // On a person-only wait, a missing author (answered_by: null) must not bypass the person-only guard.
+        // Only stopping the run (authorless stop choice) or pre-v0.1.66 desktop-requirements clients
+        // (TammaDesktop v0.1.59-v0.1.65 crates/tamma-brain-client/src/requirements.rs:106 hardcoded answered_by: None
+        // with no declared capabilities) reach the policy; AutomaticAnswers.HandOver hands over non-stop
+        // authorless retries on PersonOnly waits so they are limited like automatic retries (never unlimited).
+        if (!isCatalog && request.AnsweredBy is null && PropString(state, AutomaticAnswers.PersonOnlyProperty) == "true"
+            && !AutomaticAnswers.IsStopChoice(choice)
+            && !(workflowId == DesktopRequirementsPolicy.WorkflowId && PropString(state, PropClientDeclaredCapabilities) != "true"))
             return (null, (400, "approval_requires_user"));
         // Whether the person or the Orchestrator goes on decides who is asked next, so here the client has to say. Without it
         // the same wait would come back for ever. Once the Orchestrator handed it over it is the person's, for every client.
@@ -1623,10 +1641,22 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
            && string.Equals(PropString(state, PropSeat), caller.SeatId, StringComparison.Ordinal)
            && IsRunOf(state, _options.Pool);
 
+    /// <summary>
+    /// Read-only projection for pre-upgrade exhausted <c>needs_debug</c> waits so <c>/active</c>, <c>/open</c>,
+    /// <c>/continue</c>, and start replay show the person-question form without mutating stored workflow state.
+    /// </summary>
+    private static DesktopStepDirective? ProjectWaitDirective(WorkflowState state, DesktopStepDirective? directive)
+        => directive is null
+            ? null
+            : DesktopCodingPolicy.ProjectExhaustedNeedsDebug(
+                PropString(state, PropWorkflowId),
+                PropString(state, AutomaticAnswers.PersonOnlyProperty) == "true",
+                directive);
+
     /// <summary>What the run waits for; null for none yet and for one this engine cannot read.</summary>
     private static DesktopStepDirective? DirectiveOf(WorkflowState state)
     {
-        try { return DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)); }
+        try { return ProjectWaitDirective(state, DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))); }
         catch (JsonException) { return null; }
     }
 
@@ -1669,7 +1699,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private async Task<ActiveRunDto?> ActiveRunOfAsync(
         Elsa.Workflows.Management.Entities.WorkflowInstance instance, WorkflowState state, RunContext? context, bool withPrompts, CancellationToken ct, bool? approvalChanges = true)
     {
-        var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
+        var directive = ProjectWaitDirective(state, DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)));
         if (state.SubStatus != WorkflowSubStatus.Suspended || directive?.BookmarkId is null) return null;
 
         var waitingFor = directive.Kind switch
@@ -2472,6 +2502,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private InternalCellDecision.AwaitHuman AwaitHumanOf(WorkflowState state, DesktopStepDirective directive)
     {
+        directive = ProjectWaitDirective(state, directive)!;
         var text = CatalogAnswerRules.TextFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId);
         return new(new InternalAwaitHuman
         {
@@ -2685,6 +2716,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             throw new InvalidOperationException($"the flow starts {definitionId} but does not list it in requires.flows");
         var childFlow = new Dictionary<string, object> { [DesktopStepMailbox.FlowIdProperty] = definitionId };
         if (PropString(parentState, PropMarkedAnswers) is { } marked) childFlow[PropMarkedAnswers] = marked;
+        // Parent and child always agree on one saved #910 rule: an old parent (missing property) explicitly marks its child "false".
+        childFlow[PropKeepCountsOnAutoRetry] = PropString(parentState, PropKeepCountsOnAutoRetry) == "true" ? "true" : "false";
         var approvalChanges = PropString(parentState, PropApprovalChanges) == "true";
         if (approvalChanges)
         {

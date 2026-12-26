@@ -226,6 +226,14 @@ public sealed record DesktopCodingState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ProgressRules { get; init; }
 
+    /// <summary>An automatic retry keeps the counts for any client; only the person's retry resets them (#910). Off on runs started before this change.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeepCountsOnAutoRetry { get; init; }
+
+    /// <summary>The result the Orchestrator already answered once (#910): if the exact same result returns again, only the person answers.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SameResultAutoAnswered { get; init; }
+
     /// <summary>Verify runs once more on the same code, because the machine or the network failed.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool VerifyRerun { get; init; }
@@ -538,7 +546,8 @@ public static partial class DesktopCodingPolicy
         bool refusalFlowsSupported = false,
         string? runId = null,
         bool missingToolRulesSupported = false,
-        bool approvalChanges = false)
+        bool approvalChanges = false,
+        bool keepCountsOnAutoRetry = true)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
@@ -549,6 +558,7 @@ public static partial class DesktopCodingPolicy
             IssueJson = BrainCellWire.Serialize(issue),
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion),
             ProgressRules = BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion)),
+            KeepCountsOnAutoRetry = keepCountsOnAutoRetry,
             ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion)),
             IsBug = IsBugTask(issue.Labels),
             IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
@@ -975,11 +985,31 @@ public static partial class DesktopCodingPolicy
         }
 
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
-            return CanAsk(s) && redEdit is not null
-                ? AskAboutRedEdit(next, redEdit, "blocked", NotCounted("The step reported that it is blocked.", receipt))
-                : CanAsk(s)
-                ? AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked.{LastResult(next)} What should Tamma do to get past it?")
-                : Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
+        {
+            if (CanAsk(s) && redEdit is not null)
+                return AskAboutRedEdit(next, redEdit, "blocked", NotCounted("The step reported that it is blocked.", receipt));
+            if (!CanAsk(s))
+                return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
+            if (!s.KeepCountsOnAutoRetry)
+                return AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked.{LastResult(next)} What should Tamma do to get past it?");
+            var blockedResult = $"{s.Stage}|blocked";
+            var sameBlocked = s.AnsweredResultCode == blockedResult;
+            var tracked = next with
+            {
+                LastResultCode = blockedResult,
+                AnsweredResultCode = sameBlocked ? blockedResult : null,
+                SameResultAutoAnswered = s.SameResultAutoAnswered == blockedResult ? blockedResult : null,
+            };
+            var personOnly = sameBlocked && s.SameResultAutoAnswered == blockedResult;
+            var autoRound = !personOnly;
+            return sameBlocked
+                ? AskWait(tracked, s.Stage, "blocked",
+                    $"The {s.Stage} step is still blocked right after your answer.{LastResult(tracked)} What should Tamma do differently?",
+                    personOnly: personOnly, automaticRound: autoRound)
+                : AskWait(tracked, s.Stage, "blocked",
+                    $"The {s.Stage} step is blocked.{LastResult(tracked)} What should Tamma do to get past it?",
+                    personOnly: false, automaticRound: true);
+        }
         if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval && s.ApprovalChanges && CommitsAt(s.Stage))
             return ApproveCommitWait(next);
         if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval)
@@ -1123,7 +1153,8 @@ public static partial class DesktopCodingPolicy
         DesktopCodingState s, bool timedOut, string? choice, string? answer, string by = DesktopLoopSettle.ByPerson, bool keepCounters = false)
     {
         if (s.IsTerminal) return s;
-        if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed) return s with { PendingWait = handed };
+        if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed)
+            return s with { PendingWait = UpgradeExhaustedNeedsDebug(handed) };
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
         {
             var (after, wait, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.WaitTimeoutSeconds);
@@ -1173,7 +1204,12 @@ public static partial class DesktopCodingPolicy
             ? DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal
             : null;
         var (oldNotes, oldNotesBy) = commitDenied ? (null, null) : (s.LastNotes, s.LastNotesBy);
-        if (keepCounters && c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
+        var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
+        var remembered = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
+                         || (s.KeepCountsOnAutoRetry && s.PendingWait.ReasonCode == "blocked")
+            ? s.LastResultCode : null;
+        var isNeedsDebugWait = s.PendingWait.ReasonCode == "needs_debug" || s.PendingWait.OriginalReasonCode == "needs_debug";
+        if (keep && c == "retry" && !isNeedsDebugWait)
             return cleared with
             {
                 IsRevision = true,
@@ -1181,15 +1217,20 @@ public static partial class DesktopCodingPolicy
                 CommitNote = commitDeniedNote,
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
+                AnsweredResultCode = s.KeepCountsOnAutoRetry ? remembered : null,
+                SameResultAutoAnswered = s.KeepCountsOnAutoRetry ? remembered : null,
             };
-        if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
+        if (c == "retry" && !isNeedsDebugWait)
             // The person answered a "not done" question: the counters start over and the run carries on.
             return cleared with
             {
                 IsRevision = true,
                 Redesigned = false,
                 DebugRounds = 0,
+                EmptyDebugAnswers = 0,
+                AutomaticRootCause = null,
                 Attempts = new Dictionary<string, int>(),
+                AutoRetriedStages = s.KeepCountsOnAutoRetry ? Array.Empty<string>() : s.AutoRetriedStages,
                 // The decision about a stuck loop is still to come, and it needs what the loop tried.
                 SelfReviewLoop = DesktopReviewSettle.IsSettleStage(s.Stage) ? s.SelfReviewLoop : null,
                 AlternativeAttempt = false,
@@ -1197,8 +1238,8 @@ public static partial class DesktopCodingPolicy
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
                 // The answered result is kept, so the same result straight after it asks again at once.
-                AnsweredResultCode = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
-                    ? s.LastResultCode : null,
+                AnsweredResultCode = remembered,
+                SameResultAutoAnswered = null,
             };
         // A settle wait never offers retry, so this comes after the "not done" answer above.
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
@@ -1503,6 +1544,8 @@ public static partial class DesktopCodingPolicy
                 IsRevision = true,
                 Redesigned = false,
                 DebugRounds = 0,
+                EmptyDebugAnswers = 0,
+                AutomaticRootCause = null,
                 Attempts = new Dictionary<string, int>(),
                 ProposedRedTestsSha256 = null,
                 ProposedRedChangeReason = null,
@@ -1839,6 +1882,8 @@ public static partial class DesktopCodingPolicy
             // The answered stage succeeded: its answered result is no longer remembered.
             AnsweredResultCode = s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal)
                 ? null : s.AnsweredResultCode,
+            SameResultAutoAnswered = s.SameResultAutoAnswered is { } sr && sr.StartsWith(s.Stage + "|", StringComparison.Ordinal)
+                ? null : s.SameResultAutoAnswered,
         };
 
     /// <summary>
@@ -1869,10 +1914,15 @@ public static partial class DesktopCodingPolicy
             RedEditMissing = keepProposal ? s.RedEditMissing : null,
             LastResultCode = result,
             AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
+            SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
         };
         if (CanAsk(s) && s.AnsweredResultCode == result)
-            return AskPerson(next, to, SameResultAfterAnswer,
-                $"The {from} stage came back the same right after your answer.{LastResult(next)} What should Tamma do differently?");
+        {
+            var personOnly = s.SameResultAutoAnswered == result;
+            return AskWait(next, to, SameResultAfterAnswer,
+                $"The {from} stage came back the same right after your answer.{LastResult(next)} What should Tamma do differently?",
+                personOnly: personOnly, automaticRound: s.KeepCountsOnAutoRetry ? !personOnly : null);
+        }
         if (used >= MaxRetriesFor(s, from))
             return key == GreenFailures ? DebugHandoff(next)
                 : key == Green ? OutOfRefusals(next, to, used)
@@ -1931,6 +1981,10 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>Pause for the person's answer; the run carries on at <paramref name="resumeAt"/> with it.</summary>
     private static DesktopCodingState AskPerson(DesktopCodingState s, string resumeAt, string reason, string question)
+        => AskWait(s, resumeAt, reason, question);
+
+    private static DesktopCodingState AskWait(
+        DesktopCodingState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -1951,7 +2005,8 @@ public static partial class DesktopCodingPolicy
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = reason,
-                AutomaticRound = reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null,
+                AutomaticRound = automaticRound ?? (reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null),
+                PersonOnly = personOnly,
             },
         };
     }
@@ -1988,10 +2043,86 @@ public static partial class DesktopCodingPolicy
         return NeedsDebugWait(s, string.Empty);
     }
 
+    public const string NeedsDebugPromptSuffix = "Debug it and retry with the root cause, or stop?";
+    public const string ExhaustedNeedsDebugPromptSuffix = "Tell Tamma what to change and continue, or stop?";
+
+    /// <summary>
+    /// Single shared builder for the person-only form of an exhausted <c>needs_debug</c> wait: switches
+    /// <c>ReasonCode</c> to <see cref="SameResultAfterAnswer"/> and uses the person-question prompt and options
+    /// so released Desktops (v0.1.70–v0.1.76 <c>driver.rs:8695/8743</c>) show it as <c>waiting_for = "human"</c>
+    /// instead of re-entering <c>devrun_handoff</c>. Used by new waits, handovers of already-open pre-upgrade waits,
+    /// and read-only wire projection.
+    /// </summary>
+    internal static (string ReasonCode, string Question, IReadOnlyList<DesktopWaitOption> Options) ExhaustedNeedsDebugForm(string? existingQuestion)
+    {
+        var question = string.IsNullOrEmpty(existingQuestion)
+            ? ExhaustedNeedsDebugPromptSuffix
+            : existingQuestion.EndsWith(NeedsDebugPromptSuffix, StringComparison.Ordinal)
+                ? existingQuestion[..^NeedsDebugPromptSuffix.Length] + ExhaustedNeedsDebugPromptSuffix
+                : existingQuestion.EndsWith(ExhaustedNeedsDebugPromptSuffix, StringComparison.Ordinal)
+                    ? existingQuestion
+                    : existingQuestion.TrimEnd() + " " + ExhaustedNeedsDebugPromptSuffix;
+        return (
+            SameResultAfterAnswer,
+            question,
+            new[]
+            {
+                new DesktopWaitOption("retry", "Continue with my answer"),
+                new DesktopWaitOption("abort", "Stop the run"),
+            });
+    }
+
+    /// <summary>
+    /// Upgrades an already-open pre-upgrade exhausted <c>needs_debug</c> wait (<c>PersonOnly == true</c>,
+    /// <c>ReasonCode == "needs_debug"</c>) into the person-question form while keeping <see cref="PendingHumanWait.WaitId"/>.
+    /// Leaves non-exhausted <c>needs_debug</c> waits, <c>blocked</c>, and every other reason unchanged.
+    /// </summary>
+    public static PendingHumanWait UpgradeExhaustedNeedsDebug(PendingHumanWait wait)
+    {
+        if (wait is not { ReasonCode: "needs_debug", PersonOnly: true }) return wait;
+        var (reason, question, options) = ExhaustedNeedsDebugForm(wait.Question);
+        return wait with
+        {
+            ReasonCode = reason,
+            OriginalReasonCode = "needs_debug",
+            Question = question,
+            Options = options,
+            AutomaticRound = false,
+        };
+    }
+
+    /// <summary>
+    /// Read-only wire projection for an already-open pre-upgrade exhausted <c>needs_debug</c> directive
+    /// (<c>desktop-coding</c>, <c>PersonOnly == true</c>, <c>WaitReasonCode == "needs_debug"</c>).
+    /// Never mutates stored state; leaves non-exhausted <c>needs_debug</c>, <c>blocked</c>, and other reasons unchanged.
+    /// </summary>
+    public static DesktopStepDirective ProjectExhaustedNeedsDebug(string? workflowId, bool personOnly, DesktopStepDirective directive)
+    {
+        if (workflowId != WorkflowId || !personOnly || directive is not { Kind: DesktopDirectiveKinds.AwaitHuman, WaitReasonCode: "needs_debug" })
+            return directive;
+        var (reason, question, options) = ExhaustedNeedsDebugForm(directive.Question);
+        return directive with
+        {
+            WaitReasonCode = reason,
+            Question = question,
+            Options = options,
+        };
+    }
+
     /// <summary>Pause for a person: retry green with the root cause they found, or stop.</summary>
     private static DesktopCodingState NeedsDebugWait(DesktopCodingState s, string prefix)
     {
         var seq = s.WaitSeq + 1;
+        var personOnly = s.EmptyDebugAnswers >= DesktopLoopSettle.MaxEmptyAnswers;
+        var baseQuestion = prefix + (s.DebugFact is { } fact ? fact + " "
+            : $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its tests. ");
+        var (reason, question, options) = personOnly
+            ? ExhaustedNeedsDebugForm(baseQuestion)
+            : ("needs_debug", baseQuestion + NeedsDebugPromptSuffix, (IReadOnlyList<DesktopWaitOption>)new[]
+            {
+                new DesktopWaitOption("retry", "Retry with the root cause"),
+                new DesktopWaitOption("abort", "Stop the run"),
+            });
         return s with
         {
             Stage = Green,
@@ -2001,18 +2132,13 @@ public static partial class DesktopCodingPolicy
                 WaitId = $"wait-{Green}-{seq}",
                 Kind = "escalation",
                 Purpose = WaitPurposes.TechnicalStop,
-                ReasonCode = "needs_debug",
-                Question = prefix + (s.DebugFact is { } fact ? fact + " "
-                               : $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its tests. ")
-                           + "Debug it and retry with the root cause, or stop?",
-                Options = new[]
-                {
-                    new DesktopWaitOption("retry", "Retry with the root cause"),
-                    new DesktopWaitOption("abort", "Stop the run"),
-                },
+                ReasonCode = reason,
+                Question = question,
+                Options = options,
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = "needs_debug",
-                PersonOnly = s.EmptyDebugAnswers >= DesktopLoopSettle.MaxEmptyAnswers,
+                PersonOnly = personOnly,
+                AutomaticRound = personOnly ? false : null,
             },
         };
     }

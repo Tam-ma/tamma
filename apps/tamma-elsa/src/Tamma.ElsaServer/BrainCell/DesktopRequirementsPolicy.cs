@@ -105,6 +105,22 @@ public sealed record DesktopRequirementsState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool GeneralAsked { get; init; }
 
+    /// <summary>The last result that was not accepted, as closed codes (stage, why).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LastResultCode { get; init; }
+
+    /// <summary>The result last answered with <c>retry</c>: the same result straight after asks the person (<see cref="DesktopRequirementsPolicy.SameResultAfterAnswer"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AnsweredResultCode { get; init; }
+
+    /// <summary>An automatic retry keeps the counts and same-result checks apply (#910). Off on runs started before this change.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeepCountsOnAutoRetry { get; init; }
+
+    /// <summary>The result the Orchestrator already answered once (#910): if the exact same result returns again, only the person answers.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SameResultAutoAnswered { get; init; }
+
     [JsonIgnore] public bool IsTerminal => DesktopRequirementsPolicy.IsTerminalStage(Stage);
     [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
     [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
@@ -172,6 +188,9 @@ public static partial class DesktopRequirementsPolicy
 
     public const string ReasonQuestions = "clarifying_questions";
 
+    /// <summary>The same failure came back right after a retry answer: only the person answers it (#910).</summary>
+    public const string SameResultAfterAnswer = "same_result_after_answer";
+
     /// <summary>Questions are still open after the answers so far: someone decides how to go on.</summary>
     public const string ReasonUnsettled = "questions_unsettled";
 
@@ -225,7 +244,8 @@ public static partial class DesktopRequirementsPolicy
         int retryLimit = MaxRetries,
         IReadOnlyList<Assumption>? assumptions = null,
         bool untilAnswered = false,
-        int maxChangeRounds = 0)
+        int maxChangeRounds = 0,
+        bool keepCountsOnAutoRetry = true)
         => new()
         {
             Stage = Assess,
@@ -233,6 +253,7 @@ public static partial class DesktopRequirementsPolicy
             UntilAnswered = untilAnswered,
             MaxChangeRounds = maxChangeRounds <= 0 ? null : Math.Min(maxChangeRounds, 10),
             RetryLimit = Math.Clamp(retryLimit, 0, 10),
+            KeepCountsOnAutoRetry = keepCountsOnAutoRetry,
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             MaxRounds = Math.Clamp(maxRounds <= 0 ? DefaultMaxRounds : maxRounds, 1, 10),
             WaitTimeoutSeconds = waitTimeoutSeconds is WaitForHumanResponseActivity.NoTimeout
@@ -382,9 +403,26 @@ public static partial class DesktopRequirementsPolicy
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
-            return AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
+        {
+            if (!s.KeepCountsOnAutoRetry)
+                return AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
+            var blockedResult = $"{s.Stage}|blocked";
+            var sameBlocked = s.AnsweredResultCode == blockedResult;
+            var tracked = next with
+            {
+                LastResultCode = blockedResult,
+                AnsweredResultCode = sameBlocked ? blockedResult : null,
+                SameResultAutoAnswered = s.SameResultAutoAnswered == blockedResult ? blockedResult : null,
+            };
+            var personOnly = sameBlocked && s.SameResultAutoAnswered == blockedResult;
+            return sameBlocked
+                ? AskWait(tracked, s.Stage, "blocked",
+                    $"The {s.Stage} step is still blocked right after your answer. Fix what blocks it on this computer and continue, or stop?",
+                    personOnly: personOnly, automaticRound: !personOnly)
+                : AskPerson(tracked, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
+        }
         if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded)
-            return Retry(next);
+            return Retry(next, "step_failed");
 
         var receipt = Read(receiptJson);
         // Only the document's step reports the full list, so only it can drop one (an empty list drops all).
@@ -401,7 +439,7 @@ public static partial class DesktopRequirementsPolicy
                     // "A person is needed" never ends the request: ask the concrete open questions,
                     // or (no round left, nothing new to ask) write the requirements on stated assumptions.
                     VerdictEscalate or VerdictClarify => AfterClarify(next),
-                    _ => Retry(next),
+                    _ => Retry(next, "verdict_missing"),
                 };
 
             case Ask when s.UntilAnswered:
@@ -419,7 +457,7 @@ public static partial class DesktopRequirementsPolicy
 
             case Write:
                 var doc = receipt?.Documents.FirstOrDefault();
-                if (doc is null) return Retry(next);
+                if (doc is null) return Retry(next, "document_missing");
                 return PauseForApproval(next with
                 {
                     Document = new DesktopDocumentRef(KindWire(doc.Kind), doc.Sha256, doc.ByteLen),
@@ -526,8 +564,14 @@ public static partial class DesktopRequirementsPolicy
 
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         if (c == ChoiceRetry)
-            // The person answered a "not done" question: the counters start over and the flow carries on.
-            return cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() };
+        {
+            if (!s.KeepCountsOnAutoRetry)
+                return cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() };
+            var answeredResult = s.PendingWait.ReasonCode is "step_failed" or "blocked" or SameResultAfterAnswer ? s.LastResultCode : null;
+            return by == DesktopLoopSettle.ByPerson
+                ? cleared with { IsRevision = true, Attempts = new Dictionary<string, int>(), AnsweredResultCode = answeredResult, SameResultAutoAnswered = null }
+                : cleared with { IsRevision = true, AnsweredResultCode = answeredResult, SameResultAutoAnswered = answeredResult };
+        }
         if (s.UntilAnswered && by == DesktopLoopSettle.ByPerson)
             cleared = cleared with { FewestAsked = null, Stalls = 0 };
         else if (s.UntilAnswered && s.PendingWait.ReasonCode is ReasonQuestions or ReasonUnsettled && LeftToThePerson(s, c) is { } left)
@@ -624,15 +668,38 @@ public static partial class DesktopRequirementsPolicy
         return list;
     }
 
-    private static DesktopRequirementsState Go(DesktopRequirementsState s, string stage) => s with { Stage = stage };
+    private static DesktopRequirementsState ClearAnswered(DesktopRequirementsState s)
+        => s with
+        {
+            AnsweredResultCode = s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal) ? null : s.AnsweredResultCode,
+            SameResultAutoAnswered = s.SameResultAutoAnswered is { } sr && sr.StartsWith(s.Stage + "|", StringComparison.Ordinal) ? null : s.SameResultAutoAnswered,
+        };
+
+    private static DesktopRequirementsState Go(DesktopRequirementsState s, string stage) => ClearAnswered(s) with { Stage = stage };
 
     private static DesktopRequirementsState ToWrite(DesktopRequirementsState s, string reason)
-        => s with { Stage = Write, Assumed = true, AssumptionReason = s.AssumptionReason ?? reason };
+        => ClearAnswered(s) with { Stage = Write, Assumed = true, AssumptionReason = s.AssumptionReason ?? reason };
 
-    private static DesktopRequirementsState Retry(DesktopRequirementsState s)
+    private static DesktopRequirementsState Retry(DesktopRequirementsState s, string kind = "step_failed")
     {
         var used = (s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0) + 1;
-        var next = s with { Attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used }, IsRevision = true };
+        var result = $"{s.Stage}|{kind}";
+        var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+        var next = s with
+        {
+            Attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used },
+            IsRevision = true,
+            LastResultCode = s.KeepCountsOnAutoRetry ? result : s.LastResultCode,
+            AnsweredResultCode = same ? result : null,
+            SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
+        };
+        if (same)
+        {
+            var personOnly = s.SameResultAutoAnswered == result;
+            return AskWait(next, s.Stage, SameResultAfterAnswer,
+                $"The {s.Stage} step came back the same right after your answer. Fix what stops it on this computer and continue, or stop?",
+                personOnly: personOnly, automaticRound: !personOnly);
+        }
         return used <= s.RetryLimit
             ? next
             : AskPerson(next, s.Stage, "step_failed", $"The {s.Stage} step keeps failing. Fix what stops it on this computer and continue, or stop?");
@@ -643,6 +710,10 @@ public static partial class DesktopRequirementsPolicy
     /// <c>retry</c> carries on at <paramref name="resumeAt"/> with the counters starting over; only the person stops it.
     /// </summary>
     private static DesktopRequirementsState AskPerson(DesktopRequirementsState s, string resumeAt, string reason, string question)
+        => AskWait(s, resumeAt, reason, question);
+
+    private static DesktopRequirementsState AskWait(
+        DesktopRequirementsState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -663,6 +734,8 @@ public static partial class DesktopRequirementsPolicy
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = reason,
+                PersonOnly = personOnly,
+                AutomaticRound = automaticRound,
             },
         };
     }
@@ -672,6 +745,7 @@ public static partial class DesktopRequirementsPolicy
     private static DesktopRequirementsState PauseForAnswers(
         DesktopRequirementsState s, IReadOnlyList<DesktopWaitQuestion> questions, bool unsettled = false)
     {
+        s = ClearAnswered(s);
         var seq = s.WaitSeq + 1;
         var round = s.Rounds + 1;
         return s with
@@ -708,6 +782,7 @@ public static partial class DesktopRequirementsPolicy
 
     private static DesktopRequirementsState PauseForApproval(DesktopRequirementsState s)
     {
+        s = ClearAnswered(s);
         var seq = s.WaitSeq + 1;
         return s with
         {
