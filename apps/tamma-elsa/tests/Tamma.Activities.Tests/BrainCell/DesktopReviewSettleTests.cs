@@ -580,9 +580,7 @@ public class DesktopReviewSettleTests
         {
             var s = C.ApplyHumanResponse(asked, false, choice, null, by);
             s.PendingWait!.ReasonCode.Should().Be("red_tests_edited");
-            // An automatic answer leaves this question to the person; without an author it is asked again.
-            var handed = by == DesktopLoopSettle.ByOrchestrator;
-            (s.PendingWait.HandedOver, s.PendingWait.WaitId == asked.PendingWait!.WaitId).Should().Be((handed, handed));
+            (s.PendingWait.HandedOver, s.PendingWait.WaitId).Should().Be((true, asked.PendingWait!.WaitId));
             (s.RedTestsSha256, s.ProposedRedTestsSha256).Should().Be((RedSha, OtherSha));
         }
     }

@@ -136,7 +136,7 @@ public class AutomaticAnswersTests
     }
 
     /// <summary>
-    /// For every client: an automatic choice to be done with open findings, and any about changed red tests, leaves the
+    /// For every client: a choice to be done with open findings, and any about changed red tests, that does not name the person leaves the
     /// same question open for the person. The person's own answer is taken, and other automatic choices count as before.
     /// </summary>
     [Test]
@@ -154,6 +154,7 @@ public class AutomaticAnswersTests
             if (doneWithFindings || wait.ReasonCode == DesktopCodingPolicy.RedTestsEdited)
             {
                 over.Should().BeEquivalentTo(wait with { PersonOnly = true, HandedOver = true }, because);
+                AutomaticAnswers.HandOver(wait, false, option, DesktopLoopSettle.ByUnknown).Should().BeEquivalentTo(over, because);
                 answer(option).Should().BeNull(because);
                 handed.Add((wait.ReasonCode, option));
             }
