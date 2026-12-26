@@ -135,21 +135,23 @@ internal sealed class BrainCellTakeover(
     /// <summary>
     /// Repeatable startup backfill: fills <c>accepted_at</c> for pre-upgrade claims and
     /// <c>due_at</c> from suspended running Brain instances, checking each candidate's current
-    /// state under the instance lock before writing <c>due_at</c>. Malformed rows are isolated and
-    /// counted; database/store failures propagate so the caller retries until every page completes.
+    /// state under the instance lock before writing <c>due_at</c>. Busy locks are skipped without
+    /// aborting subsequent pages and keep backfill incomplete for the next sweep; malformed rows
+    /// are isolated and counted; storage outages propagate so the caller retries until every page completes.
     /// </summary>
-    public async Task<int> BackfillAsync(CancellationToken ct, int pageSize = BackfillPageSize)
+    public async Task<(int Filled, bool Complete)> BackfillAsync(CancellationToken ct, int pageSize = BackfillPageSize)
     {
-        if (!options.Enabled) return 0;
+        if (!options.Enabled) return (0, true);
 
         await using var initScope = scopeFactory.CreateAsyncScope();
         var claimFence = initScope.ServiceProvider.GetService<IRunClaimFence>();
-        if (claimFence is null || !claimFence.IsReady) return 0;
+        if (claimFence is null || !claimFence.IsReady) return (0, false);
 
         await claimFence.BackfillAcceptedAtAsync(ct).ConfigureAwait(false);
 
         var effectivePageSize = Math.Max(1, pageSize);
         var filled = 0;
+        var skippedBusy = 0;
         var managementDbFactory = initScope.ServiceProvider.GetService<IDbContextFactory<ManagementElsaDbContext>>();
         if (managementDbFactory is not null)
         {
@@ -173,7 +175,9 @@ internal sealed class BrainCellTakeover(
 
                 if (pageIds.Count == 0) break;
                 afterId = pageIds[^1];
-                filled += await BackfillBatchAsync(claimFence, pageIds, ct).ConfigureAwait(false);
+                var (batchFilled, batchBusy) = await BackfillBatchAsync(claimFence, pageIds, ct).ConfigureAwait(false);
+                filled += batchFilled;
+                skippedBusy += batchBusy;
                 if (pageIds.Count < effectivePageSize) break;
             }
         }
@@ -192,24 +196,25 @@ internal sealed class BrainCellTakeover(
                     .ConfigureAwait(false);
                 if (page.Items.Count == 0) break;
                 var ids = page.Items.Select(s => s.Id).ToList();
-                filled += await BackfillBatchAsync(claimFence, ids, ct).ConfigureAwait(false);
+                var (batchFilled, batchBusy) = await BackfillBatchAsync(claimFence, ids, ct).ConfigureAwait(false);
+                filled += batchFilled;
+                skippedBusy += batchBusy;
                 if (page.Items.Count < effectivePageSize) break;
             }
         }
 
         await RefreshBacklogMetricsAsync(claimFence, ct).ConfigureAwait(false);
-        return filled;
+        return (filled, skippedBusy == 0 && !ct.IsCancellationRequested);
     }
 
     private static bool IsOutageException(Exception ex, CancellationToken ct)
         => (ex is OperationCanceledException && ct.IsCancellationRequested)
            || ex is System.Data.Common.DbException
            || ex is IOException
-           || ex is TimeoutException
            || ex is System.Net.Sockets.SocketException
            || (ex.InnerException is not null && IsOutageException(ex.InnerException, ct));
 
-    private async Task<int> BackfillBatchAsync(IRunClaimFence claimFence, List<string> ids, CancellationToken ct)
+    private async Task<(int Filled, int SkippedBusy)> BackfillBatchAsync(IRunClaimFence claimFence, List<string> ids, CancellationToken ct)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var sp = scope.ServiceProvider;
@@ -246,6 +251,7 @@ internal sealed class BrainCellTakeover(
         }
 
         var filled = 0;
+        var skippedBusy = 0;
         foreach (var inst in loaded)
         {
             ct.ThrowIfCancellationRequested();
@@ -296,13 +302,19 @@ internal sealed class BrainCellTakeover(
                     onRefused: _ => 0).ConfigureAwait(false);
                 filled += recorded;
             }
+            catch (TimeoutException)
+            {
+                // A busy lock is neither a storage outage nor an unreadable row: skip this row,
+                // keep filling the rest of the page and later pages, and retry on the next sweep.
+                skippedBusy++;
+            }
             catch (Exception rowEx) when (!IsOutageException(rowEx, ct))
             {
                 metrics.IncrementBackfillUnreadable();
                 metrics.TryWarnOncePerHour(logger, inst.Id, rowEx.GetType().Name, time.GetUtcNow());
             }
         }
-        return filled;
+        return (filled, skippedBusy);
     }
 
     /// <summary>

@@ -239,17 +239,20 @@ public class SingleFireSchedulerTests
             started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue("scheduled callback must begin executing");
 
             // While the callback is blocking synchronously, ScheduleAsync and ClearScheduleAsync must not deadlock on _gate.
-            await scheduler.ScheduleAsync("other", Run(() => { }), new SpecificInstantSchedule(DateTimeOffset.UtcNow.AddHours(1)))
-                .AsTask().WaitAsync(TimeSpan.FromSeconds(2));
-            await scheduler.ClearScheduleAsync("other")
-                .AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+            // Start the stopwatch and offload each call via Task.Run so even a synchronous block hits the short timeout.
+            var schedSw = System.Diagnostics.Stopwatch.StartNew();
+            await Task.Run(() => scheduler.ScheduleAsync("other", Run(() => { }), new SpecificInstantSchedule(DateTimeOffset.UtcNow.AddHours(1))).AsTask())
+                .WaitAsync(TimeSpan.FromSeconds(2));
+            await Task.Run(() => scheduler.ClearScheduleAsync("other").AsTask())
+                .WaitAsync(TimeSpan.FromSeconds(2));
+            schedSw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
 
             // StopAsync must honor its cancellation token even when both the task and its cancellation callback block synchronously.
             using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            await FluentActions.Awaiting(() => scheduler.StopAsync(stopCts.Token))
-                .Should().ThrowAsync<OperationCanceledException>()
-                .WaitAsync(TimeSpan.FromSeconds(2));
+            var stopTask = Task.Run(() => scheduler.StopAsync(stopCts.Token));
+            await FluentActions.Awaiting(() => stopTask.WaitAsync(TimeSpan.FromSeconds(2)))
+                .Should().ThrowAsync<OperationCanceledException>();
             sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2),
                 "StopAsync must bound both cancellation dispatch and task drain by the caller's token");
         }

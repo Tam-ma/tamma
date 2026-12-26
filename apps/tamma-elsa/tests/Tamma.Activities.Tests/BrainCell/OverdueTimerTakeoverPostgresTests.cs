@@ -1055,6 +1055,46 @@ public class OverdueTimerTakeoverPostgresTests
             reader.GetInt32(0).Should().Be(0, "stale worker backoff must not increment tries");
             reader.GetFieldValue<DateTimeOffset>(1).Should().BeCloseTo(lease2, TimeSpan.FromMilliseconds(5),
                 "stale worker backoff must not overwrite the newer lease");
+            await reader.CloseAsync();
+
+            // Atomic acceptance-time stamping inside TryClaimBookmarkAsync on PostgreSQL:
+            // stamps accepted_at and the input key from the same transaction's NOW(), and reuses it on replay.
+            var acqStamp = (await fence.AcquireAsync("inst-pg-stamp", createIfMissing: true, default))!;
+            await using (var insBm = new NpgsqlCommand("""
+                INSERT INTO "Elsa"."Bookmarks" ("Id", "Name", "Hash", "WorkflowInstanceId", "ActivityInstanceId", "CreatedAt")
+                VALUES ('bm-pg-stamp', 'tamma-brain-human-wait', 'hash-stamp', 'inst-pg-stamp', 'act-stamp', NOW());
+                """, conn))
+                await insBm.ExecuteNonQueryAsync();
+
+            var firstClaim = await fence.TryClaimBookmarkAsync(
+                "inst-pg-stamp", acqStamp.Generation, "bm-pg-stamp",
+                "{\"brainCellHumanChoice\":\"approve\"}",
+                allowUnclaimedRecovery: false, deleteBookmarkFallback: null, default,
+                acceptedAtInputKey: DesktopStepMailbox.InputHumanAcceptedAtMs);
+            firstClaim.Outcome.Should().Be(BookmarkClaimOutcome.ClaimedFresh);
+            firstClaim.StoredInputJson.Should().NotBeNull();
+            var stampedInput = ClaimInputCodec.Deserialize(firstClaim.StoredInputJson!);
+            stampedInput.Should().ContainKey(DesktopStepMailbox.InputHumanAcceptedAtMs);
+            var stampedMs = long.Parse(stampedInput[DesktopStepMailbox.InputHumanAcceptedAtMs].ToString()!, System.Globalization.CultureInfo.InvariantCulture);
+
+            await using (var readAcc = new NpgsqlCommand("""
+                SELECT accepted_at FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = 'inst-pg-stamp';
+                """, conn))
+            {
+                var acceptedAt = (DateTimeOffset)(await readAcc.ExecuteScalarAsync())!;
+                acceptedAt.ToUnixTimeMilliseconds().Should().Be(stampedMs,
+                    "accepted_at column and recorded receipt timestamp must come from the exact same DB transaction");
+            }
+
+            await Task.Delay(50);
+            var replayClaim = await fence.TryClaimBookmarkAsync(
+                "inst-pg-stamp", acqStamp.Generation, "bm-pg-stamp",
+                "{\"brainCellHumanChoice\":\"approve\"}",
+                allowUnclaimedRecovery: false, deleteBookmarkFallback: null, default,
+                acceptedAtInputKey: DesktopStepMailbox.InputHumanAcceptedAtMs);
+            replayClaim.Outcome.Should().Be(BookmarkClaimOutcome.ReplayedStoredClaim);
+            replayClaim.StoredInputJson.Should().Be(firstClaim.StoredInputJson,
+                "replay must reuse the original recorded payload and acceptance time");
         });
     }
 

@@ -413,7 +413,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 : WorkflowInstanceLock.DefaultTimeout;
     }
 
-    private Task<T> WithLockAsync<T>(string lockName, CancellationToken ct, Func<Task<T>> action)
+    private Task<T> WithLockAsync<T>(string lockName, CancellationToken ct, Func<CancellationToken, Task<T>> action)
         => WorkflowInstanceLock.RunAsync(_distributedLocks, _locks, lockName, _lockTimeout, ct, action, _runClaimFence);
 
     /// <summary>
@@ -494,7 +494,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
         catch (TimeoutException)
         {
-            _logger.LogWarning("Brain cell timed out waiting for lock on instance {InstanceId}; returning 503", instanceId);
+            _logger.LogWarning("Brain cell timed out waiting for lock or database read on instance {InstanceId}; returning 503", instanceId);
+            return BrainCellResult<T>.Fail(503, "instance_unavailable");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && IsStorageTransactionFailure(ex))
+        {
+            _logger.LogWarning("Brain cell storage/clock failure on instance {InstanceId} ({ErrorType}); returning 503", instanceId, ex.GetType().Name);
             return BrainCellResult<T>.Fail(503, "instance_unavailable");
         }
     }
@@ -509,18 +514,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             mem.SyncStateFromStore(instanceId, state);
     }
 
-    private async Task<long> AcceptedNowMsAsync(CancellationToken ct)
-    {
-        var now = _runClaimFence is not null
-            ? await _runClaimFence.GetCurrentTimeAsync(ct).ConfigureAwait(false)
-            : _time.GetUtcNow();
-        return now.ToUnixTimeMilliseconds();
-    }
-
     private static bool IsStorageTransactionFailure(Exception ex)
         => ex is System.Data.Common.DbException
            or IOException
            or TimeoutException
+           or System.Net.Sockets.SocketException
            or Microsoft.EntityFrameworkCore.DbUpdateException
            || (ex.InnerException is not null && IsStorageTransactionFailure(ex.InnerException));
 
@@ -528,11 +526,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// Acquires a durable claim for a brand-new Brain instance (root or child) before its very
     /// first save so <see cref="RunClaimFencingSaveChangesInterceptor"/> syncs <c>due_at</c> in
     /// the same transaction as the first workflow state write. Refuses to create the instance if
-    /// no claim is obtained.
+    /// no claim is obtained or the lock token is lost before creation.
     /// </summary>
     private async Task CreateAndRunWithClaimAsync(
         IWorkflowClient client, CreateAndRunWorkflowInstanceRequest request, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         IDisposable? claimScope = null;
         RunClaimAcquisition? acq = null;
         if (_runClaimFence is not null)
@@ -549,13 +548,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (acq is null)
                 throw new RunClaimLostException(client.WorkflowInstanceId, 0);
 
+            ct.ThrowIfCancellationRequested();
             claimScope = WorkflowRunClaimContext.Push(new RunClaimLease(
-                client.WorkflowInstanceId, acq.Generation, CancellationToken.None, _runClaimFence,
+                client.WorkflowInstanceId, acq.Generation, ct, _runClaimFence,
                 acq.PreviousClaimedBookmarkId, acq.PreviousClaimedInputJson));
         }
 
         try
         {
+            ct.ThrowIfCancellationRequested();
             try
             {
                 await client.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
@@ -566,7 +567,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 throw new RunClaimLostException(client.WorkflowInstanceId, acq?.Generation ?? 0);
             }
 
-            if (_runClaimFence is InMemoryRunClaimFence && acq is not null)
+            if (_runClaimFence is InMemoryRunClaimFence mem)
+            {
+                var after = await client.ExportStateAsync(ct).ConfigureAwait(false);
+                mem.SyncStateFromStore(client.WorkflowInstanceId, after);
+            }
+            else if (_runClaimFence is not null and not PostgresRunClaimFence && acq is not null)
             {
                 var after = await client.ExportStateAsync(ct).ConfigureAwait(false);
                 await _runClaimFence.SyncDueAtAsync(
@@ -616,17 +622,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         // Start is idempotent per (pool, tenant, run_id): a replayed or retried start answers
         // the run's current step instead of creating a second instance.
-        return await WithLockAsync($"tamma:brain-cell:start:{request.Caller.TenantId}:{request.RunId}", ct, async () =>
+        try
         {
-            var existing = await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false);
+        return await WithLockAsync($"tamma:brain-cell:start:{request.Caller.TenantId}:{request.RunId}", ct, async lockCt =>
+        {
+            lockCt.ThrowIfCancellationRequested();
+            var existing = await FindRunRootAsync(request.Caller.TenantId, request.RunId, lockCt).ConfigureAwait(false);
             if (existing is not null)
             {
                 // Another seat's run id is a conflict, never a replay: replay would hand over its step.
                 if (!string.Equals(existing.DefinitionId, definitionId, StringComparison.Ordinal)
                     || !string.Equals(PropString(existing.WorkflowState, PropSeat), request.Caller.SeatId, StringComparison.Ordinal))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
-                var existingClient = await _runtime.CreateClientAsync(existing.Id, ct).ConfigureAwait(false);
-                var existingState = await existingClient.ExportStateAsync(ct).ConfigureAwait(false);
+                var existingClient = await _runtime.CreateClientAsync(existing.Id, lockCt).ConfigureAwait(false);
+                var existingState = await existingClient.ExportStateAsync(lockCt).ConfigureAwait(false);
                 if (NeedsNewerCell(existingState) is { } tooOld) return tooOld;
                 if (PropString(existingState, PropForEach) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ForEach))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
@@ -654,12 +663,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (LostTempRetryCapability(existingState, request.Capabilities))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                await ResendEndEventsAsync(existingState, ct).ConfigureAwait(false);
+                await ResendEndEventsAsync(existingState, lockCt).ConfigureAwait(false);
                 if (LacksApprovalChanges(existingState, BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ApprovalChanges)))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (LostBy(existingState, request.Capabilities ?? new()) is var lost and not LostSupport.Nothing)
                 {
-                    var endedDisputes = await WithLockedRunResultAsync(existingState.Id, ct, async run =>
+                    var endedDisputes = await WithLockedRunResultAsync(existingState.Id, lockCt, async run =>
                     {
                         var ended = await EndDisputesAsync(run.State!.Id, lost, run.LockToken).ConfigureAwait(false);
                         return BrainCellResult<WorkflowState>.Success(ended.State);
@@ -670,7 +679,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 }
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
-                return await RespondToStartAsync(existingClient, existingState, ct, isReplay: true, tempRetryOn: IsTempRetryEnabled(existingState, request.Capabilities)).ConfigureAwait(false);
+                return await RespondToStartAsync(existingClient, existingState, lockCt, isReplay: true, tempRetryOn: IsTempRetryEnabled(existingState, request.Capabilities)).ConfigureAwait(false);
             }
 
             // The version this run keeps (D14-1 AC5): v3 only when the cell's EnableFullV3 gate is
@@ -684,7 +693,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (!BrainCellFlowRegistry.MayStart(flows, request.WorkflowId, _options.Pool)) return NotStartableHere();
             if (IsSwitchedOff(flows, definitionId))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "WORKFLOW.NOT_AVAILABLE");
-            var flow = await ResolveFlowAsync(flows, definitionId, range: null, ct, settlesRequirements: SettlesRequirements(request.Capabilities)).ConfigureAwait(false);
+            var flow = await ResolveFlowAsync(flows, definitionId, range: null, lockCt, settlesRequirements: SettlesRequirements(request.Capabilities)).ConfigureAwait(false);
             if (flow is { Row: null })
                 return BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(flow.RequiresEngine);
             if (flow is not { Row: { } flowRow })
@@ -693,7 +702,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 _logger.LogWarning("Brain cell cannot start {Flow}: {Reason}", definitionId, reason);
                 return BrainCellResult<InternalCellDirectiveResponse>.FlowUnavailable(reason);
             }
-            if (await SwitchedOffBelowAsync(flows, flow, ct, settlesRequirements: SettlesRequirements(request.Capabilities)).ConfigureAwait(false) is { } off)
+            if (await SwitchedOffBelowAsync(flows, flow, lockCt, settlesRequirements: SettlesRequirements(request.Capabilities)).ConfigureAwait(false) is { } off)
             {
                 _logger.LogWarning("Brain cell cannot start {Flow}: {Sub}, which it runs, is switched off", definitionId, off);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "WORKFLOW.NOT_AVAILABLE");
@@ -775,7 +784,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             properties[PropRequiresEngine] = flow.RequiresEngine.ToString(CultureInfo.InvariantCulture);
             if (WorkflowSeeder.ReadCustomString(flowRow.CustomProperties, BrainFlowKeys.FileSha256) is { } flowSha256)
                 properties[PropFlowSha256] = flowSha256;
-            var (needs, refused) = await CheckNeedsAsync(flows, flow, request.Capabilities, ct).ConfigureAwait(false);
+            var (needs, refused) = await CheckNeedsAsync(flows, flow, request.Capabilities, lockCt).ConfigureAwait(false);
             if (needs is null) return refused!;
             if (needs.Subflows.Count > 0)
             {
@@ -812,28 +821,22 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // Only here: a child's offer is not for the client.
             if (flow.File is { } offering && BrainFlowSubflows.NextFlowsOf(offering) is { Count: > 0 } next)
                 properties[PropNextFlows] = JsonSerializer.Serialize(next.ToDictionary(n => n.Key, n => n.Value.ToString()));
-            var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
-            try
+            lockCt.ThrowIfCancellationRequested();
+            var client = await _runtime.CreateClientAsync(lockCt).ConfigureAwait(false);
+            await CreateAndRunWithClaimAsync(client, new CreateAndRunWorkflowInstanceRequest
             {
-                await CreateAndRunWithClaimAsync(client, new CreateAndRunWorkflowInstanceRequest
-                {
-                    WorkflowDefinitionHandle = handle,
-                    CorrelationId = request.RunId,
-                    Input = input,
-                    Properties = properties,
-                }, ct).ConfigureAwait(false);
-            }
-            catch (RunClaimLostException)
-            {
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
-            }
+                WorkflowDefinitionHandle = handle,
+                CorrelationId = request.RunId,
+                Input = input,
+                Properties = properties,
+            }, lockCt).ConfigureAwait(false);
 
-            var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
+            var state = await client.ExportStateAsync(lockCt).ConfigureAwait(false);
             _logger.LogDebug(
                 "Brain cell started {WorkflowId} instance {InstanceId} for run {RunId}",
                 request.WorkflowId, state.Id, request.RunId);
 
-            var response = await RespondToStartAsync(client, state, ct, isReplay: false, tempRetryOn: IsTempRetryEnabled(state, request.Capabilities)).ConfigureAwait(false);
+            var response = await RespondToStartAsync(client, state, lockCt, isReplay: false, tempRetryOn: IsTempRetryEnabled(state, request.Capabilities)).ConfigureAwait(false);
             var startDecisionAllowed = !response.Ok
                 || response.Value!.Decision is InternalCellDecision.Execute
                 || (request.WorkflowId == DesktopTriagePolicy.WorkflowId
@@ -851,6 +854,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }
             return response;
         }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogWarning("Brain cell lost start lock for run {RunId}; returning 503", request.RunId);
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+        }
+        catch (RunClaimLostException)
+        {
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+        }
+        catch (TimeoutException)
+        {
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+        }
     }
 
     /// <summary>
@@ -1235,7 +1252,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (inputError is not null)
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(inputError.Value.Status, inputError.Value.Code);
 
-                var resumed = await ResumeAsync(client, state, directive!.BookmarkId!, input!, lockCt).ConfigureAwait(false);
+                var resumed = await ResumeAsync(
+                    client, state, directive!.BookmarkId!, input!, lockCt,
+                    acceptedAtInputKey: IsTempRetryEnabled(state, request.Capabilities)
+                        ? DesktopStepMailbox.InputReceiptAcceptedAtMs
+                        : null).ConfigureAwait(false);
                 if (resumed is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(resumed.Value.Status, resumed.Value.Code);
 
                 var next = await client.ExportStateAsync(lockCt).ConfigureAwait(false);
@@ -1293,10 +1314,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             [DesktopStepMailbox.InputReceipt] = receiptJson,
         };
         // Leave temporary_error_retry input keys out when off so stored claims match without them.
+        // Acceptance time is stamped atomically inside the bookmark-claim transaction from the database clock.
         if (tempRetryOn)
         {
             input[DesktopStepMailbox.InputTemporaryErrorRetry] = "true";
-            input[DesktopStepMailbox.InputReceiptAcceptedAtMs] = (await AcceptedNowMsAsync(ct).ConfigureAwait(false)).ToString(CultureInfo.InvariantCulture);
             var preClassified = StepErrorClassifier.Classify(BrainCellWire.Serialize(request.Receipt));
             input[DesktopStepMailbox.InputPreClassifiedError] = JsonSerializer.Serialize(preClassified, BrainCellWire.Options);
         }
@@ -1439,14 +1460,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return (false, invalidDirection);
                 return (true, default!);
             },
-            beforeSettleStoredReceipt: async (preSettleState, claimedBm, lockCt) =>
+            beforeSettleStoredReceipt: (preSettleState, claimedBm, _ct) =>
             {
                 if (request.ResumeState is null && string.Equals(claimedBm, request.BookmarkToken, StringComparison.Ordinal))
                 {
-                    (incomingInput, _) = await TryBuildHumanAnswerInputAsync(
-                        preSettleState, DesktopStepMailbox.Read(Prop(preSettleState, DesktopStepMailbox.DirectiveProperty)), request, lockCt)
-                        .ConfigureAwait(false);
+                    (incomingInput, _) = TryBuildHumanAnswerInput(
+                        preSettleState, DesktopStepMailbox.Read(Prop(preSettleState, DesktopStepMailbox.DirectiveProperty)), request);
                 }
+                return Task.CompletedTask;
             },
             action: async run =>
             {
@@ -1577,11 +1598,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
             }
 
-            var (input, inputError) = await TryBuildHumanAnswerInputAsync(state, directive, request, lockCt).ConfigureAwait(false);
+            var (input, inputError) = TryBuildHumanAnswerInput(state, directive, request);
             if (inputError is not null)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(inputError.Value.Status, inputError.Value.Code);
 
-            var resumed = await ResumeAsync(client!, state, directive!.BookmarkId!, input!, lockCt).ConfigureAwait(false);
+            var resumed = await ResumeAsync(
+                client!, state, directive!.BookmarkId!, input!, lockCt,
+                acceptedAtInputKey: DesktopStepMailbox.InputHumanAcceptedAtMs).ConfigureAwait(false);
             if (resumed is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(resumed.Value.Status, resumed.Value.Code);
 
             var next = await client!.ExportStateAsync(lockCt).ConfigureAwait(false);
@@ -1589,8 +1612,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }).ConfigureAwait(false);
     }
 
-    private async Task<(Dictionary<string, object>? Input, (int Status, string Code)? Error)> TryBuildHumanAnswerInputAsync(
-        WorkflowState state, DesktopStepDirective? directive, InternalCellRespondRequest request, CancellationToken ct)
+    private (Dictionary<string, object>? Input, (int Status, string Code)? Error) TryBuildHumanAnswerInput(
+        WorkflowState state, DesktopStepDirective? directive, InternalCellRespondRequest request)
     {
         if (directive is null || directive.Kind != DesktopDirectiveKinds.AwaitHuman || directive.BookmarkId is null)
             return (null, (409, "not_awaiting_human"));
@@ -1668,7 +1691,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             [DesktopStepMailbox.InputHumanWaitId] = request.WaitId!,
             [DesktopStepMailbox.InputHumanChoice] = choice,
-            [DesktopStepMailbox.InputHumanAcceptedAtMs] = (await AcceptedNowMsAsync(ct).ConfigureAwait(false)).ToString(CultureInfo.InvariantCulture),
         };
         // Left out when the client did not say: nobody downstream may take that for the person.
         if (request.ReasonCode is not null || request.AnsweredBy is not null)
@@ -2634,7 +2656,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (IsCatalogRun(state)) state.Properties[BrainRunEndEvent.EndProperty] = string.Empty;
         // Saved first: the event says what the run keeps, and can go out again from there.
         await client.ImportStateAsync(state, ct).ConfigureAwait(false);
-        if (_runClaimFence is InMemoryRunClaimFence && WorkflowRunClaimContext.CurrentLeaseFor(state.Id) is { } lease)
+        if (_runClaimFence is not null and not PostgresRunClaimFence && WorkflowRunClaimContext.CurrentLeaseFor(state.Id) is { } lease)
             await _runClaimFence.ClearBookmarkClaimAsync(state.Id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
         SyncInMemoryDueAt(state.Id, null);
         await SendEndEventsAsync(state).ConfigureAwait(false);
@@ -3651,16 +3673,23 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             : (409, "bookmark_claimed");
     }
 
+    /// <summary>Default short timeout bounding database claim/clock operations inside a locked run.</summary>
+    private static readonly TimeSpan DefaultClaimOperationTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>Optional test override for the claim operation timeout.</summary>
+    internal TimeSpan? ClaimOperationTimeoutForTesting { get; set; }
+
     /// <summary>
     /// Resumes <paramref name="bookmarkId"/> exactly once: waits until the stored state can continue
     /// it (<see cref="ResumeGuard"/>), atomically deletes the bookmark row and stores the accepted
-    /// input with the claim in one transaction, prunes orphan bookmark rows once claimed, and runs.
+    /// input (stamped with the transaction's database clock when <paramref name="acceptedAtInputKey"/>
+    /// is set) with the claim in one transaction, prunes orphan bookmark rows once claimed, and runs.
     /// Once stored with a claim, the input stays until the saved state consumes the bookmark (cleared
     /// atomically in <see cref="RunClaimFencingSaveChangesInterceptor"/>); it is never released back.
     /// </summary>
     private async Task<(int Status, string Code)?> ResumeAsync(
         IWorkflowClient client, WorkflowState state, string bookmarkId, IDictionary<string, object> input,
-        CancellationToken ct, bool allowUnclaimedWithoutSwitch = false)
+        CancellationToken ct, bool allowUnclaimedWithoutSwitch = false, string? acceptedAtInputKey = null)
     {
         if (!await ResumeGuard.WaitUntilResumableAsync(client, bookmarkId, ct).ConfigureAwait(false))
             return (409, "instance_state_not_ready");
@@ -3676,24 +3705,38 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             await beforeClaim().ConfigureAwait(false);
 
         var allowUnclaimed = allowUnclaimedWithoutSwitch || _options.ResumeUnclaimed;
-        var incomingInputJson = ClaimInputCodec.Serialize(input);
         var activeLease = _runClaimFence is not null ? WorkflowRunClaimContext.CurrentLeaseFor(state.Id) : null;
         BookmarkClaimResult claim;
         if (_runClaimFence is not null && activeLease is not null)
         {
-            claim = await _runClaimFence.TryClaimBookmarkAsync(
-                state.Id,
-                activeLease.Generation,
-                bookmarkId,
-                incomingInputJson,
-                allowUnclaimedRecovery: allowUnclaimed,
-                deleteBookmarkFallback: async token =>
-                    await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = state.Id, BookmarkId = bookmarkId }, token)
-                        .ConfigureAwait(false) > 0,
-                ct).ConfigureAwait(false);
+            var incomingInputJson = ClaimInputCodec.Serialize(input);
+            var claimTimeout = ClaimOperationTimeoutForTesting ?? DefaultClaimOperationTimeout;
+            using var claimTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            claimTimeoutCts.CancelAfter(claimTimeout);
+            try
+            {
+                claim = await _runClaimFence.TryClaimBookmarkAsync(
+                    state.Id,
+                    activeLease.Generation,
+                    bookmarkId,
+                    incomingInputJson,
+                    allowUnclaimedRecovery: allowUnclaimed,
+                    deleteBookmarkFallback: async token =>
+                        await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = state.Id, BookmarkId = bookmarkId }, token)
+                            .ConfigureAwait(false) > 0,
+                    claimTimeoutCts.Token,
+                    acceptedAtInputKey).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Timed out claiming bookmark '{bookmarkId}' after {claimTimeout.TotalSeconds:0.#}s.");
+            }
         }
         else
         {
+            if (!string.IsNullOrEmpty(acceptedAtInputKey) && !input.ContainsKey(acceptedAtInputKey))
+                input[acceptedAtInputKey] = _time.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+            var incomingInputJson = ClaimInputCodec.Serialize(input);
             var deleted = await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = state.Id, BookmarkId = bookmarkId }, ct)
                 .ConfigureAwait(false) > 0;
             claim = deleted
@@ -3717,7 +3760,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (orphanIds.Count > 0)
             await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = state.Id, BookmarkIds = orphanIds }, ct).ConfigureAwait(false);
 
-        var effectiveInput = claim.Outcome == BookmarkClaimOutcome.ReplayedStoredClaim && claim.StoredInputJson is not null
+        var effectiveInput = claim.StoredInputJson is not null
             ? ClaimInputCodec.Deserialize(claim.StoredInputJson)
             : input;
 
@@ -3732,12 +3775,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // Require BOTH proofs (bookmark absent from saved state AND claim receipt cleared);
             // "finished" alone is never proof.
             var bookmarkGone = !after.Bookmarks.Any(b => string.Equals(b.Id, bookmarkId, StringComparison.Ordinal));
-            if (_runClaimFence is InMemoryRunClaimFence)
+            if (_runClaimFence is not PostgresRunClaimFence)
             {
                 if (bookmarkGone)
                     await _runClaimFence.ClearBookmarkClaimAsync(state.Id, activeLease.Generation, CancellationToken.None)
                         .ConfigureAwait(false);
-                SyncInMemoryDueAt(state.Id, after);
+                await _runClaimFence.SyncDueAtAsync(state.Id, activeLease.Generation, WorkflowDelayDeadline.EarliestDueAt(after), CancellationToken.None)
+                    .ConfigureAwait(false);
             }
 
             if (!bookmarkGone || await _runClaimFence.HasStoredInputAsync(state.Id, ct).ConfigureAwait(false))

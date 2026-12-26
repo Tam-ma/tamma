@@ -185,7 +185,8 @@ public interface IRunClaimFence
         string inputJson,
         bool allowUnclaimedRecovery,
         Func<CancellationToken, Task<bool>>? deleteBookmarkFallback,
-        CancellationToken ct);
+        CancellationToken ct,
+        string? acceptedAtInputKey = null);
     Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct);
     Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct);
     Task<bool> HasStoredInputAsync(string instanceId, CancellationToken ct);
@@ -255,6 +256,39 @@ public interface IRunClaimFence
 
     /// <summary>Lightweight snapshot of pending receipts and overdue deadlines evaluated on the store's clock.</summary>
     Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct);
+}
+
+/// <summary>
+/// <see cref="IBrainCellClock"/> backed by <see cref="IRunClaimFence.GetCurrentTimeAsync"/> with a
+/// short bounded read timeout so Brain deadline creation and evaluation share one database clock
+/// across cells without ever holding a run lock indefinitely on a stalled database read.
+/// </summary>
+public sealed class ClaimFenceBrainCellClock(
+    IRunClaimFence? claimFence,
+    TimeProvider? fallbackTime = null,
+    TimeSpan? readTimeout = null) : IBrainCellClock
+{
+    public static readonly TimeSpan DefaultReadTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly TimeProvider _fallback = fallbackTime ?? TimeProvider.System;
+    private readonly TimeSpan _readTimeout = readTimeout is { } t && t > TimeSpan.Zero ? t : DefaultReadTimeout;
+
+    public async ValueTask<DateTimeOffset> GetUtcNowAsync(CancellationToken ct = default)
+    {
+        if (claimFence is null)
+            return _fallback.GetUtcNow();
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(_readTimeout);
+        try
+        {
+            return await claimFence.GetCurrentTimeAsync(timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Timed out reading database clock after {_readTimeout.TotalSeconds:0.#}s.");
+        }
+    }
 }
 
 /// <summary>Ambient stack of active <see cref="RunClaimLease"/>s on the current async flow.</summary>
@@ -414,7 +448,8 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         string inputJson,
         bool allowUnclaimedRecovery,
         Func<CancellationToken, Task<bool>>? deleteBookmarkFallback,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? acceptedAtInputKey = null)
     {
         ct.ThrowIfCancellationRequested();
         if (!_entries.TryGetValue(instanceId, out var current) || current.Generation != generation)
@@ -429,17 +464,21 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
 
             if (deleted)
             {
+                var acceptedAt = current.AcceptedAt ?? now;
+                var stampedInput = string.IsNullOrEmpty(acceptedAtInputKey)
+                    ? inputJson
+                    : ClaimInputCodec.WithAcceptedAt(inputJson, acceptedAtInputKey, acceptedAt);
                 var next = current with
                 {
                     ClaimedBookmarkId = bookmarkId,
-                    ClaimedInputJson = inputJson,
-                    AcceptedAt = current.AcceptedAt ?? now,
+                    ClaimedInputJson = stampedInput,
+                    AcceptedAt = acceptedAt,
                     NextTryAt = null,
                     Tries = 0,
                     UpdatedAt = now,
                 };
                 if (_entries.TryUpdate(instanceId, next, current))
-                    return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedFresh, inputJson);
+                    return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedFresh, stampedInput);
                 continue;
             }
 
@@ -451,17 +490,21 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
 
             if (allowUnclaimedRecovery)
             {
+                var acceptedAt = current.AcceptedAt ?? now;
+                var stampedInput = string.IsNullOrEmpty(acceptedAtInputKey)
+                    ? inputJson
+                    : ClaimInputCodec.WithAcceptedAt(inputJson, acceptedAtInputKey, acceptedAt);
                 var next = current with
                 {
                     ClaimedBookmarkId = bookmarkId,
-                    ClaimedInputJson = inputJson,
-                    AcceptedAt = current.AcceptedAt ?? now,
+                    ClaimedInputJson = stampedInput,
+                    AcceptedAt = acceptedAt,
                     NextTryAt = null,
                     Tries = 0,
                     UpdatedAt = now,
                 };
                 if (_entries.TryUpdate(instanceId, next, current))
-                    return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedUnclaimedRecovery, inputJson);
+                    return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedUnclaimedRecovery, stampedInput);
                 continue;
             }
 
@@ -789,7 +832,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             """;
 
         _lockSingleClaimSql = $"""
-            SELECT generation, claimed_bookmark_id, claimed_input_json
+            SELECT generation, claimed_bookmark_id, claimed_input_json, NOW()
             FROM {_qualifiedTable}
             WHERE instance_id = @id
             FOR UPDATE;
@@ -814,10 +857,10 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             UPDATE {_qualifiedTable}
             SET claimed_bookmark_id = @bm,
                 claimed_input_json  = @input,
-                accepted_at         = COALESCE(accepted_at, NOW()),
+                accepted_at         = COALESCE(accepted_at, @acceptedAt),
                 next_try_at         = NULL,
                 tries               = 0,
-                updated_at          = NOW()
+                updated_at          = @acceptedAt
             WHERE instance_id = @id
               AND generation = @gen;
             """;
@@ -1220,7 +1263,8 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         string inputJson,
         bool allowUnclaimedRecovery,
         Func<CancellationToken, Task<bool>>? deleteBookmarkFallback,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? acceptedAtInputKey = null)
     {
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
@@ -1231,6 +1275,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             long currentGen;
             string? existingBm;
             string? existingInput;
+            DateTimeOffset dbNow;
             await using (var lockCmd = new NpgsqlCommand(_lockSingleClaimSql, conn, tx))
             {
                 lockCmd.Parameters.AddWithValue("id", instanceId);
@@ -1240,6 +1285,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 currentGen = reader.GetInt64(0);
                 existingBm = reader.IsDBNull(1) ? null : reader.GetString(1);
                 existingInput = reader.IsDBNull(2) ? null : reader.GetString(2);
+                dbNow = reader.GetFieldValue<DateTimeOffset>(3);
             }
             if (currentGen != generation)
                 throw new RunClaimLostException(instanceId, generation, currentGen);
@@ -1254,15 +1300,19 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
             if (deleted > 0)
             {
+                var stampedInput = string.IsNullOrEmpty(acceptedAtInputKey)
+                    ? inputJson
+                    : ClaimInputCodec.WithAcceptedAt(inputJson, acceptedAtInputKey, dbNow);
                 await using var updCmd = new NpgsqlCommand(_storeClaimInputSql, conn, tx);
                 updCmd.Parameters.AddWithValue("id", instanceId);
                 updCmd.Parameters.AddWithValue("gen", generation);
                 updCmd.Parameters.AddWithValue("bm", bookmarkId);
-                updCmd.Parameters.AddWithValue("input", inputJson);
+                updCmd.Parameters.AddWithValue("input", stampedInput);
+                updCmd.Parameters.AddWithValue("acceptedAt", NpgsqlDbType.TimestampTz, dbNow.UtcDateTime);
                 if (await updCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)
                     throw new RunClaimLostException(instanceId, generation);
                 await tx.CommitAsync(ct).ConfigureAwait(false);
-                return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedFresh, inputJson);
+                return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedFresh, stampedInput);
             }
 
             if (string.Equals(existingBm, bookmarkId, StringComparison.Ordinal) && existingInput is not null)
@@ -1273,15 +1323,19 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
             if (allowUnclaimedRecovery)
             {
+                var stampedInput = string.IsNullOrEmpty(acceptedAtInputKey)
+                    ? inputJson
+                    : ClaimInputCodec.WithAcceptedAt(inputJson, acceptedAtInputKey, dbNow);
                 await using var updCmd = new NpgsqlCommand(_storeClaimInputSql, conn, tx);
                 updCmd.Parameters.AddWithValue("id", instanceId);
                 updCmd.Parameters.AddWithValue("gen", generation);
                 updCmd.Parameters.AddWithValue("bm", bookmarkId);
-                updCmd.Parameters.AddWithValue("input", inputJson);
+                updCmd.Parameters.AddWithValue("input", stampedInput);
+                updCmd.Parameters.AddWithValue("acceptedAt", NpgsqlDbType.TimestampTz, dbNow.UtcDateTime);
                 if (await updCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)
                     throw new RunClaimLostException(instanceId, generation);
                 await tx.CommitAsync(ct).ConfigureAwait(false);
-                return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedUnclaimedRecovery, inputJson);
+                return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedUnclaimedRecovery, stampedInput);
             }
 
             await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -1656,6 +1710,14 @@ internal static class ClaimInputCodec
         return JsonSerializer.Serialize(canonical);
     }
 
+    public static string WithAcceptedAt(string inputJson, string acceptedAtKey, DateTimeOffset acceptedAt)
+    {
+        var raw = JsonSerializer.Deserialize<Dictionary<string, string>>(inputJson) ?? new();
+        raw[acceptedAtKey] = acceptedAt.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var canonical = new SortedDictionary<string, string>(raw, StringComparer.Ordinal);
+        return JsonSerializer.Serialize(canonical);
+    }
+
     public static IDictionary<string, object> Deserialize(string json)
     {
         var raw = JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? new();
@@ -1801,9 +1863,9 @@ internal static class StoredReceiptSettler
         if (!bookmarkGone)
             return new StoredReceiptSettleResult(updated, StoredReceiptStatus.Deferred);
 
-        // Sync due_at and clear receipt data on in-memory stores; on Postgres the SaveChangesInterceptor
+        // Sync due_at and clear receipt data on non-Postgres stores; on Postgres the SaveChangesInterceptor
         // clears it atomically in the state-save transaction.
-        if (lease.Fence is InMemoryRunClaimFence)
+        if (lease.Fence is not PostgresRunClaimFence)
         {
             await lease.Fence.ClearBookmarkClaimAsync(state.Id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
             await lease.Fence.SyncDueAtAsync(state.Id, lease.Generation, WorkflowDelayDeadline.EarliestDueAt(updated), CancellationToken.None).ConfigureAwait(false);

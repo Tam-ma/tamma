@@ -26,12 +26,14 @@ public sealed class BrainCellOverdueTimerService(
     public static readonly TimeSpan DefaultBackoffBase = BrainCellTakeover.DefaultBackoffBase;
     public static readonly TimeSpan DefaultBackoffMax = BrainCellTakeover.DefaultBackoffMax;
     public static readonly TimeSpan ReadyPollInterval = TimeSpan.FromMilliseconds(100);
+    public static readonly TimeSpan DefaultTombstonePruneInterval = TimeSpan.FromMinutes(30);
     public const int DefaultBatchSize = BrainCellTakeover.DefaultBatchSize;
     public const int DefaultMaxConcurrency = BrainCellTakeover.DefaultMaxConcurrency;
 
     private readonly BrainCellTakeoverMetrics _metrics = metrics ?? new BrainCellTakeoverMetrics();
     private readonly bool _ownsMetrics = metrics is null;
     private volatile bool _backfillComplete;
+    private DateTimeOffset _lastTombstonePruneAt = DateTimeOffset.MinValue;
 
     /// <summary>Whether startup backfill has completed across all pages.</summary>
     public bool BackfillComplete => _backfillComplete;
@@ -62,6 +64,12 @@ public sealed class BrainCellOverdueTimerService(
 
     /// <summary>Maximum backoff between retries of a failing or deferred run.</summary>
     public TimeSpan BackoffMax { get; init; } = DefaultBackoffMax;
+
+    /// <summary>Interval between periodic cleanup passes for expired orphan claim rows (both Desktop and SaaS pools).</summary>
+    public TimeSpan TombstonePruneInterval { get; init; } = DefaultTombstonePruneInterval;
+
+    /// <summary>Retention window for orphan claim rows without a workflow instance.</summary>
+    public TimeSpan TombstoneRetention { get; init; } = PostgresRunClaimFence.DefaultTombstoneRetention;
 
     /// <summary>Metrics instance tracking unsettled receipts, overdue deadlines, and backfill unreadable count.</summary>
     public BrainCellTakeoverMetrics Metrics => _metrics;
@@ -125,6 +133,22 @@ public sealed class BrainCellOverdueTimerService(
             {
                 logger.LogWarning("Brain cell reconciliation sweep failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
             }
+
+            if (time.GetUtcNow() - _lastTombstonePruneAt >= TombstonePruneInterval)
+            {
+                try
+                {
+                    await PruneExpiredClaimsAsync(stoppingToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning("Brain cell expired claim cleanup failed ({ErrorType}); retrying later.", ex.GetType().Name);
+                }
+            }
         }
         while (await WaitNextAsync(timer, stoppingToken).ConfigureAwait(false));
     }
@@ -134,9 +158,24 @@ public sealed class BrainCellOverdueTimerService(
     {
         if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
             return 0;
-        var filled = await CreateTakeover().BackfillAsync(ct, BackfillPageSize).ConfigureAwait(false);
-        _backfillComplete = true;
+        var (filled, complete) = await CreateTakeover().BackfillAsync(ct, BackfillPageSize).ConfigureAwait(false);
+        _backfillComplete = complete;
         return filled;
+    }
+
+    /// <summary>Prunes expired orphan claim rows without a workflow instance using the claim store's clock (both Desktop and SaaS pools).</summary>
+    public async Task<int> PruneExpiredClaimsAsync(CancellationToken ct)
+    {
+        if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
+            return 0;
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var claimFence = scope.ServiceProvider.GetService<IRunClaimFence>();
+        if (claimFence is null || !claimFence.IsReady)
+            return 0;
+        var dbNow = await claimFence.GetCurrentTimeAsync(ct).ConfigureAwait(false);
+        var pruned = await claimFence.PruneExpiredTombstonesAsync(dbNow - TombstoneRetention, ct).ConfigureAwait(false);
+        _lastTombstonePruneAt = time.GetUtcNow();
+        return pruned;
     }
 
     /// <summary>Drains all currently due pending receipts and overdue deadlines and returns how many were handled.</summary>

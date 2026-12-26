@@ -1829,7 +1829,7 @@ public class TemporaryErrorRetryBridgeTests
 
         var t0 = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
         var clock = new MutableClock(t0);
-        var fence = new InMemoryRunClaimFence();
+        var fence = new InMemoryRunClaimFence(clock);
         var disk = new OverdueWaitRestartTests.Stores();
         await using var cell = await StartCellAsync(disk, s =>
         {

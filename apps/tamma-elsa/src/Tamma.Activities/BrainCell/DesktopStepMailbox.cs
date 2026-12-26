@@ -3,12 +3,60 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Elsa.Scheduling.Bookmarks;
 using Elsa.Workflows;
+using Elsa.Workflows.Models;
 using Elsa.Workflows.State;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.Core;
 
 namespace Tamma.Activities.BrainCell;
+
+/// <summary>
+/// Authoritative UTC clock for Brain workflow deadlines and retry timestamps.
+/// In multi-cell deployments this reads the shared database clock via the run claim store
+/// so a cell whose local clock is fast or slow creates and evaluates deadlines consistently.
+/// </summary>
+public interface IBrainCellClock
+{
+    ValueTask<DateTimeOffset> GetUtcNowAsync(CancellationToken ct = default);
+}
+
+/// <summary>Helpers for reading <see cref="IBrainCellClock"/> and arming absolute <c>Elsa.Delay</c> bookmarks.</summary>
+public static class BrainCellClockExtensions
+{
+    /// <summary>Metadata marker stamped on Brain <c>Elsa.Delay</c> bookmarks so resumer filtering identifies them without loading workflow instances.</summary>
+    public const string BrainBookmarkMetadataKey = "tamma.brain";
+
+    /// <summary>
+    /// Returns the authoritative Brain UTC time (database clock when <see cref="IBrainCellClock"/> is registered,
+    /// falling back to <see cref="TimeProvider"/> in standalone unit tests).
+    /// </summary>
+    public static ValueTask<DateTimeOffset> GetBrainUtcNowAsync(this ActivityExecutionContext context)
+    {
+        if (context.GetService<IBrainCellClock>() is { } brainClock)
+            return brainClock.GetUtcNowAsync(context.CancellationToken);
+        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+        return ValueTask.FromResult(time.GetUtcNow());
+    }
+
+    /// <summary>
+    /// Creates an <c>Elsa.Delay</c> bookmark directly for an absolute <paramref name="resumeAt"/> timestamp
+    /// without calling <c>DelayFor</c> (which would add a relative span to the cell's local <c>ISystemClock</c>).
+    /// </summary>
+    public static Bookmark CreateDelayUntilBookmark(
+        this ActivityExecutionContext context,
+        DateTimeOffset resumeAt,
+        ExecuteActivityDelegate callback)
+        => context.CreateBookmark(new CreateBookmarkArgs
+        {
+            BookmarkName = "Elsa.Delay",
+            Stimulus = new DelayPayload(resumeAt),
+            Callback = callback,
+            AutoBurn = true,
+            Metadata = new Dictionary<string, string> { [BrainBookmarkMetadataKey] = "1" },
+        });
+}
 
 /// <summary>
 /// The per-instance step mailbox shared by <see cref="WaitForDesktopStepActivity"/>,

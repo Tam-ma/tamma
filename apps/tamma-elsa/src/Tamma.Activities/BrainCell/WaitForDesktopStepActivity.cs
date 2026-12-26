@@ -157,7 +157,8 @@ public class WaitForDesktopStepActivity : Activity
                 OutputJson = subFlow?.OutputJson,
                 CountTargets = subFlow?.CountTargets,
             });
-            StartWait(context, stage, "fan_out", children.Count);
+            var fanOutNowMs = (await context.GetBrainUtcNowAsync().ConfigureAwait(false)).ToUnixTimeMilliseconds();
+            StartWait(context, stage, "fan_out", children.Count, fanOutNowMs);
             _logger?.LogInformation("Brain step {Stage}: fan-out of {Count} children requested", stage, children.Count);
             return;
         }
@@ -180,6 +181,7 @@ public class WaitForDesktopStepActivity : Activity
         context.SetProperty(ActionKeysProperty, string.Join(",", ActionKeysOf(stepJson)));
         if (TakesNothingToDo(stepJson)) context.SetProperty(TakesNothingToDoProperty, "true");
 
+        var sentNowMs = (await context.GetBrainUtcNowAsync().ConfigureAwait(false)).ToUnixTimeMilliseconds();
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
         {
             BookmarkName = StepBookmarkName,
@@ -191,11 +193,10 @@ public class WaitForDesktopStepActivity : Activity
             StageId = stage,
             BookmarkId = bookmark.Id,
             StepJson = stepJson,
-            SentAtMs = (context.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds(),
+            SentAtMs = sentNowMs,
         });
-        StartWait(context, stage, "step", null);
+        StartWait(context, stage, "step", null, sentNowMs);
         _logger?.LogInformation("Brain step {Stage}: suspended awaiting the client receipt", stage);
-        await ValueTask.CompletedTask;
     }
 
     /// <summary>The client's receipt (or suspension expiry signal) arrived.</summary>
@@ -205,7 +206,7 @@ public class WaitForDesktopStepActivity : Activity
         // A card on the computer had all the time there is, so retention counts the run's age again from now.
         if (context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepWaitProperty))
             context.WorkflowExecutionContext.Properties[DesktopStepMailbox.AnsweredAtProperty] =
-                (context.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+                (await context.GetBrainUtcNowAsync().ConfigureAwait(false)).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
         if (await ExpiredAsync(context, stage)) return;
 
         var receipt = ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt);
@@ -245,14 +246,14 @@ public class WaitForDesktopStepActivity : Activity
         // Every other step (including mutating steps, cleanup, undo, and finally) takes its exact ordinary failure path.
         if (classification.Kind == StepErrorKind.AccountLimit && IsStepSafeToRepeat(context))
         {
-            SuspendForAccountLimit(context, stage, receipt, outcome);
+            await SuspendForAccountLimitAsync(context, stage, receipt, outcome).ConfigureAwait(false);
             return;
         }
 
         // Per-call capability check + durable backoff retry for reading-only AI steps on temporary errors (#912 Part 1).
         if (outcome is OutcomeFailed or OutcomeNeedsRevision or OutcomeBlocked)
         {
-            if (TryScheduleTemporaryRetry(context, stage, receipt, classification))
+            if (await TryScheduleTemporaryRetryAsync(context, stage, receipt, classification).ConfigureAwait(false))
                 return;
             // Only exhausted/exceeded backoff retries set LastingErrorReasonProperty.
             if (context.WorkflowExecutionContext.Properties.ContainsKey(DesktopStepMailbox.LastingErrorReasonProperty))
@@ -292,7 +293,7 @@ public class WaitForDesktopStepActivity : Activity
         return SafeStepRetryPolicy.IsSafeToRepeat(stepJson, declaredSafe);
     }
 
-    private void SuspendForAccountLimit(
+    private async ValueTask SuspendForAccountLimitAsync(
         ActivityExecutionContext context,
         string stage,
         string? receiptJson,
@@ -308,7 +309,8 @@ public class WaitForDesktopStepActivity : Activity
         context.SetProperty(AccountLimitWaitSeqProperty, waitSeq);
         context.SetProperty(AccountLimitWaitIdProperty, waitId);
 
-        OpenAccountLimitWait(context, stage, waitId, personOnly, handedOver: false, appendEvent: true);
+        var nowMs = (await context.GetBrainUtcNowAsync().ConfigureAwait(false)).ToUnixTimeMilliseconds();
+        OpenAccountLimitWait(context, stage, waitId, personOnly, handedOver: false, appendEvent: true, nowMs);
         _logger?.LogInformation(
             "Brain step {Stage}: account_limit held back in step activity (wait={WaitId}, personOnly={PersonOnly})",
             stage, waitId, personOnly);
@@ -320,10 +322,9 @@ public class WaitForDesktopStepActivity : Activity
         string waitId,
         bool personOnly,
         bool handedOver,
-        bool appendEvent)
+        bool appendEvent,
+        long nowMs)
     {
-        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
         context.SetProperty(AccountLimitPersonOnlyProperty, personOnly ? "true" : "false");
         if (appendEvent)
             context.SetProperty(AccountLimitWaitStartedAtMsProperty, nowMs);
@@ -385,17 +386,17 @@ public class WaitForDesktopStepActivity : Activity
         var personOnly = string.Equals(context.GetProperty<string>(AccountLimitPersonOnlyProperty), "true", StringComparison.Ordinal);
         var isRetry = string.Equals(choice, "retry", StringComparison.Ordinal);
 
+        var nowMs = (await context.GetBrainUtcNowAsync().ConfigureAwait(false)).ToUnixTimeMilliseconds();
+
         // Unmarked client attempting an automatic answer on a person-only wait or an automatic stop:
         // hand the wait over to the person, keeping the same waitId and leaving the run open.
         if (!isUser && (personOnly || !isRetry))
         {
-            OpenAccountLimitWait(context, stage, waitId, personOnly: true, handedOver: true, appendEvent: false);
+            OpenAccountLimitWait(context, stage, waitId, personOnly: true, handedOver: true, appendEvent: false, nowMs);
             _logger?.LogInformation("Brain step {Stage}: account_limit wait {WaitId} handed over to person", stage, waitId);
             return;
         }
 
-        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
         var props = context.WorkflowExecutionContext.Properties;
         props[DesktopStepMailbox.AnsweredAtProperty] = nowMs.ToString(CultureInfo.InvariantCulture);
         props.Remove(DesktopStepRetryState.WaitPersonOnlyProperty);
@@ -439,7 +440,7 @@ public class WaitForDesktopStepActivity : Activity
                 StepJson = stepJson,
                 SentAtMs = nowMs,
             });
-            StartWait(context, stage, "step", null);
+            StartWait(context, stage, "step", null, nowMs);
             _logger?.LogInformation("Brain step {Stage}: account_limit retried ({AnsweredBy}); exact same step re-emitted",
                 stage, answeredBy ?? "unknown");
             return;
@@ -501,7 +502,7 @@ public class WaitForDesktopStepActivity : Activity
     /// All other steps and lasting errors follow the policy's exact normal route (no automatic repeat,
     /// no route change from <c>reason_code</c> / <c>retry_after_ms</c>).
     /// </summary>
-    private bool TryScheduleTemporaryRetry(
+    private async ValueTask<bool> TryScheduleTemporaryRetryAsync(
         ActivityExecutionContext context,
         string stage,
         string? receiptJson,
@@ -521,8 +522,7 @@ public class WaitForDesktopStepActivity : Activity
             ? DesktopStepMailbox.ExtractString(rawSched)
             : null;
         var schedule = RetryBackoffSchedule.FromJson(scheduleJson);
-        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
+        var nowMs = (await context.GetBrainUtcNowAsync().ConfigureAwait(false)).ToUnixTimeMilliseconds();
         var acceptedAtMs = long.TryParse(
             ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceiptAcceptedAtMs),
             NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedAcceptedAt)
@@ -548,14 +548,13 @@ public class WaitForDesktopStepActivity : Activity
         }
 
         var retryAtMs = acceptedAtMs + decision.PauseMs;
-        var remainingDelayMs = Math.Max(1, retryAtMs - nowMs);
         var timerId = $"retry-{Guid.NewGuid():N}";
 
         DesktopStepRetryState.SetRetryCount(context, stage, decision.Attempt);
         context.SetProperty(DesktopStepRetryState.RetryTimerIdProperty, timerId);
 
-        context.DelayFor(TimeSpan.FromMilliseconds(remainingDelayMs), OnRetryTimerAsync);
-        var delayBookmarkId = context.Bookmarks.LastOrDefault()?.Id ?? timerId;
+        var delayBookmark = context.CreateDelayUntilBookmark(DateTimeOffset.FromUnixTimeMilliseconds(retryAtMs), OnRetryTimerAsync);
+        var delayBookmarkId = delayBookmark.Id ?? timerId;
 
         WriteDirective(context, new DesktopStepDirective
         {
@@ -601,10 +600,9 @@ public class WaitForDesktopStepActivity : Activity
             || !string.Equals(DesktopStepMailbox.ExtractString(rawRetryStage), stage, StringComparison.Ordinal))
             return;
 
-        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
+        var nowMs = (await context.GetBrainUtcNowAsync().ConfigureAwait(false)).ToUnixTimeMilliseconds();
         // A retry timer that was already admitted within the window and woke late (e.g. after a
-        // cell outage) still gets this try; if that try fails temporarily, TryScheduleTemporaryRetry
+        // cell outage) still gets this try; if that try fails temporarily, TryScheduleTemporaryRetryAsync
         // stops cleanly against the persisted retry deadline.
         var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
         if (string.IsNullOrWhiteSpace(stepJson))
@@ -624,7 +622,7 @@ public class WaitForDesktopStepActivity : Activity
             SentAtMs = nowMs,
         });
         DesktopEventLedger.Append(context, DesktopRunEventKinds.RetryReady, stageId: stage);
-        StartWait(context, stage, "step", null);
+        StartWait(context, stage, "step", null, nowMs);
         _logger?.LogInformation("Brain step {Stage}: durable retry timer fired; step re-emitted", stage);
     }
 
@@ -657,10 +655,9 @@ public class WaitForDesktopStepActivity : Activity
     }
 
     /// <summary>The cell starts waiting on the Desktop client: record it (DCB) and when.</summary>
-    private static void StartWait(ActivityExecutionContext context, string stage, string mode, int? children)
+    private static void StartWait(ActivityExecutionContext context, string stage, string mode, int? children, long nowMs)
     {
-        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        context.SetProperty(StepWaitStartedAtMsProperty, time.GetUtcNow().ToUnixTimeMilliseconds());
+        context.SetProperty(StepWaitStartedAtMsProperty, nowMs);
         context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RanOutProperty);
         var data = new Dictionary<string, object?> { ["stageId"] = stage, ["mode"] = mode };
         if (children is not null) data["children"] = children;

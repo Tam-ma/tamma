@@ -137,6 +137,8 @@ public class BrainCellPostgresTests
         var cmdInterceptor = new RunClaimFencingCommandInterceptor();
         services.AddSingleton<IRunClaimFence>(fence);
         services.AddSingleton(fence);
+        services.AddSingleton<IBrainCellClock>(sp =>
+            new ClaimFenceBrainCellClock(sp.GetService<IRunClaimFence>(), sp.GetService<TimeProvider>()));
 
         if (eventHandler is not null)
         {
