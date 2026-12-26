@@ -65,6 +65,17 @@ public sealed class BrainCellParkedRunService(
     {
         public bool Initialized;
         public KeysetCursor? Cursor;
+        public KeysetCursor? UpperBound;
+        public KeysetCursor? WrapStopAt;
+        public bool Wrapped;
+
+        public void ResetRound()
+        {
+            Cursor = null;
+            UpperBound = null;
+            WrapStopAt = null;
+            Wrapped = false;
+        }
     }
 
     // Keyset (UpdatedAt, Id) cursors for both cancel and idle phases so busy rows never starve later candidates.
@@ -185,8 +196,8 @@ public sealed class BrainCellParkedRunService(
                 }
                 catch (Exception oneEx) when (oneEx is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
-                    logger.LogWarning("Brain cell parked-run sweep skipped unreadable instance {InstanceId} ({ErrorType}).",
-                        id, oneEx.GetType().Name);
+                    logger.LogWarning("Brain cell parked-run sweep skipped an unreadable instance ({ErrorType}).",
+                        oneEx.GetType().Name);
                 }
             }
             return loaded;
@@ -209,6 +220,7 @@ public sealed class BrainCellParkedRunService(
         WorkflowSubStatus? subStatus,
         DateTimeOffset? beforeUpdated,
         KeysetCursor? after,
+        KeysetCursor? atMost,
         int take,
         CancellationToken ct)
     {
@@ -217,6 +229,7 @@ public sealed class BrainCellParkedRunService(
             var sqlPage = await fence.ReadOrderedSweepPageAsync(
                 status, subStatus, beforeUpdated,
                 after is { } c ? (c.UpdatedAt, c.Id) : null,
+                atMost is { } u ? (u.UpdatedAt, u.Id) : null,
                 take, ct).ConfigureAwait(false);
             if (sqlPage is not null)
                 return sqlPage;
@@ -234,25 +247,30 @@ public sealed class BrainCellParkedRunService(
             .Select(s => (s.Id, UpdatedAt: s.UpdatedAt ?? s.CreatedAt))
             .OrderBy(s => s.UpdatedAt)
             .ThenBy(s => s.Id, StringComparer.Ordinal)
-            .Where(s => after is not { } c || CompareKeyset(s.UpdatedAt, s.Id, c) > 0)
+            .Where(s => (after is not { } c || CompareKeyset(s.UpdatedAt, s.Id, c) > 0)
+                        && (atMost is not { } u || CompareKeyset(s.UpdatedAt, s.Id, u) <= 0))
             .Take(take)
             .ToList();
     }
 
-    private async Task<KeysetCursor?> PickInitialCursorAsync(
+    private async Task<(KeysetCursor? UpperBound, KeysetCursor? StartAfter)> ReadRoundBoundsAsync(
         IWorkflowInstanceStore store,
         IRunClaimFence? fence,
         WorkflowStatus status,
         WorkflowSubStatus? subStatus,
         DateTimeOffset? beforeUpdated,
+        bool pickRandomStart,
         CancellationToken ct)
     {
+        Func<int, int>? picker = pickRandomStart ? PickInitialOffset : null;
         if (fence is not null)
         {
-            var (supported, sqlCursor) = await fence.PickRandomSweepStartCursorAsync(
-                status, subStatus, beforeUpdated, PickInitialOffset, ct).ConfigureAwait(false);
+            var (supported, sqlUpper, sqlStart) = await fence.ReadSweepRoundBoundsAsync(
+                status, subStatus, beforeUpdated, picker, ct).ConfigureAwait(false);
             if (supported)
-                return sqlCursor is { } c ? new KeysetCursor(c.UpdatedAt, c.Id) : null;
+                return (
+                    sqlUpper is { } u ? new KeysetCursor(u.UpdatedAt, u.Id) : null,
+                    sqlStart is { } s ? new KeysetCursor(s.UpdatedAt, s.Id) : null);
         }
 
         var filter = new WorkflowInstanceFilter
@@ -267,9 +285,16 @@ public sealed class BrainCellParkedRunService(
             .OrderBy(s => s.UpdatedAt)
             .ThenBy(s => s.Id, StringComparer.Ordinal)
             .ToList();
-        if (ordered.Count <= 1) return null;
+        if (ordered.Count == 0) return (null, null);
+
+        var upper = new KeysetCursor(ordered[^1].UpdatedAt, ordered[^1].Id);
+        if (!pickRandomStart || ordered.Count <= 1) return (upper, null);
+
         var startIndex = PickInitialOffset(ordered.Count);
-        return startIndex <= 0 ? null : new KeysetCursor(ordered[startIndex - 1].UpdatedAt, ordered[startIndex - 1].Id);
+        var startAfter = startIndex <= 0
+            ? (KeysetCursor?)null
+            : new KeysetCursor(ordered[startIndex - 1].UpdatedAt, ordered[startIndex - 1].Id);
+        return (upper, startAfter);
     }
 
     private async Task<List<string>> ScanOrderedAsync(
@@ -285,24 +310,41 @@ public sealed class BrainCellParkedRunService(
         HashSet<string> seen,
         CancellationToken ct)
     {
-        if (!state.Initialized)
+        if (state.UpperBound is null)
         {
-            state.Cursor = await PickInitialCursorAsync(store, fence, status, subStatus, beforeUpdated, ct).ConfigureAwait(false);
+            var pickRandomStart = !state.Initialized;
+            var (upperBound, startAfter) = await ReadRoundBoundsAsync(
+                store, fence, status, subStatus, beforeUpdated, pickRandomStart, ct).ConfigureAwait(false);
+            if (upperBound is null)
+                return new List<string>();
+
             state.Initialized = true;
+            state.UpperBound = upperBound;
+            state.Cursor = startAfter;
+            state.WrapStopAt = startAfter;
+            state.Wrapped = false;
         }
 
         var selected = new List<string>();
         var scanned = 0;
         var lastAdvanced = state.Cursor;
-        var exhausted = false;
+        var roundComplete = false;
 
         while (scanned < MaxScannedPerSweep && selected.Count < quota)
         {
+            var ceiling = state.Wrapped ? state.WrapStopAt : state.UpperBound;
             var take = Math.Min(PageSize, MaxScannedPerSweep - scanned);
-            var page = await ReadOrderedPageAsync(store, fence, status, subStatus, beforeUpdated, lastAdvanced, take, ct).ConfigureAwait(false);
+            var page = await ReadOrderedPageAsync(
+                store, fence, status, subStatus, beforeUpdated, lastAdvanced, ceiling, take, ct).ConfigureAwait(false);
             if (page.Count == 0)
             {
-                exhausted = true;
+                if (!state.Wrapped && state.WrapStopAt is not null)
+                {
+                    state.Wrapped = true;
+                    lastAdvanced = null;
+                    continue;
+                }
+                roundComplete = true;
                 break;
             }
 
@@ -338,23 +380,30 @@ public sealed class BrainCellParkedRunService(
                 }
             }
 
-            if (selected.Count >= quota)
+            var reachedCeiling = reachedEndOfPage
+                && (page.Count < take
+                    || (ceiling is { } ceil && lastAdvanced is { } cur && CompareKeyset(cur.UpdatedAt, cur.Id, ceil) >= 0));
+            if (reachedCeiling)
             {
-                if (reachedEndOfPage && page.Count < take)
-                    exhausted = true;
-                break;
-            }
-
-            if (page.Count < take)
-            {
-                exhausted = true;
+                if (!state.Wrapped && state.WrapStopAt is not null)
+                {
+                    state.Wrapped = true;
+                    lastAdvanced = null;
+                    if (scanned < MaxScannedPerSweep && selected.Count < quota)
+                        continue;
+                    break;
+                }
+                roundComplete = true;
                 break;
             }
         }
 
         // Advance past every tried candidate even when the per-sweep quota is used up;
-        // wrap to the start only once the scan reaches the end of the ordered range.
-        state.Cursor = exhausted ? null : lastAdvanced;
+        // reset the round only once the scan finishes the round's bounded range.
+        if (roundComplete)
+            state.ResetRound();
+        else
+            state.Cursor = lastAdvanced;
         return selected;
     }
 

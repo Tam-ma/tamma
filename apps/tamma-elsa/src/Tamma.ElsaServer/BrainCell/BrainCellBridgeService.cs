@@ -2035,15 +2035,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var tempRetryOn = BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.TemporaryErrorRetry);
         var runs = new List<ActiveRunDto>();
         var more = ReportUnreadableRows(snapshot.UnreadableRows, request.Caller.TenantId, "active");
+        if (await DetectMissingOwnerBrainRootsAsync(instances, _options.Pool, "active", ct).ConfigureAwait(false))
+            more = true;
         foreach (var instance in instances.OrderByDescending(i => i.UpdatedAt))
         {
-            if (IsBrainRootWithMissingOwner(instance, _options.Pool))
-            {
-                more = true;
-                RecordMissingOwnerRow(instance.Id, "active");
-                continue;
-            }
-
             var state = instance.WorkflowState;
             if (!string.IsNullOrEmpty(instance.ParentWorkflowInstanceId)
                 || !string.Equals(PropString(state, PropTenant), request.Caller.TenantId, StringComparison.Ordinal)
@@ -2127,14 +2122,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var allOpen = snapshot.InstancesById.Values
             .Where(i => i.Status == WorkflowStatus.Running || IsHalfCancelled(i.WorkflowState))
             .ToList();
-        foreach (var inst in allOpen)
-        {
-            if (IsBrainRootWithMissingOwner(inst, _options.Pool))
-            {
-                hasUnreadableRows = true;
-                RecordMissingOwnerRow(inst.Id, "open");
-            }
-        }
+        if (await DetectMissingOwnerBrainRootsAsync(allOpen, _options.Pool, "open", ct).ConfigureAwait(false))
+            hasUnreadableRows = true;
         var running = allOpen
             .Where(i => IsOwnedBy(i.WorkflowState, request.Caller))
             .ToList();
@@ -2230,25 +2219,88 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return affected;
     }
 
-    private bool IsBrainRootWithMissingOwner(WorkflowInstance instance, CellPool pool)
+    private async Task<bool> DetectMissingOwnerBrainRootsAsync(
+        IEnumerable<WorkflowInstance> openInstances, CellPool pool, string operation, CancellationToken ct)
     {
-        if (!string.IsNullOrEmpty(instance.ParentWorkflowInstanceId))
-            return false;
-        var state = instance.WorkflowState;
-        if (state?.Properties is null)
-            return true;
-        var hasBrainProp = false;
-        foreach (var key in state.Properties.Keys)
+        var affected = false;
+        List<WorkflowInstance>? unknownDefRoots = null;
+        foreach (var instance in openInstances)
         {
-            if (key.StartsWith("Tamma:BrainCell:", StringComparison.Ordinal))
+            if (!string.IsNullOrEmpty(instance.ParentWorkflowInstanceId))
+                continue;
+
+            var state = instance.WorkflowState;
+            if (state?.Properties is null)
             {
-                hasBrainProp = true;
-                break;
+                affected = true;
+                RecordMissingOwnerRow(instance.Id, operation);
+                continue;
+            }
+
+            var hasBrainProp = false;
+            foreach (var key in state.Properties.Keys)
+            {
+                if (key.StartsWith("Tamma:BrainCell:", StringComparison.Ordinal))
+                {
+                    hasBrainProp = true;
+                    break;
+                }
+            }
+
+            if (hasBrainProp)
+            {
+                if (HasMissingOrInvalidOwner(state, pool))
+                {
+                    affected = true;
+                    RecordMissingOwnerRow(instance.Id, operation);
+                }
+                continue;
+            }
+
+            if (IsKnownBrainRootDefinition(instance.DefinitionId))
+            {
+                affected = true;
+                RecordMissingOwnerRow(instance.Id, operation);
+            }
+            else
+            {
+                unknownDefRoots ??= new List<WorkflowInstance>();
+                unknownDefRoots.Add(instance);
             }
         }
-        if (!hasBrainProp && !(state.Properties.Count == 0 && IsBrainRootDefinition(instance.DefinitionId)))
-            return false;
 
+        if (unknownDefRoots is { Count: > 0 })
+        {
+            var defIds = unknownDefRoots
+                .Select(i => i.DefinitionId)
+                .Where(d => !string.IsNullOrWhiteSpace(d))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (defIds.Count > 0)
+            {
+                var defs = await _definitions
+                    .FindManyAsync(new WorkflowDefinitionFilter { DefinitionIds = defIds }, ct)
+                    .ConfigureAwait(false);
+                var catalogDefIds = defs
+                    .Where(DeclaresCatalogSpec)
+                    .Select(d => d.DefinitionId)
+                    .ToHashSet(StringComparer.Ordinal);
+                foreach (var inst in unknownDefRoots)
+                {
+                    if (catalogDefIds.Contains(inst.DefinitionId))
+                    {
+                        affected = true;
+                        RecordMissingOwnerRow(inst.Id, operation);
+                    }
+                }
+            }
+        }
+
+        return affected;
+    }
+
+    private static bool HasMissingOrInvalidOwner(WorkflowState state, CellPool pool)
+    {
         if (!TryStrictPropString(state, PropPool, out var storedPool)
             || !TryStrictPropString(state, PropTenant, out var storedTenant)
             || !TryStrictPropString(state, PropSeat, out var storedSeat))
@@ -2265,16 +2317,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             || string.IsNullOrWhiteSpace(storedSeat);
     }
 
-    private bool IsBrainRootDefinition(string? definitionId)
+    private bool IsKnownBrainRootDefinition(string? definitionId)
     {
         if (string.IsNullOrWhiteSpace(definitionId))
             return true;
-        if (definitionId is DesktopCyclePolicy.RootWorkflowId
-            or DesktopCodingPolicy.WorkflowId
-            or DesktopDebugPolicy.WorkflowId
-            or DesktopRequirementsPolicy.WorkflowId
-            or DesktopTriagePolicy.WorkflowId
-            or RepoGitPolicy.GitCommitPushId)
+        if (RootWorkflows.ContainsKey(definitionId))
             return true;
         return _flowStore.Active?.VersionsOf(definitionId).Any() == true;
     }
@@ -3033,7 +3080,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
                 var ending = IsCancelRequested(state) ? PendingCancelEndingOf(state) : Ending.Cancelled;
                 var cancelled = await CancelLockedTreeAsync(client!, state, ending, new HashSet<string>(StringComparer.Ordinal) { state.Id }, lockCt).ConfigureAwait(false);
-                return cancelled.Ok ? CancelledEnvelope(cancelled.Value!) : MapCancelError(cancelled);
+                return cancelled.Ok
+                    ? await RespondAsync(client!, cancelled.Value!, lockCt).ConfigureAwait(false)
+                    : MapCancelError(cancelled);
             }).ConfigureAwait(false);
         }
         catch (MissingParentCancelProbeException ex)
@@ -3089,7 +3138,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     var cancelled = await CancelLockedTreeAsync(
                         client!, state, ending,
                         new HashSet<string>(StringComparer.Ordinal) { ex.MissingParentId, state.Id }, childLockCt).ConfigureAwait(false);
-                    return cancelled.Ok ? CancelledEnvelope(cancelled.Value!) : MapCancelError(cancelled);
+                    return cancelled.Ok
+                        ? await RespondAsync(client!, cancelled.Value!, childLockCt).ConfigureAwait(false)
+                        : MapCancelError(cancelled);
                 }).ConfigureAwait(false);
             }).ConfigureAwait(false);
         }
@@ -3977,21 +4028,22 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         if (!IsOwnedChildOf(existing, parent)
             || existing.Status != WorkflowStatus.Running
-            || existing.SubStatus == WorkflowSubStatus.Suspended
+            || existing.SubStatus != WorkflowSubStatus.Pending
             || existing.WorkflowState is not { } st
-            || st.SubStatus == WorkflowSubStatus.Suspended
+            || st.SubStatus != WorkflowSubStatus.Pending
+            || st.ExecutionLogSequence > 0
+            || st.Incidents.Count > 0
             || st.Properties is null
             || st.ActivityExecutionContexts.Count > 0
             || st.Properties.ContainsKey(DesktopStepMailbox.DirectiveProperty)
             || st.Properties.ContainsKey(DesktopStepMailbox.AnsweredAtProperty)
             || st.Properties.ContainsKey(DesktopStepMailbox.StepWaitProperty)
-            || st.Properties.ContainsKey(DesktopStepMailbox.LastingErrorReasonProperty)
             || st.Bookmarks.Count > 0
             || IsCancelRequested(st)
             || st.Properties.ContainsKey(PropClaimActionRecorded)
             || StoredClaimFinisher.HasPending(existing.Id)
             || DesktopEventLedger.IsHistoryIncomplete(st)
-            || HasRetryStateProperty(st.Properties))
+            || HasExecutionMarkerProperty(st.Properties))
             return false;
 
         if (WorkflowRunClaimContext.CurrentLeaseFor(existing.Id) is { PreviousClaimedBookmarkId.Length: > 0 })
@@ -4016,12 +4068,25 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return !bookmarkRows.Any();
     }
 
-    private static bool HasRetryStateProperty(IDictionary<string, object> properties)
+    private static bool HasExecutionMarkerProperty(IDictionary<string, object> properties)
     {
+        foreach (var key in DesktopStepRetryState.WorkflowPropertyKeys)
+        {
+            if (properties.ContainsKey(key))
+                return true;
+        }
+        foreach (var key in DesktopStepRetryState.AnswerMarkerPropertyKeys)
+        {
+            if (properties.ContainsKey(key))
+                return true;
+        }
+        if (properties.ContainsKey(DesktopStepRetryState.RetryStepJsonProperty)
+            || properties.ContainsKey(DesktopStepRetryState.RetryTimerIdProperty)
+            || properties.ContainsKey(DesktopStepRetryState.RetryClaimedTimerIdProperty))
+            return true;
         foreach (var key in properties.Keys)
         {
-            if (key.StartsWith("Tamma:BrainCell:TempRetry", StringComparison.Ordinal)
-                || key.StartsWith("Tamma:BrainCell:AccountLimit", StringComparison.Ordinal))
+            if (key.StartsWith("Tamma:BrainCell:AccountLimit", StringComparison.Ordinal))
                 return true;
         }
         return false;
@@ -4760,7 +4825,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (!string.Equals(parentCol, parentProp, StringComparison.Ordinal))
                     return new AncestryCheck(AncestryOutcome.Unresolved, ErrorType: "parent_link_mismatch");
 
-                if (IsCancelledRun(parentState) || IsParkedExpiredRun(parentState))
+                if (HasEnding(parentState))
                     return new AncestryCheck(AncestryOutcome.AncestorEnded, HighestMarkedId: parentInst.Id);
 
                 if (IsCancelRequested(parentState))
@@ -4813,16 +4878,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             if (state.Status == WorkflowStatus.Finished && !IsHalfCancelled(state))
                 return null;
-            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
+            if (!IsCancelRequested(state))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
         }
-
-        if (!string.Equals(ancestry.HighestMarkedId, state.Id, StringComparison.Ordinal))
+        else if (!string.Equals(ancestry.HighestMarkedId, state.Id, StringComparison.Ordinal))
+        {
             throw new StoredClaimBlockedByCancelException(ancestry.HighestMarkedId);
+        }
 
         var cancelled = await CancelLockedTreeAsync(client, state, PendingCancelEndingOf(state), new HashSet<string>(StringComparer.Ordinal) { state.Id }, ct).ConfigureAwait(false);
         if (!cancelled.Ok) return MapCancelError(cancelled);
         await ResendEndEventsAsync(cancelled.Value!, ct).ConfigureAwait(false);
-        return answerAsFinishedConflict ? BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished") : CancelledEnvelope(cancelled.Value!);
+        return answerAsFinishedConflict
+            ? BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished")
+            : await RespondAsync(client, cancelled.Value!, ct).ConfigureAwait(false);
     }
 
     private async Task CancelOwnedChildByIdAsync(WorkflowState parent, string childId, Ending ending, CancellationToken ct)

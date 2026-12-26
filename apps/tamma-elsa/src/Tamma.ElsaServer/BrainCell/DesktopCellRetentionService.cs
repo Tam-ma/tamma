@@ -278,7 +278,7 @@ public sealed class DesktopCellRetentionService(
         var cutoffs = DesktopRunRetention.Cutoffs(time.GetUtcNow(), options.RunRetentionHours, options.RunMaxAgeHours);
         var candidateIds = await SnapshotCandidatesAsync(cutoffs, ct).ConfigureAwait(false);
 
-        long deleted = 0, busy = 0, failed = 0;
+        long deleted = 0, busy = 0, failed = 0, skippedLarge = 0;
         var unreadableInARow = 0;
         var judgedRoots = new HashSet<string>(StringComparer.Ordinal);
         var handled = 0;
@@ -319,7 +319,7 @@ public sealed class DesktopCellRetentionService(
             foreach (var run in expired)
             {
                 if (handled + failed >= MaxPerSweep) break;
-                long? result;
+                DeleteRunResult result;
                 try
                 {
                     result = await DeleteRunAsync(run.RootId, cutoffs, ct).ConfigureAwait(false);
@@ -330,9 +330,10 @@ public sealed class DesktopCellRetentionService(
                     logger.LogWarning("Desktop run retention could not delete a run ({ErrorType}); retrying next sweep.", ex.GetType().Name);
                     continue;
                 }
-                if (result is null) busy++;
-                else deleted += result.Value;
-                if (result != 0) handled++;
+                if (result.ExceededLockLimit) skippedLarge++;
+                else if (result.Busy) busy++;
+                else deleted += result.Deleted;
+                if (result.Busy || result.Deleted > 0) handled++;
             }
         }
         if (handled + failed >= MaxPerSweep)
@@ -345,6 +346,10 @@ public sealed class DesktopCellRetentionService(
             logger.LogInformation(
                 "Desktop run retention deleted {Count} workflow instance(s); {Busy} expired run(s) were busy and {Failed} failed, left for the next sweep.",
                 deleted, busy, failed);
+        if (skippedLarge > 0)
+            logger.LogWarning(
+                "Desktop run retention skipped {Count} expired active run(s) exceeding the single-sweep lock limit of {MaxLocks}; left untouched.",
+                skippedLarge, PostgresAdvisoryDistributedLockProvider.MaxTreeLocks);
 
         try
         {
@@ -470,12 +475,17 @@ public sealed class DesktopCellRetentionService(
         return run;
     }
 
+    private readonly record struct DeleteRunResult(long Deleted, bool Busy, bool ExceededLockLimit);
+
     /// <summary>
-    /// Deletes one run under its instance locks and durable claims. Returns the number of instances
-    /// deleted (0 when the run is no longer expired or already gone), or <c>null</c> when a lock
-    /// was busy or lost. Claim rows stay behind as tombstones until pruned after the tombstone window.
+    /// Deletes one run under its instance locks and durable claims. An active tree (any member not
+    /// cleanly finished) is deleted only as a whole under all its locks when within
+    /// <see cref="PostgresAdvisoryDistributedLockProvider.MaxTreeLocks"/>, and otherwise left whole
+    /// and counted. A fully finished tree exceeding the lock bound is deleted leaf-first in bounded
+    /// groups under the root lock. Claim rows stay behind as tombstones until pruned after the
+    /// tombstone window.
     /// </summary>
-    private async Task<long?> DeleteRunAsync(string rootId, RetentionCutoffs cutoffs, CancellationToken ct)
+    private async Task<DeleteRunResult> DeleteRunAsync(string rootId, RetentionCutoffs cutoffs, CancellationToken ct)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var sp = scope.ServiceProvider;
@@ -507,10 +517,10 @@ public sealed class DesktopCellRetentionService(
             while (true)
             {
                 var run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
-                if (run.Count == 0) return totalDeleted;
-                if (!DesktopRunRetention.IsExpired(run, cutoffs)) return totalDeleted;
+                if (run.Count == 0) return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false);
+                if (!DesktopRunRetention.IsExpired(run, cutoffs)) return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false);
                 // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
-                if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return totalDeleted;
+                if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false);
 
                 if (run.Count <= maxLocks)
                 {
@@ -529,9 +539,9 @@ public sealed class DesktopCellRetentionService(
                     // Re-read under every lock and durable claim: nothing in the run can change now.
                     run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
                     // A child started a child of its own before its lock was ours: the next sweep takes the run.
-                    if (run.Any(i => !locked.Contains(i.Id))) return totalDeleted > 0 ? totalDeleted : null;
-                    if (!DesktopRunRetention.IsExpired(run, cutoffs)) return totalDeleted;
-                    if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return totalDeleted;
+                    if (run.Any(i => !locked.Contains(i.Id))) return new DeleteRunResult(totalDeleted, Busy: totalDeleted == 0, ExceededLockLimit: false);
+                    if (!DesktopRunRetention.IsExpired(run, cutoffs)) return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false);
+                    if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: false);
 
                     var deleted = await manager.BulkDeleteAsync(
                         new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, effectiveCt).ConfigureAwait(false);
@@ -541,21 +551,24 @@ public sealed class DesktopCellRetentionService(
                             if (h.Lease is { } l)
                                 await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
                     }
-                    return totalDeleted + deleted;
+                    return new DeleteRunResult(totalDeleted + deleted, Busy: false, ExceededLockLimit: false);
                 }
 
-                // Tree exceeds the single-operation lock bound (e.g. multiple sequential finished fan-outs):
-                // delete cleanly-finished leaf descendants in bounded groups while holding the root lock,
-                // never holding more than maxLocks simultaneous locks.
+                // A tree exceeding the lock bound is deleted in bounded leaf groups ONLY when the root
+                // and every descendant have cleanly ended; an active oversized tree is left whole.
+                if (!run.All(i => i.Finished && !i.UnfinishedCancel))
+                    return new DeleteRunResult(totalDeleted, Busy: false, ExceededLockLimit: totalDeleted == 0);
+
                 var parentIds = run.Select(i => i.ParentId).OfType<string>().ToHashSet(StringComparer.Ordinal);
                 var finishedLeaves = run
                     .Where(i => !string.Equals(i.Id, rootId, StringComparison.Ordinal)
                                 && i.Finished
+                                && !i.UnfinishedCancel
                                 && !parentIds.Contains(i.Id))
                     .Take(maxLocks - 1)
                     .ToList();
                 if (finishedLeaves.Count == 0)
-                    return totalDeleted > 0 ? totalDeleted : null;
+                    return new DeleteRunResult(totalDeleted, Busy: totalDeleted == 0, ExceededLockLimit: false);
 
                 var batchHeld = new Stack<ClaimedLockHandle>();
                 var batchScopes = new Stack<IDisposable>();
@@ -575,8 +588,10 @@ public sealed class DesktopCellRetentionService(
                     var leafIds = finishedLeaves.Select(i => i.Id).ToList();
                     var verify = await FindAsync(store, new WorkflowInstanceFilter { Ids = leafIds }, batchCt).ConfigureAwait(false);
                     var anyChildUnderLeaf = (await FindAsync(store, new WorkflowInstanceFilter { ParentWorkflowInstanceIds = leafIds }, batchCt).ConfigureAwait(false)).Count > 0;
-                    if (anyChildUnderLeaf || verify.Any(i => i.Status != WorkflowStatus.Finished || ElsaBrainCellBridgeService.IsHalfCancelled(i.WorkflowState)))
-                        return totalDeleted > 0 ? totalDeleted : null;
+                    if (anyChildUnderLeaf || verify.Any(i => i.Status != WorkflowStatus.Finished
+                            || ElsaBrainCellBridgeService.IsHalfCancelled(i.WorkflowState)
+                            || ElsaBrainCellBridgeService.IsCancelRequested(i.WorkflowState)))
+                        return new DeleteRunResult(totalDeleted, Busy: totalDeleted == 0, ExceededLockLimit: false);
 
                     var batchDeleted = await manager.BulkDeleteAsync(
                         new WorkflowInstanceFilter { Ids = verify.Select(i => i.Id).ToList() }, batchCt).ConfigureAwait(false);
@@ -588,7 +603,7 @@ public sealed class DesktopCellRetentionService(
                     }
                     totalDeleted += batchDeleted;
                     if (batchDeleted == 0)
-                        return totalDeleted > 0 ? totalDeleted : null;
+                        return new DeleteRunResult(totalDeleted, Busy: totalDeleted == 0, ExceededLockLimit: false);
                 }
                 finally
                 {
@@ -601,15 +616,15 @@ public sealed class DesktopCellRetentionService(
         }
         catch (TimeoutException)
         {
-            return null;
+            return new DeleteRunResult(0, Busy: true, ExceededLockLimit: false);
         }
         catch (RunClaimLostException)
         {
-            return null;
+            return new DeleteRunResult(0, Busy: true, ExceededLockLimit: false);
         }
         catch (OperationCanceledException) when (effectiveCt.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            return null;
+            return new DeleteRunResult(0, Busy: true, ExceededLockLimit: false);
         }
         finally
         {
