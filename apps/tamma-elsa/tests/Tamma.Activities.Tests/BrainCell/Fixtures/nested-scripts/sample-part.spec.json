@@ -1,0 +1,149 @@
+{
+ "workflow_id": "sample-part",
+ "max_steps": 60,
+ "loops": {
+  "person": {}
+ },
+ "outcomes": {
+  "answered": "complete",
+  "nothing_open": "complete"
+ },
+ "stages": [
+  {
+   "stage_id": "open_part",
+   "title": "Open the part",
+   "role": "developer",
+   "kind": "work",
+   "max_retries": 0,
+   "brief": "Made-up step \"Open the part\".",
+   "routes": {
+    "pass": "next",
+    "failed": {
+     "ask": {
+      "timeout": "none",
+      "reason": "step_failed",
+      "choices": {
+       "retry": {
+        "goto": "open_part",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    }
+   }
+  },
+  {
+   "stage_id": "draft_turn",
+   "title": "Draft the questions",
+   "role": "orchestrator",
+   "kind": "work",
+   "sub_flow": {
+    "workflow_id": "sample-turn",
+    "version": "1.0.0",
+    "inputs": {}
+   },
+   "routes": {
+    "finished": {
+     "goto": "check_draft"
+    },
+    "completed": "halt",
+    "escalated": {
+     "ask": {
+      "timeout": "none",
+      "reason": "child_not_completed",
+      "choices": {
+       "again": {
+        "goto": "draft_turn",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    },
+    "halted": "halt",
+    "failed": {
+     "ask": {
+      "timeout": "none",
+      "reason": "step_failed",
+      "choices": {
+       "again": {
+        "goto": "draft_turn",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    }
+   }
+  },
+  {
+   "stage_id": "check_draft",
+   "title": "Check the draft",
+   "role": "developer",
+   "kind": "work",
+   "max_retries": 0,
+   "brief": "Made-up step \"Check the draft\".",
+   "result": [
+    "questions",
+    "none"
+   ],
+   "routes": {
+    "questions": {
+     "ask": {
+      "timeout": "none",
+      "reason": "needs_answer",
+      "choices": {
+       "answer": {
+        "goto": "save_answer"
+       },
+       "stop": "halt"
+      }
+     }
+    },
+    "none": {
+     "end": "nothing_open"
+    },
+    "failed": {
+     "ask": {
+      "timeout": "none",
+      "reason": "step_failed",
+      "choices": {
+       "retry": {
+        "goto": "check_draft",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    }
+   }
+  },
+  {
+   "stage_id": "save_answer",
+   "title": "Save the answer",
+   "role": "developer",
+   "kind": "work",
+   "max_retries": 0,
+   "brief": "Made-up step \"Save the answer\".",
+   "routes": {
+    "pass": {
+     "end": "answered"
+    },
+    "failed": {
+     "ask": {
+      "timeout": "none",
+      "reason": "step_failed",
+      "choices": {
+       "retry": {
+        "goto": "save_answer",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    }
+   }
+  }
+ ]
+}

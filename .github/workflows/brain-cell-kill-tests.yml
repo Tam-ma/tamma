@@ -90,6 +90,30 @@ jobs:
           - suite: nested-subflow
             filter: TestCategory=RealKillNestedSubFlow
             expected_count: 7
+          - suite: nested-scripts-a
+            filter: TestCategory=RealKillNestedScriptsA
+            expected_count: 8
+            expected_tests: >-
+              Script01_ClearPath_EndsMainAsWritten,
+              Script02_QuestionAtLevel3_ParentsAdvanceOnlyAfterChildReported,
+              Script03_QuestionAtLevel2_AnswerRunsSaveAnswerThenWriteWithoutRerunningTurn,
+              Script04_KillWhileWaiting_SameQuestionRemainsOpenAndAdvancesAfterRestart,
+              Script05_KillWhileAnswerIsTaken_AdvancesOnceAndRepeatChangesNothing,
+              Script06_KillWhileStepIsOpenAtLevels1_2_3_ResumesSameOpenStepWithoutRerunningDoneSteps,
+              Script07_KillAfterChildFinishedBeforeParentKnows_AdvancesParentWithoutRerunningChild,
+              Script08_KillWhileChildIsSavedAsStarted_ReusesExactSingleChildAtEachLevel
+          - suite: nested-scripts-b
+            filter: TestCategory=RealKillNestedScriptsB
+            expected_count: 8
+            expected_tests: >-
+              Script09_CancelStartedRunWhileLevel3Waits_EndsAllThreeAsCancelled,
+              Script10_KillRestartThenCancel_EndsAllThreeAsCancelled,
+              Script11_CancelOnlyTurn_PartAndMainTakeHaltedAndEndStoppedNotFailed,
+              Script12_StepFailsAtEachLevel_RetryHandsOutNewAttemptWithoutRerunningEarlierSteps,
+              Script13_LateAnswerToCancelledRunReturnsEndedStateAndRepeatAnswerIsRefused,
+              Script14_OpenQuestionsSurviveStartupSweepsWithBackdatedTimestamps,
+              Script15_SecondRoundResumesAndRejectsFirstRoundReports,
+              Script16_WriteAgainElevenTimes_AsksManyRoundsAndGoOnGrantsTenMoreFree
           - suite: upgrade-gate
             filter: TestCategory=RealKillUpgradeGate
             expected_count: 14
@@ -124,6 +148,7 @@ jobs:
           SUITE: ${{ matrix.suite }}
           FILTER: ${{ matrix.filter }}
           EXPECTED_COUNT: ${{ matrix.expected_count }}
+          EXPECTED_TESTS: ${{ matrix.expected_tests }}
           TAMMA_CELL_SERVER_DLL: ${{ github.workspace }}/out/server/Tamma.ElsaServer.dll
           TAMMA_PG_TEST_CONN: Host=127.0.0.1;Port=5432;Database=tamma_cell_test;Username=postgres;Password=tamma_cell_pg_test;Pooling=true
           TAMMA_PG_RESTART_CMD: "cid=$(docker ps --filter ancestor=postgres:16-alpine --format '{{.ID}}' | head -n1); test -n \"$cid\" && docker restart \"$cid\" >/dev/null && for i in $(seq 1 60); do docker exec \"$cid\" pg_isready -U postgres -d tamma_cell_test >/dev/null 2>&1 && exit 0; sleep 0.5; done; exit 1"
@@ -138,11 +163,12 @@ jobs:
             --Blame \
             -- RunConfiguration.TreatNoTestsAsError=true
 
-          python3 - "TestResults/real-kill-${SUITE}.trx" "$EXPECTED_COUNT" <<'PY'
+          python3 - "TestResults/real-kill-${SUITE}.trx" "$EXPECTED_COUNT" "${EXPECTED_TESTS:-}" <<'PY'
           import sys, xml.etree.ElementTree as ET
 
           trx = sys.argv[1]
           expected = int(sys.argv[2])
+          expected_tests_raw = sys.argv[3] if len(sys.argv) > 3 else ""
           root = ET.parse(trx).getroot()
           ns = {"t": root.tag.split("}")[0].strip("{")} if "}" in root.tag else {}
           counters = root.find(".//t:Counters", ns) if ns else root.find(".//Counters")
@@ -159,6 +185,20 @@ jobs:
           print(f"TRX summary: expected={expected} total={total} executed={executed} passed={passed} failed={failed} notExecuted={not_executed} skipped={skipped}")
           if total != expected or failed > 0 or not_executed > 0 or skipped > 0 or passed != expected:
               sys.exit(f"ERROR: real-kill suite count/pass check failed (expected={expected}, total={total}, passed={passed}, failed={failed}, skipped={skipped}, notExecuted={not_executed})")
+
+          expected_tests = [t.strip() for t in expected_tests_raw.split(",") if t.strip()]
+          if expected_tests:
+              results = root.findall(".//t:UnitTestResult", ns) if ns else root.findall(".//UnitTestResult")
+              passed_names = sorted(
+                  r.attrib.get("testName", "")
+                  for r in results
+                  if r.attrib.get("outcome") == "Passed"
+              )
+              if passed_names != sorted(expected_tests):
+                  missing = sorted(set(expected_tests) - set(passed_names))
+                  extra = sorted(set(passed_names) - set(expected_tests))
+                  sys.exit(f"ERROR: real-kill suite test names mismatch (missing={missing}, extra={extra})")
+              print(f"TRX test names verified ({len(passed_names)} exact matches).")
           PY
 
           mkdir -p suite-status
@@ -194,7 +234,7 @@ jobs:
           merge-multiple: true
         continue-on-error: true
 
-      - name: Verify build and all 9 real-kill suites passed
+      - name: Verify build and all 11 real-kill suites passed
         env:
           BUILD_RESULT: ${{ needs.build.result }}
           MATRIX_RESULT: ${{ needs.real-kill.result }}
@@ -210,6 +250,8 @@ jobs:
             "catalog-basic=7"
             "catalog-fanout=9"
             "nested-subflow=7"
+            "nested-scripts-a=8"
+            "nested-scripts-b=8"
             "upgrade-gate=14"
           )
           missing=0
