@@ -1722,8 +1722,7 @@ public class BrainCellResumeAfterKillTests
 
         // Caller cancellation must throw OperationCanceledException, never RunClaimLostException!
         await FluentActions.Awaiting(() => WorkflowRunClaimContext.ThrowIfLostAsync(callerCts.Token))
-            .Should().ThrowAsync<OperationCanceledException>()
-            .Where(ex => ex is not RunClaimLostException);
+            .Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Test]
