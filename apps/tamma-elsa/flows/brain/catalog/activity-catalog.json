@@ -414,7 +414,10 @@
       ],
       "activities_added": [],
       "inputs_added": [],
-      "spec_fields_added": []
+      "spec_fields_added": [],
+      "coded_rules_added": [
+        "desktop cycles request_changes"
+      ]
     },
     {
       "engine": 27,

@@ -66,7 +66,8 @@ public class DesktopCycleInitActivity : CodeActivity
             fanOutDefaultWidth: FanOutDefaultWidth.GetOrDefault(context),
             fanOutLabels: DesktopFlowSettings.ReadLabels(FanOutLabelsJson.GetOrDefault(context), nameof(FanOutLabelsJson)),
             stageRetries: DesktopFlowSettings.ReadBudgets(StageRetriesJson.GetOrDefault(context), nameof(StageRetriesJson)),
-            keepCountsOnAutoRetry: AutomaticAnswers.KeepCountsOnAutoRetry(context));
+            keepCountsOnAutoRetry: AutomaticAnswers.KeepCountsOnAutoRetry(context),
+            approvalChanges: ApprovalChanges.IsSupported(context));
         CycleStateJson.Set(context, DesktopCyclePolicy.Serialize(initial));
 
         RunContextRules.RecordStart(context, initial.Stage);

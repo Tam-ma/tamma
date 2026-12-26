@@ -239,6 +239,9 @@ public static class BrainEngine
     /// <summary>A tool an agent said can be used, and that is missing again, is the person's to decide (<c>refusal.flow_skipped</c>).</summary>
     public const string RuleVouchedTools = "desktop-coding tool_vouched_for";
 
+    /// <summary>The person can want a change first at the approval of a commit, push, pull request or merge, and a subtask asks for its own (<c>ApprovalChanges</c>).</summary>
+    public const string RuleApprovalChanges = "desktop cycles request_changes";
+
     /// <summary>
     /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
     /// a version of the flow that counts on the rule declares the engine.
@@ -254,6 +257,7 @@ public static class BrainEngine
         [RuleRefusalFlows] = 22,
         [RuleInstallRequested] = 23,
         [RuleVouchedTools] = 23,
+        [RuleApprovalChanges] = 26,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>

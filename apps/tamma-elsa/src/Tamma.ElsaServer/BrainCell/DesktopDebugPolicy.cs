@@ -29,6 +29,18 @@ public sealed record DesktopDebugState
     [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
     [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
 
+    /// <summary>The fix's commit asks for approval, and the person can ask for a change there (<see cref="BrainCell.ApprovalChanges"/>). Without it such a receipt is an attempt that failed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ApprovalChanges { get; init; }
+
+    /// <summary>The change the person asked for at the fix's approval, until the fix is done.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ApprovalRework? Rework { get; init; }
+
+    /// <summary>The person approved the commit of the fix, which the step now makes.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CommitApproved { get; init; }
+
     public int Steps { get; init; }
 
     /// <summary>Failed or unreadable receipts per stage (not "could not reproduce").</summary>
@@ -447,9 +459,11 @@ public static partial class DesktopDebugPolicy
         int intakeRoundLimit = MaxIntakeRounds,
         int retryLimit = MaxRetries,
         IReadOnlyList<Assumption>? assumptions = null, string? originalRequest = null, string? measuredFailureJson = null,
-        bool keepCountsOnAutoRetry = true)
+        bool keepCountsOnAutoRetry = true,
+        bool approvalChanges = false)
         => new()
         {
+            ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2)),
             MeasuredFailure = measuredFailureJson is null ? null : BrainCellWire.Deserialize<MeasuredFailure>(measuredFailureJson),
             Stage = Intake,
             OriginalRequest = originalRequest,
@@ -481,8 +495,11 @@ public static partial class DesktopDebugPolicy
     /// </summary>
     public static string? ReceiptJsonFor(StepReceipt receipt) => ReceiptJsonFor(receipt, null);
 
-    /// <summary>As above, for the step at <paramref name="stageId"/>: only <c>file_issue</c> keeps its action outcome and issue.</summary>
-    public static string? ReceiptJsonFor(StepReceipt receipt, string? stageId)
+    /// <summary>
+    /// As above, for the step at <paramref name="stageId"/>: only <c>file_issue</c> keeps its action outcome and issue, and with
+    /// <paramref name="approvalChanges"/> the fix keeps the outcome of its commit.
+    /// </summary>
+    public static string? ReceiptJsonFor(StepReceipt receipt, string? stageId, bool approvalChanges = false)
     {
         var d = receipt.Debug;
         if (d is not null)
@@ -528,7 +545,8 @@ public static partial class DesktopDebugPolicy
             LintPassed = receipt.LintPassed,
             ReviewApproved = receipt.ReviewApproved,
             // Only the file_issue step reports an action outcome (done | needs_approval | denied) and its issue.
-            ActionOutcome = stageId == FileIssue ? receipt.ActionOutcome : null,
+            ActionOutcome = stageId == FileIssue || (approvalChanges && stageId == Fix) ? receipt.ActionOutcome : null,
+            Changed = approvalChanges && stageId == Fix ? receipt.Changed : null,
             FiledIssue = stageId == FileIssue ? receipt.FiledIssue : null,
             // The one note that decides something: the client cannot file issues. No other text is kept.
             Notes = stageId == FileIssue && receipt.Status == ReceiptStatus.Blocked
@@ -817,6 +835,7 @@ public static partial class DesktopDebugPolicy
             AcceptanceChecks = checks,
             ExactCalls = calls,
             MaxRetries = (byte)s.RetryLimit,
+            Rework = s.Rework?.OnStep,
         };
     }
 
@@ -864,6 +883,10 @@ public static partial class DesktopDebugPolicy
         sb.Append("`logging` (add the logging that would have made this bug obvious, with the project's own logger and no user data or secret), ");
         sb.Append("`tracing` (add a trace or metric if the path needed one; not_applicable otherwise), `regression_test` and `failure_path_tests` ");
         sb.Append("(tests for the failure path). ");
+        if (s.Rework is not null)
+            sb.Append(ApprovalChanges.NoteFor("commit")).Append(' ');
+        if (s.CommitApproved)
+            sb.Append(ApprovalChanges.CommitApprovedNote).Append(' ');
         if (s.InstrumentationAdded)
             sb.Append("The hunt added temporary instrumentation: remove it, or keep it as permanent observability, and report debug.instrumentation = removed | kept with the reason in the evidence document. ");
         sb.Append("Report debug.repro_passed, tests_passed, the patch as one document, and the commands with their summarized output as one evidence document.");
@@ -881,6 +904,50 @@ public static partial class DesktopDebugPolicy
     // ── Where a receipt leads ───────────────────────────────────────────
 
     public static DesktopDebugState Advance(
+        DesktopDebugState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false)
+    {
+        if (s.IsTerminal || !s.ApprovalChanges || s.Stage != Fix) return AdvanceResult(s, outcome, receiptJson, lastingErrorReason, abortedByPerson);
+        var rework = s.Rework is { Answered: false } open ? open : null;
+        var next = AdvanceResult(s with { Rework = s.Rework is { } r ? r with { Answered = true } : null, CommitApproved = false }, outcome, receiptJson, lastingErrorReason, abortedByPerson);
+        if (rework is not null && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
+            && outcome is WaitForDesktopStepActivity.OutcomeSucceeded or WaitForDesktopStepActivity.OutcomeNeedsApproval)
+        {
+            var asked = CommitWait(s with { Steps = next.Steps, Assumptions = next.Assumptions, Rework = null }, rework.Denied);
+            return asked with { PendingWait = asked.PendingWait! with { Question = ApprovalChanges.UnchangedNote + asked.PendingWait.Question } };
+        }
+        return next.Stage == Fix ? next : next with { Rework = null };
+    }
+
+    private static DesktopDebugState CommitWait(DesktopDebugState s, bool denied)
+        => s with
+        {
+            WaitSeq = s.WaitSeq + 1,
+            PendingWait = denied ? DesktopCyclePolicy.DeniedCommit(Fix, s.WaitSeq + 1, s.WaitTimeoutSeconds, approvalChanges: true)
+                : ApprovalChanges.CommitApproval(Fix, s.WaitSeq + 1, s.WaitTimeoutSeconds),
+        };
+
+    /// <summary>The answer to the approval of the fix's commit, or to the question about a denied one.</summary>
+    private static DesktopDebugState AfterCommitAnswer(DesktopDebugState s, PendingHumanWait wait, string choice, string by)
+    {
+        var denied = wait.ReasonCode == DesktopCyclePolicy.CommitDenied;
+        // What a denied commit means, and what to change, only the person says. For any other the question stays open.
+        if (by != DesktopLoopSettle.ByPerson && (denied || ApprovalChanges.IsChoice(choice))) return s;
+        var cleared = s with { PendingWait = null, IsRevision = true };
+        if (ApprovalChanges.IsChoice(choice))
+            return cleared with
+            {
+                CommitApproved = false,
+                Rework = new ApprovalRework(wait.WaitId, Fix, "commit", denied),
+                Attempts = new Dictionary<string, int>(), FixRounds = 0, Rehypothesized = false, ReviewLoop = null,
+                SettleExtraRounds = new Dictionary<string, int>(),
+                LastResultCode = null, AnsweredResultCode = null, Rejection = Array.Empty<string>(),
+                Said = DesktopAuthors.Add(s.Said, ApprovalChanges.SaidFor("commit"), by),
+            };
+        if (choice == "approve") return cleared with { CommitApproved = true };
+        return denied ? Terminal(cleared, Escalate, DesktopCyclePolicy.CommitDenied, "The person stopped this work at the fix's commit.") : CommitWait(cleared, denied: true);
+    }
+
+    private static DesktopDebugState AdvanceResult(
         DesktopDebugState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false)
     {
         if (s.IsTerminal) return s;
@@ -948,6 +1015,9 @@ public static partial class DesktopDebugPolicy
                     $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?",
                     personOnly: false, automaticRound: true);
         }
+
+        if (s is { ApprovalChanges: true, Stage: Fix } && outcome is WaitForDesktopStepActivity.OutcomeNeedsApproval or WaitForDesktopStepActivity.OutcomeDenied)
+            return CommitWait(next, outcome == WaitForDesktopStepActivity.OutcomeDenied);
 
         var receipt = Read(receiptJson);
         // The step activity routes a succeeded receipt with review_approved / tests_passed /
@@ -1262,6 +1332,8 @@ public static partial class DesktopDebugPolicy
         DesktopDebugState s, bool timedOut, string? choice, string? answer = null, string by = DesktopLoopSettle.ByPerson, bool keepCounters = false)
     {
         if (s.IsTerminal) return s;
+        if (!timedOut && s is { Stage: Fix, PendingWait: { Kind: "action_approval", ActionKey: "commit" } commit })
+            return AfterCommitAnswer(s, commit, (choice ?? string.Empty).Trim().ToLowerInvariant(), by);
         if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed) return s with { PendingWait = handed };
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
         {

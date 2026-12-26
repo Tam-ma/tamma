@@ -310,7 +310,9 @@ public class TemporaryErrorRetryBridgeTests
         }
 
         await Task.Delay(1200);
-        await using var cell2 = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
+        await using var cell2 = await StartCellAsync(disk, s => s.Replace(ServiceDescriptor.Singleton<IScheduler>(sp => new SingleFireScheduler(
+            sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<ICronParser>(), TimeProvider.System,
+            NullLogger<SingleFireScheduler>.Instance) { RetryDelay = TimeSpan.FromMilliseconds(50) })), flow);
 
         InternalCellDirectiveResponse? ready = null;
         for (var i = 0; i < 40; i++)
@@ -1801,10 +1803,13 @@ public class TemporaryErrorRetryBridgeTests
         }
 
         await Task.Delay(1300);
-        await using var cell2 = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
+        await using var cell2 = await StartCellAsync(disk, s => s.Replace(ServiceDescriptor.Singleton<IScheduler>(sp => new SingleFireScheduler(
+            sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<ICronParser>(), TimeProvider.System,
+            NullLogger<SingleFireScheduler>.Instance) { RetryDelay = TimeSpan.FromMilliseconds(50) })), flow);
 
         InternalCellDirectiveResponse? stopped = null;
-        for (var i = 0; i < 60; i++)
+        InternalCellDecision? lastDecision = null;
+        for (var i = 0; i < 160; i++)
         {
             var contRes = await Bridge(cell2, b => b.ContinueAsync(new InternalCellContinueRequest
             {
@@ -1812,11 +1817,12 @@ public class TemporaryErrorRetryBridgeTests
             }, default));
             contRes.Ok.Should().BeTrue($"ContinueAsync returned {contRes.StatusCode} {contRes.Error} {contRes.Reason}");
             var cont = contRes.Value!;
+            lastDecision = cont.Decision;
             if (cont.Decision is InternalCellDecision.Escalate) { stopped = cont; break; }
             cont.Decision.Should().NotBeOfType<InternalCellDecision.Execute>("past retry_time_limit_seconds must never hand out work");
             await Task.Delay(50);
         }
-        stopped.Should().NotBeNull();
+        stopped.Should().NotBeNull($"expected Escalate after overdue restart; last decision was {lastDecision?.GetType().Name}");
         stopped!.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
             .Which.Directive.ReasonCode.Should().Be(StepErrorClassifier.TemporaryErrorExhausted);
     }

@@ -555,7 +555,10 @@ public sealed class StepReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ActionKey { get; init; }
 
-    /// <summary>Sync stage: true when the branch got new commits from its base (verify runs again).</summary>
+    /// <summary>
+    /// Sync stage: true when the branch got new commits from its base (verify runs again). On a step with <c>rework</c>: false
+    /// when the work came back as it was, so the person is told and asked again.
+    /// </summary>
     [JsonPropertyName("changed")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Changed { get; init; }
@@ -1142,6 +1145,12 @@ public sealed record InternalCellNextStepRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request. A run that has it answers <c>false</c> with 422 <c>client_update_required</c>
+    /// and takes nothing. Null: nobody asked, and it goes on.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 public sealed record InternalCellRespondRequest
@@ -1193,6 +1202,12 @@ public sealed record InternalCellRespondRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request. A run that has it answers <c>false</c> with 422 <c>client_update_required</c>
+    /// and takes nothing. Null: nobody asked, and it goes on.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 public sealed record InternalCellEventsRequest
@@ -1268,6 +1283,11 @@ public sealed record InternalCellActiveRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request; absent from a rolled-back gateway.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 /// <summary>One unfinished run, with what it is waiting for, so a restarted client can pick it up.</summary>
@@ -1374,6 +1394,11 @@ public sealed record InternalCellOpenRunsRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request; absent from a rolled-back gateway.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 /// <summary>Where a page of open runs starts: behind the run with these two values.</summary>
@@ -1489,6 +1514,12 @@ public sealed record InternalCellContinueRequest
     [JsonPropertyName("capabilities")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
+
+    /// <summary>Whether the client declared <c>approval_changes</c> on this request. A run that has it answers <c>false</c> with 422 <c>client_update_required</c>
+    /// and takes nothing. Null: nobody asked, and it goes on.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; init; }
 }
 
 public sealed class RunEventDto
@@ -2034,6 +2065,11 @@ public sealed class InternalStep
     [JsonPropertyName("refusal")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StepRefusal? Refusal { get; set; }
+
+    /// <summary>The person asked for a change at an approval (<see cref="ApprovalChanges"/>), and this step makes it. Left out otherwise.</summary>
+    [JsonPropertyName("rework")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StepRework? Rework { get; init; }
 
     // Protocol v3 & D15-2 optional fields (omitted when null so v1/v2 wire snapshots stay identical).
 
@@ -2643,6 +2679,11 @@ public sealed class InternalCellDirectiveResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? DeliversChanges { get; set; }
 
+    /// <summary>On the answer to a start only: true when the run opted into <c>approval_changes</c>; left out otherwise.</summary>
+    [JsonPropertyName("approval_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ApprovalChanges { get; set; }
+
     /// <summary>The run's device, thread, project and request, when the start named them.</summary>
     [JsonPropertyName("run_context")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -2839,11 +2880,18 @@ public static class BrainCellCapabilities
     public const string RequirementsSettledBy = "requirements_settled_by";
 
     /// <summary>
-    /// The client reports structured temporary-error codes (and optional <c>retry_after_ms</c> / <c>effect_status</c>)
+    /// The client reports structured temporary-error codes (and optional <c>retry_after_ms</c>)
     /// on failed receipts and handles the <c>wait_retry</c> decision while the cell waits on a durable backoff timer.
     /// Without it the client gets today's behaviour.
     /// </summary>
     public const string TemporaryErrorRetry = "temporary_error_retry";
+
+    /// <summary>
+    /// The person can answer <c>request_changes</c> at the approval of a commit, push, pull request or merge, the client does the
+    /// work of a step with <c>rework</c> anew, and a child run can ask for an approval of its own. Fixed for a run at its start:
+    /// a client without it cannot go on with such a run, which stays as it is.
+    /// </summary>
+    public const string ApprovalChanges = "approval_changes";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
