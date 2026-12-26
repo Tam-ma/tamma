@@ -14,7 +14,7 @@ namespace Tamma.FlowRunner;
 ///   sandbox  --definition &lt;file&gt; --script &lt;replies.json&gt; [--engine N] [--break …|--step] [--store memory]
 ///   replay   --definition &lt;file&gt; --recording &lt;run.jsonl&gt; [--against &lt;file&gt;] [--engine N]
 ///   manifest         --flows &lt;dir&gt;
-///   delivers-changes --flows &lt;dir&gt;
+///   delivers-changes --flows &lt;dir&gt; [--enabled &lt;enabled.json&gt;]
 ///   batch            --out &lt;dir&gt; [--parallel N]
 /// </code>
 /// Events go to stdout as JSON lines; control lines are read from stdin while paused.
@@ -29,6 +29,7 @@ public static class Program
     public const int ExitNeedsNewerEngine = 3;
     public const int ExitUnknown = 3;
     public const int ExitNotFinished = 4;
+    public const int ExitRefused = 4;
 
     public static Task<int> Main(string[] args) => RunAsync(args, Console.In, Console.Out, Console.Error, CancellationToken.None);
 
@@ -94,6 +95,59 @@ public static class Program
                 return ExitUsage;
             }
 
+            if (files.Count == 0)
+            {
+                await stderr.WriteLineAsync("cannot read the flows: folder contains no flow definitions").ConfigureAwait(false);
+                return ExitUsage;
+            }
+
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var f in files)
+            {
+                if (!seenKeys.Add(f.Key))
+                {
+                    await stderr.WriteLineAsync($"invalid flow definition: duplicate flow '{f.Key}'").ConfigureAwait(false);
+                    return ExitUsage;
+                }
+            }
+
+            var validatorServices = BrainFlowLoader.PrivateServices();
+            var validationErrors = new List<string>();
+            foreach (var f in files)
+            {
+                IReadOnlyList<BrainFlowProblem> problems;
+                try
+                {
+                    problems = BrainFlowValidator.Validate(f, validatorServices);
+                }
+                catch (Exception e) when (IsUnreadable(e))
+                {
+                    problems = new[] { new BrainFlowProblem(BrainFlowValidator.Unreadable, e.Message) };
+                }
+                foreach (var p in problems)
+                    validationErrors.Add($"{f.Key}: {p.Rule}: {p.Detail}");
+            }
+            if (validationErrors.Count > 0)
+            {
+                foreach (var err in validationErrors)
+                    await stderr.WriteLineAsync($"invalid flow definition: {err}").ConfigureAwait(false);
+                return ExitUsage;
+            }
+
+            IReadOnlyDictionary<string, bool>? enabledBrain = null;
+            if (options.EnabledPath is not null)
+            {
+                try
+                {
+                    enabledBrain = LoadEnabledBrain(options.EnabledPath, files.Select(f => f.FlowId).ToHashSet(StringComparer.Ordinal));
+                }
+                catch (Exception e) when (IsUnreadable(e))
+                {
+                    await stderr.WriteLineAsync($"cannot read --enabled: {e.Message}").ConfigureAwait(false);
+                    return ExitUsage;
+                }
+            }
+
             IReadOnlyList<BrainFlowDelivery.FlowResult> results;
             try
             {
@@ -104,9 +158,38 @@ public static class Program
                 await stderr.WriteLineAsync(e.Message).ConfigureAwait(false);
                 return ExitFailed;
             }
+            catch (FormatException e)
+            {
+                await stderr.WriteLineAsync($"invalid flow definition: {e.Message}").ConfigureAwait(false);
+                return ExitUsage;
+            }
 
-            await stdout.WriteAsync(DeliversChangesText(results)).ConfigureAwait(false);
-            return results.Any(r => r.Unknown.Count > 0) ? ExitUnknown : ExitOk;
+            IReadOnlyList<BrainFlowDelivery.FlowResult>? refused = null;
+            if (enabledBrain is not null)
+            {
+                refused = results
+                    .Where(r => (!enabledBrain.TryGetValue(r.FlowId, out var on) || on)
+                                && r.ChangesFiles.Count > 0
+                                && !r.DeliversChanges)
+                    .ToList();
+            }
+
+            await stdout.WriteAsync(DeliversChangesText(results, refused)).ConfigureAwait(false);
+            if (refused is { Count: > 0 })
+            {
+                foreach (var r in refused)
+                {
+                    var details = string.Join(", ", r.ChangesFiles.Select(c =>
+                        c.Via.Count > 0
+                            ? $"{c.Stage}:{c.Tool} (via {string.Join(" -> ", c.Via)})"
+                            : $"{c.Stage}:{c.Tool}"));
+                    await stderr.WriteLineAsync($"refused {r.FlowId}@{r.Version}: changes files without landing code ({details})").ConfigureAwait(false);
+                }
+            }
+
+            if (results.Any(r => r.Unknown.Count > 0)) return ExitUnknown;
+            if (refused is { Count: > 0 }) return ExitRefused;
+            return ExitOk;
         }
 
         BrainFlowFile flow;
@@ -343,9 +426,19 @@ public static class Program
         }).Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
     }
 
-    /// <summary>Deterministic JSON report of <c>delivers_changes</c>, reasons, and unknown names for every flow version.</summary>
-    private static string DeliversChangesText(IReadOnlyList<BrainFlowDelivery.FlowResult> results)
+    /// <summary>Deterministic JSON report of <c>delivers_changes</c>, <c>changes_files</c>, reasons, and unknown names for every flow version.</summary>
+    private static string DeliversChangesText(
+        IReadOnlyList<BrainFlowDelivery.FlowResult> results,
+        IReadOnlyList<BrainFlowDelivery.FlowResult>? refused)
     {
+        static JsonArray ReasonArray(IReadOnlyList<BrainFlowDelivery.Reason> items)
+            => new(items.Select(reason => (JsonNode)new JsonObject
+            {
+                ["stage"] = reason.Stage,
+                ["tool"] = reason.Tool,
+                ["via"] = new JsonArray(reason.Via.Select(v => (JsonNode)v).ToArray()),
+            }).ToArray());
+
         var doc = new JsonObject
         {
             ["format"] = 1,
@@ -355,12 +448,8 @@ public static class Program
                 ["id"] = r.FlowId,
                 ["version"] = r.Version.ToString(),
                 ["delivers_changes"] = r.DeliversChanges,
-                ["reasons"] = new JsonArray(r.Reasons.Select(reason => (JsonNode)new JsonObject
-                {
-                    ["stage"] = reason.Stage,
-                    ["tool"] = reason.Tool,
-                    ["via"] = new JsonArray(reason.Via.Select(v => (JsonNode)v).ToArray()),
-                }).ToArray()),
+                ["reasons"] = ReasonArray(r.Reasons),
+                ["changes_files"] = ReasonArray(r.ChangesFiles),
                 ["unknown"] = new JsonArray(r.Unknown.Select(u => (JsonNode)new JsonObject
                 {
                     ["stage"] = u.Stage,
@@ -368,11 +457,53 @@ public static class Program
                 }).ToArray()),
             }).ToArray()),
         };
+        if (refused is not null)
+        {
+            doc["refused"] = new JsonArray(refused.Select(r => (JsonNode)new JsonObject
+            {
+                ["id"] = r.FlowId,
+                ["version"] = r.Version.ToString(),
+                ["changes_files"] = ReasonArray(r.ChangesFiles),
+            }).ToArray());
+        }
         return doc.ToJsonString(new System.Text.Json.JsonSerializerOptions
         {
             WriteIndented = true,
             Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         }).Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
+    }
+
+    private static IReadOnlyDictionary<string, bool> LoadEnabledBrain(string path, IReadOnlySet<string> knownFlowIds)
+    {
+        var text = File.ReadAllText(path);
+        JsonNames.RequireUnique(text);
+        var root = JsonNode.Parse(text) as JsonObject
+            ?? throw new FormatException("enabled file must be a JSON object");
+
+        foreach (var (sectionName, sectionNode) in root)
+        {
+            if (sectionNode is not JsonObject sectionObj)
+                throw new FormatException($"section '{sectionName}' must be a JSON object of flow id -> true/false");
+            foreach (var (id, val) in sectionObj)
+            {
+                if (string.IsNullOrWhiteSpace(id))
+                    throw new FormatException($"section '{sectionName}' contains an empty flow id");
+                if (val is not JsonValue jv || jv.GetValueKind() is not (System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False))
+                    throw new FormatException($"section '{sectionName}', flow '{id}': value must be true or false");
+            }
+        }
+
+        var brain = new Dictionary<string, bool>(StringComparer.Ordinal);
+        if (root["brain"] is JsonObject brainSection)
+        {
+            foreach (var (id, val) in brainSection)
+            {
+                if (!knownFlowIds.Contains(id))
+                    throw new FormatException($"section 'brain' names unknown flow '{id}'");
+                brain[id] = val!.GetValue<bool>();
+            }
+        }
+        return brain;
     }
 
     /// <summary>Why <paramref name="flow"/> cannot run on <paramref name="engine"/>, or null when it can.</summary>
@@ -457,14 +588,14 @@ public sealed record Options
                     [--store memory] [--flows <dir>]
           replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
           manifest         --flows <dir>
-          delivers-changes --flows <dir>
+          delivers-changes --flows <dir> [--enabled <enabled.json>]
           batch            --out <dir> [--parallel N]
 
         Events are JSON lines on stdout. While paused at a breakpoint, stdin takes:
           resume | step | abort | breakpoints [<activity> ...]
         A batch reads one dry run per stdin line, {"id": "...", "args": ["dry-run", ...]}, and writes
         <out>/<id>.jsonl for each, plus one stdout line {"id", "exit", "stderr"} as it ends.
-        Exit codes: 0 ok, 1 replay differences or check error, 2 usage, 3 needs a newer engine or unknown tool/action name, 4 run did not finish.
+        Exit codes: 0 ok, 1 replay differences or child graph error, 2 usage or invalid definition, 3 needs a newer engine or unknown tool/action name, 4 run did not finish or refused by --enabled.
         """;
 
     public required string Command { get; init; }
@@ -474,6 +605,7 @@ public sealed record Options
     public string? Stubs { get; init; }
     public string? Against { get; init; }
     public string? FlowsDir { get; init; }
+    public string? EnabledPath { get; init; }
     public string? OutDir { get; init; }
     public int Parallel { get; init; } = Environment.ProcessorCount;
     public int? Engine { get; init; }
@@ -493,18 +625,21 @@ public sealed record Options
         if (command is not ("dry-run" or "sandbox" or "replay" or "manifest" or "delivers-changes" or "batch"))
             throw new UsageException($"unknown command '{command}'");
 
-        string? definition = null, script = null, recording = null, against = null, flows = null, title = null, protocol = null, store = null, stubs = null, outDir = null;
+        string? definition = null, script = null, recording = null, against = null, flows = null, enabled = null, title = null, protocol = null, store = null, stubs = null, outDir = null;
         int? engine = null, parallel = null;
         var breaks = new List<string>();
         var labels = new List<string>();
         var capabilities = new List<string>();
         var inputs = new Dictionary<string, string>(StringComparer.Ordinal);
+        var usedOptions = new List<string>();
         var step = false;
         var views = false;
         for (var i = 1; i < args.Length; i++)
         {
-            string Value() => i + 1 < args.Length ? args[++i] : throw new UsageException($"{args[i]} needs a value");
-            switch (args[i])
+            var opt = args[i];
+            string Value() => i + 1 < args.Length ? args[++i] : throw new UsageException($"{opt} needs a value");
+            usedOptions.Add(opt);
+            switch (opt)
             {
                 case "--definition": definition = Value(); break;
                 case "--script": script = Value(); break;
@@ -512,6 +647,7 @@ public sealed record Options
                 case "--stubs": stubs = Value(); break;
                 case "--against": against = Value(); break;
                 case "--flows": flows = Value(); break;
+                case "--enabled": enabled = Value(); break;
                 case "--out": outDir = Value(); break;
                 case "--parallel":
                     if (!int.TryParse(Value(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var many) || many is < 1 or > 64)
@@ -552,8 +688,18 @@ public sealed record Options
                 if (args[i] is not ("--out" or "--parallel")) throw new UsageException($"{args[i]} goes into the args of a run, not of the batch");
         }
         else if (outDir is not null || parallel is not null) throw new UsageException("--out and --parallel go with batch");
+        if (command == "delivers-changes")
+        {
+            if (flows is null) throw new UsageException("delivers-changes needs --flows <dir>: the runner has no flows of its own");
+            if (usedOptions.FirstOrDefault(o => o is not ("--flows" or "--enabled")) is { } disallowed)
+                throw new UsageException($"{disallowed} does not go with delivers-changes");
+        }
+        else if (enabled is not null)
+        {
+            throw new UsageException("--enabled goes with delivers-changes");
+        }
         if (command is not ("manifest" or "delivers-changes" or "batch") && definition is null) throw new UsageException($"{command} needs --definition <file>: the runner has no flows of its own");
-        if (command is "manifest" or "delivers-changes" && flows is null) throw new UsageException($"{command} needs --flows <dir>: the runner has no flows of its own");
+        if (command == "manifest" && flows is null) throw new UsageException("manifest needs --flows <dir>: the runner has no flows of its own");
         if (command == "sandbox" && script is null) throw new UsageException("sandbox needs --script <replies.json>");
         if (command == "replay" && recording is null) throw new UsageException("replay needs --recording <run.jsonl>");
         if (command == "replay" && (step || breaks.Count > 0)) throw new UsageException("replay runs without breakpoints");
@@ -575,6 +721,7 @@ public sealed record Options
             Stubs = stubs,
             Against = against,
             FlowsDir = flows,
+            EnabledPath = enabled,
             OutDir = outDir,
             Parallel = parallel ?? Environment.ProcessorCount,
             Engine = engine,

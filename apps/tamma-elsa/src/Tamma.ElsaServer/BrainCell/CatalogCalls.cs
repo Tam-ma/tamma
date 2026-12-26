@@ -297,6 +297,10 @@ public static partial class CatalogCalls
         => s_keys.OrderBy(kv => kv.Key, StringComparer.Ordinal)
             .SelectMany(kv => kv.Value.Select(k => (kv.Key, k.Key)));
 
+    /// <summary>Every shared client local-flow id registered for <see cref="LocalFlowRun"/>.</summary>
+    public static IEnumerable<string> AllLocalFlowIds()
+        => s_localFlows.Select(f => f.Id);
+
     internal static CallKey? Find(string? type, string? key)
         => type is not null && key is not null && s_keys.TryGetValue(type, out var keys) ? keys.FirstOrDefault(k => k.Key == key) : null;
 

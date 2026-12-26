@@ -1252,7 +1252,8 @@ The request says what a start would say:
 - A flow with `"enabled": false` in the index , or that starts such a flow at any depth, is listed with `"available": false`. Its start answers `409 WORKFLOW.NOT_AVAILABLE`.
 - `workflow_version` and `pack_version` are what the answer to a start says. `roles` has each role once, in stage order.
 - `delivers_changes` is `true` when a stage of the flow, or of a flow it starts at any depth, lands code in the repository:
-  a call, `action_key`, non-gate `human_approval_action`, or allowed tool that commits, pushes, opens or merges a pull request,
+  a call, `action_key`, non-gate `human_approval_action`, or allowed tool that commits, pushes, pulls or syncs a branch
+  (including a non-gate provider-turn stage with id `sync`), opens or merges a pull request, creates a repository,
   publishes a release from the repository, rewrites repository history, or applies repository hygiene (or any name unknown to
   the engine's lists). Reading, web, editing files in the worktree only, tests, gates, a shell by itself, actions outside the
   repository (tracker, messages, documents, deploys, infrastructure, databases, secrets), and `next_flow` do not count.

@@ -5478,7 +5478,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         [property: JsonPropertyName("for_each_flows"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ForEachFlows = false,
         // Of a flow the parent runs per target: which of index and count its contract declares.
         [property: JsonPropertyName("target_inputs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? TargetInputs = null,
-        // The flow, or one below it, can change something outside the run's worktree.
+        // Whether this flow or a flow it starts lands code in the repository.
         [property: JsonPropertyName("delivers_changes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DeliversChanges = false,
         // The prompts of the flow and the ones below it, each with its hash.
         [property: JsonPropertyName("prompts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? Prompts = null,

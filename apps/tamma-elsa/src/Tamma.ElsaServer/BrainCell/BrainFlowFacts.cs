@@ -66,6 +66,10 @@ public sealed class BrainFlowFacts
                 return Steps(stage => DesktopCyclePolicy.StepFor(cycle with { Stage = stage }),
                     DesktopCyclePolicy.Plan, DesktopCyclePolicy.Implement, DesktopCyclePolicy.Verify, DesktopCyclePolicy.Repair, DesktopCyclePolicy.Sync,
                     DesktopCyclePolicy.Review, DesktopCyclePolicy.Accept, DesktopCyclePolicy.Push, DesktopCyclePolicy.OpenPr, DesktopCyclePolicy.Merge);
+            case DesktopCyclePolicy.ChildWorkflowId:
+                var subtask = DesktopCyclePolicy.Initial(issue, isChild: true, protocolVersion: protocolVersion);
+                return Steps(stage => DesktopCyclePolicy.StepFor(subtask with { Stage = stage }),
+                    DesktopCyclePolicy.Implement, DesktopCyclePolicy.Verify, DesktopCyclePolicy.Repair);
             case DesktopCodingPolicy.WorkflowId:
                 var coding = DesktopCodingPolicy.Initial(issue, isChild: false, protocolVersion);
                 return Steps(stage => DesktopCodingPolicy.StepFor(coding with { Stage = stage }),
