@@ -607,6 +607,25 @@ own reason, with the same name, is in the `action.outcome` event. Where the run 
 
 A value the cell does not know is `400 invalid_body`. Nothing is recorded and the step stays open, so the client can send the receipt again without it.
 
+### Absent project checks (`checks_absent`, `accepts_checks_absent`, engine 28)
+
+A step whose checks ask for `build`, `lint`, or `typecheck` lists those names in `accepts_checks_absent`, left out when empty.
+This applies to `desktop-issue-cycle` and `desktop-subtask` `verify` (`["build", "lint"]`) and to catalog stages whose `proof_kind`
+is `lint_passed` or `tests_and_lint` or whose `verify_gate` asks for any of those checks. `desktop-coding` (checks with status `n/a`)
+and `desktop-debug` (lint may be missing) keep their behaviour unchanged.
+
+A receipt may carry `checks_absent`, a list of names from `build`, `lint`, `typecheck` (duplicates ignored) — each a check the project
+does not define. A check that is defined but whose command is missing or cannot run is failed, or a missing tool; it is not absent.
+Any other value, `tests` included, is refused with `400 invalid_checks_absent` and the step stays open.
+
+- A step that requires `lint` passes that requirement when `lint_passed` is `true` (and `lint` is not in `checks_absent`), or when
+  `lint_passed` is missing or `null` and `lint` is in `checks_absent` and the step accepts it.
+- `lint_passed: false` with `lint` in `checks_absent` still routes `needs_revision`. `lint_passed: true` with `lint` in `checks_absent`
+  is a contradiction and counts as `failed`.
+- A name the step does not accept changes nothing: the check stays missing. Missing or failing tests stay strict.
+- In `desktop-issue-cycle`, the accepted absent checks are kept on the run as a closed list (never stored as passed), stated in the
+  following `review` step's brief in one plain sentence (for example, `"This project has no lint command."`), and replaced by a later `verify`.
+
 ### The `debug` receipt (`desktop-debug`)
 
 Every `desktop-debug` step receipt may carry a `debug` object. The cell keeps only these closed

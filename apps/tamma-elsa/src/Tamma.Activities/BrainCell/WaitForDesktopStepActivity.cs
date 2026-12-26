@@ -87,6 +87,13 @@ public class WaitForDesktopStepActivity : Activity
     /// </summary>
     public const string RequireLintPassedOrNotApplicable = "lint_passed|n/a";
 
+    /// <summary>
+    /// A required-flag token, not a wire flag: <c>lint_passed: true</c> without <c>lint</c> in
+    /// <c>checks_absent</c>, or missing/null <c>lint_passed</c> with <c>lint</c> in
+    /// <c>checks_absent</c>. Used when a step announces <c>lint</c> in <c>accepts_checks_absent</c>.
+    /// </summary>
+    public const string RequireLintPassedOrAbsent = "lint_passed|absent";
+
     /// <summary>The Desktop coding root, whose verify marks a missing linter <c>n/a</c>.</summary>
     public const string CodingWorkflowId = "desktop-coding";
 
@@ -765,12 +772,6 @@ public class WaitForDesktopStepActivity : Activity
     /// </summary>
     public static IReadOnlyList<string> RequiredFlagsFor(string? stepJson, string? workflowDefinitionId = null)
     {
-        var lintRequirement = workflowDefinitionId switch
-        {
-            DebugWorkflowId => null,
-            CodingWorkflowId => RequireLintPassedOrNotApplicable,
-            _ => FlagLintPassed,
-        };
         var flags = new List<string>();
         if (string.IsNullOrWhiteSpace(stepJson)) return flags;
         try
@@ -778,6 +779,13 @@ public class WaitForDesktopStepActivity : Activity
             using var doc = JsonDocument.Parse(stepJson);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return flags;
+            var acceptsLintAbsent = AcceptsCheckAbsent(root, DesktopChecksAbsent.Lint);
+            var lintRequirement = workflowDefinitionId switch
+            {
+                DebugWorkflowId => null,
+                CodingWorkflowId => RequireLintPassedOrNotApplicable,
+                _ => acceptsLintAbsent ? RequireLintPassedOrAbsent : FlagLintPassed,
+            };
             if (root.TryGetProperty("exact_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
             {
                 foreach (var call in calls.EnumerateArray())
@@ -925,11 +933,32 @@ public class WaitForDesktopStepActivity : Activity
         => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
 
     private static bool RequirementMet(JsonElement root, string requirement)
-        => requirement == RequireLintPassedOrNotApplicable
-            ? FlagIsTrue(root, FlagLintPassed)
-              || (!root.TryGetProperty(FlagLintPassed, out var lint) || lint.ValueKind == JsonValueKind.Null)
-                 && CodingCheckIsNotApplicable(root, "lint")
-            : FlagIsTrue(root, requirement);
+    {
+        if (requirement == RequireLintPassedOrNotApplicable)
+        {
+            return FlagIsTrue(root, FlagLintPassed)
+                   || (!root.TryGetProperty(FlagLintPassed, out var lint) || lint.ValueKind == JsonValueKind.Null)
+                      && CodingCheckIsNotApplicable(root, "lint");
+        }
+        if (requirement == RequireLintPassedOrAbsent)
+        {
+            var lintAbsent = CheckIsAbsent(root, DesktopChecksAbsent.Lint);
+            if (FlagIsTrue(root, FlagLintPassed)) return !lintAbsent;
+            return (!root.TryGetProperty(FlagLintPassed, out var lint) || lint.ValueKind == JsonValueKind.Null)
+                   && lintAbsent;
+        }
+        return FlagIsTrue(root, requirement);
+    }
+
+    private static bool AcceptsCheckAbsent(JsonElement stepRoot, string name)
+        => stepRoot.TryGetProperty("accepts_checks_absent", out var list)
+           && list.ValueKind == JsonValueKind.Array
+           && list.EnumerateArray().Any(e => e.ValueKind == JsonValueKind.String && e.GetString() == name);
+
+    private static bool CheckIsAbsent(JsonElement receiptRoot, string name)
+        => receiptRoot.TryGetProperty("checks_absent", out var list)
+           && list.ValueKind == JsonValueKind.Array
+           && list.EnumerateArray().Any(e => e.ValueKind == JsonValueKind.String && e.GetString() == name);
 
     /// <summary>The receipt's <c>coding.checks</c> has <paramref name="id"/> with status <c>n/a</c>.</summary>
     private static bool CodingCheckIsNotApplicable(JsonElement root, string id)

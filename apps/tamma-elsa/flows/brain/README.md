@@ -142,7 +142,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 25) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 28) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -643,6 +643,16 @@ A stage whose `call` is the `git_action` `commit` can say where the run goes whe
 - It is not for `after`, `for_each` or the older `action_key`. Anywhere else `nothing_to_do` is an ordinary name for a result or an outcome.
 
 A version with the route needs `requires.engine` `>=24`. An older cell refuses the route.
+
+## Absent project checks (`checks_absent`, `accepts_checks_absent`, engine 28)
+
+A catalog stage with `proof_kind` `lint_passed` or `tests_and_lint`, or a `verify_gate` that asks for `build`, `lint`, or `typecheck`,
+announces those names in `accepts_checks_absent` (left out when empty). A client may report `checks_absent` for a check the project
+does not define. A check that is defined but whose command is missing or cannot run is failed, or a missing tool; it is not absent.
+Only `build`, `lint`, and `typecheck` are allowed (duplicates ignored; any other value, `tests` included, is `400 invalid_checks_absent`).
+A stage that requires `lint` passes that requirement when `lint_passed` is `true` (without `lint` in `checks_absent`), or when
+`lint_passed` is missing or `null` and `lint` is in `checks_absent` and accepted by the stage; `lint_passed: false` still needs revision,
+and `lint_passed: true` with `lint` in `checks_absent` fails. Missing or failing tests stay strict.
 
 ## Requirements without a round limit (`untilAnswered`, engine 25)
 
