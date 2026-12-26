@@ -30,7 +30,9 @@ export function RouteMarkers({ box, names, onOpen }: RouteMarkersProps) {
             if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
           }}
         >
-          <span dir="auto">{m.text}</span>
+          {m.lines.map((line, i) => (
+            <span key={i} dir="auto">{line}</span>
+          ))}
         </button>
       ))}
     </div>

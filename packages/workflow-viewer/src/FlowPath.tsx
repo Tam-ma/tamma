@@ -1,5 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { findWorkflow } from './oneLevel';
+
+/** For the box of a map that is wider than the page: Tab reaches it, and the arrow keys then scroll it. */
+export const SCROLLS = { tabIndex: 0, role: 'group', 'aria-label': 'Map, wider than the page: the arrow keys scroll it' } as const;
 import type { WorkflowMetadata } from './types';
 
 export interface FlowPathProps {
