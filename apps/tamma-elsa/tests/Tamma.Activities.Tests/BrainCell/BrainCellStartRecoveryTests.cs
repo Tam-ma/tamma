@@ -923,7 +923,7 @@ public class BrainCellStartRecoveryTests
     {
         var dispDesc = services.Last(d => d.ServiceType == typeof(IWorkflowDispatcher));
         services.Remove(dispDesc);
-        ((IServiceCollection)services).Add(new ServiceDescriptor(
+        ((IServiceCollection)services).Add(new Microsoft.Extensions.DependencyInjection.ServiceDescriptor(
             typeof(IWorkflowDispatcher),
             sp =>
             {
