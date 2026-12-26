@@ -268,4 +268,70 @@ public class ApprovalChangesTests
 
         D.Advance(s with { ApprovalChanges = false }, W.OutcomeNeedsApproval, null).PendingWait.Should().BeNull("an older client's receipt is an attempt, as before");
     }
+
+    // ── abort label in a part of an issue cycle ─────────────────────────
+
+    [Test]
+    public void Abort_says_stop_the_whole_issue_only_in_a_part_where_it_ends_the_parent()
+    {
+        static string AbortLabel(PendingHumanWait? wait) => wait!.Options.Single(o => o.Id == "abort").Label;
+
+        // Denied commit: subtask and coding child end the whole issue; root runs keep "Stop this work".
+        AbortLabel(P.Advance(At(P.Implement, child: true), W.OutcomeDenied, null).PendingWait).Should().Be("Stop the whole issue");
+        AbortLabel(P.Advance(At(P.Implement, child: false), W.OutcomeDenied, null).PendingWait).Should().Be("Stop this work");
+        AbortLabel(C.Advance(Coding(C.Green, child: true), W.OutcomeDenied, null).PendingWait).Should().Be("Stop the whole issue");
+        AbortLabel(C.Advance(Coding(C.Green, child: false), W.OutcomeDenied, null).PendingWait).Should().Be("Stop this work");
+        AbortLabel(D.ApplyHumanResponse(
+            D.Advance(D.Initial(approvalChanges: true) with { Stage = D.Fix }, W.OutcomeNeedsApproval, """{"status":"succeeded","action_outcome":"needs_approval"}"""),
+            false, "deny", null).PendingWait).Should().Be("Stop this work");
+
+        // Stuck review loop settle: coding child ends the whole issue; standalone coding and root cycle keep "Cancel the run".
+        var assessment = DesktopReviewProgressTests.Assess("sum_order", "degraded", "rare", "minor");
+        var childLoop = DesktopReviewProgressTests.Decide(DesktopReviewProgressTests.Stuck(isChild: true), "revise", assessment, direction: "Try another way.");
+        AbortLabel(childLoop.PendingWait).Should().Be("Stop the whole issue");
+        var stoppedChild = C.ApplyHumanResponse(childLoop, false, "abort", null);
+        (stoppedChild.Stage, stoppedChild.ReasonCode).Should().Be((C.Halt, "cancelled"), "id stays abort and ends the parent as cancelled");
+
+        var rootLoop = DesktopReviewProgressTests.Decide(DesktopReviewProgressTests.Stuck(isChild: false), "revise", assessment, direction: "Try another way.");
+        AbortLabel(rootLoop.PendingWait).Should().Be("Cancel the run");
+
+        var settle = DesktopReviewSettle.Begin(1, P.Review, "tamma",
+            new[] { new SettleIssue("f1", "medium", "plan") }, 1, 0, documentSha256: null) with { Trigger = DesktopReviewProgress.StuckReason };
+        var decided = DesktopReviewSettle.DecideLoop(settle,
+            new SettleReceipt { Decision = "revise", Reason = "because", Direction = "Try another way.", Rationale = "r" });
+        AbortLabel(DesktopLoopSettle.WaitFor(decided, P.SettleOrchestrator, 1, 60, "stuck", null, "")).Should().Be("Cancel the run");
+
+        // Disputed refusal in a coding child escalates to the parent rather than halting it: label stays "Stop this work".
+        var redSha = new string('a', 64);
+        var editedSha = new string('b', 64);
+        var evidence = new string('e', 64);
+        var disputed = C.Initial("""{"title":"t","labels":["tamma:feature"]}""", isChild: true, "v2",
+                refusalRoutes: """{"refusal_wrong":"continue","refusal_agreed":"same_stage"}""",
+                refusalDisputeSupported: true, instanceId: "inst-1", runId: "run-1")
+            with { Stage = C.Green, RedTestsSha256 = redSha };
+        disputed = C.Advance(disputed, W.OutcomeSucceeded, C.ReceiptJsonFor(C.Green, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, TestsPassed = true,
+            Coding = new CodingReceipt
+            {
+                Checks = C.RequiredChecks(C.Green).Select(id => new CodingCheck { Id = id, Status = C.StatusDone, Evidence = "ran the suite: ok" }).ToList(),
+                RedTestsSha256 = editedSha, MeasuredSeq = 10,
+            },
+        })!);
+        var refusalId = C.StepFor(disputed).Refusal!.RefusalId;
+        disputed = C.Advance(disputed, W.OutcomeSucceeded, C.ReceiptJsonFor(C.Green, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Dispute = new RefusalDispute { RefusalId = refusalId, DisputeId = "dp-0000000000000001", ClaimCode = "not_edited", EvidenceSha256 = evidence, EvidenceCount = 1 },
+            Verification = new RefusalVerification
+            {
+                RefusalId = refusalId, DisputeId = "dp-0000000000000001", Verdict = DesktopRefusals.Upheld, EvidenceSha256 = evidence, MeasuredSeq = 11,
+                Facts = new() { new RefusalFact { Code = DesktopRefusals.BlobDiffers, ExpectedSha256 = redSha, ObservedSha256 = editedSha } },
+                AllowedOutcomes = new() { DesktopRefusals.RefusalAgreed, DesktopRefusals.Unsettled },
+            },
+        })!);
+        disputed.PendingWait!.ReasonCode.Should().Be(C.RefusalDisputed);
+        AbortLabel(disputed.PendingWait).Should().Be("Stop this work");
+        C.ApplyHumanResponse(disputed, false, "abort", null).Stage.Should().Be(C.Escalate, "parent pauses instead of halting");
+    }
 }

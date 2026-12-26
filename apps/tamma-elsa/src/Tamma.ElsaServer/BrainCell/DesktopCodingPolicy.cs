@@ -1635,7 +1635,7 @@ public static partial class DesktopCodingPolicy
         {
             Settle = settle,
             WaitSeq = seq,
-            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, trigger), tried, prefix),
+            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, trigger), tried, prefix, isPart: s.IsChild),
         };
     }
 

@@ -1069,7 +1069,7 @@ public static class DesktopCyclePolicy
         {
             Settle = settle,
             WaitSeq = seq,
-            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.HumanWaitTimeoutSeconds, LoopStopMessage(s, settle.Trigger!), tried, prefix),
+            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.HumanWaitTimeoutSeconds, LoopStopMessage(s, settle.Trigger!), tried, prefix, isPart: s.IsChild),
         };
     }
 
@@ -1509,7 +1509,8 @@ public static class DesktopCyclePolicy
     /// <param name="seq">The wait's number in the run.</param>
     /// <param name="timeoutSeconds">How long it stays open.</param>
     /// <param name="approvalChanges">The run's client knows <see cref="ApprovalChanges.Choice"/>, which then says "change something" here too.</param>
-    internal static PendingHumanWait DeniedCommit(string stage, int seq, int timeoutSeconds, bool approvalChanges = false) => new()
+    /// <param name="isPart">True when the run is part of an issue cycle, where <c>abort</c> ends the parent too.</param>
+    internal static PendingHumanWait DeniedCommit(string stage, int seq, int timeoutSeconds, bool approvalChanges = false, bool isPart = false) => new()
     {
         WaitId = $"wait-{stage}-{seq}",
         Kind = "action_approval",
@@ -1520,7 +1521,7 @@ public static class DesktopCyclePolicy
         {
             new DesktopWaitOption("approve", "Commit it after all"),
             new DesktopWaitOption(approvalChanges ? ApprovalChanges.Choice : "retry", ApprovalChanges.Label),
-            new DesktopWaitOption("abort", "Stop this work"),
+            new DesktopWaitOption("abort", isPart ? DesktopLoopSettle.AbortWholeIssueLabel : "Stop this work"),
         },
         ActionKey = "commit",
         TimeoutSeconds = timeoutSeconds,
@@ -1529,7 +1530,7 @@ public static class DesktopCyclePolicy
     };
 
     private static DesktopCycleState DeniedCommitWait(DesktopCycleState s)
-        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = DeniedCommit(s.Stage, s.WaitSeq + 1, s.HumanWaitTimeoutSeconds, s.ApprovalChanges) };
+        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = DeniedCommit(s.Stage, s.WaitSeq + 1, s.HumanWaitTimeoutSeconds, s.ApprovalChanges, isPart: s.IsChild) };
 
     private static DesktopCycleState PauseForApproval(DesktopCycleState s, string actionKey)
         => PauseForDecision(

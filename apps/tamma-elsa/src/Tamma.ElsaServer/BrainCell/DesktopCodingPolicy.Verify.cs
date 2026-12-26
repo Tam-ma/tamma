@@ -104,7 +104,7 @@ public static partial class DesktopCodingPolicy
     }
 
     private static DesktopCodingState DeniedCommitWait(DesktopCodingState s)
-        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = DesktopCyclePolicy.DeniedCommit(s.Stage, s.WaitSeq + 1, s.WaitTimeoutSeconds, s.ApprovalChanges) };
+        => s with { WaitSeq = s.WaitSeq + 1, PendingWait = DesktopCyclePolicy.DeniedCommit(s.Stage, s.WaitSeq + 1, s.WaitTimeoutSeconds, s.ApprovalChanges, isPart: s.IsChild) };
 
     private static DesktopCodingState ApproveCommitWait(DesktopCodingState s)
         => s with { WaitSeq = s.WaitSeq + 1, PendingWait = ApprovalChanges.CommitApproval(s.Stage, s.WaitSeq + 1, s.WaitTimeoutSeconds) };
