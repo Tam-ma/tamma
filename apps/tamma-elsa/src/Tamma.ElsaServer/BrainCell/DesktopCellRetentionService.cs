@@ -348,6 +348,8 @@ public sealed class DesktopCellRetentionService(
             if (pruneScope.ServiceProvider.GetService<IRunClaimFence>() is { } claimFence)
                 await claimFence.PruneExpiredTombstonesAsync(
                     time.GetUtcNow() - PostgresRunClaimFence.DefaultTombstoneRetention, ct).ConfigureAwait(false);
+            if (pruneScope.ServiceProvider.GetService<ISeatErasureStore>() is { } seatStore)
+                await seatStore.PruneExpiredAsync(ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {

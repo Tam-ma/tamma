@@ -100,6 +100,8 @@ public static class BrainCellEndpoints
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<BrainCellRequestVerifier>();
         services.AddSingleton<BrainCellInstanceLocks>();
+        services.TryAddSingleton<ISeatErasureStore, InMemorySeatErasureStore>();
+        services.TryAddSingleton<SeatErasureMetrics>();
         services.AddScoped<BrainCellAuthFilter>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddScoped<BrainCellSeatEraser>();

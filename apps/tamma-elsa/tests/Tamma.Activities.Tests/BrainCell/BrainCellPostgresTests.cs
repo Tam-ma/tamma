@@ -133,10 +133,14 @@ public class BrainCellPostgresTests
         services.AddSingleton(distLock);
 
         var fence = new PostgresRunClaimFence(connStr);
+        var seatStore = new PostgresSeatErasureStore(connStr, maxLockPoolSize: 16);
         var saveInterceptor = new RunClaimFencingSaveChangesInterceptor();
         var cmdInterceptor = new RunClaimFencingCommandInterceptor();
         services.AddSingleton<IRunClaimFence>(fence);
         services.AddSingleton(fence);
+        services.AddSingleton<ISeatErasureStore>(seatStore);
+        services.AddSingleton(seatStore);
+        services.AddSingleton<SeatErasureMetrics>();
 
         if (eventHandler is not null)
         {
@@ -237,6 +241,7 @@ public class BrainCellPostgresTests
         foreach (var h in hosted) await h.StartAsync(CancellationToken.None);
 
         await fence.EnsureSchemaAsync(CancellationToken.None);
+        await sp.GetRequiredService<ISeatErasureStore>().EnsureSchemaAsync(CancellationToken.None);
         if (extraCatalogFlows is { Length: > 0 })
         {
             var seeder = new WorkflowSeeder(
@@ -246,7 +251,8 @@ public class BrainCellPostgresTests
                 sp.GetRequiredService<BrainCellOptions>(),
                 sp.GetRequiredService<WorkflowSeedReadiness>(),
                 distLock,
-                claimFence: fence);
+                claimFence: fence,
+                seatErasureStore: seatStore);
             await seeder.SeedLocalFlowsAsync(
                 extraCatalogFlows,
                 sp.GetRequiredService<BrainFlowStoreState>(),
@@ -2022,20 +2028,20 @@ public class BrainCellPostgresTests
         return killed;
     }
 
-    private static async Task ExecAsync(NpgsqlConnection conn, string sql)
+    internal static async Task ExecAsync(NpgsqlConnection conn, string sql)
     {
         await using var cmd = new NpgsqlCommand(sql, conn);
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private static async Task<object?> ScalarAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters)
+    internal static async Task<object?> ScalarAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters)
     {
         await using var cmd = new NpgsqlCommand(sql, conn);
         foreach (var (name, value) in parameters) cmd.Parameters.AddWithValue(name, value);
         return await cmd.ExecuteScalarAsync();
     }
 
-    private static async Task WithIsolatedDatabaseAsync(string adminConnStr, string label, Func<string, Task> test)
+    internal static async Task WithIsolatedDatabaseAsync(string adminConnStr, string label, Func<string, Task> test)
     {
         var dbName = $"tamma_r5_{label}_{Guid.NewGuid():N}"[..36];
         var isoConnStr = new NpgsqlConnectionStringBuilder(adminConnStr) { Database = dbName }.ConnectionString;

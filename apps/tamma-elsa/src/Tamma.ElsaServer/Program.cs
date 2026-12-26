@@ -133,6 +133,15 @@ var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingC
 builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IRunClaimFence>(runClaimFence);
 builder.Services.AddSingleton(runClaimFence);
 
+// Per-seat advisory locking, short-lived hashed erasure marks, and unreadable-instance
+// attempt tracking ("Elsa"."tamma_brain_seat_erasures").
+var seatErasureStore = new Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore(
+    connectionString, maxLockPoolSize: lockMaxPoolSize);
+Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.Replace(
+    builder.Services,
+    ServiceDescriptor.Singleton<Tamma.ElsaServer.BrainCell.ISeatErasureStore>(seatErasureStore));
+builder.Services.AddSingleton(seatErasureStore);
+
 // Add ELSA services
 builder.Services.AddElsa(elsa =>
 {
@@ -710,7 +719,12 @@ builder.Services.AddHealthChecks()
         !brainCell.Enabled || runClaimFence.IsReady
             ? Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy()
             : Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(
-                runClaimFence.FailureReason ?? "Claim fence schema is not initialized."));
+                runClaimFence.FailureReason ?? "Claim fence schema is not initialized."))
+    .AddCheck("seat-erasure", () =>
+        !brainCell.Enabled || seatErasureStore.IsReady
+            ? Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy()
+            : Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(
+                seatErasureStore.FailureReason ?? "Seat erasure schema is not initialized."));
 
 // Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)
 builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();

@@ -82,6 +82,9 @@ public sealed record RunClaimLease(
     string? PreviousClaimedBookmarkId = null,
     string? PreviousClaimedInputJson = null);
 
+/// <summary>Structured ownership metadata stored outside Elsa's serialized workflow state.</summary>
+public sealed record RunInstanceOwnership(string Pool, string TenantId, string SeatId);
+
 /// <summary>
 /// Durable monotonic per-instance claim fence. Every lock acquisition for
 /// <c>workflow-instance:{id}</c> increments an existing instance's generation (without creating
@@ -107,6 +110,11 @@ public interface IRunClaimFence
     Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct);
     Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct);
     Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct);
+    Task RecordOwnershipAsync(string instanceId, string pool, string tenantId, string seatId, CancellationToken ct);
+    Task<RunInstanceOwnership?> TryGetOwnershipAsync(string instanceId, CancellationToken ct);
+    Task ClearOwnershipAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct);
+    Task ClearOrphanedSeatOwnershipAsync(string pool, string tenantId, string seatId, CancellationToken ct)
+        => Task.CompletedTask;
 }
 
 /// <summary>Ambient stack of active <see cref="RunClaimLease"/>s on the current async flow.</summary>
@@ -197,7 +205,14 @@ public static class WorkflowRunClaimContext
 /// <summary>In-memory claim fence for single-process unit tests without PostgreSQL.</summary>
 public sealed class InMemoryRunClaimFence : IRunClaimFence
 {
-    private sealed record Entry(long Generation, string? ClaimedBookmarkId, string? ClaimedInputJson, DateTimeOffset UpdatedAt);
+    private sealed record Entry(
+        long Generation,
+        string? ClaimedBookmarkId,
+        string? ClaimedInputJson,
+        DateTimeOffset UpdatedAt,
+        string? Pool = null,
+        string? TenantId = null,
+        string? SeatId = null);
 
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly TimeProvider _time;
@@ -327,6 +342,66 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         }
         return pruned;
     }
+
+    public Task RecordOwnershipAsync(string instanceId, string pool, string tenantId, string seatId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var now = _time.GetUtcNow();
+        _entries.AddOrUpdate(
+            instanceId,
+            _ => new Entry(1, null, null, now, pool, tenantId, seatId),
+            (_, current) => current with { Pool = pool, TenantId = tenantId, SeatId = seatId, UpdatedAt = now });
+        return Task.CompletedTask;
+    }
+
+    public Task<RunInstanceOwnership?> TryGetOwnershipAsync(string instanceId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (_entries.TryGetValue(instanceId, out var e)
+            && !string.IsNullOrEmpty(e.Pool)
+            && !string.IsNullOrEmpty(e.TenantId)
+            && !string.IsNullOrEmpty(e.SeatId))
+        {
+            return Task.FromResult<RunInstanceOwnership?>(new RunInstanceOwnership(e.Pool, e.TenantId, e.SeatId));
+        }
+        return Task.FromResult<RunInstanceOwnership?>(null);
+    }
+
+    public Task ClearOwnershipAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var now = _time.GetUtcNow();
+        foreach (var id in instanceIds)
+        {
+            while (_entries.TryGetValue(id, out var current))
+            {
+                var next = current with { Pool = null, TenantId = null, SeatId = null, UpdatedAt = now };
+                if (_entries.TryUpdate(id, next, current))
+                    break;
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task ClearOrphanedSeatOwnershipAsync(string pool, string tenantId, string seatId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var now = _time.GetUtcNow();
+        foreach (var kv in _entries)
+        {
+            var current = kv.Value;
+            if (string.Equals(current.Pool, pool, StringComparison.Ordinal)
+                && string.Equals(current.TenantId, tenantId, StringComparison.Ordinal)
+                && string.Equals(current.SeatId, seatId, StringComparison.Ordinal))
+            {
+                _entries.TryUpdate(
+                    kv.Key,
+                    current with { Pool = null, TenantId = null, SeatId = null, UpdatedAt = now },
+                    current);
+            }
+        }
+        return Task.CompletedTask;
+    }
 }
 
 /// <summary>
@@ -377,6 +452,10 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _clearClaimSql;
     private readonly string _clearConsumedClaimSql;
     private readonly string _clearDeletedClaimsSql;
+    private readonly string _recordOwnershipSql;
+    private readonly string _getOwnershipSql;
+    private readonly string _clearOwnershipSql;
+    private readonly string _clearOrphanedSeatOwnershipSql;
     private readonly string _checkSql;
     private readonly string _lockCheckSql;
     private readonly string _pruneSql;
@@ -477,9 +556,55 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             UPDATE {_qualifiedTable} c
             SET claimed_bookmark_id = NULL,
                 claimed_input_json  = NULL,
+                pool                = NULL,
+                tenant_id           = NULL,
+                seat_id             = NULL,
                 updated_at          = NOW()
             WHERE c.instance_id = ANY(@ids)
-              AND c.claimed_bookmark_id IS NOT NULL
+              AND (c.claimed_bookmark_id IS NOT NULL OR c.pool IS NOT NULL OR c.tenant_id IS NOT NULL OR c.seat_id IS NOT NULL)
+              AND NOT EXISTS (
+                  SELECT 1 FROM {_instancesTable} w WHERE w."Id" = c.instance_id
+              );
+            """;
+
+        _recordOwnershipSql = $"""
+            INSERT INTO {_qualifiedTable} (instance_id, generation, pool, tenant_id, seat_id, updated_at)
+            VALUES (@id, 1, @pool, @tenant, @seat, NOW())
+            ON CONFLICT (instance_id) DO UPDATE
+            SET pool       = EXCLUDED.pool,
+                tenant_id  = EXCLUDED.tenant_id,
+                seat_id    = EXCLUDED.seat_id,
+                updated_at = NOW();
+            """;
+
+        _getOwnershipSql = $"""
+            SELECT pool, tenant_id, seat_id
+            FROM {_qualifiedTable}
+            WHERE instance_id = @id;
+            """;
+
+        _clearOwnershipSql = $"""
+            UPDATE {_qualifiedTable}
+            SET pool                = NULL,
+                tenant_id           = NULL,
+                seat_id             = NULL,
+                claimed_bookmark_id = NULL,
+                claimed_input_json  = NULL,
+                updated_at          = NOW()
+            WHERE instance_id = ANY(@ids);
+            """;
+
+        _clearOrphanedSeatOwnershipSql = $"""
+            UPDATE {_qualifiedTable} c
+            SET pool                = NULL,
+                tenant_id           = NULL,
+                seat_id             = NULL,
+                claimed_bookmark_id = NULL,
+                claimed_input_json  = NULL,
+                updated_at          = NOW()
+            WHERE c.pool = @pool
+              AND c.tenant_id = @tenant
+              AND c.seat_id = @seat
               AND NOT EXISTS (
                   SELECT 1 FROM {_instancesTable} w WHERE w."Id" = c.instance_id
               );
@@ -569,6 +694,9 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                             generation  BIGINT NOT NULL DEFAULT 1,
                             claimed_bookmark_id TEXT NULL,
                             claimed_input_json TEXT NULL,
+                            pool TEXT NULL,
+                            tenant_id TEXT NULL,
+                            seat_id TEXT NULL,
                             updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
                         );
                         CREATE INDEX idx_{TableName}_updated_at
@@ -581,6 +709,9 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                     await using var alterTable = new NpgsqlCommand($"""
                         ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS claimed_bookmark_id TEXT NULL;
                         ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS claimed_input_json TEXT NULL;
+                        ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS pool TEXT NULL;
+                        ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS tenant_id TEXT NULL;
+                        ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS seat_id TEXT NULL;
                         """, conn);
                     await alterTable.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
@@ -623,12 +754,15 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         try
         {
             await using var cmd = new NpgsqlCommand($"""
-                INSERT INTO {_qualifiedTable} (instance_id, generation, claimed_bookmark_id, claimed_input_json, updated_at)
-                VALUES ('__tamma_claim_probe__', 1, NULL, NULL, NOW())
+                INSERT INTO {_qualifiedTable} (instance_id, generation, claimed_bookmark_id, claimed_input_json, pool, tenant_id, seat_id, updated_at)
+                VALUES ('__tamma_claim_probe__', 1, NULL, NULL, NULL, NULL, NULL, NOW())
                 ON CONFLICT (instance_id) DO UPDATE
                 SET generation = {_qualifiedTable}.generation + 1,
                     claimed_bookmark_id = EXCLUDED.claimed_bookmark_id,
                     claimed_input_json = EXCLUDED.claimed_input_json,
+                    pool = EXCLUDED.pool,
+                    tenant_id = EXCLUDED.tenant_id,
+                    seat_id = EXCLUDED.seat_id,
                     updated_at = NOW();
                 DELETE FROM {_qualifiedTable} WHERE instance_id = '__tamma_claim_probe__';
                 """, conn, tx);
@@ -660,11 +794,11 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private async Task<bool> TableReadyAsync(NpgsqlConnection conn, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("""
-            SELECT COUNT(*) = 2
+            SELECT COUNT(*) = 5
             FROM information_schema.columns
             WHERE table_schema = @schema
               AND table_name = @table
-              AND column_name IN ('claimed_bookmark_id', 'claimed_input_json');
+              AND column_name IN ('claimed_bookmark_id', 'claimed_input_json', 'pool', 'tenant_id', 'seat_id');
             """, conn);
         cmd.Parameters.AddWithValue("schema", _schema);
         cmd.Parameters.AddWithValue("table", TableName);
@@ -813,6 +947,62 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
+    public async Task RecordOwnershipAsync(string instanceId, string pool, string tenantId, string seatId, CancellationToken ct)
+    {
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_recordOwnershipSql, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        cmd.Parameters.AddWithValue("pool", pool);
+        cmd.Parameters.AddWithValue("tenant", tenantId);
+        cmd.Parameters.AddWithValue("seat", seatId);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<RunInstanceOwnership?> TryGetOwnershipAsync(string instanceId, CancellationToken ct)
+    {
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_getOwnershipSql, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            return null;
+        if (reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2))
+            return null;
+        var pool = reader.GetString(0);
+        var tenant = reader.GetString(1);
+        var seat = reader.GetString(2);
+        return string.IsNullOrEmpty(pool) || string.IsNullOrEmpty(tenant) || string.IsNullOrEmpty(seat)
+            ? null
+            : new RunInstanceOwnership(pool, tenant, seat);
+    }
+
+    public async Task ClearOwnershipAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
+    {
+        if (instanceIds.Count == 0) return;
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_clearOwnershipSql, conn);
+        cmd.Parameters.AddWithValue("ids", instanceIds.ToArray());
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task ClearOrphanedSeatOwnershipAsync(string pool, string tenantId, string seatId, CancellationToken ct)
+    {
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_clearOrphanedSeatOwnershipSql, conn);
+        cmd.Parameters.AddWithValue("pool", pool);
+        cmd.Parameters.AddWithValue("tenant", tenantId);
+        cmd.Parameters.AddWithValue("seat", seatId);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
     internal static async Task VerifyInTransactionAsync(
         DbConnection connection, DbTransaction transaction, IReadOnlyList<RunClaimLease> leases, CancellationToken ct,
         IReadOnlyDictionary<string, string[]>? liveBookmarksByInstance = null)
@@ -902,9 +1092,12 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 UPDATE "{DefaultSchema}"."{TableName}" c
                 SET claimed_bookmark_id = NULL,
                     claimed_input_json  = NULL,
+                    pool                = NULL,
+                    tenant_id           = NULL,
+                    seat_id             = NULL,
                     updated_at          = NOW()
                 WHERE c.instance_id = ANY(@ids)
-                  AND c.claimed_bookmark_id IS NOT NULL
+                  AND (c.claimed_bookmark_id IS NOT NULL OR c.pool IS NOT NULL OR c.tenant_id IS NOT NULL OR c.seat_id IS NOT NULL)
                   AND NOT EXISTS (
                       SELECT 1 FROM "{DefaultSchema}"."WorkflowInstances" w WHERE w."Id" = c.instance_id
                   );
@@ -1048,7 +1241,8 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
         if (result.HasResult || eventData.Context is not { } db) return result;
         if (_ownedTransactions.TryGetValue(db, out _)) return result;
         var leases = WorkflowRunClaimContext.CurrentLeases;
-        if (leases.Count == 0 || !db.ChangeTracker.HasChanges()) return result;
+        var seatLease = SeatStartContext.Current;
+        if ((leases.Count == 0 && seatLease is null) || !db.ChangeTracker.HasChanges()) return result;
 
         Dictionary<string, string[]>? liveBookmarksByInstance = null;
         foreach (var entry in db.ChangeTracker.Entries<WorkflowInstance>())
@@ -1080,8 +1274,13 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
         try
         {
             var tx = (db.Database.CurrentTransaction ?? owned)!.GetDbTransaction();
-            await PostgresRunClaimFence.VerifyInTransactionAsync(tx.Connection!, tx, leases, cancellationToken, liveBookmarksByInstance)
-                .ConfigureAwait(false);
+            if (leases.Count > 0)
+            {
+                await PostgresRunClaimFence.VerifyInTransactionAsync(tx.Connection!, tx, leases, cancellationToken, liveBookmarksByInstance)
+                    .ConfigureAwait(false);
+            }
+            if (seatLease is not null)
+                await VerifySeatStartLeaseAsync(tx, seatLease, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -1096,6 +1295,16 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
         return result;
     }
 
+    private static async Task VerifySeatStartLeaseAsync(
+        DbTransaction tx, SeatStartLease seatLease, CancellationToken ct)
+    {
+        if (seatLease.LostToken.IsCancellationRequested)
+            throw new SeatErasedException("Shared seat lock lost before commit.", lockLost: true);
+
+        await seatLease.Store.VerifyStartNotErasedInTransactionAsync(
+            tx.Connection, tx, seatLease.SeatHash, ct).ConfigureAwait(false);
+    }
+
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
         => SavingChangesAsync(eventData, result, CancellationToken.None).AsTask().GetAwaiter().GetResult();
 
@@ -1106,7 +1315,14 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
         {
             try
             {
+                if (SeatStartContext.Current is { } seatLease)
+                    await VerifySeatStartLeaseAsync(owned.GetDbTransaction(), seatLease, cancellationToken).ConfigureAwait(false);
                 await owned.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                try { await owned.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                throw;
             }
             finally
             {
