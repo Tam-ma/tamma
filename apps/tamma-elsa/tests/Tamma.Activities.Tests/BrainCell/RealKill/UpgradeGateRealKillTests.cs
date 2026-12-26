@@ -916,4 +916,92 @@ public class UpgradeGateRealKillTests
             expectedResume: (wait.WaitId, "approve", AnsweredBy.User),
             expectedAllInstancesInDb: new[] { atAsk.ElsaInstanceId });
     }
+
+    // ── 10. Real SIGKILL between cancel action-save and terminal end save ─
+
+    [Test]
+    public async Task Cancel_InterruptedBetweenActionSaveAndEnd_ActiveHidesStepAndContinueFinishesCancel()
+    {
+        await using var db = await _harness.CreateTestDbAsync("ug_can_mid2");
+        var key = RealCellServerProcess.CreateTestCellKey();
+        const string runId = "rk-gate-cancel-between-saves";
+
+        InternalCellDirectiveResponse atPush;
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
+        {
+            await server1.WaitReadyAsync();
+            using var client1 = new SignedBridgeHttpClient(server1);
+            var atPrep = await MustOk(client1.StartAsync(StartCatalogRequest(
+                runId, PostgresKillHarness.CatalogDeliverPushThenPrFlowId, "t-ug-can-m2", "calls_and_fill")));
+            atPush = await MustOk(client1.NextStepAsync(NextReq(GateCaller, runId, atPrep, "prep", WorkReceipt())));
+
+            await using var trap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
+                db.ConnectionString, atPush.ElsaInstanceId);
+            var inflight = client1.NextStepAsync(NextReq(GateCaller, runId, atPush, "first_act", ActionDoneReceipt()));
+            await trap.WaitUntilBlockedAsync(server1);
+            await server1.SigKillAsync();
+            await ExpectInterruptedAsync(inflight);
+            await trap.ReleaseAndDropAsync();
+        }
+
+        // Real SIGKILL during /cancel AFTER the action record + cancel-in-progress mark commit, BEFORE Finished commits.
+        await using (var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
+        {
+            await server2.WaitReadyAsync();
+            using var client2 = new SignedBridgeHttpClient(server2);
+
+            await using var finTrap = await PostgresKillHarness.InstallBeforeInstanceFinishedUpdateTrapAsync(
+                db.ConnectionString, atPush.ElsaInstanceId);
+            var cancelInflight = client2.CancelAsync(new InternalCellCancelRequest
+            {
+                RunId = runId, Caller = GateCaller, ElsaInstanceId = null,
+            });
+            await finTrap.WaitUntilBlockedAsync(server2);
+            await server2.SigKillAsync();
+            await ExpectInterruptedAsync(cancelInflight);
+            await finTrap.ReleaseAndDropAsync();
+        }
+
+        (await PostgresKillHarness.GetInstanceStatusAsync(db.ConnectionString, atPush.ElsaInstanceId)).Should().Be("Running");
+        (await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, atPush.ElsaInstanceId)).HasClaimedInput.Should().BeFalse();
+
+        await using var server3 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
+        await server3.WaitReadyAsync();
+        using var client3 = new SignedBridgeHttpClient(server3);
+
+        // BEFORE repeating /cancel: /active must keep the finished push step hidden (Decision == null, DecisionUnreadable == true).
+        var active = await client3.ActiveAsync(new InternalCellActiveRequest
+        {
+            Caller = GateCaller, DeviceId = "dev-rk-1", ThreadId = "t-ug-can-m2",
+        });
+        active.Ok.Should().BeTrue(active.SafeSummary);
+        var listed = active.Value!.Runs.Should().ContainSingle(r => r.RunId == runId).Subject;
+        listed.Decision.Should().BeNull("interrupted cancel must never hand out the finished push step");
+        listed.DecisionUnreadable.Should().BeTrue();
+        listed.DecisionUnreadableReason.Should().Be(UnreadableReason.NotReadable);
+
+        // BEFORE repeating /cancel: /continue finishes the interrupted cancel cleanly (never instance_faulted or Execute).
+        var cont = await MustOk(client3.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId, Caller = GateCaller, ElsaInstanceId = atPush.ElsaInstanceId,
+        }));
+        var halt = cont.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject;
+        halt.Reason.Code.Should().Be(HaltCode.Cancelled);
+        halt.Reason.OpenActions.Should().BeNullOrEmpty("finished push must not appear in open actions");
+        cont.EndedByCell.Should().BeTrue();
+
+        var snap = (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, atPush.ElsaInstanceId))!;
+        snap.Status.Should().Be("Finished");
+        snap.SubStatus.Should().Be("Cancelled");
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atPush.ElsaInstanceId)).Should().BeEmpty();
+
+        var evs = await client3.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = runId, Caller = GateCaller, ElsaInstanceId = atPush.ElsaInstanceId,
+        });
+        evs.Ok.Should().BeTrue(evs.SafeSummary);
+        evs.Value!.Events.Where(e => e.Kind == DesktopRunEventKinds.ActionOutcome)
+            .Select(e => (e.ActionKey, e.ActionOutcome))
+            .Should().Equal(new[] { ((string?)"push", (string?)"done") });
+    }
 }

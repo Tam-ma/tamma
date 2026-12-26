@@ -606,8 +606,13 @@ internal static class RealKillScenarioRunner
         await serverNew.WaitReadyAsync();
         using var clientNew = new SignedBridgeHttpClient(serverNew);
 
+        var competeSince = await PostgresKillHarness.GetServerNowAsync(db.ConnectionString);
         var oldStopTask = serverOld.SigTermAsync(TimeSpan.FromSeconds(30));
         var newCompeting = clientNew.NextStepAsync(NextReq(flow.Caller, runId, atStep, stageId, receipt));
+
+        await PostgresKillHarness.WaitUntilCompetingLockAttemptObservedAsync(
+            db.ConnectionString, serverOld, serverNew, atStep.ElsaInstanceId, competeSince);
+        newCompeting.IsCompleted.Should().BeFalse("new cell must wait on the instance lock while old cell drains");
 
         await trap.ReleaseAndDropAsync();
 

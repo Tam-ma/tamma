@@ -1023,8 +1023,8 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         var resumed = events.Events.Where(e => e.Kind == DesktopRunEventKinds.Resumed).ToList();
         resumed.Should().HaveCount(expectedHumanResumedCount, "human answers must be recorded once each");
 
-        // Every human resume event MUST carry an explicit AnsweredBy (null is a failure).
-        resumed.Should().OnlyContain(e => e.AnsweredBy.HasValue, "every human resume event must record AnsweredBy");
+        // Every human resume event MUST carry an explicit AnsweredBy (null is a failure); works for 0 resumes too.
+        resumed.Should().NotContain(e => !e.AnsweredBy.HasValue, "every human resume event must record AnsweredBy");
 
         var actualResumes = resumed
             .Select(e => (WaitId: e.WaitId ?? string.Empty, Choice: (e.Choice ?? string.Empty).ToLowerInvariant(), By: e.AnsweredBy!.Value))
@@ -1106,22 +1106,45 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         throw new TimeoutException($"Timed out waiting for PostgreSQL backend PID {backendPid} to exit.");
     }
 
-    /// <summary>
-    /// Proves genuine overlap between a parent <c>/continue</c> and an in-flight child save in
-    /// PostgreSQL: observes <paramref name="childInstanceId"/>'s advisory lock granted on one
-    /// backend, <paramref name="parentInstanceId"/>'s advisory lock granted on a second backend,
-    /// and a third <c>tamma-locks</c> backend actively polling <c>pg_try_advisory_lock</c> while
-    /// waiting to acquire the child's lock.
-    /// </summary>
-    public static async Task WaitUntilCompetingLockWaiterObservedAsync(
-        string connStr, RealCellServerProcess server, string parentInstanceId, string childInstanceId, TimeSpan? timeout = null)
+    public static async Task<DateTimeOffset> GetServerNowAsync(string connStr)
     {
-        var parentKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(WorkflowInstanceLock.KeyForInstance(parentInstanceId));
-        var childKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(WorkflowInstanceLock.KeyForInstance(childInstanceId));
-        var parentHi = (long)unchecked((uint)(parentKey >> 32));
-        var parentLo = (long)unchecked((uint)parentKey);
-        var childHi = (long)unchecked((uint)(childKey >> 32));
-        var childLo = (long)unchecked((uint)childKey);
+        await using var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connStr) { Pooling = false }.ConnectionString);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("SELECT clock_timestamp();", conn);
+        var val = await cmd.ExecuteScalarAsync().ConfigureAwait(false);
+        return val is DateTimeOffset dto ? dto : new DateTimeOffset((DateTime)val!, TimeSpan.Zero);
+    }
+
+    /// <summary>
+    /// Proves genuine lock overlap in PostgreSQL for <paramref name="targetInstanceId"/>: observes
+    /// <paramref name="holderServer"/> holding <paramref name="targetInstanceId"/>'s advisory lock
+    /// on its own lock connection (<c>application_name</c>), optionally a distinct backend holding
+    /// <paramref name="parentInstanceId"/>'s advisory lock, and a fresh <c>pg_try_advisory_lock</c>
+    /// attempt by <paramref name="waiterServer"/>'s lock connection for that exact lock key with
+    /// <c>query_start &gt;= sinceUtc</c>.
+    /// </summary>
+    public static async Task WaitUntilCompetingLockAttemptObservedAsync(
+        string connStr,
+        RealCellServerProcess holderServer,
+        RealCellServerProcess waiterServer,
+        string targetInstanceId,
+        DateTimeOffset sinceUtc,
+        string? parentInstanceId = null,
+        TimeSpan? timeout = null)
+    {
+        var targetKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(WorkflowInstanceLock.KeyForInstance(targetInstanceId));
+        var targetHi = (long)unchecked((uint)(targetKey >> 32));
+        var targetLo = (long)unchecked((uint)targetKey);
+        var keyPattern = $"%pg_try_advisory_lock%key:{targetKey.ToString(System.Globalization.CultureInfo.InvariantCulture)}%";
+
+        long? parentHi = null;
+        long? parentLo = null;
+        if (!string.IsNullOrEmpty(parentInstanceId))
+        {
+            var parentKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(WorkflowInstanceLock.KeyForInstance(parentInstanceId));
+            parentHi = (long)unchecked((uint)(parentKey >> 32));
+            parentLo = (long)unchecked((uint)parentKey);
+        }
 
         var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
         await using var observer = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connStr) { Pooling = false }.ConnectionString);
@@ -1129,61 +1152,111 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
 
         while (DateTimeOffset.UtcNow < deadline)
         {
-            if (server.HasExited)
+            if (holderServer.HasExited)
                 throw new InvalidOperationException(
-                    $"Server exited early while observing lock overlap (diagnostics: {server.GetSafeDiagnostics()}).");
+                    $"Holder server ({holderServer.CellId}) exited early while observing lock overlap (diagnostics: {holderServer.GetSafeDiagnostics()}).");
+            if (waiterServer.HasExited)
+                throw new InvalidOperationException(
+                    $"Waiter server ({waiterServer.CellId}) exited early while observing lock overlap (diagnostics: {waiterServer.GetSafeDiagnostics()}).");
 
-            await using var cmd = new NpgsqlCommand("""
-                WITH db AS (SELECT oid FROM pg_database WHERE datname = current_database()),
-                child_holder AS (
-                    SELECT l.pid
-                    FROM pg_locks l, db
-                    WHERE l.locktype = 'advisory'
-                      AND l.database = db.oid
-                      AND l.objsubid = 1
-                      AND l.classid = @childHi::bigint::oid
-                      AND l.objid = @childLo::bigint::oid
-                      AND l.granted = TRUE
-                ),
-                parent_holder AS (
-                    SELECT l.pid
-                    FROM pg_locks l, db
-                    WHERE l.locktype = 'advisory'
-                      AND l.database = db.oid
-                      AND l.objsubid = 1
-                      AND l.classid = @parentHi::bigint::oid
-                      AND l.objid = @parentLo::bigint::oid
-                      AND l.granted = TRUE
-                )
-                SELECT EXISTS (
-                    SELECT 1
-                    FROM child_holder ch, parent_holder ph, pg_stat_activity a
-                    WHERE ch.pid <> ph.pid
-                      AND a.datname = current_database()
-                      AND a.pid <> ch.pid
-                      AND a.pid <> ph.pid
-                      AND a.application_name LIKE '%tamma-locks%'
-                      AND a.query LIKE '%pg_try_advisory_lock%'
-                      AND NOT EXISTS (
-                          SELECT 1 FROM pg_locks gl, db
-                          WHERE gl.locktype = 'advisory'
-                            AND gl.database = db.oid
-                            AND gl.pid = a.pid
-                            AND gl.granted = TRUE
-                      )
-                );
-                """, observer);
-            cmd.Parameters.AddWithValue("childHi", childHi);
-            cmd.Parameters.AddWithValue("childLo", childLo);
-            cmd.Parameters.AddWithValue("parentHi", parentHi);
-            cmd.Parameters.AddWithValue("parentLo", parentLo);
+            var sql = parentHi.HasValue
+                ? """
+                  WITH db AS (SELECT oid FROM pg_database WHERE datname = current_database()),
+                  target_holder AS (
+                      SELECT l.pid
+                      FROM pg_locks l, db, pg_stat_activity ha
+                      WHERE l.locktype = 'advisory'
+                        AND l.database = db.oid
+                        AND l.objsubid = 1
+                        AND l.classid = @targetHi::bigint::oid
+                        AND l.objid = @targetLo::bigint::oid
+                        AND l.granted = TRUE
+                        AND ha.pid = l.pid
+                        AND ha.application_name = @holderApp
+                  ),
+                  parent_holder AS (
+                      SELECT l.pid
+                      FROM pg_locks l, db, pg_stat_activity pa
+                      WHERE l.locktype = 'advisory'
+                        AND l.database = db.oid
+                        AND l.objsubid = 1
+                        AND l.classid = @parentHi::bigint::oid
+                        AND l.objid = @parentLo::bigint::oid
+                        AND l.granted = TRUE
+                        AND pa.pid = l.pid
+                        AND pa.application_name = @waiterApp
+                  )
+                  SELECT EXISTS (
+                      SELECT 1
+                      FROM target_holder th, parent_holder ph, pg_stat_activity a
+                      WHERE th.pid <> ph.pid
+                        AND a.datname = current_database()
+                        AND a.pid <> th.pid
+                        AND a.pid <> ph.pid
+                        AND a.application_name = @waiterApp
+                        AND a.query LIKE @keyPattern
+                        AND a.query_start >= @since
+                        AND NOT EXISTS (
+                            SELECT 1 FROM pg_locks gl, db
+                            WHERE gl.locktype = 'advisory'
+                              AND gl.database = db.oid
+                              AND gl.pid = a.pid
+                              AND gl.granted = TRUE
+                        )
+                  );
+                  """
+                : """
+                  WITH db AS (SELECT oid FROM pg_database WHERE datname = current_database()),
+                  target_holder AS (
+                      SELECT l.pid
+                      FROM pg_locks l, db, pg_stat_activity ha
+                      WHERE l.locktype = 'advisory'
+                        AND l.database = db.oid
+                        AND l.objsubid = 1
+                        AND l.classid = @targetHi::bigint::oid
+                        AND l.objid = @targetLo::bigint::oid
+                        AND l.granted = TRUE
+                        AND ha.pid = l.pid
+                        AND ha.application_name = @holderApp
+                  )
+                  SELECT EXISTS (
+                      SELECT 1
+                      FROM target_holder th, pg_stat_activity a
+                      WHERE a.datname = current_database()
+                        AND a.pid <> th.pid
+                        AND a.application_name = @waiterApp
+                        AND a.query LIKE @keyPattern
+                        AND a.query_start >= @since
+                        AND NOT EXISTS (
+                            SELECT 1 FROM pg_locks gl, db
+                            WHERE gl.locktype = 'advisory'
+                              AND gl.database = db.oid
+                              AND gl.pid = a.pid
+                              AND gl.granted = TRUE
+                        )
+                  );
+                  """;
+
+            await using var cmd = new NpgsqlCommand(sql, observer);
+            cmd.Parameters.AddWithValue("targetHi", targetHi);
+            cmd.Parameters.AddWithValue("targetLo", targetLo);
+            cmd.Parameters.AddWithValue("holderApp", holderServer.LockApplicationName);
+            cmd.Parameters.AddWithValue("waiterApp", waiterServer.LockApplicationName);
+            cmd.Parameters.AddWithValue("keyPattern", keyPattern);
+            cmd.Parameters.AddWithValue("since", sinceUtc);
+            if (parentHi.HasValue)
+            {
+                cmd.Parameters.AddWithValue("parentHi", parentHi.Value);
+                cmd.Parameters.AddWithValue("parentLo", parentLo!.Value);
+            }
             if (await cmd.ExecuteScalarAsync().ConfigureAwait(false) is true)
                 return;
 
             await Task.Delay(25).ConfigureAwait(false);
         }
 
-        throw new TimeoutException($"Timed out waiting to observe competing lock waiter on child '{childInstanceId}' under parent '{parentInstanceId}'.");
+        throw new TimeoutException(
+            $"Timed out waiting to observe competing lock attempt by '{waiterServer.LockApplicationName}' for instance '{targetInstanceId}' while '{holderServer.LockApplicationName}' held it.");
     }
 
     internal static string WithDatabase(string connStr, string database)

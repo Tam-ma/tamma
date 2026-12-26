@@ -85,17 +85,20 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
     public int Port { get; }
     public string BaseUrl => $"http://127.0.0.1:{Port}";
     public string CellId { get; }
+    public string ApplicationName { get; }
+    public string LockApplicationName => $"{ApplicationName}-locks";
     public CellPool Pool { get; }
     public byte[] CellKey { get; }
     public int Pid => _process.Id;
     public bool HasExited => _process.HasExited;
 
-    private RealCellServerProcess(Process process, string workDir, int port, string cellId, CellPool pool, byte[] cellKey)
+    private RealCellServerProcess(Process process, string workDir, int port, string cellId, string applicationName, CellPool pool, byte[] cellKey)
     {
         _process = process;
         _workDir = workDir;
         Port = port;
         CellId = cellId;
+        ApplicationName = applicationName;
         Pool = pool;
         CellKey = cellKey;
     }
@@ -159,10 +162,18 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         };
         psi.ArgumentList.Add(serverDll);
 
+        var safeId = Regex.Replace(cellId, "[^A-Za-z0-9_-]", "");
+        if (safeId.Length > 24) safeId = safeId[..24];
+        var appName = $"tamma-rk-{safeId}-{Guid.NewGuid():N}"[..Math.Min(48, $"tamma-rk-{safeId}-".Length + 12)];
+        var connBuilder = new Npgsql.NpgsqlConnectionStringBuilder(connectionString)
+        {
+            ApplicationName = appName,
+        };
+
         var url = $"http://127.0.0.1:{port}";
         psi.Environment["ASPNETCORE_URLS"] = url;
         psi.Environment["ASPNETCORE_ENVIRONMENT"] = "Production";
-        psi.Environment["ConnectionStrings__DefaultConnection"] = connectionString;
+        psi.Environment["ConnectionStrings__DefaultConnection"] = connBuilder.ConnectionString;
         psi.Environment["OpenSearch__Enabled"] = "false";
         psi.Environment["Elsa__Server__BaseUrl"] = url;
         psi.Environment["Elsa__Identity__SigningKey"] = signingKey;
@@ -182,7 +193,7 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
 
         var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch Tamma.ElsaServer process.");
-        var instance = new RealCellServerProcess(process, workDir, port, cellId, pool, cellKey);
+        var instance = new RealCellServerProcess(process, workDir, port, cellId, appName, pool, cellKey);
 
         process.OutputDataReceived += (_, e) => instance.CaptureLine(e.Data, fromStderr: false);
         process.ErrorDataReceived += (_, e) => instance.CaptureLine(e.Data, fromStderr: true);

@@ -756,8 +756,13 @@ public class IssueCycleRealKillTests
         await serverNew.WaitReadyAsync();
         using var clientNew = new SignedBridgeHttpClient(serverNew);
 
+        var competeSince = await PostgresKillHarness.GetServerNowAsync(db.ConnectionString);
         var oldStopTask = serverOld.SigTermAsync(TimeSpan.FromSeconds(30));
         var newCompeting = clientNew.NextStepAsync(NextReq(runId, atVerify, "verify", VerifiedReceipt()));
+
+        await PostgresKillHarness.WaitUntilCompetingLockAttemptObservedAsync(
+            db.ConnectionString, serverOld, serverNew, atVerify.ElsaInstanceId, competeSince);
+        newCompeting.IsCompleted.Should().BeFalse("new cell must wait on the instance lock while old cell drains");
 
         await trap.ReleaseAndDropAsync();
 

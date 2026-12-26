@@ -645,6 +645,7 @@ public class CatalogNestedSubFlowRealKillTests
             await leafSaveTrap.WaitUntilBlockedAsync(server2);
 
             // Leaf's claim is committed and its final save is blocked; now start parent's /continue concurrently.
+            var competeSince = await PostgresKillHarness.GetServerNowAsync(db.ConnectionString);
             midContinueTask = client2b.ContinueAsync(new InternalCellContinueRequest
             {
                 RunId = runId,
@@ -652,10 +653,10 @@ public class CatalogNestedSubFlowRealKillTests
                 ElsaInstanceId = midWaitingLeaf.ElsaInstanceId,
             });
 
-            // Observe real overlap in PostgreSQL: parent /continue holds mid's lock and actively contends
-            // for leaf's lock while leaf's final save is trapped (no sleep-based synchronization).
-            await PostgresKillHarness.WaitUntilCompetingLockWaiterObservedAsync(
-                db.ConnectionString, server2, midWaitingLeaf.ElsaInstanceId, createdLeafId);
+            // Observe real overlap in PostgreSQL: parent /continue holds mid's lock and issues a fresh
+            // competing attempt for leaf's exact lock key while leaf's final save is trapped.
+            await PostgresKillHarness.WaitUntilCompetingLockAttemptObservedAsync(
+                db.ConnectionString, server2, server2, createdLeafId, competeSince, parentInstanceId: midWaitingLeaf.ElsaInstanceId);
             midContinueTask.IsCompleted.Should().BeFalse(
                 "parent /continue must wait on the in-flight grandchild save instead of projecting its finished step");
 

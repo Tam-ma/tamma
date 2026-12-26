@@ -564,8 +564,12 @@ public class CatalogFanOutRealKillTests
         await serverNew.WaitReadyAsync();
         using var clientNew = new SignedBridgeHttpClient(serverNew);
 
+        var competeSince = await PostgresKillHarness.GetServerNowAsync(db.ConnectionString);
         var oldStop = serverOld.SigTermAsync(TimeSpan.FromSeconds(30));
         var newCompeting = clientNew.NextStepAsync(NextReq(FanOutCaller, runId, spawned, "parts", fanInReceipt, childResults));
+        await PostgresKillHarness.WaitUntilCompetingLockAttemptObservedAsync(
+            db.ConnectionString, serverOld, serverNew, spawned.ElsaInstanceId, competeSince);
+        newCompeting.IsCompleted.Should().BeFalse("new cell must wait on the instance lock while old cell drains");
         await trap.ReleaseAndDropAsync();
 
         var oldRes = await oldInflight;
