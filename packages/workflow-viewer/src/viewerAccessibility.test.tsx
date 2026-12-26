@@ -384,6 +384,30 @@ describe('Fix 3 & Fix 5 (jsdom): Keyboard, screen reader, focus trap, and full d
   });
 });
 
+describe('Headings in the details', () => {
+  it('names a called flow in the words of the legend', () => {
+    const node: WorkflowNode = {
+      id: 'call',
+      name: 'Call',
+      className: 'Call',
+      kind: 'dispatch-subworkflow',
+      description: '',
+      inputs: [],
+      outputs: [],
+      outcomes: [],
+      interactions: [],
+      subWorkflowId: 'other',
+      subWorkflowResolves: true,
+    };
+    for (const Details of [NodeDetailPanel, StationDetailPopup]) {
+      const { container, unmount } = render(<Details node={node} onClose={() => {}} />);
+      expect(container.textContent).toContain('The flow it opens');
+      expect(container.textContent).not.toContain('Sub-workflow');
+      unmount();
+    }
+  });
+});
+
 describe('Fix 6 (jsdom): StationDetailPopup focus-in, focus trap, and Escape focus return', () => {
   it('moves focus into station popup, traps Tab, and restores focus to station button on Escape', async () => {
     const user = userEvent.setup();
