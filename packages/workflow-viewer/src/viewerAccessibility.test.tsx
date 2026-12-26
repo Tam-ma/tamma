@@ -420,4 +420,216 @@ describe('Fix 6 (jsdom): StationDetailPopup focus-in, focus trap, and Escape foc
     expect(document.activeElement).toBe(alphaBtn);
   });
 });
+
+describe('Re-review Fix 5 (jsdom): Controlled router selection (?step=Alpha) keeps route popup open on Enter and closes only on workflow change', () => {
+  it('keeps LinkDetailPopup open when clearing ?step=Alpha in a wiki-style controlled parent, and closes it when workflowId changes', async () => {
+    const user = userEvent.setup();
+    const wf1 = makeTestWorkflow({ id: 'flow-one', name: 'Flow One' });
+    const wf2 = makeTestWorkflow({ id: 'flow-two', name: 'Flow Two' });
+
+    function WikiStyleParent() {
+      const [activeWfId, setActiveWfId] = React.useState('flow-one');
+      const [stepId, setStepId] = React.useState<string | undefined>('Alpha');
+
+      // Mirror wiki-site's WorkflowDiagram: parent re-renders with a new
+      // onStepChange closure and URL-driven stepId when selection changes.
+      const handleStepChange = (next: string | null) => {
+        setStepId(next ?? undefined);
+      };
+
+      return (
+        <div>
+          <button type="button" onClick={() => setActiveWfId('flow-two')}>
+            Switch Workflow
+          </button>
+          <span data-testid="step-param">{stepId ?? 'none'}</span>
+          <WorkflowViewer
+            metadata={{ workflows: [wf1, wf2] }}
+            workflowId={activeWfId}
+            stepId={stepId}
+            onStepChange={handleStepChange}
+          />
+        </div>
+      );
+    }
+
+    render(<WikiStyleParent />);
+    expect(screen.getByTestId('step-param').textContent).toBe('Alpha');
+
+    const routeBtn = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    routeBtn.focus();
+    await user.keyboard('{Enter}');
+
+    // Step selection was cleared AND the route popup stayed open!
+    expect(screen.getByTestId('step-param').textContent).toBe('none');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    // Switching to another workflow closes the popup.
+    await user.click(screen.getByRole('button', { name: 'Switch Workflow' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, edge reorders, and removed lines', () => {
+  it('WorkflowMap: opening a step from a route popup and closing it returns focus to the original route line (never body)', async () => {
+    const user = userEvent.setup();
+    const wf = makeTestWorkflow();
+    const dataset: WorkflowDataset = { workflows: [wf] };
+
+    function MapHarness() {
+      const [step, setStep] = React.useState<string | undefined>(undefined);
+      return (
+        <WorkflowMap
+          metadata={dataset}
+          workflowId={wf.id}
+          stepId={step}
+          onStepChange={(next) => setStep(next ?? undefined)}
+        />
+      );
+    }
+
+    render(<MapHarness />);
+    const routeBtn = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    routeBtn.focus();
+    await user.keyboard('{Enter}');
+
+    const linkDialog = screen.getByRole('dialog');
+    const toBetaBtn = within(linkDialog).getByRole('button', { name: /to\s*beta/i });
+    await user.click(toBetaBtn);
+
+    // Station popup for Beta is now open.
+    const stationDialog = screen.getByRole('dialog', { name: 'Details for Beta' });
+    expect(stationDialog.contains(document.activeElement)).toBe(true);
+
+    // Closing Beta's popup must return focus to the original Alpha->Beta route line, NOT body!
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(routeBtn);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('WorkflowViewer: opening a step panel from a route popup and closing it returns focus to the original route line (never body)', async () => {
+    const user = userEvent.setup();
+    const wf = makeTestWorkflow();
+    const dataset: WorkflowDataset = { workflows: [wf] };
+
+    function ViewerHarness() {
+      const [step, setStep] = React.useState<string | undefined>(undefined);
+      return (
+        <WorkflowViewer
+          metadata={dataset}
+          workflowId={wf.id}
+          stepId={step}
+          onStepChange={(next) => setStep(next ?? undefined)}
+        />
+      );
+    }
+
+    render(<ViewerHarness />);
+    const routeBtn = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    routeBtn.focus();
+    await user.keyboard('{Enter}');
+
+    const linkDialog = screen.getByRole('dialog');
+    const toBetaBtn = within(linkDialog).getByRole('button', { name: /to\s*beta/i });
+    await user.click(toBetaBtn);
+
+    // NodeDetailPanel for Beta is open; closing it must return focus to the original route line, NOT body!
+    const closeDetails = screen.getByRole('button', { name: 'Close details' });
+    await user.click(closeDetails);
+
+    expect(screen.queryByRole('button', { name: 'Close details' })).toBeNull();
+    expect(document.activeElement).toBe(routeBtn);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('reordering edges while popup is open finds the replacement line by (workflow, from, to); removing it focuses the viewer region (never body)', async () => {
+    const user = userEvent.setup();
+    const initialWf = makeTestWorkflow();
+    const reorderedWf = makeTestWorkflow({
+      // Put Beta->Gamma first so Alpha->Beta gets a new firstIndex and new edge/rail id!
+      edges: [
+        { from: 'Beta', to: 'Gamma', label: 'Done' },
+        { from: 'Alpha', to: 'Beta', label: 'Proceed' },
+        { from: 'Alpha', to: 'Beta', label: 'Retry' },
+        { from: 'Alpha', to: 'Beta', label: 'Retry' },
+      ],
+    });
+    const removedWf = makeTestWorkflow({
+      // Remove Alpha->Beta completely while popup is open!
+      edges: [{ from: 'Beta', to: 'Gamma', label: 'Done' }],
+    });
+
+    // 1. Test WorkflowMap reorder + removal
+    function MapReorderHarness() {
+      const [wf, setWf] = React.useState(initialWf);
+      return (
+        <div>
+          <button type="button" onClick={() => setWf(reorderedWf)}>
+            Reorder
+          </button>
+          <button type="button" onClick={() => setWf(removedWf)}>
+            RemoveRoute
+          </button>
+          <WorkflowMap metadata={{ workflows: [wf] }} workflowId={wf.id} />
+        </div>
+      );
+    }
+
+    const { unmount } = render(<MapReorderHarness />);
+    const mapRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    mapRoute.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    // Reorder edges while popup is open -> popup stays open and Escape focuses the redrawn replacement!
+    fireEvent.click(screen.getByRole('button', { name: 'Reorder' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    await user.keyboard('{Escape}');
+    const redrawnMapRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    expect(document.activeElement).toBe(redrawnMapRoute);
+
+    // Re-open, then remove the route while popup is open -> Escape focuses the viewer region, NOT body!
+    await user.keyboard('{Enter}');
+    fireEvent.click(screen.getByRole('button', { name: 'RemoveRoute' }));
+    await user.keyboard('{Escape}');
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.getAttribute('role')).toBe('region');
+    unmount();
+
+    // 2. Test WorkflowViewer reorder + removal
+    function ViewerReorderHarness() {
+      const [wf, setWf] = React.useState(initialWf);
+      return (
+        <div>
+          <button type="button" onClick={() => setWf(reorderedWf)}>
+            Reorder
+          </button>
+          <button type="button" onClick={() => setWf(removedWf)}>
+            RemoveRoute
+          </button>
+          <WorkflowViewer metadata={{ workflows: [wf] }} workflowId={wf.id} />
+        </div>
+      );
+    }
+
+    render(<ViewerReorderHarness />);
+    const viewerRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    viewerRoute.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reorder' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    await user.keyboard('{Escape}');
+    const redrawnViewerRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    expect(document.activeElement).toBe(redrawnViewerRoute);
+
+    await user.keyboard('{Enter}');
+    fireEvent.click(screen.getByRole('button', { name: 'RemoveRoute' }));
+    await user.keyboard('{Escape}');
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.getAttribute('role')).toBe('region');
+  });
+});
 import * as React from 'react';

@@ -53,6 +53,32 @@ interface EdgeRouteData {
   count?: number;
 }
 
+interface SelectedRoutePair {
+  workflowId: string;
+  from: string;
+  to: string;
+}
+
+type FocusOrigin =
+  | { kind: 'route'; workflowId: string; from: string; to: string; element: Element | null }
+  | { kind: 'step'; workflowId: string; stepId: string; element: Element | null };
+
+function routeIdentityKey(workflowId: string, from: string, to: string): string {
+  return `${workflowId}\u0000${from}\u0000${to}`;
+}
+
+function findByAttr(root: Element | null, attr: string, expected: string): Element | null {
+  if (!root) return null;
+  const candidates = root.querySelectorAll(`[${attr}]`);
+  for (let i = 0; i < candidates.length; i++) {
+    const el = candidates[i]!;
+    if (el.getAttribute(attr) === expected) {
+      return el;
+    }
+  }
+  return null;
+}
+
 function normalizeDataset(
   metadata: WorkflowDataset | WorkflowMetadata[],
 ): WorkflowMetadata[] {
@@ -86,24 +112,99 @@ function InnerViewer({
     [workflow],
   );
 
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const edgeTriggerRef = useRef<Element | null>(null);
+  const regionRef = useRef<HTMLDivElement>(null);
+  const onStepChangeRef = useRef(onStepChange);
+  onStepChangeRef.current = onStepChange;
 
-  const openEdgePopup = useCallback(
-    (edgeId: string, triggerEl?: Element | null) => {
-      onStepChange?.(null);
-      if (triggerEl !== undefined) {
-        edgeTriggerRef.current = triggerEl;
+  const activeWorkflowId = workflow?.id;
+  const activeWorkflowIdRef = useRef(activeWorkflowId);
+  activeWorkflowIdRef.current = activeWorkflowId;
+  const currentGraphEdgesRef = useRef(graph.edges);
+  currentGraphEdgesRef.current = graph.edges;
+
+  // Key the open route popup by stable (workflowId, from, to) identity so
+  // reordering edges or clearing ?step= in a controlled parent never drops it.
+  const [selectedRoute, setSelectedRoute] = useState<SelectedRoutePair | null>(null);
+  const [panelOpenedFromRoute, setPanelOpenedFromRoute] = useState(false);
+  const originFocusRef = useRef<FocusOrigin | null>(null);
+  const suppressPanelReturnFocusRef = useRef(false);
+
+  // Only a change of workflow may close the open route popup.
+  useEffect(() => {
+    setSelectedRoute(null);
+    setPanelOpenedFromRoute(false);
+  }, [activeWorkflowId]);
+
+  const resolveOriginFocus = useCallback((): Element | null => {
+    const origin = originFocusRef.current;
+    const region = regionRef.current;
+    if (!origin) {
+      return region;
+    }
+    if (origin.kind === 'route') {
+      const matchingEdge =
+        origin.workflowId === activeWorkflowIdRef.current
+          ? currentGraphEdgesRef.current.find(
+              (e) => e.source === origin.from && e.target === origin.to,
+            )
+          : undefined;
+      if (matchingEdge === undefined) {
+        // The route no longer exists in the current graph — focus the viewer region, never body.
+        return region;
       }
-      setSelectedEdgeId((prev) => (prev === edgeId ? null : edgeId));
+      const key = routeIdentityKey(origin.workflowId, origin.from, origin.to);
+      if (
+        origin.element !== null &&
+        origin.element.isConnected &&
+        origin.element.getAttribute('data-route-key') === key &&
+        origin.element.getAttribute('data-id') === matchingEdge.id
+      ) {
+        return origin.element;
+      }
+      return findByAttr(region, 'data-route-key', key) ?? region;
+    }
+    if (origin.element !== null && origin.element.isConnected) {
+      return origin.element;
+    }
+    return findByAttr(region, 'data-id', origin.stepId) ?? region;
+  }, []);
+
+  const restoreOriginFocus = useCallback(() => {
+    const target = resolveOriginFocus() ?? regionRef.current;
+    if (target && target.isConnected && typeof (target as HTMLElement).focus === 'function') {
+      (target as HTMLElement).focus();
+    }
+  }, [resolveOriginFocus]);
+
+  // Stable callback (refs only) so changing parent onStepChange never rebuilds edges.
+  const openEdgePopup = useCallback(
+    (from: string, to: string, triggerEl?: Element | null) => {
+      const wfId = activeWorkflowIdRef.current;
+      if (wfId === undefined) return;
+      suppressPanelReturnFocusRef.current = true;
+      setPanelOpenedFromRoute(false);
+      onStepChangeRef.current?.(null);
+      originFocusRef.current = {
+        kind: 'route',
+        workflowId: wfId,
+        from,
+        to,
+        element: triggerEl ?? null,
+      };
+      setSelectedRoute((prev) =>
+        prev !== null && prev.workflowId === wfId && prev.from === from && prev.to === to
+          ? null
+          : { workflowId: wfId, from, to },
+      );
     },
-    [onStepChange],
+    [],
   );
 
-  // Enhance laid-out edges with accessible names, button role, and Enter/Space
-  // keyboard activation while leaving `buildGraph` output untouched.
+  // Enhance laid-out edges with accessible names, stable identity key, button
+  // role, and Enter/Space keyboard activation while leaving `buildGraph` output untouched.
   const accessibleEdges = useMemo<Edge[]>(() => {
     if (!workflow) return [];
+    const wfId = workflow.id;
     const nameById = new Map(workflow.nodes.map((n) => [n.id, n.name]));
     return graph.edges.map((edge) => {
       const fromName = nameById.get(edge.source) ?? edge.source;
@@ -125,11 +226,12 @@ function InnerViewer({
         ariaLabel,
         domAttributes: {
           'aria-haspopup': 'dialog',
+          'data-route-key': routeIdentityKey(wfId, edge.source, edge.target),
           onKeyDown: (e: React.KeyboardEvent<SVGGElement>) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
               e.stopPropagation();
-              openEdgePopup(edge.id, e.currentTarget);
+              openEdgePopup(edge.source, edge.target, e.currentTarget);
             }
           },
         },
@@ -142,18 +244,40 @@ function InnerViewer({
   );
   const [edges, setEdges, onEdgesChange] = useEdgesState(accessibleEdges);
 
-  // Re-seed graph when the workflow changes.
+  // Re-seed nodes and edges when the graph changes — never clear selectedRoute here.
   useEffect(() => {
     setNodes(graph.nodes as WorkflowFlowNode[]);
+  }, [graph.nodes, setNodes]);
+
+  useEffect(() => {
     setEdges(accessibleEdges);
-    setSelectedEdgeId(null);
-  }, [graph.nodes, accessibleEdges, setNodes, setEdges]);
+  }, [accessibleEdges, setEdges]);
 
   // Selected node is derived from the controlled `stepId`.
   const selectedNode = useMemo<WorkflowNode | undefined>(() => {
     if (!stepId || !workflow) return undefined;
     return workflow.nodes.find((n) => n.id === stepId);
   }, [stepId, workflow]);
+
+  // When the side panel closes (selectedNode transitions from defined -> undefined)
+  // without opening a route popup, return focus to the first trigger (or viewer region).
+  const prevSelectedNodeIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const prevId = prevSelectedNodeIdRef.current;
+    const nextId = selectedNode?.id;
+    prevSelectedNodeIdRef.current = nextId;
+
+    if (prevId !== undefined && nextId === undefined) {
+      if (suppressPanelReturnFocusRef.current) {
+        suppressPanelReturnFocusRef.current = false;
+      } else if (selectedRoute === null) {
+        setPanelOpenedFromRoute(false);
+        restoreOriginFocus();
+      }
+    } else if (nextId !== undefined) {
+      suppressPanelReturnFocusRef.current = false;
+    }
+  }, [selectedNode?.id, selectedRoute, restoreOriginFocus]);
 
   // Reflect selection into React Flow node `selected` flags.
   useEffect(() => {
@@ -163,33 +287,46 @@ function InnerViewer({
   }, [stepId, setNodes]);
 
   const handleNodeClick = useCallback<NodeMouseHandler<WorkflowFlowNode>>(
-    (_evt, node) => {
-      setSelectedEdgeId(null);
-      onStepChange?.(node.id === stepId ? null : node.id);
+    (evt, node) => {
+      setSelectedRoute(null);
+      setPanelOpenedFromRoute(false);
+      if (activeWorkflowId !== undefined) {
+        originFocusRef.current = {
+          kind: 'step',
+          workflowId: activeWorkflowId,
+          stepId: node.id,
+          element: evt.currentTarget,
+        };
+      }
+      onStepChangeRef.current?.(node.id === stepId ? null : node.id);
     },
-    [onStepChange, stepId],
+    [activeWorkflowId, stepId],
   );
 
   const handleEdgeClick = useCallback<EdgeMouseHandler>(
     (evt, edge) => {
-      openEdgePopup(edge.id, evt.currentTarget);
+      openEdgePopup(edge.source, edge.target, evt.currentTarget);
     },
     [openEdgePopup],
   );
 
-  const handleCloseEdgePopup = useCallback(() => setSelectedEdgeId(null), []);
+  const handleCloseEdgePopup = useCallback(() => setSelectedRoute(null), []);
 
-  const handleGoToStepFromEdge = useCallback(
-    (id: string) => {
-      setSelectedEdgeId(null);
-      onStepChange?.(id);
-    },
-    [onStepChange],
-  );
+  const handleGoToStepFromEdge = useCallback((id: string) => {
+    // Keep originFocusRef (the original route line) across the transition to NodeDetailPanel!
+    suppressPanelReturnFocusRef.current = false;
+    setSelectedRoute(null);
+    setPanelOpenedFromRoute(true);
+    onStepChangeRef.current?.(id);
+  }, []);
 
   const selectedEdgeInfo = useMemo(() => {
-    if (selectedEdgeId === null || !workflow) return undefined;
-    const edge = graph.edges.find((e) => e.id === selectedEdgeId);
+    if (selectedRoute === null || !workflow || selectedRoute.workflowId !== workflow.id) {
+      return undefined;
+    }
+    const edge = graph.edges.find(
+      (e) => e.source === selectedRoute.from && e.target === selectedRoute.to,
+    );
     if (!edge) return undefined;
     const data = edge.data as EdgeRouteData | undefined;
     const sourceNode = workflow.nodes.find((n) => n.id === edge.source);
@@ -200,9 +337,11 @@ function InnerViewer({
       trigger: typeof edge.label === 'string' ? edge.label : undefined,
       routes: data?.routes,
     };
-  }, [selectedEdgeId, workflow, graph.edges]);
+  }, [selectedRoute, workflow, graph.edges]);
 
-  const handleClosePanel = useCallback(() => onStepChange?.(null), [onStepChange]);
+  const handleClosePanel = useCallback(() => {
+    onStepChangeRef.current?.(null);
+  }, []);
 
   const handleOpenSub = useCallback(
     (targetId: string) => {
@@ -222,7 +361,14 @@ function InnerViewer({
   const kindsPresent = new Set(workflow.nodes.map((n) => n.kind));
 
   return (
-    <div className="twv-root" data-has-panel={selectedNode ? 'true' : 'false'}>
+    <div
+      ref={regionRef}
+      className="twv-root"
+      role="region"
+      aria-label={`Workflow diagram: ${workflow.name}`}
+      tabIndex={-1}
+      data-has-panel={selectedNode ? 'true' : 'false'}
+    >
       <div className="twv-main-col">
         {workflow.note !== undefined && workflow.note !== '' && (
           <div className="twv-notice" role="note">
@@ -273,6 +419,7 @@ function InnerViewer({
           node={selectedNode}
           onClose={handleClosePanel}
           onOpenSubWorkflow={handleOpenSub}
+          autoFocus={panelOpenedFromRoute}
         />
       )}
 
@@ -285,7 +432,8 @@ function InnerViewer({
           color="#71717a"
           onClose={handleCloseEdgePopup}
           onGoToStep={handleGoToStepFromEdge}
-          returnFocusTo={edgeTriggerRef.current}
+          resolveReturnFocus={resolveOriginFocus}
+          fallbackFocusRef={regionRef}
         />
       )}
     </div>

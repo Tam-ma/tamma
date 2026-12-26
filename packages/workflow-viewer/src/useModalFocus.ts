@@ -15,21 +15,38 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   );
 }
 
+function focusIfUsable(el: Element | null | undefined): boolean {
+  if (el !== null && el !== undefined && el.isConnected && typeof (el as HTMLElement).focus === 'function') {
+    (el as HTMLElement).focus();
+    return true;
+  }
+  return false;
+}
+
 /**
  * Shared accessible modal dialog behaviour:
  *  - moves focus inside the dialog on mount
  *  - traps Tab and Shift+Tab inside the dialog
  *  - closes on Escape
  *  - locks document body scroll while open
- *  - returns focus to the triggering element on unmount (unless caller navigated away)
+ *  - returns focus to a resolved trigger element on unmount (supporting redrawn/reordered
+ *    elements via `resolveReturnFocus`), falling back to the viewer's own region — never body
  */
 export function useModalFocus(
   dialogRef: RefObject<HTMLDivElement | null>,
   onClose: () => void,
   returnFocusTo?: Element | null,
+  resolveReturnFocus?: () => Element | null,
+  fallbackFocusRef?: RefObject<HTMLElement | null>,
 ): { skipReturnFocus: () => void } {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  const resolveReturnFocusRef = useRef(resolveReturnFocus);
+  resolveReturnFocusRef.current = resolveReturnFocus;
+
+  const fallbackFocusRefHolder = useRef(fallbackFocusRef);
+  fallbackFocusRefHolder.current = fallbackFocusRef;
 
   const skipReturnFocusRef = useRef(false);
   const triggerRef = useRef<Element | null>(null);
@@ -98,9 +115,11 @@ export function useModalFocus(
       document.removeEventListener('keydown', onKeyDown, true);
       document.body.style.overflow = prevOverflow;
       if (!skipReturnFocusRef.current) {
-        const target = triggerRef.current;
-        if (target && typeof (target as HTMLElement).focus === 'function' && target.isConnected) {
-          (target as HTMLElement).focus();
+        const resolved = resolveReturnFocusRef.current?.();
+        if (!focusIfUsable(resolved)) {
+          if (!focusIfUsable(triggerRef.current)) {
+            focusIfUsable(fallbackFocusRefHolder.current?.current);
+          }
         }
       }
     };

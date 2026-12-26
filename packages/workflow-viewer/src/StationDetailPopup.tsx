@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { kindOf } from './kinds';
 import type { WorkflowNode } from './types';
 import { useModalFocus } from './useModalFocus';
@@ -17,6 +17,10 @@ export interface StationDetailPopupProps {
   subWorkflowHref?: ((workflowId: string) => string | undefined) | undefined;
   /** Element to restore keyboard focus to when closing the popup. */
   returnFocusTo?: Element | null | undefined;
+  /** Resolver for locating the replacement element when the trigger was redrawn. */
+  resolveReturnFocus?: (() => Element | null) | undefined;
+  /** Viewer region fallback when the original trigger no longer exists. */
+  fallbackFocusRef?: RefObject<HTMLElement | null> | undefined;
 }
 
 type Tab = 'overview' | 'api' | 'code';
@@ -41,6 +45,8 @@ export function StationDetailPopup({
   onOpenSubWorkflow,
   subWorkflowHref,
   returnFocusTo,
+  resolveReturnFocus,
+  fallbackFocusRef,
 }: StationDetailPopupProps) {
   const k = kindOf(node.kind);
   const isApi = node.kind === 'api-call' || Boolean(node.api);
@@ -61,7 +67,7 @@ export function StationDetailPopup({
   }, []);
 
   // Move focus in, trap Tab/Shift+Tab, Esc to close, lock body scroll, and restore focus on close.
-  useModalFocus(dialogRef, onClose, returnFocusTo);
+  useModalFocus(dialogRef, onClose, returnFocusTo, resolveReturnFocus, fallbackFocusRef);
 
   // Reset to overview whenever a different station is opened.
   useEffect(() => {

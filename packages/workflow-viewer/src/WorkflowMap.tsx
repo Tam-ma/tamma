@@ -27,6 +27,36 @@ export interface WorkflowMapProps {
   subWorkflowHref?: (workflowId: string) => string | undefined;
 }
 
+function routeIdentityKey(workflowId: string, from: string, to: string): string {
+  return `${workflowId}\u0000${from}\u0000${to}`;
+}
+
+function stepIdentityKey(workflowId: string, stepId: string): string {
+  return `${workflowId}\u0000${stepId}`;
+}
+
+type FocusOrigin =
+  | { kind: 'route'; workflowId: string; from: string; to: string; element: Element | null }
+  | { kind: 'step'; workflowId: string; stepId: string; element: Element | null };
+
+interface SelectedRoutePair {
+  workflowId: string;
+  from: string;
+  to: string;
+}
+
+function findByAttr(root: Element | null, attr: string, expected: string): Element | null {
+  if (!root) return null;
+  const candidates = root.querySelectorAll(`[${attr}]`);
+  for (let i = 0; i < candidates.length; i++) {
+    const el = candidates[i]!;
+    if (el.getAttribute(attr) === expected) {
+      return el;
+    }
+  }
+  return null;
+}
+
 function normalizeDataset(
   metadata: WorkflowDataset | WorkflowMetadata[],
 ): WorkflowMetadata[] {
@@ -71,6 +101,7 @@ export function WorkflowMap({
   );
 
   // Measure container width so lane x-positions can be fractions of it.
+  const regionRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useEffect(() => {
@@ -90,41 +121,89 @@ export function WorkflowMap({
     return workflow.nodes.find((n) => n.id === stepId);
   }, [stepId, workflow]);
 
-  // A clicked/activated rail/link opens its own transition panel (NOT the target step).
-  const [selectedRailId, setSelectedRailId] = useState<string | null>(null);
-  const railTriggerRef = useRef<Element | null>(null);
-  const stationTriggerRef = useRef<Element | null>(null);
-  // A selected step and a selected link are mutually exclusive.
+  // Key the open transition popup by stable (workflowId, from, to) identity so
+  // reordering edges never drops the popup or loses focus restoration.
+  const [selectedRoute, setSelectedRoute] = useState<SelectedRoutePair | null>(null);
+  const originFocusRef = useRef<FocusOrigin | null>(null);
+  const activeWorkflowId = workflow?.id;
+
+  // Clear route selection only when switching to a different workflow or opening a step.
   useEffect(() => {
-    if (stepId) setSelectedRailId(null);
+    setSelectedRoute(null);
+  }, [activeWorkflowId]);
+
+  useEffect(() => {
+    if (stepId) setSelectedRoute(null);
   }, [stepId]);
+
+  const resolveOriginFocus = useCallback((): Element | null => {
+    const origin = originFocusRef.current;
+    const region = regionRef.current;
+    if (!origin) {
+      return region;
+    }
+    if (origin.kind === 'route') {
+      const key = routeIdentityKey(origin.workflowId, origin.from, origin.to);
+      if (
+        origin.element !== null &&
+        origin.element.isConnected &&
+        origin.element.getAttribute('data-route-key') === key
+      ) {
+        return origin.element;
+      }
+      return findByAttr(region, 'data-route-key', key) ?? region;
+    }
+    const key = stepIdentityKey(origin.workflowId, origin.stepId);
+    if (
+      origin.element !== null &&
+      origin.element.isConnected &&
+      origin.element.getAttribute('data-step-key') === key
+    ) {
+      return origin.element;
+    }
+    return findByAttr(region, 'data-step-key', key) ?? region;
+  }, []);
 
   const handleStationClick = useCallback(
     (id: string, triggerEl?: Element | null) => {
-      setSelectedRailId(null);
-      if (triggerEl !== undefined) {
-        stationTriggerRef.current = triggerEl;
+      setSelectedRoute(null);
+      if (activeWorkflowId !== undefined) {
+        originFocusRef.current = {
+          kind: 'step',
+          workflowId: activeWorkflowId,
+          stepId: id,
+          element: triggerEl ?? null,
+        };
       }
       onStepChange?.(id === stepId ? null : id);
     },
-    [onStepChange, stepId],
+    [activeWorkflowId, onStepChange, stepId],
   );
   const handleClose = useCallback(() => onStepChange?.(null), [onStepChange]);
   const handleRailOpen = useCallback(
-    (railId: string, triggerEl?: Element | null) => {
+    (from: string, to: string, triggerEl?: Element | null) => {
+      if (activeWorkflowId === undefined) return;
       onStepChange?.(null); // close any open step panel
-      if (triggerEl !== undefined) {
-        railTriggerRef.current = triggerEl;
-      }
-      setSelectedRailId((cur) => (cur === railId ? null : railId));
+      originFocusRef.current = {
+        kind: 'route',
+        workflowId: activeWorkflowId,
+        from,
+        to,
+        element: triggerEl ?? null,
+      };
+      setSelectedRoute((cur) =>
+        cur !== null && cur.workflowId === activeWorkflowId && cur.from === from && cur.to === to
+          ? null
+          : { workflowId: activeWorkflowId, from, to },
+      );
     },
-    [onStepChange],
+    [activeWorkflowId, onStepChange],
   );
-  const handleLinkClose = useCallback(() => setSelectedRailId(null), []);
+  const handleLinkClose = useCallback(() => setSelectedRoute(null), []);
   const handleGoToStep = useCallback(
     (id: string) => {
-      setSelectedRailId(null);
-      stationTriggerRef.current = null;
+      // Preserve originFocusRef (the original route line) across popup handoff!
+      setSelectedRoute(null);
       onStepChange?.(id);
     },
     [onStepChange],
@@ -149,12 +228,21 @@ export function WorkflowMap({
 
   const geom = computeGeometry(layout, width);
   const kindsPresent = new Set(workflow.nodes.map((n) => n.kind));
-  const selectedRail = selectedRailId
-    ? geom.railPaths.find((rp) => rp.id === selectedRailId)
-    : undefined;
+  const selectedRail =
+    selectedRoute !== null && selectedRoute.workflowId === workflow.id
+      ? geom.railPaths.find(
+          (rp) => rp.from === selectedRoute.from && rp.to === selectedRoute.to,
+        )
+      : undefined;
 
   return (
-    <div className="twv-map-root">
+    <div
+      ref={regionRef}
+      className="twv-map-root"
+      role="region"
+      aria-label={`Workflow map: ${workflow.name}`}
+      tabIndex={-1}
+    >
       {workflow.note !== undefined && workflow.note !== '' && (
         <div className="twv-notice" role="note">
           {workflow.note}
@@ -215,12 +303,20 @@ export function WorkflowMap({
                   tabIndex={0}
                   aria-haspopup="dialog"
                   aria-label={rp.ariaLabel}
-                  data-selected={rp.id === selectedRailId ? 'true' : 'false'}
-                  onClick={(e) => handleRailOpen(rp.id, e.currentTarget)}
+                  data-route-key={routeIdentityKey(workflow.id, rp.from, rp.to)}
+                  data-selected={
+                    selectedRoute !== null &&
+                    selectedRoute.workflowId === workflow.id &&
+                    selectedRoute.from === rp.from &&
+                    selectedRoute.to === rp.to
+                      ? 'true'
+                      : 'false'
+                  }
+                  onClick={(e) => handleRailOpen(rp.from, rp.to, e.currentTarget)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      handleRailOpen(rp.id, e.currentTarget);
+                      handleRailOpen(rp.from, rp.to, e.currentTarget);
                     }
                   }}
                 >
@@ -237,7 +333,7 @@ export function WorkflowMap({
               className="twv-map-rail-label"
               style={{ left: rl.x, top: rl.y }}
               aria-hidden="true"
-              onClick={() => handleRailOpen(rl.id)}
+              onClick={() => handleRailOpen(rl.from, rl.to)}
             >
               {rl.label}
             </span>
@@ -254,6 +350,7 @@ export function WorkflowMap({
                 type="button"
                 key={s.node.id}
                 className="twv-station"
+                data-step-key={stepIdentityKey(workflow.id, s.node.id)}
                 data-kind={s.node.kind}
                 data-selected={s.node.id === stepId ? 'true' : 'false'}
                 data-sub={isSub ? 'true' : 'false'}
@@ -303,7 +400,8 @@ export function WorkflowMap({
           onClose={handleClose}
           onOpenSubWorkflow={handleOpenSub}
           subWorkflowHref={subWorkflowHref}
-          returnFocusTo={stationTriggerRef.current}
+          resolveReturnFocus={resolveOriginFocus}
+          fallbackFocusRef={regionRef}
         />
       )}
 
@@ -316,7 +414,8 @@ export function WorkflowMap({
           color={selectedRail.color}
           onClose={handleLinkClose}
           onGoToStep={handleGoToStep}
-          returnFocusTo={railTriggerRef.current}
+          resolveReturnFocus={resolveOriginFocus}
+          fallbackFocusRef={regionRef}
         />
       )}
     </div>
@@ -365,6 +464,8 @@ interface RailPath {
 }
 interface RailLabel {
   id: string;
+  from: string;
+  to: string;
   label: string;
   x: number;
   y: number;
@@ -477,7 +578,7 @@ function computeGeometry(layout: MapLayout, width: number): Geometry {
             : `${a.node.name} → ${b.node.name}`,
     });
     if (trigger) {
-      railLabels.push({ id: rail.id, label: trigger, x: labelX, y: labelY });
+      railLabels.push({ id: rail.id, from: rail.from, to: rail.to, label: trigger, x: labelX, y: labelY });
     }
   }
 

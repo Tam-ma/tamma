@@ -31,6 +31,7 @@ export {
   convertElsaWorkflow,
   convertElsaDataset,
   matchesSemVerRange,
+  sanitizeErrorField,
 } from './elsaConverter';
 export type {
   ElsaConversionErrorCode,

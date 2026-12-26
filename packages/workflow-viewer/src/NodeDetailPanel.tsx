@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { kindOf } from './kinds';
 import type { WorkflowNode } from './types';
 
@@ -10,6 +11,8 @@ export interface NodeDetailPanelProps {
    * workflow id. The host decides how to navigate (cross-navigation).
    */
   onOpenSubWorkflow?: (workflowId: string) => void;
+  /** When true, move focus into the panel on mount (e.g. when opened from a route popup). */
+  autoFocus?: boolean | undefined;
 }
 
 /**
@@ -17,11 +20,35 @@ export interface NodeDetailPanelProps {
  * with descriptions, branch outcomes, interactions, the sub-workflow link, and
  * (for api-call nodes) the endpoint detail.
  */
-export function NodeDetailPanel({ node, onClose, onOpenSubWorkflow }: NodeDetailPanelProps) {
+export function NodeDetailPanel({
+  node,
+  onClose,
+  onOpenSubWorkflow,
+  autoFocus,
+}: NodeDetailPanelProps) {
   const k = kindOf(node.kind);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (autoFocus === true) {
+      closeBtnRef.current?.focus();
+    }
+  }, [autoFocus, node.id]);
 
   return (
-    <aside className="twv-panel" aria-label={`Details for ${node.name}`}>
+    <aside
+      className="twv-panel"
+      aria-label={`Details for ${node.name}`}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          onCloseRef.current();
+        }
+      }}
+    >
       <div className="twv-panel-header">
         <div className="twv-panel-title">
           <span
@@ -34,7 +61,13 @@ export function NodeDetailPanel({ node, onClose, onOpenSubWorkflow }: NodeDetail
             <code className="twv-panel-class">{node.className}</code>
           </div>
         </div>
-        <button type="button" className="twv-panel-close" onClick={onClose} aria-label="Close details">
+        <button
+          ref={closeBtnRef}
+          type="button"
+          className="twv-panel-close"
+          onClick={onClose}
+          aria-label="Close details"
+        >
           ×
         </button>
       </div>

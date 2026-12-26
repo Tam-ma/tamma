@@ -78,7 +78,11 @@ function makeFlowchart(overrides: Record<string, unknown> = {}): Record<string, 
   };
 }
 
-function makeSimpleFlow(definitionId: string, flowVersion?: string): Record<string, unknown> {
+function makeSimpleFlow(
+  definitionId: string,
+  flowVersion?: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
   const customProperties: Record<string, unknown> = {};
   if (flowVersion !== undefined) {
     customProperties['tamma:flowVersion'] = flowVersion;
@@ -98,6 +102,7 @@ function makeSimpleFlow(definitionId: string, flowVersion?: string): Record<stri
       ],
       connections: [{ source: { activity: 'StartStep' }, target: { activity: 'EndStep' } }],
     },
+    ...extra,
   };
 }
 
@@ -105,6 +110,7 @@ function makeCallerFlow(
   definitionId: string,
   subWorkflowId: string,
   subWorkflowVersion?: string,
+  activityType = 'Elsa.DispatchWorkflow',
 ): Record<string, unknown> {
   const actCustom: Record<string, unknown> = {};
   if (subWorkflowVersion !== undefined) {
@@ -123,7 +129,7 @@ function makeCallerFlow(
         {
           id: 'CallChild',
           name: 'Call Child',
-          type: 'Elsa.DispatchWorkflow',
+          type: activityType,
           customProperties: actCustom,
           workflowDefinitionId: {
             typeName: 'String',
@@ -388,13 +394,14 @@ describe('Fix 1: Sub-flow navigation resolves exact, ^, and ~ ranges to highest 
       subWorkflowTargetId: 'steep-leaves',
     });
 
-    // Unversioned call -> latest dataset id "steep-leaves"
+    // Unversioned call (no explicit selector) defaults to Elsa's "published" selector.
+    // Because none of the loaded child files declare isPublished: true, do not guess.
     expect(nodeOf('call-latest')).toMatchObject({
       subWorkflowId: 'steep-leaves',
-      subWorkflowResolves: true,
-      subWorkflowTargetId: 'steep-leaves',
+      subWorkflowVersion: 'published',
+      subWorkflowResolves: false,
     });
-    expect(nodeOf('call-latest').subWorkflowVersion).toBeUndefined();
+    expect(nodeOf('call-latest').subWorkflowTargetId).toBeUndefined();
 
     // ^3.0.0 -> no match: unresolved, no target id, requested range still kept
     expect(nodeOf('call-no-match')).toMatchObject({
@@ -746,5 +753,329 @@ describe('CLI (scripts/convert-elsa.js) happy path', () => {
     });
     expect(res2.status).toBe(0);
     expect(readFileSync(outFile, 'utf8')).toBe(res1.stdout);
+  });
+});
+
+describe('Re-review Fix 1: Connections in both nested and flat Elsa formats', () => {
+  it('normalises flat connections (source/target/sourcePort/targetPort), OData $values, and single-object connections', () => {
+    const flatFlow = {
+      definitionId: 'flat-conns',
+      name: 'Flat Connections',
+      root: {
+        id: 'Flowchart1',
+        type: 'Elsa.Flowchart',
+        start: 'StepA',
+        activities: [
+          { id: 'StepA', type: 'Elsa.WriteLine' },
+          { id: 'Decide', type: 'Elsa.FlowDecision' },
+          { id: 'StepB', type: 'Elsa.WriteLine' },
+          { id: 'Done', type: 'Elsa.Finish' },
+        ],
+        connections: [
+          { source: 'StepA', target: 'Decide', sourcePort: 'Done', targetPort: 'In' },
+          { source: 'Decide', target: 'StepB', sourcePort: 'True', targetPort: 'In' },
+          { source: 'Decide', target: 'Done', sourcePort: 'False', targetPort: 'In' },
+          { source: 'StepB', target: 'Done', sourcePort: 'Done', targetPort: 'In' },
+        ],
+      },
+    };
+
+    const wf = convertElsaWorkflow(flatFlow);
+    expect(wf.edges).toEqual([
+      { from: 'StepA', to: 'Decide', label: 'Done' },
+      { from: 'Decide', to: 'StepB', label: 'True' },
+      { from: 'Decide', to: 'Done', label: 'False' },
+      { from: 'StepB', to: 'Done', label: 'Done' },
+    ]);
+    expect(wf.nodes.find((n) => n.id === 'Decide')?.outcomes).toEqual(['True', 'False']);
+
+    // OData $values wrapper
+    const wrapped = convertElsaWorkflow({
+      ...flatFlow,
+      root: {
+        ...flatFlow.root,
+        connections: { $values: flatFlow.root.connections },
+      },
+    });
+    expect(wrapped.edges).toEqual(wf.edges);
+
+    // Single-object connection (legacy Elsa form)
+    const singleObj = convertElsaWorkflow({
+      definitionId: 'single-conn',
+      root: {
+        id: 'F',
+        type: 'Elsa.Flowchart',
+        activities: [
+          { id: 'A', type: 'Elsa.WriteLine' },
+          { id: 'B', type: 'Elsa.Finish' },
+        ],
+        connections: { source: 'A', target: 'B', sourcePort: 'Done', targetPort: 'In' },
+      },
+    });
+    expect(singleObj.edges).toEqual([{ from: 'A', to: 'B', label: 'Done' }]);
+
+    // Dangling flat connection throws DANGLING_CONNECTION without leaking target
+    expect(() =>
+      convertElsaWorkflow({
+        definitionId: 'bad-flat',
+        root: {
+          id: 'F',
+          type: 'Elsa.Flowchart',
+          activities: [{ id: 'A', type: 'Elsa.WriteLine' }],
+          connections: [{ source: 'A', target: CANARY_ID, sourcePort: CANARY_PROSE }],
+        },
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'DANGLING_CONNECTION' }));
+  });
+});
+
+describe('Re-review Fix 2: Start step priority and nested container refusal', () => {
+  it('picks Elsa.Start ahead of unconnected and canStartWorkflow activities (matching Flowchart.Counters.cs)', () => {
+    const wf = convertElsaWorkflow({
+      definitionId: 'start-priority',
+      root: {
+        id: 'F',
+        type: 'Elsa.Flowchart',
+        activities: [
+          { id: 'OrphanNote', type: 'Elsa.WriteLine', canStartWorkflow: true },
+          { id: 'Entry', type: 'Elsa.Start' },
+          { id: 'Work', type: 'Elsa.WriteLine' },
+          { id: 'End', type: 'Elsa.Finish' },
+        ],
+        connections: [
+          { source: { activity: 'Entry' }, target: { activity: 'Work' } },
+          { source: { activity: 'Work' }, target: { activity: 'End' } },
+        ],
+      },
+    });
+
+    expect(wf.nodes.find((n) => n.id === 'Entry')?.isStart).toBe(true);
+    expect(wf.nodes.find((n) => n.id === 'OrphanNote')?.isStart).toBeUndefined();
+  });
+
+  it('refuses activities with nested containers (nested Flowchart, Sequence, body, then/else, branches, switch activity cases) with UNSUPPORTED_NESTED_CONTAINER', () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      [
+        'nested Flowchart',
+        {
+          id: 'InnerChart',
+          type: 'Elsa.Flowchart',
+          activities: [{ id: 'InnerStep', type: 'Elsa.WriteLine' }],
+        },
+      ],
+      [
+        'nested Sequence',
+        {
+          id: 'Seq',
+          type: 'Elsa.Sequence',
+          activities: [{ id: 'InnerStep', type: 'Elsa.WriteLine' }],
+        },
+      ],
+      [
+        'FlowNode body',
+        {
+          id: 'Node',
+          type: 'Elsa.FlowNode',
+          body: { id: 'InnerStep', type: 'Elsa.WriteLine' },
+        },
+      ],
+      [
+        'ParallelForEach body',
+        {
+          id: 'Loop',
+          type: 'Elsa.ParallelForEach',
+          body: { id: 'InnerStep', type: 'Elsa.WriteLine' },
+        },
+      ],
+      [
+        'If then/else',
+        {
+          id: 'Branch',
+          type: 'Elsa.If',
+          then: { id: 'T', type: 'Elsa.WriteLine' },
+        },
+      ],
+      [
+        'Fork branches',
+        {
+          id: 'Fork1',
+          type: 'Elsa.Fork',
+          branches: [{ id: 'B1', type: 'Elsa.WriteLine' }],
+        },
+      ],
+      [
+        'Switch case activity',
+        {
+          id: 'Sw',
+          type: 'Elsa.Switch',
+          cases: [{ label: 'One', activity: { id: 'C1', type: 'Elsa.WriteLine' } }],
+        },
+      ],
+    ];
+
+    for (const [_label, containerAct] of cases) {
+      expect(() =>
+        convertElsaWorkflow({
+          definitionId: 'nested-flow',
+          root: {
+            id: 'Root',
+            type: 'Elsa.Flowchart',
+            activities: [containerAct, { id: 'End', type: 'Elsa.Finish' }],
+            connections: [],
+          },
+        }),
+      ).toThrowError(expect.objectContaining({ code: 'UNSUPPORTED_NESTED_CONTAINER' }));
+    }
+
+    // FlowSwitch with condition-only cases (no nested activity) still converts.
+    const flowSwitch = convertElsaWorkflow({
+      definitionId: 'flow-switch-ok',
+      root: {
+        id: 'Root',
+        type: 'Elsa.Flowchart',
+        activities: [
+          {
+            id: 'Sw',
+            type: 'Elsa.FlowSwitch',
+            cases: [{ label: 'Yes', condition: { type: 'Literal', value: true } }],
+          },
+          { id: 'End', type: 'Elsa.Finish' },
+        ],
+        connections: [{ source: { activity: 'Sw', port: 'Yes' }, target: { activity: 'End' } }],
+      },
+    });
+    expect(flowSwitch.edges).toEqual([{ from: 'Sw', to: 'End', label: 'Yes' }]);
+  });
+});
+
+describe('Re-review Fix 3: ExecuteWorkflow, Elsa version selectors, and mixed versioned/unversioned refusal', () => {
+  it('recognises Elsa.ExecuteWorkflow and resolves published, latest, and no-selector according to Elsa VersionOptions', () => {
+    const childV1Published = makeSimpleFlow('brew-child', '1.0.0', {
+      isPublished: true,
+      isLatest: false,
+    });
+    const childV2Draft = makeSimpleFlow('brew-child', '2.0.0', {
+      isPublished: false,
+      isLatest: true,
+    });
+
+    const execDefault = makeCallerFlow('exec-default', 'brew-child', undefined, 'Elsa.ExecuteWorkflow');
+    const execPublished = makeCallerFlow('exec-published', 'brew-child', 'published', 'Elsa.ExecuteWorkflow');
+    const execLatest = makeCallerFlow('exec-latest', 'brew-child', 'latest', 'Elsa.ExecuteWorkflow');
+
+    const ds = convertElsaDataset([
+      childV1Published,
+      childV2Draft,
+      execDefault,
+      execPublished,
+      execLatest,
+    ]);
+
+    const nodeOf = (id: string) =>
+      ds.workflows.find((w) => w.id === id)!.nodes.find((n) => n.id === 'CallChild')!;
+
+    expect(nodeOf('exec-default').kind).toBe('dispatch-subworkflow');
+    // No selector in Elsa ExecuteWorkflow/DispatchWorkflow means VersionOptions.Published -> 1.0.0!
+    expect(nodeOf('exec-default')).toMatchObject({
+      subWorkflowId: 'brew-child',
+      subWorkflowVersion: 'published',
+      subWorkflowResolves: true,
+      subWorkflowTargetId: 'brew-child@1.0.0',
+    });
+    expect(nodeOf('exec-published')).toMatchObject({
+      subWorkflowId: 'brew-child',
+      subWorkflowVersion: 'published',
+      subWorkflowResolves: true,
+      subWorkflowTargetId: 'brew-child@1.0.0',
+    });
+    expect(nodeOf('exec-latest')).toMatchObject({
+      subWorkflowId: 'brew-child',
+      subWorkflowVersion: 'latest',
+      subWorkflowResolves: true,
+      subWorkflowTargetId: 'brew-child',
+    });
+
+    // When loaded files do NOT say which version is published, default & published stay unresolved (never guess).
+    const unknownPubV1 = makeSimpleFlow('unmarked-child', '1.0.0');
+    const unknownPubV2 = makeSimpleFlow('unmarked-child', '2.0.0');
+    const callDefault = makeCallerFlow('call-unmarked-default', 'unmarked-child', undefined, 'Elsa.ExecuteWorkflow');
+    const callPublished = makeCallerFlow('call-unmarked-pub', 'unmarked-child', 'published');
+    const callLatest = makeCallerFlow('call-unmarked-latest', 'unmarked-child', 'latest');
+
+    const ds2 = convertElsaDataset([unknownPubV1, unknownPubV2, callDefault, callPublished, callLatest]);
+    const n2 = (id: string) =>
+      ds2.workflows.find((w) => w.id === id)!.nodes.find((n) => n.id === 'CallChild')!;
+
+    expect(n2('call-unmarked-default')).toMatchObject({
+      subWorkflowId: 'unmarked-child',
+      subWorkflowVersion: 'published',
+      subWorkflowResolves: false,
+    });
+    expect(n2('call-unmarked-default').subWorkflowTargetId).toBeUndefined();
+
+    expect(n2('call-unmarked-pub')).toMatchObject({
+      subWorkflowId: 'unmarked-child',
+      subWorkflowVersion: 'published',
+      subWorkflowResolves: false,
+    });
+    expect(n2('call-unmarked-pub').subWorkflowTargetId).toBeUndefined();
+
+    expect(n2('call-unmarked-latest')).toMatchObject({
+      subWorkflowId: 'unmarked-child',
+      subWorkflowVersion: 'latest',
+      subWorkflowResolves: true,
+      subWorkflowTargetId: 'unmarked-child',
+    });
+  });
+
+  it('refuses unversioned and versioned files of the same flow id together with MIXED_VERSIONED_WORKFLOW', () => {
+    const unversioned = makeSimpleFlow('dup-mix');
+    const versioned = makeSimpleFlow('dup-mix', '1.0.0');
+
+    expect(() => convertElsaDataset([unversioned, versioned])).toThrowError(
+      expect.objectContaining({
+        name: 'ElsaConversionError',
+        code: 'MIXED_VERSIONED_WORKFLOW',
+      }),
+    );
+  });
+});
+
+describe('Re-review Fix 4: One-line escaped error output, 120-char cap, newline-in-filename', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('escapes newlines and control characters in file name and caps each field at 120 chars', () => {
+    const longFile = `${'a'.repeat(140)}\n\r\t\x1b.json`;
+    let caught: unknown;
+    try {
+      convertElsaWorkflow('{ broken', { sourceFile: longFile });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ElsaConversionError);
+    const err = caught as ElsaConversionError;
+    expect(err.message).not.toMatch(/[\r\n\t\x00-\x1f\x7f]/);
+    expect(err.sourceFile!.length).toBeLessThanOrEqual(120);
+
+    // Real file on disk whose filename contains a literal newline
+    const dir = mkdtempSync(join(tmpdir(), 'elsa-nl-file-'));
+    tempDirs.push(dir);
+    const nlFile = join(dir, 'line1\nline2\tbad.json');
+    writeFileSync(nlFile, `{"secret": "${CANARY_PROSE}" broken`, 'utf8');
+
+    const res = spawnSync(process.execPath, [CLI_PATH, nlFile], { encoding: 'utf8' });
+    expect(res.status).not.toBe(0);
+    // Must be strictly a single line (one trailing newline, no embedded newlines or control chars).
+    const trimmed = res.stderr.replace(/\n$/, '');
+    expect(trimmed).not.toMatch(/[\r\n\t\x00-\x1f\x7f]/);
+    expect(trimmed).toContain('line1\\nline2\\tbad.json');
+    expect(trimmed).toContain('INVALID_JSON');
+    expect(trimmed).not.toContain(CANARY_PROSE);
   });
 });

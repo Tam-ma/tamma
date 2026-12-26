@@ -13,15 +13,28 @@ import type {
  * dataset contract (`WorkflowDataset` / `WorkflowMetadata`).
  *
  *  - One activity -> one node; one connection -> one edge with its outcome label.
- *  - Dispatched sub-workflows stay one node with `subWorkflowId` (never expanded).
+ *  - Connections support both Elsa 3.11.3 formats (nested `{ source: { activity, port } }`
+ *    and flat `{ source, target, sourcePort, targetPort }`, plus OData `$values` and
+ *    single-object wrappers), matching `FlowchartJsonConverter.cs`.
+ *  - Start step selection matches `Flowchart.Counters.cs` (`root.start` -> `Elsa.Start` ->
+ *    `canStartWorkflow` -> first node with no inbound connections -> first activity).
+ *  - Nested container activities (activities with their own `activities`, `body`, `then`/`else`,
+ *    `branches`, `cases[].activity`, `default`, `child`/`children`/`root`) are refused with
+ *    `UNSUPPORTED_NESTED_CONTAINER` rather than silently losing their children.
+ *  - Dispatched sub-workflows (`Elsa.DispatchWorkflow`, `Elsa.ExecuteWorkflow`,
+ *    `Elsa.RunWorkflow`) stay one node with `subWorkflowId`. Version resolution supports
+ *    Tamma semver ranges (`x.y.z`, `^`, `~`) and Elsa `VersionOptions` (`published`, `latest`,
+ *    `LatestOrPublished`, `LatestAndPublished`, `Draft`, integer version), defaulting to
+ *    `published` when no selector is specified (never guessing if loaded files omit
+ *    `isPublished`).
  *  - Outcomes come strictly from the connections in the file, never from the
  *    activity type registry.
  *  - Engine control-loop definitions (BrainCell loops, with or without
  *    `tamma:catalogSpec`) convert purely from what their own Flowchart JSON shows
- *    and carry `note = CODED_FLOW_DESCRIPTION`. No routes are derived from
- *    `tamma:catalogSpec`.
- *  - Error messages never print raw input text — only the file name (if provided),
- *    valid flow id / version / step id, and a fixed error kind.
+ *    and carry `note = CODED_FLOW_DESCRIPTION`.
+ *  - Error messages are always single-line with control characters escaped, each
+ *    field capped at 120 characters, and never echo activity types, port names,
+ *    labels, or raw JSON snippets.
  *
  * Pure TypeScript with zero runtime dependencies and strictly erasable syntax so
  * both bundlers and Node's native TypeScript runner execute the exact same source.
@@ -34,13 +47,47 @@ export type ElsaConversionErrorCode =
   | 'INVALID_JSON'
   | 'INVALID_WORKFLOW'
   | 'UNSUPPORTED_ROOT'
+  | 'UNSUPPORTED_NESTED_CONTAINER'
   | 'UNKNOWN_NODE_TYPE'
   | 'DANGLING_CONNECTION'
   | 'DUPLICATE_ID'
-  | 'DUPLICATE_WORKFLOW_ID';
+  | 'DUPLICATE_WORKFLOW_ID'
+  | 'MIXED_VERSIONED_WORKFLOW';
 
-const VALID_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const MAX_ERROR_FIELD_LENGTH = 120;
+const VALID_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 const SEMVER_RE = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
+const POSITIVE_INT_RE = /^[1-9]\d{0,8}$/;
+
+/**
+ * Escape all control characters and Unicode line separators so an error field
+ * is strictly single-line, and cap the result at 120 characters.
+ */
+export function sanitizeErrorField(value: string, maxLength = MAX_ERROR_FIELD_LENGTH): string {
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    let piece: string;
+    if (code === 0x0a) {
+      piece = '\\n';
+    } else if (code === 0x0d) {
+      piece = '\\r';
+    } else if (code === 0x09) {
+      piece = '\\t';
+    } else if (code < 0x20 || code === 0x7f) {
+      piece = `\\x${code.toString(16).padStart(2, '0')}`;
+    } else if (code === 0x2028 || code === 0x2029) {
+      piece = `\\u${code.toString(16).padStart(4, '0')}`;
+    } else {
+      piece = value.charAt(i);
+    }
+    if (out.length + piece.length > maxLength) {
+      break;
+    }
+    out += piece;
+  }
+  return out;
+}
 
 function asValidId(value: unknown): string | undefined {
   return typeof value === 'string' && VALID_ID_RE.test(value) ? value : undefined;
@@ -63,19 +110,19 @@ function formatSafeErrorMessage(
 ): string {
   const parts: string[] = [];
   if (context?.sourceFile !== undefined && context.sourceFile.length > 0) {
-    parts.push(`file=${context.sourceFile}`);
+    parts.push(`file=${sanitizeErrorField(context.sourceFile)}`);
   }
   const safeFlowId = asValidId(context?.workflowId);
   if (safeFlowId !== undefined) {
-    parts.push(`flow=${safeFlowId}`);
+    parts.push(`flow=${sanitizeErrorField(safeFlowId)}`);
   }
   const safeVersion = asValidVersion(context?.version);
   if (safeVersion !== undefined) {
-    parts.push(`version=${safeVersion}`);
+    parts.push(`version=${sanitizeErrorField(safeVersion)}`);
   }
   const safeNodeId = asValidId(context?.nodeId);
   if (safeNodeId !== undefined) {
-    parts.push(`step=${safeNodeId}`);
+    parts.push(`step=${sanitizeErrorField(safeNodeId)}`);
   }
   return parts.length > 0 ? `${parts.join(' ')}: ${code}` : code;
 }
@@ -88,13 +135,13 @@ export class ElsaConversionError extends Error {
   readonly nodeId?: string;
 
   constructor(code: ElsaConversionErrorCode, context?: ElsaConversionErrorContext) {
+    const safeSourceFile =
+      context?.sourceFile !== undefined && context.sourceFile.length > 0
+        ? sanitizeErrorField(context.sourceFile)
+        : undefined;
     const safeFlowId = asValidId(context?.workflowId);
     const safeVersion = asValidVersion(context?.version);
     const safeNodeId = asValidId(context?.nodeId);
-    const safeSourceFile =
-      context?.sourceFile !== undefined && context.sourceFile.length > 0
-        ? context.sourceFile
-        : undefined;
 
     super(
       formatSafeErrorMessage(code, {
@@ -175,8 +222,10 @@ export const BUILTIN_ELSA_ACTIVITY_TYPES: Readonly<Record<string, ElsaActivityTy
   'Elsa.Complete': { kind: 'terminal', description: 'Completes the workflow.' },
   'Elsa.Fault': { kind: 'terminal', description: 'Faults the workflow.' },
   'Elsa.Flowchart': { kind: 'activity', description: 'Nested flowchart container.' },
+  'Elsa.FlowNode': { kind: 'activity', description: 'Flowchart node wrapping a body activity.' },
   'Elsa.Sequence': { kind: 'activity', description: 'Runs child activities in sequence.' },
   'Elsa.Parallel': { kind: 'activity', description: 'Runs child activities in parallel.' },
+  'Elsa.ParallelForEach': { kind: 'decision', description: 'Iterates over a collection in parallel.' },
   'Elsa.SetVariable': { kind: 'activity', description: 'Assigns a value to a workflow variable.' },
   'Elsa.SetOutput': { kind: 'activity', description: 'Sets a workflow output value.' },
   'Elsa.WriteLine': { kind: 'activity', description: 'Writes text output.' },
@@ -212,6 +261,12 @@ export const BUILTIN_ELSA_ACTIVITY_TYPES: Readonly<Record<string, ElsaActivityTy
   'Elsa.DispatchWorkflow': {
     kind: 'dispatch-subworkflow',
     description: 'Dispatches a sub-workflow (Elsa.DispatchWorkflow).',
+    interactions: ['Dispatches another workflow'],
+    isSubWorkflowDispatch: true,
+  },
+  'Elsa.ExecuteWorkflow': {
+    kind: 'dispatch-subworkflow',
+    description: 'Executes a sub-workflow (Elsa.ExecuteWorkflow).',
     interactions: ['Dispatches another workflow'],
     isSubWorkflowDispatch: true,
   },
@@ -529,9 +584,134 @@ function parseJsonObject(input: unknown, sourceFile?: string): JsonRecord {
   return parsed;
 }
 
+/**
+ * Returns true if `value` looks like an embedded Elsa activity object (as
+ * opposed to an Elsa input wrapper with `expression`/`memoryReference`).
+ */
+function isNestedActivityObject(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (isRecord(value.expression) || isRecord(value.memoryReference)) {
+    return false;
+  }
+  return (
+    typeof value.type === 'string' ||
+    typeof value.id === 'string' ||
+    Array.isArray(value.activities)
+  );
+}
+
+const ARRAY_CONTAINER_PROPS = ['activities', 'branches', 'children'] as const;
+const OBJECT_CONTAINER_PROPS = ['body', 'then', 'else', 'default', 'child', 'root'] as const;
+
+/**
+ * Detects whether an activity inside a Flowchart carries nested child activities
+ * (nested Flowchart/Sequence/Parallel/Fork, FlowNode/ForEach/ParallelForEach/While/For
+ * `body`, `If` `then`/`else`, `Switch` `cases[].activity` or `default`, etc.).
+ * `FlowSwitch` condition-only `cases` (no embedded `activity`) are NOT containers.
+ */
+function hasNestedContainer(act: JsonRecord): boolean {
+  for (const key of ARRAY_CONTAINER_PROPS) {
+    const val = act[key];
+    if (Array.isArray(val) && val.some((item) => isNestedActivityObject(item))) {
+      return true;
+    }
+  }
+  for (const key of OBJECT_CONTAINER_PROPS) {
+    if (isNestedActivityObject(act[key])) {
+      return true;
+    }
+  }
+  if (Array.isArray(act.cases)) {
+    for (const c of act.cases) {
+      if (isRecord(c) && isNestedActivityObject(c.activity)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+interface NormalizedConnection {
+  readonly from: string;
+  readonly to: string;
+  readonly port: string | undefined;
+}
+
+/**
+ * Normalise `root.connections` matching Elsa 3.11.3 `FlowchartJsonConverter.cs`:
+ *  - undefined / null -> empty
+ *  - `{ "$values": [...] }` OData wrapper -> unwrap
+ *  - `{ "source": ... }` single-object form -> wrap as 1-element array
+ *  - Flat connection: `{ source: "A", target: "B", sourcePort?: "Done", targetPort?: "In" }`
+ *  - Nested connection: `{ source: { activity: "A", port?: "Done" }, target: { activity: "B", port?: "In" } }`
+ *  - Supports camelCase and PascalCase keys (matching `ConnectionJsonConverter.cs`).
+ */
+function normalizeRawConnections(
+  rawConnections: unknown,
+  errCtx: (nodeId?: string) => ElsaConversionErrorContext,
+): NormalizedConnection[] {
+  if (rawConnections === undefined || rawConnections === null) {
+    return [];
+  }
+
+  let items: unknown[];
+  if (Array.isArray(rawConnections)) {
+    items = rawConnections;
+  } else if (isRecord(rawConnections) && Array.isArray(rawConnections.$values)) {
+    items = rawConnections.$values;
+  } else if (
+    isRecord(rawConnections) &&
+    (Object.prototype.hasOwnProperty.call(rawConnections, 'source') ||
+      Object.prototype.hasOwnProperty.call(rawConnections, 'Source'))
+  ) {
+    items = [rawConnections];
+  } else {
+    throw new ElsaConversionError('INVALID_WORKFLOW', errCtx());
+  }
+
+  const out: NormalizedConnection[] = [];
+  for (const conn of items) {
+    if (!isRecord(conn)) {
+      throw new ElsaConversionError('INVALID_WORKFLOW', errCtx());
+    }
+    const rawSource = conn.source ?? conn.Source;
+    const rawTarget = conn.target ?? conn.Target;
+
+    if (typeof rawSource === 'string' && typeof rawTarget === 'string') {
+      const from = asNonEmptyString(rawSource);
+      const to = asNonEmptyString(rawTarget);
+      if (from === undefined || to === undefined) {
+        throw new ElsaConversionError('DANGLING_CONNECTION', errCtx());
+      }
+      const port = asNonEmptyString(conn.sourcePort ?? conn.SourcePort);
+      out.push({ from, to, port });
+    } else if (isRecord(rawSource) && isRecord(rawTarget)) {
+      const from = asNonEmptyString(rawSource.activity ?? rawSource.Activity);
+      const to = asNonEmptyString(rawTarget.activity ?? rawTarget.Activity);
+      if (from === undefined || to === undefined) {
+        throw new ElsaConversionError('DANGLING_CONNECTION', errCtx());
+      }
+      const port = asNonEmptyString(rawSource.port ?? rawSource.Port);
+      out.push({ from, to, port });
+    } else {
+      throw new ElsaConversionError('INVALID_WORKFLOW', errCtx());
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Public entry points
 // ---------------------------------------------------------------------------
+
+interface ParsedWorkflowMeta {
+  readonly workflow: WorkflowMetadata;
+  readonly elsaVersion: number | undefined;
+  readonly isPublished: boolean | undefined;
+  readonly isLatest: boolean | undefined;
+}
 
 /**
  * Convert a single Elsa Flowchart workflow definition JSON into
@@ -542,12 +722,76 @@ export function convertElsaWorkflow(
   options: ConvertElsaWorkflowOptions = {},
 ): WorkflowMetadata {
   const doc = parseJsonObject(input, options.sourceFile);
-  return convertElsaFlowchart(doc, options);
+  return convertElsaFlowchartInternal(doc, options).workflow;
 }
 
 interface LoadedVersionEntry {
   readonly version: string | undefined;
+  readonly elsaVersion: number | undefined;
+  readonly isPublished: boolean | undefined;
+  readonly isLatest: boolean | undefined;
   readonly datasetId: string;
+}
+
+function pickHighest(entries: readonly LoadedVersionEntry[]): LoadedVersionEntry | undefined {
+  return entries.length > 0 ? entries[entries.length - 1] : undefined;
+}
+
+function resolveLatestEntry(entries: readonly LoadedVersionEntry[]): LoadedVersionEntry | undefined {
+  const explicitLatest = entries.filter((e) => e.isLatest === true);
+  if (explicitLatest.length > 0) {
+    return pickHighest(explicitLatest);
+  }
+  // If every loaded version explicitly declares isLatest: false, do not guess.
+  if (entries.every((e) => e.isLatest === false)) {
+    return undefined;
+  }
+  return pickHighest(entries);
+}
+
+function resolveVersionSelector(
+  entries: readonly LoadedVersionEntry[],
+  selector: string,
+): LoadedVersionEntry | undefined {
+  const trimmed = selector.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  const lower = trimmed.toLowerCase();
+
+  if (lower === 'published') {
+    const published = entries.filter((e) => e.isPublished === true);
+    return pickHighest(published);
+  }
+  if (lower === 'latest') {
+    return resolveLatestEntry(entries);
+  }
+  if (lower === 'latestorpublished') {
+    const published = entries.filter((e) => e.isPublished === true);
+    return published.length > 0 ? pickHighest(published) : resolveLatestEntry(entries);
+  }
+  if (lower === 'latestandpublished') {
+    const both = entries.filter((e) => e.isLatest === true && e.isPublished === true);
+    return pickHighest(both);
+  }
+  if (lower === 'draft') {
+    const drafts = entries.filter((e) => e.isPublished === false);
+    return pickHighest(drafts);
+  }
+  if (POSITIVE_INT_RE.test(trimmed)) {
+    const targetInt = Number.parseInt(trimmed, 10);
+    const matching = entries.filter((e) => e.elsaVersion === targetInt);
+    return pickHighest(matching);
+  }
+
+  // Semver exact or ^/~ range: iterate highest to lowest.
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!;
+    if (entry.version !== undefined && matchesSemVerRange(entry.version, trimmed)) {
+      return entry;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -556,18 +800,22 @@ interface LoadedVersionEntry {
  *
  * Multiple versions of the same `flowId` load together:
  *  - Duplicate `(flowId, version)` (or duplicate unversioned id) is an error.
+ *  - Mixing unversioned and versioned files of the same `flowId` is refused with
+ *    `MIXED_VERSIONED_WORKFLOW` so dataset ids can never collide.
  *  - The highest semver version of each `flowId` keeps `id = flowId`.
  *  - Older versions receive `id = "<flowId>@<version>"`.
  *  - Workflows are sorted deterministically by `(flowId, semver ascending)`.
- *  - Sub-workflow calls resolve to the highest MATCHING version's own dataset id
- *    (`subWorkflowTargetId`), while preserving the requested range in
- *    `subWorkflowVersion`.
+ *  - Sub-workflow calls resolve by Elsa `VersionOptions` (`published`, `latest`,
+ *    `LatestOrPublished`, `LatestAndPublished`, `Draft`, integer version) or
+ *    Tamma semver range (`x.y.z`, `^`, `~`) to the highest MATCHING version's
+ *    own dataset id (`subWorkflowTargetId`), never guessing when published state
+ *    is not present on loaded files.
  */
 export function convertElsaDataset(
   inputs: ReadonlyArray<unknown>,
   options: ConvertElsaDatasetOptions = {},
 ): WorkflowDataset {
-  const rawWorkflows: WorkflowMetadata[] = [];
+  const parsedItems: ParsedWorkflowMeta[] = [];
 
   for (const item of inputs) {
     let rawDef: unknown = item;
@@ -586,14 +834,16 @@ export function convertElsaDataset(
         wfOptions as { activityTypes?: Readonly<Record<string, ElsaActivityTypeInfo>> }
       ).activityTypes = options.activityTypes;
     }
-    rawWorkflows.push(convertElsaWorkflow(rawDef, wfOptions));
+    const doc = parseJsonObject(rawDef, sourceFile);
+    parsedItems.push(convertElsaFlowchartInternal(doc, wfOptions));
   }
 
-  // Group by base flowId, check for duplicate (flowId, version), and assign stable dataset ids.
-  const byFlowId = new Map<string, WorkflowMetadata[]>();
+  // Group by base flowId, check for duplicates and mixed versioned/unversioned files.
+  const byFlowId = new Map<string, ParsedWorkflowMeta[]>();
   const seenKeys = new Set<string>();
 
-  for (const wf of rawWorkflows) {
+  for (const item of parsedItems) {
+    const wf = item.workflow;
     const flowId = wf.flowId ?? wf.id;
     const dedupKey = `${flowId}@${wf.version ?? ''}`;
     if (seenKeys.has(dedupKey)) {
@@ -605,7 +855,7 @@ export function convertElsaDataset(
     }
     seenKeys.add(dedupKey);
     const list = byFlowId.get(flowId) ?? [];
-    list.push(wf);
+    list.push(item);
     byFlowId.set(flowId, list);
   }
 
@@ -614,22 +864,40 @@ export function convertElsaDataset(
 
   for (const flowId of [...byFlowId.keys()].sort(compareStrings)) {
     const group = byFlowId.get(flowId)!;
-    group.sort((a, b) => compareVersionStrings(a.version, b.version));
+
+    const hasVersioned = group.some((g) => g.workflow.version !== undefined);
+    const hasUnversioned = group.some((g) => g.workflow.version === undefined);
+    if (hasVersioned && hasUnversioned) {
+      const sample = group.find((g) => g.workflow.sourceFile !== undefined) ?? group[0]!;
+      throw new ElsaConversionError('MIXED_VERSIONED_WORKFLOW', {
+        sourceFile: sample.workflow.sourceFile,
+        workflowId: flowId,
+      });
+    }
+
+    group.sort((a, b) => compareVersionStrings(a.workflow.version, b.workflow.version));
 
     const entries: LoadedVersionEntry[] = [];
     for (let i = 0; i < group.length; i++) {
-      const wf = group[i]!;
+      const item = group[i]!;
+      const wf = item.workflow;
       const isLatest = i === group.length - 1;
       const datasetId = isLatest || wf.version === undefined ? flowId : `${flowId}@${wf.version}`;
       wf.flowId = flowId;
       wf.id = datasetId;
-      entries.push({ version: wf.version, datasetId });
+      entries.push({
+        version: wf.version,
+        elsaVersion: item.elsaVersion,
+        isPublished: item.isPublished,
+        isLatest: item.isLatest,
+        datasetId,
+      });
       workflows.push(wf);
     }
     entriesByFlowId.set(flowId, entries);
   }
 
-  // Version-aware sub-workflow resolution: pick the highest matching version's dataset id.
+  // Version-aware sub-workflow resolution.
   for (const wf of workflows) {
     for (const node of wf.nodes) {
       if (node.subWorkflowId === undefined) {
@@ -642,30 +910,18 @@ export function convertElsaDataset(
         continue;
       }
 
-      if (node.subWorkflowVersion !== undefined) {
-        // Entries are sorted ascending by semver, so iterate from highest to lowest.
-        let matched: LoadedVersionEntry | undefined;
-        for (let i = entries.length - 1; i >= 0; i--) {
-          const entry = entries[i]!;
-          if (
-            entry.version !== undefined &&
-            matchesSemVerRange(entry.version, node.subWorkflowVersion)
-          ) {
-            matched = entry;
-            break;
-          }
-        }
-        if (matched !== undefined) {
-          node.subWorkflowResolves = true;
-          node.subWorkflowTargetId = matched.datasetId;
-        } else {
-          node.subWorkflowResolves = false;
-          delete node.subWorkflowTargetId;
-        }
-      } else {
-        const latest = entries[entries.length - 1]!;
+      const selector = node.subWorkflowVersion ?? 'published';
+      if (node.subWorkflowVersion === undefined) {
+        node.subWorkflowVersion = selector;
+      }
+
+      const matched = resolveVersionSelector(entries, selector);
+      if (matched !== undefined) {
         node.subWorkflowResolves = true;
-        node.subWorkflowTargetId = latest.datasetId;
+        node.subWorkflowTargetId = matched.datasetId;
+      } else {
+        node.subWorkflowResolves = false;
+        delete node.subWorkflowTargetId;
       }
     }
   }
@@ -725,15 +981,24 @@ const STANDARD_ACTIVITY_PROPS = new Set<string>([
   'customProperties',
   'metadata',
   'runAsynchronously',
+  'canStartWorkflow',
+  'source',
+  'line',
 ]);
 
-function convertElsaFlowchart(
+function convertElsaFlowchartInternal(
   doc: JsonRecord,
   options: ConvertElsaWorkflowOptions,
-): WorkflowMetadata {
+): ParsedWorkflowMeta {
   const sourceFile = options.sourceFile;
   const customProps = isRecord(doc.customProperties) ? doc.customProperties : undefined;
   const flowVersion = asNonEmptyString(customProps?.['tamma:flowVersion']);
+  const elsaVersion =
+    typeof doc.version === 'number' && Number.isInteger(doc.version) && doc.version > 0
+      ? doc.version
+      : undefined;
+  const isPublished = typeof doc.isPublished === 'boolean' ? doc.isPublished : undefined;
+  const isLatest = typeof doc.isLatest === 'boolean' ? doc.isLatest : undefined;
 
   const definitionId = asNonEmptyString(doc.definitionId);
   if (definitionId === undefined) {
@@ -788,11 +1053,6 @@ function convertElsaFlowchart(
       ? { ...BUILTIN_ELSA_ACTIVITY_TYPES, ...options.activityTypes }
       : { ...BUILTIN_ELSA_ACTIVITY_TYPES };
 
-  const rawConnections = root.connections ?? [];
-  if (!Array.isArray(rawConnections)) {
-    throw new ElsaConversionError('INVALID_WORKFLOW', errCtx());
-  }
-
   const activityIds = new Set<string>();
   for (let i = 0; i < rawActivities.length; i++) {
     const raw = rawActivities[i]!;
@@ -807,48 +1067,50 @@ function convertElsaFlowchart(
     if (type === undefined) {
       throw new ElsaConversionError('INVALID_WORKFLOW', errCtx(id));
     }
+    if (hasNestedContainer(raw)) {
+      throw new ElsaConversionError('UNSUPPORTED_NESTED_CONTAINER', errCtx(id));
+    }
     if (registry[type] === undefined) {
       throw new ElsaConversionError('UNKNOWN_NODE_TYPE', errCtx(id));
     }
     activityIds.add(id);
   }
 
+  const normalizedConnections = normalizeRawConnections(root.connections, errCtx);
   const edges: WorkflowEdge[] = [];
   const outgoingPorts = new Map<string, string[]>();
   const incomingCount = new Map<string, number>();
 
-  for (let i = 0; i < rawConnections.length; i++) {
-    const conn: unknown = rawConnections[i];
-    if (!isRecord(conn) || !isRecord(conn.source) || !isRecord(conn.target)) {
-      throw new ElsaConversionError('INVALID_WORKFLOW', errCtx());
-    }
-    const from = asNonEmptyString(conn.source.activity);
-    const to = asNonEmptyString(conn.target.activity);
-    if (from === undefined || to === undefined) {
+  for (const conn of normalizedConnections) {
+    if (!activityIds.has(conn.from)) {
       throw new ElsaConversionError('DANGLING_CONNECTION', errCtx());
     }
-    if (!activityIds.has(from)) {
-      // Never echo an unknown activity id from input.
-      throw new ElsaConversionError('DANGLING_CONNECTION', errCtx());
-    }
-    if (!activityIds.has(to)) {
-      // Only include the known valid source step id, never the unknown target.
-      throw new ElsaConversionError('DANGLING_CONNECTION', errCtx(from));
+    if (!activityIds.has(conn.to)) {
+      throw new ElsaConversionError('DANGLING_CONNECTION', errCtx(conn.from));
     }
 
-    const port = asNonEmptyString(conn.source.port);
-    edges.push(port !== undefined ? { from, to, label: port } : { from, to });
+    edges.push(
+      conn.port !== undefined
+        ? { from: conn.from, to: conn.to, label: conn.port }
+        : { from: conn.from, to: conn.to },
+    );
 
-    incomingCount.set(to, (incomingCount.get(to) ?? 0) + 1);
-    if (port !== undefined) {
-      const list = outgoingPorts.get(from) ?? [];
-      if (!list.includes(port)) {
-        list.push(port);
-        outgoingPorts.set(from, list);
+    incomingCount.set(conn.to, (incomingCount.get(conn.to) ?? 0) + 1);
+    if (conn.port !== undefined) {
+      const list = outgoingPorts.get(conn.from) ?? [];
+      if (!list.includes(conn.port)) {
+        list.push(conn.port);
+        outgoingPorts.set(conn.from, list);
       }
     }
   }
 
+  // Start step selection matching Elsa Flowchart.Counters.cs:
+  // 1. Explicit root.start
+  // 2. First Elsa.Start activity
+  // 3. First activity with canStartWorkflow
+  // 4. First activity with no inbound connections
+  // 5. First activity in root.activities
   let startId: string | undefined;
   if (root.start !== undefined && root.start !== null) {
     const explicitStart = asNonEmptyString(root.start);
@@ -857,16 +1119,27 @@ function convertElsaFlowchart(
     }
     startId = explicitStart;
   } else {
-    for (const act of rawActivities) {
-      const actCustom = isRecord(act.customProperties) ? act.customProperties : undefined;
-      if (actCustom?.canStartWorkflow === true || actCustom?.isStart === true) {
-        startId = act.id as string;
-        break;
+    const startActivity = rawActivities.find((act) => act.type === 'Elsa.Start');
+    if (startActivity !== undefined) {
+      startId = startActivity.id as string;
+    } else {
+      for (const act of rawActivities) {
+        const actCustom = isRecord(act.customProperties) ? act.customProperties : undefined;
+        if (
+          act.canStartWorkflow === true ||
+          actCustom?.canStartWorkflow === true ||
+          actCustom?.isStart === true
+        ) {
+          startId = act.id as string;
+          break;
+        }
       }
-    }
-    if (startId === undefined) {
-      const firstRoot = rawActivities.find((act) => (incomingCount.get(act.id as string) ?? 0) === 0);
-      startId = (firstRoot ?? rawActivities[0]!).id as string;
+      if (startId === undefined) {
+        const firstRoot = rawActivities.find(
+          (act) => (incomingCount.get(act.id as string) ?? 0) === 0,
+        );
+        startId = (firstRoot ?? rawActivities[0]!).id as string;
+      }
     }
   }
 
@@ -937,11 +1210,15 @@ function convertElsaFlowchart(
     if (subWorkflowId !== undefined) {
       node.subWorkflowId = subWorkflowId;
       node.kind = 'dispatch-subworkflow';
-      const subVer =
+      const explicitSelector =
         asNonEmptyString(actCustom?.['tamma:subWorkflowVersion']) ??
+        extractLiteralStringInput(act.versionOptions) ??
         extractLiteralStringInput(act.workflowDefinitionVersion);
-      if (subVer !== undefined) {
-        node.subWorkflowVersion = subVer;
+      if (explicitSelector !== undefined) {
+        node.subWorkflowVersion = explicitSelector;
+      } else if (meta.isSubWorkflowDispatch === true) {
+        // Elsa's DispatchWorkflow and ExecuteWorkflow query VersionOptions.Published when no selector is set.
+        node.subWorkflowVersion = 'published';
       }
       if (!node.interactions.includes('Dispatches another workflow')) {
         node.interactions.push('Dispatches another workflow');
@@ -951,7 +1228,7 @@ function convertElsaFlowchart(
     return node;
   });
 
-  const result: WorkflowMetadata = {
+  const workflow: WorkflowMetadata = {
     id: definitionId,
     flowId: definitionId,
     name,
@@ -961,13 +1238,14 @@ function convertElsaFlowchart(
     edges,
   };
   if (isBrainCellLoop) {
-    result.note = CODED_FLOW_DESCRIPTION;
+    workflow.note = CODED_FLOW_DESCRIPTION;
   }
   if (flowVersion !== undefined) {
-    result.version = flowVersion;
+    workflow.version = flowVersion;
   }
   if (sourceFile !== undefined) {
-    result.sourceFile = sourceFile;
+    workflow.sourceFile = sourceFile;
   }
-  return result;
+
+  return { workflow, elsaVersion, isPublished, isLatest };
 }

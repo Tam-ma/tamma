@@ -6,8 +6,8 @@
  * JSON files into the deterministic `WorkflowDataset` JSON consumed by
  * `<WorkflowViewer />` and `<WorkflowMap />`.
  *
- * Error messages never echo raw file contents or stack traces — only the file
- * name, valid flow/version/step ids, and a fixed error kind.
+ * Error messages are always single-line with control characters escaped, each
+ * field capped at 120 characters, and never echo raw file contents or stack traces.
  *
  * Usage:
  *   node packages/workflow-viewer/scripts/convert-elsa.js <file1.json> [file2.json ...] [--out <path>] [--compact]
@@ -16,7 +16,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import process from 'node:process';
-import { ElsaConversionError, convertElsaDataset } from '../src/elsaConverter.ts';
+import {
+  ElsaConversionError,
+  convertElsaDataset,
+  sanitizeErrorField,
+} from '../src/elsaConverter.ts';
 
 function printUsage(stream) {
   stream.write(
@@ -65,7 +69,7 @@ function main() {
   try {
     parsed = parseArgs(process.argv.slice(2));
   } catch (err) {
-    const code = err instanceof Error ? err.message : 'INVALID_ARGS';
+    const code = err instanceof Error ? sanitizeErrorField(err.message) : 'INVALID_ARGS';
     process.stderr.write(`Error: ${code}\n`);
     printUsage(process.stderr);
     process.exit(1);
@@ -90,7 +94,7 @@ function main() {
     try {
       raw = readFileSync(absPath, 'utf8');
     } catch {
-      process.stderr.write(`file=${fileLabel}: FILE_READ_ERROR\n`);
+      process.stderr.write(`file=${sanitizeErrorField(fileLabel)}: FILE_READ_ERROR\n`);
       process.exit(1);
     }
     inputs.push({ definition: raw, sourceFile: fileLabel });
@@ -118,7 +122,9 @@ function main() {
       mkdirSync(dirname(outPath), { recursive: true });
       writeFileSync(outPath, json, 'utf8');
     } catch {
-      process.stderr.write(`file=${basename(parsed.outFile)}: FILE_WRITE_ERROR\n`);
+      process.stderr.write(
+        `file=${sanitizeErrorField(basename(parsed.outFile))}: FILE_WRITE_ERROR\n`,
+      );
       process.exit(1);
     }
   } else {

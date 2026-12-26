@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { GroupedRoute } from './types';
 import { useModalFocus } from './useModalFocus';
 
@@ -19,6 +19,10 @@ export interface LinkDetailPopupProps {
   onGoToStep: (stepId: string) => void;
   /** Trigger element to restore keyboard focus to when closing the popup. */
   returnFocusTo?: Element | null | undefined;
+  /** Resolver for locating the replacement element when the trigger was redrawn. */
+  resolveReturnFocus?: (() => Element | null) | undefined;
+  /** Viewer region fallback when the original trigger no longer exists. */
+  fallbackFocusRef?: RefObject<HTMLElement | null> | undefined;
 }
 
 /**
@@ -36,6 +40,8 @@ export function LinkDetailPopup({
   onClose,
   onGoToStep,
   returnFocusTo,
+  resolveReturnFocus,
+  fallbackFocusRef,
 }: LinkDetailPopupProps) {
   const [variant, setVariant] = useState<'fullscreen' | 'modal'>('modal');
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -49,7 +55,13 @@ export function LinkDetailPopup({
     return () => mq.removeEventListener('change', apply);
   }, []);
 
-  const { skipReturnFocus } = useModalFocus(dialogRef, onClose, returnFocusTo);
+  const { skipReturnFocus } = useModalFocus(
+    dialogRef,
+    onClose,
+    returnFocusTo,
+    resolveReturnFocus,
+    fallbackFocusRef,
+  );
 
   const isMulti = routes !== undefined && routes.length > 1;
 
