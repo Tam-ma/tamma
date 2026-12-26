@@ -427,10 +427,10 @@ public class DesktopStepContractTests
 
     /// <summary>
     /// Capabilities in <c>server-steps.v1.json</c> that change a built-in flow's reachable steps
-    /// under protocol v2: omitting each one produces a distinct observable behaviour.
+    /// or settle path under protocol v2: omitting each one produces a distinct observable behaviour.
     /// Other declared capabilities (<c>optional_max_turns</c>, <c>reads_stages</c>, <c>for_each</c>,
-    /// <c>calls_and_fill</c>, <c>seats</c>, <c>stage_prompts</c>, <c>settle_choices</c>) are not
-    /// required by these built-in flows on this engine version.
+    /// <c>calls_and_fill</c>, <c>seats</c>, <c>stage_prompts</c>, and <c>settle_choices</c> on flows
+    /// other than <c>desktop-debug</c>) do not change the built-in paths exercised on this engine version.
     /// </summary>
     private static IEnumerable<TestCaseData> MissingRequiredCapabilityCases()
     {
@@ -440,6 +440,8 @@ public class DesktopStepContractTests
             .SetName("Missing_capability__desktop_coding__file_issue");
         yield return new TestCaseData(DesktopDebugPolicy.WorkflowId, BrainCellCapabilities.FileIssue)
             .SetName("Missing_capability__desktop_debug__file_issue");
+        yield return new TestCaseData(DesktopDebugPolicy.WorkflowId, BrainCellCapabilities.SettleChoices)
+            .SetName("Missing_capability__desktop_debug__settle_choices");
     }
 
     private static IEnumerable<TestCaseData> SettleWithoutAnswerCases()
@@ -652,10 +654,31 @@ public class DesktopStepContractTests
     [TestCaseSource(nameof(MissingRequiredCapabilityCases))]
     public async Task Omitting_required_capability_changes_flow_behaviour(string flowId, string omittedCapability)
     {
-        omittedCapability.Should().Be(BrainCellCapabilities.FileIssue);
         var flow = FlowOf(flowId);
         var reducedCaps = flow.Capabilities.Where(c => !string.Equals(c, omittedCapability, StringComparison.Ordinal)).ToList();
         reducedCaps.Count.Should().Be(flow.Capabilities.Count - 1, $"{flowId} contract must declare '{omittedCapability}'");
+
+        if (omittedCapability == BrainCellCapabilities.SettleChoices)
+        {
+            flowId.Should().Be(DesktopDebugPolicy.WorkflowId);
+
+            var teamAt = await ReachTeamSettleAsync(flow, reducedCaps);
+            var teamWait = await FailUntilWaitAsync(teamAt, DesktopDebugPolicy.Settle, new StepReceipt { Status = ReceiptStatus.Failed });
+            teamWait.StageId.Should().Be(DesktopDebugPolicy.Settle,
+                $"without '{omittedCapability}', an exhausted desktop-debug settle stays on settle");
+            teamWait.ReasonCode.Should().Be("step_failed");
+            teamWait.Options.Select(o => o.Id).Should().Equal(new[] { "retry", "abort" });
+
+            var loopAt = await ReachStuckSettleOrchestratorAsync(flow, reducedCaps);
+            var loopWait = await FailUntilWaitAsync(loopAt, DesktopDebugPolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Failed });
+            loopWait.StageId.Should().Be(DesktopDebugPolicy.SettleOrchestrator);
+            loopWait.ReasonCode.Should().Be("step_failed",
+                $"without '{omittedCapability}', an exhausted desktop-debug settle_orchestrator asks step_failed");
+            loopWait.Options.Select(o => o.Id).Should().Equal(new[] { "retry", "abort" });
+            return;
+        }
+
+        omittedCapability.Should().Be(BrainCellCapabilities.FileIssue);
 
         var r = await ReachStuckSettleOrchestratorAsync(flow, reducedCaps);
         r = await NextOkAsync(r, DesktopReviewSettle.OrchestratorStage, new StepReceipt { Status = ReceiptStatus.Succeeded });
@@ -703,6 +726,55 @@ public class DesktopStepContractTests
         var actual = ContractQuestion.Create(wait!.StageId, WireKind(wait.Kind), wait.ReasonCode ?? string.Empty, wait.Options.Select(o => o.Id));
         contractQuestions.Should().Contain(actual,
             $"{flowId}/{settleStage} without a settle answer produced question {actual} which must be in server-steps.v1.json");
+    }
+
+    [Test]
+    public async Task Debug_settle_exhausted_with_settle_choices_leads_to_contracted_questions()
+    {
+        var flow = FlowOf(DesktopDebugPolicy.WorkflowId);
+        flow.Capabilities.Should().Contain(BrainCellCapabilities.SettleChoices);
+        var contractQuestions = flow.Questions!.ToHashSet();
+
+        // Team settle exhausted with failed receipts advances to settle_orchestrator, then asks review_settle_person.
+        var team = await ReachTeamSettleAsync(flow, flow.Capabilities);
+        for (var i = 0; i < 6 && StageOf(team) == DesktopDebugPolicy.Settle; i++)
+            team = await NextOkAsync(team, DesktopDebugPolicy.Settle, new StepReceipt { Status = ReceiptStatus.Failed });
+        StageOf(team).Should().Be(DesktopDebugPolicy.SettleOrchestrator,
+            "with settle_choices, an exhausted desktop-debug settle moves to settle_orchestrator");
+        var teamWait = await FailUntilWaitAsync(team, DesktopDebugPolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Failed });
+        teamWait.StageId.Should().Be(DesktopDebugPolicy.SettleOrchestrator);
+        WireKind(teamWait.Kind).Should().Be("escalation");
+        teamWait.ReasonCode.Should().Be(DesktopReviewSettle.ReasonPerson);
+        teamWait.Options.Select(o => o.Id).Should().Equal(new[]
+        {
+            DesktopReviewSettle.ChoiceAccept,
+            DesktopReviewSettle.ChoiceRevise,
+            DesktopReviewSettle.ChoiceEscalate,
+        });
+        var teamQuestion = ContractQuestion.Create(
+            teamWait.StageId, WireKind(teamWait.Kind), teamWait.ReasonCode ?? string.Empty, teamWait.Options.Select(o => o.Id));
+        contractQuestions.Should().Contain(teamQuestion,
+            $"desktop-debug exhausted team settle question {teamQuestion} must be in server-steps.v1.json");
+
+        // Loop settle_orchestrator exhausted with failed receipts asks the stuck question.
+        var loop = await ReachStuckSettleOrchestratorAsync(flow, flow.Capabilities);
+        var loopWait = await FailUntilWaitAsync(loop, DesktopDebugPolicy.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Failed });
+        loopWait.StageId.Should().Be(DesktopDebugPolicy.SettleOrchestrator);
+        WireKind(loopWait.Kind).Should().Be("escalation");
+        loopWait.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+        loopWait.Options.Select(o => o.Id).Should().Equal(new[]
+        {
+            DesktopLoopSettle.ChoiceRetry,
+            DesktopLoopSettle.ChoiceTechDebt,
+            DesktopLoopSettle.ChoiceTechDebtFixNext,
+            DesktopLoopSettle.ChoiceKnownIssue,
+            DesktopLoopSettle.ChoiceKnownIssueFixNext,
+            DesktopLoopSettle.ChoiceAbort,
+        });
+        var loopQuestion = ContractQuestion.Create(
+            loopWait.StageId, WireKind(loopWait.Kind), loopWait.ReasonCode ?? string.Empty, loopWait.Options.Select(o => o.Id));
+        contractQuestions.Should().Contain(loopQuestion,
+            $"desktop-debug exhausted loop settle question {loopQuestion} must be in server-steps.v1.json");
     }
 
     [TestCaseSource(nameof(FlowCoverageCases))]
@@ -1583,10 +1655,17 @@ public class DesktopStepContractTests
             }
         }
 
+        // Clients without settle_choices receive step_failed / evidence_missing / same_result_after_answer
+        // waits on settle and settle_orchestrator; clients with settle_choices advance via SettleWithoutAnAnswer.
+        var withoutSettleChoices = stageId is DesktopDebugPolicy.Settle or DesktopDebugPolicy.SettleOrchestrator
+            && reasonCode is "step_failed" or "evidence_missing" or "same_result_after_answer";
+        var caps = withoutSettleChoices
+            ? flow.Capabilities.Where(c => !string.Equals(c, BrainCellCapabilities.SettleChoices, StringComparison.Ordinal)).ToList()
+            : flow.Capabilities;
         var at = stageId switch
         {
-            DesktopDebugPolicy.Settle => await ReachTeamSettleAsync(flow),
-            DesktopDebugPolicy.SettleOrchestrator => await ReachStuckSettleOrchestratorAsync(flow, flow.Capabilities),
+            DesktopDebugPolicy.Settle => await ReachTeamSettleAsync(flow, caps),
+            DesktopDebugPolicy.SettleOrchestrator => await ReachStuckSettleOrchestratorAsync(flow, caps),
             _ => await ReachDebugAsync(flow, stageId),
         };
         var emptyDocReceipt = new StepReceipt
@@ -1622,6 +1701,7 @@ public class DesktopStepContractTests
         var hasAcceptance = BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.Acceptance);
         var hasApprovalChanges = BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.ApprovalChanges);
         var hasRedTestsEdited = BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.RedTestsEdited);
+        var hasSettleChoices = BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.SettleChoices);
         var issueJson = BrainCellWire.Serialize(new IssueContext { Title = "Question probe" });
         var stages = DiscoverEngineExecuteStages(flowId, capabilities, protocolVersion);
         var filing = SampleFiling();
@@ -1972,6 +2052,46 @@ public class DesktopStepContractTests
                     Record(settled.Stage, settled.PendingWait);
                 }
 
+                if (hasSettleChoices)
+                {
+                    var withSettleChoices = init with { SettleChoices = true };
+                    foreach (var extraUsed in new[] { 0, DesktopReviewSettle.ExtraRounds })
+                    {
+                        var team = DesktopReviewSettle.Begin(
+                            1, DesktopDebugPolicy.RootCauseReview, DesktopReviewSettle.Team,
+                            new List<SettleIssue> { new("r1", "minor", "style") }, 1, extraUsed, new string('a', 64));
+                        var atOrc = DesktopDebugPolicy.Advance(
+                            withSettleChoices with
+                            {
+                                Stage = DesktopDebugPolicy.Settle,
+                                Settle = team,
+                                Attempts = new Dictionary<string, int> { [DesktopDebugPolicy.Settle] = withSettleChoices.RetryLimit },
+                            },
+                            WaitForDesktopStepActivity.OutcomeFailed, null);
+                        Record(atOrc.Stage, atOrc.PendingWait);
+                        var person = DesktopDebugPolicy.Advance(
+                            atOrc with { Attempts = new Dictionary<string, int> { [DesktopDebugPolicy.SettleOrchestrator] = withSettleChoices.RetryLimit } },
+                            WaitForDesktopStepActivity.OutcomeFailed, null);
+                        Record(person.Stage, person.PendingWait);
+                    }
+
+                    foreach (var trigger in new[] { DesktopReviewProgress.StuckReason, DesktopReviewProgress.RoundCapReason })
+                    {
+                        var settle = DesktopReviewSettle.Begin(
+                            1, DesktopDebugPolicy.Review, DesktopReviewSettle.Orchestrator,
+                            new List<SettleIssue> { new("f1", "major", "correctness") }, 1, 0, null) with { Trigger = trigger };
+                        var settled = DesktopDebugPolicy.Advance(
+                            withSettleChoices with
+                            {
+                                Stage = DesktopDebugPolicy.SettleOrchestrator,
+                                Settle = settle,
+                                Attempts = new Dictionary<string, int> { [DesktopDebugPolicy.SettleOrchestrator] = withSettleChoices.RetryLimit },
+                            },
+                            WaitForDesktopStepActivity.OutcomeFailed, null);
+                        Record(settled.Stage, settled.PendingWait);
+                    }
+                }
+
                 if (hasFileIssue)
                 {
                     var fi = DesktopDebugPolicy.Advance(
@@ -2264,9 +2384,10 @@ public class DesktopStepContractTests
         throw new InvalidOperationException($"Unknown desktop-coding stage '{target}'.");
     }
 
-    private async Task<InternalCellDirectiveResponse> ReachDebugAsync(ContractFlow flow, string target, string? protocol = null)
+    private async Task<InternalCellDirectiveResponse> ReachDebugAsync(
+        ContractFlow flow, string target, string? protocol = null, IReadOnlyList<string>? capabilitiesOverride = null)
     {
-        var r = await StartAsync(flow, protocol: protocol);
+        var r = await StartAsync(flow, protocol: protocol, capabilitiesOverride: capabilitiesOverride);
         if (target == DesktopDebugPolicy.Intake) return r;
 
         r = await NextOkAsync(r, DesktopDebugPolicy.Intake, ReportFor(flow, DesktopDebugPolicy.Intake));
@@ -2335,7 +2456,8 @@ public class DesktopStepContractTests
         throw new InvalidOperationException("Settle did not reach an AwaitHuman wait.");
     }
 
-    private async Task<InternalCellDirectiveResponse> ReachTeamSettleAsync(ContractFlow flow)
+    private async Task<InternalCellDirectiveResponse> ReachTeamSettleAsync(
+        ContractFlow flow, IReadOnlyList<string>? capabilitiesOverride = null)
     {
         if (flow.Flow == DesktopCodingPolicy.WorkflowId)
         {
@@ -2344,7 +2466,7 @@ public class DesktopStepContractTests
         }
         if (flow.Flow == DesktopDebugPolicy.WorkflowId)
         {
-            var r = await ReachDebugAsync(flow, DesktopDebugPolicy.Hypothesize);
+            var r = await ReachDebugAsync(flow, DesktopDebugPolicy.Hypothesize, capabilitiesOverride: capabilitiesOverride);
             for (var round = 1; round <= DesktopDebugPolicy.DefaultMaxRounds; round++)
             {
                 r = await NextOkAsync(r, DesktopDebugPolicy.Hypothesize, ReportFor(flow, DesktopDebugPolicy.Hypothesize));
