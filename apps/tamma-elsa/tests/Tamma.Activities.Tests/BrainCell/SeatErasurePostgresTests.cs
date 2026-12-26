@@ -3848,7 +3848,7 @@ public class SeatErasurePostgresTests
                 {
                     var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
                     var existingChild = (await instStore.FindManyAsync(
-                        new WorkflowInstanceFilter { ParentWorkflowInstanceId = fanRoot.ElsaInstanceId }, default)).Single();
+                        new WorkflowInstanceFilter { ParentWorkflowInstanceIds = new[] { fanRoot.ElsaInstanceId } }, default)).Single();
                     spawnedChildId = existingChild.Id;
                     existingChild.SubStatus = WorkflowSubStatus.Pending;
                     existingChild.WorkflowState.SubStatus = WorkflowSubStatus.Pending;

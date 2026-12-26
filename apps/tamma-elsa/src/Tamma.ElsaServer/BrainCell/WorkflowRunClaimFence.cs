@@ -100,7 +100,7 @@ public interface IRunClaimFence
     Task EnsureSchemaAsync(CancellationToken ct = default);
 
     /// <summary>Waits until startup schema initialization has completed.</summary>
-    Task WaitUntilReadyAsync(CancellationToken ct = default);
+    Task WaitUntilReadyAsync(CancellationToken ct = default) => Task.CompletedTask;
     Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct);
     Task<BookmarkClaimResult> TryClaimBookmarkAsync(
         string instanceId,

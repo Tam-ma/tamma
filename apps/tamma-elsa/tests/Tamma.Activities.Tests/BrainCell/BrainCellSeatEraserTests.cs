@@ -1815,7 +1815,7 @@ public class BrainCellSeatEraserTests
         using (var scope = _provider.CreateScope())
         {
             var allChildren = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
-                .FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceId = root.ElsaInstanceId }, default)).ToList();
+                .FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceIds = new[] { root.ElsaInstanceId } }, default)).ToList();
             allChildren.Should().HaveCount(2, "retry must adopt existing children and never create duplicate sets");
             allChildren.Select(c => c.Id).Should().BeEquivalentTo(children.Select(c => c.ElsaInstanceId));
         }

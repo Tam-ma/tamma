@@ -5770,6 +5770,7 @@ public class BrainCellResumeAfterKillTests
         public bool IsReady => Ready;
         public string? FailureReason => Ready ? null : "claim_fence_failed";
         public Task EnsureSchemaAsync(CancellationToken ct = default) => _inner.EnsureSchemaAsync(ct);
+        public Task WaitUntilReadyAsync(CancellationToken ct = default) => _inner.WaitUntilReadyAsync(ct);
         public Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct) => _inner.AcquireAsync(instanceId, createIfMissing, ct);
         public Task<BookmarkClaimResult> TryClaimBookmarkAsync(string instanceId, long generation, string bookmarkId, string inputJson, bool allowUnclaimedRecovery, Func<CancellationToken, Task<bool>>? deleteBookmarkFallback, CancellationToken ct)
             => _inner.TryClaimBookmarkAsync(instanceId, generation, bookmarkId, inputJson, allowUnclaimedRecovery, deleteBookmarkFallback, ct);
@@ -9319,6 +9320,7 @@ public class BrainCellResumeAfterKillTests
         public bool IsReady => _inner.IsReady;
         public string? FailureReason => _inner.FailureReason;
         public Task EnsureSchemaAsync(CancellationToken ct = default) => _inner.EnsureSchemaAsync(ct);
+        public Task WaitUntilReadyAsync(CancellationToken ct = default) => _inner.WaitUntilReadyAsync(ct);
         public Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
             => _inner.AcquireAsync(instanceId, createIfMissing, ct);
         public Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct)

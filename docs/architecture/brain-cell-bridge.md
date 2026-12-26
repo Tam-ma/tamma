@@ -681,9 +681,17 @@ not a failed step. A `succeeded` receipt for a `review` stage of `desktop-debug`
 or `desktop-subtask` that leaves out `review_approved` is a failed step. Only these coded flows read the
 stage id: in a store (catalog) flow a stage named `review` needs `review_approved` only when its `kind`
 is `review_vote` or its `proof_kind` is `review_approved` (`CatalogFlowPolicy`). Which checks each stage must report, and which must have run, is in
-`DesktopDebugPolicy.RequiredChecks`. A receipt missing any of it is sent back as a revision with
+`DesktopDebugPolicy.RequiredChecks`. For checks listed in `DesktopDebugPolicy.MustRunAllowingNotApplicable`
+(`fix`/`logging`), `desktop-debug` also accepts `not_applicable` when `commands` ≥ 1 (with `0` commands it
+reports `commands:logging`; `unavailable` and all other must-run checks stay refused, and the SaaS `debugging`
+fix run keeps `DebugChecklist.FixMustRun` strict). A receipt missing any of it is sent back as a revision with
 the missing codes in the next brief; after 3 tries the run escalates with `evidence_missing`.
 Answers to `desktop-debug` waits stay on the computer, like requirements and triage.
+When a client declares `settle_choices` at start (inherited by spawned children), a `desktop-debug` settle
+step without a usable settle answer advances from `settle` to `settle_orchestrator` and then to the person's
+wait (`review_settle_person`, or `stuck` / `round_cap_reached` for a loop settle); when `settle_choices` is
+declared without `marked_answers`, those waits are person-only. Without `settle_choices`, runs keep the
+existing settle retry behaviour.
 
 `desktop-coding` also finishes with a body: `body.coding` carries `tests_written`,
 `red_tests_failed`, `red_rewrites`, `red_tests_changed`, `debug_rounds`, every checklist item's

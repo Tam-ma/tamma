@@ -202,6 +202,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropClientDeclaredCapabilities = "Tamma:BrainCell:ClientDeclaredCapabilities";
     /// <summary>Set when the client declared <see cref="BrainCellCapabilities.MarkedAnswers"/>.</summary>
     public const string PropMarkedAnswers = "Tamma:BrainCell:MarkedAnswers";
+
+    /// <summary>Set when the client declared <see cref="BrainCellCapabilities.SettleChoices"/>.</summary>
+    public const string PropSettleChoices = "Tamma:BrainCell:SettleChoices";
     /// <summary>Set on runs started with #910 rules: automatic retries keep counts and same-result rules apply across all coded flows. Absent on old runs; <c>"false"</c> on children of old parents.</summary>
     public const string PropKeepCountsOnAutoRetry = DesktopStepMailbox.KeepCountsOnAutoRetryProperty;
     /// <summary>Set to <c>"true"</c> at start when the client declared <see cref="BrainCellCapabilities.TemporaryErrorRetry"/> on an engine-27 cell; inherited across the whole tree and never enabled retroactively on existing runs.</summary>
@@ -479,11 +482,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private async Task<BrainCellResult<InternalCellDirectiveResponse>> WithInstanceLockAndCancelEscalationAsync(
         string instanceId, bool answerAsFinishedConflict, CancellationToken ct,
-        Func<CancellationToken, Task<BrainCellResult<InternalCellDirectiveResponse>>> action)
+        Func<CancellationToken, Task<BrainCellResult<InternalCellDirectiveResponse>>> action,
+        int erasedStatus = 404,
+        string erasedError = "unknown_instance")
     {
         try
         {
-            return await WithInstanceLockResultAsync(instanceId, ct, action).ConfigureAwait(false);
+            return await WithInstanceLockResultAsync(instanceId, ct, action, erasedStatus, erasedError).ConfigureAwait(false);
         }
         catch (StoredClaimBlockedByCancelException ex)
         {
@@ -511,7 +516,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         : await RespondAsync(client, fresh, lockCt).ConfigureAwait(false);
                 }
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
-            }).ConfigureAwait(false);
+            }, erasedStatus, erasedError).ConfigureAwait(false);
         }
         catch (CancelSubtreeFailedException ex)
         {
@@ -915,6 +920,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 properties[PropClientDeclaredCapabilities] = "true";
             if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.MarkedAnswers))
                 properties[PropMarkedAnswers] = "true";
+            if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.SettleChoices))
+                properties[PropSettleChoices] = "true";
             var tempRetryEligible = BrainCellProtocolVersion.IsAtLeastV2(protocolVersion)
                 && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.TemporaryErrorRetry);
             if (tempRetryEligible)
@@ -4149,6 +4156,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         DesktopStepMailbox.FlowIdProperty,
         DesktopStepMailbox.FlowVersionProperty,
         PropMarkedAnswers,
+        PropSettleChoices,
         PropKeepCountsOnAutoRetry,
         PropTemporaryErrorRetryEligible,
         PropApprovalChanges,
@@ -4415,6 +4423,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             throw new InvalidOperationException($"the flow starts {definitionId} but does not list it in requires.flows");
         var childFlow = new Dictionary<string, object> { [DesktopStepMailbox.FlowIdProperty] = definitionId };
         if (PropString(parentState, PropMarkedAnswers) is { } marked) childFlow[PropMarkedAnswers] = marked;
+        if (PropString(parentState, PropSettleChoices) is { } settleChoices) childFlow[PropSettleChoices] = settleChoices;
         // Parent and child always agree on one saved #910 rule: an old parent (missing property) explicitly marks its child "false".
         childFlow[PropKeepCountsOnAutoRetry] = PropString(parentState, PropKeepCountsOnAutoRetry) == "true" ? "true" : "false";
         var parentTempRetry = IsTempRetryEligible(parentState);

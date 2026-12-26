@@ -2968,6 +2968,12 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string ApprovalChanges = "approval_changes";
 
+    /// <summary>
+    /// The person can answer every choice on <c>review_settle_person</c>, <c>stuck</c>, and
+    /// <c>round_cap_reached</c>. Without it, runs keep the existing settle behaviour.
+    /// </summary>
+    public const string SettleChoices = "settle_choices";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }
