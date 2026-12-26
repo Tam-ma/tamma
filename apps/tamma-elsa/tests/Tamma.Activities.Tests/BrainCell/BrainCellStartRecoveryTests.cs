@@ -811,17 +811,13 @@ public class BrainCellStartRecoveryTests
         var rtFactory = efSp.GetRequiredService<IDbContextFactory<RuntimeElsaDbContext>>();
         var agentsFactory = efSp.GetRequiredService<IDbContextFactory<AgentsDbContext>>();
 
-        var wrapperServices = new ServiceCollection();
-        wrapperServices.AddSingleton(mgmtFactory);
-        wrapperServices.AddSingleton(rtFactory);
-        wrapperServices.AddSingleton(agentsFactory);
-        wrapperServices.AddSingleton(seeder);
-        wrapperServices.AddSingleton(cell.Services.GetRequiredService<Tamma.ElsaServer.WorkflowSeedReadiness>());
-        wrapperServices.AddSingleton(cell.Services.GetRequiredService<BrainCellOptions>());
-        wrapperServices.AddSingleton(cell.Services.GetRequiredService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>());
-        wrapperServices.AddSingleton(cell.Services.GetRequiredService<IServiceScopeFactory>());
-        wrapperServices.AddLogging();
-        await using var migrateSp = wrapperServices.BuildServiceProvider();
+        var migrateSp = new OverrideServiceProvider(cell.Services, new Dictionary<Type, object>
+        {
+            [typeof(IDbContextFactory<ManagementElsaDbContext>)] = mgmtFactory,
+            [typeof(IDbContextFactory<RuntimeElsaDbContext>)] = rtFactory,
+            [typeof(IDbContextFactory<AgentsDbContext>)] = agentsFactory,
+            [typeof(Tamma.ElsaServer.WorkflowSeeder)] = seeder,
+        });
 
         // Metadata-verifying migrator calls CreateDbContextAsync on the real production factories and
         // verifies every expected 3.11.3 migration ID is genuinely present in db.Database.GetMigrations().
@@ -870,21 +866,27 @@ public class BrainCellStartRecoveryTests
             emptyReadiness,
             flowStore: reader);
 
-        var offlineServices = new ServiceCollection();
-        offlineServices.AddSingleton(mgmtFactory);
-        offlineServices.AddSingleton(rtFactory);
-        offlineServices.AddSingleton(agentsFactory);
-        offlineServices.AddSingleton(offlineSeeder);
-        offlineServices.AddSingleton(emptyReadiness);
-        offlineServices.AddSingleton(cell.Services.GetRequiredService<BrainCellOptions>());
-        offlineServices.AddSingleton(emptyState);
-        offlineServices.AddSingleton(cell.Services.GetRequiredService<IServiceScopeFactory>());
-        offlineServices.AddLogging();
-        await using var offlineSp = offlineServices.BuildServiceProvider();
+        var offlineSp = new OverrideServiceProvider(cell.Services, new Dictionary<Type, object>
+        {
+            [typeof(IDbContextFactory<ManagementElsaDbContext>)] = mgmtFactory,
+            [typeof(IDbContextFactory<RuntimeElsaDbContext>)] = rtFactory,
+            [typeof(IDbContextFactory<AgentsDbContext>)] = agentsFactory,
+            [typeof(Tamma.ElsaServer.WorkflowSeeder)] = offlineSeeder,
+            [typeof(Tamma.ElsaServer.WorkflowSeedReadiness)] = emptyReadiness,
+            [typeof(Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState)] = emptyState,
+        });
 
         var failAct = () => TammaMigrateOnlyRunner.RunAsync(offlineSp, new MetadataVerifyingMigrator(), default);
         await failAct.Should().ThrowAsync<InvalidOperationException>();
         remoteCalled.Should().BeFalse("TAMMA_MIGRATE_ONLY must never contact the remote flow relay");
+    }
+
+    private sealed class OverrideServiceProvider(
+        IServiceProvider fallback,
+        IReadOnlyDictionary<Type, object> overrides) : IServiceProvider
+    {
+        public object? GetService(Type serviceType)
+            => overrides.TryGetValue(serviceType, out var value) ? value : fallback.GetService(serviceType);
     }
 
     private sealed class MetadataVerifyingMigrator : IMigrateOnlyDatabaseMigrator

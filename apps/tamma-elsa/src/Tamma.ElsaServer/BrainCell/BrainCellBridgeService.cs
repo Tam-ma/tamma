@@ -2737,28 +2737,26 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         throw new AmbiguousRunException("sub-flow child identity mismatch");
                     }
 
-                    if (IsProvenUnstartedFirstSnapshot(existing))
+                    var rawDirective = Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty);
+                    var hasRawDirective = rawDirective is not null
+                        && !string.IsNullOrEmpty(DesktopStepMailbox.ExtractString(rawDirective));
+                    if (hasRawDirective && DesktopStepMailbox.Read(rawDirective) is null)
                     {
-                        var storedBookmarks = await _bookmarks.FindManyAsync(
-                            new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
-                        if (!storedBookmarks.Any())
-                        {
-                            await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
-                            _ambiguousRuns?.Clear(childId);
-                            existing = null;
-                        }
-                        else
-                        {
-                            _ambiguousRuns?.Record(childId);
-                            throw new AmbiguousRunException("sub-flow child has unexpected stored bookmarks");
-                        }
-                    }
-                    else if (DesktopStepMailbox.Read(Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty)) is null)
-                    {
-                        // Missing or unreadable directive on an instance whose last saved state is NOT
-                        // a proven initial snapshot: keep it and its bookmarks untouched and return 409.
+                        // Present but corrupt/unreadable directive: keep the child and its bookmarks
+                        // untouched and surface 409 run_ambiguous instead of deleting or overwriting.
                         _ambiguousRuns?.Record(childId);
-                        throw new AmbiguousRunException($"sub-flow child has missing or unreadable directive (Status={existing.Status}, SubStatus={existing.SubStatus})");
+                        throw new AmbiguousRunException($"sub-flow child has unreadable directive (Status={existing.Status}, SubStatus={existing.SubStatus})");
+                    }
+                    if (!hasRawDirective)
+                    {
+                        // Child identity matched this parent/run and it never reached a first step
+                        // (either a pre-activity Pending snapshot or a half-started child with no
+                        // directive yet): clear any stray bookmarks/row and start it afresh under
+                        // the same deterministic childId.
+                        await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
+                        await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
+                        _ambiguousRuns?.Clear(childId);
+                        existing = null;
                     }
                 }
                 if (existing is null)

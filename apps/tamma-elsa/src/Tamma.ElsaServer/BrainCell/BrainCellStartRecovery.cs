@@ -109,7 +109,7 @@ public sealed class TammaWorkflowStartPersistence : IWorkflowStartPersistence
         "ruleBump", "version",
         "maxRetries", "MaxContextSize", "round", "revisionNumber",
         "taskIndex", "questionCount", "decisionExpiryMinutes", "ambiguityScore",
-        "enableTools", "producerEnableTools", "draft",
+        "enableTools", "draft",
         "closeIssue", "closeAssociatedIssue", "callerRetestsSync",
         "skipContextGathering", "skipRelease", "canRevise", "reTest", "requestAnswers",
         "requireDevApproval", "requireStagingApproval", "requireProdApproval",
