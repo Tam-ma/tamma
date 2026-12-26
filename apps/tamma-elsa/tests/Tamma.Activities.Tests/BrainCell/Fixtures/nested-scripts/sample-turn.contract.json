@@ -1,0 +1,12 @@
+{
+ "inputs": [],
+ "outputs": [
+  {
+   "name": "status",
+   "meaning": "How it ended.",
+   "codes": [
+    "finished"
+   ]
+  }
+ ]
+}

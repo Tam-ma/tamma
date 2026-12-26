@@ -1,0 +1,136 @@
+{
+ "workflow_id": "sample-main",
+ "max_steps": 60,
+ "loops": {
+  "person": {},
+  "part_again": {
+   "max": 10
+  }
+ },
+ "outcomes": {
+  "written": "complete"
+ },
+ "stages": [
+  {
+   "stage_id": "prepare",
+   "title": "Get ready",
+   "role": "developer",
+   "kind": "work",
+   "max_retries": 0,
+   "brief": "Made-up step \"Get ready\".",
+   "routes": {
+    "pass": "next",
+    "failed": {
+     "ask": {
+      "timeout": "none",
+      "reason": "step_failed",
+      "choices": {
+       "retry": {
+        "goto": "prepare",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    }
+   }
+  },
+  {
+   "stage_id": "ask_part",
+   "title": "Ask what is open",
+   "role": "orchestrator",
+   "kind": "work",
+   "sub_flow": {
+    "workflow_id": "sample-part",
+    "version": "1.0.0",
+    "inputs": {}
+   },
+   "routes": {
+    "answered": {
+     "goto": "write"
+    },
+    "nothing_open": {
+     "goto": "write"
+    },
+    "completed": "halt",
+    "escalated": {
+     "ask": {
+      "timeout": "none",
+      "reason": "child_not_completed",
+      "choices": {
+       "again": {
+        "goto": "ask_part",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    },
+    "halted": "halt",
+    "failed": {
+     "ask": {
+      "timeout": "none",
+      "reason": "step_failed",
+      "choices": {
+       "again": {
+        "goto": "ask_part",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    }
+   }
+  },
+  {
+   "stage_id": "write",
+   "title": "Write the result",
+   "role": "developer",
+   "kind": "work",
+   "max_retries": 0,
+   "brief": "Made-up step \"Write the result\".",
+   "result": [
+    "done",
+    "again"
+   ],
+   "routes": {
+    "done": {
+     "end": "written"
+    },
+    "again": {
+     "goto": "ask_part",
+     "loop": "part_again",
+     "else": {
+      "ask": {
+       "timeout": "none",
+       "reason": "many_rounds",
+       "choices": {
+        "go_on": {
+         "goto": "ask_part",
+         "loop": "person",
+         "reset": [
+          "part_again"
+         ]
+        },
+        "stop": "halt"
+       }
+      }
+     }
+    },
+    "failed": {
+     "ask": {
+      "timeout": "none",
+      "reason": "step_failed",
+      "choices": {
+       "retry": {
+        "goto": "write",
+        "loop": "person"
+       },
+       "stop": "halt"
+      }
+     }
+    }
+   }
+  }
+ ]
+}
