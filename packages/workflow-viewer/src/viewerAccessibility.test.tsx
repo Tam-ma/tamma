@@ -762,6 +762,8 @@ describe('The map and its data stay together', () => {
     Object.defineProperties(HTMLElement.prototype, {
       clientWidth: { configurable: true, get: () => size.width },
       clientHeight: { configurable: true, get: () => size.height },
+      offsetWidth: { configurable: true, get: () => size.width },
+      offsetHeight: { configurable: true, get: () => size.height },
     });
     const tell = (cb: ResizeObserverCallback, target: Element): void =>
       cb([{ target, contentRect: { ...size, x: 0, y: 0, top: 0, left: 0, right: size.width, bottom: size.height } } as ResizeObserverEntry], {} as ResizeObserver);
@@ -790,6 +792,7 @@ describe('The map and its data stay together', () => {
         // The values of Element.prototype are used again.
         delete (HTMLElement.prototype as Partial<HTMLElement>).clientWidth;
         delete (HTMLElement.prototype as Partial<HTMLElement>).clientHeight;
+        Object.defineProperties(HTMLElement.prototype, { offsetWidth: { configurable: true, get: () => 210 }, offsetHeight: { configurable: true, get: () => 76 } });
       },
     };
   }
@@ -834,6 +837,39 @@ describe('The map and its data stay together', () => {
       fireEvent.scroll(scroller);
       screenSize.to(500, 700);
       expect(middle()).toBeCloseTo(50, 0);
+      // And again, without moving in between: the place is still the reader's.
+      screenSize.to(600, 400);
+      expect(middle()).toBeCloseTo(100, 0);
+      // Only the height changes: the same point stays in the middle.
+      scroller.scrollTop = 120;
+      fireEvent.scroll(scroller);
+      screenSize.to(600, 200);
+      expect(scroller.scrollTop).toBeCloseTo(220, 0);
+    } finally {
+      screenSize.restore();
+    }
+  });
+
+  it('WorkflowViewer: a reader who moved keeps the place through two size changes', async () => {
+    const screenSize = resizable();
+    try {
+      render(<WorkflowViewer metadata={[makeTestWorkflow({ id: 'moved' })]} />);
+      await screen.findByRole('button', { name: /^Alpha/ });
+      const view = (): number[] => /translate\(([-\d.]+)px, ?([-\d.]+)px\) scale\(([\d.]+)\)/.exec(document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform)!.slice(1).map(Number);
+      const middle = (width: number, height: number): number[] => {
+        const [x, y, zoom] = view();
+        return [Math.round((width / 2 - x!) / zoom!), Math.round((height / 2 - y!) / zoom!)];
+      };
+      const opened = view();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Whole flow' }));
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(view()).not.toEqual(opened);
+      const before = middle(844, 390);
+      screenSize.to(900, 700);
+      screenSize.to(500, 600);
+      expect(middle(500, 600)).toEqual(before);
     } finally {
       screenSize.restore();
     }

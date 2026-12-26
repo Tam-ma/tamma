@@ -36,6 +36,7 @@ export function WorkflowNodeView({ data, selected }: NodeProps<WorkflowFlowNode>
         <button type="button" className="twv-node-head nopan" disabled={data.opens !== true} aria-label={data.opens === true ? `${node.name} (open this part)` : node.name}>
           <span className="twv-pill-label" dir="auto">{text}</span>
         </button>
+        <RouteMarkers box={box} names={data.names} onOpen={data.onOpenRoute} />
         <Handle type="source" position={Position.Bottom} className="twv-handle" isConnectable={false} />
       </div>
     );

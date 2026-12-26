@@ -1,18 +1,19 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { findWorkflow, trailTo } from './oneLevel';
+import { useEffect, useRef } from 'react';
+import { findWorkflow } from './oneLevel';
 import type { WorkflowMetadata } from './types';
 
 export interface FlowPathProps {
   workflows: readonly WorkflowMetadata[];
   workflow: WorkflowMetadata;
+  trail: readonly string[];
   onOpen: ((workflowId: string) => void) | undefined;
+  canOpen: (workflowId: string) => boolean;
   /** Gets the focus when a flow at the top is opened, which has no path. */
   top: React.RefObject<HTMLElement | null>;
 }
 
 /** The way back: the flows this map was opened from. Nothing for a flow at the top. */
-export function FlowPath({ workflows, workflow, onOpen, top }: FlowPathProps) {
-  const trail = useMemo(() => trailTo(workflows, workflow.id), [workflows, workflow.id]);
+export function FlowPath({ workflows, workflow, trail, onOpen, canOpen, top }: FlowPathProps) {
   const here = useRef<HTMLSpanElement>(null);
   const shown = useRef(workflow.id);
   // The box or marker that opened this map goes away; the keyboard goes on from the path, or from the map itself at the top.
@@ -32,7 +33,7 @@ export function FlowPath({ workflows, workflow, onOpen, top }: FlowPathProps) {
             <li key={id}>
               {id === workflow.id ? (
                 <span ref={here} tabIndex={-1} aria-current="page" dir="auto">{name}</span>
-              ) : onOpen !== undefined ? (
+              ) : onOpen !== undefined && canOpen(id) ? (
                 <button type="button" dir="auto" onClick={() => onOpen(id)}>{name}</button>
               ) : (
                 <span dir="auto">{name}</span>

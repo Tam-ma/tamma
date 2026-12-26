@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { WorkflowViewer, type WorkflowDataset, type WorkflowMetadata } from '@tamma/workflow-viewer';
 import { pageRoute } from '../public-pages';
 
@@ -24,6 +24,12 @@ function loadDataset(): Promise<WorkflowDataset> {
     });
   }
   return datasetCache;
+}
+
+/** The way the reader came to a flow, kept in the browser history so that Back and Forward keep it too. */
+export function flowTrailOf(state: unknown): string[] | undefined {
+  const trail = (state as { flowTrail?: unknown } | null)?.flowTrail;
+  return Array.isArray(trail) && trail.every((id) => typeof id === 'string') ? trail : undefined;
 }
 
 /** The wiki route of a dataset workflow (every published workflow has its own page). */
@@ -56,6 +62,7 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
   const [failed, setFailed] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { state } = useLocation();
 
   useEffect(() => {
     let active = true;
@@ -83,14 +90,14 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
           else params.delete('step');
           return params;
         },
-        { replace: true },
+        { replace: true, state },
       );
     },
-    [setSearchParams],
+    [setSearchParams, state],
   );
 
   const handleNavigate = useCallback(
-    (targetWorkflowId: string, targetStep?: string) => {
+    (targetWorkflowId: string, targetStep?: string, trail?: string[]) => {
       if (!dataset) return;
       const target = dataset.workflows.find(
         (w) => w.id === targetWorkflowId || w.inventoryId === targetWorkflowId,
@@ -98,7 +105,7 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
       const route = target && workflowRoute(target);
       if (!route) return;
       const search = targetStep ? `?step=${encodeURIComponent(targetStep)}` : '';
-      navigate(route + search);
+      navigate(route + search, { state: { flowTrail: trail } });
     },
     [dataset, navigate],
   );
@@ -136,6 +143,7 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
           stepId={stepId}
           onStepChange={handleStepChange}
           onNavigate={handleNavigate}
+          trail={flowTrailOf(state)}
           subWorkflowHref={subWorkflowHref}
           fill
         />

@@ -27,7 +27,8 @@ import { WorkflowNodeView, type WorkflowFlowNode } from './nodes';
 import { BackLegend } from './BackLegend';
 import { FlowPath } from './FlowPath';
 import { FailureSwitch } from './FailureSwitch';
-import { findWorkflow, isEnd, oneLevel, targetOf } from './oneLevel';
+import { isEnd } from './oneLevel';
+import { useFlowPath } from './useFlowPath';
 import { NodeDetailPanel } from './NodeDetailPanel';
 import { LinkDetailPopup } from './LinkDetailPopup';
 import { kindOf, KIND_ORDER, KIND_DESCRIPTORS } from './kinds';
@@ -55,7 +56,12 @@ export interface WorkflowViewerProps {
    * Called when the user navigates to another workflow (sub-workflow link or
    * legend). The host updates `workflowId` (and URL `?workflow=…`).
    */
-  onNavigate?: (workflowId: string, stepId?: string) => void;
+  onNavigate?: (workflowId: string, stepId?: string, trail?: string[]) => void;
+  /**
+   * The flows the reader came through, from the top to this one, as `onNavigate` gave them. A page
+   * that keeps them in its history (router state) gets the same path back with Back and Forward.
+   */
+  trail?: readonly string[] | undefined;
   /** Diagram height (CSS value). Defaults to 600px. */
   /** Address of a flow's own page; undefined for a flow without one, whose box then opens the details. */
   subWorkflowHref?: (workflowId: string) => string | undefined;
@@ -90,19 +96,13 @@ function findByAttr(root: Element | null, attr: string, expected: string): Eleme
   return null;
 }
 
-function normalizeDataset(
-  metadata: WorkflowDataset | WorkflowMetadata[],
-): WorkflowMetadata[] {
-  if (Array.isArray(metadata)) return metadata;
-  return metadata.workflows ?? [];
-}
-
 function InnerViewer({
   metadata,
   workflowId,
   stepId,
   onStepChange,
   onNavigate,
+  trail,
   subWorkflowHref,
   height = 600,
   fill = false,
@@ -110,21 +110,8 @@ function InnerViewer({
   onFailureRoutesChange,
   theme = 'dark',
 }: WorkflowViewerProps) {
-  const workflows = useMemo(() => normalizeDataset(metadata), [metadata]);
-
   // One level only: what this flow opens is a box on its map, never more.
-  const workflow = useMemo<WorkflowMetadata | undefined>(() => {
-    const found = findWorkflow(workflows, workflowId) ?? workflows[0];
-    return found !== undefined ? oneLevel(workflows, found) : undefined;
-  }, [workflows, workflowId]);
-  /** The flow that a click on this step or marker opens, when the page can go there. */
-  const opens = useCallback(
-    (node: WorkflowNode): string | undefined => {
-      const id = node.goTo ?? (node.stepCount !== undefined ? targetOf(workflows, node)?.id : undefined);
-      return id !== undefined && onNavigate !== undefined && (subWorkflowHref === undefined || subWorkflowHref(id) !== undefined) ? id : undefined;
-    },
-    [workflows, onNavigate, subWorkflowHref],
-  );
+  const { workflows, workflow, trail: path, go, canOpen, opens } = useFlowPath({ metadata, workflowId, trail, onNavigate, subWorkflowHref });
 
   const [ownFailureRoutes, setOwnFailureRoutes] = useState(false);
   const showFailures = failureRoutes ?? ownFailureRoutes;
@@ -342,10 +329,10 @@ function InnerViewer({
   const handleNodeClick = useCallback<NodeMouseHandler<WorkflowFlowNode>>(
     (evt, node) => {
       const target = opens(node.data.node);
-      if (target !== undefined) onNavigate?.(target);
+      if (target !== undefined) go?.(target);
       else if (!isEnd(node.data.node)) showStep(node.id, evt.currentTarget.querySelector('.twv-node-head'), evt.detail === 0); // opened with the keyboard: go on in the panel
     },
-    [opens, onNavigate, showStep],
+    [opens, go, showStep],
   );
 
   const handleEdgeClick = useCallback<EdgeMouseHandler<RoutedFlowEdge>>(
@@ -364,12 +351,12 @@ function InnerViewer({
     const node = workflow?.nodes.find((n) => n.id === id);
     if (node !== undefined && isEnd(node)) {
       const target = opens(node);
-      if (target !== undefined) onNavigate?.(target);
+      if (target !== undefined) go?.(target);
       return;
     }
     setFocusPanel(true);
     onStepChangeRef.current?.(id);
-  }, [workflow, opens, onNavigate]);
+  }, [workflow, opens, go]);
 
   const selectedEdgeInfo = useMemo(() => {
     if (selectedRoute === null || !workflow || selectedRoute.workflowId !== workflow.id) {
@@ -389,12 +376,6 @@ function InnerViewer({
     onStepChangeRef.current?.(null);
   }, []);
 
-  const handleOpenSub = useCallback(
-    (targetId: string) => {
-      onNavigate?.(targetId);
-    },
-    [onNavigate],
-  );
 
   // However large the map is, all of it fits on the screen.
   const canvasWidth = useStore((s) => s.width);
@@ -428,7 +409,7 @@ function InnerViewer({
             {workflow.note}
           </div>
         )}
-        <FlowPath workflows={workflows} workflow={workflow} onOpen={onNavigate} top={regionRef} />
+        <FlowPath workflows={workflows} workflow={workflow} trail={path} onOpen={go} canOpen={canOpen} top={regionRef} />
         <MapView layout={layout} workflow={workflow} stepId={stepId}>
           {canHide && (
             <FailureSwitch
@@ -488,7 +469,7 @@ function InnerViewer({
         <NodeDetailPanel
           node={selectedNode}
           onClose={handleClosePanel}
-          onOpenSubWorkflow={handleOpenSub}
+          {...(go !== undefined && opens(selectedNode) !== undefined ? { onOpenSubWorkflow: go } : {})}
           autoFocus={focusPanel}
         />
       )}
@@ -542,7 +523,7 @@ function MapView({ layout, workflow, stepId, children }: MapViewProps) {
    * routes come or go, and when the screen or the panel changes the room. A reader who has not
    * moved yet gets the opening position for the new room.
    */
-  const shown = useRef<{ id: string; layout: RoutedLayout; width: number; height: number; set: Viewport }>(undefined);
+  const shown = useRef<{ id: string; layout: RoutedLayout; width: number; height: number; set: Viewport; moved: boolean }>(undefined);
   useEffect(() => {
     const last = shown.current;
     if (width === 0 || height === 0 || layout.width === 0) return;
@@ -550,10 +531,11 @@ function MapView({ layout, workflow, stepId, children }: MapViewProps) {
     const now = getViewport();
     const step = layout.nodes.find((n) => n.id === stepId);
     let next: Viewport;
+    let moved = false;
     if (last?.id !== workflow.id) {
       next = step === undefined ? opening(readable) : { x: width / 2 - (step.x + step.width / 2) * readable, y: height / 2 - (step.y + step.height / 2) * readable, zoom: readable };
     } else {
-      const moved = now.x !== last.set.x || now.y !== last.set.y || now.zoom !== last.set.zoom;
+      moved = last.moved || now.x !== last.set.x || now.y !== last.set.y || now.zoom !== last.set.zoom;
       const resized = last.width !== width || last.height !== height;
       if (resized && !moved && step === undefined) next = opening(readable);
       else {
@@ -569,7 +551,7 @@ function MapView({ layout, workflow, stepId, children }: MapViewProps) {
       }
     }
     void setViewport(next);
-    shown.current = { id: workflow.id, layout, width, height, set: next };
+    shown.current = { id: workflow.id, layout, width, height, set: next, moved };
   }, [workflow, layout, width, height, stepId, readable, opening, getViewport, setViewport]);
 
   return (

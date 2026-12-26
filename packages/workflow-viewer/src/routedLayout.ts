@@ -441,7 +441,8 @@ export function prepareLayout(workflow: WorkflowMetadata, options: RoutedLayoutO
   for (const g of marked) {
     const words = g.routes !== undefined ? [...new Set(g.routes.map((r) => r.label ?? ''))].filter((l) => l !== '').join(', ') : (g.label ?? '');
     // The recovery step lists where it goes back to; what leads there is in the details.
-    const lead = words !== '' && byId.get(g.from)!.recovery !== true ? `${words} ` : '';
+    const from = byId.get(g.from)!;
+    const lead = words !== '' && (from.recovery !== true || isEnd(from)) ? `${words} ` : '';
     put(g.from, { from: g.from, to: g.to, text: `${lead}→ ${isEnd(byId.get(g.to)!) ? byId.get(g.to)!.name.replace(/^to: /, '') : byId.get(g.to)!.name}`, edges: g.edges, ...(words !== '' ? { label: words } : {}) });
   }
 
@@ -454,8 +455,8 @@ export function prepareLayout(workflow: WorkflowMetadata, options: RoutedLayoutO
     const own = markers.get(id) ?? [];
     if (isEnd(node)) {
       const text = wrapText(node.name, boxWidth - 2 * PILL.padX, PILL.font);
-      const width = Math.min(boxWidth, Math.ceil(Math.max(...text.map((l) => textWidth(l, PILL.font)))) + 2 * PILL.padX);
-      return { id, width, height: 2 * PILL.padY + text.length * PILL.line, lines: text, markers: [], columns: 1 };
+      const width = own.length > 0 ? boxWidth : Math.min(boxWidth, Math.ceil(Math.max(...text.map((l) => textWidth(l, PILL.font)))) + 2 * PILL.padX);
+      return { id, width, height: 2 * PILL.padY + text.length * PILL.line + (own.length > 0 ? 6 + own.length * MARKER_LINE : 0), lines: text, markers: own, columns: 1 };
     }
     const nameLines = wrapText(node.name, boxWidth - room, size.font);
     // The recovery step stands below the map and lists the steps it goes back to in columns.

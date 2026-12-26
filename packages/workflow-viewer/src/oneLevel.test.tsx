@@ -2,9 +2,10 @@
 import * as React from 'react';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { checkLayout } from './layoutChecks';
-import { oneLevel, stepCount, trailTo } from './oneLevel';
+import { nextTrail, oneLevel, onlyTrail, stepCount, trailTo } from './oneLevel';
 import { failureRouteCount, layoutKey, layoutWorkflow, shownRoutes, type LayoutEngine } from './routedLayout';
 import type { WorkflowEdge, WorkflowMetadata, WorkflowNode } from './types';
 import { WorkflowMap } from './WorkflowMap';
@@ -112,14 +113,45 @@ describe('one level per map', () => {
     expect(layoutKey(view('soup-cook', more))).not.toBe(layoutKey(view('soup-cook')));
   });
 
+  it('keeps every route into and out of a part: stops, doubles, and ways in that nobody uses', async () => {
+    const all = kitchen();
+    all[0]!.edges.push({ from: 'cook', to: 'shop', label: 'ready', enterAt: 'begin' }, { from: 'shop', to: 'end', label: 'shop is closed', enterAt: 'begin', kind: 'stop' });
+    all[2]!.nodes.push(step('in_spare', { name: 'At the tasting', kind: 'entry', enterAt: 'spare' }));
+    all[2]!.edges.push({ from: 'in_spare', to: 'taste' });
+    const cook = view('soup-cook', all);
+    expect(cook.edges.filter((e) => e.label === 'good').map((e) => e.to)).toEqual(['out:end', 'out:shop']);
+    expect(cook.nodes.find((n) => n.id === 'in_spare')?.name).toBe('At the tasting');
+    const end = view('soup-end', all);
+    const stops = end.edges.filter((e) => e.kind === 'stop').map((e) => [e.from, e.to, e.label]);
+    expect(stops).toEqual([['in:cook', 'serve', 'stopped by the person'], ['in:shop', 'serve', 'shop is closed']]);
+    // The shop leads here only by a stop, the kitchen also when the soup is ready.
+    expect((await layoutWorkflow(end, engine)).nodes.map((n) => n.id)).toEqual(['in:cook', 'serve']);
+    const shown = await layoutWorkflow(end, engine, { failureRoutes: true });
+    expect(shown.nodes.flatMap((n) => n.markers.map((m) => [n.id, m.text])).sort()).toEqual([['in:cook', 'stopped by the person → serve'], ['in:shop', 'shop is closed → serve']]);
+  });
+
+  it('names the parts of the larger flow the reader came from, and of none when that is not known', () => {
+    const all = kitchen();
+    all.push(flow('stew', [box('hunt', 'Hunt', 'tea'), box('pot', 'Fill the pot', 'soup-cook')], [{ from: 'hunt', to: 'pot', label: 'game', enterAt: 'begin' }]));
+    const cook = all[2]!;
+    const names = (parent?: string): string[] => oneLevel(all, cook, parent).nodes.filter((n) => n.kind === 'entry').map((n) => n.name);
+    expect(names('stew')).toEqual(['from: Hunt', 'in_warm']);
+    expect(names('soup')).toEqual(['from: Buy the food']);
+    expect(names()).toEqual(['in_warm']);
+    expect(oneLevel(all, cook).nodes.some((n) => n.goTo !== undefined)).toBe(false);
+  });
+
   it('knows the way back: as opened, or the only one there is', () => {
     const all = kitchen();
-    expect(trailTo(all, 'soup-cook')).toEqual(['soup', 'soup-cook']);
-    expect(trailTo(all, 'heat')).toEqual(['soup', 'soup-cook', 'heat']);
-    expect(trailTo(all, 'soup-cook')).toEqual(['soup', 'soup-cook']);
-    expect(trailTo(all, 'soup-end')).toEqual(['soup', 'soup-end']);
+    expect(onlyTrail(all, 'soup-cook')).toEqual(['soup', 'soup-cook']);
     // Two flows open this one: without a way that was walked, none is made up.
-    expect(trailTo(kitchen(), 'heat')).toEqual(['heat']);
+    expect(onlyTrail(all, 'heat')).toEqual(['heat']);
+    expect(nextTrail(all, ['soup', 'soup-cook'], 'heat')).toEqual(['soup', 'soup-cook', 'heat']);
+    expect(nextTrail(all, ['soup', 'soup-cook', 'heat'], 'soup')).toEqual(['soup']);
+    expect(nextTrail(all, ['soup', 'soup-cook'], 'soup-end')).toEqual(['soup', 'soup-end']);
+    expect(trailTo(all, 'heat', ['tea', 'heat'], ['soup', 'soup-cook', 'heat'])).toEqual(['tea', 'heat']);
+    // A saved way that no longer exists is not shown.
+    expect(trailTo(all, 'heat', ['soup-end', 'heat'], undefined)).toEqual(['heat']);
   });
 });
 
@@ -174,5 +206,57 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     fireEvent.click(await screen.findByRole('button', { name: /^Cook the soup/ }));
     expect(picked).toHaveBeenCalledWith('cook');
     expect(screen.queryByRole('button', { name: 'Details of Cook the soup' })).toBeNull();
+  });
+
+  it('does not offer a flow that the page cannot show', async () => {
+    const go = vi.fn();
+    render(<View metadata={kitchen()} workflowId="soup-cook" stepId="boil" onNavigate={go} subWorkflowHref={(id) => (id === 'soup-end' ? '/end' : undefined)} />);
+    await screen.findByRole('button', { name: 'to: Serve (open this part)' });
+    expect(screen.queryByRole('button', { name: /Open workflow|heat →/ })).toBeNull();
+    expect(within(screen.getByRole('navigation')).queryByRole('button')).toBeNull();
+    expect(within(screen.getByRole('navigation')).getByText('Flow soup')).toBeTruthy();
+  });
+
+  it('works with the keyboard alone, and the details give the focus back to their button', async () => {
+    const user = userEvent.setup();
+    render(<Page all={kitchen()} />);
+    const details = await screen.findByRole('button', { name: 'Details of Cook the soup' });
+    details.focus();
+    await user.keyboard('{Enter}');
+    await user.keyboard('{Escape}');
+    const close = screen.queryByRole('button', { name: /close/i });
+    if (close !== null) await user.click(close);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Details of Cook the soup' }));
+    screen.getByRole('button', { name: /^Cook the soup/ }).focus();
+    await user.keyboard('{Enter}');
+    await screen.findByRole('button', { name: /^taste/ });
+  });
+
+  it('keeps a way of its own beside another map with the same flows', async () => {
+    const all = kitchen();
+    render(
+      <React.StrictMode>
+        <div data-testid="one"><Page all={all} first="tea" /></div>
+        <div data-testid="two"><Page all={all} first="soup-cook" /></div>
+      </React.StrictMode>,
+    );
+    const [one, two] = [within(screen.getByTestId('one')), within(screen.getByTestId('two'))];
+    fireEvent.click(await one.findByRole('button', { name: /^kettle/ }));
+    fireEvent.click(await two.findByRole('button', { name: /^boil/ }));
+    expect(one.getByRole('navigation').textContent).toBe('Flow teaFlow heat');
+    expect(two.getByRole('navigation').textContent).toBe('Flow soupFlow soup-cookFlow heat');
+  });
+
+  it('gets the way back from the history of the page', async () => {
+    const all = kitchen();
+    const history: { id: string; trail?: string[] | undefined }[] = [{ id: 'tea' }];
+    const show = (at: { id: string; trail?: string[] | undefined }) => <View metadata={all} workflowId={at.id} trail={at.trail} onNavigate={(id, _step, trail) => history.push({ id, trail })} />;
+    const { rerender } = render(show(history[0]!));
+    fireEvent.click(await screen.findByRole('button', { name: /^kettle/ }));
+    rerender(show(history[1]!));
+    expect(screen.getByRole('navigation').textContent).toBe('Flow teaFlow heat');
+    rerender(show({ id: 'soup' }));
+    rerender(show(history[1]!));
+    expect(screen.getByRole('navigation').textContent).toBe('Flow teaFlow heat');
   });
 });

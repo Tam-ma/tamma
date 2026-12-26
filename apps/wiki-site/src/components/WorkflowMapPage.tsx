@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { WorkflowMap, type WorkflowDataset, type WorkflowMetadata } from '@tamma/workflow-viewer';
 import { wikiOf } from '../public-pages';
-import { workflowRoute } from './WorkflowDiagram';
+import { flowTrailOf, workflowRoute } from './WorkflowDiagram';
 
 /**
  * Immersive, full-bleed route for the subway/transit MAP view of a workflow.
@@ -49,7 +49,8 @@ export default function WorkflowMapPage() {
   const [failed, setFailed] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const workflowsIndex = `/${wikiOf(useLocation().pathname) ?? 'saas'}/workflows`;
+  const { pathname, state } = useLocation();
+  const workflowsIndex = `/${wikiOf(pathname) ?? 'saas'}/workflows`;
 
   useEffect(() => {
     let active = true;
@@ -84,14 +85,14 @@ export default function WorkflowMapPage() {
           else params.delete('step');
           return params;
         },
-        { replace: true },
+        { replace: true, state },
       );
     },
-    [setSearchParams],
+    [setSearchParams, state],
   );
 
   const handleNavigate = useCallback(
-    (targetWorkflowId: string, targetStep?: string) => {
+    (targetWorkflowId: string, targetStep?: string, trail?: string[]) => {
       if (!dataset) return;
       const target = dataset.workflows.find(
         (w) => w.id === targetWorkflowId || w.inventoryId === targetWorkflowId,
@@ -99,7 +100,7 @@ export default function WorkflowMapPage() {
       const route = target && workflowRoute(target);
       if (!route) return;
       const search = targetStep ? `?step=${encodeURIComponent(targetStep)}` : '';
-      navigate(`${route}/map${search}`);
+      navigate(`${route}/map${search}`, { state: { flowTrail: trail } });
     },
     [dataset, navigate],
   );
@@ -170,6 +171,7 @@ export default function WorkflowMapPage() {
             stepId={stepId}
             onStepChange={handleStepChange}
             onNavigate={handleNavigate}
+            trail={flowTrailOf(state)}
             subWorkflowHref={subWorkflowHref}
           />
         )}
