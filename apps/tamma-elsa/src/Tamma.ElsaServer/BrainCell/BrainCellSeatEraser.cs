@@ -54,7 +54,9 @@ public sealed class BrainCellSeatEraser(
             await using var scope = scopeFactory.CreateAsyncScope();
             var sp = scope.ServiceProvider;
 
-            if (!await seatStore.VerifyTriggersEnabledAsync(deadlineCt).ConfigureAwait(false))
+            if (!StartupSchemaReadiness.IsReady(sp)
+                || !seatStore.IsReady
+                || !await seatStore.VerifyTriggersEnabledAsync(deadlineCt).ConfigureAwait(false))
                 return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
 
             // (a) Commit the short-lived hashed erasure mark before the barrier.
@@ -148,8 +150,12 @@ public sealed class BrainCellSeatErasureMaintenanceService(
     {
         if (!AppliesTo(options)) return;
 
-        while (!stoppingToken.IsCancellationRequested && !seatStore.IsReady)
+        while (!stoppingToken.IsCancellationRequested)
         {
+            var bothReady = false;
+            await using (var readyScope = scopeFactory.CreateAsyncScope())
+                bothReady = StartupSchemaReadiness.IsReady(readyScope.ServiceProvider) && seatStore.IsReady;
+            if (bothReady) break;
             try { await Task.Delay(TimeSpan.FromMilliseconds(250), time, stoppingToken).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
         }
@@ -186,6 +192,8 @@ public sealed class BrainCellSeatErasureMaintenanceService(
 
         await using var scope = scopeFactory.CreateAsyncScope();
         var sp = scope.ServiceProvider;
+        if (!StartupSchemaReadiness.IsReady(sp) || !seatStore.IsReady)
+            return 0;
 
         while (true)
         {

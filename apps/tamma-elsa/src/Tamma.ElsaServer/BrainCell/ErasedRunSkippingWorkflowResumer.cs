@@ -1,39 +1,60 @@
 using System.Diagnostics.Metrics;
+using Elsa.Common.DistributedHosting;
 using Elsa.Workflows;
+using Elsa.Workflows.Helpers;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.Runtime.Options;
+using Medallion.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>
 /// Decorates Elsa's <see cref="IWorkflowResumer"/> so a refused Brain item (<c>P0410</c>) in
-/// Elsa's bookmark queue is skipped, counted, and logged without an instance id so later items
-/// on the page still deliver. All other database errors propagate unchanged.
+/// Elsa's bookmark queue or stimulus dispatch is skipped per bookmark in a single pass, counted,
+/// and logged without an instance id while preserving successful responses and Elsa's filter lock.
+/// All other database errors propagate unchanged.
 /// </summary>
 public sealed class ErasedRunSkippingWorkflowResumer(
     IWorkflowResumer inner,
     IBookmarkStore bookmarkStore,
     ISeatErasureStore? seatStore,
-    ILogger<ErasedRunSkippingWorkflowResumer>? logger = null) : IWorkflowResumer
+    ILogger<ErasedRunSkippingWorkflowResumer>? logger = null,
+    IStimulusHasher? stimulusHasher = null,
+    IDistributedLockProvider? distributedLockProvider = null,
+    IOptions<DistributedLockingOptions>? distributedLockingOptions = null) : IWorkflowResumer
 {
     private static readonly Meter SeatErasureMeter = new("Tamma.BrainCell.SeatErasure");
     private static readonly Counter<long> SkippedErasedCounter =
         SeatErasureMeter.CreateCounter<long>("tamma.brain_cell.bookmark_queue.skipped_erased");
 
-    public async Task<IEnumerable<RunWorkflowInstanceResponse>> ResumeAsync<TActivity>(
+    public Task<IEnumerable<RunWorkflowInstanceResponse>> ResumeAsync<TActivity>(
         object stimulus, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default)
         where TActivity : IActivity
-        => await inner.ResumeAsync<TActivity>(stimulus, options, cancellationToken).ConfigureAwait(false);
+        => ResumeAsync<TActivity>(stimulus, null, options, cancellationToken);
 
     public async Task<IEnumerable<RunWorkflowInstanceResponse>> ResumeAsync<TActivity>(
         object stimulus, string? workflowInstanceId, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default)
         where TActivity : IActivity
     {
+        if (stimulusHasher is not null)
+        {
+            var activityTypeName = ActivityTypeNameHelper.GenerateTypeName<TActivity>();
+            var stimulusHash = stimulusHasher.Hash(activityTypeName, stimulus);
+            var bookmarkFilter = new BookmarkFilter
+            {
+                Name = activityTypeName,
+                WorkflowInstanceId = workflowInstanceId,
+                Hash = stimulusHash,
+            };
+            return await ResumeAsync(bookmarkFilter, options, cancellationToken).ConfigureAwait(false);
+        }
+
         if (await IsErasedBrainRunAsync(workflowInstanceId, cancellationToken).ConfigureAwait(false))
         {
             RecordSkipped();
@@ -54,43 +75,40 @@ public sealed class ErasedRunSkippingWorkflowResumer(
         string bookmarkId, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default)
         where TActivity : IActivity
     {
-        try
+        var filter = new BookmarkFilter
         {
-            return await inner.ResumeAsync<TActivity>(bookmarkId, options, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
-        {
-            RecordSkipped();
-            return null;
-        }
+            Name = ActivityTypeNameHelper.GenerateTypeName<TActivity>(),
+            BookmarkId = bookmarkId,
+        };
+        var responses = await ResumeAsync(filter, options, cancellationToken).ConfigureAwait(false);
+        return responses.FirstOrDefault();
     }
 
     public async Task<RunWorkflowInstanceResponse?> ResumeAsync(
         string bookmarkId, IDictionary<string, object>? input = null, CancellationToken cancellationToken = default)
     {
-        try
-        {
-            return await inner.ResumeAsync(bookmarkId, input, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
-        {
-            RecordSkipped();
-            return null;
-        }
+        var filter = new BookmarkFilter { BookmarkId = bookmarkId };
+        var options = new ResumeBookmarkOptions { Input = input };
+        var responses = await ResumeAsync(filter, options, cancellationToken).ConfigureAwait(false);
+        return responses.FirstOrDefault();
     }
 
-    public async Task<IEnumerable<RunWorkflowInstanceResponse>> ResumeAsync(
+    public Task<IEnumerable<RunWorkflowInstanceResponse>> ResumeAsync(
         ResumeBookmarkRequest request, CancellationToken cancellationToken = default)
     {
-        try
+#pragma warning disable CS0618 // Match Elsa 3.5.3 WorkflowResumer handling of obsolete ActivityHandle
+        var filter = new BookmarkFilter
         {
-            return await inner.ResumeAsync(request, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+            BookmarkId = request.BookmarkId,
+            ActivityInstanceId = request.ActivityInstanceId ?? request.ActivityHandle?.ActivityInstanceId,
+        };
+#pragma warning restore CS0618
+        var resumeOptions = new ResumeBookmarkOptions
         {
-            RecordSkipped();
-            return Array.Empty<RunWorkflowInstanceResponse>();
-        }
+            Input = request.Input,
+            Properties = request.Properties,
+        };
+        return ResumeAsync(filter, resumeOptions, cancellationToken);
     }
 
     public async Task<IEnumerable<RunWorkflowInstanceResponse>> ResumeAsync(
@@ -102,52 +120,89 @@ public sealed class ErasedRunSkippingWorkflowResumer(
             return Array.Empty<RunWorkflowInstanceResponse>();
         }
 
-        var isStimulusOnly = string.IsNullOrWhiteSpace(filter.WorkflowInstanceId)
-                             && string.IsNullOrWhiteSpace(filter.BookmarkId);
-        List<StoredBookmark>? originalMatches = null;
-        if (isStimulusOnly)
+        // Single-bookmark filter: delegate once (inner acquires Elsa's filter lock for this bookmark).
+        if (!string.IsNullOrWhiteSpace(filter.BookmarkId))
         {
-            originalMatches = (await bookmarkStore.FindManyAsync(filter, cancellationToken).ConfigureAwait(false)).ToList();
+            try
+            {
+                return await inner.ResumeAsync(filter, options, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+            {
+                RecordSkipped();
+                return Array.Empty<RunWorkflowInstanceResponse>();
+            }
+        }
+
+        // Multi-match filter (stimulus, activity instance, correlation, etc.): hold Elsa's filter lock
+        // once, resolve all matching bookmarks once, and resume each bookmark individually in a single pass
+        // so one erased match never retries or drops earlier live responses.
+        var lockKey = $"workflow-resumer:{filter.GetHashableString()}";
+        var lockTimeout = distributedLockingOptions?.Value.LockAcquisitionTimeout ?? WorkflowInstanceLock.DefaultTimeout;
+        IAsyncDisposable? filterLock = null;
+        if (distributedLockProvider is not null)
+        {
+            try
+            {
+                filterLock = await distributedLockProvider.AcquireLockAsync(lockKey, lockTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException e)
+            {
+                throw new TimeoutException(
+                    $"Could not acquire distributed lock with key '{lockKey}' within the configured timeout of {lockTimeout}.", e);
+            }
         }
 
         try
         {
-            return await inner.ResumeAsync(filter, options, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
-        {
-            // Stimulus-only filter may match erased Brain, live Brain, and ordinary bookmarks together.
-            // Handle each originally matched bookmark individually so live Brain and ordinary bookmarks still deliver.
-            if (isStimulusOnly && originalMatches is { Count: > 0 })
+            var bookmarks = (await bookmarkStore.FindManyAsync(filter, cancellationToken).ConfigureAwait(false)).ToList();
+            if (bookmarks.Count == 0)
             {
-                var responses = new List<RunWorkflowInstanceResponse>();
-                var skippedAny = false;
-                foreach (var bm in originalMatches)
+                // Preserve direct single-instance delegate behavior when a test mocks inner without populating bookmarkStore.
+                if (!string.IsNullOrWhiteSpace(filter.WorkflowInstanceId))
                 {
-                    if (await IsErasedBrainRunAsync(bm.WorkflowInstanceId, cancellationToken).ConfigureAwait(false))
-                    {
-                        RecordSkipped();
-                        skippedAny = true;
-                        continue;
-                    }
-                    var singleFilter = new BookmarkFilter { BookmarkId = bm.Id, WorkflowInstanceId = bm.WorkflowInstanceId };
                     try
                     {
-                        responses.AddRange(await inner.ResumeAsync(singleFilter, options, cancellationToken).ConfigureAwait(false));
+                        return await inner.ResumeAsync(filter, options, cancellationToken).ConfigureAwait(false);
                     }
-                    catch (Exception itemEx) when (SeatErasureErrors.IsInstanceErased(itemEx))
+                    catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
                     {
                         RecordSkipped();
-                        skippedAny = true;
+                        return Array.Empty<RunWorkflowInstanceResponse>();
                     }
                 }
-                if (!skippedAny)
-                    RecordSkipped();
-                return responses;
+                return Array.Empty<RunWorkflowInstanceResponse>();
             }
 
-            RecordSkipped();
-            return Array.Empty<RunWorkflowInstanceResponse>();
+            var responses = new List<RunWorkflowInstanceResponse>();
+            foreach (var bm in bookmarks)
+            {
+                if (await IsErasedBrainRunAsync(bm.WorkflowInstanceId, cancellationToken).ConfigureAwait(false))
+                {
+                    RecordSkipped();
+                    continue;
+                }
+
+                var singleFilter = new BookmarkFilter
+                {
+                    BookmarkId = bm.Id,
+                    WorkflowInstanceId = bm.WorkflowInstanceId,
+                };
+                try
+                {
+                    responses.AddRange(await inner.ResumeAsync(singleFilter, options, cancellationToken).ConfigureAwait(false));
+                }
+                catch (Exception itemEx) when (SeatErasureErrors.IsInstanceErased(itemEx))
+                {
+                    RecordSkipped();
+                }
+            }
+            return responses;
+        }
+        finally
+        {
+            if (filterLock is not null)
+                await filterLock.DisposeAsync().ConfigureAwait(false);
         }
     }
 
@@ -188,7 +243,10 @@ public static class ErasedRunSkippingWorkflowResumerExtensions
                     inner,
                     sp.GetRequiredService<IBookmarkStore>(),
                     sp.GetService<ISeatErasureStore>(),
-                    sp.GetService<ILogger<ErasedRunSkippingWorkflowResumer>>());
+                    sp.GetService<ILogger<ErasedRunSkippingWorkflowResumer>>(),
+                    sp.GetService<IStimulusHasher>(),
+                    sp.GetService<IDistributedLockProvider>(),
+                    sp.GetService<IOptions<DistributedLockingOptions>>());
             },
             descriptor.Lifetime));
         return services;

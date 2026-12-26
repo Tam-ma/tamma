@@ -1529,8 +1529,8 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
         try
         {
-            // Lock any existing claim row FOR UPDATE BEFORE running the UPDATE / UPSERT so the
-            // BEFORE trigger's owner lock (FOR SHARE) is always acquired AFTER the claim row lock
+            // Lock any existing claim row FOR UPDATE BEFORE running the UPDATE / UPSERT so, when a claim
+            // row exists, the BEFORE trigger's owner lock (FOR SHARE) is acquired AFTER the claim row lock
             // (matching the canonical lock order: claims -> instances -> bookmarks -> owners).
             bool exists;
             await using (var lockCmd = new NpgsqlCommand(_lockSingleClaimSql, conn, tx))

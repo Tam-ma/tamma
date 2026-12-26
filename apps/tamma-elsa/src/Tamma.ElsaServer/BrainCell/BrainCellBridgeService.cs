@@ -732,6 +732,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return await _seatErasureStore.TryGetRootIdAsync(parentId, ct).ConfigureAwait(false) ?? parentId;
     }
 
+    private bool AreSchemaStoresReady()
+        => StartupSchemaReadiness.IsReady(_runClaimFence, _seatErasureStore);
+
     // ── start ───────────────────────────────────────────────────────────
 
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> StartAsync(
@@ -771,7 +774,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // the run's current step instead of creating a second instance.
         try
         {
-        if (!_seatErasureStore.IsReady
+        if (!AreSchemaStoresReady()
             || !await _seatErasureStore.VerifyTriggersEnabledAsync(ct).ConfigureAwait(false))
         {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
@@ -1363,6 +1366,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> NextStepAsync(
         InternalCellNextStepRequest request, CancellationToken ct)
     {
+        if (!AreSchemaStoresReady())
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         if (request.Receipt is { } receipt)
         {
             if (receipt.ChildSummaries is { Count: > 0 })
@@ -1591,6 +1596,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> RespondAsync(
         InternalCellRespondRequest request, CancellationToken ct)
     {
+        if (!AreSchemaStoresReady())
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         if (request.ResumeState is not null)
         {
             if (!string.IsNullOrWhiteSpace(request.WaitId) || !string.IsNullOrWhiteSpace(request.Choice) || request.ReasonCode is not null)
@@ -2027,6 +2034,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<BrainCellResult<RunEventsResponse>> EventsAsync(
         InternalCellEventsRequest request, CancellationToken ct)
     {
+        if (!AreSchemaStoresReady())
+            return BrainCellResult<RunEventsResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         var (_, state, error) = await LoadOwnedAsync(
                 request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
             .ConfigureAwait(false);
@@ -2083,6 +2092,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<BrainCellResult<EvaluateResponse>> EvaluateAsync(
         InternalCellEvaluateRequest request, CancellationToken ct)
     {
+        if (!AreSchemaStoresReady())
+            return BrainCellResult<EvaluateResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         if (request.Kind != EvaluateKind.Ambiguity && request.Receipt is null)
             return BrainCellResult<EvaluateResponse>.Fail(400, "receipt_required");
         if (!BrainCellValidation.IsValidAutonomyDial(request.Receipt?.AutonomyDial))
@@ -2106,6 +2117,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<BrainCellResult<OrcDecideResponse>> OrcDecideAsync(
         InternalCellOrcRequest request, CancellationToken ct)
     {
+        if (!AreSchemaStoresReady())
+            return BrainCellResult<OrcDecideResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         var (_, state, error) = await LoadOwnedAsync(
             request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct).ConfigureAwait(false);
         if (error is not null) return BrainCellResult<OrcDecideResponse>.Fail(error.Value.Status, error.Value.Code);
@@ -2144,6 +2157,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<BrainCellResult<ActiveRunsResponse>> ActiveAsync(
         InternalCellActiveRequest request, CancellationToken ct)
     {
+        if (!AreSchemaStoresReady())
+            return BrainCellResult<ActiveRunsResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         if ((request.DeviceId is not null && !RunContextRules.IsValidId(request.DeviceId))
             || (request.ThreadId is not null && !RunContextRules.IsValidId(request.ThreadId))
             || (request.ProjectId is not null && !RunContextRules.IsValidProjectId(request.ProjectId)))
@@ -2262,6 +2277,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// </summary>
     public async Task<BrainCellResult<OpenRunsResponse>> OpenRunsAsync(InternalCellOpenRunsRequest request, CancellationToken ct)
     {
+        if (!AreSchemaStoresReady())
+            return BrainCellResult<OpenRunsResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         // A run with no recorded seat is nobody's, as for a cancel.
         if (string.IsNullOrEmpty(request.Caller.TenantId) || string.IsNullOrEmpty(request.Caller.SeatId))
             return BrainCellResult<OpenRunsResponse>.Success(new OpenRunsResponse());
@@ -2494,8 +2511,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private async Task<RunningInstanceSnapshot> ReadRunningSnapshotAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (_runClaimFence is { IsReady: false })
-            throw new ListSnapshotUnavailableException(_runClaimFence.FailureReason ?? "claim_fence_not_ready");
+        if (!AreSchemaStoresReady())
+            throw new ListSnapshotUnavailableException(_runClaimFence is { IsReady: false }
+                ? (_runClaimFence.FailureReason ?? "claim_fence_not_ready")
+                : (_seatErasureStore?.FailureReason ?? "seat_erasure_unready"));
         if (_runClaimFence is not null)
             return await _runClaimFence.ReadRunningSnapshotAsync(_instances, _stateSerializer, _compressionResolver, ct).ConfigureAwait(false);
 
@@ -2537,8 +2556,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private async Task<RunningInstanceSnapshot> ReadInstancesSnapshotByIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (_runClaimFence is { IsReady: false })
-            throw new ListSnapshotUnavailableException(_runClaimFence.FailureReason ?? "claim_fence_not_ready");
+        if (!AreSchemaStoresReady())
+            throw new ListSnapshotUnavailableException(_runClaimFence is { IsReady: false }
+                ? (_runClaimFence.FailureReason ?? "claim_fence_not_ready")
+                : (_seatErasureStore?.FailureReason ?? "seat_erasure_unready"));
         if (_runClaimFence is not null)
             return await _runClaimFence.ReadInstancesSnapshotByIdsAsync(instanceIds, _instances, _stateSerializer, _compressionResolver, ct).ConfigureAwait(false);
 
@@ -3090,6 +3111,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(
         InternalCellCancelRequest request, CancellationToken ct)
     {
+        if (!AreSchemaStoresReady())
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         if (string.IsNullOrEmpty(request.RunId) && request.ElsaInstanceId is null)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_cancel");
         // Without the run's token the seat names one of its root runs. The owner is checked below, as for any cancel.
@@ -3301,7 +3324,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <c>run.continued</c> is added to its events. Anyone else gets the same 404 as for a run that does not exist.
     /// </summary>
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> ContinueAsync(InternalCellContinueRequest request, CancellationToken ct)
-        => await WithInstanceLockAndCancelEscalationAsync(request.ElsaInstanceId, answerAsFinishedConflict: false, ct, async lockCt =>
+    {
+        if (!AreSchemaStoresReady())
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
+        return await WithInstanceLockAndCancelEscalationAsync(request.ElsaInstanceId, answerAsFinishedConflict: false, ct, async lockCt =>
         {
             var (client, state, error) = await LoadOwnedAsync(request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, lockCt).ConfigureAwait(false);
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
@@ -3351,6 +3377,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             await client.ImportStateAsync(state, lockCt).ConfigureAwait(false);
             return answer;
         }).ConfigureAwait(false);
+    }
 
     // ── Protocol v3 triggers & intervention (D14-1) ─────────────────────
 
@@ -3415,6 +3442,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> InterveneAsync(
         InternalCellInterveneRequest request, CancellationToken ct)
     {
+        if (!AreSchemaStoresReady())
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
         if (string.IsNullOrWhiteSpace(request.Instruction) || request.Instruction.Length > 4096)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_instruction");
         if (request.ClientRequestId is not null && !BrainCellValidation.IsValidClientRequestId(request.ClientRequestId))
@@ -4380,6 +4409,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
                     await childClient.CreateAndRunInstanceAsync(ChildRequestOf(parentState, child, definitionId), ct).ConfigureAwait(false);
                     childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
+                    await PruneChildOrphanBookmarksAsync(childState, ct).ConfigureAwait(false);
                 }
                 else
                 {
@@ -4532,6 +4562,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         };
     }
 
+    internal CreateAndRunWorkflowInstanceRequest BuildChildRequestForTesting(
+        WorkflowState parentState, DesktopChildRequest child, string definitionId)
+        => ChildRequestOf(parentState, child, definitionId);
+
     // ── sub_flow: the child of a catalog stage, or one per target ───────
 
     /// <summary>
@@ -4636,10 +4670,30 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
                 await childClient.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
                 var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
+                await PruneChildOrphanBookmarksAsync(childState, ct).ConfigureAwait(false);
                 if (DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty)) is null)
                     throw new InvalidOperationException("child did not reach a first step");
             }
         }
+    }
+
+    /// <summary>
+    /// Removes any leftover bookmark rows for a recreated child that are not in its newly committed
+    /// <see cref="WorkflowState"/> (for example when an earlier creation was killed after Elsa
+    /// committed bookmarks and before <c>WorkflowInstances</c> was saved). Runs under the locks
+    /// already held by the caller.
+    /// </summary>
+    private async Task PruneChildOrphanBookmarksAsync(WorkflowState childState, CancellationToken ct)
+    {
+        var liveIds = childState.Bookmarks.Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
+        var rows = await _bookmarks.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = childState.Id }, ct)
+            .ConfigureAwait(false);
+        var orphanIds = rows
+            .Where(b => !liveIds.Contains(b.Id))
+            .Select(b => b.Id)
+            .ToList();
+        if (orphanIds.Count > 0)
+            await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkIds = orphanIds }, ct).ConfigureAwait(false);
     }
 
     /// <summary>

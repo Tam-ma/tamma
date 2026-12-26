@@ -274,6 +274,11 @@ public sealed class DesktopCellRetentionService(
     public async Task<long> SweepOnceAsync(CancellationToken ct)
     {
         if (!AppliesTo(options)) return 0;
+        await using (var readyScope = scopeFactory.CreateAsyncScope())
+        {
+            if (!StartupSchemaReadiness.IsReady(readyScope.ServiceProvider))
+                return 0;
+        }
 
         var cutoffs = DesktopRunRetention.Cutoffs(time.GetUtcNow(), options.RunRetentionHours, options.RunMaxAgeHours);
         var candidateIds = await SnapshotCandidatesAsync(cutoffs, ct).ConfigureAwait(false);
@@ -440,7 +445,11 @@ public sealed class DesktopCellRetentionService(
         while (level.Count > 0)
         {
             roots.UnionWith(level.Where(i => string.IsNullOrEmpty(i.ParentWorkflowInstanceId)).Select(i => i.Id));
-            var parentIds = level.Select(i => i.ParentWorkflowInstanceId).OfType<string>().Where(p => p.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+            var parentIds = level.Select(i => i.ParentWorkflowInstanceId)
+                .OfType<string>()
+                .Where(p => p.Length > 0 && SeatErasureKeys.IsBrainInstanceId(p))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
             if (parentIds.Count == 0) break;
             level = await FindAsync(store, new WorkflowInstanceFilter { Ids = parentIds }, ct).ConfigureAwait(false);
             roots.UnionWith(parentIds.Except(level.Select(i => i.Id), StringComparer.Ordinal));

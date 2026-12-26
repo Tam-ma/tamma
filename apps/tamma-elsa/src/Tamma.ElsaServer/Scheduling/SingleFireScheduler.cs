@@ -214,7 +214,7 @@ public sealed class SingleFireScheduler(
         catch (WorkflowInstanceNotFoundException)
         {
             gone = true;
-            logger.LogInformation("Scheduled task {Name}: its run no longer exists", job.Name);
+            logger.LogInformation("Scheduled task stopped: its run no longer exists.");
         }
         catch (Exception ex)
         {

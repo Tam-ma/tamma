@@ -1724,7 +1724,9 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         var bounded = Math.Clamp(limit, 1, 10_000);
         long count = 0;
         var timeout = UnownedScanTimeout;
-        await RunTimedTxAsync(timeout, ct, async (conn, tx, opCt) =>
+        // Let PostgreSQL's own SET LOCAL statement_timeout fire before the client cancellation fallback
+        // (while still honoring the caller's cancellation token / erase deadline).
+        await RunTimedTxAsync(timeout + TimeSpan.FromSeconds(2), ct, async (conn, tx, opCt) =>
         {
             await ExecAsync(conn, tx, $"SET LOCAL statement_timeout = '{ClampMs(timeout)}ms';", opCt).ConfigureAwait(false);
             count = Convert.ToInt64(await ScalarAsync(conn, tx, $"""

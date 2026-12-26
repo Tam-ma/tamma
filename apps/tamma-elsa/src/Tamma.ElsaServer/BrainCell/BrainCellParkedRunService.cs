@@ -138,6 +138,11 @@ public sealed class BrainCellParkedRunService(
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
+            if (!StartupSchemaReadiness.IsReady(scope.ServiceProvider))
+            {
+                _delayRepairPending = true;
+                return;
+            }
             if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is ElsaBrainCellBridgeService bridge)
             {
                 var (_, repairFailed) = await bridge.RepairMissingDelayBookmarksWithStatusAsync(ct).ConfigureAwait(false);
@@ -415,6 +420,11 @@ public sealed class BrainCellParkedRunService(
     public async Task<int> SweepOnceAsync(CancellationToken ct)
     {
         if (!AppliesTo(options)) return 0;
+        await using (var readyScope = scopeFactory.CreateAsyncScope())
+        {
+            if (!StartupSchemaReadiness.IsReady(readyScope.ServiceProvider))
+                return 0;
+        }
         var idleBefore = IdleBefore(time.GetUtcNow(), options.ParkedRunHours);
 
         var cancelSeen = new HashSet<string>(StringComparer.Ordinal);
@@ -506,7 +516,10 @@ public sealed class BrainCellParkedRunService(
                         || !IsParkedAtClientStep(instance, idleBefore)
                         || ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion)
                         return null;
-                    return string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
+                    var rootId = string.IsNullOrEmpty(instance.ParentWorkflowInstanceId)
+                        ? instance.Id
+                        : instance.ParentWorkflowInstanceId;
+                    return SeatErasureKeys.IsBrainInstanceId(rootId) ? rootId : null;
                 },
                 seen, ct).ConfigureAwait(false));
         }

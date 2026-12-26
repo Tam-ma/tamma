@@ -177,11 +177,14 @@ public static class BrainCellEndpoints
         BrainFlowStoreState flows,
         Tamma.ElsaServer.WorkflowSeedReadiness seeding,
         ISeatErasureStore? seatErasureStore = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IRunClaimFence? runClaimFence = null)
     {
-        if (options.Enabled && seeding.IsReady && seatErasureStore is { IsReady: true })
+        if (options.Enabled && seeding.IsReady
+            && StartupSchemaReadiness.IsReady(runClaimFence, seatErasureStore)
+            && seatErasureStore is { IsReady: true })
             await seatErasureStore.VerifyTriggersEnabledAsync(ct).ConfigureAwait(false);
-        return Health(options, flows, seeding, seatErasureStore);
+        return Health(options, flows, seeding, seatErasureStore, runClaimFence);
     }
 
     /// <summary>
@@ -192,14 +195,17 @@ public static class BrainCellEndpoints
         BrainCellOptions options,
         BrainFlowStoreState flows,
         Tamma.ElsaServer.WorkflowSeedReadiness seeding,
-        ISeatErasureStore? seatErasureStore = null)
+        ISeatErasureStore? seatErasureStore = null,
+        IRunClaimFence? runClaimFence = null)
     {
         var reason = seeding.IsReady
-            ? (options.Enabled && seatErasureStore is { IsReady: false }
-                ? (seatErasureStore.FailureReason ?? "seat_erasure_unready")
-                : options.Enabled && seatErasureStore is { TriggersHealthy: false }
-                    ? (seatErasureStore.FailureReason ?? "seat_erasure_triggers_unhealthy")
-                    : flows.Unavailable)
+            ? (options.Enabled && runClaimFence is { IsReady: false }
+                ? (runClaimFence.FailureReason ?? "claim_fence_unready")
+                : options.Enabled && seatErasureStore is { IsReady: false }
+                    ? (seatErasureStore.FailureReason ?? "seat_erasure_unready")
+                    : options.Enabled && seatErasureStore is { TriggersHealthy: false }
+                        ? (seatErasureStore.FailureReason ?? "seat_erasure_triggers_unhealthy")
+                        : flows.Unavailable)
             : seeding.HasFailed
                 ? (seeding.FailureReason ?? "seeding_failed")
                 : "seeding";

@@ -306,7 +306,7 @@ step, the open question, or the parts the run waits for, with the bookmark it al
 the ending, as `respond` does. It never moves the run, does not touch when it last moved, and does not start the 24 hours of a
 quiet run again. Root runs and parts alike.
 
-One exception: a run that was cut off just before it started its parts starts them now, since the answer that was lost would have. A saved-but-unfinished `SpawnRequest` is finished either by client `/continue` or by repeating the same request that triggered the spawn.
+One exception: a run that was cut off just before it started its parts starts them now, since the answer that was lost would have. Continue or repeat the original request to finish an interrupted fan-out.
 
 - **What may have happened:** the step may have been done before the answer was lost. The cell cannot know. The client checks
   that before it repeats a push, a pull request or a merge.
@@ -875,12 +875,10 @@ child (registered in `ChildWorkflows`), a coding root starts it directly instead
 ## Seat erase (account deletion)
 
 `POST /internal/brain/v1/seats/erase` (body `{"caller": {...}}`, signed like every other route)
-marks the seat erased, blocks new starts during the grace window, marks all owner rows of the
-seat erased so database write guards refuse further writes, deletes every workflow instance and
-related row (including bookmarks, queue items, execution records, logs, and claims) in batches,
-and answers `{"erased": true, "deleted": <instances>}`. If the database guards are unhealthy or a
-step cannot complete within the request deadline, the reply is `503 {"error": "seat_busy"}` and
-the gateway retries. An unresolved run blocks erasure across its pool. A repeat returns zero if no further runs qualify.
+erases the seat's runs in this pool and answers `{"erased": true, "deleted": <instances>}`.
+Seat erasure runs in batches, verifies completion and schedules a follow-up pass after 24 hours.
+Incomplete requests return `503 seat_busy` and can be retried.
+An unresolved run blocks erasure across its pool. A repeat returns zero if no further runs qualify.
 
 Upgrade and rollback both require an empty pool database and a coordinated change of all cells.
 

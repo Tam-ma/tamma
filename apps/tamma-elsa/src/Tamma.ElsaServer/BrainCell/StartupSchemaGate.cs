@@ -14,14 +14,11 @@ namespace Tamma.ElsaServer.BrainCell;
 /// </summary>
 public static class StartupSchemaReadiness
 {
+    public static bool IsReady(IRunClaimFence? claimFence, ISeatErasureStore? seatStore)
+        => claimFence is not { IsReady: false } && seatStore is not { IsReady: false };
+
     public static bool IsReady(IServiceProvider sp)
-    {
-        if (sp.GetService<IRunClaimFence>() is { IsReady: false })
-            return false;
-        if (sp.GetService<ISeatErasureStore>() is { IsReady: false })
-            return false;
-        return true;
-    }
+        => IsReady(sp.GetService<IRunClaimFence>(), sp.GetService<ISeatErasureStore>());
 
     public static async Task WaitAsync(IServiceProvider sp, CancellationToken ct)
     {
