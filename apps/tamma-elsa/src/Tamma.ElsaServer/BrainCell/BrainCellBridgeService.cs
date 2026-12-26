@@ -1477,10 +1477,22 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
            && string.Equals(PropString(state, PropSeat), caller.SeatId, StringComparison.Ordinal)
            && IsRunOf(state, _options.Pool);
 
+    /// <summary>
+    /// Read-only projection for pre-upgrade exhausted <c>needs_debug</c> waits so <c>/active</c>, <c>/open</c>,
+    /// <c>/continue</c>, and start replay show the person-question form without mutating stored workflow state.
+    /// </summary>
+    private static DesktopStepDirective? ProjectWaitDirective(WorkflowState state, DesktopStepDirective? directive)
+        => directive is null
+            ? null
+            : DesktopCodingPolicy.ProjectExhaustedNeedsDebug(
+                PropString(state, PropWorkflowId),
+                PropString(state, AutomaticAnswers.PersonOnlyProperty) == "true",
+                directive);
+
     /// <summary>What the run waits for; null for none yet and for one this engine cannot read.</summary>
     private static DesktopStepDirective? DirectiveOf(WorkflowState state)
     {
-        try { return DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)); }
+        try { return ProjectWaitDirective(state, DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))); }
         catch (JsonException) { return null; }
     }
 
@@ -1522,7 +1534,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private async Task<ActiveRunDto?> ActiveRunOfAsync(
         Elsa.Workflows.Management.Entities.WorkflowInstance instance, WorkflowState state, RunContext? context, bool withPrompts, CancellationToken ct)
     {
-        var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
+        var directive = ProjectWaitDirective(state, DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)));
         if (state.SubStatus != WorkflowSubStatus.Suspended || directive?.BookmarkId is null) return null;
 
         var waitingFor = directive.Kind switch
@@ -2287,6 +2299,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private InternalCellDecision.AwaitHuman AwaitHumanOf(WorkflowState state, DesktopStepDirective directive)
     {
+        directive = ProjectWaitDirective(state, directive)!;
         var text = CatalogAnswerRules.TextFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId);
         return new(new InternalAwaitHuman
         {
