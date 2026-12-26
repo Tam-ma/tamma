@@ -684,4 +684,111 @@ public class AutomaticRetryLimitsBridgeTests
         blocked2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.ReasonCode
             .Should().Be("blocked", "child of old parent initialized KeepCountsOnAutoRetry=false and agrees with parent's saved rule");
     }
+
+    [Test]
+    public void Old_issue_cycle_run_keeps_strict_only_a_person_answers_same_result_rule()
+    {
+        // Round-3 Point 2: runs started before #913 (keepCountsOnAutoRetry = false) keep the older strict rule.
+        DesktopCyclePolicy.OnlyAPersonAnswers(DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.SameResultAfterAnswer, keepCountsOnAutoRetry: false)
+            .Should().BeTrue("old issue-cycle runs reject non-user answers on same_result_after_answer");
+        DesktopCyclePolicy.OnlyAPersonAnswers(DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.SameResultAfterAnswer, keepCountsOnAutoRetry: true)
+            .Should().BeFalse("new runs allow one Orchestrator round then hand over");
+
+        var oldCycle = DesktopCyclePolicy.Initial("""{"title":"Fix"}""", isChild: false, protocolVersion: "v2", keepCountsOnAutoRetry: false)
+            with { Stage = DesktopCyclePolicy.Plan, AnsweredResultCode = "plan|step_failed" };
+        var same = DesktopCyclePolicy.Advance(oldCycle, W.OutcomeFailed, """{"status":"failed","notes":"still failing"}""");
+        same.PendingWait!.ReasonCode.Should().Be(DesktopCyclePolicy.SameResultAfterAnswer);
+        same.PendingWait.PersonOnly.Should().BeTrue("old issue-cycle run marks same_result_after_answer person-only immediately");
+    }
+
+    [Test]
+    public async Task Authorless_retry_does_not_bypass_person_only_except_pre_v0_1_68_requirements_and_stop()
+    {
+        // Round-3 Point 3: an answer with answered_by == null on a PersonOnly wait must be refused with 400 (except abort/stop),
+        // while pre-v0.1.68 desktop-requirements (no capabilities, answered_by: null) keeps working.
+        var started = (await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-null-author", Caller = Caller, WorkflowId = D.WorkflowId,
+            Issue = new IssueContext { Title = "Null author" }, ProtocolVersion = "v2",
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-null", Origin = RunOrigin.Chat },
+            Capabilities = new List<string> { BrainCellCapabilities.CallsAndFill },
+        }, default))).Value!;
+
+        var b1 = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-null-author", Caller = Caller, ElsaInstanceId = started.ElsaInstanceId,
+            BookmarkToken = started.BookmarkToken, StepSeq = 1, StageId = D.Intake,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
+        }, default))).Value!;
+        var w1 = b1.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+        var auto1 = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-null-author", Caller = Caller, ElsaInstanceId = b1.ElsaInstanceId,
+            BookmarkToken = b1.BookmarkToken, WaitId = w1.WaitId, Choice = D.ChoiceRetry, AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        auto1.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+
+        // Same blocked result -> PersonOnly = true.
+        var b2 = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-null-author", Caller = Caller, ElsaInstanceId = auto1.ElsaInstanceId,
+            BookmarkToken = auto1.BookmarkToken, StepSeq = 2, StageId = D.Intake,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
+        }, default))).Value!;
+        var w2 = b2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w2.ReasonCode.Should().Be(D.SameResultAfterAnswer);
+
+        // Authorless retry (answered_by: null) MUST NOT get past PersonOnly!
+        var nullRetry = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-null-author", Caller = Caller, ElsaInstanceId = b2.ElsaInstanceId,
+            BookmarkToken = b2.BookmarkToken, WaitId = w2.WaitId, Choice = D.ChoiceRetry, AnsweredBy = null,
+        }, default));
+        nullRetry.StatusCode.Should().Be(400);
+        nullRetry.Error.Should().Be("approval_requires_user");
+
+        // Authorless stop ("abort") still works so an older client can stop the run.
+        var nullAbort = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-null-author", Caller = Caller, ElsaInstanceId = b2.ElsaInstanceId,
+            BookmarkToken = b2.BookmarkToken, WaitId = w2.WaitId, Choice = "abort", AnsweredBy = null,
+        }, default))).Value!;
+        nullAbort.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+
+        // Pre-v0.1.68 desktop-requirements (no capabilities declared at start, answered_by: null) keeps working on person clicks.
+        var reqStart = (await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-old-req-null-author", Caller = Caller, WorkflowId = R.WorkflowId,
+            Issue = new IssueContext { Title = "Desktop request" }, ProtocolVersion = "v2",
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-old-req", Origin = RunOrigin.Chat },
+            Capabilities = null,
+        }, default))).Value!;
+        var rb1 = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-old-req-null-author", Caller = Caller, ElsaInstanceId = reqStart.ElsaInstanceId,
+            BookmarkToken = reqStart.BookmarkToken, StepSeq = 1, StageId = R.Assess,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
+        }, default))).Value!;
+        var rw1 = rb1.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        var reqRetry1 = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-old-req-null-author", Caller = Caller, ElsaInstanceId = rb1.ElsaInstanceId,
+            BookmarkToken = rb1.BookmarkToken, WaitId = rw1.WaitId, Choice = R.ChoiceRetry, AnsweredBy = null,
+        }, default))).Value!;
+        reqRetry1.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+        var rb2 = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-old-req-null-author", Caller = Caller, ElsaInstanceId = reqRetry1.ElsaInstanceId,
+            BookmarkToken = reqRetry1.BookmarkToken, StepSeq = 2, StageId = R.Assess,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
+        }, default))).Value!;
+        var rw2 = rb2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        var reqRetry2 = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-old-req-null-author", Caller = Caller, ElsaInstanceId = rb2.ElsaInstanceId,
+            BookmarkToken = rb2.BookmarkToken, WaitId = rw2.WaitId, Choice = R.ChoiceRetry, AnsweredBy = null,
+        }, default))).Value!;
+        reqRetry2.Decision.Should().BeOfType<InternalCellDecision.Execute>("pre-v0.1.68 desktop-requirements with no capabilities and answered_by: null keeps working");
+    }
 }

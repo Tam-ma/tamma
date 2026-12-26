@@ -991,12 +991,14 @@ public static partial class DesktopCodingPolicy
                 SameResultAutoAnswered = s.SameResultAutoAnswered == blockedResult ? blockedResult : null,
             };
             var personOnly = sameBlocked && s.SameResultAutoAnswered == blockedResult;
-            var autoRound = !personOnly && !s.AutoRetriedStages.Contains(s.Stage);
+            var autoRound = !personOnly;
             return sameBlocked
                 ? AskWait(tracked, s.Stage, SameResultAfterAnswer,
                     $"The {s.Stage} step is still blocked right after your answer.{LastResult(tracked)} What should Tamma do differently?",
                     personOnly: personOnly, automaticRound: autoRound)
-                : AskPerson(tracked, s.Stage, "blocked", $"The {s.Stage} step is blocked.{LastResult(tracked)} What should Tamma do to get past it?");
+                : AskWait(tracked, s.Stage, "blocked",
+                    $"The {s.Stage} step is blocked.{LastResult(tracked)} What should Tamma do to get past it?",
+                    personOnly: false, automaticRound: true);
         }
         if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval)
             return CanAsk(s)
@@ -1199,6 +1201,7 @@ public static partial class DesktopCodingPolicy
                 Redesigned = false,
                 DebugRounds = 0,
                 Attempts = new Dictionary<string, int>(),
+                AutoRetriedStages = s.KeepCountsOnAutoRetry ? Array.Empty<string>() : s.AutoRetriedStages,
                 // The decision about a stuck loop is still to come, and it needs what the loop tried.
                 SelfReviewLoop = DesktopReviewSettle.IsSettleStage(s.Stage) ? s.SelfReviewLoop : null,
                 AlternativeAttempt = false,

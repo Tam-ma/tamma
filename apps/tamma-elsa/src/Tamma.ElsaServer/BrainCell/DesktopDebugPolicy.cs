@@ -937,12 +937,14 @@ public static partial class DesktopDebugPolicy
                 SameResultAutoAnswered = s.SameResultAutoAnswered == blockedResult ? blockedResult : null,
             };
             var personOnly = sameBlocked && s.SameResultAutoAnswered == blockedResult;
-            var autoRound = !personOnly && !s.AutoRetriedStages.Contains(s.Stage);
+            var autoRound = !personOnly;
             return sameBlocked
                 ? AskWait(tracked, s.Stage, SameResultAfterAnswer,
                     $"The {s.Stage} step is still blocked right after your answer. Fix what blocks it on this computer and continue, or stop?",
                     personOnly: personOnly, automaticRound: autoRound)
-                : AskPerson(tracked, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
+                : AskWait(tracked, s.Stage, "blocked",
+                    $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?",
+                    personOnly: false, automaticRound: true);
         }
 
         var receipt = Read(receiptJson);
@@ -1307,6 +1309,7 @@ public static partial class DesktopDebugPolicy
             {
                 IsRevision = true, Rehypothesized = false, FixRounds = 0,
                 Attempts = new Dictionary<string, int>(),
+                AutoRetriedStages = s.KeepCountsOnAutoRetry ? Array.Empty<string>() : s.AutoRetriedStages,
                 AnsweredResultCode = remembered,
                 SameResultAutoAnswered = null,
             };
