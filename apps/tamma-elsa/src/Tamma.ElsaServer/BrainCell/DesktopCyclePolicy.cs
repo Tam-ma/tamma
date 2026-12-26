@@ -180,6 +180,10 @@ public sealed record DesktopCycleState
     /// <summary>True once <c>open_pull_request</c> succeeded, so a later denied <c>merge</c> still finishes as delivered.</summary>
     public bool DeliveredViaPr { get; init; }
 
+    /// <summary>The person skipped or denied push/pull request and chose local merge; survives rework.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LocalDeliveryOnly { get; init; }
+
     /// <summary>The review→implement loop (progress rule, <see cref="DesktopReviewProgress"/>): a review
     /// with finding ids that sends progressing work back spends no review attempt.</summary>
     public ReviewLoop? ReviewLoop { get; init; }
@@ -836,8 +840,8 @@ public static class DesktopCyclePolicy
                     IsRevision = false,
                     DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
                     Stage = skipsAccept
-                        ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2)
-                        : NextStageAfterSuccess(s.Stage, s.IsChild, s.IsAtLeastV2),
+                        ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly)
+                        : NextStageAfterSuccess(s.Stage, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly),
                     // Only the guard above lets a succeeded accept through, so this is a judged pass.
                     Acceptance = s.Stage == Accept ? AcceptanceJudged
                         : skipsAccept && !s.IsChild ? AcceptanceNotJudged
@@ -1129,7 +1133,7 @@ public static class DesktopCyclePolicy
             IsRevision = false,
             LastNotes = null,
             LastNotesBy = null,
-            Stage = skipsAccept ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2) : Accept,
+            Stage = skipsAccept ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly) : Accept,
             Acceptance = skipsAccept && !s.IsChild ? AcceptanceNotJudged : s.Acceptance,
         };
         var tried = s.ReviewLoop is { } l
@@ -1372,7 +1376,7 @@ public static class DesktopCyclePolicy
                 if (s.Stage == Accept && normalized == "accept" && wait.Options.Any(o => o.Id == normalized))
                     return cleared with
                     {
-                        IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2),
+                        IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly),
                         Acceptance = AcceptanceAcceptedByPerson,
                     };
                 // The person answered: the counters start over and the cycle carries on from the answer.
@@ -1440,9 +1444,9 @@ public static class DesktopCyclePolicy
     public static bool SkippedAcceptance(DesktopCycleState before, DesktopCycleState after)
         => before.Stage is Review or SettleOrchestrator or FileIssue && !before.IsChild && !before.AcceptanceSupported
            && after.PendingWait is null
-           && after.Stage == NextStageAfterSuccess(Accept, before.IsChild, before.IsAtLeastV2);
+           && after.Stage == NextStageAfterSuccess(Accept, before.IsChild, before.IsAtLeastV2, before.LocalDeliveryOnly);
 
-    private static string NextStageAfterSuccess(string stage, bool isChild, bool isV2) => stage switch
+    private static string NextStageAfterSuccess(string stage, bool isChild, bool isV2, bool localDeliveryOnly = false) => stage switch
     {
         Plan => Implement,
         Implement => Verify,
@@ -1450,7 +1454,7 @@ public static class DesktopCyclePolicy
         Verify => isChild ? Complete : Sync,
         Sync => Review,
         Review => Accept,
-        Accept => isV2 ? Push : Complete,
+        Accept => !isV2 ? Complete : localDeliveryOnly ? Merge : Push,
         Push => OpenPr,
         OpenPr => Merge,
         Merge => Complete,
@@ -1478,6 +1482,7 @@ public static class DesktopCyclePolicy
             {
                 IsRevision = false,
                 ApprovedActionKey = null,
+                LocalDeliveryOnly = true,
                 Stage = Merge,
             },
             Merge => s.DeliveredViaPr
