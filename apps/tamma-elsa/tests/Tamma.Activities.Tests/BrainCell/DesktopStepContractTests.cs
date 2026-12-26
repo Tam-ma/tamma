@@ -27,7 +27,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 [Category(ElsaRuntimeHarness.Category)]
 public class DesktopStepContractTests
 {
-    private const string PinnedSha256 = "99e0ba38ba4f57cbb237f8058ae028e78f4b8ecba7cf21bd0f1b99f84081a141";
+    private const string PinnedSha256 = "f41a595fc142e058ccdbf52ce6cb80b5372793adb2387bbbf45d03332daa7886";
     private const string Tenant = "tenant-contract";
     private const string Seat = "seat-contract";
 
@@ -48,19 +48,19 @@ public class DesktopStepContractTests
             },
             [DesktopCyclePolicy.RootWorkflowId] = new[]
             {
-                "file_issue", "optional_max_turns", "reads_stages", "for_each", "calls_and_fill", "seats", "stage_prompts",
+                "file_issue", "optional_max_turns", "reads_stages", "for_each", "calls_and_fill", "seats", "stage_prompts", "settle_choices",
             },
             [DesktopCyclePolicy.ChildWorkflowId] = new[]
             {
-                "file_issue", "optional_max_turns", "reads_stages", "for_each", "calls_and_fill", "seats", "stage_prompts",
+                "file_issue", "optional_max_turns", "reads_stages", "for_each", "calls_and_fill", "seats", "stage_prompts", "settle_choices",
             },
             [DesktopCodingPolicy.WorkflowId] = new[]
             {
-                "file_issue", "optional_max_turns", "reads_stages",
+                "file_issue", "optional_max_turns", "reads_stages", "settle_choices",
             },
             [DesktopDebugPolicy.WorkflowId] = new[]
             {
-                "file_issue", "optional_max_turns", "reads_stages",
+                "file_issue", "optional_max_turns", "reads_stages", "settle_choices",
             },
         };
 
@@ -75,7 +75,13 @@ public class DesktopStepContractTests
     /// Questions present in the shared contract for another engine version that this engine version
     /// does not ask. Kept explicit so no stale contract entry goes unnoticed.
     /// </summary>
-    private static readonly HashSet<(string Flow, ContractQuestion Question)> QuestionsNotAskedByThisEngineVersion = new();
+    private static readonly HashSet<(string Flow, ContractQuestion Question)> QuestionsNotAskedByThisEngineVersion = new()
+    {
+        (DesktopDebugPolicy.WorkflowId, ContractQuestion.Create(
+            DesktopReviewSettle.OrchestratorStage, "escalation", DesktopReviewSettle.ReasonPerson, new[] { "accept", "revise", "escalate" })),
+        (DesktopDebugPolicy.WorkflowId, ContractQuestion.Create(
+            DesktopReviewSettle.OrchestratorStage, "escalation", DesktopReviewSettle.ReasonPerson, new[] { "accept", "escalate" })),
+    };
 
     private static readonly HashSet<string> ReceiptContainers = new(StringComparer.Ordinal)
     {
