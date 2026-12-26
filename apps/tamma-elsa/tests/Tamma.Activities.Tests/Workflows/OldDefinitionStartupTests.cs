@@ -60,9 +60,7 @@ public class OldDefinitionStartupTests
         });
         services.AddHealthChecks();
         services.AddHostedService<WorkflowSeeder>();
-        await using var engine = services.BuildServiceProvider();
-
-        await ElsaRuntimeHarness.StartAsync(engine);
+        await using var engine = await ElsaRuntimeHarness.StartHostAsync(services);
 
         var readiness = engine.GetRequiredService<WorkflowSeedReadiness>();
         for (var i = 0; i < 200 && !readiness.IsReady && !readiness.HasFailed; i++) await Task.Delay(50);

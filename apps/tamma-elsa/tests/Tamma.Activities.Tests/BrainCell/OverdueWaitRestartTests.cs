@@ -119,7 +119,7 @@ public class OverdueWaitRestartTests
         public MemoryStore<StoredBookmark> Bookmarks { get; } = new();
     }
 
-    private static async Task<ServiceProvider> StartCellAsync(
+    private static async Task<ElsaRuntimeHarness.Host> StartCellAsync(
         Stores disk, Action<IServiceCollection> scheduler, IDistributedLockProvider? locks = null)
     {
         var services = new ServiceCollection();
@@ -151,8 +151,7 @@ public class OverdueWaitRestartTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
 
-        var cell = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(cell);
+        var cell = await ElsaRuntimeHarness.StartHostAsync(services);
         await SampleFlowCell.SeedAsync(cell);
         return cell;
     }

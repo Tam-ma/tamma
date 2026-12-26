@@ -224,7 +224,7 @@ it isn't a full list. State on 26 December 2026; whoever closes a gap removes it
 | Waiting without a limit | An approval without "no limit" ends after 1 hour; a run without news from the computer after 24 hours | No limit |
 | Retry pauses | Built in the engine for steps that only read; not live yet, the app has to support it too | Built in, for steps that only read first |
 | Check before repeating a change | Draft | Every step that changes something |
-| A kill inside a nested flow | Not proven | Proven at every depth |
+| A kill inside a nested flow | Proven for a question two levels down on Elsa 3.5.3 (the pilot still needs its own proof on 3.11.3) | Proven at every depth |
 | Depth | 3 levels | Enough for the deepest real path, checked before a flow is published |
 | Values for a called flow | Fixed text | The four kinds above |
 | "Expired, run it again" | Not built | In the app |
