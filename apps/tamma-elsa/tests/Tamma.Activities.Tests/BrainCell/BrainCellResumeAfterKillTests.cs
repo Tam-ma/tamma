@@ -1447,7 +1447,15 @@ public class BrainCellResumeAfterKillTests
                 .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId })).Should().NotBeNull();
         }
 
-        // 2. Retention: advance past retention window; another writer bumps claim before BulkDeleteAsync -> delete fails, run stays!
+        // 2. Retention: finish the run via explicit cancel, advance past retention window; another writer bumps claim before BulkDeleteAsync -> delete fails, run stays!
+        using (var scope = sp.CreateScope())
+        {
+            var cancelled = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().CancelAsync(new InternalCellCancelRequest
+            {
+                RunId = "run-delete-fenced", Caller = caller, ElsaInstanceId = run.ElsaInstanceId,
+            }, default);
+            cancelled.Ok.Should().BeTrue();
+        }
         clock.Advance(TimeSpan.FromHours(BrainCellOptions.DefaultRunRetentionHours + 2));
         var retention = new DesktopCellRetentionService(
             sp.GetRequiredService<IServiceScopeFactory>(),

@@ -1,6 +1,7 @@
 using Elsa.Common.DistributedHosting.DistributedLocks;
 using Elsa.Scheduling;
 using Elsa.Workflows;
+using Elsa.Workflows.Helpers;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Exceptions;
@@ -29,7 +30,7 @@ public enum BrainRunDeferKind
     NotReady,
     /// <summary>Run belongs to another pool, requires a newer engine, or cannot be read by this cell.</summary>
     Ineligible,
-    /// <summary>Run has a pending stored receipt or bookmark that cannot be settled/resumed yet.</summary>
+    /// <summary>Run has a pending receipt or bookmark that cannot be settled/resumed yet.</summary>
     Deferred,
 }
 
@@ -211,7 +212,7 @@ public static class WorkflowInstanceLock
 
     /// <summary>
     /// Single entry point for locking a run, checking eligibility BEFORE touching its claim
-    /// (order: owner, engine version, readable, ready -> claim), and settling any stored receipt
+    /// (order: owner, engine version, readable, ready -> claim), and settling any pending receipt
     /// before invoking <paramref name="action"/>.
     ///
     /// <para>When settling returns <see cref="StoredReceiptStatus.Deferred"/>, <paramref name="action"/>
@@ -264,11 +265,24 @@ public static class WorkflowInstanceLock
 
                 if (preState is not null
                     && DistributedLockingWorkflowRuntime.CheckBrainRunEligibility(
-                        preState, brainCellOptions, readiness, flowState, checkReadiness, allowUnreadable) is { } deferKind)
+                        preState, brainCellOptions, readiness, checkReadiness, allowUnreadable) is { } deferKind)
                 {
                     if (onRefused is not null)
                         return (false, onRefused(deferKind));
                     throw new BrainRunDeferredException(instanceId, deferKind);
+                }
+
+                // An unreadable run with a pending receipt must be refused BEFORE taking a claim
+                // so neither claim generation nor updated_at changes on refusal.
+                if (preState is not null
+                    && allowUnreadable
+                    && claimFence is not null
+                    && ElsaBrainCellBridgeService.CheckUnreadablePending(preState) is not null
+                    && await claimFence.HasStoredInputAsync(instanceId, lockCt).ConfigureAwait(false))
+                {
+                    if (onRefused is not null)
+                        return (false, onRefused(BrainRunDeferKind.Deferred));
+                    throw new BrainRunDeferredException(instanceId, BrainRunDeferKind.Deferred);
                 }
 
                 return (true, default!);
@@ -280,19 +294,23 @@ public static class WorkflowInstanceLock
 
                 if (fresh is not null
                     && DistributedLockingWorkflowRuntime.CheckBrainRunEligibility(
-                        fresh, brainCellOptions, readiness, flowState, checkReadiness, allowUnreadable) is { } deferKind)
+                        fresh, brainCellOptions, readiness, checkReadiness, allowUnreadable) is { } deferKind)
                 {
                     if (onRefused is not null)
                         return onRefused(deferKind);
                     throw new BrainRunDeferredException(instanceId, deferKind);
                 }
 
+                // Keep cancellation ancestry checks ahead of settlement so later merges can hook here.
+                if (fresh is not null && cancelRequestedCheck is not null)
+                    await cancelRequestedCheck(fresh, lockCt).ConfigureAwait(false);
+
                 var status = StoredReceiptStatus.None;
                 SettledStoredReceipt? settled = null;
 
                 if (fresh is not null && StoredReceiptSettler.HasPending(fresh.Id))
                 {
-                    // Never settle a stored receipt on an unreadable run (even on cancel/retention).
+                    // Never settle a pending receipt on an unreadable run (even on cancel/retention).
                     if (allowUnreadable && ElsaBrainCellBridgeService.CheckUnreadablePending(fresh) is not null)
                     {
                         if (onRefused is not null)
@@ -320,16 +338,13 @@ public static class WorkflowInstanceLock
                     }
 
                     if (DistributedLockingWorkflowRuntime.CheckBrainRunEligibility(
-                            fresh, brainCellOptions, readiness, flowState, checkReadiness, allowUnreadable) is { } postDeferKind)
+                            fresh, brainCellOptions, readiness, checkReadiness, allowUnreadable) is { } postDeferKind)
                     {
                         if (onRefused is not null)
                             return onRefused(postDeferKind);
                         throw new BrainRunDeferredException(instanceId, postDeferKind);
                     }
                 }
-
-                if (fresh is not null && cancelRequestedCheck is not null)
-                    await cancelRequestedCheck(fresh, lockCt).ConfigureAwait(false);
 
                 return await action(new LockedBrainRun(client, fresh, status, settled, lockCt)).ConfigureAwait(false);
             },
@@ -438,13 +453,16 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         _flowState = flowState;
     }
 
+    /// <summary>
+    /// Single readiness rule shared by bridge, runtime, scheduler, and sweep: an open run uses its
+    /// pinned workflow definition and only requires startup seeding readiness.
+    /// </summary>
     internal static bool IsCellReady(
         BrainCellOptions? options,
-        WorkflowSeedReadiness? seedReadiness,
-        BrainFlowStoreState? flows)
+        WorkflowSeedReadiness? seedReadiness)
         => options is not { Enabled: true }
-           || ((seedReadiness is null || seedReadiness.IsReady)
-               && (flows is null || flows.Unavailable is null));
+           || seedReadiness is null
+           || seedReadiness.IsReady;
 
     /// <summary>
     /// Eligibility order: owner (pool) -> engine version -> readable -> ready.
@@ -454,7 +472,6 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         WorkflowState state,
         BrainCellOptions? options,
         WorkflowSeedReadiness? readiness,
-        BrainFlowStoreState? flowState,
         bool checkReadiness = true,
         bool allowUnreadable = false)
     {
@@ -468,7 +485,7 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
             return BrainRunDeferKind.Ineligible;
         if (!allowUnreadable && ElsaBrainCellBridgeService.CheckUnreadablePending(state) is not null)
             return BrainRunDeferKind.Ineligible;
-        if (checkReadiness && !IsCellReady(options, readiness, flowState))
+        if (checkReadiness && !IsCellReady(options, readiness))
             return BrainRunDeferKind.NotReady;
         return null;
     }
@@ -621,14 +638,22 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         => _inner.ExportWorkflowStateAsync(workflowInstanceId, cancellationToken);
 
     public Task ImportWorkflowStateAsync(WorkflowState workflowState, CancellationToken cancellationToken = default)
-        => WorkflowInstanceLock.RunAsync(
-            _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(workflowState.Id), _lockTimeout, cancellationToken,
-            async lockCt =>
+        => WorkflowInstanceLock.EnterRunAsync(
+            _distributedLocks, _localLocks, _inner, workflowState.Id, _lockTimeout, cancellationToken,
+            async run =>
             {
-                await _inner.ImportWorkflowStateAsync(workflowState, lockCt).ConfigureAwait(false);
+                await _inner.ImportWorkflowStateAsync(workflowState, run.LockToken).ConfigureAwait(false);
                 if (_claimFence is InMemoryRunClaimFence mem)
                     mem.SyncStateFromStore(workflowState.Id, workflowState);
-            }, _claimFence);
+                return true;
+            },
+            _claimFence,
+            bookmarks: null,
+            _brainCellOptions,
+            _readiness,
+            _flowState,
+            allowUnreadable: false,
+            pruneOrphans: false);
 
     public Task UpdateBookmarkAsync(StoredBookmark bookmark, CancellationToken cancellationToken = default)
         => _inner.UpdateBookmarkAsync(bookmark, cancellationToken);
@@ -817,14 +842,22 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         => _inner.ExportStateAsync(cancellationToken);
 
     public Task ImportStateAsync(WorkflowState workflowState, CancellationToken cancellationToken = default)
-        => WorkflowInstanceLock.RunAsync(
-            _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
-            async lockCt =>
+        => WorkflowInstanceLock.EnterRunAsync(
+            _distributedLocks, _localLocks, _innerRuntime, WorkflowInstanceId, _lockTimeout, cancellationToken,
+            async run =>
             {
-                await _inner.ImportStateAsync(workflowState, lockCt).ConfigureAwait(false);
+                await _inner.ImportStateAsync(workflowState, run.LockToken).ConfigureAwait(false);
                 if (_claimFence is InMemoryRunClaimFence mem)
                     mem.SyncStateFromStore(WorkflowInstanceId, workflowState);
-            }, _claimFence);
+                return true;
+            },
+            _claimFence,
+            bookmarks: null,
+            _brainCellOptions,
+            _readiness,
+            _flowState,
+            allowUnreadable: false,
+            pruneOrphans: false);
 
     public Task<bool> InstanceExistsAsync(CancellationToken cancellationToken = default)
         => _inner.InstanceExistsAsync(cancellationToken);
@@ -845,35 +878,82 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
 }
 
 /// <summary>
-/// Decorates Elsa's <see cref="IBookmarkResumer"/> so a deferred or ineligible Brain run
-/// (<see cref="BrainRunDeferredException"/>) returns <see cref="ResumeBookmarkResult.NotFound"/>
-/// instead of throwing out of <c>BookmarkQueueProcessor</c>, keeping the deferred item in the
-/// queue while allowing the next queued item to proceed immediately.
+/// Decorates Elsa's <see cref="IWorkflowResumer"/> (used by <c>BookmarkQueueProcessor</c>) so a
+/// deferred or ineligible Brain run (<see cref="BrainRunDeferredException"/>) returns an empty
+/// result instead of aborting the queue or blocking other bookmarks matching the same stimulus.
+/// Deferred items remain queued while healthy bookmarks run.
 /// </summary>
-public sealed class DeferredSafeBookmarkResumer(IBookmarkResumer inner) : IBookmarkResumer
+public sealed class DeferredSafeWorkflowResumer(
+    IWorkflowResumer inner,
+    IBookmarkStore bookmarks,
+    IStimulusHasher hasher) : IWorkflowResumer
 {
-    public Task<ResumeBookmarkResult> ResumeAsync<TActivity>(object stimulus, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default)
+    public Task<IEnumerable<RunWorkflowInstanceResponse>> ResumeAsync<TActivity>(
+        object stimulus, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default)
         where TActivity : IActivity
-        => GuardAsync(() => inner.ResumeAsync<TActivity>(stimulus, options, cancellationToken));
+        => ResumeAsync<TActivity>(stimulus, workflowInstanceId: null, options, cancellationToken);
 
-    public Task<ResumeBookmarkResult> ResumeAsync<TActivity>(object stimulus, string? workflowInstanceId, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default)
+    public Task<IEnumerable<RunWorkflowInstanceResponse>> ResumeAsync<TActivity>(
+        object stimulus, string? workflowInstanceId, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default)
         where TActivity : IActivity
-        => GuardAsync(() => inner.ResumeAsync<TActivity>(stimulus, workflowInstanceId, options, cancellationToken));
+    {
+        var name = ActivityTypeNameHelper.GenerateTypeName<TActivity>();
+        var hash = hasher.Hash(name, stimulus);
+        var filter = new BookmarkFilter
+        {
+            Name = name,
+            Hash = hash,
+            WorkflowInstanceId = workflowInstanceId,
+        };
+        return ResumeAsync(filter, options, cancellationToken);
+    }
 
-    public Task<ResumeBookmarkResult> ResumeAsync<TActivity>(string bookmarkId, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default)
+    public Task<RunWorkflowInstanceResponse?> ResumeAsync<TActivity>(
+        string bookmarkId, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default)
         where TActivity : IActivity
-        => GuardAsync(() => inner.ResumeAsync<TActivity>(bookmarkId, options, cancellationToken));
+        => GuardSingleAsync(() => inner.ResumeAsync<TActivity>(bookmarkId, options, cancellationToken));
 
-    public Task<ResumeBookmarkResult> ResumeAsync(string bookmarkId, IDictionary<string, object>? input, CancellationToken cancellationToken = default)
-        => GuardAsync(() => inner.ResumeAsync(bookmarkId, input, cancellationToken));
+    public Task<RunWorkflowInstanceResponse?> ResumeAsync(
+        string bookmarkId, IDictionary<string, object> input, CancellationToken cancellationToken = default)
+        => GuardSingleAsync(() => inner.ResumeAsync(bookmarkId, input, cancellationToken));
 
-    public Task<ResumeBookmarkResult> ResumeAsync(ResumeBookmarkRequest request, CancellationToken cancellationToken = default)
-        => GuardAsync(() => inner.ResumeAsync(request, cancellationToken));
+    public Task<IEnumerable<RunWorkflowInstanceResponse>> ResumeAsync(
+        ResumeBookmarkRequest request, CancellationToken cancellationToken = default)
+        => GuardManyAsync(() => inner.ResumeAsync(request, cancellationToken));
 
-    public Task<ResumeBookmarkResult> ResumeAsync(BookmarkFilter filter, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default)
-        => GuardAsync(() => inner.ResumeAsync(filter, options, cancellationToken));
+    public async Task<IEnumerable<RunWorkflowInstanceResponse>> ResumeAsync(
+        BookmarkFilter filter, ResumeBookmarkOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        var matches = (await bookmarks.FindManyAsync(filter, cancellationToken).ConfigureAwait(false)).ToList();
+        if (matches.Count <= 1)
+            return await GuardManyAsync(() => inner.ResumeAsync(filter, options, cancellationToken)).ConfigureAwait(false);
 
-    private static async Task<ResumeBookmarkResult> GuardAsync(Func<Task<ResumeBookmarkResult>> call)
+        var anyDeferred = false;
+        var results = new List<RunWorkflowInstanceResponse>();
+        foreach (var bm in matches)
+        {
+            var singleFilter = new BookmarkFilter
+            {
+                BookmarkId = bm.Id,
+                WorkflowInstanceId = bm.WorkflowInstanceId,
+            };
+            try
+            {
+                var resumed = await inner.ResumeAsync(singleFilter, options, cancellationToken).ConfigureAwait(false);
+                results.AddRange(resumed);
+            }
+            catch (BrainRunDeferredException)
+            {
+                anyDeferred = true;
+            }
+        }
+
+        // If any matching bookmark deferred, return empty so BookmarkQueueProcessor keeps the
+        // queue item for retry once resumable; healthy matching bookmarks already ran and were consumed.
+        return anyDeferred ? Array.Empty<RunWorkflowInstanceResponse>() : results;
+    }
+
+    private static async Task<RunWorkflowInstanceResponse?> GuardSingleAsync(Func<Task<RunWorkflowInstanceResponse?>> call)
     {
         try
         {
@@ -881,29 +961,44 @@ public sealed class DeferredSafeBookmarkResumer(IBookmarkResumer inner) : IBookm
         }
         catch (BrainRunDeferredException)
         {
-            return ResumeBookmarkResult.NotFound();
+            return null;
+        }
+    }
+
+    private static async Task<IEnumerable<RunWorkflowInstanceResponse>> GuardManyAsync(Func<Task<IEnumerable<RunWorkflowInstanceResponse>>> call)
+    {
+        try
+        {
+            return await call().ConfigureAwait(false);
+        }
+        catch (BrainRunDeferredException)
+        {
+            return Array.Empty<RunWorkflowInstanceResponse>();
         }
     }
 }
 
-public static class DeferredSafeBookmarkResumerExtensions
+public static class DeferredSafeWorkflowResumerExtensions
 {
-    /// <summary>Wraps Elsa's <see cref="IBookmarkResumer"/> with <see cref="DeferredSafeBookmarkResumer"/>.</summary>
-    public static IServiceCollection DecorateBookmarkResumerForBrainCell(this IServiceCollection services)
+    /// <summary>Wraps Elsa's <see cref="IWorkflowResumer"/> with <see cref="DeferredSafeWorkflowResumer"/>.</summary>
+    public static IServiceCollection DecorateWorkflowResumerForBrainCell(this IServiceCollection services)
     {
-        var descriptor = services.LastOrDefault(d => d.ServiceType == typeof(IBookmarkResumer));
+        var descriptor = services.LastOrDefault(d => d.ServiceType == typeof(IWorkflowResumer));
         if (descriptor is null) return services;
         services.Remove(descriptor);
-        services.Add(new ServiceDescriptor(typeof(IBookmarkResumer), sp =>
+        services.Add(new ServiceDescriptor(typeof(IWorkflowResumer), sp =>
         {
             var inner = descriptor switch
             {
-                { ImplementationInstance: IBookmarkResumer i } => i,
-                { ImplementationFactory: { } f } => (IBookmarkResumer)f(sp),
-                { ImplementationType: { } t } => (IBookmarkResumer)ActivatorUtilities.CreateInstance(sp, t),
-                _ => throw new InvalidOperationException("IBookmarkResumer descriptor has no resolvable implementation."),
+                { ImplementationInstance: IWorkflowResumer i } => i,
+                { ImplementationFactory: { } f } => (IWorkflowResumer)f(sp),
+                { ImplementationType: { } t } => (IWorkflowResumer)ActivatorUtilities.CreateInstance(sp, t),
+                _ => throw new InvalidOperationException("IWorkflowResumer descriptor has no resolvable implementation."),
             };
-            return new DeferredSafeBookmarkResumer(inner);
+            return new DeferredSafeWorkflowResumer(
+                inner,
+                sp.GetRequiredService<IBookmarkStore>(),
+                sp.GetRequiredService<IStimulusHasher>());
         }, descriptor.Lifetime));
         return services;
     }

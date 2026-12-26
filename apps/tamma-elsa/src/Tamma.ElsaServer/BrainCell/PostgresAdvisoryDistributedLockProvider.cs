@@ -39,13 +39,20 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
     public const int MaxAllowedLockPoolSize = 200;
 
     private readonly string _lockConnectionString;
+    private readonly int _maxPoolSize;
 
     public PostgresAdvisoryDistributedLockProvider(string connectionString, int? maxPoolSize = null)
     {
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new ArgumentException("Connection string is required.", nameof(connectionString));
-        _lockConnectionString = BuildLockConnectionString(connectionString, maxPoolSize);
+        _maxPoolSize = maxPoolSize is > 0
+            ? Math.Clamp(maxPoolSize.Value, MinLockPoolSize, MaxAllowedLockPoolSize)
+            : DefaultMaxLockPoolSize;
+        _lockConnectionString = BuildLockConnectionString(connectionString, _maxPoolSize);
     }
+
+    /// <summary>Configured maximum number of connections in the dedicated advisory-lock pool.</summary>
+    public int MaxPoolSize => _maxPoolSize;
 
     /// <summary>
     /// Resolves the dedicated lock pool size from configuration
@@ -140,42 +147,42 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
             TimeSpan timeout = default,
             CancellationToken cancellationToken = default)
         {
-            var conn = new NpgsqlConnection(connectionString);
-            try
-            {
-                await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-                var deadline = timeout == Timeout.InfiniteTimeSpan
-                    ? DateTime.MaxValue
-                    : DateTime.UtcNow + (timeout < TimeSpan.Zero ? TimeSpan.Zero : timeout);
+            var deadline = timeout == Timeout.InfiniteTimeSpan
+                ? DateTime.MaxValue
+                : DateTime.UtcNow + (timeout < TimeSpan.Zero ? TimeSpan.Zero : timeout);
 
-                while (true)
+            while (true)
+            {
+                var conn = new NpgsqlConnection(connectionString);
+                var transferred = false;
+                try
                 {
-                    await using (var cmd = new NpgsqlCommand("SELECT pg_try_advisory_lock(@k)", conn))
+                    await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+                    await using var cmd = new NpgsqlCommand("SELECT pg_try_advisory_lock(@k)", conn);
+                    cmd.Parameters.AddWithValue("k", _key);
+                    var acquired = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+                    if (acquired is true)
                     {
-                        cmd.Parameters.AddWithValue("k", _key);
-                        var acquired = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-                        if (acquired is true)
-                            return new PostgresAdvisoryHandle(conn, _key, connectionString);
+                        transferred = true;
+                        return new PostgresAdvisoryHandle(conn, _key, connectionString);
                     }
-
-                    if (DateTime.UtcNow >= deadline)
-                    {
-                        await conn.DisposeAsync().ConfigureAwait(false);
-                        return null;
-                    }
-
-                    var remaining = deadline - DateTime.UtcNow;
-                    var delay = remaining < TimeSpan.FromMilliseconds(50)
-                        ? remaining
-                        : TimeSpan.FromMilliseconds(50);
-                    if (delay > TimeSpan.Zero)
-                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                 }
-            }
-            catch
-            {
-                await conn.DisposeAsync().ConfigureAwait(false);
-                throw;
+                finally
+                {
+                    // Return the pooled connection BEFORE sleeping so waiting callers never starve the lock pool.
+                    if (!transferred)
+                        await conn.DisposeAsync().ConfigureAwait(false);
+                }
+
+                if (DateTime.UtcNow >= deadline)
+                    return null;
+
+                var remaining = deadline - DateTime.UtcNow;
+                var delay = remaining < TimeSpan.FromMilliseconds(50)
+                    ? remaining
+                    : TimeSpan.FromMilliseconds(50);
+                if (delay > TimeSpan.Zero)
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
             }
         }
 

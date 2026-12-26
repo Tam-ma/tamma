@@ -59,8 +59,8 @@ public sealed class BrainCellParkedRunService(
     // Where the next sweep starts reading: runs that wait for a person stay in front for as long as it takes.
     private int _scanFrom;
 
-    /// <summary>Every enabled cell, whatever its pool.</summary>
-    public static bool AppliesTo(BrainCellOptions options) => options.Enabled;
+    /// <summary>Disabled: running runs are never ended automatically by age or inactivity.</summary>
+    public static bool AppliesTo(BrainCellOptions options) => false;
 
     /// <summary>A run with nothing updated strictly before this is parked too long.</summary>
     public static DateTimeOffset IdleBefore(DateTimeOffset now, int parkedRunHours)
@@ -112,82 +112,6 @@ public sealed class BrainCellParkedRunService(
            && ElsaBrainCellBridgeService.IsAtClientStep(DesktopStepMailbox.Read(raw))
            && !ElsaBrainCellBridgeService.IsOpenEndedWait(instance.WorkflowState, idleBefore);
 
-    /// <summary>Runs one bounded sweep and returns how many runs were closed (0 when off).</summary>
-    public async Task<int> SweepOnceAsync(CancellationToken ct)
-    {
-        if (!AppliesTo(options)) return 0;
-        var idleBefore = IdleBefore(time.GetUtcNow(), options.ParkedRunHours);
-
-        var roots = new List<string>();
-        await using (var scope = scopeFactory.CreateAsyncScope())
-        {
-            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-            var filter = new WorkflowInstanceFilter
-            {
-                WorkflowStatus = WorkflowStatus.Running,
-                BeforeLastUpdated = idleBefore,
-            };
-            var order = new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending);
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            int offset = _scanFrom, end = _scanFrom + MaxScannedPerSweep;
-            _scanFrom = 0;
-            for (; offset < end && roots.Count < MaxCandidatesPerSweep; offset += PageSize)
-            {
-                var page = (await store.SummarizeManyAsync(filter, PageArgs.FromRange(offset, Math.Min(PageSize, end - offset)), order, ct)
-                    .ConfigureAwait(false)).Items.Select(s => s.Id).ToList();
-                if (page.Count == 0) break;
-
-                // Only an instance parked at a client step can make its run closeable; a child
-                // groups under its root, which decides for the whole run.
-                var found = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = page }, ct).ConfigureAwait(false);
-                foreach (var instance in found.OrderBy(i => i.UpdatedAt))
-                {
-                    if (!ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool) || !IsParkedAtClientStep(instance, idleBefore)) continue;
-                    // A run pinned to a flow version this cell cannot run waits for a newer cell, untouched.
-                    if (ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion) continue;
-                    var rootId = string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
-                    if (seen.Add(rootId) && roots.Count < MaxCandidatesPerSweep) roots.Add(rootId);
-                }
-                if (page.Count < PageSize) break;
-            }
-            if (offset >= end && roots.Count < MaxCandidatesPerSweep) _scanFrom = end;
-            if (roots.Count == 0) return 0;
-        }
-
-        int closed = 0, failed = 0;
-        foreach (var rootId in roots)
-        {
-            try
-            {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is not ElsaBrainCellBridgeService bridge)
-                    return closed;
-                if (await bridge.ExpireParkedRunAsync(rootId, idleBefore, ct).ConfigureAwait(false))
-                    closed++;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                failed++;
-                logger.LogWarning("Brain cell parked-run sweep could not close a run ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-            }
-        }
-
-        if (closed > 0 || failed > 0)
-            logger.LogInformation("Brain cell parked-run sweep closed {Closed} run(s) run_expired; {Failed} failed, left for the next sweep.",
-                closed, failed);
-
-        try
-        {
-            await using var pruneScope = scopeFactory.CreateAsyncScope();
-            if (pruneScope.ServiceProvider.GetService<IRunClaimFence>() is { } claimFence)
-                await claimFence.PruneExpiredTombstonesAsync(
-                    time.GetUtcNow() - PostgresRunClaimFence.DefaultTombstoneRetention, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-        {
-            logger.LogWarning("Brain cell parked-run sweep could not prune expired claim tombstones ({ErrorType}).", ex.GetType().Name);
-        }
-
-        return closed;
-    }
+    /// <summary>No-op: running runs are never ended automatically by age or inactivity.</summary>
+    public Task<int> SweepOnceAsync(CancellationToken ct) => Task.FromResult(0);
 }

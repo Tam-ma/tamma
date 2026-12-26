@@ -227,8 +227,10 @@ public class ActionWirePinTests
             "early-document-decision-sweep",
             // 2026-12-22 — reads the signed prompt store.
             "published-prompt-refresher",
-            // 2026-12-26 — reconciles pending stored claims and overdue/missing delay timers.
-            "brain-cell-overdue-timer-service");
+            // 2026-12-26 — reconciles pending receipts and overdue deadlines.
+            "brain-cell-overdue-timer-service",
+            // 2026-12-26 — runs scheduled tasks and drains them during host shutdown.
+            "single-fire-scheduler");
     }
 
     [Test]

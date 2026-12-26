@@ -3,7 +3,7 @@ using Tamma.ElsaServer.BrainFlows.Store;
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>
-/// Periodically reconciles unsettled stored receipts and overdue <c>Elsa.Delay</c> deadlines
+/// Periodically reconciles unsettled pending receipts and overdue <c>Elsa.Delay</c> deadlines
 /// across cells sharing one pool database via indexed queries on <see cref="IRunClaimFence"/>.
 ///
 /// <para>Waits until the cell passes its readiness check (seeded definitions and active flow set),
@@ -31,6 +31,13 @@ public sealed class BrainCellOverdueTimerService(
 
     private readonly BrainCellTakeoverMetrics _metrics = metrics ?? new BrainCellTakeoverMetrics();
     private readonly bool _ownsMetrics = metrics is null;
+    private volatile bool _backfillComplete;
+
+    /// <summary>Whether startup backfill has completed across all pages.</summary>
+    public bool BackfillComplete => _backfillComplete;
+
+    /// <summary>Page size used by startup backfill (overridable in tests).</summary>
+    internal int BackfillPageSize { get; init; } = BrainCellTakeover.BackfillPageSize;
 
     /// <summary>Interval between sweeps when the queues are empty.</summary>
     public TimeSpan SweepInterval { get; init; } = DefaultSweepInterval;
@@ -72,7 +79,7 @@ public sealed class BrainCellOverdueTimerService(
             "Brain cell reconciliation service on: grace={GraceSeconds}s, interval={IntervalSeconds}s, concurrency={Concurrency}.",
             (int)OverdueGrace.TotalSeconds, (int)SweepInterval.TotalSeconds, MaxConcurrency);
 
-        while (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness, flowState))
+        while (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
         {
             if (stoppingToken.IsCancellationRequested) return;
             try { await Task.Delay(ReadyPollInterval, time, stoppingToken).ConfigureAwait(false); }
@@ -80,28 +87,31 @@ public sealed class BrainCellOverdueTimerService(
             catch (OperationCanceledException) { }
         }
 
-        // Repeatable startup backfill of due_at/accepted_at for pre-upgrade runs.
-        try
-        {
-            var filled = await BackfillAsync(stoppingToken).ConfigureAwait(false);
-            if (filled > 0)
-                logger.LogInformation("Brain cell startup deadline backfill recorded {Count} open deadline(s).", filled);
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning("Brain cell startup deadline backfill failed ({ErrorType}); continuing sweeps.", ex.GetType().Name);
-        }
-
         using var timer = new PeriodicTimer(SweepInterval, time);
         do
         {
             if (stoppingToken.IsCancellationRequested) return;
-            if (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness, flowState))
+            if (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
                 continue;
+
+            // Retry startup backfill across ticks until every page succeeds.
+            if (!_backfillComplete)
+            {
+                try
+                {
+                    var filled = await BackfillAsync(stoppingToken).ConfigureAwait(false);
+                    if (filled > 0)
+                        logger.LogInformation("Brain cell startup deadline backfill recorded {Count} open deadline(s).", filled);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning("Brain cell startup deadline backfill failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+                }
+            }
 
             try
             {
@@ -120,24 +130,26 @@ public sealed class BrainCellOverdueTimerService(
     }
 
     /// <summary>Runs the repeatable startup backfill and returns how many open deadlines were recorded.</summary>
-    public Task<int> BackfillAsync(CancellationToken ct)
+    public async Task<int> BackfillAsync(CancellationToken ct)
     {
-        if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness, flowState))
-            return Task.FromResult(0);
-        return CreateTakeover().BackfillAsync(ct);
+        if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
+            return 0;
+        var filled = await CreateTakeover().BackfillAsync(ct, BackfillPageSize).ConfigureAwait(false);
+        _backfillComplete = true;
+        return filled;
     }
 
-    /// <summary>Drains all currently due stored receipts and overdue deadlines and returns how many were handled.</summary>
+    /// <summary>Drains all currently due pending receipts and overdue deadlines and returns how many were handled.</summary>
     public Task<int> SweepOnceAsync(CancellationToken ct)
     {
-        if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness, flowState))
+        if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
             return Task.FromResult(0);
         return CreateTakeover().SweepOnceAsync(
             OverdueGrace, LockTimeout, PerRunTimeout, BatchSize, MaxConcurrency, BackoffBase, BackoffMax, ct, BeforeLockForTesting);
     }
 
     private BrainCellTakeover CreateTakeover()
-        => new(scopeFactory, options, time, _metrics, logger, readiness, flowState);
+        => new(scopeFactory, options, time, _metrics, logger, readiness);
 
     private static async Task<bool> WaitNextAsync(PeriodicTimer timer, CancellationToken ct)
     {

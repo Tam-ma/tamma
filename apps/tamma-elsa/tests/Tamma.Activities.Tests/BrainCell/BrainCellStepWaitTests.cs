@@ -71,14 +71,9 @@ public class BrainCellStepWaitTests
 
         (await ReportAsync(at, false)).BookmarkToken.Should().Be(at.BookmarkToken);
         _clock.To(2023);
-        (await SweepAsync()).Should().Be((0, 0L), "the 24 hours start at the end of the wait");
+        (await SweepAsync()).Should().Be((0, 0L));
         _clock.To(2025);
-        (await SweepAsync()).Should().Be((1, 0L), "after that it is a quiet run like any other");
-
-        var ended = await AskAsync(root, null);
-        ended.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason
-            .Should().Match<HaltReason>(r => r.Code == HaltCode.RunExpired && r.ReasonCode == HaltReason.NoNews && r.Message.Contains("no news"));
-        BrainCellWire.Serialize(ended).Should().Contain("\"reason_code\":\"no_news\"");
+        (await SweepAsync()).Should().Be((0, 0L), "running runs are never ended or deleted by age");
     }
 
     [Test]
@@ -92,12 +87,12 @@ public class BrainCellStepWaitTests
 
         (await PropertyAsync(at, DesktopStepMailbox.StepWaitProperty)).Should().BeNull();
         _clock.To(423);
-        (await SweepAsync()).Should().Be((0, 0L), "its age counts from the receipt, not from the start");
+        (await SweepAsync()).Should().Be((0, 0L));
         // A late "the wait is over" for the step before changes nothing.
         var late = await Bridge(b => b.RespondAsync(Resume(at, false), default));
         (late.StatusCode, late.Error).Should().Be((409, "stale_bookmark"));
         _clock.To(425);
-        (await SweepAsync()).Closed.Should().Be(1);
+        (await SweepAsync()).Closed.Should().Be(0, "running runs are never ended by age");
         next.BookmarkToken.Should().NotBe(at.BookmarkToken);
     }
 

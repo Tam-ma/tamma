@@ -1601,7 +1601,7 @@ public class TemporaryErrorRetryBridgeTests
     }
 
     [Test]
-    public async Task Late_restart_past_retry_time_limit_stops_instead_of_handing_out_work()
+    public async Task Late_restart_grants_one_admitted_retry()
     {
         var flow = CatalogFlow("sample-late-restart", """
         {

@@ -1109,8 +1109,10 @@ public static partial class ActionCatalog
             "Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep", reversible: false),
         Automation(BackgroundActor.PublishedPromptRefresher, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Prompt store refresh", "Reads the signed prompt store and keeps its last good set of prompts.",
             "Tamma.Api.Services.PromptStore.Published.PublishedPromptRefresher"),
-        Automation(BackgroundActor.BrainCellOverdueTimerService, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Brain cell timer reconciliation", "Reconciles pending stored claims, overdue delay timers, and missing delay bookmark rows across brain cells sharing a pool database.",
+        Automation(BackgroundActor.BrainCellOverdueTimerService, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Brain cell timer reconciliation", "Reconciles pending receipts and overdue delay deadlines across brain cells sharing a pool database.",
             "Tamma.ElsaServer.BrainCell.BrainCellOverdueTimerService", reversible: false),
+        Automation(BackgroundActor.SingleFireScheduler, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Single-fire scheduler", "Runs scheduled workflow timers and drains active tasks during host shutdown.",
+            "Tamma.ElsaServer.Scheduling.SingleFireScheduler", reversible: false),
 
         // ── platform-task (8) — all platform-automation ──────────────────────
 

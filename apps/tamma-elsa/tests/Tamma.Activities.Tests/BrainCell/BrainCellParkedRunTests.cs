@@ -58,10 +58,10 @@ public class BrainCellParkedRunRuleTests
             .Should().Throw<InvalidOperationException>().WithMessage("*ParkedRunHours*");
 
     [Test]
-    public void AppliesToEveryEnabledPool()
+    public void DisabledForAllPoolsBecauseRunningRunsAreNeverEndedByAge()
     {
-        BrainCellParkedRunService.AppliesTo(new BrainCellOptions { Enabled = true, Pool = CellPool.Saas }).Should().BeTrue();
-        BrainCellParkedRunService.AppliesTo(new BrainCellOptions { Enabled = true, Pool = CellPool.Desktop }).Should().BeTrue();
+        BrainCellParkedRunService.AppliesTo(new BrainCellOptions { Enabled = true, Pool = CellPool.Saas }).Should().BeFalse();
+        BrainCellParkedRunService.AppliesTo(new BrainCellOptions { Enabled = true, Pool = CellPool.Desktop }).Should().BeFalse();
         BrainCellParkedRunService.AppliesTo(new BrainCellOptions { Enabled = false }).Should().BeFalse();
     }
 
@@ -124,61 +124,27 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
     public async Task TearDown() => await _provider.DisposeAsync();
 
     [Test]
-    public async Task AParkedFanOutRun_PastTheDeadline_EndsRunExpired_WithItsChildrenEnded()
+    public async Task AParkedFanOutRun_PastTheDeadline_StaysOpen_BecauseRunningRunsAreNeverEndedByAge()
     {
         var (root, children) = await FanOutAsync("Parked fan-out");
         await BackdateAsync(root.ElsaInstanceId, PastDeadline);
         foreach (var c in children) await BackdateAsync(c, PastDeadline);
 
-        (await Sweep()).Should().Be(1);
+        (await Sweep()).Should().Be(0);
 
-        var rootState = await StateAsync(root.ElsaInstanceId);
-        rootState.Status.Should().Be(WorkflowStatus.Finished);
-        Directive(rootState).Should().Match<DesktopStepDirective>(d =>
-            d.Kind == DesktopDirectiveKinds.Halt && d.ReasonCode == ElsaBrainCellBridgeService.RunExpiredCode);
-        (await BookmarkCountAsync(root.ElsaInstanceId)).Should().Be(0);
-        (await EventsAsync(root.ElsaInstanceId)).Should()
-            .Contain(e => e.Kind == DesktopRunEventKinds.ParkedExpired && e.ReasonCode == ElsaBrainCellBridgeService.CellDeadlineCode)
-            .And.NotContain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired, "no person's question expired")
-            .And.Contain(e => e.Kind == DesktopRunEventKinds.RunFinished && e.ReasonCode == ElsaBrainCellBridgeService.RunExpiredCode);
-
+        (await StateAsync(root.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
         foreach (var child in children)
-        {
-            var childState = await StateAsync(child);
-            childState.Status.Should().Be(WorkflowStatus.Finished, "the run's children end with it");
-            Directive(childState)!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode);
-            (await BookmarkCountAsync(child)).Should().Be(0);
-            (await EventsAsync(child)).Should().Contain(e =>
-                e.Kind == DesktopRunEventKinds.ParkedExpired && e.ReasonCode == ElsaBrainCellBridgeService.ParentExpiredCode);
-        }
-
-        // A client that comes back gets the typed end, not an opaque error.
-        var back = await Bridge(b => b.NextStepAsync(Next(root, "implement"), default));
-        back.Ok.Should().BeFalse();
-        var resumed = await Bridge(b => b.RespondAsync(Resume(root), default));
-        resumed.Ok.Should().BeTrue($"{resumed.StatusCode} {resumed.Error}");
-        resumed.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-            .Which.Reason.Code.Should().Be(HaltCode.RunExpired);
-
-        (await Sweep()).Should().Be(0, "a closed run is not closed twice");
-
-        var cancel = await Bridge(b => b.CancelAsync(new InternalCellCancelRequest
-        {
-            RunId = "run-1", Caller = Caller(), ElsaInstanceId = root.ElsaInstanceId,
-        }, default));
-        cancel.Ok.Should().BeTrue();
-        cancel.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-            .Which.Reason.Code.Should().Be(HaltCode.RunExpired, "a cancel after the deadline answers how the run ended");
+            (await StateAsync(child)).Status.Should().Be(WorkflowStatus.Running);
     }
 
     [Test]
-    public async Task AParkedStep_PastTheDeadline_EndsRunExpired()
+    public async Task AParkedStep_PastTheDeadline_StaysOpen()
     {
         var run = await StartAsync("Parked plan step");
         await BackdateAsync(run.ElsaInstanceId, PastDeadline);
 
-        (await Sweep()).Should().Be(1);
-        Directive(await StateAsync(run.ElsaInstanceId))!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode);
+        (await Sweep()).Should().Be(0);
+        (await StateAsync(run.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
     }
 
     [Test]
@@ -208,45 +174,29 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
     }
 
     [Test]
-    public async Task AChildResumedWhileTheSweepWaitsForItsLock_KeepsTheWholeRunOpen()
+    public async Task ExpireParkedRunAsync_LeavesFanOutRunOpen()
     {
-        var (root, children) = await FanOutSpawnsAsync("Fan-out whose child comes back");
+        var (root, children) = await FanOutSpawnsAsync("Fan-out stays open");
         await BackdateAsync(root.ElsaInstanceId, PastDeadline);
         foreach (var c in children) await BackdateAsync(c.ElsaInstanceId, PastDeadline);
-        var moving = children[0];
 
         using var scope = _provider.CreateScope();
         var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-        BrainCellResult<InternalCellDirectiveResponse>? childNext = null;
-        // The sweep has read the children (all idle) and holds the root's lock. The child's own
-        // client posts its receipt now: next-step locks only the child, so it goes through.
-        bridge.BeforeChildLocksForTesting = async () =>
-        {
-            bridge.BeforeChildLocksForTesting = null;
-            childNext = await Bridge(b => b.NextStepAsync(Next(moving.ElsaInstanceId, moving.BookmarkToken, moving.Step.StageId), default));
-        };
-
         var closed = await bridge.ExpireParkedRunAsync(root.ElsaInstanceId, BrainCellParkedRunService.IdleBefore(_clock.GetUtcNow(), BrainCellOptions.DefaultParkedRunHours), default);
 
-        childNext.Should().NotBeNull("the child moved inside the sweep's window");
-        childNext!.Ok.Should().BeTrue($"{childNext.StatusCode} {childNext.Error}");
-        closed.Should().BeFalse("a child that moved means the run is not parked");
+        closed.Should().BeFalse();
         (await StateAsync(root.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
         foreach (var c in children)
         {
             var state = await StateAsync(c.ElsaInstanceId);
-            state.Status.Should().Be(WorkflowStatus.Running, "no child is ended when one of them moved");
+            state.Status.Should().Be(WorkflowStatus.Running);
             Directive(state)!.Kind.Should().NotBe(DesktopDirectiveKinds.Halt);
         }
-        var after = Directive(await StateAsync(moving.ElsaInstanceId))!;
-        after.Kind.Should().Be(DesktopDirectiveKinds.Execute, "the directive the client just got still stands");
     }
 
     [Test]
-    public async Task RunsWaitingOnAPerson_DoNotFillTheSweepWindow()
+    public async Task RunsWaitingOnAPerson_AndParkedRuns_StayOpen()
     {
-        // Three runs waiting on a person are older than the parked run, and the window is 2 runs
-        // of 2 per page: the sweep must page past them to reach the parked run.
         for (var i = 0; i < 3; i++)
         {
             var asking = await StartAsync($"Needs a plan decision {i}", labels: new() { "plan-approval" });
@@ -257,33 +207,20 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
         var parked = await StartAsync("Parked behind the questions");
         await BackdateAsync(parked.ElsaInstanceId, PastDeadline);
 
-        (await Sweep(maxCandidates: 2, pageSize: 2)).Should().Be(1);
-        Directive(await StateAsync(parked.ElsaInstanceId))!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode);
+        (await Sweep(maxCandidates: 2, pageSize: 2)).Should().Be(0);
+        (await StateAsync(parked.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
     }
 
     [Test]
-    public async Task ASweepThatReadsItsFill_GoesOnFromThereTheNextTime()
+    public async Task RepeatedSweeps_NeverCloseRunningRuns()
     {
-        // Runs that wait for a person stay for good, in front of the parked one.
-        for (var i = 0; i < 3; i++)
-        {
-            var asking = await StartAsync($"Needs a plan decision {i}", labels: new() { "plan-approval" });
-            await SendAsync(asking, "plan", ReceiptOf("plan"));
-            await BackdateAsync(asking.ElsaInstanceId, PastDeadline + TimeSpan.FromHours(2 + i));
-        }
-        var parked = await StartAsync("Parked behind the questions");
+        var parked = await StartAsync("Parked run");
         await BackdateAsync(parked.ElsaInstanceId, PastDeadline);
 
         var service = Service(pageSize: 1, maxScanned: 2);
         (await service.SweepOnceAsync(default)).Should().Be(0);
-        (await service.SweepOnceAsync(default)).Should().Be(1);
-        Directive(await StateAsync(parked.ElsaInstanceId))!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode);
-
-        var next = await StartAsync("Parked later");
-        await BackdateAsync(next.ElsaInstanceId, PastDeadline + TimeSpan.FromHours(9));
-        await service.SweepOnceAsync(default);
-        await service.SweepOnceAsync(default);
-        Directive(await StateAsync(next.ElsaInstanceId))!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode, "it starts at the front again");
+        (await service.SweepOnceAsync(default)).Should().Be(0);
+        (await StateAsync(parked.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
     }
 
     [Test]

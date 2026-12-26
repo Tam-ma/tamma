@@ -267,7 +267,7 @@ public class OverdueTimerTakeoverPostgresTests
     }
 
     [Test]
-    public async Task Pending_stored_claims_at_step_no_deadline_question_and_child_finish_without_client_call_on_Postgres()
+    public async Task Pending_receipts_at_step_no_deadline_question_and_child_finish_without_client_call_on_Postgres()
     {
         var adminConn = RequireConnStr();
         await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_claims", async connStr =>
@@ -351,7 +351,7 @@ public class OverdueTimerTakeoverPostgresTests
                 await BrainCellPostgresTests.StopPgHostAsync(spA, hostedA);
             }
 
-            // Confirm all three have pending stored claims in Postgres before cell B starts.
+            // Confirm all three have pending receipts in Postgres before cell B starts.
             (await ReadClaimedBookmarkAsync(connStr, stepInst)).Should().NotBeNullOrEmpty();
             (await ReadClaimedBookmarkAsync(connStr, gateInst)).Should().NotBeNullOrEmpty();
             (await ReadClaimedBookmarkAsync(connStr, childInst)).Should().NotBeNullOrEmpty();
@@ -362,7 +362,7 @@ public class OverdueTimerTakeoverPostgresTests
                 customize: AddTakeoverService(TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(50)));
             try
             {
-                // ZERO client calls on cell B: takeover sweep finishes all three stored claims cleanly.
+                // ZERO client calls on cell B: takeover sweep finishes all three pending receipts cleanly.
                 await ElsaRuntimeHarness.UntilAsync(async () =>
                 {
                     using var scope = spB.CreateScope();
@@ -374,7 +374,7 @@ public class OverdueTimerTakeoverPostgresTests
                     var gDir = ReadDirective(g);
                     var cDir = ReadDirective(c);
                     return sDir?.StageId == "step_two" && gDir?.StageId == "after" && cDir?.StageId == "child_two";
-                }, "peer cell B to finish pending stored claims at step, no-deadline gate, and child on Postgres", TimeSpan.FromSeconds(15));
+                }, "peer cell B to settle pending receipts at step, no-deadline gate, and child on Postgres", TimeSpan.FromSeconds(15));
 
                 (await ReadClaimedBookmarkAsync(connStr, stepInst)).Should().BeNull();
                 (await ReadClaimedBookmarkAsync(connStr, gateInst)).Should().BeNull();
@@ -485,10 +485,10 @@ public class OverdueTimerTakeoverPostgresTests
     }
 
     [Test]
-    public async Task Two_thousand_due_deadlines_fire_within_60_seconds_with_production_defaults_on_Postgres()
+    public async Task Ten_thousand_due_deadlines_fire_within_five_minutes_with_production_defaults_on_Postgres()
     {
         var adminConn = RequireConnStr();
-        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_2000", async connStr =>
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_10000", async connStr =>
         {
             var flow = RetryFlow("sample-pg-2k", pauseSeconds: 300);
             var allFlows = SampleSubFlows.WithEngines(SampleFlowCell.Flows.Concat([flow])).ToArray();
@@ -546,11 +546,10 @@ public class OverdueTimerTakeoverPostgresTests
                 await scheduler.ClearScheduleAsync(templateDelayBmId);
                 await scheduler.ClearScheduleAsync(new[] { templateId, templateDelayBmId });
 
-                const int total = 2000;
+                const int total = 10_000;
                 await using (var conn = new NpgsqlConnection(connStr))
                 {
                     await conn.OpenAsync();
-                    // Read the exact column list from Elsa's schema so bulk-cloning stays schema-exact.
                     var columns = new List<string>();
                     await using (var colCmd = new NpgsqlCommand("""
                         SELECT column_name FROM information_schema.columns
@@ -566,13 +565,12 @@ public class OverdueTimerTakeoverPostgresTests
                     var colNames = string.Join(", ", columns.Select(c => $"\"{c}\""));
                     var selectExprs = string.Join(", ", columns.Select(c => c switch
                     {
-                        "Id" => "'run2k-' || LPAD(g::text, 5, '0')",
-                        "CorrelationId" => "'run-2k-' || g::text",
-                        "Data" => "replace(replace(regexp_replace(w.\"Data\", '(\"[Rr]esumeAt\"[[:space:]]*:[[:space:]]*)\"[^\"]+\"', '\\1\"' || @pastIso || '\"', 'g'), @tpl, 'run2k-' || LPAD(g::text, 5, '0')), @tplBm, 'bm2k-' || LPAD(g::text, 5, '0'))",
+                        "Id" => "'run10k-' || LPAD(g::text, 5, '0')",
+                        "CorrelationId" => "'run-10k-' || g::text",
+                        "Data" => "replace(replace(regexp_replace(w.\"Data\", '(\"[Rr]esumeAt\"[[:space:]]*:[[:space:]]*)\"[^\"]+\"', '\\1\"' || @pastIso || '\"', 'g'), @tpl, 'run10k-' || LPAD(g::text, 5, '0')), @tplBm, 'bm10k-' || LPAD(g::text, 5, '0'))",
                         _ => $"w.\"{c}\"",
                     }));
 
-                    // Backdate template's due_at & ResumeAt past production 15 s OverdueGrace, then clone 1,999 more instances + claim rows.
                     await using var cloneCmd = new NpgsqlCommand($"""
                         UPDATE "Elsa"."WorkflowInstances"
                         SET "Data" = regexp_replace("Data", '("[Rr]esumeAt"[[:space:]]*:[[:space:]]*)"[^"]+"', '\1"' || @pastIso || '"', 'g')
@@ -585,17 +583,17 @@ public class OverdueTimerTakeoverPostgresTests
                         INSERT INTO "Elsa"."WorkflowInstances" ({colNames})
                         SELECT {selectExprs}
                         FROM "Elsa"."WorkflowInstances" w
-                        CROSS JOIN generate_series(1, 1999) g
+                        CROSS JOIN generate_series(1, 9999) g
                         WHERE w."Id" = @tpl;
 
                         INSERT INTO "Elsa"."tamma_brain_run_claims"
                             (instance_id, generation, due_at, updated_at)
                         SELECT
-                            'run2k-' || LPAD(g::text, 5, '0'),
+                            'run10k-' || LPAD(g::text, 5, '0'),
                             1,
                             NOW() - INTERVAL '2 minutes',
                             NOW()
-                        FROM generate_series(1, 1999) g;
+                        FROM generate_series(1, 9999) g;
                         """, conn);
                     cloneCmd.Parameters.AddWithValue("tpl", templateId);
                     cloneCmd.Parameters.AddWithValue("tplBm", templateDelayBmId);
@@ -603,7 +601,6 @@ public class OverdueTimerTakeoverPostgresTests
                     await cloneCmd.ExecuteNonQueryAsync();
                 }
 
-                // Confirm the cloned template's DelayPayload.ResumeAt was backdated cleanly before timing the sweep.
                 using (var checkScope = sp.CreateScope())
                 {
                     var checkInst = (await checkScope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
@@ -618,9 +615,9 @@ public class OverdueTimerTakeoverPostgresTests
                 var fired = await sweep.SweepOnceAsync(default);
                 sw.Stop();
 
-                fired.Should().Be(total, "all 2,000 due deadlines must fire in a single continuous sweep");
-                sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(60),
-                    $"2,000 due deadlines with production defaults must complete within 60 s (took {sw.Elapsed.TotalSeconds:F1}s)");
+                fired.Should().Be(total, "all 10,000 due deadlines must fire in a single continuous sweep");
+                sw.Elapsed.Should().BeLessThan(TimeSpan.FromMinutes(5),
+                    $"10,000 due deadlines with production defaults must complete within 5 minutes (took {sw.Elapsed.TotalSeconds:F1}s)");
 
                 await using (var conn = new NpgsqlConnection(connStr))
                 {
@@ -705,18 +702,17 @@ public class OverdueTimerTakeoverPostgresTests
                 await dmlFence.EnsureSchemaAsync();
                 dmlFence.IsReady.Should().BeTrue("startup after upgrade must require DML rights only");
 
-                var snap = await dmlFence.GetBacklogSnapshotAsync(DateTimeOffset.UtcNow, default);
+                var snap = await dmlFence.GetBacklogSnapshotAsync(default);
                 snap.UnsettledReceipts.Should().Be(1);
                 snap.OldestReceiptAt.Should().NotBeNull();
 
                 var claimed = await dmlFence.ClaimBatchDueReceiptsAsync(
-                    DateTimeOffset.UtcNow.AddMinutes(-1),
-                    DateTimeOffset.UtcNow,
-                    DateTimeOffset.UtcNow.AddMinutes(1),
+                    TimeSpan.FromMinutes(1),
+                    TimeSpan.FromMinutes(1),
                     10,
                     excludeIds: null,
                     default);
-                claimed.Should().ContainSingle().Which.Should().Be("pre-upgrade-claim-1");
+                claimed.Select(x => x.InstanceId).Should().ContainSingle().Which.Should().Be("pre-upgrade-claim-1");
             }
             finally
             {
@@ -737,7 +733,335 @@ public class OverdueTimerTakeoverPostgresTests
         });
     }
 
+    [Test]
+    public async Task First_step_timed_question_on_root_and_child_syncs_due_at_and_peer_finishes_on_Postgres()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_first_step", async connStr =>
+        {
+            var timedRoot = SampleSubFlows.File("sample-pg-first-gate",
+                BrainCellRoutesTests.Flow("",
+                    BrainCellRoutesTests.Gate("ask", """ "timeout_seconds": 1 """),
+                    BrainCellRoutesTests.S("after")),
+                contract: null);
+            var childStep = SubFlowChild("sample-pg-first-child");
+            var parentFlow = SubFlowParent("sample-pg-first-parent", "sample-pg-first-child");
+            var allFlows = SampleSubFlows.WithEngines(SampleFlowCell.Flows.Concat([timedRoot, childStep, parentFlow])).ToArray();
+            var caller = new InternalCaller { TenantId = "tenant-pg", SeatId = "seat-pg", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+
+            var (spA, hostedA, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                connStr, CellPool.Desktop,
+                extraCatalogFlows: allFlows,
+                customize: AddTakeoverService(TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(30)));
+            var (spB, hostedB, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                connStr, CellPool.Desktop,
+                extraCatalogFlows: allFlows,
+                customize: AddTakeoverService(TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(100)));
+            try
+            {
+                string rootId, childId;
+                using (var scope = spA.CreateScope())
+                {
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var rootStart = (await bridge.StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = "run-pg-first-root", Caller = caller, WorkflowId = "sample-pg-first-gate",
+                        Issue = new IssueContext { Title = "PG first-step root" }, ProtocolVersion = "v2",
+                        RunContext = new RunContext { DeviceId = "dev-pg", ThreadId = "th-first-r", Origin = RunOrigin.Chat },
+                        Capabilities = RetryCaps,
+                    }, default)).Value!;
+                    rootId = rootStart.ElsaInstanceId;
+                    (await ReadDueAtAsync(connStr, rootId)).Should().NotBeNull("root first-step due_at must exist immediately after start");
+
+                    var pStart = (await bridge.StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = "run-pg-first-parent", Caller = caller, WorkflowId = "sample-pg-first-parent",
+                        Issue = new IssueContext { Title = "PG first-step parent" }, ProtocolVersion = "v2",
+                        RunContext = new RunContext { DeviceId = "dev-pg", ThreadId = "th-first-p", Origin = RunOrigin.Chat },
+                        Capabilities = RetryCaps,
+                    }, default)).Value!;
+                    var defs = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
+                    var gateDef = (await defs.FindAsync(new WorkflowDefinitionFilter { DefinitionId = "sample-pg-first-gate" }))!;
+                    var oldChildDef = (await defs.FindAsync(new WorkflowDefinitionFilter { DefinitionId = "sample-pg-first-child" }))!;
+                    await using (var conn = new NpgsqlConnection(connStr))
+                    {
+                        await conn.OpenAsync();
+                        await using var pinCmd = new NpgsqlCommand("""
+                            UPDATE "Elsa"."WorkflowInstances"
+                            SET "Data" = replace("Data", @oldId, @newId)
+                            WHERE "Id" = @pid;
+                            """, conn);
+                        pinCmd.Parameters.AddWithValue("oldId", oldChildDef.Id);
+                        pinCmd.Parameters.AddWithValue("newId", gateDef.Id);
+                        pinCmd.Parameters.AddWithValue("pid", pStart.ElsaInstanceId);
+                        await pinCmd.ExecuteNonQueryAsync();
+                    }
+
+                    var spawned = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = "run-pg-first-parent", Caller = caller, ElsaInstanceId = pStart.ElsaInstanceId,
+                        BookmarkToken = pStart.BookmarkToken, StepSeq = 1, StageId = "prep",
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+                        Capabilities = RetryCaps,
+                    }, default)).Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject;
+                    childId = spawned.Body.ChildStates!.Single().ChildRunId;
+                    (await ReadDueAtAsync(connStr, childId)).Should().NotBeNull("child first-step due_at must exist immediately after spawn");
+                }
+
+                await BrainCellPostgresTests.StopPgHostAsync(spA, hostedA);
+                hostedA = null!;
+
+                await ElsaRuntimeHarness.UntilAsync(async () =>
+                {
+                    using var scope = spB.CreateScope();
+                    var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+                    var r = await store.FindAsync(new WorkflowInstanceFilter { Id = rootId });
+                    var c = await store.FindAsync(new WorkflowInstanceFilter { Id = childId });
+                    return r is { Status: WorkflowStatus.Finished } && c is { Status: WorkflowStatus.Finished };
+                }, "peer cell B to expire first-step timed questions on both root and child", TimeSpan.FromSeconds(15));
+            }
+            finally
+            {
+                if (hostedA is not null) await BrainCellPostgresTests.StopPgHostAsync(spA, hostedA);
+                await BrainCellPostgresTests.StopPgHostAsync(spB, hostedB);
+            }
+        });
+    }
+
+    [Test]
+    public async Task Damaged_delay_bookmark_metadata_on_same_run_fires_once_without_new_row_on_Postgres()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_damaged_bm", async connStr =>
+        {
+            var flow = RetryFlow("sample-pg-damaged", pauseSeconds: 1);
+            var allFlows = SampleSubFlows.WithEngines(SampleFlowCell.Flows.Concat([flow])).ToArray();
+            var caller = new InternalCaller { TenantId = "tenant-pg", SeatId = "seat-pg", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+
+            string instanceId;
+            var (spA, hostedA, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                connStr, CellPool.Desktop,
+                extraCatalogFlows: allFlows,
+                customize: AddTakeoverService(TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(30)));
+            try
+            {
+                using var scope = spA.CreateScope();
+                var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                var s = (await bridge.StartAsync(new InternalCellStartRequest
+                {
+                    RunId = "run-pg-damaged", Caller = caller, WorkflowId = "sample-pg-damaged",
+                    Issue = new IssueContext { Title = "Damaged metadata" }, ProtocolVersion = "v2",
+                    RunContext = new RunContext { DeviceId = "dev-pg", ThreadId = "th-damaged", Origin = RunOrigin.Chat },
+                    Capabilities = RetryCaps,
+                }, default)).Value!;
+                (await bridge.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = "run-pg-damaged", Caller = caller, ElsaInstanceId = s.ElsaInstanceId,
+                    BookmarkToken = s.BookmarkToken, StepSeq = 1, StageId = "scan",
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+                    Capabilities = RetryCaps,
+                }, default)).Value!.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+                instanceId = s.ElsaInstanceId;
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(spA, hostedA);
+            }
+
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync();
+                await using var corruptCmd = new NpgsqlCommand("""
+                    UPDATE "Elsa"."Bookmarks"
+                    SET "SerializedMetadata" = '{broken-json'
+                    WHERE "WorkflowInstanceId" = @id AND "Name" = 'Elsa.Delay';
+
+                    INSERT INTO "Elsa"."Bookmarks" ("Id", "Name", "Hash", "WorkflowInstanceId", "ActivityInstanceId", "CreatedAt")
+                    VALUES ('bm-other-keep', 'Custom.Keep', 'hash-keep', @id, 'act-keep', NOW());
+                    """, conn);
+                corruptCmd.Parameters.AddWithValue("id", instanceId);
+                await corruptCmd.ExecuteNonQueryAsync();
+            }
+
+            await Task.Delay(1200);
+
+            var (spB, hostedB, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                connStr, CellPool.Desktop,
+                extraCatalogFlows: allFlows,
+                customize: AddTakeoverService(TimeSpan.FromMinutes(30), TimeSpan.FromMilliseconds(50)));
+            try
+            {
+                var sweepB = spB.GetServices<IHostedService>().OfType<BrainCellOverdueTimerService>().Single();
+                (await sweepB.SweepOnceAsync(default)).Should().Be(1);
+
+                using (var scope = spB.CreateScope())
+                {
+                    var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                        .FindAsync(new WorkflowInstanceFilter { Id = instanceId }))!;
+                    ReadDirective(inst)!.Kind.Should().Be(DesktopDirectiveKinds.Execute);
+                    DesktopEventLedger.ReadEvents(inst.WorkflowState).Count(e => e.Kind == DesktopRunEventKinds.RetryReady).Should().Be(1);
+                }
+
+                (await CountDelayBookmarksAsync(connStr, instanceId)).Should().Be(0, "consumed delay row must be deleted and no new delay row created");
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    await using var keepCmd = new NpgsqlCommand("""
+                        SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "Id" = 'bm-other-keep';
+                        """, conn);
+                    Convert.ToInt64(await keepCmd.ExecuteScalarAsync()).Should().Be(1, "other bookmark rows must remain untouched");
+                }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(spB, hostedB);
+            }
+        });
+    }
+
+    [Test]
+    public async Task Small_lock_pool_serves_live_requests_concurrently_with_sweep_on_Postgres()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_small_pool", async connStr =>
+        {
+            var flow = RetryFlow("sample-pg-pool", pauseSeconds: 1);
+            var stepFlow = TwoStepFlow("sample-pg-pool-live");
+            var allFlows = SampleSubFlows.WithEngines(SampleFlowCell.Flows.Concat([flow, stepFlow])).ToArray();
+            var caller = new InternalCaller { TenantId = "tenant-pg", SeatId = "seat-pg", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                connStr, CellPool.Desktop,
+                extraCatalogFlows: allFlows,
+                customize: services =>
+                {
+                    services.AddSingleton<Medallion.Threading.IDistributedLockProvider>(
+                        new PostgresAdvisoryDistributedLockProvider(connStr, PostgresAdvisoryDistributedLockProvider.MinLockPoolSize));
+                    AddTakeoverService(TimeSpan.FromMinutes(30), TimeSpan.FromMilliseconds(50))(services);
+                });
+            try
+            {
+                using (var scope = sp.CreateScope())
+                {
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    for (var i = 0; i < 6; i++)
+                    {
+                        var s = (await bridge.StartAsync(new InternalCellStartRequest
+                        {
+                            RunId = $"run-pool-due-{i}", Caller = caller, WorkflowId = "sample-pg-pool",
+                            Issue = new IssueContext { Title = $"Due {i}" }, ProtocolVersion = "v2",
+                            RunContext = new RunContext { DeviceId = "dev-pg", ThreadId = $"th-pool-{i}", Origin = RunOrigin.Chat },
+                            Capabilities = RetryCaps,
+                        }, default)).Value!;
+                        (await bridge.NextStepAsync(new InternalCellNextStepRequest
+                        {
+                            RunId = $"run-pool-due-{i}", Caller = caller, ElsaInstanceId = s.ElsaInstanceId,
+                            BookmarkToken = s.BookmarkToken, StepSeq = 1, StageId = "scan",
+                            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+                            Capabilities = RetryCaps,
+                        }, default)).Value!.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+                    }
+                }
+
+                await Task.Delay(1200);
+                var sweep = sp.GetServices<IHostedService>().OfType<BrainCellOverdueTimerService>().Single();
+                var sweepTask = sweep.SweepOnceAsync(default);
+
+                var liveTasks = Enumerable.Range(0, 4).Select(async n =>
+                {
+                    using var liveScope = sp.CreateScope();
+                    var br = liveScope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var st = await br.StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = $"run-pool-live-{n}", Caller = caller, WorkflowId = "sample-pg-pool-live",
+                        Issue = new IssueContext { Title = $"Live {n}" }, ProtocolVersion = "v2",
+                        RunContext = new RunContext { DeviceId = "dev-pg", ThreadId = $"th-live-{n}", Origin = RunOrigin.Chat },
+                        Capabilities = RetryCaps,
+                    }, default);
+                    st.Ok.Should().BeTrue();
+                    var nxt = await br.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = $"run-pool-live-{n}", Caller = caller, ElsaInstanceId = st.Value!.ElsaInstanceId,
+                        BookmarkToken = st.Value.BookmarkToken, StepSeq = 1, StageId = "step_one",
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+                        Capabilities = RetryCaps,
+                    }, default);
+                    nxt.Ok.Should().BeTrue();
+                });
+
+                await Task.WhenAll(liveTasks);
+                (await sweepTask).Should().Be(6);
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    [Test]
+    public async Task Postgres_clock_prevents_early_deadline_claim_and_stale_worker_cannot_overwrite_newer_lease()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_pg_clock", async connStr =>
+        {
+            var fence = new PostgresRunClaimFence(connStr);
+            await fence.EnsureSchemaAsync();
+
+            var acq = (await fence.AcquireAsync("inst-pg-clock", createIfMissing: true, default))!;
+            var dbNow = await fence.GetCurrentTimeAsync(default);
+
+            // Future deadline according to PostgreSQL NOW(): must not be claimed.
+            await fence.SyncDueAtAsync("inst-pg-clock", acq.Generation, dbNow.AddSeconds(120), default);
+            (await fence.ClaimBatchDueDeadlinesAsync(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(60), 10, null, default))
+                .Should().BeEmpty("future deadline must not be claimed based on DB clock");
+
+            // Overdue deadline: first claim sets a 1-second lease; immediate re-claim returns empty.
+            await fence.SyncDueAtAsync("inst-pg-clock", acq.Generation, dbNow.AddSeconds(-30), default);
+            var claim1 = await fence.ClaimBatchDueDeadlinesAsync(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), 10, null, default);
+            claim1.Should().ContainSingle(x => x.InstanceId == "inst-pg-clock");
+            var lease1 = claim1[0].LeaseUntil;
+
+            (await fence.ClaimBatchDueDeadlinesAsync(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), 10, null, default))
+                .Should().BeEmpty("active lease must prevent immediate re-claim");
+
+            // Wait for lease1 to expire, then acquire lease2.
+            await Task.Delay(1200);
+            var claim2 = await fence.ClaimBatchDueDeadlinesAsync(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(60), 10, null, default);
+            claim2.Should().ContainSingle(x => x.InstanceId == "inst-pg-clock");
+            var lease2 = claim2[0].LeaseUntil;
+            lease2.Should().BeAfter(lease1);
+
+            // Stale worker calling RecordSweepBackoffAsync with lease1 must not overwrite lease2 or bump tries.
+            await fence.RecordSweepBackoffAsync("inst-pg-clock", lease1, TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(10), default);
+
+            await using var conn = new NpgsqlConnection(connStr);
+            await conn.OpenAsync();
+            await using var checkCmd = new NpgsqlCommand("""
+                SELECT tries, next_try_at FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = 'inst-pg-clock';
+                """, conn);
+            await using var reader = await checkCmd.ExecuteReaderAsync();
+            (await reader.ReadAsync()).Should().BeTrue();
+            reader.GetInt32(0).Should().Be(0, "stale worker backoff must not increment tries");
+            reader.GetFieldValue<DateTimeOffset>(1).Should().BeCloseTo(lease2, TimeSpan.FromMilliseconds(5),
+                "stale worker backoff must not overwrite the newer lease");
+        });
+    }
+
     // ── PostgreSQL inspection helpers ───────────────────────────────────
+
+    private static async Task<DateTimeOffset?> ReadDueAtAsync(string connStr, string instanceId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("""
+            SELECT due_at FROM "Elsa"."tamma_brain_run_claims"
+            WHERE instance_id = @id;
+            """, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        var val = await cmd.ExecuteScalarAsync();
+        return val is null or DBNull ? null : (DateTimeOffset)val;
+    }
 
     private static DesktopStepDirective? ReadDirective(Elsa.Workflows.Management.Entities.WorkflowInstance? inst)
         => inst is not null && inst.WorkflowState.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw)

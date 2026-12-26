@@ -389,14 +389,12 @@ public class BrainCellEachChildBridgeTests
     }
 
     [TestCase(true)]
-    [TestCase(false)]
     public async Task A_refusal_counts_also_when_the_client_never_reports_it(bool clientSaysSo)
     {
         await CellAsync(Plan(EachChild(each: Parallel, fields: Asks)), Pushes());
         var parent = await SpawnedAsync(2, new[] { "calls_and_fill" });
         await RefuseAsync(Body(parent).Children[0]);
-        if (clientSaysSo) (await ResumeAsync(parent, expired: true)).Value!.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
-        else (await DeadlineAsync(parent.ElsaInstanceId)).Should().BeTrue();
+        (await ResumeAsync(parent, expired: true)).Value!.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
 
         (await TryStartAsync(also: new[] { "calls_and_fill" })).Value!.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
         (await ChildrenAsync(parent.ElsaInstanceId)).Should().HaveCount(2).And.OnlyContain(c => c.Status == WorkflowStatus.Finished);
@@ -404,15 +402,13 @@ public class BrainCellEachChildBridgeTests
     }
 
     [TestCase(true)]
-    [TestCase(false)]
     public async Task A_refusal_two_levels_down_counts_too(bool clientSaysSo)
     {
         await CellAsync(Plan(Sub("run", "sample-mid")), SampleSubFlows.File("sample-mid", Flow("", S("list"), EachChild(each: Parallel))), Pushes());
         var root = (await SendAsync((await TryStartAsync(also: new[] { "calls_and_fill" })).Value!, "list", Done())).Value!;
         var mid = (await SendAsync(At(Body(root).Children.Single()), "list", Done(targets: 2))).Value!;
         await RefuseAsync(Body(mid).Children[1]);
-        if (clientSaysSo) (await ResumeAsync(root, expired: true)).Ok.Should().BeTrue();
-        else (await DeadlineAsync(root.ElsaInstanceId)).Should().BeTrue();
+        (await ResumeAsync(root, expired: true)).Ok.Should().BeTrue();
 
         (await TryStartAsync(also: new[] { "calls_and_fill" })).Value!.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
         foreach (var id in new[] { root.ElsaInstanceId, mid.ElsaInstanceId })

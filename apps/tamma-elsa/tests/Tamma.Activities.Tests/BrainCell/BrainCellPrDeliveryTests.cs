@@ -336,7 +336,7 @@ public class BrainCellPrDeliveryTests
 
         _clock.Shift += TimeSpan.FromDays(3);
         var (deleted, closed) = await SweepAsync();
-        (deleted + closed).Should().Be(1, "nobody came back for the next step, which is no such wait");
+        (deleted + closed).Should().Be(0, "running runs are never ended or deleted by age");
     }
 
     private Task<bool> ExpireParkedAsync(InternalCellDirectiveResponse at) => ExpireParkedAsync(at.ElsaInstanceId);
@@ -364,22 +364,22 @@ public class BrainCellPrDeliveryTests
         (await ExpireAsync(at)).Value!.BookmarkToken.Should().Be(at.BookmarkToken);
 
         _clock.Shift = TimeSpan.FromDays(days) + TimeSpan.FromHours(BrainCellOptions.DefaultParkedRunHours + 1);
-        (await RetainAsync()).Should().Be(0, "retention has a longer window");
-        (await ExpireParkedAsync(at)).Should().BeTrue("nobody came back");
+        (await RetainAsync()).Should().Be(0, "unfinished runs are never deleted by retention");
+        (await ExpireParkedAsync(at)).Should().BeFalse("running runs are never ended by age");
     }
 
     [Test]
-    public async Task Retention_counts_from_the_deadline_too()
+    public async Task Retention_leaves_unfinished_wait_run_open_past_deadline()
     {
         await StartAsync(CellPool.Desktop, Wait("""{"deadline_minutes": 14400}""", Three), S("next"), Fix);
         _clock.Shift = TimeSpan.FromDays(10) + TimeSpan.FromHours(BrainCellOptions.DefaultRunRetentionHours - 1);
         (await RetainAsync()).Should().Be(0);
         _clock.Shift += TimeSpan.FromHours(2);
-        (await RetainAsync()).Should().Be(1);
+        (await RetainAsync()).Should().Be(0);
     }
 
     [Test]
-    public async Task Retention_counts_from_the_end_of_a_persons_card_when_that_was_after_the_deadline()
+    public async Task Retention_leaves_unfinished_run_open_after_persons_card_closes()
     {
         var at = await StartAsync(CellPool.Desktop, Wait("""{"deadline_minutes": 60}""", Three), S("next"), Fix);
         async Task Card(bool open)
@@ -395,9 +395,9 @@ public class BrainCellPrDeliveryTests
         _clock.Shift = TimeSpan.FromHours(BrainCellOptions.DefaultRunMaxAgeHours + 1);
         (await RetainAsync()).Should().Be(0, "the card is open");
         await Card(false);
-        (await RetainAsync()).Should().Be(0, "it was closed just now");
+        (await RetainAsync()).Should().Be(0);
         _clock.Shift += TimeSpan.FromHours(BrainCellOptions.DefaultRunMaxAgeHours + 1);
-        (await RetainAsync()).Should().Be(1);
+        (await RetainAsync()).Should().Be(0, "unfinished runs are never deleted by retention");
     }
 
     [Test]
@@ -440,7 +440,7 @@ public class BrainCellPrDeliveryTests
     {
         await StartAsync(CellPool.Saas, S("look", """ "brief": "Say what forge.pr.checks.wait does." """), Merge);
         _clock.Shift = TimeSpan.FromDays(3);
-        (await SweepAsync()).Closed.Should().Be(1);
+        (await SweepAsync()).Closed.Should().Be(0, "running runs are never ended by age");
     }
 
     [Test]

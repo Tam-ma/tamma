@@ -164,8 +164,10 @@ public class MachineryInventoryTests
         "automation:early-document-decision-sweep",
         // 2026-12-22: reads the signed prompt store, no human in the loop.
         "automation:published-prompt-refresher",
-        // 2026-12-26: reconciles pending stored claims and overdue/missing delay timers, no human in the loop.
+        // 2026-12-26: reconciles pending receipts and overdue deadlines, no human in the loop.
         "automation:brain-cell-overdue-timer-service",
+        // 2026-12-26: runs scheduled tasks and drains them during host shutdown, no human in the loop.
+        "automation:single-fire-scheduler",
 
         // ── Task handlers — all 10 platform-task:* ─────────────────────────
         "platform-task:RETIRE_SECRET_VERSION",
@@ -219,7 +221,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(98, "97 before 2026-12-26 + automation:brain-cell-overdue-timer-service = 98");
+        MachineryInventory.Should().HaveCount(99, "98 + automation:single-fire-scheduler = 99");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

@@ -232,9 +232,9 @@ builder.Services.AddElsa(elsa =>
     });
 });
 
-// Every pool: Elsa's own scheduler can end the process on an overdue wait and lose the wait.
+// Use the single-fire scheduler in every pool.
 Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler(builder.Services);
-Tamma.ElsaServer.BrainCell.DeferredSafeBookmarkResumerExtensions.DecorateBookmarkResumerForBrainCell(builder.Services);
+Tamma.ElsaServer.BrainCell.DeferredSafeWorkflowResumerExtensions.DecorateWorkflowResumerForBrainCell(builder.Services);
 
 // Story 43-14 (D5) — decorate IWorkflowDispatcher so every dispatched
 // sub-workflow inherits the run correlation (the cycle instance id) from the
@@ -308,8 +308,7 @@ Tamma.ElsaServer.BrainCell.DeferredSafeBookmarkResumerExtensions.DecorateBookmar
                     logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime>>(),
                     claimFence: sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>(),
                     brainCellOptions: brainCell,
-                    readiness: sp.GetService<Tamma.ElsaServer.WorkflowSeedReadiness>(),
-                    flowState: sp.GetService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>());
+                    readiness: sp.GetService<Tamma.ElsaServer.WorkflowSeedReadiness>());
             },
             runtimeDescriptor.Lifetime));
     }
@@ -332,7 +331,7 @@ if (Tamma.ElsaServer.BrainCell.DesktopCellRetentionService.AppliesTo(brainCell))
 if (Tamma.ElsaServer.BrainCell.BrainCellParkedRunService.AppliesTo(brainCell))
     builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellParkedRunService>();
 
-// Every pool: periodically reconcile unsettled stored receipts and overdue deadlines via indexed claims queries.
+// Every pool: periodically reconcile unsettled pending receipts and overdue deadlines via indexed claims queries.
 if (Tamma.ElsaServer.BrainCell.BrainCellOverdueTimerService.AppliesTo(brainCell))
 {
     builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.BrainCellTakeoverMetrics>();

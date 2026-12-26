@@ -76,12 +76,16 @@ public sealed record RunClaimLease(
     string? PreviousClaimedBookmarkId = null,
     string? PreviousClaimedInputJson = null);
 
-/// <summary>Snapshot of unsettled stored receipts and overdue deadlines for metrics.</summary>
+/// <summary>Snapshot of unsettled pending receipts and overdue deadlines for metrics.</summary>
 public sealed record ClaimBacklogSnapshot(
     long UnsettledReceipts,
     DateTimeOffset? OldestReceiptAt,
     long OverdueDeadlines,
-    DateTimeOffset? OldestDeadlineAt);
+    DateTimeOffset? OldestDeadlineAt,
+    DateTimeOffset? AsOf = null);
+
+/// <summary>One item claimed for reconciliation together with the database lease deadline.</summary>
+public sealed record ClaimedSweepItem(string InstanceId, DateTimeOffset LeaseUntil);
 
 /// <summary>
 /// Extracts <c>Elsa.Delay</c> deadline timestamps directly from a Brain run's <see cref="WorkflowState"/>.
@@ -164,9 +168,9 @@ internal static class WorkflowDelayDeadline
 /// Durable monotonic per-instance claim fence and indexed deadline/receipt queue.
 /// Every lock acquisition for <c>workflow-instance:{id}</c> increments an existing instance's
 /// generation (without creating rows for unknown ids or touching <c>accepted_at</c>); bookmark
-/// claim deletes the bookmark row and stores the accepted input with <c>accepted_at</c> in one
-/// transaction; every state save updates <c>due_at</c> and clears consumed claim input in the
-/// same database transaction.
+/// claim deletes the bookmark row and records receipt acceptance with receipt data and
+/// <c>accepted_at</c> in one transaction; every state save updates <c>due_at</c> and clears
+/// consumed pending receipt data in the same database transaction.
 /// </summary>
 public interface IRunClaimFence
 {
@@ -187,40 +191,49 @@ public interface IRunClaimFence
     Task<bool> HasStoredInputAsync(string instanceId, CancellationToken ct);
     Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct);
 
+    /// <summary>Returns the authoritative current UTC timestamp from the claim store's clock.</summary>
+    Task<DateTimeOffset> GetCurrentTimeAsync(CancellationToken ct);
+
     /// <summary>
-    /// Claims up to <paramref name="limit"/> instance ids with unsettled stored receipts whose
-    /// <c>accepted_at</c> is at or before <paramref name="acceptedBefore"/> and <c>next_try_at</c>
-    /// has passed, ordered oldest first, moving <c>next_try_at</c> to <paramref name="leaseUntil"/>
+    /// Deletes a single bookmark row directly by (<paramref name="instanceId"/>, <paramref name="bookmarkId"/>)
+    /// without deserializing its metadata, fenced by <paramref name="generation"/>.
+    /// </summary>
+    Task<int> DeleteBookmarkRowDirectAsync(string instanceId, string bookmarkId, long generation, CancellationToken ct);
+
+    /// <summary>
+    /// Claims up to <paramref name="limit"/> instance ids with pending receipts whose
+    /// <c>accepted_at</c> is older than <paramref name="grace"/> and <c>next_try_at</c>
+    /// has passed according to the store's clock, ordered oldest first, moving <c>next_try_at</c>
+    /// by <paramref name="leaseDuration"/> under <c>FOR UPDATE SKIP LOCKED</c>.
+    /// </summary>
+    Task<IReadOnlyList<ClaimedSweepItem>> ClaimBatchDueReceiptsAsync(
+        TimeSpan grace,
+        TimeSpan leaseDuration,
+        int limit,
+        IReadOnlyCollection<string>? excludeIds,
+        CancellationToken ct);
+
+    /// <summary>
+    /// Claims up to <paramref name="limit"/> instance ids with <c>due_at</c> older than
+    /// <paramref name="grace"/> and <c>next_try_at</c> passed according to the store's clock,
+    /// ordered oldest first, moving <c>next_try_at</c> by <paramref name="leaseDuration"/>
     /// under <c>FOR UPDATE SKIP LOCKED</c>.
     /// </summary>
-    Task<IReadOnlyList<string>> ClaimBatchDueReceiptsAsync(
-        DateTimeOffset acceptedBefore,
-        DateTimeOffset now,
-        DateTimeOffset leaseUntil,
+    Task<IReadOnlyList<ClaimedSweepItem>> ClaimBatchDueDeadlinesAsync(
+        TimeSpan grace,
+        TimeSpan leaseDuration,
         int limit,
         IReadOnlyCollection<string>? excludeIds,
         CancellationToken ct);
 
     /// <summary>
-    /// Claims up to <paramref name="limit"/> instance ids with <c>due_at</c> at or before
-    /// <paramref name="dueBefore"/> and <c>next_try_at</c> passed, ordered oldest first, moving
-    /// <c>next_try_at</c> to <paramref name="leaseUntil"/> under <c>FOR UPDATE SKIP LOCKED</c>.
-    /// </summary>
-    Task<IReadOnlyList<string>> ClaimBatchDueDeadlinesAsync(
-        DateTimeOffset dueBefore,
-        DateTimeOffset now,
-        DateTimeOffset leaseUntil,
-        int limit,
-        IReadOnlyCollection<string>? excludeIds,
-        CancellationToken ct);
-
-    /// <summary>
-    /// Increments <c>tries</c> and sets <c>next_try_at</c> with exponential backoff capped at
-    /// <paramref name="maxDelay"/> so a failing or deferred run never blocks others.
+    /// Increments <c>tries</c> and sets <c>next_try_at</c> using the store's clock with exponential
+    /// backoff capped at <paramref name="maxDelay"/>, only while <c>next_try_at</c> still matches
+    /// <paramref name="expectedLeaseUntil"/>.
     /// </summary>
     Task RecordSweepBackoffAsync(
         string instanceId,
-        DateTimeOffset now,
+        DateTimeOffset expectedLeaseUntil,
         TimeSpan baseDelay,
         TimeSpan maxDelay,
         CancellationToken ct);
@@ -240,8 +253,8 @@ public interface IRunClaimFence
     /// <summary>Repeatable startup backfill: fills <c>accepted_at</c> from <c>updated_at</c> for pre-upgrade pending claims.</summary>
     Task BackfillAcceptedAtAsync(CancellationToken ct);
 
-    /// <summary>Lightweight snapshot of unsettled receipts and overdue deadlines for metrics.</summary>
-    Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(DateTimeOffset now, CancellationToken ct);
+    /// <summary>Lightweight snapshot of pending receipts and overdue deadlines evaluated on the store's clock.</summary>
+    Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct);
 }
 
 /// <summary>Ambient stack of active <see cref="RunClaimLease"/>s on the current async flow.</summary>
@@ -504,22 +517,37 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         return pruned;
     }
 
-    public Task<IReadOnlyList<string>> ClaimBatchDueReceiptsAsync(
-        DateTimeOffset acceptedBefore,
-        DateTimeOffset now,
-        DateTimeOffset leaseUntil,
+    public Task<DateTimeOffset> GetCurrentTimeAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult(_time.GetUtcNow());
+    }
+
+    public Task<int> DeleteBookmarkRowDirectAsync(string instanceId, string bookmarkId, long generation, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!_entries.TryGetValue(instanceId, out var current) || current.Generation != generation)
+            throw new RunClaimLostException(instanceId, generation, current?.Generation);
+        return Task.FromResult(0);
+    }
+
+    public Task<IReadOnlyList<ClaimedSweepItem>> ClaimBatchDueReceiptsAsync(
+        TimeSpan grace,
+        TimeSpan leaseDuration,
         int limit,
         IReadOnlyCollection<string>? excludeIds,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (limit <= 0) return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        if (limit <= 0) return Task.FromResult<IReadOnlyList<ClaimedSweepItem>>(Array.Empty<ClaimedSweepItem>());
         var excluded = excludeIds is { Count: > 0 } ? excludeIds.ToHashSet(StringComparer.Ordinal) : null;
         lock (_batchLock)
         {
+            var now = _time.GetUtcNow();
+            var acceptedBefore = now - (grace < TimeSpan.Zero ? TimeSpan.Zero : grace);
+            var leaseUntil = now + leaseDuration;
             var picked = _entries
-                .Where(kv => !string.IsNullOrEmpty(kv.Value.ClaimedBookmarkId)
-                             && !string.IsNullOrEmpty(kv.Value.ClaimedInputJson)
+                .Where(kv => !string.IsNullOrEmpty(kv.Value.ClaimedInputJson)
                              && kv.Value.AcceptedAt is { } acc
                              && acc <= acceptedBefore
                              && (kv.Value.NextTryAt is null || kv.Value.NextTryAt <= now)
@@ -528,29 +556,31 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
                 .ThenBy(kv => kv.Key, StringComparer.Ordinal)
                 .Take(limit)
                 .ToList();
-            var ids = new List<string>(picked.Count);
+            var items = new List<ClaimedSweepItem>(picked.Count);
             foreach (var (id, cur) in picked)
             {
                 if (_entries.TryUpdate(id, cur with { NextTryAt = leaseUntil }, cur))
-                    ids.Add(id);
+                    items.Add(new ClaimedSweepItem(id, leaseUntil));
             }
-            return Task.FromResult<IReadOnlyList<string>>(ids);
+            return Task.FromResult<IReadOnlyList<ClaimedSweepItem>>(items);
         }
     }
 
-    public Task<IReadOnlyList<string>> ClaimBatchDueDeadlinesAsync(
-        DateTimeOffset dueBefore,
-        DateTimeOffset now,
-        DateTimeOffset leaseUntil,
+    public Task<IReadOnlyList<ClaimedSweepItem>> ClaimBatchDueDeadlinesAsync(
+        TimeSpan grace,
+        TimeSpan leaseDuration,
         int limit,
         IReadOnlyCollection<string>? excludeIds,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (limit <= 0) return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        if (limit <= 0) return Task.FromResult<IReadOnlyList<ClaimedSweepItem>>(Array.Empty<ClaimedSweepItem>());
         var excluded = excludeIds is { Count: > 0 } ? excludeIds.ToHashSet(StringComparer.Ordinal) : null;
         lock (_batchLock)
         {
+            var now = _time.GetUtcNow();
+            var dueBefore = now - (grace < TimeSpan.Zero ? TimeSpan.Zero : grace);
+            var leaseUntil = now + leaseDuration;
             var picked = _entries
                 .Where(kv => kv.Value.DueAt is { } due
                              && due <= dueBefore
@@ -560,21 +590,22 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
                 .ThenBy(kv => kv.Key, StringComparer.Ordinal)
                 .Take(limit)
                 .ToList();
-            var ids = new List<string>(picked.Count);
+            var items = new List<ClaimedSweepItem>(picked.Count);
             foreach (var (id, cur) in picked)
             {
                 if (_entries.TryUpdate(id, cur with { NextTryAt = leaseUntil }, cur))
-                    ids.Add(id);
+                    items.Add(new ClaimedSweepItem(id, leaseUntil));
             }
-            return Task.FromResult<IReadOnlyList<string>>(ids);
+            return Task.FromResult<IReadOnlyList<ClaimedSweepItem>>(items);
         }
     }
 
     public Task RecordSweepBackoffAsync(
-        string instanceId, DateTimeOffset now, TimeSpan baseDelay, TimeSpan maxDelay, CancellationToken ct)
+        string instanceId, DateTimeOffset expectedLeaseUntil, TimeSpan baseDelay, TimeSpan maxDelay, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        while (_entries.TryGetValue(instanceId, out var cur))
+        var now = _time.GetUtcNow();
+        while (_entries.TryGetValue(instanceId, out var cur) && cur.NextTryAt == expectedLeaseUntil)
         {
             var tries = cur.Tries + 1;
             var factor = Math.Pow(2, Math.Min(tries - 1, 16));
@@ -639,8 +670,7 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         ct.ThrowIfCancellationRequested();
         foreach (var (id, cur) in _entries.ToArray())
         {
-            if (!string.IsNullOrEmpty(cur.ClaimedBookmarkId)
-                && !string.IsNullOrEmpty(cur.ClaimedInputJson)
+            if (!string.IsNullOrEmpty(cur.ClaimedInputJson)
                 && cur.AcceptedAt is null)
             {
                 _entries.TryUpdate(id, cur with { AcceptedAt = cur.UpdatedAt }, cur);
@@ -649,14 +679,15 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         return Task.CompletedTask;
     }
 
-    public Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(DateTimeOffset now, CancellationToken ct)
+    public Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        var now = _time.GetUtcNow();
         long receipts = 0, overdue = 0;
         DateTimeOffset? oldestReceipt = null, oldestDue = null;
         foreach (var cur in _entries.Values)
         {
-            if (!string.IsNullOrEmpty(cur.ClaimedBookmarkId) && !string.IsNullOrEmpty(cur.ClaimedInputJson))
+            if (!string.IsNullOrEmpty(cur.ClaimedInputJson))
             {
                 receipts++;
                 var acc = cur.AcceptedAt ?? cur.UpdatedAt;
@@ -668,7 +699,7 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
                 if (oldestDue is null || due < oldestDue.Value) oldestDue = due;
             }
         }
-        return Task.FromResult(new ClaimBacklogSnapshot(receipts, oldestReceipt, overdue, oldestDue));
+        return Task.FromResult(new ClaimBacklogSnapshot(receipts, oldestReceipt, overdue, oldestDue, now));
     }
 }
 
@@ -681,7 +712,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 {
     public const string DefaultSchema = "Elsa";
     public const string TableName = "tamma_brain_run_claims";
-    public const string ReceiptsIndexName = "idx_tamma_brain_run_claims_receipts";
+    public const string ReceiptsIndexName = "idx_tamma_brain_run_claims_receipts_v2";
     public const string DueIndexName = "idx_tamma_brain_run_claims_due";
     public const string SchemaLockName = "tamma:brain-cell:claim-schema";
 
@@ -800,8 +831,8 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             """;
 
         // Runs inside the exact same PostgreSQL transaction as WorkflowInstance save:
-        // clears consumed stored receipt AND updates due_at atomically, resetting backoff
-        // whenever due_at changed or a stored receipt was consumed.
+        // clears consumed pending receipt AND updates due_at atomically, resetting backoff
+        // whenever due_at changed or a pending receipt was consumed.
         _syncStateInTxSql = $"""
             UPDATE {_qualifiedTable}
             SET claimed_bookmark_id = CASE
@@ -841,7 +872,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 tries               = 0,
                 updated_at          = NOW()
             WHERE c.instance_id = ANY(@ids)
-              AND (c.claimed_bookmark_id IS NOT NULL OR c.due_at IS NOT NULL)
+              AND (c.claimed_bookmark_id IS NOT NULL OR c.claimed_input_json IS NOT NULL OR c.due_at IS NOT NULL)
               AND NOT EXISTS (
                   SELECT 1 FROM {_instancesTable} w WHERE w."Id" = c.instance_id
               );
@@ -881,21 +912,20 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             WITH picked AS (
                 SELECT instance_id
                 FROM {_qualifiedTable}
-                WHERE claimed_bookmark_id IS NOT NULL
-                  AND claimed_input_json IS NOT NULL
+                WHERE claimed_input_json IS NOT NULL
                   AND accepted_at IS NOT NULL
-                  AND accepted_at <= @acceptedBefore
-                  AND (next_try_at IS NULL OR next_try_at <= @now)
+                  AND accepted_at <= NOW() - make_interval(secs => @graceSeconds)
+                  AND (next_try_at IS NULL OR next_try_at <= NOW())
                   AND NOT (instance_id = ANY(@excludeIds))
                 ORDER BY accepted_at ASC, instance_id ASC
                 LIMIT @limit
                 FOR UPDATE SKIP LOCKED
             )
             UPDATE {_qualifiedTable} c
-            SET next_try_at = @leaseUntil
+            SET next_try_at = NOW() + make_interval(secs => @leaseSeconds)
             FROM picked
             WHERE c.instance_id = picked.instance_id
-            RETURNING c.instance_id;
+            RETURNING c.instance_id, c.next_try_at;
             """;
 
         _claimBatchDeadlinesSql = $"""
@@ -903,25 +933,26 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 SELECT instance_id
                 FROM {_qualifiedTable}
                 WHERE due_at IS NOT NULL
-                  AND due_at <= @dueBefore
-                  AND (next_try_at IS NULL OR next_try_at <= @now)
+                  AND due_at <= NOW() - make_interval(secs => @graceSeconds)
+                  AND (next_try_at IS NULL OR next_try_at <= NOW())
                   AND NOT (instance_id = ANY(@excludeIds))
                 ORDER BY due_at ASC, instance_id ASC
                 LIMIT @limit
                 FOR UPDATE SKIP LOCKED
             )
             UPDATE {_qualifiedTable} c
-            SET next_try_at = @leaseUntil
+            SET next_try_at = NOW() + make_interval(secs => @leaseSeconds)
             FROM picked
             WHERE c.instance_id = picked.instance_id
-            RETURNING c.instance_id;
+            RETURNING c.instance_id, c.next_try_at;
             """;
 
         _recordBackoffSql = $"""
             UPDATE {_qualifiedTable}
             SET tries = tries + 1,
-                next_try_at = @now + make_interval(secs => LEAST(@maxSeconds, @baseSeconds * power(2, LEAST(tries, 16))))
-            WHERE instance_id = @id;
+                next_try_at = NOW() + make_interval(secs => LEAST(@maxSeconds, @baseSeconds * power(2, LEAST(tries, 16))))
+            WHERE instance_id = @id
+              AND next_try_at = @expectedLeaseUntil;
             """;
 
         _releaseLeaseSql = $"""
@@ -950,21 +981,21 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         _backfillAcceptedAtSql = $"""
             UPDATE {_qualifiedTable}
             SET accepted_at = updated_at
-            WHERE claimed_bookmark_id IS NOT NULL
-              AND claimed_input_json IS NOT NULL
+            WHERE claimed_input_json IS NOT NULL
               AND accepted_at IS NULL;
             """;
 
         _backlogSnapshotSql = $"""
             SELECT
                 (SELECT COUNT(*) FROM {_qualifiedTable}
-                 WHERE claimed_bookmark_id IS NOT NULL AND claimed_input_json IS NOT NULL),
+                 WHERE claimed_input_json IS NOT NULL),
                 (SELECT MIN(COALESCE(accepted_at, updated_at)) FROM {_qualifiedTable}
-                 WHERE claimed_bookmark_id IS NOT NULL AND claimed_input_json IS NOT NULL),
+                 WHERE claimed_input_json IS NOT NULL),
                 (SELECT COUNT(*) FROM {_qualifiedTable}
-                 WHERE due_at IS NOT NULL AND due_at <= @now),
+                 WHERE due_at IS NOT NULL AND due_at <= NOW()),
                 (SELECT MIN(due_at) FROM {_qualifiedTable}
-                 WHERE due_at IS NOT NULL AND due_at <= @now);
+                 WHERE due_at IS NOT NULL AND due_at <= NOW()),
+                NOW();
             """;
     }
 
@@ -1034,7 +1065,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                             ON {_qualifiedTable} (updated_at);
                         CREATE INDEX IF NOT EXISTS {ReceiptsIndexName}
                             ON {_qualifiedTable} (accepted_at)
-                            WHERE claimed_bookmark_id IS NOT NULL AND claimed_input_json IS NOT NULL;
+                            WHERE claimed_input_json IS NOT NULL;
                         CREATE INDEX IF NOT EXISTS {DueIndexName}
                             ON {_qualifiedTable} (due_at)
                             WHERE due_at IS NOT NULL;
@@ -1052,7 +1083,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                         ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS tries INTEGER NOT NULL DEFAULT 0;
                         CREATE INDEX IF NOT EXISTS {ReceiptsIndexName}
                             ON {_qualifiedTable} (accepted_at)
-                            WHERE claimed_bookmark_id IS NOT NULL AND claimed_input_json IS NOT NULL;
+                            WHERE claimed_input_json IS NOT NULL;
                         CREATE INDEX IF NOT EXISTS {DueIndexName}
                             ON {_qualifiedTable} (due_at)
                             WHERE due_at IS NOT NULL;
@@ -1314,65 +1345,106 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    public async Task<IReadOnlyList<string>> ClaimBatchDueReceiptsAsync(
-        DateTimeOffset acceptedBefore,
-        DateTimeOffset now,
-        DateTimeOffset leaseUntil,
+    public async Task<DateTimeOffset> GetCurrentTimeAsync(CancellationToken ct)
+    {
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("SELECT NOW();", conn);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        await reader.ReadAsync(ct).ConfigureAwait(false);
+        return reader.GetFieldValue<DateTimeOffset>(0);
+    }
+
+    public async Task<int> DeleteBookmarkRowDirectAsync(string instanceId, string bookmarkId, long generation, CancellationToken ct)
+    {
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+        try
+        {
+            long currentGen;
+            await using (var lockCmd = new NpgsqlCommand(_lockSingleClaimSql, conn, tx))
+            {
+                lockCmd.Parameters.AddWithValue("id", instanceId);
+                await using var reader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                    throw new RunClaimLostException(instanceId, generation);
+                currentGen = reader.GetInt64(0);
+            }
+            if (currentGen != generation)
+                throw new RunClaimLostException(instanceId, generation, currentGen);
+
+            await using var delCmd = new NpgsqlCommand(_deleteBookmarkSql, conn, tx);
+            delCmd.Parameters.AddWithValue("bm", bookmarkId);
+            delCmd.Parameters.AddWithValue("id", instanceId);
+            var deleted = await delCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return deleted;
+        }
+        catch
+        {
+            try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            throw;
+        }
+    }
+
+    public async Task<IReadOnlyList<ClaimedSweepItem>> ClaimBatchDueReceiptsAsync(
+        TimeSpan grace,
+        TimeSpan leaseDuration,
         int limit,
         IReadOnlyCollection<string>? excludeIds,
         CancellationToken ct)
     {
-        if (limit <= 0) return Array.Empty<string>();
+        if (limit <= 0) return Array.Empty<ClaimedSweepItem>();
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_claimBatchReceiptsSql, conn);
-        cmd.Parameters.AddWithValue("acceptedBefore", acceptedBefore.UtcDateTime);
-        cmd.Parameters.AddWithValue("now", now.UtcDateTime);
-        cmd.Parameters.AddWithValue("leaseUntil", leaseUntil.UtcDateTime);
+        cmd.Parameters.AddWithValue("graceSeconds", Math.Max(0d, grace.TotalSeconds));
+        cmd.Parameters.AddWithValue("leaseSeconds", Math.Max(1d, leaseDuration.TotalSeconds));
         cmd.Parameters.AddWithValue("excludeIds", excludeIds is { Count: > 0 } ? excludeIds.ToArray() : Array.Empty<string>());
         cmd.Parameters.AddWithValue("limit", limit);
-        var ids = new List<string>(Math.Min(limit, 64));
+        var items = new List<ClaimedSweepItem>(Math.Min(limit, 64));
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
-            ids.Add(reader.GetString(0));
-        return ids;
+            items.Add(new ClaimedSweepItem(reader.GetString(0), reader.GetFieldValue<DateTimeOffset>(1)));
+        return items;
     }
 
-    public async Task<IReadOnlyList<string>> ClaimBatchDueDeadlinesAsync(
-        DateTimeOffset dueBefore,
-        DateTimeOffset now,
-        DateTimeOffset leaseUntil,
+    public async Task<IReadOnlyList<ClaimedSweepItem>> ClaimBatchDueDeadlinesAsync(
+        TimeSpan grace,
+        TimeSpan leaseDuration,
         int limit,
         IReadOnlyCollection<string>? excludeIds,
         CancellationToken ct)
     {
-        if (limit <= 0) return Array.Empty<string>();
+        if (limit <= 0) return Array.Empty<ClaimedSweepItem>();
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_claimBatchDeadlinesSql, conn);
-        cmd.Parameters.AddWithValue("dueBefore", dueBefore.UtcDateTime);
-        cmd.Parameters.AddWithValue("now", now.UtcDateTime);
-        cmd.Parameters.AddWithValue("leaseUntil", leaseUntil.UtcDateTime);
+        cmd.Parameters.AddWithValue("graceSeconds", Math.Max(0d, grace.TotalSeconds));
+        cmd.Parameters.AddWithValue("leaseSeconds", Math.Max(1d, leaseDuration.TotalSeconds));
         cmd.Parameters.AddWithValue("excludeIds", excludeIds is { Count: > 0 } ? excludeIds.ToArray() : Array.Empty<string>());
         cmd.Parameters.AddWithValue("limit", limit);
-        var ids = new List<string>(Math.Min(limit, 64));
+        var items = new List<ClaimedSweepItem>(Math.Min(limit, 64));
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
-            ids.Add(reader.GetString(0));
-        return ids;
+            items.Add(new ClaimedSweepItem(reader.GetString(0), reader.GetFieldValue<DateTimeOffset>(1)));
+        return items;
     }
 
     public async Task RecordSweepBackoffAsync(
-        string instanceId, DateTimeOffset now, TimeSpan baseDelay, TimeSpan maxDelay, CancellationToken ct)
+        string instanceId, DateTimeOffset expectedLeaseUntil, TimeSpan baseDelay, TimeSpan maxDelay, CancellationToken ct)
     {
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_recordBackoffSql, conn);
         cmd.Parameters.AddWithValue("id", instanceId);
-        cmd.Parameters.AddWithValue("now", now.UtcDateTime);
+        cmd.Parameters.AddWithValue("expectedLeaseUntil", expectedLeaseUntil.UtcDateTime);
         cmd.Parameters.AddWithValue("baseSeconds", Math.Max(0.1, baseDelay.TotalSeconds));
         cmd.Parameters.AddWithValue("maxSeconds", Math.Max(baseDelay.TotalSeconds, maxDelay.TotalSeconds));
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -1421,13 +1493,12 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    public async Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(DateTimeOffset now, CancellationToken ct)
+    public async Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct)
     {
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(_backlogSnapshotSql, conn);
-        cmd.Parameters.AddWithValue("now", now.UtcDateTime);
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         if (!await reader.ReadAsync(ct).ConfigureAwait(false))
             return new ClaimBacklogSnapshot(0, null, 0, null);
@@ -1435,7 +1506,8 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             UnsettledReceipts: reader.GetInt64(0),
             OldestReceiptAt: reader.IsDBNull(1) ? null : reader.GetFieldValue<DateTimeOffset>(1),
             OverdueDeadlines: reader.GetInt64(2),
-            OldestDeadlineAt: reader.IsDBNull(3) ? null : reader.GetFieldValue<DateTimeOffset>(3));
+            OldestDeadlineAt: reader.IsDBNull(3) ? null : reader.GetFieldValue<DateTimeOffset>(3),
+            AsOf: reader.IsDBNull(4) ? null : reader.GetFieldValue<DateTimeOffset>(4));
     }
 
     internal sealed record InstanceSaveState(string[] LiveBookmarks, DateTimeOffset? DueAt);
@@ -1553,7 +1625,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                     tries               = 0,
                     updated_at          = NOW()
                 WHERE c.instance_id = ANY(@ids)
-                  AND (c.claimed_bookmark_id IS NOT NULL OR c.due_at IS NOT NULL)
+                  AND (c.claimed_bookmark_id IS NOT NULL OR c.claimed_input_json IS NOT NULL OR c.due_at IS NOT NULL)
                   AND NOT EXISTS (
                       SELECT 1 FROM "{DefaultSchema}"."WorkflowInstances" w WHERE w."Id" = c.instance_id
                   );
@@ -1610,18 +1682,18 @@ internal static class ClaimInputCodec
     }
 }
 
-/// <summary>Outcome of settling a stored receipt on entry to a locked run.</summary>
+/// <summary>Outcome of settling a pending receipt on entry to a locked run.</summary>
 public enum StoredReceiptStatus
 {
-    /// <summary>No unsettled stored receipt was present.</summary>
+    /// <summary>No pending receipt was present.</summary>
     None,
-    /// <summary>The stored receipt was resumed and proven consumed (bookmark gone and claim input cleared).</summary>
+    /// <summary>The pending receipt was resumed and proven consumed (bookmark gone and receipt data cleared).</summary>
     Done,
-    /// <summary>A stored receipt exists but could not be settled or proven consumed; caller must stop and retry later.</summary>
+    /// <summary>A pending receipt exists but could not be settled or proven consumed; caller must stop and retry later.</summary>
     Deferred,
 }
 
-/// <summary>Details of a settled stored receipt.</summary>
+/// <summary>Details of a settled pending receipt.</summary>
 internal sealed record SettledStoredReceipt(string BookmarkId, string StoredInputJson);
 
 /// <summary>Outcome returned by <see cref="StoredReceiptSettler.SettleIfPendingAsync"/>.</summary>
@@ -1631,17 +1703,18 @@ internal sealed record StoredReceiptSettleResult(
     SettledStoredReceipt? Settled = null);
 
 /// <summary>
-/// Settles any previously accepted receipt stored in the run's claim row.
+/// Settles any pending receipt recorded in the run's claim row.
 /// Called ONLY from the single lock+load entry point so no path can forget it.
 ///
 /// <para>Rules:</para>
 /// <list type="bullet">
-///   <item>An unfinished run whose claimed bookmark is missing while the claim still has stored
-///     input returns <see cref="StoredReceiptStatus.Deferred"/> (never <c>None</c>).</item>
-///   <item>An unfinished run whose claimed bookmark is not resumable yet returns
+///   <item>A run whose claimed bookmark is missing while receipt data is still present returns
+///     <see cref="StoredReceiptStatus.Deferred"/> (never <c>None</c>) unless finished with that
+///     bookmark already absent.</item>
+///   <item>A run whose claimed bookmark is not resumable yet returns
 ///     <see cref="StoredReceiptStatus.Deferred"/>.</item>
-///   <item><see cref="StoredReceiptStatus.Done"/> requires proof: the freshly loaded state no
-///     longer holds the bookmark (or is finished) AND the claim's stored input is cleared.</item>
+///   <item><see cref="StoredReceiptStatus.Done"/> requires both proofs: the freshly loaded state
+///     no longer holds the bookmark AND the claim's receipt data is cleared.</item>
 /// </list>
 /// </summary>
 internal static class StoredReceiptSettler
@@ -1662,23 +1735,28 @@ internal static class StoredReceiptSettler
             || (string.IsNullOrEmpty(lease.PreviousClaimedBookmarkId) && string.IsNullOrEmpty(lease.PreviousClaimedInputJson)))
             return new StoredReceiptSettleResult(state, StoredReceiptStatus.None);
 
-        // Finished run: nothing left to settle; ensure any stale claim input and due_at are cleared.
-        if (state.Status == WorkflowStatus.Finished)
-        {
-            await lease.Fence.ClearBookmarkClaimAsync(state.Id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
-            await lease.Fence.SyncDueAtAsync(state.Id, lease.Generation, null, CancellationToken.None).ConfigureAwait(false);
-            return new StoredReceiptSettleResult(state, StoredReceiptStatus.None);
-        }
-
-        // Stored claim missing either bookmark id or input json on an unfinished run -> deferred.
+        // Missing bookmark id or receipt data -> deferred, never silently cleared.
         if (string.IsNullOrEmpty(lease.PreviousClaimedBookmarkId) || string.IsNullOrEmpty(lease.PreviousClaimedInputJson))
             return new StoredReceiptSettleResult(state, StoredReceiptStatus.Deferred);
 
         var claimedBm = lease.PreviousClaimedBookmarkId;
         var storedJson = lease.PreviousClaimedInputJson;
+        var bookmarkPresent = state.Bookmarks.Any(b => string.Equals(b.Id, claimedBm, StringComparison.Ordinal));
 
-        // Unfinished run whose claimed bookmark is missing from state while input is still stored -> deferred, never none.
-        if (!state.Bookmarks.Any(b => string.Equals(b.Id, claimedBm, StringComparison.Ordinal)))
+        // Finished alone is no proof: only clear a residual claim when the claimed bookmark is already absent.
+        if (state.Status == WorkflowStatus.Finished)
+        {
+            if (bookmarkPresent)
+                return new StoredReceiptSettleResult(state, StoredReceiptStatus.Deferred);
+            await lease.Fence.ClearBookmarkClaimAsync(state.Id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
+            await lease.Fence.SyncDueAtAsync(state.Id, lease.Generation, null, CancellationToken.None).ConfigureAwait(false);
+            if (await lease.Fence.HasStoredInputAsync(state.Id, ct).ConfigureAwait(false))
+                return new StoredReceiptSettleResult(state, StoredReceiptStatus.Deferred);
+            return new StoredReceiptSettleResult(state, StoredReceiptStatus.None);
+        }
+
+        // Unfinished run whose claimed bookmark is missing from state while receipt data is still present -> deferred.
+        if (!bookmarkPresent)
             return new StoredReceiptSettleResult(state, StoredReceiptStatus.Deferred);
 
         // Claimed bookmark present but not resumable yet -> deferred.
@@ -1714,13 +1792,12 @@ internal static class StoredReceiptSettler
         if (updated is null)
             return new StoredReceiptSettleResult(state, StoredReceiptStatus.Deferred);
 
-        // Proof 1: bookmark is no longer in the freshly loaded state (or run is finished).
-        var bookmarkConsumed = updated.Status == WorkflowStatus.Finished
-            || !updated.Bookmarks.Any(b => string.Equals(b.Id, claimedBm, StringComparison.Ordinal));
-        if (!bookmarkConsumed)
+        // Proof 1: bookmark is absent from the freshly loaded state ("finished" alone is not proof).
+        var bookmarkGone = !updated.Bookmarks.Any(b => string.Equals(b.Id, claimedBm, StringComparison.Ordinal));
+        if (!bookmarkGone)
             return new StoredReceiptSettleResult(updated, StoredReceiptStatus.Deferred);
 
-        // Sync due_at and clear claim input on in-memory stores; on Postgres the SaveChangesInterceptor
+        // Sync due_at and clear receipt data on in-memory stores; on Postgres the SaveChangesInterceptor
         // clears it atomically in the state-save transaction.
         if (lease.Fence is InMemoryRunClaimFence)
         {
@@ -1728,7 +1805,7 @@ internal static class StoredReceiptSettler
             await lease.Fence.SyncDueAtAsync(state.Id, lease.Generation, WorkflowDelayDeadline.EarliestDueAt(updated), CancellationToken.None).ConfigureAwait(false);
         }
 
-        // Proof 2: stored input is cleared in the claim row.
+        // Proof 2: receipt data is cleared in the claim row.
         if (await lease.Fence.HasStoredInputAsync(state.Id, ct).ConfigureAwait(false))
             return new StoredReceiptSettleResult(updated, StoredReceiptStatus.Deferred);
 
@@ -1743,7 +1820,7 @@ internal static class StoredReceiptSettler
 /// EF Core <see cref="SaveChangesInterceptor"/> attached to Elsa's management and runtime
 /// DbContexts: wraps every fenced <c>SaveChanges</c> in a PostgreSQL transaction, locks
 /// <c>"Elsa"."tamma_brain_run_claims" ... FOR UPDATE</c>, updates <c>due_at</c> from the saved
-/// workflow state, and clears consumed stored claim input in the same transaction.
+/// workflow state, and clears consumed pending receipt data in the same transaction.
 /// </summary>
 public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesInterceptor
 {
@@ -1762,7 +1839,7 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
         {
             if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted))
                 continue;
-            if (entry.State == EntityState.Deleted || entry.Entity.Status == WorkflowStatus.Finished)
+            if (entry.State == EntityState.Deleted)
             {
                 savedInstances ??= new Dictionary<string, PostgresRunClaimFence.InstanceSaveState>(StringComparer.Ordinal);
                 savedInstances[entry.Entity.Id] = new PostgresRunClaimFence.InstanceSaveState(Array.Empty<string>(), null);
@@ -1771,9 +1848,8 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
             {
                 savedInstances ??= new Dictionary<string, PostgresRunClaimFence.InstanceSaveState>(StringComparer.Ordinal);
                 var liveBms = ws.Bookmarks?.Select(b => b.Id).ToArray() ?? Array.Empty<string>();
-                savedInstances[entry.Entity.Id] = new PostgresRunClaimFence.InstanceSaveState(
-                    liveBms,
-                    WorkflowDelayDeadline.EarliestDueAt(ws));
+                var dueAt = entry.Entity.Status == WorkflowStatus.Finished ? null : WorkflowDelayDeadline.EarliestDueAt(ws);
+                savedInstances[entry.Entity.Id] = new PostgresRunClaimFence.InstanceSaveState(liveBms, dueAt);
             }
         }
 

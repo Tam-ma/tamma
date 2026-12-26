@@ -116,7 +116,8 @@ public class BackgroundActorCatalogSweepTests
         // 39 → 40 (2026-12-15, review of #758: + EarlyDocumentDecisionSweep (Tamma.ElsaServer.Handlers), re-queues saved document decisions after a restart — every engine.)
         // 40 → 41 (2026-12-22: + PublishedPromptRefresher (Tamma.Api), reads the signed prompt store.)
         // 41 → 40 (2026-12-22: - AgentSeeder (Tamma.ElsaServer), prompts live in the prompt store.)
-        // 40 → 41 (2026-12-26: + BrainCellOverdueTimerService (Tamma.ElsaServer.BrainCell), reconciles pending stored claims and overdue/missing delay timers — every enabled cell.)
-        HostedServiceTypes().Should().HaveCount(41);
+        // 40 → 41 (2026-12-26: + BrainCellOverdueTimerService (Tamma.ElsaServer.BrainCell), reconciles pending receipts and overdue deadlines — every enabled cell.)
+        // 41 → 42 (2026-12-26: + SingleFireScheduler (Tamma.ElsaServer.Scheduling), drains scheduled tasks during host shutdown — every pool.)
+        HostedServiceTypes().Should().HaveCount(42);
     }
 }

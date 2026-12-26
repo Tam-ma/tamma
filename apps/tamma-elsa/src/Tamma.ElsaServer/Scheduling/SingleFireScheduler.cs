@@ -13,33 +13,28 @@ namespace Tamma.ElsaServer.Scheduling;
 /// <c>LocalScheduler</c>.
 ///
 /// <para>Each timer ticks once, a cleared schedule does not cancel a running task, and a resume
-/// that fails is retried with exponential backoff. Running tasks receive a shutdown token tied to
-/// host shutdown (<see cref="IHostApplicationLifetime.ApplicationStopping"/>) and
-/// <see cref="Dispose"/>. Brain run readiness and eligibility are decided per run inside
-/// <see cref="DistributedLockingWorkflowRuntime"/> so non-Brain scheduled work runs immediately.</para>
+/// that fails is retried with exponential backoff. Host shutdown drains running tasks asynchronously
+/// in <see cref="StopAsync"/> until they complete or the host shutdown token expires. Brain run
+/// readiness and eligibility are decided per run inside <see cref="DistributedLockingWorkflowRuntime"/>
+/// so non-Brain scheduled work runs immediately.</para>
 /// </summary>
-public sealed class SingleFireScheduler : IScheduler, IDisposable
+public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposable
 {
     private readonly IServiceScopeFactory scopes;
     private readonly ICronParser cron;
     private readonly TimeProvider time;
     private readonly ILogger<SingleFireScheduler> logger;
-    private readonly CancellationTokenRegistration _stoppingReg;
 
     public SingleFireScheduler(
         IServiceScopeFactory scopes,
         ICronParser cron,
         TimeProvider time,
-        ILogger<SingleFireScheduler> logger,
-        IHostApplicationLifetime? lifetime = null)
+        ILogger<SingleFireScheduler> logger)
     {
         this.scopes = scopes;
         this.cron = cron;
         this.time = time;
         this.logger = logger;
-        _stoppingReg = lifetime is not null
-            ? lifetime.ApplicationStopping.Register(StopAndDrain)
-            : default;
     }
     /// <summary>A .NET timer cannot wait longer than 49 days, so a long wait is split up.</summary>
     private static readonly TimeSpan LongestTimer = TimeSpan.FromDays(1);
@@ -113,7 +108,9 @@ public sealed class SingleFireScheduler : IScheduler, IDisposable
         return ValueTask.CompletedTask;
     }
 
-    private void StopAndDrain()
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
         Task[] running;
         lock (_gate)
@@ -124,15 +121,11 @@ public sealed class SingleFireScheduler : IScheduler, IDisposable
         }
         try { _shutdown.Cancel(); } catch { }
         if (running.Length > 0)
-        {
-            try { Task.WhenAll(running).Wait(TimeSpan.FromSeconds(5)); }
-            catch { }
-        }
+            await Task.WhenAll(running).WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public void Dispose()
     {
-        _stoppingReg.Dispose();
         bool noInflight;
         lock (_gate)
         {
@@ -289,11 +282,12 @@ public sealed class SingleFireScheduler : IScheduler, IDisposable
 
 public static class SingleFireSchedulerExtensions
 {
-    /// <summary>Replaces Elsa's scheduler and registers graceful stop on host shutdown. Call after <c>AddElsa</c>.</summary>
+    /// <summary>Replaces Elsa's scheduler and registers awaited drain on host shutdown. Call after <c>AddElsa</c>.</summary>
     public static IServiceCollection AddSingleFireScheduler(this IServiceCollection services)
     {
         services.AddSingleton<SingleFireScheduler>();
         services.Replace(ServiceDescriptor.Singleton<IScheduler>(sp => sp.GetRequiredService<SingleFireScheduler>()));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SingleFireScheduler>(sp => sp.GetRequiredService<SingleFireScheduler>()));
         return services;
     }
 }

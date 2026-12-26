@@ -168,21 +168,22 @@ public class BrainCellEngine8BridgeTests
 
         var step = await _cell.RespondAsync(gate, wait.WaitId, "approve");
         StepOf(step).Hash!.Sha256.Should().Be(HashA);
-        (await RetainAsync()).Should().Be(0, "its age counts again from the answer");
+        (await RetainAsync()).Should().Be(0);
 
         _clock.Shift += TimeSpan.FromDays(3);
-        (await RetainAsync()).Should().Be(1, "nobody came back for the step");
-        (await ExistsAsync(gate.ElsaInstanceId)).Should().BeFalse();
+        (await RetainAsync()).Should().Be(0, "running runs are never deleted by retention");
+        (await ExistsAsync(gate.ElsaInstanceId)).Should().BeTrue();
     }
 
     [Test]
-    public async Task A_wait_with_a_deadline_is_still_deleted()
+    public async Task A_running_wait_with_a_deadline_is_not_deleted_by_retention_until_finished()
     {
         await CellAsync(CellPool.Desktop, SampleSubFlows.File("desktop-triage", Flow("", Gate("confirm", """ "routes": {"pass": "next"} """), S("do"))));
         var gate = await StartAsync("desktop-triage");
         WaitOf(gate).ExpiresAtMs.Should().BeGreaterThan(0);
         _clock.Shift = TimeSpan.FromDays(60);
-        (await RetainAsync()).Should().Be(1);
+        (await RetainAsync()).Should().Be(0, "unfinished runs are never deleted by retention");
+        (await ExistsAsync(gate.ElsaInstanceId)).Should().BeTrue();
     }
 
     [Test]
@@ -253,12 +254,17 @@ public class BrainCellEngine8BridgeTests
     }
 
     [Test]
-    public async Task Waiting_runs_do_not_keep_retention_from_the_runs_behind_them()
+    public async Task Waiting_runs_do_not_keep_retention_from_the_finished_runs_behind_them()
     {
         await CellAsync(CellPool.Desktop, SampleSubFlows.File("desktop-triage", Flow("", S("look"), Gate("ok", """ "timeout": "none" """))));
         for (var i = 0; i < 3; i++) WaitOf(await _cell.NextAsync(await StartAsync("desktop-triage"), "look", Receipt()));
         _clock.Shift = TimeSpan.FromHours(1);
         var idle = new[] { await StartAsync("desktop-triage"), await StartAsync("desktop-triage"), await StartAsync("desktop-triage") };
+        foreach (var run in idle)
+            (await _cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest
+            {
+                RunId = "run", Caller = Caller(_pool), ElsaInstanceId = run.ElsaInstanceId,
+            }, default))).Ok.Should().BeTrue();
 
         _clock.Shift = TimeSpan.FromDays(60);
         (await RetainAsync(2)).Should().Be(2, "a sweep deletes no more than its limit");

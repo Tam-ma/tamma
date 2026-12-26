@@ -19,7 +19,7 @@ namespace Tamma.ElsaServer.BrainCell;
 /// <param name="AnsweredAt">When such a wait last ended, or when the deadline of the wait for checks it is at is or was over; the later of the two.</param>
 public sealed record RetentionInstance(
     string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated, int RequiresEngine = 1,
-    bool OpenEndedWait = false, DateTimeOffset? AnsweredAt = null)
+    bool OpenEndedWait = false, DateTimeOffset? AnsweredAt = null, bool IsFinished = true)
 {
     public static RetentionInstance From(WorkflowInstance i, string rootId)
     {
@@ -33,7 +33,8 @@ public sealed record RetentionInstance(
             ElsaBrainCellBridgeService.RequiresEngineOf(i.WorkflowState),
             forever,
             // A run at a wait with a deadline is no older than that deadline, or than the end of a person's card at that step.
-            forever ? null : new[] { waitEnds, ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState) }.Max());
+            forever ? null : new[] { waitEnds, ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState) }.Max(),
+            IsFinished: i.Status == WorkflowStatus.Finished);
     }
 }
 
@@ -58,9 +59,8 @@ public sealed record ExpiredRun(string RootId, IReadOnlyList<string> InstanceIds
 ///   interrupted-workflow restarts and heartbeats can keep a stuck instance looking fresh forever,
 ///   so freshness alone is not enough.</item>
 /// </list>
-/// <para>Running and suspended instances are included. The exception is a run in which any flow
-/// waits for a person or for a pull request's checks without a deadline: it is kept until that wait ends or
-/// the run is cancelled, and both rules count again from then. With a deadline on the wait for checks, both count from the deadline.</para>
+/// <para>Only finished runs are deleted; running and suspended runs are never deleted by
+/// retention, regardless of age or inactivity.</para>
 /// </summary>
 public static class DesktopRunRetention
 {
@@ -74,10 +74,10 @@ public static class DesktopRunRetention
         return new RetentionCutoffs(now - TimeSpan.FromHours(retentionHours), now - TimeSpan.FromHours(maxAgeHours));
     }
 
-    /// <summary>Whether one run (all its instances) is past retention.</summary>
+    /// <summary>Whether one finished run (all its instances finished) is past retention.</summary>
     public static bool IsExpired(IReadOnlyCollection<RetentionInstance> run, RetentionCutoffs cutoffs)
     {
-        if (run.Count == 0 || run.Any(i => i.OpenEndedWait)) return false;
+        if (run.Count == 0 || run.Any(i => !i.IsFinished || i.OpenEndedWait)) return false;
         var answered = run.Max(i => i.AnsweredAt) ?? DateTimeOffset.MinValue;
         return (run.All(i => i.LastUpdated < cutoffs.Idle) && answered < cutoffs.Idle)
                || (run.Min(i => i.CreatedAt) < cutoffs.MaxAge && answered < cutoffs.MaxAge);
@@ -394,16 +394,23 @@ public sealed class DesktopCellRetentionService(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-        var idleFilter = new WorkflowInstanceFilter { BeforeLastUpdated = cutoffs.Idle };
+        var idleFilter = new WorkflowInstanceFilter
+        {
+            WorkflowStatus = WorkflowStatus.Finished,
+            BeforeLastUpdated = cutoffs.Idle,
+        };
         var idle = await store.SummarizeManyAsync(idleFilter,
             new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending), ct).ConfigureAwait(false);
 
-        var oldFilter = new WorkflowInstanceFilter();
-        oldFilter.TimestampFilters = new List<TimestampFilter>
+        var oldFilter = new WorkflowInstanceFilter
         {
-            // Elsa treats a midnight timestamp as "the whole day"; step one tick off midnight so
-            // LessThan stays a plain "CreatedAt < cutoff".
-            new() { Column = nameof(WorkflowInstance.CreatedAt), Operator = TimestampFilterOperator.LessThan, Timestamp = OffMidnight(cutoffs.MaxAge) },
+            WorkflowStatus = WorkflowStatus.Finished,
+            TimestampFilters = new List<TimestampFilter>
+            {
+                // Elsa treats a midnight timestamp as "the whole day"; step one tick off midnight so
+                // LessThan stays a plain "CreatedAt < cutoff".
+                new() { Column = nameof(WorkflowInstance.CreatedAt), Operator = TimestampFilterOperator.LessThan, Timestamp = OffMidnight(cutoffs.MaxAge) },
+            },
         };
         var old = await store.SummarizeManyAsync(oldFilter,
             new WorkflowInstanceOrder<DateTimeOffset>(x => x.CreatedAt, OrderDirection.Ascending), ct).ConfigureAwait(false);
@@ -467,9 +474,10 @@ public sealed class DesktopCellRetentionService(
     }
 
     /// <summary>
-    /// Deletes one run under its instance locks and durable claims. Returns the number of instances
-    /// deleted (0 when the run is no longer expired or already gone), or <c>null</c> when a lock
-    /// was busy or lost. Claim rows stay behind as tombstones until pruned after the tombstone window.
+    /// Deletes one finished run through the shared lock+load+settle entry point
+    /// (<see cref="WorkflowInstanceLock.EnterRunAsync{T}"/>), locking root first and then every
+    /// child in id order. Returns the number of instances deleted (0 when no longer expired or
+    /// already gone), or <c>null</c> when busy, deferred, or lost.
     /// </summary>
     private async Task<long?> DeleteRunAsync(string rootId, RetentionCutoffs cutoffs, CancellationToken ct)
     {
@@ -479,102 +487,66 @@ public sealed class DesktopCellRetentionService(
         var distributed = sp.GetService<IDistributedLockProvider>();
         var local = sp.GetService<BrainCellInstanceLocks>();
         var claimFence = sp.GetService<IRunClaimFence>();
+        var rawRuntime = sp.GetService<IWorkflowRuntime>();
+        var innerRuntime = rawRuntime is DistributedLockingWorkflowRuntime wrapped ? wrapped.Inner : rawRuntime;
+        var bookmarkStore = sp.GetService<IBookmarkStore>();
+        var readiness = sp.GetService<WorkflowSeedReadiness>();
+        var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
 
-        var held = new Stack<ClaimedLockHandle>();
-        var claimScopes = new Stack<IDisposable>();
-        var effectiveCt = ct;
+        if (innerRuntime is null)
+            return null;
+
         try
         {
-            // Root first, then everything below it in id order: acquire locks BEFORE touching durable
-            // claims so an ineligible run (e.g. newer engine version or unready cell) never bumps
-            // generation or updated_at.
-            var rootHandle = await AcquireAsync(distributed, local, rootId, effectiveCt, claimFence: null)
-                .ConfigureAwait(false);
-            held.Push(rootHandle);
-            effectiveCt = rootHandle.Token;
-
-            var run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
-            var locked = run.Select(i => i.Id).Append(rootId).ToHashSet(StringComparer.Ordinal);
-            foreach (var childId in locked.Where(id => id != rootId).Order(StringComparer.Ordinal))
-            {
-                var childHandle = await AcquireAsync(distributed, local, childId, effectiveCt, claimFence: null)
-                    .ConfigureAwait(false);
-                held.Push(childHandle);
-                effectiveCt = childHandle.Token;
-            }
-
-            // Re-read under every lock: nothing in the run can change now.
-            run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
-            // A child started a child of its own before its lock was ours: the next sweep takes the run.
-            if (run.Any(i => !locked.Contains(i.Id))) return null;
-            // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole
-            // without touching its claim row.
-            if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
-
-            var readiness = sp.GetService<WorkflowSeedReadiness>();
-            if (readiness is not null && !readiness.IsReady) return null;
-
-            // Eligible: now acquire durable claim generations in root-first id order.
-            var claimOrder = new List<string>(locked.Count) { rootId };
-            claimOrder.AddRange(locked.Where(id => id != rootId).Order(StringComparer.Ordinal));
-            var acquiredLeases = new List<RunClaimLease>();
-            if (claimFence is not null)
-            {
-                foreach (var id in claimOrder)
+            return await WorkflowInstanceLock.EnterRunAsync<long?>(
+                distributed,
+                local,
+                innerRuntime,
+                rootId,
+                LockTimeout,
+                ct,
+                action: async rootRun =>
                 {
-                    var acq = await claimFence.AcquireAsync(id, createIfMissing: false, effectiveCt).ConfigureAwait(false);
-                    if (acq is not null)
+                    var lockCt = rootRun.LockToken;
+                    var run = await LoadRunsAsync(store, new[] { rootId }, lockCt).ConfigureAwait(false);
+                    var childIds = run.Select(i => i.Id)
+                        .Where(id => !string.Equals(id, rootId, StringComparison.Ordinal))
+                        .Order(StringComparer.Ordinal)
+                        .ToList();
+                    var locked = childIds.Append(rootId).ToHashSet(StringComparer.Ordinal);
+
+                    return await EnterChildrenAndDeleteAsync(childIds, 0, lockCt, async childLockCt =>
                     {
-                        var lease = new RunClaimLease(
-                            id, acq.Generation, effectiveCt, claimFence,
-                            acq.PreviousClaimedBookmarkId, acq.PreviousClaimedInputJson);
-                        acquiredLeases.Add(lease);
-                        claimScopes.Push(WorkflowRunClaimContext.Push(lease));
-                    }
-                }
-            }
+                        var freshRun = await LoadRunsAsync(store, new[] { rootId }, childLockCt).ConfigureAwait(false);
+                        // A child started a child of its own before its lock was ours: the next sweep takes the run.
+                        if (freshRun.Any(i => !locked.Contains(i.Id))) return null;
+                        if (freshRun.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
+                        if (!DesktopRunRetention.IsExpired(freshRun, cutoffs)) return 0;
 
-            // Settle any stored receipt on root and every child BEFORE judging expiry or deleting.
-            // A deferred receipt aborts deletion completely; a settled receipt re-evaluates expiry.
-            var rawRuntime = sp.GetService<IWorkflowRuntime>();
-            var innerRuntime = rawRuntime is DistributedLockingWorkflowRuntime wrapped ? wrapped.Inner : rawRuntime;
-            var bookmarkStore = sp.GetService<IBookmarkStore>();
-            var anySettled = false;
-            if (innerRuntime is not null && claimFence is not null)
-            {
-                foreach (var id in run.Select(i => i.Id))
-                {
-                    if (!StoredReceiptSettler.HasPending(id)) continue;
-                    var client = await innerRuntime.CreateClientAsync(id, effectiveCt).ConfigureAwait(false);
-                    var freshState = await client.ExportStateAsync(effectiveCt).ConfigureAwait(false);
-                    if (freshState is null) return null;
-                    if (ElsaBrainCellBridgeService.CheckUnreadablePending(freshState) is not null) return null;
-                    var settled = await StoredReceiptSettler.SettleIfPendingAsync(
-                        client, freshState, bookmarkStore, effectiveCt, pruneOrphans: true).ConfigureAwait(false);
-                    if (settled.Status == StoredReceiptStatus.Deferred) return null;
-                    if (settled.Status == StoredReceiptStatus.Done) anySettled = true;
-                }
-            }
-            if (anySettled)
-            {
-                run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
-                if (run.Any(i => !locked.Contains(i.Id))) return null;
-                if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
-            }
-            if (!DesktopRunRetention.IsExpired(run, cutoffs)) return 0;
-
-            var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
-            var deleted = await manager.BulkDeleteAsync(
-                new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, effectiveCt).ConfigureAwait(false);
-            if (claimFence is InMemoryRunClaimFence mem)
-            {
-                foreach (var l in acquiredLeases)
-                {
-                    await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
-                    mem.SyncStateFromStore(l.InstanceId, null);
-                }
-            }
-            return deleted;
+                        var idsToDelete = freshRun.Select(i => i.Id).ToList();
+                        var deleted = await manager.BulkDeleteAsync(
+                            new WorkflowInstanceFilter { Ids = idsToDelete }, childLockCt).ConfigureAwait(false);
+                        if (claimFence is InMemoryRunClaimFence mem)
+                        {
+                            foreach (var id in idsToDelete)
+                            {
+                                var lease = WorkflowRunClaimContext.CurrentLeaseFor(id);
+                                if (lease is not null)
+                                    await claimFence.ClearBookmarkClaimAsync(id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
+                                mem.SyncStateFromStore(id, null);
+                            }
+                        }
+                        return deleted;
+                    }).ConfigureAwait(false);
+                },
+                claimFence: claimFence,
+                bookmarks: bookmarkStore,
+                brainCellOptions: options,
+                readiness: readiness,
+                checkReadiness: true,
+                allowUnreadable: true,
+                pruneOrphans: true,
+                onRefused: kind => kind == BrainRunDeferKind.Ineligible ? 0L : (long?)null).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -584,16 +556,33 @@ public sealed class DesktopCellRetentionService(
         {
             return null;
         }
-        catch (OperationCanceledException) when (effectiveCt.IsCancellationRequested && !ct.IsCancellationRequested)
+        catch (BrainRunDeferredException)
         {
             return null;
         }
-        finally
+
+        Task<long?> EnterChildrenAndDeleteAsync(
+            IReadOnlyList<string> childIds, int index, CancellationToken lockCt, Func<CancellationToken, Task<long?>> deleteAction)
         {
-            while (claimScopes.Count > 0)
-                claimScopes.Pop().Dispose();
-            while (held.Count > 0)
-                await held.Pop().DisposeAsync().ConfigureAwait(false);
+            if (index >= childIds.Count)
+                return deleteAction(lockCt);
+
+            return WorkflowInstanceLock.EnterRunAsync<long?>(
+                distributed,
+                local,
+                innerRuntime,
+                childIds[index],
+                LockTimeout,
+                lockCt,
+                childRun => EnterChildrenAndDeleteAsync(childIds, index + 1, childRun.LockToken, deleteAction),
+                claimFence: claimFence,
+                bookmarks: bookmarkStore,
+                brainCellOptions: options,
+                readiness: readiness,
+                checkReadiness: true,
+                allowUnreadable: true,
+                pruneOrphans: true,
+                onRefused: kind => kind == BrainRunDeferKind.Ineligible ? 0L : (long?)null);
         }
     }
 

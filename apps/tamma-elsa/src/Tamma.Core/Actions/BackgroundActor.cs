@@ -229,10 +229,14 @@ public enum BackgroundActor
     [Wire("published-prompt-refresher")] PublishedPromptRefresher,
 
     /// <summary><c>Tamma.ElsaServer.BrainCell.BrainCellOverdueTimerService</c> — 2026-12-26:
-    /// every enabled cell, whatever its pool. Reconciles pending stored claims, overdue
-    /// <c>Elsa.Delay</c> timers, and suspended waits without a delay row across cells sharing
-    /// a pool database.</summary>
+    /// every enabled cell, whatever its pool. Reconciles pending receipts and overdue
+    /// <c>Elsa.Delay</c> deadlines across cells sharing a pool database.</summary>
     [Wire("brain-cell-overdue-timer-service")] BrainCellOverdueTimerService,
+
+    /// <summary><c>Tamma.ElsaServer.Scheduling.SingleFireScheduler</c> — 2026-12-26:
+    /// every pool. Runs scheduled tasks once per occurrence and drains running tasks during
+    /// host shutdown.</summary>
+    [Wire("single-fire-scheduler")] SingleFireScheduler,
 }
 
 /// <summary><see cref="BackgroundActor"/> wire helper.</summary>

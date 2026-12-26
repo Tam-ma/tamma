@@ -110,9 +110,9 @@ public class BrainFlowVersioningBridgeTests
         var idleBefore = DateTimeOffset.UtcNow.AddMinutes(5);
         (await ExpireAsync(start.ElsaInstanceId, idleBefore)).Should().BeFalse("a part of the run waits for a newer cell");
 
-        // The same run with every part runnable here is closed: the engine is what kept it.
+        // Running runs are never ended by age even when every part is runnable here.
         await SetPropertyAsync(child.ElsaInstanceId, ElsaBrainCellBridgeService.PropRequiresEngine, BrainEngine.ApiVersion.ToString());
-        (await ExpireAsync(start.ElsaInstanceId, idleBefore)).Should().BeTrue();
+        (await ExpireAsync(start.ElsaInstanceId, idleBefore)).Should().BeFalse();
     }
 
     private async Task<bool> ExpireAsync(string rootId, DateTimeOffset idleBefore)

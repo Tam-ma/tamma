@@ -509,18 +509,15 @@ public class BrainCellSubFlowBridgeTests
     }
 
     [Test]
-    public async Task The_deadline_for_forgotten_runs_ends_every_level()
+    public async Task The_parked_run_sweep_never_ends_running_levels()
     {
         var (root, _, _) = await ThreeLevelsAsync();
         using (var scope = _cell.Services.CreateScope())
         {
             var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-            (await bridge.ExpireParkedRunAsync(root.ElsaInstanceId, DateTimeOffset.UtcNow.AddDays(1), default)).Should().BeTrue();
+            (await bridge.ExpireParkedRunAsync(root.ElsaInstanceId, DateTimeOffset.UtcNow.AddDays(1), default)).Should().BeFalse();
         }
-        (await LiveAsync()).Should().Be(0);
-        var ended = (await ResumeAsync(root)).Value!;
-        ended.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.RunExpired);
-        ended.EndedByCell.Should().BeTrue();
+        (await LiveAsync()).Should().Be(3);
     }
 
     [Test]

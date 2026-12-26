@@ -879,8 +879,8 @@ public class BrainCellPostgresTests
             {
                 OverdueGrace = TimeSpan.Zero,
             };
-            var repaired = await sweep.SweepOnceAsync(default);
-            repaired.Should().BeGreaterThanOrEqualTo(1);
+            var fired = await sweep.SweepOnceAsync(default);
+            fired.Should().BeGreaterThanOrEqualTo(1);
 
             var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
             string status = "";
