@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
@@ -87,27 +88,70 @@ public static class SeatErasureErrors
         return false;
     }
 
-    /// <summary>Check whether child initialization reached its first step.</summary>
-    internal static bool IsHalfStartedInstanceData(string? data)
+    /// <summary>
+    /// Positive check that persisted workflow state JSON represents a child in its initial
+    /// post-creation state (never executed). Unreadable, null, or unexpected state returns
+    /// <c>false</c> so half-started cleanup leaves the row untouched.
+    /// </summary>
+    internal static bool IsUnstartedInitialChildData(string? data, IReadOnlySet<string> allowedProperties)
     {
-        if (string.IsNullOrWhiteSpace(data)) return true;
+        if (string.IsNullOrWhiteSpace(data)) return false;
         try
         {
             using var doc = JsonDocument.Parse(data);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return false;
-            JsonElement props;
-            if (!root.TryGetProperty("properties", out props) && !root.TryGetProperty("Properties", out props))
-                return true;
-            if (props.ValueKind != JsonValueKind.Object) return true;
-            if (!props.TryGetProperty(DesktopStepMailbox.DirectiveProperty, out var raw))
-                return true;
-            if (raw.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-                return true;
-            return DesktopStepMailbox.Read(raw.ValueKind == JsonValueKind.String ? raw.GetString() : raw.GetRawText()) is null;
+
+            if (TryGetPropertyIgnoreCase(root, "subStatus", out var subStatus))
+            {
+                var isPending = subStatus.ValueKind switch
+                {
+                    JsonValueKind.String => string.Equals(subStatus.GetString(), nameof(WorkflowSubStatus.Pending), StringComparison.OrdinalIgnoreCase),
+                    JsonValueKind.Number => subStatus.TryGetInt32(out var n) && n == (int)WorkflowSubStatus.Pending,
+                    _ => false,
+                };
+                if (!isPending) return false;
+            }
+
+            if (TryGetPropertyIgnoreCase(root, "executionLogSequence", out var seq)
+                && (seq.ValueKind != JsonValueKind.Number || !seq.TryGetInt64(out var seqVal) || seqVal != 0))
+                return false;
+
+            foreach (var listName in new[] { "activityExecutionContexts", "bookmarks", "incidents" })
+            {
+                if (TryGetPropertyIgnoreCase(root, listName, out var arr))
+                {
+                    if (arr.ValueKind == JsonValueKind.Null) continue;
+                    if (arr.ValueKind != JsonValueKind.Array || arr.GetArrayLength() != 0)
+                        return false;
+                }
+            }
+
+            if (!TryGetPropertyIgnoreCase(root, "properties", out var props) || props.ValueKind != JsonValueKind.Object)
+                return false;
+
+            foreach (var prop in props.EnumerateObject())
+                if (!allowedProperties.Contains(prop.Name))
+                    return false;
+
+            return true;
         }
         catch (JsonException)
         {
+            return false;
+        }
+
+        static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
+        {
+            foreach (var prop in obj.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = prop.Value;
+                    return true;
+                }
+            }
+            value = default;
             return false;
         }
     }
@@ -354,6 +398,9 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
             foreach (var lease in WorkflowRunClaimContext.CurrentLeases)
                 if (!await memFence.IsCurrentAsync(lease.InstanceId, lease.Generation, ct).ConfigureAwait(false))
                     throw new RunClaimLostException(lease.InstanceId, lease.Generation, -1);
+            var pending = await memFence.FindPendingClaimIdsAsync(new[] { childId }, ct).ConfigureAwait(false);
+            if (pending.Contains(childId))
+                throw new SeatOwnerConflictException("Child instance has a pending bookmark claim.");
         }
 
         if (services?.GetService<IWorkflowInstanceStore>() is { } instStore)
@@ -364,11 +411,25 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
                 if (!string.Equals(inst.ParentWorkflowInstanceId, parentId, StringComparison.Ordinal)
                     || !string.Equals(inst.DefinitionId, expectedDefinitionId, StringComparison.Ordinal))
                     throw new SeatOwnerConflictException("Child instance parent or definition does not match.");
-                if (inst.WorkflowState?.Properties is { } props
-                    && props.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var rawDir)
-                    && DesktopStepMailbox.Read(rawDir) is not null)
-                    throw new SeatOwnerConflictException("Child instance already saved its first step.");
+                if (inst.Status != WorkflowStatus.Running
+                    || inst.SubStatus != WorkflowSubStatus.Pending
+                    || inst.WorkflowState is not { } st
+                    || st.SubStatus != WorkflowSubStatus.Pending
+                    || st.ExecutionLogSequence > 0
+                    || st.Incidents.Count > 0
+                    || st.Properties is null
+                    || st.ActivityExecutionContexts.Count > 0
+                    || st.Bookmarks.Count > 0
+                    || !st.Properties.Keys.All(ElsaBrainCellBridgeService.InitialChildProperties.Contains))
+                    throw new SeatOwnerConflictException("Child instance is not in its unstarted initial state.");
             }
+        }
+
+        if (services?.GetService<IBookmarkStore>() is { } bmStore)
+        {
+            var bms = await bmStore.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
+            if (bms.Any())
+                throw new SeatOwnerConflictException("Child instance already has bookmarks.");
         }
 
         lock (_ownerLock)
@@ -1334,8 +1395,13 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             // Canonical lock order: claims -> instances -> bookmarks -> owners.
             await LockClaimsInOrderAsync(conn, tx, new[] { childId }, leases, opCt).ConfigureAwait(false);
 
+            if (await ScalarAsync(conn, tx,
+                $"SELECT EXISTS (SELECT 1 FROM {_claimsTable} WHERE instance_id = @id AND claimed_bookmark_id IS NOT NULL);",
+                opCt, ("id", childId)).ConfigureAwait(false) is true)
+                throw new SeatOwnerConflictException("Child instance has a pending bookmark claim.");
+
             await using (var instCmd = BuildCmd(conn, tx, $"""
-                SELECT "ParentWorkflowInstanceId", "DefinitionId", "Data"
+                SELECT "ParentWorkflowInstanceId", "DefinitionId", "Status", "SubStatus", "Data", "DataCompressionAlgorithm"
                 FROM {_instancesTable}
                 WHERE "Id" = @id
                 FOR UPDATE;
@@ -1346,16 +1412,41 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                 {
                     var curParent = r.IsDBNull(0) ? null : r.GetString(0);
                     var curDef = r.IsDBNull(1) ? null : r.GetString(1);
-                    var data = r.IsDBNull(2) ? null : r.GetString(2);
+                    var curStatus = r.IsDBNull(2) ? null : r.GetString(2);
+                    var curSubStatus = r.IsDBNull(3) ? null : r.GetString(3);
+                    var data = r.IsDBNull(4) ? null : r.GetString(4);
+                    var compression = r.IsDBNull(5) ? null : r.GetString(5);
                     if (!string.Equals(curParent, parentId, StringComparison.Ordinal)
                         || !string.Equals(curDef, expectedDefinitionId, StringComparison.Ordinal))
                         throw new SeatOwnerConflictException("Child instance parent or definition does not match.");
-                    if (!SeatErasureErrors.IsHalfStartedInstanceData(data))
-                        throw new SeatOwnerConflictException("Child instance already saved its first step.");
+                    if (!string.Equals(curStatus, nameof(WorkflowStatus.Running), StringComparison.OrdinalIgnoreCase)
+                        || !string.Equals(curSubStatus, nameof(WorkflowSubStatus.Pending), StringComparison.OrdinalIgnoreCase))
+                        throw new SeatOwnerConflictException("Child instance is not in its unstarted pending state.");
+                    var rawJson = data;
+                    if (!string.IsNullOrWhiteSpace(rawJson)
+                        && !string.IsNullOrWhiteSpace(compression)
+                        && !string.Equals(compression, "None", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var resolver = services?.GetService<Elsa.Common.ICompressionCodecResolver>();
+                        if (resolver is null)
+                            throw new SeatOwnerConflictException("Child instance state cannot be decompressed.");
+                        try
+                        {
+                            rawJson = await resolver.Resolve(compression).DecompressAsync(rawJson, opCt).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            throw new SeatOwnerConflictException("Child instance state cannot be decompressed.");
+                        }
+                    }
+                    if (!SeatErasureErrors.IsUnstartedInitialChildData(rawJson, ElsaBrainCellBridgeService.InitialChildProperties))
+                        throw new SeatOwnerConflictException("Child instance state is unreadable or already started.");
                 }
             }
 
             var bmIds = await LockBookmarkIdsAsync(conn, tx, new[] { childId }, opCt).ConfigureAwait(false);
+            if (bmIds.Length > 0)
+                throw new SeatOwnerConflictException("Child instance already has bookmarks.");
 
             await using (var ownerCmd = BuildCmd(conn, tx, $"""
                 SELECT root_id, pool, tenant_id, seat_id, erased_at
@@ -1623,9 +1714,20 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
             ("bmIds", bookmarkIds?.ToArray() ?? Array.Empty<string>())).ConfigureAwait(false) is true, ct);
 
     public Task ClearErasedOwnerIdentifiersAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
-        => instanceIds.Count == 0 ? Task.CompletedTask : WithConnAsync(conn => ExecAsync(conn, null,
-            $"UPDATE {_ownersTable} SET tenant_id = NULL, seat_id = NULL WHERE instance_id = ANY(@ids);",
-            ct, ("ids", instanceIds.ToArray())), ct);
+        => instanceIds.Count == 0 ? Task.CompletedTask : WithConnAsync(conn => ExecAsync(conn, null, $"""
+            WITH locked AS (
+                SELECT instance_id
+                FROM {_ownersTable}
+                WHERE instance_id = ANY(@ids)
+                ORDER BY instance_id
+                FOR UPDATE
+            )
+            UPDATE {_ownersTable} o
+            SET tenant_id = NULL, seat_id = NULL
+            FROM locked
+            WHERE o.instance_id = locked.instance_id;
+            """,
+            ct, ("ids", instanceIds.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray())), ct);
 
     public async Task<int> RunSecondPassBatchAsync(
         string pool, DateTimeOffset erasedBefore, int limit, CancellationToken ct, IServiceProvider? services = null)

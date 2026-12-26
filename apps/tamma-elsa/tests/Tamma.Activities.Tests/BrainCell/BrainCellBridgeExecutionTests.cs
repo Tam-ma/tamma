@@ -33,7 +33,7 @@ public class BrainCellBridgeExecutionTests
 {
     private const string Tenant = "tenant-a";
     private const string Seat = "seat-1";
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
     private MutableClock _clock = null!;
 
     [SetUp]
@@ -62,8 +62,7 @@ public class BrainCellBridgeExecutionTests
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
 
         // The made-up flows, seeded into the management store by the real seeder.
         await SampleFlowCell.SeedAsync(_provider);
@@ -623,8 +622,7 @@ public class BrainCellBridgeExecutionTests
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        await using var sp = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(sp);
+        await using var sp = await ElsaRuntimeHarness.StartHostAsync(services);
 
         await SampleFlowCell.SeedAsync(sp);
 

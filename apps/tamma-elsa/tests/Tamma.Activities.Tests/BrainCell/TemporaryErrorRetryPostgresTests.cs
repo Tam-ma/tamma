@@ -209,6 +209,7 @@ public class TemporaryErrorRetryPostgresTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
 
+        ElsaRuntimeHarness.WrapSchedulerForTestHost(services);
         var cell = services.BuildServiceProvider();
         using (var scope = cell.CreateScope())
         {
@@ -224,8 +225,7 @@ public class TemporaryErrorRetryPostgresTests
 
     private static async Task StopCellAsync(ServiceProvider cell)
     {
-        foreach (var hosted in cell.GetServices<IHostedService>())
-            await hosted.StopAsync(CancellationToken.None);
+        await ElsaRuntimeHarness.StopAsync(cell);
         await cell.DisposeAsync();
     }
 

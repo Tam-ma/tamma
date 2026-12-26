@@ -41,7 +41,7 @@ public class BrainFlowStoreTests
     private FakeFlowStore _store = null!;
     private Signer _key = null!;
     private Signer _nextKey = null!;
-    private ServiceProvider _cell = null!;
+    private ElsaRuntimeHarness.Host _cell = null!;
     private CapturingLogs _logs = null!;
     /// <summary>Replaces publishing a definition; null, or a null result, publishes it as usual.</summary>
     private Func<Elsa.Workflows.Management.Entities.WorkflowDefinition, Task<Elsa.Workflows.Management.Models.PublishWorkflowDefinitionResult>?>? _onPublish;
@@ -880,7 +880,7 @@ public class BrainFlowStoreTests
     }
 
     /// <param name="database">The cell whose database this one uses; null for an empty one.</param>
-    private async Task<ServiceProvider> NewCellAsync(IServiceProvider? database = null)
+    private async Task<ElsaRuntimeHarness.Host> NewCellAsync(IServiceProvider? database = null)
     {
         _logs = new CapturingLogs();
         var services = new ServiceCollection();
@@ -924,9 +924,7 @@ public class BrainFlowStoreTests
                 services.AddSingleton(table, database.GetRequiredService(table));
             services.AddSingleton(database.GetRequiredService<ISeatErasureStore>());
         }
-        var provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(provider);
-        return provider;
+        return await ElsaRuntimeHarness.StartHostAsync(services);
     }
 
     private static async Task<T> AfterAsync<T>(Task<T> task, Func<Task> then)

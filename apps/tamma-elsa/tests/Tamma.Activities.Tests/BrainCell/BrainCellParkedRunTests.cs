@@ -84,7 +84,7 @@ public class BrainCellParkedRunRuleTests
 [Category(ElsaRuntimeHarness.Category)]
 public class BrainCellParkedRunExecutionTests(CellPool pool)
 {
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
     private MutableClock _clock = null!;
     private static readonly TimeSpan PastDeadline = TimeSpan.FromHours(BrainCellOptions.DefaultParkedRunHours + 1);
     private static readonly TimeSpan BeforeDeadline = TimeSpan.FromHours(BrainCellOptions.DefaultParkedRunHours - 1);
@@ -114,8 +114,7 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
 
         await SampleFlowCell.SeedAsync(_provider);
     }
@@ -274,7 +273,7 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
         var parked = await StartAsync("Parked behind the questions");
         await BackdateAsync(parked.ElsaInstanceId, PastDeadline);
 
-        var service = Service(pageSize: 1, maxScanned: 2);
+        var service = Service(pageSize: 1, maxScanned: 2, initialOffsetPicker: _ => 0);
         (await service.SweepOnceAsync(default)).Should().Be(0);
         (await service.SweepOnceAsync(default)).Should().Be(1);
         Directive(await StateAsync(parked.ElsaInstanceId))!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode);
@@ -364,7 +363,8 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
         => await Service(maxCandidates, pageSize).SweepOnceAsync(CancellationToken.None);
 
     private BrainCellParkedRunService Service(int maxCandidates = BrainCellParkedRunService.DefaultMaxCandidatesPerSweep,
-        int pageSize = BrainCellParkedRunService.DefaultPageSize, int maxScanned = BrainCellParkedRunService.DefaultMaxScannedPerSweep)
+        int pageSize = BrainCellParkedRunService.DefaultPageSize, int maxScanned = BrainCellParkedRunService.DefaultMaxScannedPerSweep,
+        Func<int, int>? initialOffsetPicker = null)
         => new(
             _provider.GetRequiredService<IServiceScopeFactory>(),
             _provider.GetRequiredService<BrainCellOptions>(),
@@ -374,6 +374,7 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
             MaxCandidatesPerSweep = maxCandidates,
             PageSize = pageSize,
             MaxScannedPerSweep = maxScanned,
+            InitialOffsetPicker = initialOffsetPicker,
         };
 
     private async Task<(InternalCellDirectiveResponse Root, List<string> Children)> FanOutAsync(string title)

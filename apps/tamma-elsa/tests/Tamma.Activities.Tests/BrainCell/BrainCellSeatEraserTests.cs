@@ -41,7 +41,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 [Category(ElsaRuntimeHarness.Category)]
 public class BrainCellSeatEraserTests
 {
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
     private FakeTimeProvider _clock = null!;
     private InMemorySeatErasureStore _seatStore = null!;
     private InMemoryRunClaimFence _claimFence = null!;
@@ -109,8 +109,7 @@ public class BrainCellSeatEraserTests
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddScoped<BrainCellSeatEraser>();
 
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
         await SampleFlowCell.SeedAsync(_provider);
     }
 
@@ -1107,7 +1106,7 @@ public class BrainCellSeatEraserTests
             var eval = await bridge.EvaluateAsync(new InternalCellEvaluateRequest
             {
                 RunId = runId, Caller = caller, ElsaInstanceId = unprefixedId, BookmarkToken = bookmarkId,
-                Kind = EvaluateKind.Ambiguity,
+                Kind = EvaluateKind.Ambiguity, Autonomy = AutonomyLevel.Guided,
             }, default);
             (eval.Ok, eval.StatusCode, eval.Error).Should().Be((false, 404, "unknown_instance"));
 
@@ -1120,7 +1119,7 @@ public class BrainCellSeatEraserTests
             var intervene = await bridge.InterveneAsync(new InternalCellInterveneRequest
             {
                 RunId = runId, Caller = caller, ElsaInstanceId = unprefixedId, BookmarkToken = bookmarkId,
-                Instruction = "pause",
+                Kind = InterventionKind.Steer, Instruction = "pause",
             }, default);
             (intervene.Ok, intervene.StatusCode, intervene.Error).Should().Be((false, 404, "unknown_instance"));
 
@@ -1755,6 +1754,99 @@ public class BrainCellSeatEraserTests
             WorkflowInstanceLock.KeyForInstance(childId),
             WorkflowInstanceLock.KeyForInstance(grandChildId));
         seatStore.OwnersForTesting.Should().BeEmpty("normal delete removes owner rows last");
+    }
+
+    [TestCase("40P01")]
+    [TestCase("40001")]
+    public async Task FanOut_DeadlockOrSerializationFailure_Returns503AndSameRequestRetrySucceedsWithOneChildSet(string sqlState)
+    {
+        var (runId, root) = await StartAsync("Fan-out conflict retry", seatId: "seat-1", tenantId: "tenant-a", labels: ["fanout:2"]);
+        var req = new InternalCellNextStepRequest
+        {
+            RunId = runId,
+            Caller = Caller("tenant-a", "seat-1"),
+            ElsaInstanceId = root.ElsaInstanceId,
+            BookmarkToken = root.BookmarkToken,
+            StepSeq = 1,
+            StageId = "plan",
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "ok" } },
+            },
+        };
+
+        // First call advances parent to SpawnRequest, spawns the children, then hits 40P01/40001 before resuming parent.
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.BeforeFanOutResumeForTesting = () => throw new PostgresException("conflict", "ERROR", "ERROR", sqlState);
+            var first = await bridge.NextStepAsync(req, default);
+            (first.Ok, first.StatusCode, first.Error).Should().Be((false, 503, BrainCellSeatEraser.BusyError),
+                "40P01/40001 during fan-out must escape as retryable 503, not 500 fan_out_failed");
+        }
+
+        // A DIFFERENT request while parked at SpawnRequest still gets 409 stale_bookmark.
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var wrongBookmark = await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId, Caller = Caller("tenant-a", "seat-1"),
+                ElsaInstanceId = root.ElsaInstanceId, BookmarkToken = "wrong-token",
+                StepSeq = 1, StageId = "plan", Receipt = req.Receipt,
+            }, default);
+            (wrongBookmark.Ok, wrongBookmark.StatusCode, wrongBookmark.Error).Should().Be((false, 409, "stale_bookmark"));
+        }
+
+        // Sending the EXACT SAME request again completes the spawn with ONE set of children (not 409 stale_bookmark).
+        InternalCellDirectiveResponse retried;
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var second = await bridge.NextStepAsync(req, default);
+            second.Ok.Should().BeTrue($"same request retry must succeed, got {second.StatusCode} {second.Error}");
+            retried = second.Value!;
+        }
+
+        var children = retried.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+        children.Should().HaveCount(2);
+
+        using (var scope = _provider.CreateScope())
+        {
+            var allChildren = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceId = root.ElsaInstanceId }, default)).ToList();
+            allChildren.Should().HaveCount(2, "retry must adopt existing children and never create duplicate sets");
+            allChildren.Select(c => c.Id).Should().BeEquivalentTo(children.Select(c => c.ElsaInstanceId));
+        }
+
+        // After SpawnRequest moved on to AwaitChildren, sending the old bookmark again returns 409 stale_bookmark.
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var afterDone = await bridge.NextStepAsync(req, default);
+            (afterDone.Ok, afterDone.StatusCode, afterDone.Error).Should().Be((false, 409, "stale_bookmark"));
+        }
+    }
+
+    [Test]
+    public void IsUnstartedInitialChildData_RequiresPositiveProofAndRejectsUnreadableOrStartedState()
+    {
+        var allowed = ElsaBrainCellBridgeService.InitialChildProperties;
+
+        SeatErasureErrors.IsUnstartedInitialChildData(null, allowed).Should().BeFalse();
+        SeatErasureErrors.IsUnstartedInitialChildData("", allowed).Should().BeFalse();
+        SeatErasureErrors.IsUnstartedInitialChildData("{broken-json", allowed).Should().BeFalse();
+        SeatErasureErrors.IsUnstartedInitialChildData("{}", allowed).Should().BeFalse("missing properties object");
+        SeatErasureErrors.IsUnstartedInitialChildData("""{"subStatus":"Suspended","properties":{}}""", allowed).Should().BeFalse();
+        SeatErasureErrors.IsUnstartedInitialChildData("""{"subStatus":"Pending","executionLogSequence":1,"properties":{}}""", allowed).Should().BeFalse();
+        SeatErasureErrors.IsUnstartedInitialChildData("""{"subStatus":"Pending","bookmarks":[{"id":"b1"}],"properties":{}}""", allowed).Should().BeFalse();
+        SeatErasureErrors.IsUnstartedInitialChildData("""{"subStatus":"Pending","activityExecutionContexts":[{"id":"c1"}],"properties":{}}""", allowed).Should().BeFalse();
+        SeatErasureErrors.IsUnstartedInitialChildData("""{"subStatus":"Pending","properties":{"Tamma:BrainCell:Directive":"{}"}}""", allowed).Should().BeFalse();
+
+        SeatErasureErrors.IsUnstartedInitialChildData(
+            $$"""{"subStatus":"Pending","executionLogSequence":0,"bookmarks":[],"activityExecutionContexts":[],"incidents":[],"properties":{"{{ElsaBrainCellBridgeService.PropTenant}}":"t1","{{ElsaBrainCellBridgeService.PropPool}}":"desktop"}}""",
+            allowed).Should().BeTrue();
     }
 
     [Test]

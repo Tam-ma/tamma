@@ -134,8 +134,7 @@ public class BrainCellTimerLockRegressionTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
 
-        await using var sp = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(sp);
+        await using var sp = await ElsaRuntimeHarness.StartHostAsync(services);
 
         await SampleFlowCell.SeedAsync(sp);
 
@@ -259,6 +258,41 @@ public class BrainCellTimerLockRegressionTests
     }
 
     [Test]
+    public void LockPoolSize_BelowMinimumForFullTree_ClampsToMinimum()
+    {
+        PostgresAdvisoryDistributedLockProvider.MaxTreeLocks.Should().Be(17);
+        PostgresAdvisoryDistributedLockProvider.MinLockPoolSize.Should().BeGreaterThanOrEqualTo(24,
+            "minimum lock pool size must cover the widest 3-level workflow tree plus reserve");
+
+        var lowConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["TAMMA_LOCK_MAX_POOL_SIZE"] = "4",
+            })
+            .Build();
+
+        var warnings = new List<string>();
+        PostgresAdvisoryDistributedLockProvider.ResolveMaxPoolSize(lowConfig, warnings.Add)
+            .Should().Be(PostgresAdvisoryDistributedLockProvider.MinLockPoolSize);
+        warnings.Should().ContainSingle(w => w.Contains("4") && w.Contains(PostgresAdvisoryDistributedLockProvider.MinLockPoolSize.ToString()));
+
+        var okWarnings = new List<string>();
+        var okConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["TAMMA_LOCK_MAX_POOL_SIZE"] = "32",
+            })
+            .Build();
+        PostgresAdvisoryDistributedLockProvider.ResolveMaxPoolSize(okConfig, okWarnings.Add).Should().Be(32);
+        okWarnings.Should().BeEmpty();
+
+        var lowConn = PostgresAdvisoryDistributedLockProvider.BuildLockConnectionString(
+            "Host=db;Database=elsa;Username=elsa;Password=secret", maxPoolSize: 4);
+        new Npgsql.NpgsqlConnectionStringBuilder(lowConn).MaxPoolSize
+            .Should().Be(PostgresAdvisoryDistributedLockProvider.MinLockPoolSize);
+    }
+
+    [Test]
     public async Task WorkflowInstanceLock_and_RetentionLock_ignore_Elsa_NoopDistributedSynchronizationProvider_and_serialize_via_local_locks()
     {
         var noop = new NoopDistributedSynchronizationProvider();
@@ -369,8 +403,7 @@ public class BrainCellTimerLockRegressionTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
 
-        await using var sp = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(sp);
+        await using var sp = await ElsaRuntimeHarness.StartHostAsync(services);
         await SampleFlowCell.SeedAsync(sp, SampleFlowCell.Flows.Concat([flow]).ToArray());
 
         var caller = new InternalCaller
@@ -583,4 +616,198 @@ public class BrainCellTimerLockRegressionTests
         }
     }
 #pragma warning restore CS0618
+
+    [Test]
+    public async Task TestHost_Disposal_CancelsScheduledTimersAndWaitsForInFlightCallbacks()
+    {
+        var clock = new ControlledTimerClock(new DateTimeOffset(2026, 7, 1, 12, 0, 0, TimeSpan.Zero));
+        IServiceCollection services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.UseScheduling();
+        });
+
+        var host = await ElsaRuntimeHarness.StartHostAsync(services);
+        var scheduler = host.GetRequiredService<Elsa.Scheduling.IScheduler>();
+
+        var futureFired = 0;
+        var inflightStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowInflightFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scopeCreatedWhileDraining = false;
+
+        try
+        {
+            await scheduler.ScheduleAsync(
+                "pending-future",
+                new CallbackTask(_ =>
+                {
+                    Interlocked.Increment(ref futureFired);
+                    return ValueTask.CompletedTask;
+                }),
+                new Elsa.Scheduling.Schedules.SpecificInstantSchedule(clock.GetUtcNow().AddSeconds(30)),
+                CancellationToken.None);
+
+            await scheduler.ScheduleAsync(
+                "running-now",
+                new CallbackTask(async ctx =>
+                {
+                    inflightStarted.TrySetResult();
+                    await allowInflightFinish.Task.ConfigureAwait(false);
+                    using var scope = ctx.ServiceProvider.CreateScope();
+                    scopeCreatedWhileDraining = scope.ServiceProvider is not null;
+                }),
+                new Elsa.Scheduling.Schedules.SpecificInstantSchedule(clock.GetUtcNow().AddMilliseconds(20)),
+                CancellationToken.None);
+
+            clock.Advance(TimeSpan.FromMilliseconds(25));
+            await inflightStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var disposeTask = host.DisposeAsync().AsTask();
+            disposeTask.IsCompleted.Should().BeFalse("disposal must wait for an already-running timer callback before disposing the provider");
+
+            allowInflightFinish.TrySetResult();
+            await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Advance the controlled clock well past the cancelled pending timer's due time.
+            clock.Advance(TimeSpan.FromSeconds(60));
+            clock.PendingTimerCount.Should().Be(0, "all scheduled timers must be cleared on host disposal");
+            scopeCreatedWhileDraining.Should().BeTrue("provider must stay live until the in-flight callback finishes");
+            Volatile.Read(ref futureFired).Should().Be(0, "pending timers must not fire even after their due time passes");
+            FluentActions.Invoking(() => host.CreateScope()).Should().Throw<ObjectDisposedException>();
+        }
+        finally
+        {
+            allowInflightFinish.TrySetResult();
+        }
+    }
+
+    [Test]
+    public async Task TestHost_Disposal_TimesOutClearlyWhenInFlightTaskDoesNotFinish()
+    {
+        var clock = new ControlledTimerClock(new DateTimeOffset(2026, 7, 1, 13, 0, 0, TimeSpan.Zero));
+        var hostedStopped = false;
+        IServiceCollection services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<Microsoft.Extensions.Hosting.IHostedService>(new TrackingHostedService(() => hostedStopped = true));
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.UseScheduling();
+        });
+
+        var host = await ElsaRuntimeHarness.StartHostAsync(services);
+        var scheduler = host.GetRequiredService<Elsa.Scheduling.IScheduler>();
+        ((ElsaRuntimeHarness.DrainingTestScheduler)scheduler).DrainTimeout = TimeSpan.FromMilliseconds(150);
+        var inflightStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStuckTask = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
+        {
+            await scheduler.ScheduleAsync(
+                "stuck-task",
+                new CallbackTask(async _ =>
+                {
+                    inflightStarted.TrySetResult();
+                    await releaseStuckTask.Task.ConfigureAwait(false);
+                }),
+                new Elsa.Scheduling.Schedules.SpecificInstantSchedule(clock.GetUtcNow().AddMilliseconds(10)),
+                CancellationToken.None);
+
+            clock.Advance(TimeSpan.FromMilliseconds(15));
+            await inflightStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var ex = await FluentActions.Invoking(() => host.DisposeAsync().AsTask())
+                .Should().ThrowAsync<TimeoutException>();
+            ex.Which.Message.Should().Contain(nameof(CallbackTask),
+                "drain timeout must throw a clear TimeoutException naming the in-flight scheduled task type");
+            hostedStopped.Should().BeTrue("hosted services must still stop even after a scheduler drain timeout");
+            FluentActions.Invoking(() => host.CreateScope()).Should().Throw<ObjectDisposedException>(
+                "service provider must still be disposed even after a scheduler drain timeout");
+        }
+        finally
+        {
+            releaseStuckTask.TrySetResult();
+        }
+    }
+
+    private sealed class TrackingHostedService(Action onStop) : Microsoft.Extensions.Hosting.IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken) { onStop(); return Task.CompletedTask; }
+    }
+
+    private sealed class ControlledTimerClock(DateTimeOffset start) : TimeProvider
+    {
+        private readonly object _gate = new();
+        private readonly List<ControlledTimer> _timers = new();
+        private DateTimeOffset _now = start;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_gate) return _now;
+        }
+
+        public int PendingTimerCount
+        {
+            get { lock (_gate) return _timers.Count; }
+        }
+
+        public void Advance(TimeSpan by)
+        {
+            var end = GetUtcNow() + by;
+            while (true)
+            {
+                ControlledTimer? next;
+                lock (_gate)
+                {
+                    next = _timers.Where(t => t.Due <= end).MinBy(t => t.Due);
+                    if (next is null)
+                    {
+                        if (end > _now) _now = end;
+                        return;
+                    }
+                    _timers.Remove(next);
+                    if (next.Due > _now) _now = next.Due;
+                }
+                next.Tick();
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            lock (_gate)
+            {
+                var due = dueTime <= TimeSpan.Zero ? _now : _now + dueTime;
+                var timer = new ControlledTimer(this, due, () => callback(state));
+                _timers.Add(timer);
+                return timer;
+            }
+        }
+
+        private void Remove(ControlledTimer timer)
+        {
+            lock (_gate) _timers.Remove(timer);
+        }
+
+        private sealed class ControlledTimer(ControlledTimerClock owner, DateTimeOffset due, Action tick) : ITimer
+        {
+            private int _disposed;
+            public DateTimeOffset Due => due;
+            public void Tick() { if (Volatile.Read(ref _disposed) == 0) tick(); }
+            public void Dispose() { if (Interlocked.Exchange(ref _disposed, 1) == 0) owner.Remove(this); }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+        }
+    }
+
+    private sealed class CallbackTask(Func<Elsa.Scheduling.TaskExecutionContext, ValueTask> run) : Elsa.Scheduling.ITask
+    {
+        public ValueTask ExecuteAsync(Elsa.Scheduling.TaskExecutionContext context) => run(context);
+    }
 }

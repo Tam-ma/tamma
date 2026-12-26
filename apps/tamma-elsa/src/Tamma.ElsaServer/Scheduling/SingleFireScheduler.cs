@@ -172,12 +172,18 @@ public sealed class SingleFireScheduler(
 
     private async Task RunAsync(Job job)
     {
+        CancellationToken disposeToken;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            disposeToken = _disposeCts.Token;
+        }
         var startedAt = time.GetUtcNow();
         bool retry = false, gone = false;
         try
         {
             await using var scope = scopes.CreateAsyncScope();
-            await StartupSchemaReadiness.WaitAsync(scope.ServiceProvider, _disposeCts.Token).ConfigureAwait(false);
+            await StartupSchemaReadiness.WaitAsync(scope.ServiceProvider, disposeToken).ConfigureAwait(false);
             try
             {
                 await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, CancellationToken.None)).ConfigureAwait(false);
@@ -195,7 +201,7 @@ public sealed class SingleFireScheduler(
                 }
             }
         }
-        catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
+        catch (OperationCanceledException) when (disposeToken.IsCancellationRequested)
         {
             return;
         }

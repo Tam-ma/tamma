@@ -460,7 +460,7 @@ public class AutomaticRetryLimitsTests
 [Category(ElsaRuntimeHarness.Category)]
 public class AutomaticRetryLimitsBridgeTests
 {
-    private ServiceProvider _provider = null!;
+    private ElsaRuntimeHarness.Host _provider = null!;
 
     private static readonly InternalCaller Caller = new()
     {
@@ -494,8 +494,7 @@ public class AutomaticRetryLimitsBridgeTests
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        _provider = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(_provider);
+        _provider = await ElsaRuntimeHarness.StartHostAsync(services);
         await SampleFlowCell.SeedAsync(_provider);
     }
 

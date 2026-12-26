@@ -1,3 +1,6 @@
+using Elsa.Scheduling;
+using Elsa.Scheduling.Services;
+using Elsa.Scheduling.Tasks;
 using Elsa.Workflows;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
@@ -5,7 +8,10 @@ using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.State;
 using NUnit.Framework;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Tamma.ElsaServer.Scheduling;
+using ITask = Elsa.Scheduling.ITask;
 
 namespace Tamma.Activities.Tests.Workflows;
 
@@ -25,6 +31,262 @@ internal static class ElsaRuntimeHarness
     /// slice stays under ~5 min; a plain local <c>dotnet test</c> runs them too.
     /// </summary>
     public const string Category = "WorkflowExecution";
+
+    /// <summary>
+    /// Wraps a test <see cref="ServiceProvider"/> so disposal cancels every scheduled task,
+    /// waits for any in-flight scheduled callback to finish, and stops hosted services
+    /// before the provider itself is disposed.
+    /// </summary>
+    internal sealed class Host(ServiceProvider provider) : IServiceProvider, IAsyncDisposable, IDisposable
+    {
+        private int _disposed;
+
+        public object? GetService(Type serviceType) => provider.GetService(serviceType);
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            Exception? stopFailure = null;
+            try
+            {
+                await StopAsync(provider).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                stopFailure = ex;
+            }
+            await provider.DisposeAsync().ConfigureAwait(false);
+            if (stopFailure is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(stopFailure).Throw();
+        }
+
+        public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Installs the draining scheduler wrapper (replacing Elsa's <see cref="LocalScheduler"/>
+    /// with <see cref="SingleFireScheduler"/> when no custom scheduler was registered), builds
+    /// the provider, populates registries, starts hosted services, and returns a <see cref="Host"/>
+    /// that stops and drains all timers before disposing the provider.
+    /// </summary>
+    public static async Task<Host> StartHostAsync(IServiceCollection services)
+    {
+        WrapSchedulerForTestHost(services);
+        var provider = services.BuildServiceProvider();
+        try
+        {
+            await StartAsync(provider).ConfigureAwait(false);
+            return new Host(provider);
+        }
+        catch
+        {
+            await StopAsync(provider).ConfigureAwait(false);
+            await provider.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    public static void WrapSchedulerForTestHost(IServiceCollection services)
+    {
+        var existing = services.LastOrDefault(d => d.ServiceType == typeof(IScheduler));
+        if (existing is null) return;
+        if (existing.ImplementationType == typeof(DrainingTestScheduler)) return;
+
+        // Replace Elsa's default LocalScheduler (which uses async-void System.Timers.Timer callbacks
+        // and does not implement IDisposable) with SingleFireScheduler, matching Program.cs.
+        if (existing.ImplementationType == typeof(LocalScheduler))
+        {
+            services.TryAddSingleton(TimeProvider.System);
+            services.AddSingleFireScheduler();
+            existing = services.Last(d => d.ServiceType == typeof(IScheduler));
+        }
+
+        services.Remove(existing);
+        services.Add(new ServiceDescriptor(
+            typeof(IScheduler),
+            sp =>
+            {
+                var inner = existing switch
+                {
+                    { ImplementationInstance: IScheduler i } => i,
+                    { ImplementationFactory: { } f } => (IScheduler)f(sp),
+                    { ImplementationType: { } t } => (IScheduler)ActivatorUtilities.CreateInstance(sp, t),
+                    _ => throw new InvalidOperationException($"Unsupported IScheduler registration: {existing}"),
+                };
+                return new DrainingTestScheduler(inner);
+            },
+            existing.Lifetime));
+    }
+
+    public static async Task StopAsync(IServiceProvider provider)
+    {
+        var scheduler = provider.GetService<IScheduler>() as DrainingTestScheduler;
+        Exception? firstFailure = null;
+
+        if (scheduler is not null)
+        {
+            try { await scheduler.StopAndDrainAsync().ConfigureAwait(false); }
+            catch (Exception ex) { firstFailure ??= ex; }
+        }
+
+        foreach (var hosted in provider.GetServices<IHostedService>().Reverse())
+        {
+            try { await hosted.StopAsync(CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception ex) { firstFailure ??= ex; }
+        }
+
+        if (scheduler is not null && firstFailure is null)
+        {
+            try { await scheduler.StopAndDrainAsync().ConfigureAwait(false); }
+            catch (Exception ex) { firstFailure ??= ex; }
+        }
+
+        if (firstFailure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstFailure).Throw();
+    }
+
+    internal sealed class DrainingTestScheduler(IScheduler inner) : IScheduler
+    {
+        public static readonly TimeSpan DefaultDrainTimeout = TimeSpan.FromSeconds(30);
+
+        private readonly object _gate = new();
+        private readonly HashSet<string> _names = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _inFlightTypes = new(StringComparer.Ordinal);
+        private bool _stopping;
+        private int _inFlight;
+        private TaskCompletionSource? _drained;
+
+        internal TimeSpan DrainTimeout { get; set; } = DefaultDrainTimeout;
+
+        public ValueTask ScheduleAsync(string name, ITask task, ISchedule schedule, CancellationToken cancellationToken = default)
+            => ScheduleAsync(name, task, schedule, null, cancellationToken);
+
+        public ValueTask ScheduleAsync(string name, ITask task, ISchedule schedule, IEnumerable<string>? keys, CancellationToken cancellationToken = default)
+        {
+            lock (_gate)
+            {
+                if (_stopping) return ValueTask.CompletedTask;
+                _names.Add(name);
+            }
+            ITask tracked = task is ResumeWorkflowTask resumeTask
+                ? new TrackedResumeWorkflowTask(this, resumeTask)
+                : new TrackedTask(this, task);
+            return keys is null
+                ? inner.ScheduleAsync(name, tracked, schedule, cancellationToken)
+                : inner.ScheduleAsync(name, tracked, schedule, keys, cancellationToken);
+        }
+
+        public ValueTask ClearScheduleAsync(string name, CancellationToken cancellationToken = default)
+        {
+            lock (_gate) _names.Remove(name);
+            return inner.ClearScheduleAsync(name, cancellationToken);
+        }
+
+        public ValueTask ClearScheduleAsync(IEnumerable<string> keys, CancellationToken cancellationToken = default)
+            => inner.ClearScheduleAsync(keys, cancellationToken);
+
+        public async Task StopAndDrainAsync()
+        {
+            List<string> toClear;
+            Task? wait;
+            lock (_gate)
+            {
+                _stopping = true;
+                toClear = _names.ToList();
+                _names.Clear();
+                if (_inFlight > 0)
+                    _drained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                wait = _drained?.Task;
+            }
+
+            foreach (var name in toClear)
+                await inner.ClearScheduleAsync(name, CancellationToken.None).ConfigureAwait(false);
+
+            if (inner is IDisposable disposable)
+                disposable.Dispose();
+
+            if (wait is not null)
+            {
+                try
+                {
+                    await wait.WaitAsync(DrainTimeout).ConfigureAwait(false);
+                }
+                catch (TimeoutException ex)
+                {
+                    string active;
+                    lock (_gate)
+                    {
+                        active = string.Join(", ", _inFlightTypes
+                            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                            .Select(kv => $"{kv.Key} x{kv.Value}"));
+                    }
+                    throw new TimeoutException(
+                        $"Timed out after {DrainTimeout.TotalSeconds:0.###}s waiting for scheduled test-host task(s) to drain: [{active}].", ex);
+                }
+            }
+        }
+
+        private bool TryEnterRun(string taskType)
+        {
+            lock (_gate)
+            {
+                if (_stopping) return false;
+                _inFlight++;
+                _inFlightTypes[taskType] = _inFlightTypes.GetValueOrDefault(taskType) + 1;
+                return true;
+            }
+        }
+
+        private void ExitRun(string taskType)
+        {
+            lock (_gate)
+            {
+                _inFlight--;
+                if (_inFlightTypes.TryGetValue(taskType, out var count))
+                {
+                    if (count <= 1) _inFlightTypes.Remove(taskType);
+                    else _inFlightTypes[taskType] = count - 1;
+                }
+                if (_stopping && _inFlight == 0)
+                    _drained?.TrySetResult();
+            }
+        }
+
+        private sealed class TrackedResumeWorkflowTask(DrainingTestScheduler owner, ResumeWorkflowTask innerTask)
+            : ResumeWorkflowTask(null!), ITask
+        {
+            async ValueTask ITask.ExecuteAsync(TaskExecutionContext context)
+            {
+                var taskType = innerTask.GetType().Name;
+                if (!owner.TryEnterRun(taskType)) return;
+                try
+                {
+                    await innerTask.ExecuteAsync(context).ConfigureAwait(false);
+                }
+                finally
+                {
+                    owner.ExitRun(taskType);
+                }
+            }
+        }
+
+        private sealed class TrackedTask(DrainingTestScheduler owner, ITask innerTask) : ITask
+        {
+            public async ValueTask ExecuteAsync(TaskExecutionContext context)
+            {
+                var taskType = innerTask.GetType().Name;
+                if (!owner.TryEnterRun(taskType)) return;
+                try
+                {
+                    await innerTask.ExecuteAsync(context).ConfigureAwait(false);
+                }
+                finally
+                {
+                    owner.ExitRun(taskType);
+                }
+            }
+        }
+    }
 
     public static ServiceProvider Start(ServiceProvider provider)
     {
