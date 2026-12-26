@@ -2,18 +2,21 @@
 /**
  * convert-elsa.js  (@tamma/workflow-viewer)
  * -----------------------------------------------------------------------------
- * Small CLI that converts one or more Tamma Elsa workflow definition JSON files
- * (Flowchart root or `tamma:catalogSpec`) into the deterministic `WorkflowDataset`
- * JSON consumed by `<WorkflowViewer />` and `<WorkflowMap />`.
+ * Small CLI that converts one or more Tamma Elsa Flowchart workflow definition
+ * JSON files into the deterministic `WorkflowDataset` JSON consumed by
+ * `<WorkflowViewer />` and `<WorkflowMap />`.
+ *
+ * Error messages never echo raw file contents or stack traces — only the file
+ * name, valid flow/version/step ids, and a fixed error kind.
  *
  * Usage:
  *   node packages/workflow-viewer/scripts/convert-elsa.js <file1.json> [file2.json ...] [--out <path>] [--compact]
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import process from 'node:process';
-import { convertElsaDataset } from '../src/elsaConverter.ts';
+import { ElsaConversionError, convertElsaDataset } from '../src/elsaConverter.ts';
 
 function printUsage(stream) {
   stream.write(
@@ -43,12 +46,12 @@ function parseArgs(argv) {
     } else if (arg === '-o' || arg === '--out') {
       const next = argv[i + 1];
       if (!next || next.startsWith('-')) {
-        throw new Error(`Option ${arg} requires a file path.`);
+        throw new Error('MISSING_OPTION_VALUE');
       }
       outFile = next;
       i++;
     } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option: ${arg}`);
+      throw new Error('UNKNOWN_OPTION');
     } else {
       files.push(arg);
     }
@@ -62,7 +65,8 @@ function main() {
   try {
     parsed = parseArgs(process.argv.slice(2));
   } catch (err) {
-    process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
+    const code = err instanceof Error ? err.message : 'INVALID_ARGS';
+    process.stderr.write(`Error: ${code}\n`);
     printUsage(process.stderr);
     process.exit(1);
   }
@@ -73,7 +77,7 @@ function main() {
   }
 
   if (parsed.files.length === 0) {
-    process.stderr.write('Error: at least one input file is required.\n');
+    process.stderr.write('Error: MISSING_INPUT_FILES\n');
     printUsage(process.stderr);
     process.exit(1);
   }
@@ -81,23 +85,26 @@ function main() {
   const inputs = [];
   for (const file of parsed.files) {
     const absPath = isAbsolute(file) ? file : resolve(process.cwd(), file);
+    const fileLabel = basename(file);
     let raw;
     try {
       raw = readFileSync(absPath, 'utf8');
-    } catch (err) {
-      process.stderr.write(
-        `Error reading "${file}": ${err instanceof Error ? err.message : String(err)}\n`,
-      );
+    } catch {
+      process.stderr.write(`file=${fileLabel}: FILE_READ_ERROR\n`);
       process.exit(1);
     }
-    inputs.push(raw);
+    inputs.push({ definition: raw, sourceFile: fileLabel });
   }
 
   let dataset;
   try {
     dataset = convertElsaDataset(inputs);
   } catch (err) {
-    process.stderr.write(`Conversion error: ${err instanceof Error ? err.message : String(err)}\n`);
+    if (err instanceof ElsaConversionError) {
+      process.stderr.write(`${err.message}\n`);
+    } else {
+      process.stderr.write('CONVERSION_ERROR\n');
+    }
     process.exit(1);
   }
 
@@ -107,8 +114,13 @@ function main() {
     const outPath = isAbsolute(parsed.outFile)
       ? parsed.outFile
       : resolve(process.cwd(), parsed.outFile);
-    mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, json, 'utf8');
+    try {
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, json, 'utf8');
+    } catch {
+      process.stderr.write(`file=${basename(parsed.outFile)}: FILE_WRITE_ERROR\n`);
+      process.exit(1);
+    }
   } else {
     process.stdout.write(json);
   }

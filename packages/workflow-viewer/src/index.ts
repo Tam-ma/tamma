@@ -34,6 +34,7 @@ export {
 } from './elsaConverter';
 export type {
   ElsaConversionErrorCode,
+  ElsaConversionErrorContext,
   ElsaActivityTypeInfo,
   ConvertElsaWorkflowOptions,
   ElsaWorkflowInput,
@@ -44,6 +45,7 @@ export type {
   WorkflowMetadata,
   WorkflowNode,
   WorkflowEdge,
+  GroupedRoute,
   WorkflowPort,
   WorkflowApiDetail,
   WorkflowCodeRef,

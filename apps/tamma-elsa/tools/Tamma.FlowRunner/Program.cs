@@ -64,9 +64,6 @@ public static class Program
         if (options.Command == "batch")
             return await Batch.RunAsync(options.OutDir!, options.Parallel, stdin, stdout, stderr, ct).ConfigureAwait(false);
 
-        if (options.Command == "graph")
-            return await GraphCommand.RunAsync(options.Definitions, options.FlowsDir, options.OutDir, stdout, stderr, ct).ConfigureAwait(false);
-
         if (options.Command == "manifest")
         {
             try
@@ -398,7 +395,6 @@ public sealed record Options
                     [--store memory] [--flows <dir>]
           replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
           manifest  --flows <dir>
-          graph     (--definition <file>... | --flows <dir>) [--out <file>]
           batch     --out <dir> [--parallel N]
 
         Events are JSON lines on stdout. While paused at a breakpoint, stdin takes:
@@ -410,7 +406,6 @@ public sealed record Options
 
     public required string Command { get; init; }
     public string? Definition { get; init; }
-    public IReadOnlyList<string> Definitions { get; init; } = Array.Empty<string>();
     public string? Script { get; init; }
     public string? Recording { get; init; }
     public string? Stubs { get; init; }
@@ -432,12 +427,11 @@ public sealed record Options
     {
         if (args.Length == 0) throw new UsageException("no command");
         var command = args[0];
-        if (command is not ("dry-run" or "sandbox" or "replay" or "manifest" or "batch" or "graph"))
+        if (command is not ("dry-run" or "sandbox" or "replay" or "manifest" or "batch"))
             throw new UsageException($"unknown command '{command}'");
 
         string? definition = null, script = null, recording = null, against = null, flows = null, title = null, protocol = null, store = null, stubs = null, outDir = null;
         int? engine = null, parallel = null;
-        var definitions = new List<string>();
         var breaks = new List<string>();
         var labels = new List<string>();
         var capabilities = new List<string>();
@@ -449,10 +443,7 @@ public sealed record Options
             string Value() => i + 1 < args.Length ? args[++i] : throw new UsageException($"{args[i]} needs a value");
             switch (args[i])
             {
-                case "--definition":
-                    definition = Value();
-                    definitions.Add(definition);
-                    break;
+                case "--definition": definition = Value(); break;
                 case "--script": script = Value(); break;
                 case "--recording": recording = Value(); break;
                 case "--stubs": stubs = Value(); break;
@@ -497,14 +488,8 @@ public sealed record Options
             for (var i = 1; i < args.Length; i += 2)
                 if (args[i] is not ("--out" or "--parallel")) throw new UsageException($"{args[i]} goes into the args of a run, not of the batch");
         }
-        else if (command == "graph")
-        {
-            if (definitions.Count == 0 && flows is null) throw new UsageException("graph needs --definition <file> or --flows <dir>");
-            if (definitions.Count > 0 && flows is not null) throw new UsageException("graph takes either --definition or --flows, not both");
-            if (parallel is not null) throw new UsageException("--parallel goes with batch");
-        }
         else if (outDir is not null || parallel is not null) throw new UsageException("--out and --parallel go with batch");
-        if (command is not ("manifest" or "batch" or "graph") && definition is null) throw new UsageException($"{command} needs --definition <file>: the runner has no flows of its own");
+        if (command is not ("manifest" or "batch") && definition is null) throw new UsageException($"{command} needs --definition <file>: the runner has no flows of its own");
         if (command == "manifest" && flows is null) throw new UsageException("manifest needs --flows <dir>: the runner has no flows of its own");
         if (command == "sandbox" && script is null) throw new UsageException("sandbox needs --script <replies.json>");
         if (command == "replay" && recording is null) throw new UsageException("replay needs --recording <run.jsonl>");
@@ -522,7 +507,6 @@ public sealed record Options
         {
             Command = command,
             Definition = definition,
-            Definitions = definitions,
             Script = script,
             Recording = recording,
             Stubs = stubs,

@@ -52,16 +52,21 @@ export function NodeDetailPanel({ node, onClose, onOpenSubWorkflow }: NodeDetail
           <Section title="Sub-workflow">
             <div className="twv-subwf">
               <code>{node.subWorkflowId}</code>
+              {node.subWorkflowVersion && (
+                <span className="twv-tag">{node.subWorkflowVersion}</span>
+              )}
               {node.subWorkflowResolves && onOpenSubWorkflow ? (
                 <button
                   type="button"
                   className="twv-subwf-link"
-                  onClick={() => onOpenSubWorkflow(node.subWorkflowId!)}
+                  onClick={() =>
+                    onOpenSubWorkflow(node.subWorkflowTargetId ?? node.subWorkflowId!)
+                  }
                 >
                   Open workflow →
                 </button>
               ) : (
-                <span className="twv-subwf-unresolved">(not in dataset)</span>
+                <span className="twv-subwf-unresolved">(not available in dataset)</span>
               )}
             </div>
           </Section>

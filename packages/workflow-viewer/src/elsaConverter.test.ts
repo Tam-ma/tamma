@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -17,6 +17,9 @@ import { buildMapLayout } from './mapLayout';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = resolve(__dirname, '..', 'scripts', 'convert-elsa.js');
+
+const CANARY_PROSE = 'SECRET_CANARY_PROSE private prompt text! do not print';
+const CANARY_ID = 'CANARY_SECRET_TOKEN_98765';
 
 /** Tiny synthetic Elsa Flowchart definition. */
 function makeFlowchart(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -75,112 +78,62 @@ function makeFlowchart(overrides: Record<string, unknown> = {}): Record<string, 
   };
 }
 
-/** Tiny synthetic engine-exported CatalogFlowGraph JSON. */
-function makeEngineGraph(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+function makeSimpleFlow(definitionId: string, flowVersion?: string): Record<string, unknown> {
+  const customProperties: Record<string, unknown> = {};
+  if (flowVersion !== undefined) {
+    customProperties['tamma:flowVersion'] = flowVersion;
+  }
   return {
-    schema_version: 1,
-    workflow_id: 'bake-loaf',
-    name: 'Bake Loaf',
-    description: 'A tiny synthetic exported graph.',
-    version: '1.0.0',
-    uses_routes: true,
-    note: 'Static routes from the flow policy; runtime pauses from a step itself are outside this list.',
-    start_stages: ['mix'],
-    stages: [
-      {
-        stage_id: 'mix',
-        title: 'Mix Dough',
-        role: 'developer',
-        kind: 'work',
-        max_retries: 1,
-        when: [{ input: 'mode', in: ['full'] }],
-        for_each: { from_stage: 'prep', max: 4, mode: 'sequential', on_error: 'stop' },
-      },
-      {
-        stage_id: 'check',
-        title: 'Check Dough',
-        role: 'reviewer',
-        kind: 'review_vote',
-        max_retries: 0,
-      },
-      {
-        stage_id: 'approve',
-        title: 'Approve Oven',
-        role: 'developer',
-        kind: 'gate',
-        timeout: 'none',
-        max_retries: 0,
-      },
-      {
-        stage_id: 'oven',
-        title: 'Run Oven',
-        role: 'developer',
-        kind: 'work',
-        sub_flow: { workflow_id: 'oven-cycle', version: '^1.0.0' },
-        max_retries: 0,
-      },
-    ],
-    ends: [
-      { id: 'end:complete', kind: 'complete', outcome: 'completed' },
-      { id: 'end:escalate:stage_failed', kind: 'escalate', reason: 'stage_failed' },
-      { id: 'end:halt:cancelled', kind: 'halt', reason: 'cancelled' },
-    ],
-    routes: [
-      { from: 'mix', to: 'check', result: 'pass', actor: 'engine', is_default: false },
-      {
-        from: 'mix',
-        to: 'mix',
-        result: 'failed',
-        actor: 'engine',
-        loop: { name: 'retry', max: 1, exhausted: false },
-        is_default: true,
-      },
-      {
-        from: 'mix',
-        to: 'end:escalate:stage_failed',
-        result: 'failed',
-        actor: 'engine',
-        loop: { name: 'retry', max: 1, exhausted: true },
-        is_default: false,
-      },
-      { from: 'check', to: 'approve', result: 'pass', actor: 'engine', is_default: false },
-      {
-        from: 'check',
-        to: 'mix',
-        result: 'revise',
-        actor: 'engine',
-        loop: { name: 'rework', max: 2, exhausted: false },
-        is_default: false,
-      },
-      {
-        from: 'approve',
-        to: 'oven',
-        result: 'go',
-        choice: 'go',
-        actor: 'person',
-        is_default: false,
-      },
-      {
-        from: 'approve',
-        to: 'mix',
-        result: 'redo',
-        choice: 'redo',
-        actor: 'person',
-        loop: { name: 'rework', max: 2, exhausted: false },
-        reset: ['rework'],
-        is_default: false,
-      },
-      {
-        from: 'approve',
-        to: 'end:halt:cancelled',
-        result: 'stop',
-        choice: 'stop',
-        actor: 'person',
-        is_default: false,
-      },
-      { from: 'oven', to: 'end:complete', result: 'completed', actor: 'engine', is_default: false },
-    ],
-    ...overrides,
+    definitionId,
+    name: `${definitionId} ${flowVersion ?? ''}`.trim(),
+    description: 'Synthetic sub-flow.',
+    version: 1,
+    customProperties,
+    root: {
+      id: 'Root',
+      type: 'Elsa.Flowchart',
+      activities: [
+        { id: 'StartStep', type: 'Elsa.WriteLine' },
+        { id: 'EndStep', type: 'Elsa.Finish' },
+      ],
+      connections: [{ source: { activity: 'StartStep' }, target: { activity: 'EndStep' } }],
+    },
+  };
+}
+
+function makeCallerFlow(
+  definitionId: string,
+  subWorkflowId: string,
+  subWorkflowVersion?: string,
+): Record<string, unknown> {
+  const actCustom: Record<string, unknown> = {};
+  if (subWorkflowVersion !== undefined) {
+    actCustom['tamma:subWorkflowVersion'] = subWorkflowVersion;
+  }
+  return {
+    definitionId,
+    name: definitionId,
+    description: 'Synthetic caller.',
+    version: 1,
+    customProperties: { 'tamma:flowVersion': '1.0.0' },
+    root: {
+      id: 'Root',
+      type: 'Elsa.Flowchart',
+      activities: [
+        {
+          id: 'CallChild',
+          name: 'Call Child',
+          type: 'Elsa.DispatchWorkflow',
+          customProperties: actCustom,
+          workflowDefinitionId: {
+            typeName: 'String',
+            expression: { type: 'Literal', value: subWorkflowId },
+          },
+        },
+        { id: 'End', type: 'Elsa.Finish' },
+      ],
+      connections: [{ source: { activity: 'CallChild' }, target: { activity: 'End' } }],
+    },
   };
 }
 
@@ -193,6 +146,7 @@ describe('convertElsaWorkflow — Elsa Flowchart input', () => {
     expect(wf.version).toBe('1.0.0');
     expect(wf.name).toBe('Make Tea');
     expect(wf.description).toBe('A tiny synthetic flowchart example.');
+    expect(wf.note).toBeUndefined();
     expect(wf.parsed).toBe(true);
 
     expect(wf.nodes.map((n) => [n.id, n.kind])).toEqual([
@@ -212,232 +166,122 @@ describe('convertElsaWorkflow — Elsa Flowchart input', () => {
     ]);
   });
 
-  it('adds the coded-flow description to BrainCell generic-loop flowcharts without catalogSpec', () => {
-    const coded = makeFlowchart({
-      definitionId: 'coded-loop',
-      name: 'Coded Loop',
-      description: 'Runs steps via C# policy.',
+  it('derives outcomes strictly from connections in the file, never from the built-in activity registry', () => {
+    // WaitForDesktopStepActivity has 7 built-in outcomes in registry, and FlowDecision has True/False.
+    // Here WaitStep has only 1 outgoing port, and LonelyDecision has 0 outgoing connections.
+    const wf = convertElsaWorkflow({
+      definitionId: 'coded-outcomes-check',
+      name: 'Coded Outcomes Check',
+      description: 'Engine-loop flow.',
       root: {
         id: 'Root',
         type: 'Elsa.Flowchart',
         activities: [
           { id: 'Init', type: 'Tamma.BrainCell.RepoGitInitActivity' },
           { id: 'Prepare', type: 'Tamma.BrainCell.RepoGitPrepareStepActivity' },
-          { id: 'Step', type: 'Tamma.BrainCell.WaitForDesktopStepActivity' },
-          { id: 'Gate', type: 'Tamma.BrainCell.WaitForHumanResponseActivity' },
-          { id: 'Advance', type: 'Tamma.BrainCell.RepoGitAdvanceActivity' },
-          { id: 'Report', type: 'Tamma.BrainCell.RepoGitReportActivity' },
+          { id: 'WaitStep', type: 'Tamma.BrainCell.WaitForDesktopStepActivity' },
+          { id: 'LonelyDecision', type: 'Elsa.FlowDecision' },
           { id: 'End', type: 'Elsa.Finish' },
         ],
         connections: [
           { source: { activity: 'Init' }, target: { activity: 'Prepare' } },
-          { source: { activity: 'Prepare', port: 'ExecuteStep' }, target: { activity: 'Step' } },
-          { source: { activity: 'Prepare', port: 'Approve' }, target: { activity: 'Gate' } },
-          { source: { activity: 'Prepare', port: 'Terminal' }, target: { activity: 'Report' } },
-          { source: { activity: 'Step', port: 'Succeeded' }, target: { activity: 'Advance' } },
-          { source: { activity: 'Gate', port: 'Responded' }, target: { activity: 'Advance' } },
-          { source: { activity: 'Advance' }, target: { activity: 'Prepare' } },
-          { source: { activity: 'Report' }, target: { activity: 'End' } },
+          { source: { activity: 'Prepare', port: 'ExecuteStep' }, target: { activity: 'WaitStep' } },
+          { source: { activity: 'Prepare', port: 'Terminal' }, target: { activity: 'End' } },
+          { source: { activity: 'WaitStep', port: 'Succeeded' }, target: { activity: 'LonelyDecision' } },
         ],
       },
     });
 
-    const wf = convertElsaWorkflow(coded);
-    expect(wf.description).toContain(CODED_FLOW_DESCRIPTION);
-    expect(wf.nodes.map((n) => [n.id, n.kind])).toEqual([
-      ['Init', 'activity'],
-      ['Prepare', 'decision'],
-      ['Step', 'wait/bookmark'],
-      ['Gate', 'gate'],
-      ['Advance', 'activity'],
-      ['Report', 'activity'],
-      ['End', 'terminal'],
+    expect(wf.note).toBe(CODED_FLOW_DESCRIPTION);
+    // Only the ports actually wired in connections — NOT Approve, Failed, Blocked, True, False, etc.
+    expect(wf.nodes.find((n) => n.id === 'Prepare')?.outcomes).toEqual(['ExecuteStep', 'Terminal']);
+    expect(wf.nodes.find((n) => n.id === 'WaitStep')?.outcomes).toEqual(['Succeeded']);
+    expect(wf.nodes.find((n) => n.id === 'LonelyDecision')?.outcomes).toEqual([]);
+  });
+
+  it('converts BrainCell loop definitions WITH tamma:catalogSpec from their own JSON only, with engine-code notice', () => {
+    const catalogLoop = {
+      definitionId: 'stage-loop-example',
+      name: 'Stage Loop Example',
+      description: 'Runs declarative stages via engine loop.',
+      customProperties: {
+        'tamma:flowVersion': '1.0.0',
+        'tamma:catalogSpec': {
+          stages: [
+            { stage_id: 'secret_stage_a', title: 'Secret A', role: 'dev', kind: 'work' },
+            { stage_id: 'secret_stage_b', title: 'Secret B', role: 'dev', kind: 'work' },
+          ],
+        },
+      },
+      root: {
+        id: 'Root',
+        type: 'Elsa.Flowchart',
+        activities: [
+          { id: 'Init', type: 'Tamma.BrainCell.InitCatalogFlow' },
+          { id: 'Prepare', type: 'Tamma.BrainCell.PrepareCatalogStep' },
+          { id: 'Step', type: 'Tamma.BrainCell.WaitForDesktopStepActivity' },
+          { id: 'Gate', type: 'Tamma.BrainCell.WaitForHumanResponseActivity' },
+          { id: 'Advance', type: 'Tamma.BrainCell.AdvanceCatalogFlow' },
+          { id: 'Finish', type: 'Tamma.BrainCell.FinishCatalogFlow' },
+          { id: 'Done', type: 'Elsa.Finish' },
+        ],
+        connections: [
+          { source: { activity: 'Init' }, target: { activity: 'Prepare' } },
+          { source: { activity: 'Prepare', port: 'ExecuteStep' }, target: { activity: 'Step' } },
+          { source: { activity: 'Prepare', port: 'AwaitHuman' }, target: { activity: 'Gate' } },
+          { source: { activity: 'Prepare', port: 'Terminal' }, target: { activity: 'Finish' } },
+          { source: { activity: 'Step', port: 'Succeeded' }, target: { activity: 'Advance' } },
+          { source: { activity: 'Gate', port: 'Responded' }, target: { activity: 'Advance' } },
+          { source: { activity: 'Advance' }, target: { activity: 'Prepare' } },
+          { source: { activity: 'Finish' }, target: { activity: 'Done' } },
+        ],
+      },
+    };
+
+    const wf = convertElsaWorkflow(catalogLoop);
+    expect(wf.note).toBe(CODED_FLOW_DESCRIPTION);
+    // Must only reflect the 7 Flowchart activities — zero stages/routes derived from catalogSpec.
+    expect(wf.nodes.map((n) => n.id)).toEqual([
+      'Init',
+      'Prepare',
+      'Step',
+      'Gate',
+      'Advance',
+      'Finish',
+      'Done',
     ]);
+    expect(JSON.stringify(wf)).not.toContain('secret_stage_a');
+    expect(JSON.stringify(wf)).not.toContain('secret_stage_b');
     expect(wf.edges).toEqual([
       { from: 'Init', to: 'Prepare' },
       { from: 'Prepare', to: 'Step', label: 'ExecuteStep' },
-      { from: 'Prepare', to: 'Gate', label: 'Approve' },
-      { from: 'Prepare', to: 'Report', label: 'Terminal' },
+      { from: 'Prepare', to: 'Gate', label: 'AwaitHuman' },
+      { from: 'Prepare', to: 'Finish', label: 'Terminal' },
       { from: 'Step', to: 'Advance', label: 'Succeeded' },
       { from: 'Gate', to: 'Advance', label: 'Responded' },
       { from: 'Advance', to: 'Prepare' },
-      { from: 'Report', to: 'End' },
+      { from: 'Finish', to: 'Done' },
     ]);
+    // Outcomes strictly from connections (Step only has Succeeded, Gate only has Responded).
+    expect(wf.nodes.find((n) => n.id === 'Step')?.outcomes).toEqual(['Succeeded']);
+    expect(wf.nodes.find((n) => n.id === 'Gate')?.outcomes).toEqual(['Responded']);
   });
 
-  it('rejects raw tamma:catalogSpec definitions and tells caller to export graph from the engine', () => {
-    const rawCatalog = makeFlowchart({
-      customProperties: {
-        'tamma:flowVersion': '1.0.0',
-        'tamma:catalogSpec': { stages: [{ stage_id: 'a', title: 'A', role: 'developer', kind: 'work' }] },
-      },
-    });
-
-    expect(() => convertElsaWorkflow(rawCatalog)).toThrowError(
-      expect.objectContaining({
-        name: 'ElsaConversionError',
-        code: 'UNSUPPORTED_CATALOG_SPEC',
-      }),
+  it('no longer accepts CatalogFlowGraph export JSON', () => {
+    const legacyEngineGraph = {
+      schema_version: 1,
+      workflow_id: 'legacy-graph',
+      stages: [{ stage_id: 'a', title: 'A', role: 'dev', kind: 'work' }],
+      routes: [],
+    };
+    expect(() => convertElsaWorkflow(legacyEngineGraph)).toThrowError(
+      expect.objectContaining({ name: 'ElsaConversionError', code: 'INVALID_WORKFLOW' }),
     );
-  });
-
-  it('throws on unknown activity type, dangling connections, unsupported root, and duplicate ids', () => {
-    expect(() =>
-      convertElsaWorkflow(
-        makeFlowchart({
-          root: {
-            id: 'F',
-            type: 'Elsa.Flowchart',
-            activities: [{ id: 'A', type: 'Unknown.Type' }],
-            connections: [],
-          },
-        }),
-      ),
-    ).toThrowError(expect.objectContaining({ code: 'UNKNOWN_NODE_TYPE' }));
-
-    expect(() =>
-      convertElsaWorkflow(
-        makeFlowchart({
-          root: {
-            id: 'F',
-            type: 'Elsa.Flowchart',
-            activities: [{ id: 'A', type: 'Elsa.WriteLine' }],
-            connections: [{ source: { activity: 'A' }, target: { activity: 'Ghost' } }],
-          },
-        }),
-      ),
-    ).toThrowError(expect.objectContaining({ code: 'DANGLING_CONNECTION' }));
-
-    expect(() =>
-      convertElsaWorkflow({
-        definitionId: 'seq',
-        name: 'Seq',
-        root: { id: 'S', type: 'Elsa.Sequence', activities: [] },
-      }),
-    ).toThrowError(expect.objectContaining({ code: 'UNSUPPORTED_ROOT' }));
-
-    expect(() =>
-      convertElsaWorkflow(
-        makeFlowchart({
-          root: {
-            id: 'F',
-            type: 'Elsa.Flowchart',
-            activities: [
-              { id: 'Dup', type: 'Elsa.WriteLine' },
-              { id: 'Dup', type: 'Elsa.Finish' },
-            ],
-            connections: [],
-          },
-        }),
-      ),
-    ).toThrowError(expect.objectContaining({ code: 'DUPLICATE_ID' }));
-
     expect(BUILTIN_ELSA_ACTIVITY_TYPES['Elsa.Finish']?.kind).toBe('terminal');
   });
 });
 
-describe('convertElsaWorkflow — engine CatalogFlowGraph JSON input', () => {
-  it('converts stages, ends, complete edge set, and preserves when, for_each, loop caps, and resets', () => {
-    const wf = convertElsaWorkflow(makeEngineGraph());
-
-    expect(wf.id).toBe('bake-loaf');
-    expect(wf.flowId).toBe('bake-loaf');
-    expect(wf.version).toBe('1.0.0');
-    expect(wf.note).toContain('Static routes');
-    expect(wf.parsed).toBe(true);
-
-    expect(wf.nodes.map((n) => [n.id, n.kind])).toEqual([
-      ['mix', 'activity'],
-      ['check', 'decision'],
-      ['approve', 'gate'],
-      ['oven', 'dispatch-subworkflow'],
-      ['end:complete', 'terminal'],
-      ['end:escalate:stage_failed', 'terminal'],
-      ['end:halt:cancelled', 'terminal'],
-    ]);
-
-    const mix = wf.nodes[0]!;
-    expect(mix.isStart).toBe(true);
-    expect(mix.interactions).toContain('When: input.mode in [full]');
-    expect(mix.interactions).toContain("For each from 'prep' (max 4, sequential, on_error: stop)");
-
-    const oven = wf.nodes[3]!;
-    expect(oven.subWorkflowId).toBe('oven-cycle');
-    expect(oven.subWorkflowVersion).toBe('^1.0.0');
-
-    const failEnd = wf.nodes.find((n) => n.id === 'end:escalate:stage_failed')!;
-    expect(failEnd.description).toContain('escalate');
-    expect(failEnd.description).toContain('stage_failed');
-
-    // Assert COMPLETE edge set (no invented edges, no missing edges).
-    expect(wf.edges).toEqual([
-      { from: 'mix', to: 'check', label: 'pass' },
-      { from: 'mix', to: 'mix', label: 'failed [retry, max 1] (default)' },
-      { from: 'mix', to: 'end:escalate:stage_failed', label: 'failed [retry max 1 used up]' },
-      { from: 'check', to: 'approve', label: 'pass' },
-      { from: 'check', to: 'mix', label: 'revise [loop rework, max 2]' },
-      { from: 'approve', to: 'oven', label: 'go' },
-      { from: 'approve', to: 'mix', label: 'redo [loop rework, max 2, resets: rework]' },
-      { from: 'approve', to: 'end:halt:cancelled', label: 'stop' },
-      { from: 'oven', to: 'end:complete', label: 'completed' },
-    ]);
-  });
-
-  it('maps local_flow and forge.pr.checks.wait cleanly and fails loudly on unknown stage kind or dangling route', () => {
-    const graph = makeEngineGraph({
-      start_stages: ['prep'],
-      stages: [
-        {
-          stage_id: 'prep',
-          title: 'Prep',
-          role: 'developer',
-          kind: 'bookkeeping',
-          local_flow: 'run.worktrees.prepare',
-          max_retries: 0,
-        },
-        {
-          stage_id: 'wait',
-          title: 'Wait CI',
-          role: 'developer',
-          kind: 'bookkeeping',
-          call: { type: 'tracker_action', key: 'forge.pr.checks.wait' },
-          max_retries: 0,
-        },
-      ],
-      ends: [{ id: 'end:complete', kind: 'complete', outcome: 'completed' }],
-      routes: [
-        { from: 'prep', to: 'wait', result: 'pass', actor: 'engine', is_default: false },
-        { from: 'wait', to: 'end:complete', result: 'passed', actor: 'engine', is_default: false },
-      ],
-    });
-
-    const wf = convertElsaWorkflow(graph);
-    expect(wf.nodes[0]?.kind).toBe('dispatch-subworkflow');
-    expect(wf.nodes[0]?.subWorkflowId).toBe('run.worktrees.prepare');
-    expect(wf.nodes[1]?.kind).toBe('wait/bookmark');
-
-    expect(() =>
-      convertElsaWorkflow(
-        makeEngineGraph({
-          stages: [{ stage_id: 'x', title: 'X', role: 'developer', kind: 'unknown_kind', max_retries: 0 }],
-          start_stages: ['x'],
-          ends: [],
-          routes: [],
-        }),
-      ),
-    ).toThrowError(expect.objectContaining({ code: 'UNKNOWN_NODE_TYPE' }));
-
-    expect(() =>
-      convertElsaWorkflow(
-        makeEngineGraph({
-          routes: [{ from: 'mix', to: 'ghost', result: 'pass', actor: 'engine', is_default: false }],
-        }),
-      ),
-    ).toThrowError(expect.objectContaining({ code: 'DANGLING_CONNECTION' }));
-  });
-});
-
-describe('convertElsaDataset — multi-version loading, version-aware subWorkflowResolves, and determinism', () => {
+describe('Fix 1: Sub-flow navigation resolves exact, ^, and ~ ranges to highest matching version id', () => {
   it('evaluates semver ranges identically to FlowVersionRange', () => {
     expect(matchesSemVerRange('1.2.3', '1.2.3')).toBe(true);
     expect(matchesSemVerRange('1.2.4', '1.2.3')).toBe(false);
@@ -448,65 +292,134 @@ describe('convertElsaDataset — multi-version loading, version-aware subWorkflo
     expect(matchesSemVerRange('1.3.0', '~1.2.0')).toBe(false);
   });
 
-  it('loads multiple versions of the same flowId and resolves subWorkflowResolves strictly by version range', () => {
-    const childV1 = makeEngineGraph({
-      workflow_id: 'oven-cycle',
-      name: 'Oven Cycle',
-      version: '1.2.0',
-      start_stages: ['heat'],
-      stages: [{ stage_id: 'heat', title: 'Heat', role: 'developer', kind: 'work', max_retries: 0 }],
-      ends: [{ id: 'end:complete', kind: 'complete', outcome: 'completed' }],
-      routes: [{ from: 'heat', to: 'end:complete', result: 'pass', actor: 'engine', is_default: true }],
-    });
-    const childV2 = { ...childV1, version: '2.0.0' };
+  it('targets highest matching version dataset id and keeps requested range separate', () => {
+    const child100 = makeSimpleFlow('steep-leaves', '1.0.0');
+    const child101 = makeSimpleFlow('steep-leaves', '1.0.1');
+    const child110 = makeSimpleFlow('steep-leaves', '1.1.0');
+    const child200 = makeSimpleFlow('steep-leaves', '2.0.0');
 
-    // Parent pins ^1.0.0 -> resolves when 1.2.0 is in dataset, does NOT resolve when only 2.0.0 is present!
-    const parent = makeEngineGraph(); // calls oven-cycle ^1.0.0
+    const callExact100 = makeCallerFlow('call-exact-100', 'steep-leaves', '1.0.0');
+    const callTilde100 = makeCallerFlow('call-tilde-100', 'steep-leaves', '~1.0.0');
+    const callCaret100 = makeCallerFlow('call-caret-100', 'steep-leaves', '^1.0.0');
+    const callCaret200 = makeCallerFlow('call-caret-200', 'steep-leaves', '^2.0.0');
+    const callExact200 = makeCallerFlow('call-exact-200', 'steep-leaves', '2.0.0');
+    const callNoVersion = makeCallerFlow('call-latest', 'steep-leaves');
+    const callNoMatch = makeCallerFlow('call-no-match', 'steep-leaves', '^3.0.0');
+    const callMissingId = makeCallerFlow('call-missing-id', 'no-such-flow', '^1.0.0');
 
-    const dsOnlyV2 = convertElsaDataset([parent, childV2]);
-    const ovenUnresolved = dsOnlyV2.workflows
-      .find((w) => w.id === 'bake-loaf')!
-      .nodes.find((n) => n.id === 'oven')!;
-    expect(ovenUnresolved.subWorkflowResolves).toBe(false);
-
-    // When both 1.2.0 and 2.0.0 are present: latest (2.0.0) keeps id "oven-cycle", older gets "oven-cycle@1.2.0",
-    // and parent's ^1.0.0 call resolves!
-    const ds1 = convertElsaDataset([parent, childV2, childV1]);
-    const ds2 = convertElsaDataset([childV1, parent, childV2]);
+    const ds1 = convertElsaDataset([
+      child200,
+      child100,
+      child110,
+      child101,
+      callExact100,
+      callTilde100,
+      callCaret100,
+      callCaret200,
+      callExact200,
+      callNoVersion,
+      callNoMatch,
+      callMissingId,
+    ]);
+    const ds2 = convertElsaDataset([
+      callMissingId,
+      callNoMatch,
+      callNoVersion,
+      callExact200,
+      callCaret200,
+      callCaret100,
+      callTilde100,
+      callExact100,
+      child101,
+      child110,
+      child100,
+      child200,
+    ]);
     expect(JSON.stringify(ds1)).toBe(JSON.stringify(ds2));
-    expect(ds1.generatedAt).toBeUndefined();
-    expect(ds1.workflows.map((w) => [w.id, w.flowId, w.version])).toEqual([
-      ['bake-loaf', 'bake-loaf', '1.0.0'],
-      ['oven-cycle@1.2.0', 'oven-cycle', '1.2.0'],
-      ['oven-cycle', 'oven-cycle', '2.0.0'],
+
+    const childIds = ds1.workflows
+      .filter((w) => w.flowId === 'steep-leaves')
+      .map((w) => [w.id, w.version]);
+    expect(childIds).toEqual([
+      ['steep-leaves@1.0.0', '1.0.0'],
+      ['steep-leaves@1.0.1', '1.0.1'],
+      ['steep-leaves@1.1.0', '1.1.0'],
+      ['steep-leaves', '2.0.0'],
     ]);
 
-    const ovenResolved = ds1.workflows
-      .find((w) => w.id === 'bake-loaf')!
-      .nodes.find((n) => n.id === 'oven')!;
-    expect(ovenResolved.subWorkflowResolves).toBe(true);
+    const nodeOf = (callerId: string) =>
+      ds1.workflows.find((w) => w.id === callerId)!.nodes.find((n) => n.id === 'CallChild')!;
 
-    // Viewer layout engines accept every converted workflow cleanly.
+    // Exact 1.0.0 -> steep-leaves@1.0.0
+    expect(nodeOf('call-exact-100')).toMatchObject({
+      subWorkflowId: 'steep-leaves',
+      subWorkflowVersion: '1.0.0',
+      subWorkflowResolves: true,
+      subWorkflowTargetId: 'steep-leaves@1.0.0',
+    });
+
+    // ~1.0.0 -> highest matching patch 1.0.1 -> steep-leaves@1.0.1
+    expect(nodeOf('call-tilde-100')).toMatchObject({
+      subWorkflowId: 'steep-leaves',
+      subWorkflowVersion: '~1.0.0',
+      subWorkflowResolves: true,
+      subWorkflowTargetId: 'steep-leaves@1.0.1',
+    });
+
+    // ^1.0.0 -> highest matching minor 1.1.0 -> steep-leaves@1.1.0
+    expect(nodeOf('call-caret-100')).toMatchObject({
+      subWorkflowId: 'steep-leaves',
+      subWorkflowVersion: '^1.0.0',
+      subWorkflowResolves: true,
+      subWorkflowTargetId: 'steep-leaves@1.1.0',
+    });
+
+    // ^2.0.0 and exact 2.0.0 -> latest dataset id "steep-leaves"
+    expect(nodeOf('call-caret-200')).toMatchObject({
+      subWorkflowId: 'steep-leaves',
+      subWorkflowVersion: '^2.0.0',
+      subWorkflowResolves: true,
+      subWorkflowTargetId: 'steep-leaves',
+    });
+    expect(nodeOf('call-exact-200')).toMatchObject({
+      subWorkflowId: 'steep-leaves',
+      subWorkflowVersion: '2.0.0',
+      subWorkflowResolves: true,
+      subWorkflowTargetId: 'steep-leaves',
+    });
+
+    // Unversioned call -> latest dataset id "steep-leaves"
+    expect(nodeOf('call-latest')).toMatchObject({
+      subWorkflowId: 'steep-leaves',
+      subWorkflowResolves: true,
+      subWorkflowTargetId: 'steep-leaves',
+    });
+    expect(nodeOf('call-latest').subWorkflowVersion).toBeUndefined();
+
+    // ^3.0.0 -> no match: unresolved, no target id, requested range still kept
+    expect(nodeOf('call-no-match')).toMatchObject({
+      subWorkflowId: 'steep-leaves',
+      subWorkflowVersion: '^3.0.0',
+      subWorkflowResolves: false,
+    });
+    expect(nodeOf('call-no-match').subWorkflowTargetId).toBeUndefined();
+
+    // Missing workflow id -> unresolved, no target id
+    expect(nodeOf('call-missing-id')).toMatchObject({
+      subWorkflowId: 'no-such-flow',
+      subWorkflowVersion: '^1.0.0',
+      subWorkflowResolves: false,
+    });
+    expect(nodeOf('call-missing-id').subWorkflowTargetId).toBeUndefined();
+
     for (const wf of ds1.workflows) {
-      const flowGraph = buildGraph(wf);
-      expect(flowGraph.nodes).toHaveLength(wf.nodes.length);
-      const mapLayout = buildMapLayout(wf);
-      expect(mapLayout.stations).toHaveLength(wf.nodes.length);
+      expect(buildGraph(wf).nodes).toHaveLength(wf.nodes.length);
+      expect(buildMapLayout(wf).stations).toHaveLength(wf.nodes.length);
     }
-  });
-
-  it('expands graph bundles and rejects duplicate (flowId, version)', () => {
-    const bundle = { schema_version: 1, graphs: [makeEngineGraph(), makeFlowchart()] };
-    const ds = convertElsaDataset([bundle]);
-    expect(ds.workflows.map((w) => w.id)).toEqual(['bake-loaf', 'make-tea']);
-
-    expect(() => convertElsaDataset([makeEngineGraph(), makeEngineGraph()])).toThrowError(
-      expect.objectContaining({ code: 'DUPLICATE_WORKFLOW_ID' }),
-    );
   });
 });
 
-describe('CLI (scripts/convert-elsa.js)', () => {
+describe('Fix 2: Error messages never print input text (canary checks in API and CLI)', () => {
   const tempDirs: string[] = [];
 
   afterEach(() => {
@@ -515,22 +428,323 @@ describe('CLI (scripts/convert-elsa.js)', () => {
     }
   });
 
-  it('converts mixed Flowchart and engine graph bundle files deterministically', () => {
+  function expectErrorWithoutCanary(
+    fn: () => unknown,
+    expectedCode: string,
+    canaries: readonly string[] = [CANARY_PROSE, CANARY_ID],
+  ): ElsaConversionError {
+    let caught: unknown;
+    try {
+      fn();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ElsaConversionError);
+    const err = caught as ElsaConversionError;
+    expect(err.code).toBe(expectedCode);
+    for (const canary of canaries) {
+      expect(err.message).not.toContain(canary);
+      expect(err.workflowId ?? '').not.toContain(canary);
+      expect(err.nodeId ?? '').not.toContain(canary);
+    }
+    return err;
+  }
+
+  it('never leaks input text from malformed JSON or any wrong field', () => {
+    // 1. Malformed JSON (V8 JSON.parse quotes input around the syntax error)
+    expectErrorWithoutCanary(
+      () => convertElsaWorkflow(`{"prompt": "${CANARY_PROSE}" broken`),
+      'INVALID_JSON',
+    );
+    expectErrorWithoutCanary(() => convertElsaWorkflow(CANARY_ID), 'INVALID_JSON');
+
+    // 2. Non-object JSON
+    expectErrorWithoutCanary(() => convertElsaWorkflow(`"${CANARY_PROSE}"`), 'INVALID_WORKFLOW');
+
+    // 3. Invalid definitionId (prose canary) with broken root
+    expectErrorWithoutCanary(
+      () => convertElsaWorkflow({ definitionId: CANARY_PROSE, root: { type: 'Elsa.Sequence' } }),
+      'UNSUPPORTED_ROOT',
+    );
+
+    // 4. Invalid flowVersion (prose canary) with broken root
+    expectErrorWithoutCanary(
+      () =>
+        convertElsaWorkflow(
+          makeFlowchart({
+            customProperties: { 'tamma:flowVersion': CANARY_PROSE },
+            root: { type: CANARY_ID },
+          }),
+        ),
+      'UNSUPPORTED_ROOT',
+    );
+
+    // 5. Non-string name / description with canary
+    expectErrorWithoutCanary(
+      () => convertElsaWorkflow(makeFlowchart({ name: { text: CANARY_PROSE } })),
+      'INVALID_WORKFLOW',
+    );
+    expectErrorWithoutCanary(
+      () => convertElsaWorkflow(makeFlowchart({ description: [CANARY_PROSE] })),
+      'INVALID_WORKFLOW',
+    );
+
+    // 6. Unsupported root.type (both id-like and prose canary)
+    expectErrorWithoutCanary(
+      () => convertElsaWorkflow(makeFlowchart({ root: { id: 'R', type: CANARY_ID } })),
+      'UNSUPPORTED_ROOT',
+    );
+    expectErrorWithoutCanary(
+      () => convertElsaWorkflow(makeFlowchart({ root: { id: 'R', type: CANARY_PROSE } })),
+      'UNSUPPORTED_ROOT',
+    );
+
+    // 7. Non-object activity containing canary
+    expectErrorWithoutCanary(
+      () =>
+        convertElsaWorkflow(
+          makeFlowchart({
+            root: { id: 'F', type: 'Elsa.Flowchart', activities: [CANARY_PROSE], connections: [] },
+          }),
+        ),
+      'INVALID_WORKFLOW',
+    );
+
+    // 8. Unknown activity type (both id-like and prose canary)
+    const unknownErr = expectErrorWithoutCanary(
+      () =>
+        convertElsaWorkflow(
+          makeFlowchart({
+            root: {
+              id: 'F',
+              type: 'Elsa.Flowchart',
+              activities: [{ id: 'StepOne', type: CANARY_ID }],
+              connections: [],
+            },
+          }),
+        ),
+      'UNKNOWN_NODE_TYPE',
+    );
+    // Valid flowId, valid version, and valid stepId are preserved.
+    expect(unknownErr.message).toContain('make-tea');
+    expect(unknownErr.message).toContain('1.0.0');
+    expect(unknownErr.message).toContain('StepOne');
+
+    // 9. Invalid activity id (prose canary) with unknown type
+    expectErrorWithoutCanary(
+      () =>
+        convertElsaWorkflow(
+          makeFlowchart({
+            root: {
+              id: 'F',
+              type: 'Elsa.Flowchart',
+              activities: [{ id: CANARY_PROSE, type: 'Unknown.Act' }],
+              connections: [],
+            },
+          }),
+        ),
+      'UNKNOWN_NODE_TYPE',
+    );
+
+    // 10. Duplicate activity id (prose canary)
+    expectErrorWithoutCanary(
+      () =>
+        convertElsaWorkflow(
+          makeFlowchart({
+            root: {
+              id: 'F',
+              type: 'Elsa.Flowchart',
+              activities: [
+                { id: CANARY_PROSE, type: 'Elsa.WriteLine' },
+                { id: CANARY_PROSE, type: 'Elsa.Finish' },
+              ],
+              connections: [],
+            },
+          }),
+        ),
+      'DUPLICATE_ID',
+    );
+
+    // 11. Dangling connection source / target (both id-like and prose canary)
+    expectErrorWithoutCanary(
+      () =>
+        convertElsaWorkflow(
+          makeFlowchart({
+            root: {
+              id: 'F',
+              type: 'Elsa.Flowchart',
+              activities: [{ id: 'StepOne', type: 'Elsa.WriteLine' }],
+              connections: [{ source: { activity: CANARY_ID }, target: { activity: 'StepOne' } }],
+            },
+          }),
+        ),
+      'DANGLING_CONNECTION',
+    );
+    expectErrorWithoutCanary(
+      () =>
+        convertElsaWorkflow(
+          makeFlowchart({
+            root: {
+              id: 'F',
+              type: 'Elsa.Flowchart',
+              activities: [{ id: 'StepOne', type: 'Elsa.WriteLine' }],
+              connections: [{ source: { activity: 'StepOne' }, target: { activity: CANARY_ID } }],
+            },
+          }),
+        ),
+      'DANGLING_CONNECTION',
+    );
+
+    // 12. Dangling root.start (both id-like and prose canary)
+    expectErrorWithoutCanary(
+      () =>
+        convertElsaWorkflow(
+          makeFlowchart({
+            root: {
+              id: 'F',
+              type: 'Elsa.Flowchart',
+              start: CANARY_ID,
+              activities: [{ id: 'StepOne', type: 'Elsa.WriteLine' }],
+              connections: [],
+            },
+          }),
+        ),
+      'DANGLING_CONNECTION',
+    );
+    expectErrorWithoutCanary(
+      () =>
+        convertElsaWorkflow(
+          makeFlowchart({
+            root: {
+              id: 'F',
+              type: 'Elsa.Flowchart',
+              start: CANARY_PROSE,
+              activities: [{ id: 'StepOne', type: 'Elsa.WriteLine' }],
+              connections: [],
+            },
+          }),
+        ),
+      'DANGLING_CONNECTION',
+    );
+
+    // 13. Non-array connections containing canary
+    expectErrorWithoutCanary(
+      () =>
+        convertElsaWorkflow(
+          makeFlowchart({
+            root: {
+              id: 'F',
+              type: 'Elsa.Flowchart',
+              activities: [{ id: 'StepOne', type: 'Elsa.WriteLine' }],
+              connections: CANARY_PROSE,
+            },
+          }),
+        ),
+      'INVALID_WORKFLOW',
+    );
+
+    // 14. Duplicate workflow in dataset with invalid flow id / version canaries
+    expectErrorWithoutCanary(
+      () =>
+        convertElsaDataset([
+          makeFlowchart({
+            definitionId: CANARY_PROSE,
+            customProperties: { 'tamma:flowVersion': CANARY_PROSE },
+          }),
+          makeFlowchart({
+            definitionId: CANARY_PROSE,
+            customProperties: { 'tamma:flowVersion': CANARY_PROSE },
+          }),
+        ]),
+      'DUPLICATE_WORKFLOW_ID',
+    );
+  });
+
+  it('CLI prints only file name, valid ids, and fixed error kind with exit code != 0 and no stack trace', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'elsa-cli-canary-'));
+    tempDirs.push(dir);
+
+    const malformed = join(dir, 'bad-json.json');
+    writeFileSync(malformed, `{"secret": "${CANARY_PROSE}" broken`, 'utf8');
+
+    const badType = join(dir, 'bad-type.json');
+    writeFileSync(
+      badType,
+      JSON.stringify(
+        makeFlowchart({
+          root: {
+            id: 'F',
+            type: 'Elsa.Flowchart',
+            activities: [{ id: 'StepOne', type: CANARY_ID }],
+            connections: [],
+          },
+        }),
+      ),
+      'utf8',
+    );
+
+    const badDangling = join(dir, 'bad-dangling.json');
+    writeFileSync(
+      badDangling,
+      JSON.stringify(
+        makeFlowchart({
+          root: {
+            id: 'F',
+            type: 'Elsa.Flowchart',
+            activities: [{ id: 'StepOne', type: 'Elsa.WriteLine' }],
+            connections: [{ source: { activity: 'StepOne' }, target: { activity: CANARY_ID } }],
+          },
+        }),
+      ),
+      'utf8',
+    );
+
+    for (const [file, code, filename] of [
+      [malformed, 'INVALID_JSON', 'bad-json.json'],
+      [badType, 'UNKNOWN_NODE_TYPE', 'bad-type.json'],
+      [badDangling, 'DANGLING_CONNECTION', 'bad-dangling.json'],
+    ] as const) {
+      const res = spawnSync(process.execPath, [CLI_PATH, file], { encoding: 'utf8' });
+      expect(res.status).not.toBe(0);
+      expect(res.stdout).toBe('');
+      expect(res.stderr).toContain(filename);
+      expect(res.stderr).toContain(code);
+      expect(res.stderr).not.toContain(CANARY_PROSE);
+      expect(res.stderr).not.toContain(CANARY_ID);
+      expect(res.stderr).not.toMatch(/^\s+at\s+/m);
+    }
+  });
+});
+
+describe('CLI (scripts/convert-elsa.js) happy path', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('converts multiple Flowchart files deterministically regardless of argument order', () => {
     const dir = mkdtempSync(join(tmpdir(), 'elsa-cli-test-'));
     tempDirs.push(dir);
     const f1 = join(dir, 'tea.json');
-    const f2 = join(dir, 'bundle.json');
+    const f2 = join(dir, 'steep.json');
     const outFile = join(dir, 'out', 'dataset.json');
 
     writeFileSync(f1, JSON.stringify(makeFlowchart()), 'utf8');
-    writeFileSync(f2, JSON.stringify({ schema_version: 1, graphs: [makeEngineGraph()] }), 'utf8');
+    writeFileSync(f2, JSON.stringify(makeSimpleFlow('steep-leaves', '1.0.0')), 'utf8');
 
-    const stdout = execFileSync(process.execPath, [CLI_PATH, f1, f2], { encoding: 'utf8' });
-    const parsed = JSON.parse(stdout) as { workflowCount: number; workflows: Array<{ id: string }> };
+    const res1 = spawnSync(process.execPath, [CLI_PATH, f1, f2], { encoding: 'utf8' });
+    expect(res1.status).toBe(0);
+    const parsed = JSON.parse(res1.stdout) as { workflowCount: number; workflows: Array<{ id: string }> };
     expect(parsed.workflowCount).toBe(2);
-    expect(parsed.workflows.map((w) => w.id)).toEqual(['bake-loaf', 'make-tea']);
+    expect(parsed.workflows.map((w) => w.id)).toEqual(['make-tea', 'steep-leaves']);
 
-    execFileSync(process.execPath, [CLI_PATH, f2, f1, '--out', outFile], { encoding: 'utf8' });
-    expect(readFileSync(outFile, 'utf8')).toBe(stdout);
+    const res2 = spawnSync(process.execPath, [CLI_PATH, f2, f1, '--out', outFile], {
+      encoding: 'utf8',
+    });
+    expect(res2.status).toBe(0);
+    expect(readFileSync(outFile, 'utf8')).toBe(res1.stdout);
   });
 });

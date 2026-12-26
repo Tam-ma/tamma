@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -8,6 +8,7 @@ import {
   MiniMap,
   useNodesState,
   useEdgesState,
+  type Edge,
   type EdgeMouseHandler,
   type NodeTypes,
   type NodeMouseHandler,
@@ -15,7 +16,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import './styles.css';
 
-import type { WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
+import type { GroupedRoute, WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
 import { buildGraph } from './layout';
 import { WorkflowNodeView, type WorkflowFlowNode } from './nodes';
 import { NodeDetailPanel } from './NodeDetailPanel';
@@ -45,6 +46,11 @@ export interface WorkflowViewerProps {
   height?: string | number;
   /** Render full-bleed (fills its container) instead of a fixed height. */
   fill?: boolean;
+}
+
+interface EdgeRouteData {
+  routes?: readonly GroupedRoute[];
+  count?: number;
 }
 
 function normalizeDataset(
@@ -80,18 +86,68 @@ function InnerViewer({
     [workflow],
   );
 
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const edgeTriggerRef = useRef<Element | null>(null);
+
+  const openEdgePopup = useCallback(
+    (edgeId: string, triggerEl?: Element | null) => {
+      onStepChange?.(null);
+      if (triggerEl !== undefined) {
+        edgeTriggerRef.current = triggerEl;
+      }
+      setSelectedEdgeId((prev) => (prev === edgeId ? null : edgeId));
+    },
+    [onStepChange],
+  );
+
+  // Enhance laid-out edges with accessible names, button role, and Enter/Space
+  // keyboard activation while leaving `buildGraph` output untouched.
+  const accessibleEdges = useMemo<Edge[]>(() => {
+    if (!workflow) return [];
+    const nameById = new Map(workflow.nodes.map((n) => [n.id, n.name]));
+    return graph.edges.map((edge) => {
+      const fromName = nameById.get(edge.source) ?? edge.source;
+      const toName = nameById.get(edge.target) ?? edge.target;
+      const data = edge.data as EdgeRouteData | undefined;
+      const routeCount = data?.routes !== undefined ? data.routes.length : 1;
+      const labelText = typeof edge.label === 'string' && edge.label !== '' ? edge.label : undefined;
+      const ariaLabel =
+        routeCount > 1
+          ? `Routes from ${fromName} to ${toName}: ${routeCount}`
+          : labelText !== undefined
+            ? `Route from ${fromName} to ${toName}: ${labelText}`
+            : `Route from ${fromName} to ${toName}`;
+
+      return {
+        ...edge,
+        focusable: true,
+        ariaRole: 'button',
+        ariaLabel,
+        domAttributes: {
+          'aria-haspopup': 'dialog',
+          onKeyDown: (e: React.KeyboardEvent<SVGGElement>) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              openEdgePopup(edge.id, e.currentTarget);
+            }
+          },
+        },
+      };
+    });
+  }, [workflow, graph.edges, openEdgePopup]);
+
   const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowFlowNode>(
     graph.nodes as WorkflowFlowNode[],
   );
-  const [edges, setEdges, onEdgesChange] = useEdgesState(graph.edges);
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(accessibleEdges);
 
   // Re-seed graph when the workflow changes.
   useEffect(() => {
     setNodes(graph.nodes as WorkflowFlowNode[]);
-    setEdges(graph.edges);
+    setEdges(accessibleEdges);
     setSelectedEdgeId(null);
-  }, [graph, setNodes, setEdges]);
+  }, [graph.nodes, accessibleEdges, setNodes, setEdges]);
 
   // Selected node is derived from the controlled `stepId`.
   const selectedNode = useMemo<WorkflowNode | undefined>(() => {
@@ -115,14 +171,10 @@ function InnerViewer({
   );
 
   const handleEdgeClick = useCallback<EdgeMouseHandler>(
-    (_evt, edge) => {
-      const data = edge.data as { labels?: readonly string[] } | undefined;
-      if (data?.labels !== undefined && data.labels.length > 1) {
-        onStepChange?.(null);
-        setSelectedEdgeId((prev) => (prev === edge.id ? null : edge.id));
-      }
+    (evt, edge) => {
+      openEdgePopup(edge.id, evt.currentTarget);
     },
-    [onStepChange],
+    [openEdgePopup],
   );
 
   const handleCloseEdgePopup = useCallback(() => setSelectedEdgeId(null), []);
@@ -139,15 +191,14 @@ function InnerViewer({
     if (selectedEdgeId === null || !workflow) return undefined;
     const edge = graph.edges.find((e) => e.id === selectedEdgeId);
     if (!edge) return undefined;
-    const data = edge.data as { labels?: readonly string[] } | undefined;
-    if (!data?.labels || data.labels.length <= 1) return undefined;
+    const data = edge.data as EdgeRouteData | undefined;
     const sourceNode = workflow.nodes.find((n) => n.id === edge.source);
     const targetNode = workflow.nodes.find((n) => n.id === edge.target);
     return {
       source: { id: edge.source, name: sourceNode?.name ?? edge.source },
       target: { id: edge.target, name: targetNode?.name ?? edge.target },
       trigger: typeof edge.label === 'string' ? edge.label : undefined,
-      triggers: data.labels,
+      routes: data?.routes,
     };
   }, [selectedEdgeId, workflow, graph.edges]);
 
@@ -172,41 +223,48 @@ function InnerViewer({
 
   return (
     <div className="twv-root" data-has-panel={selectedNode ? 'true' : 'false'}>
-      <div className="twv-canvas-wrap" style={containerStyle}>
-        <ReactFlow<WorkflowFlowNode>
-          nodes={nodes}
-          edges={edges}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onNodeClick={handleNodeClick}
-          onEdgeClick={handleEdgeClick}
-          nodeTypes={nodeTypes}
-          fitView
-          fitViewOptions={{ padding: 0.2 }}
-          minZoom={0.1}
-          maxZoom={2.5}
-          nodesConnectable={false}
-          proOptions={{ hideAttribution: true }}
-        >
-          <Background color="#27272a" gap={20} variant={BackgroundVariant.Dots} />
-          <Controls className="twv-controls" showInteractive={false} />
-          <MiniMap
-            className="twv-minimap"
-            pannable
-            zoomable
-            nodeColor={(n) => kindOf((n.data as WorkflowNodeMiniData)?.node?.kind).color}
-            maskColor="rgba(0,0,0,0.7)"
-          />
-        </ReactFlow>
+      <div className="twv-main-col">
+        {workflow.note !== undefined && workflow.note !== '' && (
+          <div className="twv-notice" role="note">
+            {workflow.note}
+          </div>
+        )}
+        <div className="twv-canvas-wrap" style={containerStyle}>
+          <ReactFlow<WorkflowFlowNode>
+            nodes={nodes}
+            edges={edges}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onNodeClick={handleNodeClick}
+            onEdgeClick={handleEdgeClick}
+            nodeTypes={nodeTypes}
+            fitView
+            fitViewOptions={{ padding: 0.2 }}
+            minZoom={0.1}
+            maxZoom={2.5}
+            nodesConnectable={false}
+            proOptions={{ hideAttribution: true }}
+          >
+            <Background color="#27272a" gap={20} variant={BackgroundVariant.Dots} />
+            <Controls className="twv-controls" showInteractive={false} />
+            <MiniMap
+              className="twv-minimap"
+              pannable
+              zoomable
+              nodeColor={(n) => kindOf((n.data as WorkflowNodeMiniData)?.node?.kind).color}
+              maskColor="rgba(0,0,0,0.7)"
+            />
+          </ReactFlow>
 
-        {/* Legend */}
-        <div className="twv-legend" aria-label="Node kinds">
-          {KIND_ORDER.filter((k) => kindsPresent.has(k)).map((k) => (
-            <span key={k} className="twv-legend-item">
-              <span className="twv-legend-dot" style={{ background: KIND_DESCRIPTORS[k].color }} />
-              {KIND_DESCRIPTORS[k].label}
-            </span>
-          ))}
+          {/* Legend */}
+          <div className="twv-legend" aria-label="Node kinds">
+            {KIND_ORDER.filter((k) => kindsPresent.has(k)).map((k) => (
+              <span key={k} className="twv-legend-item">
+                <span className="twv-legend-dot" style={{ background: KIND_DESCRIPTORS[k].color }} />
+                {KIND_DESCRIPTORS[k].label}
+              </span>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -223,10 +281,11 @@ function InnerViewer({
           source={selectedEdgeInfo.source}
           target={selectedEdgeInfo.target}
           trigger={selectedEdgeInfo.trigger}
-          triggers={selectedEdgeInfo.triggers}
+          routes={selectedEdgeInfo.routes}
           color="#71717a"
           onClose={handleCloseEdgePopup}
           onGoToStep={handleGoToStepFromEdge}
+          returnFocusTo={edgeTriggerRef.current}
         />
       )}
     </div>

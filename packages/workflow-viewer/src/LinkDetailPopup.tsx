@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { GroupedRoute } from './types';
+import { useModalFocus } from './useModalFocus';
 
 export interface LinkDetailPopupProps {
   /** Source step of the transition. */
@@ -7,36 +9,36 @@ export interface LinkDetailPopupProps {
   target: { id: string; name: string };
   /** The trigger / branch condition, when the edge is conditional. */
   trigger?: string | undefined;
-  /** Full list of triggers when multiple parallel routes share `(source, target)`. */
-  triggers?: readonly string[] | undefined;
+  /** Every individual route record when multiple parallel routes share `(source, target)`. */
+  routes?: readonly GroupedRoute[] | undefined;
   /** Rail colour, for the header dot (matches the line on the map). */
   color: string;
   /** Dismiss the panel (X, backdrop, or Esc). */
   onClose: () => void;
   /** Open a step's own detail panel (replaces this link panel). */
   onGoToStep: (stepId: string) => void;
+  /** Trigger element to restore keyboard focus to when closing the popup. */
+  returnFocusTo?: Element | null | undefined;
 }
 
 /**
  * Floating detail panel for a TRANSITION (a rail/link between two steps) — the
  * edge counterpart to {@link StationDetailPopup}. It names the source step and
- * the target step (each tappable to open that step's own details) and the
- * trigger condition. Clicking a rail opens THIS panel; it does not jump
- * straight to the target step.
- *
- * Mirrors the station popup chrome (responsive full-screen / modal, Esc +
- * backdrop dismiss, body-scroll lock) so the two feel like one system.
+ * the target step (each tappable to open that step's own details) and lists
+ * every route between them.
  */
 export function LinkDetailPopup({
   source,
   target,
   trigger,
-  triggers,
+  routes,
   color,
   onClose,
   onGoToStep,
+  returnFocusTo,
 }: LinkDetailPopupProps) {
   const [variant, setVariant] = useState<'fullscreen' | 'modal'>('modal');
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -47,18 +49,14 @@ export function LinkDetailPopup({
     return () => mq.removeEventListener('change', apply);
   }, []);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [onClose]);
+  const { skipReturnFocus } = useModalFocus(dialogRef, onClose, returnFocusTo);
+
+  const isMulti = routes !== undefined && routes.length > 1;
+
+  const handleGoToStep = (stepId: string) => {
+    skipReturnFocus();
+    onGoToStep(stepId);
+  };
 
   return (
     <div
@@ -69,10 +67,12 @@ export function LinkDetailPopup({
       }}
     >
       <div
+        ref={dialogRef}
         className="twv-popup"
         data-variant={variant}
         role="dialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-label={`Transition from ${source.name} to ${target.name}`}
       >
         <div className="twv-popup-header">
@@ -85,7 +85,11 @@ export function LinkDetailPopup({
             <div className="twv-popup-title-text">
               <div className="twv-panel-name">Transition</div>
               <code className="twv-panel-class">
-                {trigger ? `when: ${trigger}` : 'unconditional'}
+                {isMulti
+                  ? `${routes.length} routes`
+                  : trigger !== undefined && trigger !== ''
+                    ? `when: ${trigger}`
+                    : 'unconditional'}
               </code>
             </div>
           </div>
@@ -107,7 +111,7 @@ export function LinkDetailPopup({
             <button
               type="button"
               className="twv-link-step"
-              onClick={() => onGoToStep(source.id)}
+              onClick={() => handleGoToStep(source.id)}
               title={`Open ${source.name}`}
             >
               <span className="twv-link-step-role">From</span>
@@ -117,7 +121,7 @@ export function LinkDetailPopup({
             <button
               type="button"
               className="twv-link-step"
-              onClick={() => onGoToStep(target.id)}
+              onClick={() => handleGoToStep(target.id)}
               title={`Open ${target.name}`}
             >
               <span className="twv-link-step-role">To</span>
@@ -127,12 +131,16 @@ export function LinkDetailPopup({
 
           <section className="twv-section">
             <h4 className="twv-section-title">
-              {triggers !== undefined && triggers.length > 1 ? `Routes (${triggers.length})` : 'Trigger'}
+              {isMulti ? `Routes (${routes.length})` : 'Trigger'}
             </h4>
-            {triggers !== undefined && triggers.length > 1 ? (
+            {isMulti ? (
               <ul className="twv-interactions">
-                {triggers.map((item) => (
-                  <li key={item}>{item}</li>
+                {routes.map((route) => (
+                  <li key={route.index}>
+                    {route.label !== undefined && route.label !== ''
+                      ? route.label
+                      : 'Unconditional'}
+                  </li>
                 ))}
               </ul>
             ) : (
