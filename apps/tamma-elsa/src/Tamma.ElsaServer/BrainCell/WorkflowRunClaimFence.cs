@@ -217,6 +217,11 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
     public bool Contains(string instanceId) => _entries.ContainsKey(instanceId);
     public bool HasStoredInput(string instanceId) => _entries.TryGetValue(instanceId, out var e) && e.ClaimedInputJson is not null;
 
+    internal void RemoveClaimsForTesting(IEnumerable<string> instanceIds)
+    {
+        foreach (var id in instanceIds) _entries.TryRemove(id, out _);
+    }
+
     public Task EnsureSchemaAsync(CancellationToken ct = default) => Task.CompletedTask;
 
     public async Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
@@ -326,20 +331,6 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
                 pruned++;
         }
         return pruned;
-    }
-
-    internal void BumpAndClearForDelete(IEnumerable<string> instanceIds)
-    {
-        var now = _time.GetUtcNow();
-        foreach (var id in instanceIds)
-        {
-            while (_entries.TryGetValue(id, out var current))
-            {
-                var next = new Entry(current.Generation + 1, null, null, now);
-                if (_entries.TryUpdate(id, next, current))
-                    break;
-            }
-        }
     }
 }
 
@@ -1062,8 +1053,7 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
         if (result.HasResult || eventData.Context is not { } db) return result;
         if (_ownedTransactions.TryGetValue(db, out _)) return result;
         var leases = WorkflowRunClaimContext.CurrentLeases;
-        var seatLease = SeatWriteContext.Current;
-        if ((leases.Count == 0 && seatLease is null) || !db.ChangeTracker.HasChanges()) return result;
+        if (leases.Count == 0 || !db.ChangeTracker.HasChanges()) return result;
 
         Dictionary<string, string[]>? liveBookmarksByInstance = null;
         foreach (var entry in db.ChangeTracker.Entries<WorkflowInstance>())
@@ -1095,16 +1085,8 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
         try
         {
             var tx = (db.Database.CurrentTransaction ?? owned)!.GetDbTransaction();
-            if (leases.Count > 0)
-            {
-                await PostgresRunClaimFence.VerifyInTransactionAsync(tx.Connection!, tx, leases, cancellationToken, liveBookmarksByInstance)
-                    .ConfigureAwait(false);
-            }
-            if (seatLease is not null)
-            {
-                await seatLease.Store.VerifySeatWriteInTransactionAsync(tx.Connection, tx, seatLease, cancellationToken)
-                    .ConfigureAwait(false);
-            }
+            await PostgresRunClaimFence.VerifyInTransactionAsync(tx.Connection!, tx, leases, cancellationToken, liveBookmarksByInstance)
+                .ConfigureAwait(false);
         }
         catch
         {
@@ -1154,6 +1136,19 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
 
     public override void SaveChangesFailed(DbContextErrorEventData eventData)
         => SaveChangesFailedAsync(eventData, CancellationToken.None).GetAwaiter().GetResult();
+
+    public override async Task SaveChangesCanceledAsync(
+        DbContextEventData eventData, CancellationToken cancellationToken = default)
+    {
+        if (eventData.Context is { } db && _ownedTransactions.TryGetValue(db, out var owned) && _ownedTransactions.Remove(db))
+        {
+            try { await owned.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            await owned.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    public override void SaveChangesCanceled(DbContextEventData eventData)
+        => SaveChangesCanceledAsync(eventData, CancellationToken.None).GetAwaiter().GetResult();
 }
 
 /// <summary>
@@ -1173,8 +1168,7 @@ public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
         // Never re-execute an already-suppressed command or its second run overwrites rows-affected with 0.
         if (result.HasResult) return result;
         var leases = WorkflowRunClaimContext.CurrentLeases;
-        var seatLease = SeatWriteContext.Current;
-        if ((leases.Count == 0 && seatLease is null) || !IsFencedMutation(command.CommandText)) return result;
+        if (leases.Count == 0 || !IsFencedMutation(command.CommandText)) return result;
 
         var conn = command.Connection!;
         if (conn.State != ConnectionState.Open)
@@ -1184,13 +1178,9 @@ public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
 
         if (command.Transaction is not null)
         {
-            if (leases.Count > 0)
-                await PostgresRunClaimFence.VerifyInTransactionAsync(conn, command.Transaction, leases, cancellationToken)
-                    .ConfigureAwait(false);
-            if (seatLease is not null)
-                await seatLease.Store.VerifySeatWriteInTransactionAsync(conn, command.Transaction, seatLease, cancellationToken)
-                    .ConfigureAwait(false);
-            if (!isInstanceDelete || leases.Count == 0)
+            await PostgresRunClaimFence.VerifyInTransactionAsync(conn, command.Transaction, leases, cancellationToken)
+                .ConfigureAwait(false);
+            if (!isInstanceDelete)
                 return result;
 
             var existingTxRows = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -1203,15 +1193,11 @@ public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
         await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (leases.Count > 0)
-                await PostgresRunClaimFence.VerifyInTransactionAsync(conn, tx, leases, cancellationToken)
-                    .ConfigureAwait(false);
-            if (seatLease is not null)
-                await seatLease.Store.VerifySeatWriteInTransactionAsync(conn, tx, seatLease, cancellationToken)
-                    .ConfigureAwait(false);
+            await PostgresRunClaimFence.VerifyInTransactionAsync(conn, tx, leases, cancellationToken)
+                .ConfigureAwait(false);
             command.Transaction = tx;
             var rows = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            if (isInstanceDelete && rows > 0 && leases.Count > 0)
+            if (isInstanceDelete && rows > 0)
                 await PostgresRunClaimFence.ClearClaimsForDeletedInstancesAsync(conn, tx, leases, cancellationToken)
                     .ConfigureAwait(false);
             await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -1237,34 +1223,14 @@ public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
         DbCommand command, CommandEventData eventData, InterceptionResult<int> result)
         => NonQueryExecutingAsync(command, eventData, result, CancellationToken.None).AsTask().GetAwaiter().GetResult();
 
-    public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-        DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
-    {
-        if (result.HasResult) return result;
-        var seatLease = SeatWriteContext.Current;
-        if (seatLease is null || command.Transaction is null || !IsFencedMutation(command.CommandText))
-            return result;
-
-        await seatLease.Store.VerifySeatWriteInTransactionAsync(
-            command.Connection, command.Transaction, seatLease, cancellationToken).ConfigureAwait(false);
-        return result;
-    }
-
-    public override InterceptionResult<DbDataReader> ReaderExecuting(
-        DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
-        => ReaderExecutingAsync(command, eventData, result, CancellationToken.None).AsTask().GetAwaiter().GetResult();
-
     private static bool IsFencedMutation(string? sql)
     {
         if (string.IsNullOrWhiteSpace(sql)) return false;
         var span = sql.AsSpan().TrimStart();
         if (!(span.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase)
               || span.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
-              || span.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)
-              || span.StartsWith("MERGE", StringComparison.OrdinalIgnoreCase)))
+              || span.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)))
             return false;
-        return !sql.Contains(PostgresRunClaimFence.TableName, StringComparison.OrdinalIgnoreCase)
-            && !sql.Contains(PostgresSeatErasureStore.ErasuresTableName, StringComparison.OrdinalIgnoreCase)
-            && !sql.Contains(PostgresSeatErasureStore.OwnersTableName, StringComparison.OrdinalIgnoreCase);
+        return !sql.Contains(PostgresRunClaimFence.TableName, StringComparison.OrdinalIgnoreCase);
     }
 }

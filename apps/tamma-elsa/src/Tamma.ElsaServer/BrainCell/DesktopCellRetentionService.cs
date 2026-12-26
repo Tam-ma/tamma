@@ -521,7 +521,7 @@ public sealed class DesktopCellRetentionService(
             if (seatStore is not null)
             {
                 return await seatStore.DeleteInstancesByIdsAsync(
-                    ids, bumpClaims: false, deleteOwnerRows: true, effectiveCt, sp).ConfigureAwait(false);
+                    ids, deleteClaimRows: false, deleteOwnerRows: true, effectiveCt, sp).ConfigureAwait(false);
             }
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
@@ -534,6 +534,10 @@ public sealed class DesktopCellRetentionService(
                         await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
             }
             return deleted;
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+        {
+            return 0;
         }
         catch (TimeoutException)
         {

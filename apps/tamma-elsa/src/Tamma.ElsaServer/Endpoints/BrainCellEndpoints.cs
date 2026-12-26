@@ -100,12 +100,17 @@ public static class BrainCellEndpoints
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<BrainCellRequestVerifier>();
         services.AddSingleton<BrainCellInstanceLocks>();
-        services.TryAddSingleton<SeatErasureMetrics>();
         services.AddScoped<BrainCellAuthFilter>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        services.AddScoped<BrainCellSeatEraser>();
-        if (options.Enabled) services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration));
-        else services.AddBrainFlowState(new BrainFlowStoreOptions());
+        if (options.Enabled)
+        {
+            services.AddScoped<BrainCellSeatEraser>();
+            services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration));
+        }
+        else
+        {
+            services.AddBrainFlowState(new BrainFlowStoreOptions());
+        }
         return options;
     }
 
@@ -167,9 +172,21 @@ public static class BrainCellEndpoints
     /// 503 with a <c>reason</c> until the definitions are seeded and the cell has a flow set.
     /// <c>flows.seq</c> is the number of the set it runs.
     /// </summary>
-    public static IResult Health(BrainCellOptions options, BrainFlowStoreState flows, Tamma.ElsaServer.WorkflowSeedReadiness seeding)
+    public static IResult Health(
+        BrainCellOptions options,
+        BrainFlowStoreState flows,
+        Tamma.ElsaServer.WorkflowSeedReadiness seeding,
+        ISeatErasureStore? seatErasureStore = null)
     {
-        var reason = seeding.IsReady ? flows.Unavailable : seeding.HasFailed ? (seeding.FailureReason ?? "seeding_failed") : "seeding";
+        var reason = seeding.IsReady
+            ? (options.Enabled && seatErasureStore is { IsReady: false }
+                ? (seatErasureStore.FailureReason ?? "seat_erasure_unready")
+                : options.Enabled && seatErasureStore is { TriggersHealthy: false }
+                    ? (seatErasureStore.FailureReason ?? "seat_erasure_triggers_unhealthy")
+                    : flows.Unavailable)
+            : seeding.HasFailed
+                ? (seeding.FailureReason ?? "seeding_failed")
+                : "seeding";
         var body = new Dictionary<string, object?>
         {
             ["ready"] = reason is null,

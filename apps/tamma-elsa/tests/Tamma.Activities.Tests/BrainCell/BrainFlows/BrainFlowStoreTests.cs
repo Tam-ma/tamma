@@ -903,6 +903,8 @@ public class BrainFlowStoreTests
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1", Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
         });
         services.AddSingleton<BrainCellInstanceLocks>();
+        Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
+            .TryAddSingleton<ISeatErasureStore, InMemorySeatErasureStore>(services);
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddSingleton(new Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>());
         services.AddSingleton<IBrainFlowObjectStore>(_store);

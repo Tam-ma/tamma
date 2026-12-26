@@ -724,11 +724,12 @@ var healthChecks = builder.Services.AddHealthChecks()
                 runClaimFence.FailureReason ?? "Claim fence schema is not initialized."));
 if (brainCell.Enabled)
 {
-    healthChecks.AddCheck("seat-erasure", () =>
+    healthChecks.AddAsyncCheck("seat-erasure", async ct =>
         seatErasureStore is { IsReady: true }
+        && await seatErasureStore.VerifyTriggersEnabledAsync(ct).ConfigureAwait(false)
             ? Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy()
             : Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(
-                seatErasureStore?.FailureReason ?? "Seat erasure schema is not initialized."));
+                seatErasureStore?.FailureReason ?? "Seat erasure schema or triggers are not ready."));
 }
 
 // Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)

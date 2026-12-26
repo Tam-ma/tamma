@@ -143,7 +143,10 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
             var effectiveTimeout = timeout < TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan
                 ? TimeSpan.Zero
                 : timeout;
-            using var timeoutCts = effectiveTimeout == Timeout.InfiniteTimeSpan
+            // A zero timeout still makes one real nonblocking attempt (pg_try_advisory_lock)
+            // rather than pre-canceling before opening the connection.
+            var singleTry = effectiveTimeout == TimeSpan.Zero;
+            using var timeoutCts = effectiveTimeout == Timeout.InfiniteTimeSpan || singleTry
                 ? null
                 : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             if (timeoutCts is not null)
@@ -168,7 +171,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
                             return new PostgresAdvisoryHandle(conn, _key, connectionString);
                     }
 
-                    if (DateTime.UtcNow >= deadline)
+                    if (singleTry || DateTime.UtcNow >= deadline)
                     {
                         await conn.DisposeAsync().ConfigureAwait(false);
                         return null;
