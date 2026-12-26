@@ -1928,9 +1928,11 @@ public static partial class DesktopCodingPolicy
     private static DesktopCodingState AfterRootCause(DesktopCodingState s, string? cause, string by)
     {
         var person = by == DesktopLoopSettle.ByPerson;
-        if (!person && (cause is null || cause == s.AutomaticRootCause))
+        if (!person && (cause is null || cause == s.AutomaticRootCause || DesktopLoopSettle.IsDirectionDocument(cause)))
             return NeedsDebugWait(s with { EmptyDebugAnswers = s.EmptyDebugAnswers + 1 },
-                cause is null ? "A retry needs the root cause as its answer. " : "That root cause was tried already. ");
+                cause is null ? "A retry needs the root cause as its answer. "
+                : DesktopLoopSettle.IsDirectionDocument(cause) ? "A direction document is not a root cause. "
+                : "That root cause was tried already. ");
         return RetryGreenWithRootCause(
             s with { EmptyDebugAnswers = 0, AutomaticRootCause = person ? null : cause },
             cause is null ? DesktopLoopSettle.PersonsWordsAreLocal : "Root cause: " + cause, cause is null ? null : by);

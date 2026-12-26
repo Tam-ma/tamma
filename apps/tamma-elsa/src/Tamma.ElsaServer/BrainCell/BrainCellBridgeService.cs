@@ -1214,6 +1214,21 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     options?.Any(o => o.Orchestrator && string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)) == true))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
 
+            // Closed form for automatic directions in a stuck review loop (coding, cycle, debug):
+            // non-empty automatic text other than "direction document sha256:<64 lowercase hex>" gets 400 before anything changes.
+            var isLoopDirectionWait = !isCatalog && DesktopLoopSettle.IsLoopDirectionWait(workflowId, directive)
+                && choice == DesktopLoopSettle.ChoiceRetry;
+            if (isLoopDirectionWait && request.AnsweredBy != AnsweredBy.User
+                && !string.IsNullOrWhiteSpace(request.Answer)
+                && !DesktopLoopSettle.IsDirectionDocument(request.Answer))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_direction_answer");
+            // A direction document hash is never taken as a root cause for needs_debug.
+            if (!isCatalog && workflowId == DesktopCodingPolicy.WorkflowId
+                && directive.WaitReasonCode == "needs_debug" && choice == DesktopLoopSettle.ChoiceRetry
+                && request.AnsweredBy != AnsweredBy.User
+                && DesktopLoopSettle.IsDirectionDocument(request.Answer))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_root_cause_answer");
+
             var input = new Dictionary<string, object>
             {
                 [DesktopStepMailbox.InputHumanWaitId] = request.WaitId!,
@@ -1222,9 +1237,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // Left out when the client did not say: nobody downstream may take that for the person.
             if (request.ReasonCode is not null || request.AnsweredBy is not null)
                 input[DesktopStepMailbox.InputHumanAnsweredBy] = request.ReasonCode is null && request.AnsweredBy == AnsweredBy.User ? "user" : "auto";
+            // A validated direction document hash becomes Tamma's local-direction sentence so the salted hash never enters state, briefs, events, logs, or Said.
+            if (isLoopDirectionWait && DesktopLoopSettle.IsDirectionDocument(request.Answer))
+                input[DesktopStepMailbox.InputHumanAnswer] = DesktopLoopSettle.DirectionIsLocal;
             // Triage, requirements, debug, catalog declarative flows, and waits with answer_stays_local
             // keep free-text answers on the computer; the cell keeps only the choice.
-            if (directive.StageId != DesktopCyclePolicy.Accept && request.Answer is not null
+            else if (directive.StageId != DesktopCyclePolicy.Accept && request.Answer is not null
                 && !directive.AnswerStaysLocal && !(workflowId is not null && RequestOnDeviceRoots.Contains(workflowId))
                 && !isCatalog)
                 input[DesktopStepMailbox.InputHumanAnswer] = request.Answer;

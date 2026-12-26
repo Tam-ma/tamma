@@ -46,8 +46,61 @@ public static class DesktopLoopSettle
     public const string PersonsWordsAreLocal =
         "Go on. If the person wrote something about it in the thread on this computer, follow that; otherwise try another way than before";
 
-    /// <summary>A direction whose words stay on the computer (<c>desktop-debug</c>).</summary>
+    /// <summary>A direction whose words stay on the computer.</summary>
     public const string DirectionIsLocal = "Follow the answer given for this in the thread on this computer";
+
+    /// <summary>Closed wire prefix for a salted direction-document reference (<c>direction document sha256:&lt;64 lowercase hex&gt;</c>).</summary>
+    public const string DirectionDocumentPrefix = "direction document sha256:";
+
+    /// <summary>
+    /// True ONLY for the exact closed form <c>direction document sha256:&lt;64 lowercase hex&gt;</c>
+    /// (no extra whitespace, no uppercase hex, no trailing text).
+    /// </summary>
+    public static bool IsDirectionDocument(string? answer)
+    {
+        if (answer is null || answer.Length != DirectionDocumentPrefix.Length + 64)
+            return false;
+        if (!answer.StartsWith(DirectionDocumentPrefix, StringComparison.Ordinal))
+            return false;
+        for (var i = DirectionDocumentPrefix.Length; i < answer.Length; i++)
+        {
+            var c = answer[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// True when <paramref name="directive"/> is a stuck (or capped) review loop's settle wait
+    /// in <c>desktop-coding</c>, <c>desktop-issue-cycle</c>, or <c>desktop-debug</c>.
+    /// </summary>
+    public static bool IsLoopDirectionWait(string? workflowId, DesktopStepDirective directive)
+        => workflowId is DesktopCodingPolicy.WorkflowId
+            or DesktopCyclePolicy.RootWorkflowId
+            or DesktopCyclePolicy.ChildWorkflowId
+            or DesktopDebugPolicy.WorkflowId
+           && directive.StageId == DesktopReviewSettle.OrchestratorStage
+           && directive.WaitReasonCode is DesktopReviewProgress.StuckReason
+               or DesktopReviewProgress.RoundCapReason
+               or DesktopReviewSettle.ReasonApproval;
+
+    /// <summary>
+    /// Shared direction resolver for <see cref="ChoiceRetry"/> in a stuck review loop across coding, cycle, and debug.
+    /// Exact <c>direction document sha256:&lt;64 lowercase hex&gt;</c> maps to <see cref="DirectionIsLocal"/> without keeping the hash.
+    /// Non-empty automatic answers in any other form are rejected (<c>Invalid = true</c>); empty automatic answers return <c>(null, false)</c>.
+    /// Person answers keep their existing free-text / local-words behaviour.
+    /// </summary>
+    public static (string? Direction, bool Invalid) ResolveDirectionAnswer(string? answer, string by)
+    {
+        if (string.IsNullOrWhiteSpace(answer))
+            return (null, false);
+        if (IsDirectionDocument(answer) || string.Equals(answer, DirectionIsLocal, StringComparison.Ordinal))
+            return (DirectionIsLocal, false);
+        if (by != ByPerson)
+            return (null, true);
+        return (DesktopReviewSettle.Text(answer), false);
+    }
 
     /// <summary>What the author said, for the later briefs; null when the direction is Tamma's own sentence.</summary>
     public static string? SaidIn(LoopAnswer.Continue c) => IsTammasSentence(c.Direction) ? null : c.Direction;
@@ -159,12 +212,17 @@ public static class DesktopLoopSettle
                     _ => new LoopAnswer.AskAgain(updated with { Decision = DesktopReviewSettle.Person }, string.Empty),
                 };
             }
-            case ChoiceRetry when DesktopReviewSettle.Text(answer) is { } direction:
-                return new LoopAnswer.Continue(settle, direction, Replan: false, by);
-            case ChoiceRetry when by == ByPerson:
-                return new LoopAnswer.Continue(settle, PersonsWordsAreLocal, Replan: false, by);
             case ChoiceRetry:
+            {
+                var (direction, invalid) = ResolveDirectionAnswer(answer, by);
+                if (direction is not null)
+                    return new LoopAnswer.Continue(settle, direction, Replan: false, by);
+                if (by == ByPerson)
+                    return new LoopAnswer.Continue(settle, PersonsWordsAreLocal, Replan: false, by);
+                if (invalid)
+                    return new LoopAnswer.AskAgain(settle, "An automatic direction must use the direction document hash form. ");
                 return new LoopAnswer.AskAgain(settle with { EmptyAnswers = settle.EmptyAnswers + 1 }, "A direction needs text: write it as the answer. ");
+            }
             case ChoiceKnownIssue or ChoiceKnownIssueFixNext or ChoiceTechDebt or ChoiceTechDebtFixNext:
                 return new LoopAnswer.Defer(settle,
                     c.StartsWith(DesktopFindingRisk.TechDebt, StringComparison.Ordinal) ? DesktopFindingRisk.TechDebt : DesktopFindingRisk.KnownIssue,
