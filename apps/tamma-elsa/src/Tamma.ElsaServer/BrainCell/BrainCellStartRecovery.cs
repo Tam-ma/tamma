@@ -476,11 +476,11 @@ public static class TammaMigrateOnlyRunner
 
         // 1. Require ALL three production EF Core factories; a missing factory is a hard error.
         var appliedByContext = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
-        appliedByContext[nameof(ManagementElsaDbContext)] = await MigrateRequiredAsync(
+        appliedByContext[nameof(ManagementElsaDbContext)] = await MigrateRequiredAsync<ManagementElsaDbContext>(
             services, migrator, ExpectedManagementMigrations, logger, ct).ConfigureAwait(false);
-        appliedByContext[nameof(RuntimeElsaDbContext)] = await MigrateRequiredAsync(
+        appliedByContext[nameof(RuntimeElsaDbContext)] = await MigrateRequiredAsync<RuntimeElsaDbContext>(
             services, migrator, ExpectedRuntimeMigrations, logger, ct).ConfigureAwait(false);
-        appliedByContext[nameof(AgentsDbContext)] = await MigrateRequiredAsync(
+        appliedByContext[nameof(AgentsDbContext)] = await MigrateRequiredAsync<AgentsDbContext>(
             services, migrator, ExpectedAgentsMigrations, logger, ct).ConfigureAwait(false);
 
         // 2. Populate in-memory activity descriptors only (no triggers, no scheduling, no recovery).
