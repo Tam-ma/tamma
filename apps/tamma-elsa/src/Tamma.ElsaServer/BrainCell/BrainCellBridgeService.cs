@@ -1104,6 +1104,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return (null, (409, "stale_bookmark"));
         if (!string.Equals(directive.StageId, request.StageId, StringComparison.Ordinal))
             return (null, (409, "stage_mismatch"));
+        if (!DesktopChecksAbsent.IsValid(request.Receipt.ChecksAbsent))
+            return (null, (400, DesktopChecksAbsent.InvalidErrorCode));
         // Every workflow but a catalog flow would keep it as it is, so it must be a closed code, where it means something.
         if (request.Receipt.ReasonCode is { } reasonCode
             && !((CatalogFillReasons.IsKnown(reasonCode) || reasonCode == CatalogFlowPolicy.ReasonPromptInvalid) && IsCatalogRun(state))
@@ -1687,6 +1689,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<EvaluateResponse>.Fail(400, "receipt_required");
         if (!BrainCellValidation.IsValidAutonomyDial(request.Receipt?.AutonomyDial))
             return BrainCellResult<EvaluateResponse>.Fail(400, "invalid_autonomy_dial");
+        if (!DesktopChecksAbsent.IsValid(request.Receipt?.ChecksAbsent))
+            return BrainCellResult<EvaluateResponse>.Fail(400, DesktopChecksAbsent.InvalidErrorCode);
         if (request.Issue is not null && !IsValidIssue(request.Issue))
             return BrainCellResult<EvaluateResponse>.Fail(400, "invalid_issue");
 

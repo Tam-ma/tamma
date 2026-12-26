@@ -27,7 +27,7 @@ public class DesktopReceiptFlagsTests
     // ── which flags each stage asks for ─────────────────────────────────
 
     [Test]
-    public void Verify_AsksForTestsAndLint() => FlagsFor(DesktopCyclePolicy.Verify).Should().Equal(W.FlagTestsPassed, W.FlagLintPassed);
+    public void Verify_AsksForTestsAndLint() => FlagsFor(DesktopCyclePolicy.Verify).Should().Equal(W.FlagTestsPassed, W.RequireLintPassedOrAbsent);
 
     [Test]
     public void Review_AsksForApproval() => FlagsFor(DesktopCyclePolicy.Review).Should().Equal(W.FlagReviewApproved);
@@ -71,8 +71,8 @@ public class DesktopReceiptFlagsTests
     public void TheIssueCycleRoots_RequireLintPassed(string root)
     {
         var flags = W.RequiredFlagsFor(DesktopCyclePolicy.StepJsonFor(CycleAt(DesktopCyclePolicy.Verify)), root);
-        flags.Should().Equal(W.FlagTestsPassed, W.FlagLintPassed);
-        W.OutcomeForReceipt(CodingNoLinter, flags).Should().Be(W.OutcomeFailed, "their client verify gate always sends lint_passed");
+        flags.Should().Equal(W.FlagTestsPassed, W.RequireLintPassedOrAbsent);
+        W.OutcomeForReceipt(CodingNoLinter, flags).Should().Be(W.OutcomeFailed, "their client verify gate does not accept coding.checks n/a");
     }
 
     [Test]

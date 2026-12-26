@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 27;
+    public const int ApiVersion = 28;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -242,6 +242,9 @@ public static class BrainEngine
     /// <summary>The person can want a change first at the approval of a commit, push, pull request or merge, and a subtask asks for its own (<c>ApprovalChanges</c>).</summary>
     public const string RuleApprovalChanges = "desktop cycles request_changes";
 
+    /// <summary>A verify step announces <c>accepts_checks_absent</c> and accepts <c>checks_absent</c> for checks a project does not define.</summary>
+    public const string RuleChecksAbsent = "verify checks_absent";
+
     /// <summary>
     /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
     /// a version of the flow that counts on the rule declares the engine.
@@ -258,6 +261,7 @@ public static class BrainEngine
         [RuleInstallRequested] = 23,
         [RuleVouchedTools] = 23,
         [RuleApprovalChanges] = 26,
+        [RuleChecksAbsent] = 28,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>

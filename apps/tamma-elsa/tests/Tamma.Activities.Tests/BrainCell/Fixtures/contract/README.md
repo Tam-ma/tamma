@@ -1,8 +1,8 @@
 # Shared brain protocol contract
 
 `brain-protocol-contract.v1.json` is copied from
-[tamma-brain](https://github.com/Tam-ma/tamma-brain/blob/2f8f09cb06b5e1f3d9df35f977cd7bdc2e590529/schemas/contract/brain-protocol-contract.v1.json)
-at commit `2f8f09c` (tamma-brain #143), unchanged. It lists what a cell may send the gateway and the gateway passes to the
+[tamma-brain](https://github.com/Tam-ma/tamma-brain/blob/9721c257c8ce0be33792776494a0cc586314fe34/schemas/contract/brain-protocol-contract.v1.json)
+at commit `9721c25`, unchanged. It lists what a cell may send the gateway and the gateway passes to the
 client unchanged, and the receipts and answers that come back. The gateway, Elsa and Desktop each check it in their own CI.
 
 A `read_only` step's `allowed_tools` has only `read`, `grep`, `glob`, `bash`, `git_read`, `forge_read` and `tracker_read`.
@@ -50,3 +50,8 @@ The engine 26 examples are about "Change something first": `rework` on a step, t
 `action_approval`, and `changed: false` on the receipt of a step that did the work again. A next-step, a respond and a continue
 say `approval_changes`, which has no example: it never reaches a client. The gateway holds back a step with `rework` and such an
 approval from a client without `approval_changes`.
+
+The engine 28 examples are `accepts_checks_absent` on a step (`["build", "lint", "typecheck"]`) and `checks_absent` on a receipt
+(`["lint"]`) for a check the project does not define. A check that is defined but whose command is missing or cannot run is failed,
+or a missing tool; it is not absent. The gateway passes both on unchanged and refuses any other value in `checks_absent` (`tests`
+included) with `400 invalid_checks_absent`.

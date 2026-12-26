@@ -244,6 +244,10 @@ public sealed record DesktopCycleState
     /// <summary>Deferrals carried up from finished child runs (the cell's record, read at fan-in).</summary>
     public IReadOnlyList<DeferralResult> ChildDeferrals { get; init; } = Array.Empty<DeferralResult>();
 
+    /// <summary>Closed check names (<c>build</c>, <c>lint</c>, <c>typecheck</c>) that the last verify step reported absent on this project. Never stored as passed; replaced by a later verify.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? ChecksAbsent { get; init; }
+
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
 
@@ -563,6 +567,10 @@ public static class DesktopCyclePolicy
     public static string? StepJsonFor(DesktopCycleState s)
         => s.IsTerminal || s.PendingWait is not null || IsFanOutStage(s) ? null : BrainCellWire.Serialize(StepFor(s));
 
+    /// <summary>Checks that the verify stage accepts as absent on projects that do not define them.</summary>
+    public static readonly IReadOnlyList<string> VerifyAcceptsChecksAbsent =
+        new[] { DesktopChecksAbsent.Build, DesktopChecksAbsent.Lint };
+
     public static InternalStep StepFor(DesktopCycleState s)
     {
         if (s.Stage == FileIssue && s.Filing is { } filing) return DesktopFileIssue.StepFor(filing);
@@ -664,6 +672,7 @@ public static class DesktopCyclePolicy
             Brief = Brief(s, issue, goal, attempt),
             AcceptanceChecks = checks,
             ExactCalls = calls,
+            AcceptsChecksAbsent = s.Stage == Verify ? VerifyAcceptsChecksAbsent : null,
             Rework = s.Rework?.OnStep,
             // The flow definition's budget for this stage, when it sets one, is what the client is told.
             MaxRetries = s.StageRetries is { } budgets && budgets.TryGetValue(s.Stage, out var budget)
@@ -872,6 +881,9 @@ public static class DesktopCyclePolicy
                     DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
                     LocalDeliveryOnly = nextStage == Merge ? false : s.LocalDeliveryOnly,
                     Stage = nextStage,
+                    ChecksAbsent = s.Stage == Verify
+                        ? DesktopChecksAbsent.ReadAcceptedFromReceipt(receiptJson, VerifyAcceptsChecksAbsent)
+                        : s.ChecksAbsent,
                     // Only the guard above lets a succeeded accept through, so this is a judged pass.
                     Acceptance = s.Stage == Accept ? AcceptanceJudged
                         : skipsAccept && !s.IsChild ? AcceptanceNotJudged
@@ -1948,6 +1960,8 @@ public static class DesktopCyclePolicy
         var sb = new StringBuilder();
         sb.Append("# ").Append(char.ToUpperInvariant(stage[0])).Append(stage[1..]).Append("\n\n");
         sb.Append(goal).Append("\n\n");
+        if (stage == Review && DesktopChecksAbsent.ReviewNote(s.ChecksAbsent) is { } absentNote)
+            sb.Append(absentNote).Append("\n\n");
         if (!string.IsNullOrWhiteSpace(approvedActionKey))
             sb.Append("Approval granted for action `").Append(approvedActionKey).Append("`. Proceed with execution.\n\n");
         sb.Append("## Issue\n\n**").Append(Truncate(issue.Title, 256)).Append("**\n\n");

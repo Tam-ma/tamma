@@ -472,6 +472,89 @@ public static class DesktopActionOutcomes
     public const string ReasonNothingToCommit = "git_action.nothing_to_commit";
 }
 
+/// <summary>
+/// Closed check names (<c>build</c>, <c>lint</c>, <c>typecheck</c>) that a step may announce in
+/// <c>accepts_checks_absent</c> and a receipt may report in <c>checks_absent</c> for a check
+/// the project does not define. A check that is defined but whose command is missing or cannot
+/// run is failed, or a missing tool; it is not absent.
+/// </summary>
+public static class DesktopChecksAbsent
+{
+    public const string Build = "build";
+    public const string Lint = "lint";
+    public const string Typecheck = "typecheck";
+    public const string InvalidErrorCode = "invalid_checks_absent";
+    public const int MaxItems = 16;
+
+    public static readonly IReadOnlyList<string> Allowed = new[] { Build, Lint, Typecheck };
+
+    public static bool IsAllowed(string? name) => name is Build or Lint or Typecheck;
+
+    public static bool IsValid(IReadOnlyList<string>? names)
+        => names is null || (names.Count <= MaxItems && names.All(IsAllowed));
+
+    /// <summary>Deduplicated allowed names in order, or null when empty.</summary>
+    public static List<string>? Normalize(IEnumerable<string>? names)
+    {
+        if (names is null) return null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>();
+        foreach (var name in names)
+        {
+            if (IsAllowed(name) && seen.Add(name))
+                result.Add(name);
+        }
+        return result.Count > 0 ? result : null;
+    }
+
+    /// <summary>The subset of <paramref name="checks"/> eligible for <c>accepts_checks_absent</c>, or null when empty.</summary>
+    public static List<string>? ForChecks(IEnumerable<string>? checks) => Normalize(checks);
+
+    /// <summary>Reads <c>checks_absent</c> from a receipt JSON, keeping only closed names accepted by the step.</summary>
+    public static List<string>? ReadAcceptedFromReceipt(string? receiptJson, IReadOnlyList<string>? accepted)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson) || accepted is not { Count: > 0 }) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("checks_absent", out var absent)
+                || absent.ValueKind != JsonValueKind.Array)
+                return null;
+            var acceptedSet = new HashSet<string>(accepted, StringComparer.Ordinal);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var result = new List<string>();
+            foreach (var entry in absent.EnumerateArray())
+            {
+                if (entry.ValueKind == JsonValueKind.String
+                    && entry.GetString() is { } name
+                    && IsAllowed(name)
+                    && acceptedSet.Contains(name)
+                    && seen.Add(name))
+                    result.Add(name);
+            }
+            return result.Count > 0 ? result : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>One plain sentence for a review brief naming the checks this project does not define; null when none.</summary>
+    public static string? ReviewNote(IReadOnlyList<string>? absent)
+    {
+        var list = Normalize(absent);
+        return list switch
+        {
+            null => null,
+            [var one] => $"This project has no {one} command.",
+            [var first, var second] => $"This project has no {first} or {second} command.",
+            _ => $"This project has no {string.Join(", ", list.Take(list.Count - 1))}, or {list[^1]} command.",
+        };
+    }
+}
+
 /// <summary>Canonical event kind codes for Desktop Brain runs.</summary>
 public static class DesktopRunEventKinds
 {
