@@ -147,37 +147,48 @@ public interface IRunClaimFence
         IWorkflowInstanceStore instances,
         CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (!fence.IsReady)
             throw new ListSnapshotUnavailableException("claim_fence_not_ready");
 
-        var all = (await instances.FindManyAsync(new WorkflowInstanceFilter(), ct).ConfigureAwait(false)).ToList();
-        var byId = new Dictionary<string, WorkflowInstance>(all.Count, StringComparer.Ordinal);
-        var unreadable = new List<UnreadableRowInfo>();
-        foreach (var inst in all)
+        try
         {
-            if (inst.Status == WorkflowStatus.Running
-                || (inst.Status == WorkflowStatus.Finished && inst.SubStatus == WorkflowSubStatus.Cancelled
-                    && (inst.WorkflowState is null
-                        || (!string.IsNullOrEmpty(inst.WorkflowState.Id) && !string.Equals(inst.WorkflowState.Id, inst.Id, StringComparison.Ordinal))
-                        || ElsaBrainCellBridgeService.IsHalfCancelled(inst.WorkflowState))))
+            var all = (await instances.FindManyAsync(new WorkflowInstanceFilter(), ct).ConfigureAwait(false)).ToList();
+            var byId = new Dictionary<string, WorkflowInstance>(all.Count, StringComparer.Ordinal);
+            var unreadable = new List<UnreadableRowInfo>();
+            var unreadableIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var inst in all)
             {
-                AddValidatedInstance(inst, byId, unreadable);
+                if (inst.Status == WorkflowStatus.Running
+                    || (inst.Status == WorkflowStatus.Finished && inst.SubStatus == WorkflowSubStatus.Cancelled
+                        && (inst.WorkflowState is null
+                            || (!string.IsNullOrEmpty(inst.WorkflowState.Id) && !string.Equals(inst.WorkflowState.Id, inst.Id, StringComparison.Ordinal))
+                            || ElsaBrainCellBridgeService.IsHalfCancelled(inst.WorkflowState))))
+                {
+                    AddValidatedInstance(inst, byId, unreadable, unreadableIds);
+                }
             }
-        }
 
-        var missingChildren = CollectMissingDirectiveChildIds(byId);
-        if (missingChildren.Count > 0)
+            var missingChildren = CollectMissingDirectiveChildIds(byId);
+            if (missingChildren.Count > 0)
+            {
+                var missingSet = missingChildren.ToHashSet(StringComparer.Ordinal);
+                foreach (var extra in all)
+                {
+                    if (missingSet.Contains(extra.Id))
+                        AddValidatedInstance(extra, byId, unreadable, unreadableIds);
+                }
+            }
+
+            var pending = await fence.FindPendingClaimIdsAsync(byId.Keys, ct).ConfigureAwait(false);
+            return new RunningInstanceSnapshot(byId, pending, unreadable);
+        }
+        catch (ListSnapshotUnavailableException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
         {
-            var missingSet = missingChildren.ToHashSet(StringComparer.Ordinal);
-            foreach (var extra in all)
-            {
-                if (missingSet.Contains(extra.Id))
-                    AddValidatedInstance(extra, byId, unreadable);
-            }
+            throw new ListSnapshotUnavailableException($"storage_error:{ex.GetType().Name}");
         }
-
-        var pending = await fence.FindPendingClaimIdsAsync(byId.Keys, ct).ConfigureAwait(false);
-        return new RunningInstanceSnapshot(byId, pending, unreadable);
     }
 
     internal static async Task<RunningInstanceSnapshot> ReadInstancesSnapshotByIdsFallbackAsync(
@@ -186,6 +197,7 @@ public interface IRunClaimFence
         IWorkflowInstanceStore instances,
         CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (!fence.IsReady)
             throw new ListSnapshotUnavailableException("claim_fence_not_ready");
         if (instanceIds.Count == 0)
@@ -194,42 +206,51 @@ public interface IRunClaimFence
                 ImmutableHashSet<string>.Empty,
                 Array.Empty<UnreadableRowInfo>());
 
-        var byId = new Dictionary<string, WorkflowInstance>(instanceIds.Count, StringComparer.Ordinal);
-        var unreadable = new List<UnreadableRowInfo>();
-        var frontier = instanceIds.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).ToList();
-        while (frontier.Count > 0)
+        try
         {
-            var found = (await instances.FindManyAsync(new WorkflowInstanceFilter { Ids = frontier }, ct).ConfigureAwait(false)).ToList();
-            var next = new List<string>();
-            foreach (var inst in found)
+            var byId = new Dictionary<string, WorkflowInstance>(instanceIds.Count, StringComparer.Ordinal);
+            var unreadable = new List<UnreadableRowInfo>();
+            var unreadableIds = new HashSet<string>(StringComparer.Ordinal);
+            var frontier = instanceIds.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).ToList();
+            while (frontier.Count > 0)
             {
-                AddValidatedInstance(inst, byId, unreadable);
-                foreach (var cid in CollectChildDirectiveIds(inst))
+                var found = (await instances.FindManyAsync(new WorkflowInstanceFilter { Ids = frontier }, ct).ConfigureAwait(false)).ToList();
+                var next = new List<string>();
+                foreach (var inst in found)
                 {
-                    if (!byId.ContainsKey(cid) && !frontier.Contains(cid, StringComparer.Ordinal) && !next.Contains(cid, StringComparer.Ordinal))
-                        next.Add(cid);
+                    AddValidatedInstance(inst, byId, unreadable, unreadableIds);
+                    foreach (var cid in CollectChildDirectiveIds(inst))
+                    {
+                        if (!byId.ContainsKey(cid) && !frontier.Contains(cid, StringComparer.Ordinal) && !next.Contains(cid, StringComparer.Ordinal))
+                            next.Add(cid);
+                    }
                 }
+                frontier = next;
             }
-            frontier = next;
-        }
 
-        var pending = await fence.FindPendingClaimIdsAsync(byId.Keys, ct).ConfigureAwait(false);
-        return new RunningInstanceSnapshot(byId, pending, unreadable);
+            var pending = await fence.FindPendingClaimIdsAsync(byId.Keys, ct).ConfigureAwait(false);
+            return new RunningInstanceSnapshot(byId, pending, unreadable);
+        }
+        catch (ListSnapshotUnavailableException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            throw new ListSnapshotUnavailableException($"storage_error:{ex.GetType().Name}");
+        }
     }
 
     internal static void AddValidatedInstance(
         WorkflowInstance inst,
         Dictionary<string, WorkflowInstance> byId,
-        List<UnreadableRowInfo> unreadable)
+        List<UnreadableRowInfo> unreadable,
+        HashSet<string>? unreadableIds = null)
     {
         if (inst.WorkflowState is null
             || (!string.IsNullOrEmpty(inst.WorkflowState.Id) && !string.Equals(inst.WorkflowState.Id, inst.Id, StringComparison.Ordinal)))
         {
-            var tenant = inst.WorkflowState?.Properties is { } props
-                && props.TryGetValue(ElsaBrainCellBridgeService.PropTenant, out var rawTenant)
-                ? DesktopStepMailbox.ExtractString(rawTenant)
-                : null;
-            unreadable.Add(new UnreadableRowInfo(inst.Id, tenant));
+            // Ownership is only trusted from metadata separate from the unreadable payload (e.g. a dedicated owner index).
+            if (unreadableIds is null || unreadableIds.Add(inst.Id))
+                unreadable.Add(new UnreadableRowInfo(inst.Id, ObservedTenantId: null));
             return;
         }
         byId[inst.Id] = inst;
@@ -432,41 +453,52 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         ICompressionCodecResolver? compressionResolver,
         CancellationToken ct)
     {
-        for (var attempt = 0; attempt < 8; attempt++)
+        ct.ThrowIfCancellationRequested();
+        try
         {
-            var versionBefore = Volatile.Read(ref _mutationVersion);
-            var all = (await instances.FindManyAsync(new WorkflowInstanceFilter(), ct).ConfigureAwait(false)).ToList();
-            var byId = new Dictionary<string, WorkflowInstance>(all.Count, StringComparer.Ordinal);
-            var unreadable = new List<UnreadableRowInfo>();
-            foreach (var inst in all)
+            for (var attempt = 0; attempt < 8; attempt++)
             {
-                if (inst.Status == WorkflowStatus.Running
-                    || (inst.Status == WorkflowStatus.Finished && inst.SubStatus == WorkflowSubStatus.Cancelled
-                        && (inst.WorkflowState is null
-                            || (!string.IsNullOrEmpty(inst.WorkflowState.Id) && !string.Equals(inst.WorkflowState.Id, inst.Id, StringComparison.Ordinal))
-                            || ElsaBrainCellBridgeService.IsHalfCancelled(inst.WorkflowState))))
+                var versionBefore = Volatile.Read(ref _mutationVersion);
+                var all = (await instances.FindManyAsync(new WorkflowInstanceFilter(), ct).ConfigureAwait(false)).ToList();
+                var byId = new Dictionary<string, WorkflowInstance>(all.Count, StringComparer.Ordinal);
+                var unreadable = new List<UnreadableRowInfo>();
+                var unreadableIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var inst in all)
                 {
-                    IRunClaimFence.AddValidatedInstance(inst, byId, unreadable);
+                    if (inst.Status == WorkflowStatus.Running
+                        || (inst.Status == WorkflowStatus.Finished && inst.SubStatus == WorkflowSubStatus.Cancelled
+                            && (inst.WorkflowState is null
+                                || (!string.IsNullOrEmpty(inst.WorkflowState.Id) && !string.Equals(inst.WorkflowState.Id, inst.Id, StringComparison.Ordinal))
+                                || ElsaBrainCellBridgeService.IsHalfCancelled(inst.WorkflowState))))
+                    {
+                        IRunClaimFence.AddValidatedInstance(inst, byId, unreadable, unreadableIds);
+                    }
                 }
+
+                var missingChildren = IRunClaimFence.CollectMissingDirectiveChildIds(byId);
+                if (missingChildren.Count > 0)
+                {
+                    var missingSet = missingChildren.ToHashSet(StringComparer.Ordinal);
+                    foreach (var extra in all)
+                    {
+                        if (missingSet.Contains(extra.Id))
+                            IRunClaimFence.AddValidatedInstance(extra, byId, unreadable, unreadableIds);
+                    }
+                }
+
+                var pending = CollectPendingInMemory(byId.Keys);
+                if (Volatile.Read(ref _mutationVersion) == versionBefore)
+                    return new RunningInstanceSnapshot(byId, pending, unreadable);
             }
 
-            var missingChildren = IRunClaimFence.CollectMissingDirectiveChildIds(byId);
-            if (missingChildren.Count > 0)
-            {
-                var missingSet = missingChildren.ToHashSet(StringComparer.Ordinal);
-                foreach (var extra in all)
-                {
-                    if (missingSet.Contains(extra.Id))
-                        IRunClaimFence.AddValidatedInstance(extra, byId, unreadable);
-                }
-            }
-
-            var pending = CollectPendingInMemory(byId.Keys);
-            if (Volatile.Read(ref _mutationVersion) == versionBefore)
-                return new RunningInstanceSnapshot(byId, pending, unreadable);
+            return await IRunClaimFence.ReadRunningSnapshotFallbackAsync(this, instances, ct).ConfigureAwait(false);
         }
-
-        return await IRunClaimFence.ReadRunningSnapshotFallbackAsync(this, instances, ct).ConfigureAwait(false);
+        catch (ListSnapshotUnavailableException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            throw new ListSnapshotUnavailableException($"storage_error:{ex.GetType().Name}");
+        }
     }
 
     public async Task<RunningInstanceSnapshot> ReadInstancesSnapshotByIdsAsync(
@@ -476,40 +508,51 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         ICompressionCodecResolver? compressionResolver,
         CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (instanceIds.Count == 0)
             return new RunningInstanceSnapshot(
                 ImmutableDictionary<string, WorkflowInstance>.Empty,
                 ImmutableHashSet<string>.Empty,
                 Array.Empty<UnreadableRowInfo>());
 
-        for (var attempt = 0; attempt < 8; attempt++)
+        try
         {
-            var versionBefore = Volatile.Read(ref _mutationVersion);
-            var byId = new Dictionary<string, WorkflowInstance>(instanceIds.Count, StringComparer.Ordinal);
-            var unreadable = new List<UnreadableRowInfo>();
-            var frontier = instanceIds.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).ToList();
-            while (frontier.Count > 0)
+            for (var attempt = 0; attempt < 8; attempt++)
             {
-                var found = (await instances.FindManyAsync(new WorkflowInstanceFilter { Ids = frontier }, ct).ConfigureAwait(false)).ToList();
-                var next = new List<string>();
-                foreach (var inst in found)
+                var versionBefore = Volatile.Read(ref _mutationVersion);
+                var byId = new Dictionary<string, WorkflowInstance>(instanceIds.Count, StringComparer.Ordinal);
+                var unreadable = new List<UnreadableRowInfo>();
+                var unreadableIds = new HashSet<string>(StringComparer.Ordinal);
+                var frontier = instanceIds.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).ToList();
+                while (frontier.Count > 0)
                 {
-                    IRunClaimFence.AddValidatedInstance(inst, byId, unreadable);
-                    foreach (var cid in IRunClaimFence.CollectChildDirectiveIds(inst))
+                    var found = (await instances.FindManyAsync(new WorkflowInstanceFilter { Ids = frontier }, ct).ConfigureAwait(false)).ToList();
+                    var next = new List<string>();
+                    foreach (var inst in found)
                     {
-                        if (!byId.ContainsKey(cid) && !frontier.Contains(cid, StringComparer.Ordinal) && !next.Contains(cid, StringComparer.Ordinal))
-                            next.Add(cid);
+                        IRunClaimFence.AddValidatedInstance(inst, byId, unreadable, unreadableIds);
+                        foreach (var cid in IRunClaimFence.CollectChildDirectiveIds(inst))
+                        {
+                            if (!byId.ContainsKey(cid) && !frontier.Contains(cid, StringComparer.Ordinal) && !next.Contains(cid, StringComparer.Ordinal))
+                                next.Add(cid);
+                        }
                     }
+                    frontier = next;
                 }
-                frontier = next;
+
+                var pending = CollectPendingInMemory(byId.Keys);
+                if (Volatile.Read(ref _mutationVersion) == versionBefore)
+                    return new RunningInstanceSnapshot(byId, pending, unreadable);
             }
 
-            var pending = CollectPendingInMemory(byId.Keys);
-            if (Volatile.Read(ref _mutationVersion) == versionBefore)
-                return new RunningInstanceSnapshot(byId, pending, unreadable);
+            return await IRunClaimFence.ReadInstancesSnapshotByIdsFallbackAsync(this, instanceIds, instances, ct).ConfigureAwait(false);
         }
-
-        return await IRunClaimFence.ReadInstancesSnapshotByIdsFallbackAsync(this, instanceIds, instances, ct).ConfigureAwait(false);
+        catch (ListSnapshotUnavailableException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            throw new ListSnapshotUnavailableException($"storage_error:{ex.GetType().Name}");
+        }
     }
 
     private IReadOnlySet<string> CollectPendingInMemory(IEnumerable<string> ids)
@@ -884,9 +927,6 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     }
 
     private const int SnapshotBatchSize = 200;
-    private static readonly Regex RawTenantPattern = new(
-        $@"""{Regex.Escape(ElsaBrainCellBridgeService.PropTenant)}""\s*:\s*""(?<tenant>[^""\\]+)""",
-        RegexOptions.Compiled);
 
     public async Task<RunningInstanceSnapshot> ReadRunningSnapshotAsync(
         IWorkflowInstanceStore instances,
@@ -899,38 +939,48 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         if (serializer is null)
             throw new ListSnapshotUnavailableException("state_serializer_missing");
 
-        await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct).ConfigureAwait(false);
-        await using (var ro = new NpgsqlCommand("SET TRANSACTION READ ONLY;", conn, tx))
-            await ro.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-
-        var byId = new Dictionary<string, WorkflowInstance>(StringComparer.Ordinal);
-        var pending = new HashSet<string>(StringComparer.Ordinal);
-        var unreadable = new List<UnreadableRowInfo>();
-
-        string? afterId = null;
-        while (true)
+        try
         {
-            var (batchCount, lastId) = await ReadSnapshotBatchAsync(
-                conn, tx, _snapshotRunningSql, ids: null, afterId: afterId, batchSize: SnapshotBatchSize,
-                serializer, compressionResolver, byId, pending, unreadable, skipCompletedCancelled: true, ct).ConfigureAwait(false);
-            if (batchCount < SnapshotBatchSize || lastId is null)
-                break;
-            afterId = lastId;
-        }
+            await using var conn = new NpgsqlConnection(_connectionString);
+            await conn.OpenAsync(ct).ConfigureAwait(false);
+            await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct).ConfigureAwait(false);
+            await using (var ro = new NpgsqlCommand("SET TRANSACTION READ ONLY;", conn, tx))
+                await ro.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
-        var missingChildren = IRunClaimFence.CollectMissingDirectiveChildIds(byId);
-        for (var offset = 0; offset < missingChildren.Count; offset += SnapshotBatchSize)
+            var byId = new Dictionary<string, WorkflowInstance>(StringComparer.Ordinal);
+            var pending = new HashSet<string>(StringComparer.Ordinal);
+            var unreadable = new List<UnreadableRowInfo>();
+            var unreadableIds = new HashSet<string>(StringComparer.Ordinal);
+
+            string? afterId = null;
+            while (true)
+            {
+                var (batchCount, lastId) = await ReadSnapshotBatchAsync(
+                    conn, tx, _snapshotRunningSql, ids: null, afterId: afterId, batchSize: SnapshotBatchSize,
+                    serializer, compressionResolver, byId, pending, unreadable, unreadableIds, skipCompletedCancelled: true, ct).ConfigureAwait(false);
+                if (batchCount < SnapshotBatchSize || lastId is null)
+                    break;
+                afterId = lastId;
+            }
+
+            var missingChildren = IRunClaimFence.CollectMissingDirectiveChildIds(byId);
+            for (var offset = 0; offset < missingChildren.Count; offset += SnapshotBatchSize)
+            {
+                var chunk = missingChildren.GetRange(offset, Math.Min(SnapshotBatchSize, missingChildren.Count - offset)).ToArray();
+                await ReadSnapshotBatchAsync(
+                    conn, tx, _snapshotByIdsSql, ids: chunk, afterId: null, batchSize: SnapshotBatchSize,
+                    serializer, compressionResolver, byId, pending, unreadable, unreadableIds, skipCompletedCancelled: false, ct).ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new RunningInstanceSnapshot(byId, pending, unreadable);
+        }
+        catch (ListSnapshotUnavailableException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
         {
-            var chunk = missingChildren.GetRange(offset, Math.Min(SnapshotBatchSize, missingChildren.Count - offset)).ToArray();
-            await ReadSnapshotBatchAsync(
-                conn, tx, _snapshotByIdsSql, ids: chunk, afterId: null, batchSize: SnapshotBatchSize,
-                serializer, compressionResolver, byId, pending, unreadable, skipCompletedCancelled: false, ct).ConfigureAwait(false);
+            throw new ListSnapshotUnavailableException($"storage_error:{ex.GetType().Name}");
         }
-
-        await tx.CommitAsync(ct).ConfigureAwait(false);
-        return new RunningInstanceSnapshot(byId, pending, unreadable);
     }
 
     public async Task<RunningInstanceSnapshot> ReadInstancesSnapshotByIdsAsync(
@@ -950,49 +1000,54 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 ImmutableHashSet<string>.Empty,
                 Array.Empty<UnreadableRowInfo>());
 
-        await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct).ConfigureAwait(false);
-        await using (var ro = new NpgsqlCommand("SET TRANSACTION READ ONLY;", conn, tx))
-            await ro.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-
-        var byId = new Dictionary<string, WorkflowInstance>(instanceIds.Count, StringComparer.Ordinal);
-        var pending = new HashSet<string>(StringComparer.Ordinal);
-        var unreadable = new List<UnreadableRowInfo>();
-
-        var frontier = instanceIds.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).ToList();
-        var visited = new HashSet<string>(frontier, StringComparer.Ordinal);
-        while (frontier.Count > 0)
+        try
         {
-            for (var offset = 0; offset < frontier.Count; offset += SnapshotBatchSize)
-            {
-                var chunk = frontier.GetRange(offset, Math.Min(SnapshotBatchSize, frontier.Count - offset)).ToArray();
-                await ReadSnapshotBatchAsync(
-                    conn, tx, _snapshotByIdsSql, ids: chunk, afterId: null, batchSize: SnapshotBatchSize,
-                    serializer, compressionResolver, byId, pending, unreadable, skipCompletedCancelled: false, ct).ConfigureAwait(false);
-            }
+            await using var conn = new NpgsqlConnection(_connectionString);
+            await conn.OpenAsync(ct).ConfigureAwait(false);
+            await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct).ConfigureAwait(false);
+            await using (var ro = new NpgsqlCommand("SET TRANSACTION READ ONLY;", conn, tx))
+                await ro.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
-            var next = new List<string>();
-            foreach (var id in frontier)
+            var byId = new Dictionary<string, WorkflowInstance>(instanceIds.Count, StringComparer.Ordinal);
+            var pending = new HashSet<string>(StringComparer.Ordinal);
+            var unreadable = new List<UnreadableRowInfo>();
+            var unreadableIds = new HashSet<string>(StringComparer.Ordinal);
+
+            var frontier = instanceIds.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).ToList();
+            var visited = new HashSet<string>(frontier, StringComparer.Ordinal);
+            while (frontier.Count > 0)
             {
-                if (!byId.TryGetValue(id, out var inst)) continue;
-                foreach (var cid in IRunClaimFence.CollectChildDirectiveIds(inst))
+                for (var offset = 0; offset < frontier.Count; offset += SnapshotBatchSize)
                 {
-                    if (visited.Add(cid))
-                        next.Add(cid);
+                    var chunk = frontier.GetRange(offset, Math.Min(SnapshotBatchSize, frontier.Count - offset)).ToArray();
+                    await ReadSnapshotBatchAsync(
+                        conn, tx, _snapshotByIdsSql, ids: chunk, afterId: null, batchSize: SnapshotBatchSize,
+                        serializer, compressionResolver, byId, pending, unreadable, unreadableIds, skipCompletedCancelled: false, ct).ConfigureAwait(false);
                 }
+
+                var next = new List<string>();
+                foreach (var id in frontier)
+                {
+                    if (!byId.TryGetValue(id, out var inst)) continue;
+                    foreach (var cid in IRunClaimFence.CollectChildDirectiveIds(inst))
+                    {
+                        if (visited.Add(cid))
+                            next.Add(cid);
+                    }
+                }
+                frontier = next;
             }
-            frontier = next;
+
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new RunningInstanceSnapshot(byId, pending, unreadable);
         }
-
-        await tx.CommitAsync(ct).ConfigureAwait(false);
-        return new RunningInstanceSnapshot(byId, pending, unreadable);
+        catch (ListSnapshotUnavailableException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            throw new ListSnapshotUnavailableException($"storage_error:{ex.GetType().Name}");
+        }
     }
-
-    private static string? TryExtractRawTenant(string? rawJson)
-        => !string.IsNullOrWhiteSpace(rawJson) && RawTenantPattern.Match(rawJson) is { Success: true } m
-            ? m.Groups["tenant"].Value
-            : null;
 
     private static async Task<(int Count, string? LastId)> ReadSnapshotBatchAsync(
         NpgsqlConnection conn,
@@ -1006,6 +1061,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         Dictionary<string, WorkflowInstance> byId,
         HashSet<string> pending,
         List<UnreadableRowInfo> unreadable,
+        HashSet<string> unreadableIds,
         bool skipCompletedCancelled,
         CancellationToken ct)
     {
@@ -1049,12 +1105,11 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 ? parsedSub : WorkflowSubStatus.Suspended;
 
             WorkflowState? state = null;
-            string? rawJson = null;
             try
             {
                 if (!string.IsNullOrWhiteSpace(data))
                 {
-                    rawJson = data;
+                    var rawJson = data;
                     if (!string.IsNullOrWhiteSpace(compression)
                         && !string.Equals(compression, "None", StringComparison.OrdinalIgnoreCase))
                     {
@@ -1074,11 +1129,9 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             if (state is null
                 || (!string.IsNullOrEmpty(state.Id) && !string.Equals(state.Id, rowId, StringComparison.Ordinal)))
             {
-                var observedTenant = state?.Properties is { } props
-                    && props.TryGetValue(ElsaBrainCellBridgeService.PropTenant, out var rawTenant)
-                    ? DesktopStepMailbox.ExtractString(rawTenant)
-                    : TryExtractRawTenant(rawJson ?? data);
-                unreadable.Add(new UnreadableRowInfo(rowId, observedTenant));
+                // Ownership is only trusted from metadata separate from the unreadable payload (e.g. a dedicated owner index).
+                if (unreadableIds.Add(rowId))
+                    unreadable.Add(new UnreadableRowInfo(rowId, ObservedTenantId: null));
                 continue;
             }
 
@@ -1572,9 +1625,24 @@ internal static class ClaimInputCodec
 internal sealed record FinishedStoredClaim(WorkflowState State, string BookmarkId, string StoredInputJson);
 
 /// <summary>
-/// Single entry point called under the run's lock at the start of every path that advances a run
+/// Thrown under an instance lock when a stored claim or child cancel cannot proceed locally
+/// because this instance or an ancestor has a pending cancel (carrying <see cref="HighestMarkedId"/>)
+/// or ancestry could not be verified (<see cref="HighestMarkedId"/> is <c>null</c>).
+/// Callers catch this outside the child lock so parent-before-child lock order is preserved.
+/// </summary>
+internal sealed class StoredClaimBlockedByCancelException(string? highestMarkedId)
+    : Exception(highestMarkedId is not null
+        ? $"Stored claim blocked by pending cancel on '{highestMarkedId}'."
+        : "Stored claim blocked by unresolved ancestry.")
+{
+    public string? HighestMarkedId { get; } = highestMarkedId;
+}
+
+/// <summary>
+/// Single guarded entry point called under the run's lock at the start of every path that advances a run
 /// (<c>next-step</c>, <c>respond</c>, <c>continue</c>, start replay, expiry, and the timer):
-/// finishes any previously accepted input stored with a claim before the caller acts on the run.
+/// checks ancestry first so a stored claim never executes under a marked/half-cancelled or unresolved
+/// ancestor, then finishes any previously accepted input stored with a claim.
 /// </summary>
 internal static class StoredClaimFinisher
 {
@@ -1583,7 +1651,7 @@ internal static class StoredClaimFinisher
             is { PreviousClaimedBookmarkId.Length: > 0, PreviousClaimedInputJson.Length: > 0 };
 
     public static async Task<(WorkflowState State, FinishedStoredClaim? Finished)> FinishIfPendingAsync(
-        IWorkflowClient client, WorkflowState state, IBookmarkStore? bookmarks, CancellationToken ct)
+        IWorkflowClient client, WorkflowState state, IBookmarkStore? bookmarks, IWorkflowInstanceStore? instances, CancellationToken ct)
     {
         var lease = WorkflowRunClaimContext.CurrentLeaseFor(state.Id);
         if (lease is not { PreviousClaimedBookmarkId: { Length: > 0 } claimedBm, PreviousClaimedInputJson: { Length: > 0 } storedJson })
@@ -1596,6 +1664,10 @@ internal static class StoredClaimFinisher
                 await lease.Fence.ClearBookmarkClaimAsync(state.Id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
             return (state, null);
         }
+
+        var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(instances, state, ct).ConfigureAwait(false);
+        if (ancestry.Outcome != ElsaBrainCellBridgeService.AncestryOutcome.Clear)
+            throw new StoredClaimBlockedByCancelException(ancestry.HighestMarkedId);
 
         // Prune orphan bookmark rows left behind by an earlier crash before replaying the stored input.
         var liveIds = state.Bookmarks.Select(b => b.Id).ToArray();

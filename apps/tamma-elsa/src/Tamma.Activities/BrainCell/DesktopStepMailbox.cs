@@ -32,6 +32,9 @@ public static class DesktopStepMailbox
     /// <summary>Workflow-instance property holding the persisted run/stage event ledger (JSON array).</summary>
     public const string EventsProperty = "Tamma:BrainCell:Events";
 
+    /// <summary>Workflow-instance property holding the cumulative sorted JSON array of action keys reported as done.</summary>
+    public const string DoneActionsSummaryProperty = "Tamma:BrainCell:DoneActions";
+
     /// <summary>An event list that could not be read, exactly as it was stored. A second one gets <c>:2</c>, and so on.</summary>
     public const string UnreadableEventsProperty = "Tamma:BrainCell:EventsUnreadable";
 
@@ -793,6 +796,7 @@ public static class DesktopEventLedger
             list = new() { new() { Seq = LastSeqIn(raw) + 1u, AtMs = ev.AtMs, Kind = DesktopRunEventKinds.HistoryIncomplete } };
         }
         var nextSeq = list.Count == 0 ? 1u : list[^1].Seq + 1u;
+        UpdateDoneActionsSummary(props, list, ev);
         if (list.Count >= DesktopStepMailbox.MaxEventsPerRun)
             list.RemoveAt(0);
         list.Add(ev with
@@ -803,6 +807,54 @@ public static class DesktopEventLedger
         });
         props[DesktopStepMailbox.EventsProperty] = JsonSerializer.Serialize(list, WireJson);
         return nextSeq;
+    }
+
+    private static void UpdateDoneActionsSummary(IDictionary<string, object> props, List<DesktopRunEvent> existingEvents, DesktopRunEvent ev)
+    {
+        if (existingEvents.Count == 0 && !props.ContainsKey(DesktopStepMailbox.DoneActionsSummaryProperty))
+            props[DesktopStepMailbox.DoneActionsSummaryProperty] = "[]";
+
+        if (ev is not { Kind: DesktopRunEventKinds.ActionOutcome, ActionOutcome: "done", ActionKey: { Length: > 0 } doneKey })
+            return;
+
+        if (props.TryGetValue(DesktopStepMailbox.DoneActionsSummaryProperty, out var rawSummary))
+        {
+            var current = TryReadStringList(rawSummary);
+            if (current is null) return;
+            var merged = new SortedSet<string>(current, StringComparer.Ordinal) { doneKey };
+            props[DesktopStepMailbox.DoneActionsSummaryProperty] = JsonSerializer.Serialize(merged, WireJson);
+            return;
+        }
+
+        // Pre-existing run without a summary property: promote to a full summary only when the
+        // existing ledger is demonstrably complete from sequence 1.
+        if (existingEvents.Count == 0 || (existingEvents[0].Seq == 1 && !props.ContainsKey(DesktopStepMailbox.UnreadableEventsProperty)))
+        {
+            var merged = new SortedSet<string>(StringComparer.Ordinal) { doneKey };
+            foreach (var prior in existingEvents)
+                if (prior is { Kind: DesktopRunEventKinds.ActionOutcome, ActionOutcome: "done", ActionKey: { Length: > 0 } k })
+                    merged.Add(k);
+            props[DesktopStepMailbox.DoneActionsSummaryProperty] = JsonSerializer.Serialize(merged, WireJson);
+        }
+    }
+
+    /// <summary>
+    /// Reads the cumulative done-actions summary property if present. Returns <c>(false, null)</c> when
+    /// absent (pre-summary run), <c>(true, list)</c> when readable, or <c>(true, null)</c> when unreadable.
+    /// </summary>
+    public static (bool Present, List<string>? Actions) TryReadDoneActionsSummary(WorkflowState state)
+    {
+        if (!state.Properties.TryGetValue(DesktopStepMailbox.DoneActionsSummaryProperty, out var raw))
+            return (false, null);
+        return (true, TryReadStringList(raw));
+    }
+
+    private static List<string>? TryReadStringList(object? value)
+    {
+        var json = DesktopStepMailbox.ExtractString(value);
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<List<string>>(json, WireJson) is { } items && items.All(s => !string.IsNullOrWhiteSpace(s)) ? items : null; }
+        catch (JsonException) { return null; }
     }
 
     public static List<DesktopRunEvent> ReadEvents(WorkflowState state, uint afterSeq = 0)

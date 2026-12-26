@@ -56,8 +56,10 @@ public sealed class BrainCellParkedRunService(
     /// <summary>Most idle instances read per sweep, eligible or not.</summary>
     public int MaxScannedPerSweep { get; init; } = DefaultMaxScannedPerSweep;
 
-    // Where the next sweep starts reading: runs that wait for a person stay in front for as long as it takes.
+    // Where each sweep starts reading: runs that wait for a person stay in front for as long as it takes.
     private int _scanFrom;
+    private int _cancelRunningFrom;
+    private int _cancelFinishedFrom;
     private bool _delayRepairPending = true;
 
     /// <summary>Every enabled cell, whatever its pool.</summary>
@@ -151,13 +153,76 @@ public sealed class BrainCellParkedRunService(
            && ElsaBrainCellBridgeService.IsAtClientStep(DesktopStepMailbox.Read(raw))
            && !ElsaBrainCellBridgeService.IsOpenEndedWait(instance.WorkflowState, idleBefore);
 
+    private async Task<List<WorkflowInstance>> FindPageResilientAsync(
+        IWorkflowInstanceStore store, IReadOnlyList<string> ids, CancellationToken ct)
+    {
+        try
+        {
+            return (await store.FindManyAsync(new WorkflowInstanceFilter { Ids = ids.ToList() }, ct).ConfigureAwait(false)).ToList();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Brain cell parked-run sweep could not load page of {Count} instance(s) ({ErrorType}); isolating unreadable rows.",
+                ids.Count, ex.GetType().Name);
+            var loaded = new List<WorkflowInstance>(ids.Count);
+            foreach (var id in ids)
+            {
+                try
+                {
+                    var one = await store.FindManyAsync(new WorkflowInstanceFilter { Id = id }, ct).ConfigureAwait(false);
+                    loaded.AddRange(one);
+                }
+                catch (Exception oneEx) when (oneEx is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    logger.LogWarning("Brain cell parked-run sweep skipped unreadable instance {InstanceId} ({ErrorType}).",
+                        id, oneEx.GetType().Name);
+                }
+            }
+            return loaded;
+        }
+    }
+
+    private async Task ScanPendingCancelsAsync(
+        IWorkflowInstanceStore store,
+        WorkflowInstanceFilter cancelFilter,
+        WorkflowInstanceOrder<DateTimeOffset> order,
+        int startFrom,
+        Action<int> setCursor,
+        HashSet<string> cancelSeen,
+        List<string> cancelIds,
+        CancellationToken ct)
+    {
+        int offset = startFrom, end = startFrom + MaxScannedPerSweep;
+        setCursor(0);
+        for (; offset < end && cancelIds.Count < MaxCandidatesPerSweep; offset += PageSize)
+        {
+            var page = (await store.SummarizeManyAsync(cancelFilter, PageArgs.FromRange(offset, Math.Min(PageSize, end - offset)), order, ct)
+                .ConfigureAwait(false)).Items.Select(s => s.Id).ToList();
+            if (page.Count == 0) break;
+
+            var found = await FindPageResilientAsync(store, page, ct).ConfigureAwait(false);
+            foreach (var instance in found.OrderBy(i => i.UpdatedAt))
+            {
+                if (instance.WorkflowState is null
+                    || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
+                    || ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion
+                    || !ElsaBrainCellBridgeService.IsCancelRequested(instance.WorkflowState))
+                    continue;
+                if (cancelSeen.Add(instance.Id) && cancelIds.Count < MaxCandidatesPerSweep)
+                    cancelIds.Add(instance.Id);
+            }
+            if (page.Count < PageSize) break;
+        }
+        if (offset >= end && cancelIds.Count < MaxCandidatesPerSweep) setCursor(end);
+    }
+
     /// <summary>Runs one bounded sweep and returns how many runs were closed (0 when off).</summary>
     public async Task<int> SweepOnceAsync(CancellationToken ct)
     {
         if (!AppliesTo(options)) return 0;
         var idleBefore = IdleBefore(time.GetUtcNow(), options.ParkedRunHours);
 
-        var cancelRoots = new List<string>();
+        var cancelIds = new List<string>();
         var roots = new List<string>();
         await using (var scope = scopeFactory.CreateAsyncScope())
         {
@@ -165,34 +230,15 @@ public sealed class BrainCellParkedRunService(
             var order = new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending);
             var cancelSeen = new HashSet<string>(StringComparer.Ordinal);
 
-            // 1. Select any root run in this pool whose cancel was requested (or half-cancelled in Elsa)
-            //    regardless of age, so interrupted cancels finish on the very next sweep.
-            foreach (var cancelFilter in new[]
-            {
-                new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running },
-                new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Finished, WorkflowSubStatus = WorkflowSubStatus.Cancelled },
-            })
-            {
-                for (var offset = 0; offset < MaxScannedPerSweep && cancelRoots.Count < MaxCandidatesPerSweep; offset += PageSize)
-                {
-                    var page = (await store.SummarizeManyAsync(cancelFilter, PageArgs.FromRange(offset, Math.Min(PageSize, MaxScannedPerSweep - offset)), order, ct)
-                        .ConfigureAwait(false)).Items.Select(s => s.Id).ToList();
-                    if (page.Count == 0) break;
-
-                    var found = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = page }, ct).ConfigureAwait(false);
-                    foreach (var instance in found.OrderBy(i => i.UpdatedAt))
-                    {
-                        if (!string.IsNullOrEmpty(instance.ParentWorkflowInstanceId)
-                            || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
-                            || ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion
-                            || !ElsaBrainCellBridgeService.IsCancelRequested(instance.WorkflowState))
-                            continue;
-                        if (cancelSeen.Add(instance.Id) && cancelRoots.Count < MaxCandidatesPerSweep)
-                            cancelRoots.Add(instance.Id);
-                    }
-                    if (page.Count < PageSize) break;
-                }
-            }
+            // 1. Select any run (root or directly-marked child) in this pool whose cancel was requested
+            //    or half-cancelled, regardless of age, using a rotating cursor per status so older waiting
+            //    runs never starve newer cancels.
+            await ScanPendingCancelsAsync(
+                store, new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running },
+                order, _cancelRunningFrom, v => _cancelRunningFrom = v, cancelSeen, cancelIds, ct).ConfigureAwait(false);
+            await ScanPendingCancelsAsync(
+                store, new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Finished, WorkflowSubStatus = WorkflowSubStatus.Cancelled },
+                order, _cancelFinishedFrom, v => _cancelFinishedFrom = v, cancelSeen, cancelIds, ct).ConfigureAwait(false);
 
             // 2. Select idle runs parked at a client step past the parked-run deadline.
             var filter = new WorkflowInstanceFilter
@@ -211,10 +257,13 @@ public sealed class BrainCellParkedRunService(
 
                 // Only an instance parked at a client step can make its run closeable; a child
                 // groups under its root, which decides for the whole run.
-                var found = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = page }, ct).ConfigureAwait(false);
+                var found = await FindPageResilientAsync(store, page, ct).ConfigureAwait(false);
                 foreach (var instance in found.OrderBy(i => i.UpdatedAt))
                 {
-                    if (!ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool) || !IsParkedAtClientStep(instance, idleBefore)) continue;
+                    if (instance.WorkflowState is null
+                        || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
+                        || !IsParkedAtClientStep(instance, idleBefore))
+                        continue;
                     // A run pinned to a flow version this cell cannot run waits for a newer cell, untouched.
                     if (ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion) continue;
                     var rootId = string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
@@ -223,18 +272,18 @@ public sealed class BrainCellParkedRunService(
                 if (page.Count < PageSize) break;
             }
             if (idleOffset >= end && roots.Count < MaxCandidatesPerSweep) _scanFrom = end;
-            if (cancelRoots.Count == 0 && roots.Count == 0) return 0;
+            if (cancelIds.Count == 0 && roots.Count == 0) return 0;
         }
 
         int closed = 0, failed = 0;
-        foreach (var rootId in cancelRoots)
+        foreach (var instanceId in cancelIds)
         {
             try
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is not ElsaBrainCellBridgeService bridge)
                     return closed;
-                if (await bridge.FinishInterruptedCancelAsync(rootId, ct).ConfigureAwait(false))
+                if (await bridge.FinishInterruptedCancelAsync(instanceId, ct).ConfigureAwait(false))
                     closed++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)

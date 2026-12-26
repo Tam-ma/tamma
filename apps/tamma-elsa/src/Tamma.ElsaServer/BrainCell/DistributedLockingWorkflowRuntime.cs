@@ -382,8 +382,8 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                         // Elsa answers null when it could not read the saved state: that is a failure too.
                         var fresh = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false)
                             ?? throw new InvalidOperationException("The saved workflow state could not be read; the resume must be tried again.");
-                        if (ElsaBrainCellBridgeService.IsCancelRequested(fresh)
-                            || (_instances is not null && await ElsaBrainCellBridgeService.IsCancelRequestedInTreeAsync(_instances, fresh, lockCt).ConfigureAwait(false)))
+                        var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(_instances, fresh, lockCt).ConfigureAwait(false);
+                        if (ancestry.Outcome == ElsaBrainCellBridgeService.AncestryOutcome.CancelRequested)
                         {
                             return new RunWorkflowInstanceResponse
                             {
@@ -393,8 +393,27 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                                 Incidents = fresh.Incidents,
                             };
                         }
-                        (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, fresh, bookmarks: null, lockCt)
-                            .ConfigureAwait(false);
+                        if (ancestry.Outcome == ElsaBrainCellBridgeService.AncestryOutcome.Unresolved)
+                            throw new InvalidOperationException("Workflow ancestry could not be verified; the resume must be tried again.");
+                        try
+                        {
+                            (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, fresh, bookmarks: null, _instances, lockCt)
+                                .ConfigureAwait(false);
+                        }
+                        catch (StoredClaimBlockedByCancelException ex) when (ex.HighestMarkedId is not null)
+                        {
+                            return new RunWorkflowInstanceResponse
+                            {
+                                WorkflowInstanceId = WorkflowInstanceId,
+                                Status = fresh.Status,
+                                SubStatus = fresh.SubStatus,
+                                Incidents = fresh.Incidents,
+                            };
+                        }
+                        catch (StoredClaimBlockedByCancelException)
+                        {
+                            throw new InvalidOperationException("Workflow ancestry could not be verified; the resume must be tried again.");
+                        }
 
                         if (fresh.Status == WorkflowStatus.Finished
                             || !fresh.Bookmarks.Any(b => string.Equals(b.Id, request.BookmarkId, StringComparison.Ordinal)))
