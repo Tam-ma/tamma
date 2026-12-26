@@ -4,7 +4,7 @@ import './styles.css';
 import type { WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
 import { arrowTip } from './edges';
 import { hotSteps, routeKey, sameRoute, touchesRoute, useFocusTracking, type Focus, type RouteRef } from './highlight';
-import { entryStep, hasFailureRoutes, roundedPath, shiftAt, shownRoutes, type RoutedLayout } from './routedLayout';
+import { entryStep, hasFailureRoutes, roundedPath, shiftAt, shownRoutes, type RoutedLayout, type RoutedPoint } from './routedLayout';
 import { BackLegend } from './BackLegend';
 import { RouteMarkers } from './RouteMarkers';
 import { useRoutedLayout } from './useRoutedLayout';
@@ -120,24 +120,43 @@ export function WorkflowMap({
 
   // As wide as the screen, but never so small that names cannot be read: then the map scrolls sideways.
   const scale = layout !== undefined && layout.width > 0 && width > 0 ? Math.min(MAX_SCALE, Math.max(width / layout.width, MIN_SCALE)) : 1;
-  // Open at the first step; when failure routes come or go, the step in the middle of the screen stays there.
-  const shown = useRef<{ workflow: WorkflowMetadata; layout: RoutedLayout }>(undefined);
+  /*
+   * Opens at the first step. After that the point in the middle of the screen stays there: when
+   * failure routes come or go, and when the screen is turned. That point is kept in map
+   * coordinates, because the browser cuts the scroll position before a new size can be read.
+   */
+  const shown = useRef<{ id: string; layout: RoutedLayout; width: number; middle: RoutedPoint; left: number; top: number; moved: boolean }>(undefined);
+  const middleOf = useCallback(
+    (el: HTMLElement, map: RoutedLayout): RoutedPoint => ({
+      x: (el.scrollLeft + width / 2 - Math.max(0, (width - map.width * scale) / 2)) / scale,
+      y: (el.scrollTop + el.clientHeight / 2) / scale,
+    }),
+    [width, scale],
+  );
   useLayoutEffect(() => {
     const el = wrapRef.current;
     const last = shown.current;
-    if (el === null || workflow === undefined || layout === undefined || width === 0 || last?.layout === layout) return;
-    shown.current = { workflow, layout };
-    if (last?.workflow === workflow) {
-      const shift = shiftAt({ x: (el.scrollLeft + el.clientWidth / 2) / scale, y: (el.scrollTop + el.clientHeight / 2) / scale }, last.layout, layout);
-      el.scrollLeft += shift.x * scale;
-      el.scrollTop += shift.y * scale;
-      return;
+    if (el === null || workflow === undefined || layout === undefined || width === 0) return;
+    if (last?.layout === layout && last.width === width) return;
+    const same = last?.id === workflow.id;
+    if (same && (last.moved || last.width === width)) {
+      const shift = shiftAt(last.middle, last.layout, layout);
+      el.scrollLeft = (last.middle.x + shift.x) * scale + Math.max(0, (width - layout.width * scale) / 2) - width / 2;
+      el.scrollTop = (last.middle.y + shift.y) * scale - el.clientHeight / 2;
+    } else {
+      const entry = entryStep(workflow, layout);
+      el.scrollLeft = entry !== undefined ? (entry.x + entry.width / 2) * scale - width / 2 : 0;
+      el.scrollTop = entry !== undefined ? Math.max(0, entry.y - 60) * scale : 0;
     }
-    const entry = entryStep(workflow, layout);
-    if (entry === undefined) return;
-    el.scrollLeft = (entry.x + entry.width / 2) * scale - width / 2;
-    el.scrollTop = Math.max(0, entry.y - 60) * scale;
-  }, [workflow, layout, width, scale]);
+    shown.current = { id: workflow.id, layout, width, middle: middleOf(el, layout), left: el.scrollLeft, top: el.scrollTop, moved: same && last.moved };
+  }, [workflow, layout, width, scale, middleOf]);
+  const handleScroll = useCallback(() => {
+    const el = wrapRef.current;
+    const at = shown.current;
+    if (el === null || at === undefined || at.layout !== layout || at.width !== width) return;
+    if (Math.abs(el.scrollLeft - at.left) <= 1 && Math.abs(el.scrollTop - at.top) <= 1) return;
+    shown.current = { ...at, middle: middleOf(el, at.layout), left: el.scrollLeft, top: el.scrollTop, moved: true };
+  }, [layout, width, middleOf]);
 
   const selectedNode = useMemo<WorkflowNode | undefined>(() => {
     if (!stepId || !workflow) return undefined;
@@ -288,7 +307,7 @@ export function WorkflowMap({
           {workflow.note}
         </div>
       )}
-      <div className="twv-map-scroll" ref={wrapRef}>
+      <div className="twv-map-scroll" ref={wrapRef} onScroll={handleScroll}>
         {layout === undefined && (
           <div className="twv-wait" role="status">
             {failed ? 'The map could not be drawn. Reload the page to try again.' : 'Drawing the map…'}

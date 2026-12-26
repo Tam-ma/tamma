@@ -249,7 +249,10 @@ export function shownRoutes(workflow: WorkflowMetadata, failureRoutes: boolean):
   ];
 }
 
-/** Where a reader begins: the start step, else the step from which most of the flow can be reached. */
+/**
+ * Where a reader begins: the start step, else the step from which most of the flow can be reached.
+ * A start step without a line on the map (its route is missing in the source) is not a place to begin.
+ */
 export function entryStep(workflow: WorkflowMetadata, layout: Pick<RoutedLayout, 'nodes' | 'edges'>): RoutedNode | undefined {
   const next = new Map<string, string[]>(layout.nodes.map((n) => [n.id, []]));
   const entered = new Set<string>();

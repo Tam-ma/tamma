@@ -13,6 +13,7 @@ import {
   type EdgeTypes,
   type NodeTypes,
   type NodeMouseHandler,
+  type Viewport,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
@@ -32,6 +33,7 @@ const nodeTypes: NodeTypes = { workflowNode: WorkflowNodeView };
 const edgeTypes: EdgeTypes = { routed: RoutedEdgeView };
 /** Smaller than this, names cannot be read; a wider map then starts at its first step. */
 const SMALLEST_FIT = 0.8;
+const SMALLEST_ZOOM = 0.03;
 const EMPTY: RoutedLayout = { key: '', width: 0, height: 0, nodes: [], edges: [] };
 
 export interface WorkflowViewerProps {
@@ -144,6 +146,10 @@ function InnerViewer({
     setSelectedRoute(null);
     setFocusPanel(false);
   }, [activeWorkflowId]);
+
+  useEffect(() => {
+    if (stepId !== undefined) setSelectedRoute(null);
+  }, [stepId]);
 
   useEffect(() => {
     if (
@@ -368,6 +374,12 @@ function InnerViewer({
     [onNavigate],
   );
 
+  // However large the map is, all of it fits on the screen.
+  const canvasWidth = useStore((s) => s.width);
+  const canvasHeight = useStore((s) => s.height);
+  const whole = Math.min(canvasWidth / (layout.width || 1), canvasHeight / (layout.height || 1));
+  const minZoom = whole > 0 ? Math.min(SMALLEST_ZOOM, whole * 0.9) : SMALLEST_ZOOM;
+
   const containerStyle: React.CSSProperties = fill
     ? { position: 'relative', width: '100%', height: '100%' }
     : { position: 'relative', width: '100%', height: typeof height === 'number' ? `${height}px` : height };
@@ -422,7 +434,7 @@ function InnerViewer({
             onEdgeClick={handleEdgeClick}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
-            minZoom={0.03}
+            minZoom={minZoom}
             maxZoom={2.5}
             nodesDraggable={false}
             nodesConnectable={false}
@@ -487,46 +499,64 @@ interface MapViewProps {
 
 /** Opens the map as wide as the screen but readable, at its start; buttons show its width or all of it. */
 function MapView({ layout, workflow, stepId, children }: MapViewProps) {
-  const { setViewport, getViewport, fitBounds, setCenter } = useReactFlow();
+  const { setViewport, getViewport, fitBounds } = useReactFlow();
   const width = useStore((s) => s.width);
   const height = useStore((s) => s.height);
   const readable = Math.min(1, Math.max(width / (layout.width || 1), SMALLEST_FIT));
   const tooWide = width > 0 && layout.width * readable > width + 1;
 
-  const open = useCallback(
-    (zoom: number) => {
+  const opening = useCallback(
+    (zoom: number): Viewport => {
       const entry = entryStep(workflow, layout);
       const over = width - layout.width * zoom;
       // A map wider than the screen starts at its first step, not at its left edge.
       const wanted = entry !== undefined ? width / 2 - (entry.x + entry.width / 2) * zoom : 0;
       const y = entry !== undefined ? -Math.max(0, entry.y - 60) * zoom : 0;
-      void setViewport({ x: over >= 0 ? over / 2 : Math.min(0, Math.max(over, wanted)), y, zoom });
+      return { x: over >= 0 ? over / 2 : Math.min(0, Math.max(over, wanted)), y, zoom };
     },
-    [width, layout, workflow, setViewport],
+    [width, layout, workflow],
   );
 
-  // Once per flow. When failure routes come or go, the step in the middle of the screen stays there.
-  const shown = useRef<{ id: string; layout: RoutedLayout }>(undefined);
+  /*
+   * Opens once per flow. After that the point in the middle of the screen stays there: when failure
+   * routes come or go, and when the screen or the panel changes the room. A reader who has not
+   * moved yet gets the opening position for the new room.
+   */
+  const shown = useRef<{ id: string; layout: RoutedLayout; width: number; height: number; set: Viewport }>(undefined);
   useEffect(() => {
     const last = shown.current;
-    if (width === 0 || height === 0 || layout.width === 0 || last?.layout === layout) return;
-    shown.current = { id: workflow.id, layout };
-    if (last?.id === workflow.id) {
-      const { x, y, zoom } = getViewport();
-      const shift = shiftAt({ x: (width / 2 - x) / zoom, y: (height / 2 - y) / zoom }, last.layout, layout);
-      void setViewport({ x: x - shift.x * zoom, y: y - shift.y * zoom, zoom });
-      return;
-    }
+    if (width === 0 || height === 0 || layout.width === 0) return;
+    if (last?.layout === layout && last.width === width && last.height === height) return;
+    const now = getViewport();
     const step = layout.nodes.find((n) => n.id === stepId);
-    if (step === undefined) open(readable);
-    else void setCenter(step.x + step.width / 2, step.y + step.height / 2, { zoom: readable });
-  }, [workflow.id, layout, width, height, stepId, readable, open, setCenter, getViewport, setViewport]);
+    let next: Viewport;
+    if (last?.id !== workflow.id) {
+      next = step === undefined ? opening(readable) : { x: width / 2 - (step.x + step.width / 2) * readable, y: height / 2 - (step.y + step.height / 2) * readable, zoom: readable };
+    } else {
+      const moved = now.x !== last.set.x || now.y !== last.set.y || now.zoom !== last.set.zoom;
+      const resized = last.width !== width || last.height !== height;
+      if (resized && !moved && step === undefined) next = opening(readable);
+      else {
+        const { zoom } = now;
+        const middle = { x: (last.width / 2 - now.x) / zoom, y: (last.height / 2 - now.y) / zoom };
+        const shift = shiftAt(middle, last.layout, layout);
+        next = { x: width / 2 - (middle.x + shift.x) * zoom, y: height / 2 - (middle.y + shift.y) * zoom, zoom };
+        // The panel of a step takes room: the step itself stays in sight.
+        if (resized && step !== undefined) {
+          next.x = Math.min(Math.max(next.x, 8 - step.x * zoom), width - 8 - (step.x + step.width) * zoom);
+          next.y = Math.min(Math.max(next.y, 8 - step.y * zoom), height - 8 - (step.y + step.height) * zoom);
+        }
+      }
+    }
+    void setViewport(next);
+    shown.current = { id: workflow.id, layout, width, height, set: next };
+  }, [workflow, layout, width, height, stepId, readable, opening, getViewport, setViewport]);
 
   return (
     <div className="twv-view">
       {tooWide && <span className="twv-hint">Wider than the screen: drag to see the rest</span>}
       {children}
-      <button type="button" onClick={() => open(Math.min(1, width / (layout.width || 1)))}>
+      <button type="button" onClick={() => void setViewport(opening(Math.min(1, width / (layout.width || 1))))}>
         Fit width
       </button>
       <button type="button" onClick={() => void fitBounds({ x: 0, y: 0, width: layout.width, height: layout.height }, { padding: 0.02 })}>

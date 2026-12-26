@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CODED_FLOW_DESCRIPTION } from './elsaConverter';
@@ -585,8 +585,9 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
     // Reorder edges while popup is open -> popup stays open and Escape focuses the redrawn replacement!
     fireEvent.click(screen.getByRole('button', { name: 'Reorder' }));
     expect(screen.getByRole('dialog')).toBeTruthy();
-    await user.keyboard('{Escape}');
+    // The old map goes at once; only the new one has the line again.
     const redrawnMapRoute = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    await user.keyboard('{Escape}');
     expect(document.activeElement).toBe(redrawnMapRoute);
 
     // Re-open, then remove the route while popup is open -> Escape focuses the viewer region, NOT body!
@@ -621,8 +622,9 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
 
     fireEvent.click(screen.getByRole('button', { name: 'Reorder' }));
     expect(screen.getByRole('dialog')).toBeTruthy();
-    await user.keyboard('{Escape}');
+    // The old map goes at once; only the new one has the line again.
     const redrawnViewerRoute = await screen.findByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    await user.keyboard('{Escape}');
     expect(document.activeElement).toBe(redrawnViewerRoute);
 
     await user.keyboard('{Enter}');
@@ -748,5 +750,114 @@ describe('Steps and routes in both viewers', () => {
     expect(text).toContain('Cancelled');
     expect(text).not.toContain('Proceed');
     expect(await open('Route from Alpha to Beta: Proceed')).not.toContain('Cancelled');
+  });
+});
+
+describe('The map and its data stay together', () => {
+  /** Lets a test change the size of the screen; the size itself is what the mock reports. */
+  function resizable(): { to: (width: number, height: number) => void; restore: () => void } {
+    const all = new Map<ResizeObserverCallback, Element[]>();
+    const before = globalThis.ResizeObserver;
+    let size = { width: 844, height: 390 };
+    Object.defineProperties(HTMLElement.prototype, {
+      clientWidth: { configurable: true, get: () => size.width },
+      clientHeight: { configurable: true, get: () => size.height },
+    });
+    const tell = (cb: ResizeObserverCallback, target: Element): void =>
+      cb([{ target, contentRect: { ...size, x: 0, y: 0, top: 0, left: 0, right: size.width, bottom: size.height } } as ResizeObserverEntry], {} as ResizeObserver);
+    globalThis.ResizeObserver = class {
+      private readonly cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+        all.set(cb, []);
+      }
+      observe(target: Element): void {
+        all.get(this.cb)?.push(target);
+        tell(this.cb, target);
+      }
+      unobserve(): void {}
+      disconnect(): void {
+        all.delete(this.cb);
+      }
+    } as unknown as typeof ResizeObserver;
+    return {
+      to: (width, height) => {
+        size = { width, height };
+        act(() => all.forEach((targets, cb) => targets.forEach((t) => tell(cb, t))));
+      },
+      restore: () => {
+        globalThis.ResizeObserver = before;
+        // The values of Element.prototype are used again.
+        delete (HTMLElement.prototype as Partial<HTMLElement>).clientWidth;
+        delete (HTMLElement.prototype as Partial<HTMLElement>).clientHeight;
+      },
+    };
+  }
+
+  it.each([['WorkflowMap', WorkflowMap], ['WorkflowViewer', WorkflowViewer]] as const)('%s: other steps under the same id never show the old map', async (_name, View) => {
+    const wf = makeTestWorkflow({ id: 'same-id' });
+    const changed = { ...wf, nodes: wf.nodes.map((n) => (n.id === 'Gamma' ? { ...n, name: 'Delta' } : n)) };
+    const view = (w: WorkflowMetadata) => (
+      <React.StrictMode>
+        <View metadata={[w]} workflowId="same-id" />
+      </React.StrictMode>
+    );
+    const { rerender } = render(view(wf));
+    await screen.findByRole('button', { name: /^Gamma/ });
+    rerender(view(changed));
+    expect(screen.queryByRole('button', { name: /^Gamma/ })).toBeNull();
+    await screen.findByRole('button', { name: /^Delta/ });
+    // An equal copy is the same map: nothing is drawn again.
+    rerender(view(structuredClone(changed)));
+    expect(screen.getByRole('button', { name: /^Delta/ })).toBeTruthy();
+  });
+
+  it('WorkflowMap: after turning the screen the first step is still in sight, and a reader keeps the place', async () => {
+    const screenSize = resizable();
+    try {
+      const kinds = Array.from({ length: 12 }, (_, i) => makeNode(`Side ${i}`));
+      const wide = makeTestWorkflow({
+        id: 'wide',
+        nodes: [makeNode('First', { isStart: true }), ...kinds],
+        edges: kinds.map((n) => ({ from: 'First', to: n.id, label: n.id })),
+      });
+      render(<WorkflowMap metadata={[wide]} />);
+      const box = (await screen.findByRole('button', { name: /^First/ })).parentElement!;
+      const scroller = document.querySelector<HTMLElement>('.twv-map-scroll')!;
+      const scaleNow = (): number => Number(/scale\(([\d.]+)\)/.exec(document.querySelector<HTMLElement>('.twv-map-plane')!.style.transform)![1]);
+      const middle = (): number => (parseFloat(box.style.left) + parseFloat(box.style.width) / 2) * scaleNow() - scroller.scrollLeft;
+      expect(middle()).toBeCloseTo(422, 0);
+      screenSize.to(390, 844);
+      expect(middle()).toBeCloseTo(195, 0);
+      // The reader moves on; after another turn the same point is in the middle.
+      scroller.scrollLeft += 200;
+      fireEvent.scroll(scroller);
+      screenSize.to(500, 700);
+      expect(middle()).toBeCloseTo(50, 0);
+    } finally {
+      screenSize.restore();
+    }
+  });
+
+  it.each([['WorkflowMap', WorkflowMap], ['WorkflowViewer', WorkflowViewer]] as const)('%s: hiding failure routes closes the details of one of them', async (_name, View) => {
+    const user = userEvent.setup();
+    const wf = makeTestWorkflow({ id: 'with-stop' });
+    wf.edges.push({ from: 'Alpha', to: 'Gamma', label: 'stopped by the person', kind: 'stop' });
+    render(<View metadata={[wf]} />);
+    const toggle = await screen.findByRole('checkbox');
+    await user.click(toggle);
+    fireEvent.click(await screen.findByRole('button', { name: 'Route from Alpha to Gamma: stopped by the person' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('WorkflowViewer: a step chosen by the page closes the details of a route', async () => {
+    const wf = makeTestWorkflow({ id: 'chosen' });
+    const { rerender } = render(<WorkflowViewer metadata={[wf]} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Route from Beta to Gamma: Done' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    rerender(<WorkflowViewer metadata={[wf]} stepId="Alpha" />);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

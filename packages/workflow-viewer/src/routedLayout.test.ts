@@ -186,6 +186,10 @@ describe('layoutWorkflow', () => {
     expect(entryStep(lost, layout)?.id).toBe('first');
     lost.nodes[1]!.isStart = true;
     expect(entryStep(lost, layout)?.id).toBe('x');
+    // A start step without any line is not a place to begin.
+    lost.nodes[1]!.isStart = false;
+    lost.nodes[0]!.isStart = true;
+    expect(entryStep(lost, layout)?.id).toBe('first');
   });
 
   it('knows how far a step moved when failure routes appear', async () => {
