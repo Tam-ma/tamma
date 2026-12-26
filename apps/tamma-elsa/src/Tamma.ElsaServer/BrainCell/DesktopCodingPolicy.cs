@@ -1142,7 +1142,8 @@ public static partial class DesktopCodingPolicy
         DesktopCodingState s, bool timedOut, string? choice, string? answer, string by = DesktopLoopSettle.ByPerson, bool keepCounters = false)
     {
         if (s.IsTerminal) return s;
-        if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed) return s with { PendingWait = handed };
+        if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed)
+            return s with { PendingWait = UpgradeExhaustedNeedsDebug(handed) };
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
         {
             var (after, wait, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.WaitTimeoutSeconds);
@@ -1976,15 +1977,86 @@ public static partial class DesktopCodingPolicy
         return NeedsDebugWait(s, string.Empty);
     }
 
+    public const string NeedsDebugPromptSuffix = "Debug it and retry with the root cause, or stop?";
+    public const string ExhaustedNeedsDebugPromptSuffix = "Tell Tamma what to change and continue, or stop?";
+
+    /// <summary>
+    /// Single shared builder for the person-only form of an exhausted <c>needs_debug</c> wait: switches
+    /// <c>ReasonCode</c> to <see cref="SameResultAfterAnswer"/> and uses the person-question prompt and options
+    /// so released Desktops (v0.1.70–v0.1.76 <c>driver.rs:8695/8743</c>) show it as <c>waiting_for = "human"</c>
+    /// instead of re-entering <c>devrun_handoff</c>. Used by new waits, handovers of already-open pre-upgrade waits,
+    /// and read-only wire projection.
+    /// </summary>
+    internal static (string ReasonCode, string Question, IReadOnlyList<DesktopWaitOption> Options) ExhaustedNeedsDebugForm(string? existingQuestion)
+    {
+        var question = string.IsNullOrEmpty(existingQuestion)
+            ? ExhaustedNeedsDebugPromptSuffix
+            : existingQuestion.EndsWith(NeedsDebugPromptSuffix, StringComparison.Ordinal)
+                ? existingQuestion[..^NeedsDebugPromptSuffix.Length] + ExhaustedNeedsDebugPromptSuffix
+                : existingQuestion.EndsWith(ExhaustedNeedsDebugPromptSuffix, StringComparison.Ordinal)
+                    ? existingQuestion
+                    : existingQuestion.TrimEnd() + " " + ExhaustedNeedsDebugPromptSuffix;
+        return (
+            SameResultAfterAnswer,
+            question,
+            new[]
+            {
+                new DesktopWaitOption("retry", "Continue with my answer"),
+                new DesktopWaitOption("abort", "Stop the run"),
+            });
+    }
+
+    /// <summary>
+    /// Upgrades an already-open pre-upgrade exhausted <c>needs_debug</c> wait (<c>PersonOnly == true</c>,
+    /// <c>ReasonCode == "needs_debug"</c>) into the person-question form while keeping <see cref="PendingHumanWait.WaitId"/>.
+    /// Leaves non-exhausted <c>needs_debug</c> waits, <c>blocked</c>, and every other reason unchanged.
+    /// </summary>
+    public static PendingHumanWait UpgradeExhaustedNeedsDebug(PendingHumanWait wait)
+    {
+        if (wait is not { ReasonCode: "needs_debug", PersonOnly: true }) return wait;
+        var (reason, question, options) = ExhaustedNeedsDebugForm(wait.Question);
+        return wait with
+        {
+            ReasonCode = reason,
+            OriginalReasonCode = "needs_debug",
+            Question = question,
+            Options = options,
+            AutomaticRound = false,
+        };
+    }
+
+    /// <summary>
+    /// Read-only wire projection for an already-open pre-upgrade exhausted <c>needs_debug</c> directive
+    /// (<c>desktop-coding</c>, <c>PersonOnly == true</c>, <c>WaitReasonCode == "needs_debug"</c>).
+    /// Never mutates stored state; leaves non-exhausted <c>needs_debug</c>, <c>blocked</c>, and other reasons unchanged.
+    /// </summary>
+    public static DesktopStepDirective ProjectExhaustedNeedsDebug(string? workflowId, bool personOnly, DesktopStepDirective directive)
+    {
+        if (workflowId != WorkflowId || !personOnly || directive is not { Kind: DesktopDirectiveKinds.AwaitHuman, WaitReasonCode: "needs_debug" })
+            return directive;
+        var (reason, question, options) = ExhaustedNeedsDebugForm(directive.Question);
+        return directive with
+        {
+            WaitReasonCode = reason,
+            Question = question,
+            Options = options,
+        };
+    }
+
     /// <summary>Pause for a person: retry green with the root cause they found, or stop.</summary>
     private static DesktopCodingState NeedsDebugWait(DesktopCodingState s, string prefix)
     {
         var seq = s.WaitSeq + 1;
         var personOnly = s.EmptyDebugAnswers >= DesktopLoopSettle.MaxEmptyAnswers;
-        // When the debug hand-off is exhausted, switch away from "needs_debug" to "same_result_after_answer"
-        // so released Desktops (v0.1.70-v0.1.76 driver.rs:8695/8743) show it as a person question (waiting_for="human")
-        // instead of re-entering devrun_handoff and looping into HTTP 400 on the finished debug child.
-        var reason = personOnly ? SameResultAfterAnswer : "needs_debug";
+        var baseQuestion = prefix + (s.DebugFact is { } fact ? fact + " "
+            : $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its tests. ");
+        var (reason, question, options) = personOnly
+            ? ExhaustedNeedsDebugForm(baseQuestion)
+            : ("needs_debug", baseQuestion + NeedsDebugPromptSuffix, (IReadOnlyList<DesktopWaitOption>)new[]
+            {
+                new DesktopWaitOption("retry", "Retry with the root cause"),
+                new DesktopWaitOption("abort", "Stop the run"),
+            });
         return s with
         {
             Stage = Green,
@@ -1995,14 +2067,8 @@ public static partial class DesktopCodingPolicy
                 Kind = "escalation",
                 Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = reason,
-                Question = prefix + (s.DebugFact is { } fact ? fact + " "
-                               : $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its tests. ")
-                           + (personOnly ? "Tell Tamma what to change and continue, or stop?" : "Debug it and retry with the root cause, or stop?"),
-                Options = new[]
-                {
-                    new DesktopWaitOption("retry", personOnly ? "Continue with my answer" : "Retry with the root cause"),
-                    new DesktopWaitOption("abort", "Stop the run"),
-                },
+                Question = question,
+                Options = options,
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = "needs_debug",
                 PersonOnly = personOnly,
