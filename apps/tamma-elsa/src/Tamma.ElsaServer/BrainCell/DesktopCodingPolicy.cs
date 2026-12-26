@@ -18,10 +18,30 @@ public sealed record DesktopCodingCheck(string StageId, string Id, string Status
 /// </summary>
 public sealed record DesktopCodingState
 {
+    /// <summary>Schema version of persisted coding state; absent (0) on engine-25 and older records.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int StateVersion { get; init; }
+
     public required string Stage { get; init; }
     public required bool IsChild { get; init; }
     public required string IssueJson { get; init; }
     public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
+
+    /// <summary>The person can ask for a change at a commit's approval, and a child run asks for its own (<see cref="BrainCell.ApprovalChanges"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ApprovalChanges { get; init; }
+
+    /// <summary>The change the person asked for at an approval, until the stage that makes it is done.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ApprovalRework? Rework { get; init; }
+
+    /// <summary>The person approved the current step's commit; good for one receipt.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CommitApproved { get; init; }
+
+    /// <summary>One-receipt note from a commit decision (denied commit approved/retried, or rework requested); cleared on every receipt.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CommitNote { get; init; }
 
     /// <summary>The task is a bug: green uses <c>developer/implement-fix</c>.</summary>
     public bool IsBug { get; init; }
@@ -526,17 +546,20 @@ public static partial class DesktopCodingPolicy
         bool refusalFlowsSupported = false,
         string? runId = null,
         bool missingToolRulesSupported = false,
+        bool approvalChanges = false,
         bool keepCountsOnAutoRetry = true)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
         {
+            StateVersion = CurrentStateVersion,
             Stage = Design,
             IsChild = isChild,
             IssueJson = BrainCellWire.Serialize(issue),
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion),
             ProgressRules = BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion)),
             KeepCountsOnAutoRetry = keepCountsOnAutoRetry,
+            ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion)),
             IsBug = IsBugTask(issue.Labels),
             IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
             DebugAvailable = debugAvailable,
@@ -601,6 +624,7 @@ public static partial class DesktopCodingPolicy
             ReviewIssues = DesktopReviewSettle.FilterIssues(receipt.ReviewIssues),
             Settle = disputed ? null : DesktopReviewSettle.Filter(receipt.Settle),
             ActionOutcome = receipt.ActionOutcome,
+            Changed = receipt.Changed,
             Documents = documents
                 .Select(d => new DocumentSummary { Kind = d.Kind, Sha256 = d.Sha256.ToLowerInvariant(), ByteLen = d.ByteLen })
                 .ToList(),
@@ -833,6 +857,7 @@ public static partial class DesktopCodingPolicy
             ExactCalls = calls,
             MaxRetries = (byte)Math.Min(byte.MaxValue, MaxRetriesFor(s, s.Stage)),
             Refusal = RefusalOnStep(s),
+            Rework = s.Rework?.OnStep,
         };
     }
 
@@ -904,7 +929,20 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>A receipt, or the debug child's outcome. What is about a disputed refusal is in <c>DesktopCodingPolicy.Refusals.cs</c>.</summary>
     public static DesktopCodingState Advance(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null)
-        => AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
+    {
+        if (s.IsTerminal) return s;
+        s = s with { CommitApproved = false, CommitNote = null };
+        if (s.Rework is not { } rework) return AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
+        var next = AdvanceWithDisputes(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson);
+        if (!rework.Answered && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
+            && outcome is WaitForDesktopStepActivity.OutcomeSucceeded or WaitForDesktopStepActivity.OutcomeNeedsApproval)
+        {
+            var back = s with { Steps = next.Steps, IssueJson = next.IssueJson, Rework = null };
+            var asked = rework.Denied ? DeniedCommitWait(back) : ApproveCommitWait(back);
+            return asked with { PendingWait = asked.PendingWait! with { Question = ApprovalChanges.UnchangedNote + asked.PendingWait.Question } };
+        }
+        return next.Stage == s.Stage ? next : next with { Rework = null };
+    }
 
     private static DesktopCodingState AdvanceResult(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null)
     {
@@ -972,12 +1010,14 @@ public static partial class DesktopCodingPolicy
                     $"The {s.Stage} step is blocked.{LastResult(tracked)} What should Tamma do to get past it?",
                     personOnly: false, automaticRound: true);
         }
+        if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval && s.ApprovalChanges && CommitsAt(s.Stage))
+            return ApproveCommitWait(next);
         if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval)
             return CanAsk(s)
                 ? AskPerson(next, s.Stage, ActionNeedsApproval, $"The {s.Stage} step's commit needs your approval. Approve it on this computer and continue, or stop?")
                 : Terminal(next, Escalate, ActionNeedsApproval, $"The {s.Stage} step's commit needs approval.");
         if (outcome == WaitForDesktopStepActivity.OutcomeDenied)
-            return s.ProgressRules && CanAsk(s) ? DeniedCommitWait(next) : Terminal(next, Escalate, "action_denied", $"The {s.Stage} step's commit was denied.");
+            return s.ProgressRules && (CanAsk(s) || (s.ApprovalChanges && CommitsAt(s.Stage))) ? DeniedCommitWait(next) : Terminal(next, Escalate, "action_denied", $"The {s.Stage} step's commit was denied.");
 
         if (s.ProgressRules && s.Stage == Verify && AfterFailedVerify(s, next, receipt, outcome) is { } sent)
             return sent;
@@ -1138,6 +1178,12 @@ public static partial class DesktopCodingPolicy
             return AfterRefusalAnswer(s, c, answer, by);
         var commitDenied = s.PendingWait is { ReasonCode: DesktopCyclePolicy.CommitDenied, Kind: "action_approval" };
         if (commitDenied && by != DesktopLoopSettle.ByPerson) return DeniedCommitWait(s);
+        if (ApprovalChanges.IsChoice(c) && ApprovalChanges.IsOffered(s.PendingWait))
+            return by == DesktopLoopSettle.ByPerson ? ChangeFirst(s, s.PendingWait) : s;
+        if (s.PendingWait is { Kind: "action_approval", ActionKey: "commit" } && !commitDenied)
+            return c == "approve"
+                ? cleared with { CommitApproved = true }
+                : DeniedCommitWait(cleared);
         // A client that cannot answer red_tests_edited was asked the general question. Going on puts the red tests back.
         if (c == "retry" && s.PendingWait.ReasonCode != RedTestsEdited && s is { Stage: Green, ProposedRedTestsSha256: not null, ProposedRedChangeReason: null })
             return ApplyHumanResponse(s with { ProposedRedTestsSha256 = null, RedEditMissing = null }, timedOut, choice, answer, by, keepCounters)
@@ -1148,10 +1194,16 @@ public static partial class DesktopCodingPolicy
         cleared = cleared with { Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer) };
         if (s.PendingWait.ReasonCode == RedTestsEdited)
             return AfterRedChangeAnswer(cleared, c, by);
+        // The parent would ask the same question again.
+        if (commitDenied && s.IsChild && c is not ("approve" or "retry"))
+            return Terminal(cleared, Halt, "cancelled", $"The person stopped this part at its {s.Stage} stage.");
         if (commitDenied && c == "approve")
-            return cleared with { IsRevision = true, LastNotes = DesktopCyclePolicy.CommitAfterAll(answer), LastNotesBy = null };
+            return cleared with { IsRevision = false, CommitNote = DesktopCyclePolicy.CommitAfterAll(answer), LastNotes = null, LastNotesBy = null };
         // What the next brief says when the person said nothing.
-        var (oldNotes, oldNotesBy) = commitDenied ? (DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal, null) : (s.LastNotes, s.LastNotesBy);
+        var commitDeniedNote = commitDenied && string.IsNullOrWhiteSpace(answer)
+            ? DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal
+            : null;
+        var (oldNotes, oldNotesBy) = commitDenied ? (null, null) : (s.LastNotes, s.LastNotesBy);
         var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
         var remembered = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
                          || (s.KeepCountsOnAutoRetry && s.PendingWait.ReasonCode == "blocked")
@@ -1162,6 +1214,7 @@ public static partial class DesktopCodingPolicy
             {
                 IsRevision = true,
                 AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList(),
+                CommitNote = commitDeniedNote,
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
                 AnsweredResultCode = s.KeepCountsOnAutoRetry ? remembered : null,
@@ -1181,6 +1234,7 @@ public static partial class DesktopCodingPolicy
                 // The decision about a stuck loop is still to come, and it needs what the loop tried.
                 SelfReviewLoop = DesktopReviewSettle.IsSettleStage(s.Stage) ? s.SelfReviewLoop : null,
                 AlternativeAttempt = false,
+                CommitNote = commitDeniedNote,
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
                 // The answered result is kept, so the same result straight after it asks again at once.
@@ -1282,11 +1336,53 @@ public static partial class DesktopCodingPolicy
 
     // ── Helpers ─────────────────────────────────────────────────────────
 
+    /// <summary>Current persisted schema version for <see cref="DesktopCodingState"/>.</summary>
+    public const int CurrentStateVersion = 1;
+
     public static string Serialize(DesktopCodingState s) => JsonSerializer.Serialize(s, StateJson);
 
+    private static readonly string CommitAfterAllBase = DesktopCyclePolicy.CommitAfterAll(null);
+    private static readonly string CommitAfterAllWithSaid = CommitAfterAllBase + " They said: ";
+    private static readonly string CommitDeniedGeneratedNote = DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal;
+
     public static DesktopCodingState Deserialize(string json)
-        => JsonSerializer.Deserialize<DesktopCodingState>(json, StateJson)
-           ?? throw new InvalidOperationException("Empty desktop coding state.");
+        => MigrateSavedState(JsonSerializer.Deserialize<DesktopCodingState>(json, StateJson)
+                             ?? throw new InvalidOperationException("Empty desktop coding state."));
+
+    /// <summary>
+    /// Engine-25 and older runs have no <c>StateVersion</c> (0) and stored engine-generated
+    /// commit-decision instructions in <c>LastNotes</c> (with <c>LastNotesBy == null</c>).
+    /// Migrate unversioned records once on load into <c>CommitNote</c> without ever deriving
+    /// <c>CommitApproved</c> from text, while leaving versioned records and person-authored notes untouched.
+    /// </summary>
+    private static DesktopCodingState MigrateSavedState(DesktopCodingState s)
+    {
+        if (s.StateVersion >= CurrentStateVersion)
+            return s;
+        var versioned = s with { StateVersion = CurrentStateVersion };
+        if (versioned.CommitNote is not null
+            || versioned.LastNotesBy is not null
+            || string.IsNullOrWhiteSpace(versioned.LastNotes))
+            return versioned;
+        // Only an active revision with no open wait still needs the one-shot commit instruction;
+        // a run that already advanced (!IsRevision) or paused on another wait (PendingWait != null)
+        // simply drops the stale generated sentence so it cannot leak into later briefs.
+        var needsOneShot = versioned.IsRevision && versioned.PendingWait is null;
+        if (versioned.LastNotes == CommitAfterAllBase
+            || versioned.LastNotes == CommitDeniedGeneratedNote)
+            return versioned with { CommitNote = needsOneShot ? versioned.LastNotes : null, LastNotes = null };
+        if (versioned.LastNotes.StartsWith(CommitAfterAllWithSaid, StringComparison.Ordinal))
+        {
+            var personNote = versioned.LastNotes[CommitAfterAllWithSaid.Length..];
+            return versioned with
+            {
+                CommitNote = needsOneShot ? CommitAfterAllBase : null,
+                LastNotes = string.IsNullOrWhiteSpace(personNote) ? null : personNote,
+                LastNotesBy = string.IsNullOrWhiteSpace(personNote) ? null : DesktopLoopSettle.ByPerson,
+            };
+        }
+        return versioned;
+    }
 
     public const string DebugNote =
         "Debugging found the root cause of the failing runs (see the debug report in the run folder). Fix that cause; do not edit the red tests.";
@@ -1644,7 +1740,7 @@ public static partial class DesktopCodingPolicy
         {
             Settle = settle,
             WaitSeq = seq,
-            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, trigger), tried, prefix),
+            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, trigger), tried, prefix, isPart: s.IsChild),
         };
     }
 
@@ -2144,6 +2240,10 @@ public static partial class DesktopCodingPolicy
         if (issue.OriginalRequest is { } request) sb.Append("\n## Original request\n\n").Append(Truncate(request, 4_000)).Append('\n');
         sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(issue.Assumptions));
 
+        if (s.CommitApproved)
+            sb.Append('\n').Append(ApprovalChanges.CommitApprovedNote).Append('\n');
+        if (!string.IsNullOrWhiteSpace(s.CommitNote))
+            sb.Append('\n').Append(s.CommitNote).Append('\n');
         if (s.IsRevision)
         {
             var budget = BudgetKey(s.Stage);

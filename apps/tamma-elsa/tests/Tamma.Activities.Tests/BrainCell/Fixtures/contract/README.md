@@ -45,3 +45,8 @@ The engine 24 examples are `approves` on a wait's option, `accepts_action_outcom
 
 To add a step field, call type or enum value: change the file in tamma-brain first, copy it here, then
 update the commit above and the checksum in `BrainProtocolContractTests`.
+
+The engine 26 examples are about "Change something first": `rework` on a step, the option `request_changes` on an
+`action_approval`, and `changed: false` on the receipt of a step that did the work again. A next-step, a respond and a continue
+say `approval_changes`, which has no example: it never reaches a client. The gateway holds back a step with `rework` and such an
+approval from a client without `approval_changes`.
