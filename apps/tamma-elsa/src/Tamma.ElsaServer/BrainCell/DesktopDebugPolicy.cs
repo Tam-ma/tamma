@@ -917,7 +917,7 @@ public static partial class DesktopDebugPolicy
             var personOnly = sameBlocked && s.SameResultAutoAnswered == blockedResult;
             var autoRound = !personOnly;
             return sameBlocked
-                ? AskWait(tracked, s.Stage, SameResultAfterAnswer,
+                ? AskWait(tracked, s.Stage, "blocked",
                     $"The {s.Stage} step is still blocked right after your answer. Fix what blocks it on this computer and continue, or stop?",
                     personOnly: personOnly, automaticRound: autoRound)
                 : AskWait(tracked, s.Stage, "blocked",

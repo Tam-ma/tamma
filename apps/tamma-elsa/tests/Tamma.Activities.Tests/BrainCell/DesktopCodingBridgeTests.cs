@@ -191,9 +191,10 @@ public class DesktopCodingBridgeTests
         if (cause is not null) r = await FailAsync((await AnswerAsync(r, "retry", AnsweredBy.Auto, cause)).Value!);
 
         r = (await AnswerAsync(r, "retry", AnsweredBy.Auto, cause)).Value!;
+        WaitOf(r).ReasonCode.Should().Be("needs_debug");
         WaitOf(r).Options.Select(o => (o.Id, o.Orchestrator)).Should().Equal(("retry", true), ("abort", false));
         r = (await AnswerAsync(r, "retry", AnsweredBy.Auto, cause)).Value!;
-        (WaitOf(r).ReasonCode, WaitOf(r).Purpose).Should().Be(("needs_debug", "technical_stop"));
+        (WaitOf(r).ReasonCode, WaitOf(r).Purpose).Should().Be((P.SameResultAfterAnswer, "technical_stop"));
         WaitOf(r).Options.Should().NotContain(o => o.Orchestrator);
         (await AnswerAsync(r, "retry", AnsweredBy.Auto, "Something new")).Error.Should().Be("approval_requires_user");
 

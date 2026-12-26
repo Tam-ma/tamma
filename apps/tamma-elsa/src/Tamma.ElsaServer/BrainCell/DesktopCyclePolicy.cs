@@ -899,14 +899,14 @@ public static class DesktopCyclePolicy
                 return PauseForDecision(
                     tracked,
                     kind: "escalation",
-                    reasonCode: sameBlocked ? SameResultAfterAnswer : "blocked",
+                    reasonCode: "blocked",
                     actionKey: ActionKeyForStage(s.Stage),
-                    question: sameBlocked
-                        ? $"The {s.Stage} step is still blocked right after your answer.{LastResult(tracked.LastNotes)} What should Tamma do differently?"
-                        : s.Stage == Accept
+                    question: s.Stage == Accept
                         ? (AcceptanceCountsOf(receiptJson) is null
                             ? "Final acceptance reported no acceptance counts, so nothing was judged. Send it back to implement with your guidance, or stop?"
                             : "Final acceptance needs a decision on how to proceed.")
+                        : sameBlocked
+                        ? $"The {s.Stage} step is still blocked right after your answer.{LastResult(tracked.LastNotes)} What should Tamma do differently?"
                         : $"The {s.Stage} step is blocked.{LastResult(tracked.LastNotes)} What should Tamma do to get past it?",
                     options: EscalationOptionsFor(s.Stage, AcceptanceCountsOf(receiptJson) is
                         { Criteria: > 0, Met: var met, Unmet: 0, Untested: 0 } counts && met == counts.Criteria),
