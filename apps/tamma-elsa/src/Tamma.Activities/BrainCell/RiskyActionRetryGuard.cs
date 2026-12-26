@@ -1,48 +1,118 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Tamma.Core.Actions;
 
 namespace Tamma.Activities.BrainCell;
 
-/// <summary>Outcome of evaluating whether a step's actions are safe to repeat after a temporary error.</summary>
+/// <summary>Outcome of evaluating whether a step's actions are safe to repeat or already proved done.</summary>
 public enum RiskyRetryVerdict
 {
     /// <summary>The step has no risky / outside-effect action and may be retried without an external check.</summary>
     SafeToRetry,
 
-    /// <summary>The step has a risky action, and the receipt verified it did NOT happen (<c>effect_status: not_applied</c>).</summary>
+    /// <summary>A successful Desktop check proved every risky action did NOT happen (<c>not_applied</c>).</summary>
     VerifiedNotApplied,
 
-    /// <summary>The step's risky action ALREADY happened (<c>effect_status: already_applied</c>): never repeat it.</summary>
+    /// <summary>A successful Desktop check proved every risky action ALREADY happened (<c>already_applied</c>) with valid proof.</summary>
     AlreadyApplied,
 
-    /// <summary>The step has a risky action and Desktop has not yet checked whether it happened (<c>effect_status</c> absent): ask Desktop to check first.</summary>
+    /// <summary>The step has risky action(s) that must be checked on Desktop before any repeat or continuation.</summary>
     NeedsCheck,
 
-    /// <summary>The step has a risky action and Desktop could not verify whether it happened (<c>effect_status: unknown</c>): do not repeat, route to Orchestrator then person.</summary>
+    /// <summary>Check failed, was incomplete/contradictory, lacked valid proof, or reported <c>unknown</c>: never repeat blindly.</summary>
     CannotVerify,
 }
 
-/// <param name="Verdict">Whether repeating the step is allowed.</param>
-/// <param name="IsRisky">True when the step includes any action with an outside effect.</param>
-/// <param name="RiskyActions">Identifiers of the risky actions detected from the step's action key metadata.</param>
-/// <param name="ReasonCode">Closed lasting error reason when repeating is blocked; null when retrying is allowed.</param>
-/// <param name="CheckKind">Closed kind of external check Desktop should perform when <paramref name="IsRisky"/> is true.</param>
-public sealed record RiskyRetryDecision(
-    RiskyRetryVerdict Verdict,
-    bool IsRisky,
-    IReadOnlyList<string> RiskyActions,
-    string? ReasonCode,
-    string? CheckKind = null)
+/// <summary>One ordered external action the cell asks Desktop to inspect in a <c>check_effect</c> decision.</summary>
+public sealed record EffectCheckAction(
+    [property: JsonPropertyName("action_id")] string ActionId,
+    [property: JsonPropertyName("action_key")] string ActionKey,
+    [property: JsonPropertyName("check_kind")] string CheckKind);
+
+/// <summary>
+/// Structured proof of an already-applied external action returned inside <c>effect_check_result.actions[].proof</c>.
+/// Texts and filesystem paths never belong here — only opaque identifiers, refs, numbers, and commit/tree hashes.
+/// </summary>
+public sealed class EffectCheckProof
 {
-    public bool MayRetry => Verdict is RiskyRetryVerdict.SafeToRetry or RiskyRetryVerdict.VerifiedNotApplied;
+    [JsonPropertyName("commit_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CommitId { get; init; }
+
+    [JsonPropertyName("parent_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ParentId { get; init; }
+
+    [JsonPropertyName("tree_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TreeId { get; init; }
+
+    [JsonPropertyName("remote_ref")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RemoteRef { get; init; }
+
+    [JsonPropertyName("pr_number")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? PrNumber { get; init; }
+
+    [JsonPropertyName("repository")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Repository { get; init; }
+
+    [JsonPropertyName("base_ref")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BaseRef { get; init; }
+
+    [JsonPropertyName("head_ref")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HeadRef { get; init; }
+
+    [JsonPropertyName("id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Id { get; init; }
+}
+
+/// <summary>Per-action result inside <see cref="EffectCheckResult"/>.</summary>
+public sealed class EffectCheckActionResult
+{
+    [JsonPropertyName("action_id")] public required string ActionId { get; init; }
+    [JsonPropertyName("effect_status")] public required string EffectStatus { get; init; }
+
+    [JsonPropertyName("proof")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EffectCheckProof? Proof { get; init; }
 }
 
 /// <summary>
-/// Enforces Rule C purely from existing action key metadata (<see cref="ActionCatalog"/> and the step's
-/// <c>exact_calls</c> / <c>allowed_tools</c> / <c>read_only</c> / <c>approval_policy</c>) — never from a hard-coded
-/// list of flows. Any action with an outside effect (commit, push, pull request, merge, issue, comment, deploy,
-/// shell command, MCP tool, or unknown action) must be checked as <c>not_applied</c> before it is repeated;
-/// if it cannot be checked, it is treated as a lasting error and never repeated automatically.
+/// Dedicated response payload sent by Desktop to answer a <c>check_effect</c> decision (NOT a step receipt).
+/// Only <c>status == "succeeded"</c> can prove <c>not_applied</c> or <c>already_applied</c>.
+/// </summary>
+public sealed class EffectCheckResult
+{
+    [JsonPropertyName("status")] public required string Status { get; init; }
+    [JsonPropertyName("actions")] public List<EffectCheckActionResult> Actions { get; init; } = new();
+}
+
+/// <param name="Verdict">Whether repeating the step is allowed, proved done, needs a check, or cannot be verified.</param>
+/// <param name="IsRisky">True when the step includes any action with an outside effect.</param>
+/// <param name="Actions">Ordered risky actions to inspect.</param>
+/// <param name="ReasonCode">Closed wait/stop reason when not safe to repeat; null when safe.</param>
+public sealed record RiskyRetryDecision(
+    RiskyRetryVerdict Verdict,
+    bool IsRisky,
+    IReadOnlyList<EffectCheckAction> Actions,
+    string? ReasonCode)
+{
+    public bool MayRetry => Verdict is RiskyRetryVerdict.SafeToRetry or RiskyRetryVerdict.VerifiedNotApplied;
+    public IReadOnlyList<string> RiskyActions => Actions.Select(a => a.ActionKey).ToList();
+    public string? CheckKind => Actions.FirstOrDefault()?.CheckKind;
+}
+
+/// <summary>
+/// Enforces risky-action protection purely from existing action key metadata (<see cref="ActionCatalog"/> and the
+/// step's <c>exact_calls</c> / <c>allowed_tools</c> / <c>read_only</c> / <c>approval_policy</c>) — never from a
+/// hard-coded list of flows. A risky action is repeated ONLY after a successful <c>effect_check_result</c> proves
+/// every action is <c>not_applied</c>; <c>already_applied</c> requires valid structured proof for every action.
 /// </summary>
 public static class RiskyActionRetryGuard
 {
@@ -50,7 +120,9 @@ public static class RiskyActionRetryGuard
     public const string EffectAlreadyApplied = "already_applied";
     public const string EffectUnknown = "unknown";
 
-    // Closed check kinds sent in Decision.check_effect so Desktop knows exactly what external state to inspect.
+    public const string StatusSucceeded = "succeeded";
+    public const string StatusFailed = "failed";
+
     public const string CheckCommit = "commit";
     public const string CheckPush = "push";
     public const string CheckPullRequest = "pull_request";
@@ -60,87 +132,203 @@ public static class RiskyActionRetryGuard
     public const string CheckDeploy = "deploy";
     public const string CheckExternal = "external";
 
-    /// <summary>Closed set of valid wire values for <c>StepReceipt.effect_status</c>.</summary>
     public static bool IsValidEffectStatus(string? status)
         => status is EffectNotApplied or EffectAlreadyApplied or EffectUnknown;
 
-    /// <summary>Closed set of valid wire values for <c>EffectCheckBody.check_kind</c>.</summary>
     public static bool IsValidCheckKind(string? kind)
         => kind is CheckCommit or CheckPush or CheckPullRequest or CheckMerge or CheckIssue or CheckComment or CheckDeploy or CheckExternal;
 
-    /// <summary>
-    /// Maps detected risky action keys to the closed check kind telling Desktop what to inspect:
-    /// commit (HEAD / working tree), push (remote branch ref), pull_request (forge PR for head→base),
-    /// merge (PR merged / commit on base), issue (tracker issue), comment (issue/PR comment), deploy (deployment ref), or external.
-    /// </summary>
-    public static string ClassifyCheckKind(IReadOnlyList<string> riskyActions)
+    public static string ClassifySingleActionKind(string actionKey)
     {
-        foreach (var action in riskyActions)
-        {
-            var a = action.ToLowerInvariant();
-            if (a.Contains("merge", StringComparison.Ordinal)) return CheckMerge;
-            if (a.Contains("pull_request", StringComparison.Ordinal) || a.Contains("open_pr", StringComparison.Ordinal) || a.Contains("forge.pr.open", StringComparison.Ordinal)) return CheckPullRequest;
-            if (a.Contains("push", StringComparison.Ordinal)) return CheckPush;
-            if (a.Contains("commit", StringComparison.Ordinal)) return CheckCommit;
-            if (a.Contains("comment", StringComparison.Ordinal)) return CheckComment;
-            if (a.Contains("issue", StringComparison.Ordinal) || a.Contains("file_issue", StringComparison.Ordinal) || a.Contains("label", StringComparison.Ordinal)) return CheckIssue;
-            if (a.Contains("deploy", StringComparison.Ordinal) || a.Contains("release", StringComparison.Ordinal) || a.Contains("publish", StringComparison.Ordinal)) return CheckDeploy;
-        }
+        var k = actionKey.ToLowerInvariant();
+        if (k.Contains("merge", StringComparison.Ordinal)) return CheckMerge;
+        if (k.Contains("pull_request", StringComparison.Ordinal) || k.Contains("open_pr", StringComparison.Ordinal) || k.EndsWith(".pr", StringComparison.Ordinal))
+            return CheckPullRequest;
+        if (k.Contains("push", StringComparison.Ordinal)) return CheckPush;
+        if (k.Contains("commit", StringComparison.Ordinal)) return CheckCommit;
+        if (k.Contains("comment", StringComparison.Ordinal)) return CheckComment;
+        if (k.Contains("issue", StringComparison.Ordinal) || k.Contains("label", StringComparison.Ordinal) || k.Contains("tracker", StringComparison.Ordinal))
+            return CheckIssue;
+        if (k.Contains("deploy", StringComparison.Ordinal) || k.Contains("release", StringComparison.Ordinal))
+            return CheckDeploy;
         return CheckExternal;
     }
 
-    /// <summary>Tools that stay strictly inside the local workspace without spawning arbitrary external commands.</summary>
-    private static readonly HashSet<string> s_safeTools = new(StringComparer.Ordinal)
-    {
-        "read", "grep", "glob", "edit", "write",
-        "git_read", "forge_read", "tracker_read",
-        "file_read", "file_write", "search_code",
-        "git_operations.read", "issue_read", "document_get", "document_lineage",
-        "event_store_query", "log_search", "kb_search", "rag_query", "get_acceptance_rules",
-    };
-
-    /// <summary>Non-mutating call keys when no external <c>CatalogCalls</c> lookup delegate is supplied.</summary>
-    private static readonly HashSet<(string Type, string Key)> s_nonMutatingFallbackCalls = new()
-    {
-        ("git_action", "hygiene_check"),
-        ("git_action", "propose"),
-        ("hygiene_action", "scan"),
-        ("hygiene_action", "propose"),
-        ("tracker_action", "forge.pr.checks.wait"),
-        ("tracker_action", "local_flow.run"),
-    };
+    public static string ClassifyCheckKind(IReadOnlyList<string> riskyActions)
+        => riskyActions.Count == 0 ? CheckExternal : ClassifySingleActionKind(riskyActions[0]);
 
     /// <summary>
-    /// Evaluates whether the step described by <paramref name="stepJson"/> may be automatically retried
-    /// given <paramref name="receiptJson"/>.
+    /// Extracts the ordered list of risky actions from a step JSON payload so the cell can send an exact
+    /// <c>check_effect.actions[]</c> list (<c>{action_id, action_key, check_kind}</c>).
     /// </summary>
-    /// <param name="stepJson">Wire <c>InternalStep</c> JSON handed to the client.</param>
-    /// <param name="receiptJson">Wire <c>StepReceipt</c> JSON returned by the client.</param>
-    /// <param name="callChangesLookup">
-    /// Optional lookup <c>(callType, callKey) =&gt; bool?</c> backed by <c>CatalogCalls.Find(type, key)?.Changes</c>.
-    /// Null means unknown (fail closed unless matched by <see cref="ActionCatalog"/> or built-in read-only types).
-    /// </param>
+    public static IReadOnlyList<EffectCheckAction> BuildCheckActions(
+        string? stepJson,
+        Func<string, string?, bool?>? callChangesLookup = null)
+    {
+        var keys = FindRiskyActions(stepJson, callChangesLookup);
+        if (keys.Count == 0) return Array.Empty<EffectCheckAction>();
+        var list = new List<EffectCheckAction>(keys.Count);
+        for (var i = 0; i < keys.Count; i++)
+            list.Add(new EffectCheckAction($"action-{i}", keys[i], ClassifySingleActionKind(keys[i])));
+        return list;
+    }
+
+    /// <summary>
+    /// Evaluates whether a step has risky actions that require a Desktop <c>check_effect</c> before any repeat.
+    /// Raw step receipts never satisfy a risky-action proof on their own unless an explicit
+    /// <see cref="EvaluateEffectCheckResult"/> already succeeded — except an explicit <c>already_applied</c> or
+    /// <c>unknown</c> on a legacy/direct receipt is STILL never repeated blindly.
+    /// </summary>
     public static RiskyRetryDecision Evaluate(
         string? stepJson,
         string? receiptJson,
         Func<string, string?, bool?>? callChangesLookup = null)
     {
-        var riskyActions = FindRiskyActions(stepJson, callChangesLookup);
-        if (riskyActions.Count == 0)
-            return new RiskyRetryDecision(RiskyRetryVerdict.SafeToRetry, IsRisky: false, riskyActions, null);
+        var actions = BuildCheckActions(stepJson, callChangesLookup);
+        if (actions.Count == 0)
+            return new RiskyRetryDecision(RiskyRetryVerdict.SafeToRetry, IsRisky: false, actions, null);
 
-        var effectStatus = ReadEffectStatus(receiptJson);
-        var checkKind = ClassifyCheckKind(riskyActions);
-        return effectStatus switch
+        // Fail-closed: a step receipt NEVER proves not_applied (only a successful effect_check_result can).
+        // If a receipt itself reports already_applied or unknown, refuse automatic repeat immediately;
+        // otherwise require a Desktop check_effect first.
+        var receiptEffect = ReadEffectStatus(receiptJson);
+        return receiptEffect switch
         {
-            EffectNotApplied => new RiskyRetryDecision(RiskyRetryVerdict.VerifiedNotApplied, IsRisky: true, riskyActions, null, checkKind),
-            EffectAlreadyApplied => new RiskyRetryDecision(RiskyRetryVerdict.AlreadyApplied, IsRisky: true, riskyActions, StepErrorClassifier.ActionAlreadyApplied, checkKind),
-            EffectUnknown => new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, riskyActions, StepErrorClassifier.RiskyActionUnverified, checkKind),
-            _ => new RiskyRetryDecision(RiskyRetryVerdict.NeedsCheck, IsRisky: true, riskyActions, StepErrorClassifier.RiskyActionUnverified, checkKind),
+            EffectAlreadyApplied => new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, actions, StepErrorClassifier.ActionAlreadyApplied),
+            EffectUnknown => new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, actions, StepErrorClassifier.RiskyActionUnverified),
+            _ => new RiskyRetryDecision(RiskyRetryVerdict.NeedsCheck, IsRisky: true, actions, StepErrorClassifier.RiskyActionUnverified),
         };
     }
 
-    /// <summary>Extracts the validated <c>effect_status</c> from a receipt JSON string, or null when absent/invalid.</summary>
+    /// <summary>
+    /// Validates a Desktop <c>effect_check_result</c> against the exact ordered <paramref name="expectedActions"/>
+    /// requested by <c>check_effect</c>.
+    /// - Only <c>status == "succeeded"</c> can prove <c>not_applied</c> or <c>already_applied</c>.
+    /// - Every expected <c>action_id</c> must appear exactly once (incomplete, unknown, or duplicate -> <c>CannotVerify</c>).
+    /// - Contradictory statuses (mix of <c>already_applied</c> and <c>not_applied</c>) -> <c>CannotVerify</c>.
+    /// - Every <c>already_applied</c> action must carry valid structured <c>proof</c> for its <c>check_kind</c>
+    ///   with no free-text sentences or filesystem paths.
+    /// </summary>
+    public static RiskyRetryDecision EvaluateEffectCheckResult(
+        IReadOnlyList<EffectCheckAction> expectedActions,
+        EffectCheckResult? result)
+    {
+        if (expectedActions.Count == 0)
+            return new RiskyRetryDecision(RiskyRetryVerdict.SafeToRetry, IsRisky: false, expectedActions, null);
+
+        if (result is null || !string.Equals(result.Status, StatusSucceeded, StringComparison.Ordinal) || result.Actions is not { Count: > 0 })
+            return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+
+        var expectedById = expectedActions.ToDictionary(a => a.ActionId, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        var allNotApplied = true;
+        var allAlreadyAppliedWithProof = true;
+
+        foreach (var item in result.Actions)
+        {
+            if (item is null || string.IsNullOrEmpty(item.ActionId) || !expectedById.TryGetValue(item.ActionId, out var expected))
+                return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+            if (!seen.Add(item.ActionId))
+                return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+            if (!IsValidEffectStatus(item.EffectStatus))
+                return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+
+            if (item.EffectStatus == EffectNotApplied)
+            {
+                allAlreadyAppliedWithProof = false;
+            }
+            else if (item.EffectStatus == EffectAlreadyApplied)
+            {
+                allNotApplied = false;
+                if (!IsValidProof(expected.CheckKind, item.Proof))
+                    return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+            }
+            else
+            {
+                return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+            }
+        }
+
+        // Every expected action must be answered.
+        if (seen.Count != expectedActions.Count)
+            return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+
+        if (allNotApplied)
+            return new RiskyRetryDecision(RiskyRetryVerdict.VerifiedNotApplied, IsRisky: true, expectedActions, null);
+
+        if (allAlreadyAppliedWithProof)
+            return new RiskyRetryDecision(RiskyRetryVerdict.AlreadyApplied, IsRisky: true, expectedActions, StepErrorClassifier.ActionAlreadyApplied);
+
+        // Contradictory mix of already_applied and not_applied -> unknown, never repeat blindly.
+        return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
+    }
+
+    /// <summary>Validates structured proof fields per <c>check_kind</c> (no paths, no free text).</summary>
+    public static bool IsValidProof(string checkKind, EffectCheckProof? proof)
+    {
+        if (proof is null) return false;
+        return checkKind switch
+        {
+            CheckCommit => IsSafeCommitHash(proof.CommitId) && IsSafeCommitHash(proof.ParentId) && IsSafeCommitHash(proof.TreeId),
+            CheckPush => IsSafeRef(proof.RemoteRef) && IsSafeCommitHash(proof.CommitId),
+            CheckPullRequest => proof.PrNumber is > 0
+                && IsSafeRepo(proof.Repository)
+                && IsSafeRef(proof.BaseRef)
+                && IsSafeRef(proof.HeadRef)
+                && IsSafeCommitHash(proof.CommitId),
+            CheckMerge or CheckIssue or CheckComment or CheckDeploy or CheckExternal => IsSafeOpaqueId(proof.Id),
+            _ => false,
+        };
+    }
+
+    private static bool IsSafeCommitHash(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length is < 7 or > 64) return false;
+        foreach (var ch in value)
+        {
+            var hex = (ch is >= '0' and <= '9') || (ch is >= 'a' and <= 'f') || (ch is >= 'A' and <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+
+    private static bool IsSafeRef(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > 200) return false;
+        if (value.StartsWith('/') || value.Contains("..", StringComparison.Ordinal) || value.Contains('\\')) return false;
+        foreach (var ch in value)
+        {
+            if (char.IsWhiteSpace(ch) || char.IsControl(ch)) return false;
+        }
+        return true;
+    }
+
+    private static bool IsSafeRepo(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > 200) return false;
+        var slash = value.IndexOf('/');
+        if (slash <= 0 || slash == value.Length - 1 || value.Contains('\\') || value.Contains("..", StringComparison.Ordinal))
+            return false;
+        foreach (var ch in value)
+        {
+            if (char.IsWhiteSpace(ch) || char.IsControl(ch)) return false;
+        }
+        return true;
+    }
+
+    private static bool IsSafeOpaqueId(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > 128) return false;
+        if (value.Contains('/') || value.Contains('\\') || value.Contains("..", StringComparison.Ordinal)) return false;
+        foreach (var ch in value)
+        {
+            if (char.IsWhiteSpace(ch) || char.IsControl(ch)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Reads a valid closed <c>effect_status</c> from receipt JSON, or null if absent/invalid.</summary>
     public static string? ReadEffectStatus(string? receiptJson)
     {
         if (string.IsNullOrWhiteSpace(receiptJson)) return null;
@@ -157,183 +345,119 @@ public static class RiskyActionRetryGuard
         return null;
     }
 
-    /// <summary>
-    /// Determines whether an <see cref="ActionDescriptor"/> from <see cref="ActionCatalog"/> represents an
-    /// action with an outside or irreversible effect.
-    /// </summary>
-    public static bool IsRiskyDescriptor(ActionDescriptor descriptor)
+    private static IReadOnlyList<string> FindRiskyActions(string? stepJson, Func<string, string?, bool?>? callChangesLookup)
     {
-        if (descriptor.Risk == ActionRisk.ReadOnly) return false;
-        if (descriptor.Risk is ActionRisk.Destructive or ActionRisk.Command) return true;
-        if (!descriptor.Reversible) return true;
-        return descriptor.Group is ActionGroup.SourceControlWrite
-            or ActionGroup.IssueTracking
-            or ActionGroup.DeployControl
-            or ActionGroup.ExternalComms;
-    }
-
-    /// <summary>
-    /// Checks a catalogued action key string (e.g. <c>effect:deploy.prod</c>, <c>agent-action:deploy</c>,
-    /// <c>tool:git_operations.write</c>). Returns <c>null</c> if the wire string is not an <see cref="ActionKey"/>.
-    /// </summary>
-    public static bool? IsRiskyActionKey(string? wireKey)
-    {
-        if (!ActionKey.TryParse(wireKey, out var key)) return null;
-        return ActionCatalog.TryGet(key, out var descriptor) && descriptor is not null
-            ? IsRiskyDescriptor(descriptor)
-            : true; // unknown key in known namespace: fail closed
-    }
-
-    /// <summary>Inspects step JSON and returns every risky action identified from existing action-key metadata.</summary>
-    public static IReadOnlyList<string> FindRiskyActions(
-        string? stepJson,
-        Func<string, string?, bool?>? callChangesLookup = null)
-    {
+        var risky = new List<string>();
         if (string.IsNullOrWhiteSpace(stepJson))
-            return new[] { "unreadable_step" }; // fail closed
+            return risky;
 
         try
         {
             using var doc = JsonDocument.Parse(stepJson);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
-                return new[] { "unreadable_step" };
+                return risky;
 
-            var risky = new List<string>();
-            var stepReadOnly = root.TryGetProperty("read_only", out var ro) && ro.ValueKind == JsonValueKind.True;
+            var readOnly = root.TryGetProperty("read_only", out var ro) && ro.ValueKind == JsonValueKind.True;
 
-            // 1. Inspect approval_policy.action_id when present.
-            if (root.TryGetProperty("approval_policy", out var approval) && approval.ValueKind == JsonValueKind.Object
-                && approval.TryGetProperty("action_id", out var aid) && aid.ValueKind == JsonValueKind.String
-                && aid.GetString() is { Length: > 0 } actionId)
-            {
-                if (IsRiskyActionKey(actionId) != false)
-                    risky.Add(actionId);
-            }
-
-            // 2. Inspect exact_calls.
+            // 1. Exact calls on the step (catalog flows: call + after, coded flows with exact_calls).
             if (root.TryGetProperty("exact_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
             {
                 foreach (var call in calls.EnumerateArray())
                 {
                     if (call.ValueKind != JsonValueKind.Object) continue;
-                    var type = call.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-                    if (string.IsNullOrEmpty(type))
-                    {
-                        risky.Add("unknown_call");
-                        continue;
-                    }
+                    var type = ReadString(call, "type");
+                    var key = ReadString(call, "key");
+                    if (type is null) continue;
 
-                    switch (type)
-                    {
-                        case "verify_gate":
-                        case "project_probe":
-                        case "done_facts":
-                        case "verify_refusal":
-                            break;
+                    if (type == "verify_gate") continue;
 
-                        case "file_issue":
-                            risky.Add("file_issue");
-                            break;
+                    bool? changes = key is not null ? callChangesLookup?.Invoke(type, key) : null;
+                    if (changes == false) continue;
 
-                        case "mcp_tool":
-                            var tool = call.TryGetProperty("tool", out var mt) && mt.ValueKind == JsonValueKind.String ? mt.GetString() : "mcp_tool";
-                            risky.Add($"mcp_tool:{tool}");
-                            break;
-
-                        case "hygiene_action":
-                        {
-                            var action = call.TryGetProperty("action", out var ha) && ha.ValueKind == JsonValueKind.String ? ha.GetString() : null;
-                            var changes = callChangesLookup?.Invoke(type, action)
-                                          ?? (action is not null ? !s_nonMutatingFallbackCalls.Contains((type, action)) : true);
-                            if (changes) risky.Add($"{type}:{action ?? "unknown"}");
-                            break;
-                        }
-
-                        case "git_action":
-                        case "forge_action":
-                        case "tracker_action":
-                        {
-                            var key = (call.TryGetProperty("action_key", out var ak) || call.TryGetProperty("action", out ak))
-                                      && ak.ValueKind == JsonValueKind.String
-                                ? ak.GetString()
-                                : null;
-                            var changes = LookupCallChanges(type, key, callChangesLookup);
-                            if (changes) risky.Add(key ?? type);
-                            break;
-                        }
-
-                        case "provider_turn":
-                        {
-                            if (stepReadOnly) break;
-
-                            // Check skill against ActionCatalog (agent-action:<skill>).
-                            if (call.TryGetProperty("skill", out var sk) && sk.ValueKind == JsonValueKind.String
-                                && sk.GetString() is { Length: > 0 } skill)
-                            {
-                                var skillKey = new ActionKey(ActionNamespace.AgentAction, skill);
-                                if (ActionCatalog.TryGet(skillKey, out var desc) && desc is not null && IsRiskyDescriptor(desc))
-                                    risky.Add(skillKey.ToWire());
-                            }
-
-                            // Check allowed_tools for shell / external command / mutating git tools.
-                            if (call.TryGetProperty("allowed_tools", out var tools) && tools.ValueKind == JsonValueKind.Array)
-                            {
-                                foreach (var toolElem in tools.EnumerateArray())
-                                {
-                                    if (toolElem.ValueKind != JsonValueKind.String) continue;
-                                    var toolName = toolElem.GetString();
-                                    if (string.IsNullOrWhiteSpace(toolName)) continue;
-                                    if (IsRiskyTool(toolName))
-                                        risky.Add($"tool:{toolName}");
-                                }
-                            }
-                            break;
-                        }
-
-                        default:
-                            // Unknown call type: fail closed.
-                            risky.Add(type);
-                            break;
-                    }
+                    if (changes == true || IsActionKeyRisky(key ?? type))
+                        risky.Add(key ?? type);
                 }
             }
 
-            return risky.Distinct(StringComparer.Ordinal).ToList();
+            // 2. Step-level action_key or approval_policy.action_key.
+            var stepActionKey = ReadString(root, "action_key");
+            if (stepActionKey is not null && IsActionKeyRisky(stepActionKey))
+                risky.Add(stepActionKey);
+
+            if (root.TryGetProperty("approval_policy", out var ap) && ap.ValueKind == JsonValueKind.Object)
+            {
+                var apKey = ReadString(ap, "action_key");
+                if (apKey is not null && IsActionKeyRisky(apKey))
+                    risky.Add(apKey);
+            }
+
+            // 3. Allowed tools on non-read-only steps (only external/shell/mutating tools).
+            if (!readOnly && root.TryGetProperty("allowed_tools", out var tools) && tools.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var tool in tools.EnumerateArray())
+                {
+                    if (tool.ValueKind != JsonValueKind.String) continue;
+                    var name = tool.GetString();
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    if (IsExternalOrMutatingTool(name))
+                        risky.Add($"tool:{name}");
+                }
+            }
         }
         catch (JsonException)
         {
-            return new[] { "unreadable_step" }; // fail closed
+            risky.Add("unreadable_step");
         }
+
+        return risky.Distinct(StringComparer.Ordinal).ToList();
     }
 
-    private static bool LookupCallChanges(string type, string? key, Func<string, string?, bool?>? lookup)
+    public static bool IsActionKeyRisky(string? actionKey)
     {
-        if (lookup is not null && lookup(type, key) is { } known)
-            return known;
+        if (string.IsNullOrWhiteSpace(actionKey)) return false;
 
-        if (key is not null)
-        {
-            if (IsRiskyActionKey(key) is { } catalogResult)
-                return catalogResult;
-            if (s_nonMutatingFallbackCalls.Contains((type, key)))
-                return false;
-        }
+        if (ActionKey.TryParse(actionKey, out var parsed)
+            && ActionCatalog.TryGet(parsed, out var entry) && entry is not null)
+            return entry.Risk != ActionRisk.ReadOnly;
 
-        // Fail closed: unknown or unmapped git/forge/tracker call is treated as changing something.
+        var lowered = actionKey.ToLowerInvariant();
+        if (lowered is "read" or "grep" or "glob" or "ls" or "find" or "search" or "status" or "diff" or "log"
+            || lowered.StartsWith("read_", StringComparison.Ordinal)
+            || lowered.StartsWith("list_", StringComparison.Ordinal)
+            || lowered.StartsWith("get_", StringComparison.Ordinal)
+            || lowered.StartsWith("fetch_", StringComparison.Ordinal)
+            || lowered.StartsWith("check_", StringComparison.Ordinal))
+            return false;
+
         return true;
     }
 
-    private static bool IsRiskyTool(string toolName)
+    private static bool IsExternalOrMutatingTool(string toolName)
     {
-        if (s_safeTools.Contains(toolName)) return false;
-
-        // Check ActionCatalog tool:<name> when catalogued.
-        var key = new ActionKey(ActionNamespace.Tool, toolName);
-        if (ActionCatalog.TryGet(key, out var desc) && desc is not null)
-            return IsRiskyDescriptor(desc);
-
-        // Fail closed for bash / shell / unknown tools.
-        return true;
+        var t = toolName.ToLowerInvariant();
+        if (t is "read" or "grep" or "glob" or "ls" or "find" or "list" or "search" or "view")
+            return false;
+        if (t is "edit" or "write" or "create" or "delete" or "patch" or "multiedit" or "notebookedit")
+            return false;
+        return t.Contains("git", StringComparison.Ordinal)
+            || t.Contains("gh", StringComparison.Ordinal)
+            || t.Contains("push", StringComparison.Ordinal)
+            || t.Contains("commit", StringComparison.Ordinal)
+            || t.Contains("merge", StringComparison.Ordinal)
+            || t.Contains("deploy", StringComparison.Ordinal)
+            || t.Contains("publish", StringComparison.Ordinal)
+            || t.Contains("issue", StringComparison.Ordinal)
+            || t.Contains("comment", StringComparison.Ordinal)
+            || t.Contains("pr", StringComparison.Ordinal)
+            || t.StartsWith("mcp:", StringComparison.Ordinal)
+            || t.StartsWith("mcp_", StringComparison.Ordinal)
+            || t.Contains("http", StringComparison.Ordinal)
+            || t.Contains("webhook", StringComparison.Ordinal);
     }
+
+    private static string? ReadString(JsonElement obj, string name)
+        => obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()?.Trim() is { Length: > 0 } s ? s : null
+            : null;
 }

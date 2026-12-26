@@ -1,53 +1,55 @@
 namespace Tamma.Activities.BrainCell;
 
-/// <summary>Who handles a lasting step error when no automatic fix action/flow is wired yet.</summary>
+/// <summary>Who handles a lasting step error once automatic retries stop.</summary>
 public enum LastingErrorTarget
 {
-    /// <summary>The Orchestrator is authorized to handle or route the error.</summary>
+    /// <summary>The Orchestrator tries first when it has authority; falls back to the person.</summary>
     Orchestrator,
 
-    /// <summary>The person must decide.</summary>
+    /// <summary>Only the person may decide (explicit policy denial, or same result repeated after Orchestrator already answered).</summary>
     Person,
+
+    /// <summary>Stop/escalate immediately without asking anyone (e.g. account_limit before Desktop changes account).</summary>
+    Stop,
 }
 
-/// <param name="ReasonCode">Closed lasting-error reason carried to the wait, event, or escalation.</param>
-/// <param name="Target">Whether the Orchestrator may handle it or the person must be asked.</param>
-/// <param name="MissingInstallAutomation">
-/// True when the error is <c>tool_missing</c> and neither a known install action nor the install-tool flow exists yet.
-/// </param>
+/// <param name="ReasonCode">Closed lasting error reason code to carry on the wait or escalation.</param>
+/// <param name="Target">Who handles the stop.</param>
+/// <param name="MissingInstallAutomation">True when the reason is <c>tool_missing</c> (handled via <c>tool-availability</c> flow; install action lives in Desktop).</param>
 public sealed record LastingErrorRoute(
     string ReasonCode,
     LastingErrorTarget Target,
     bool MissingInstallAutomation = false);
 
-/// <summary>What to do with the result of <c>brain/tool-availability/1.0.1.json</c>.</summary>
+/// <summary>What the cell should do after the <c>brain/tool-availability/1.0.1.json</c> flow finishes.</summary>
 public enum ToolAvailabilityAction
 {
-    /// <summary>Repeat the step that needed the tool (tool available, alternative found, proceed without, or person requested install).</summary>
+    /// <summary>Repeat the step that needed the tool (tool is ready, alternative found, proceed without, or person requested install).</summary>
     RepeatStep,
 
-    /// <summary>Tool is not available or outcome is not person-verified: ask the person (do not repeat blindly).</summary>
+    /// <summary>Ask the person how to proceed (tool is not available, or install_requested without person approval).</summary>
     AskPerson,
 
-    /// <summary>The person explicitly stopped the work in <c>tool-availability</c>.</summary>
+    /// <summary>Stop the run cleanly (the person explicitly chose to stop in the tool-availability flow).</summary>
     StopRun,
 }
 
-/// <param name="Outcome">Declared outcome from <c>tool-availability</c> (<c>available</c>, <c>alternative</c>, <c>proceed_without</c>, <c>install_requested</c>, <c>not_available</c>, <c>stopped_by_person</c>).</param>
-/// <param name="Action">Whether the caller repeats the step, asks the person, or stops the run.</param>
-/// <param name="StepNote">Guidance passed into the repeated step when <paramref name="Action"/> is <see cref="ToolAvailabilityAction.RepeatStep"/>.</param>
-public sealed record ToolAvailabilityRoute(string Outcome, ToolAvailabilityAction Action, string? StepNote = null);
+/// <param name="Outcome">Closed outcome reported by <c>brain/tool-availability/1.0.1.json</c>.</param>
+/// <param name="Action">Whether to repeat the step, ask the person, or stop the run.</param>
+/// <param name="StepNote">Optional closed note carried into the repeated step brief.</param>
+public sealed record ToolAvailabilityRoute(
+    string Outcome,
+    ToolAvailabilityAction Action,
+    string? StepNote = null);
 
 /// <summary>
-/// Routing for lasting errors (updated owner rules, POINT2.md):
+/// Routes lasting step errors per <c>POINT2.md</c> and Round-3 rules:
 /// <list type="bullet">
-///   <item>Order for every stop: Orchestrator first if authorized (and not already tried on this same result), then the person.</item>
-///   <item>Unverified / already-applied risky actions (after Desktop's <c>check_effect</c>): Orchestrator first if authorized, then person; never blindly repeated.</item>
-///   <item>Missing tool: carries <c>tool_missing</c> and accepts the 6 outcomes of <c>brain/tool-availability/1.0.1.json</c>
-///   (<c>available</c>, <c>alternative</c>, <c>proceed_without</c>, <c>install_requested</c>, <c>not_available</c>, <c>stopped_by_person</c>);
-///   never invents an install action or flow.</item>
+///   <item><c>account_limit</c>: never leads to a check or a question before Desktop changes the account (<see cref="LastingErrorTarget.Stop"/>).</item>
+///   <item>Every other stop: Orchestrator tries first when authorized, then the person.</item>
+///   <item>Same result again: Orchestrator may answer once; if it comes back again, the person decides.</item>
+///   <item>Missing tool: carries <c>tool_missing</c>; accepts all 6 outcomes of <c>brain/tool-availability/1.0.1.json</c> and repeats the step where allowed.</item>
 /// </list>
-/// Pure and self-contained so it carries directly into the real-activity flow rebuild.
 /// </summary>
 public static class LastingErrorRouter
 {
@@ -58,13 +60,6 @@ public static class LastingErrorRouter
     public const string ToolOutcomeNotAvailable = "not_available";
     public const string ToolOutcomeStoppedByPerson = "stopped_by_person";
 
-    /// <summary>
-    /// Decides the lasting-error route for <paramref name="reasonCode"/>.
-    /// Explicit policy refusals (<c>action_denied</c>) and repeated same results where the Orchestrator already used its
-    /// single answer (<paramref name="sameResultAlreadyAutoAnswered"/> = true) always require the person.
-    /// For every other stop (including <c>risky_action_unverified</c> and <c>action_already_applied</c> after Desktop check),
-    /// the Orchestrator tries first if authorized, then the person.
-    /// </summary>
     public static LastingErrorRoute Route(
         string? reasonCode,
         bool orchestratorAuthorized,
@@ -72,11 +67,14 @@ public static class LastingErrorRouter
     {
         var reason = string.IsNullOrWhiteSpace(reasonCode) ? StepErrorClassifier.StepFailed : reasonCode;
 
+        // Round-3 Point 9: a used-up account must never lead to a check or a question before Desktop changes account.
+        if (reason == StepErrorClassifier.AccountLimit)
+            return new LastingErrorRoute(reason, LastingErrorTarget.Stop);
+
         // Explicit policy refusals and second occurrence of the same result after Orchestrator already answered go to the person.
         if (reason == StepErrorClassifier.ActionDenied || sameResultAlreadyAutoAnswered)
             return new LastingErrorRoute(reason, LastingErrorTarget.Person);
 
-        // Missing tool: pass on the reason; tool-availability/1.0.1.json handles lookup/install request (install action lives in Desktop).
         if (reason == StepErrorClassifier.ToolMissing)
             return new LastingErrorRoute(
                 reason,
@@ -90,24 +88,26 @@ public static class LastingErrorRouter
 
     /// <summary>
     /// Interprets the declared outcome of <c>brain/tool-availability/1.0.1.json</c> and decides whether to repeat the step.
-    /// <c>install_requested</c> and <c>stopped_by_person</c> are honored ONLY when <paramref name="endedByPerson"/> is true
-    /// (matching <c>desktop-coding</c> 2.0.0's safety rule).
+    /// <c>install_requested</c> and <c>stopped_by_person</c> are honored ONLY when <paramref name="endedByPerson"/> is true.
     /// </summary>
-    public static ToolAvailabilityRoute RouteToolAvailabilityResult(string? result, bool endedByPerson)
+    public static ToolAvailabilityRoute RouteToolAvailabilityResult(
+        string? result,
+        bool endedByPerson,
+        bool allowInstallRequested = true)
         => result switch
         {
             ToolOutcomeAvailable => new ToolAvailabilityRoute(
                 result, ToolAvailabilityAction.RepeatStep,
-                "The missing tool was looked into (available): it can be used. Repeat the step with it."),
+                "The missing tool was looked into (available): it can be used. Go on with it."),
             ToolOutcomeAlternative => new ToolAvailabilityRoute(
                 result, ToolAvailabilityAction.RepeatStep,
-                "The missing tool was looked into (alternative): use the alternative tool that was found."),
+                "The missing tool was looked into (alternative): use the other tool that was named."),
             ToolOutcomeProceedWithout => new ToolAvailabilityRoute(
                 result, ToolAvailabilityAction.RepeatStep,
-                "The missing tool was looked into (proceed_without): repeat the step without the skipped checks."),
-            ToolOutcomeInstallRequested when endedByPerson => new ToolAvailabilityRoute(
+                "The missing tool was looked into (proceed_without): go on without the checks that need it."),
+            ToolOutcomeInstallRequested when allowInstallRequested && endedByPerson => new ToolAvailabilityRoute(
                 result, ToolAvailabilityAction.RepeatStep,
-                "The person chose to install the missing tool (install_requested). Run the install action under the run's approval rules, then repeat the step."),
+                "The person chose to install the missing tool (install_requested). Install it the way they chose, as a normal action under the run's action levels, then go on with it."),
             ToolOutcomeStoppedByPerson when endedByPerson => new ToolAvailabilityRoute(
                 result, ToolAvailabilityAction.StopRun),
             ToolOutcomeNotAvailable => new ToolAvailabilityRoute(

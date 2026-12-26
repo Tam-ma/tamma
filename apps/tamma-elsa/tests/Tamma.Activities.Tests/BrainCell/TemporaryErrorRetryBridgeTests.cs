@@ -357,6 +357,7 @@ public class TemporaryErrorRetryBridgeTests
         var flow = CatalogFlow("sample-retry-after", """
         {
           "retry_backoff_seconds": [10, 30],
+          "retry_time_limit_seconds": 60,
           "stages": [
             { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
               "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
@@ -406,9 +407,12 @@ public class TemporaryErrorRetryBridgeTests
         {
           "retry_backoff_seconds": [10, 30],
           "stages": [
-            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
-              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
-              "routes": { "pass": "complete", "failed": "escalate" }
+            { "stage_id": "push_it", "title": "Push", "role": "developer", "kind": "bookkeeping",
+              "call": { "type": "git_action", "key": "push" }, "max_retries": 0,
+              "routes": {
+                "pass": "complete",
+                "failed": { "ask": { "timeout": "none", "choices": { "abort": "escalate" } } }
+              }
             }
           ]
         }
@@ -424,11 +428,12 @@ public class TemporaryErrorRetryBridgeTests
             RunContext = Context(), Capabilities = RetryCaps,
         }, default))).Value!;
 
+        // Round-3 Point 9: account_limit on a risky stage must NEVER emit check_effect, wait_retry, OR AwaitHuman!
         var escalated = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run-acct", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
-            BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "scan",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Architect },
+            BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "push_it",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
             Capabilities = RetryCaps,
         }, default))).Value!;
 
@@ -463,7 +468,7 @@ public class TemporaryErrorRetryBridgeTests
         var disk = new OverdueWaitRestartTests.Stores();
         await using var cell = await StartCellAsync(disk, s => s.Replace(ServiceDescriptor.Singleton<IScheduler, NeverFires>()), flow);
 
-        // 1. Network error on push WITHOUT effect_status -> Cell asks Desktop check_effect FIRST (POINT2.md)!
+        // 1. Network error on push -> Cell asks Desktop check_effect with ordered actions[]!
         var start1 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-push-check-unknown", Caller = Caller, WorkflowId = "sample-risky-commit",
@@ -480,22 +485,82 @@ public class TemporaryErrorRetryBridgeTests
         }, default))).Value!;
         var checkBody = checkReq.Decision.Should().BeOfType<InternalCellDecision.CheckEffect>().Subject.Check;
         checkBody.StageId.Should().Be("push_it");
-        checkBody.CheckKind.Should().Be(RiskyActionRetryGuard.CheckPush);
-        checkBody.ActionKeys.Should().Contain("push");
+        checkBody.ReasonCode.Should().Be("network");
+        checkBody.Actions.Should().ContainSingle();
+        checkBody.Actions[0].ActionId.Should().Be("action-0");
+        checkBody.Actions[0].ActionKey.Should().Be("push");
+        checkBody.Actions[0].CheckKind.Should().Be(RiskyActionRetryGuard.CheckPush);
 
-        // Desktop checks and answers unknown -> does NOT repeat blindly; routes to Orchestrator (authorized), carrying risky_action_unverified.
-        var afterUnknown = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        // Sending a plain receipt without effect_check_result is rejected with 400!
+        var missingResult = await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run-push-check-unknown", Caller = Caller, ElsaInstanceId = start1.ElsaInstanceId,
             BookmarkToken = checkReq.BookmarkToken, StepSeq = 2, StageId = "push_it",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, EffectStatus = RiskyActionRetryGuard.EffectUnknown },
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+            Capabilities = RetryCaps,
+        }, default));
+        missingResult.StatusCode.Should().Be(400);
+        missingResult.Error.Should().Be("effect_check_result_required");
+
+        // Failed check reporting not_applied STILL counts as unknown (Point 5), offering ONLY check_again, confirm_done, abort (NO retry)!
+        var afterFailedCheck = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-push-check-unknown", Caller = Caller, ElsaInstanceId = start1.ElsaInstanceId,
+            BookmarkToken = checkReq.BookmarkToken, StepSeq = 2, StageId = "push_it",
+            EffectCheckResult = new EffectCheckResult
+            {
+                Status = RiskyActionRetryGuard.StatusFailed,
+                Actions = new() { new() { ActionId = "action-0", EffectStatus = RiskyActionRetryGuard.EffectNotApplied } },
+            },
             Capabilities = RetryCaps,
         }, default))).Value!;
-        var wait = afterUnknown.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        var wait = afterFailedCheck.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         wait.ReasonCode.Should().Be(StepErrorClassifier.RiskyActionUnverified);
-        wait.Options.Single(o => o.Id == "inspect").Orchestrator.Should().BeTrue("POINT2.md: check -> orchestrator -> person");
+        wait.Options.Select(o => o.Id).Should().BeEquivalentTo(new[] { AutomaticAnswers.ChoiceCheckAgain, AutomaticAnswers.ChoiceConfirmDone, AutomaticAnswers.Abort });
+        wait.Options.Single(o => o.Id == AutomaticAnswers.ChoiceCheckAgain).Orchestrator.Should().BeTrue();
+        wait.Options.Single(o => o.Id == AutomaticAnswers.ChoiceConfirmDone).Orchestrator.Should().BeFalse();
 
-        // 2. Desktop checks and answers not_applied -> safe to schedule backoff retry!
+        // Auto cannot pick confirm_done (400)!
+        var autoConfirm = await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-push-check-unknown", Caller = Caller, ElsaInstanceId = start1.ElsaInstanceId,
+            BookmarkToken = afterFailedCheck.BookmarkToken, WaitId = wait.WaitId,
+            Choice = AutomaticAnswers.ChoiceConfirmDone, AnsweredBy = AnsweredBy.Auto, Capabilities = RetryCaps,
+        }, default));
+        autoConfirm.StatusCode.Should().Be(400);
+
+        // Orchestrator picks check_again -> emits check_effect again (NEVER blind execute)!
+        var checkAgain = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-push-check-unknown", Caller = Caller, ElsaInstanceId = start1.ElsaInstanceId,
+            BookmarkToken = afterFailedCheck.BookmarkToken, WaitId = wait.WaitId,
+            Choice = AutomaticAnswers.ChoiceCheckAgain, AnsweredBy = AnsweredBy.Auto, Capabilities = RetryCaps,
+        }, default))).Value!;
+        checkAgain.Decision.Should().BeOfType<InternalCellDecision.CheckEffect>();
+
+        // Desktop now proves already_applied WITH valid push proof -> step counts as DONE, run completes, nobody asked (Point 5)!
+        var provedDone = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-push-check-unknown", Caller = Caller, ElsaInstanceId = start1.ElsaInstanceId,
+            BookmarkToken = checkAgain.BookmarkToken, StepSeq = 3, StageId = "push_it",
+            EffectCheckResult = new EffectCheckResult
+            {
+                Status = RiskyActionRetryGuard.StatusSucceeded,
+                Actions = new()
+                {
+                    new()
+                    {
+                        ActionId = "action-0",
+                        EffectStatus = RiskyActionRetryGuard.EffectAlreadyApplied,
+                        Proof = new EffectCheckProof { RemoteRef = "refs/heads/feat/x", CommitId = "abcdef1234567" },
+                    },
+                },
+            },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        provedDone.Decision.Should().BeOfType<InternalCellDecision.Complete>("already_applied with valid proof completes stage without asking anyone");
+
+        // 2. Successful check proving not_applied -> safe to schedule backoff retry!
         var start2 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-push-check-not-applied", Caller = Caller, WorkflowId = "sample-risky-commit",
@@ -516,46 +581,17 @@ public class TemporaryErrorRetryBridgeTests
         {
             RunId = "run-push-check-not-applied", Caller = Caller, ElsaInstanceId = start2.ElsaInstanceId,
             BookmarkToken = checkReq2.BookmarkToken, StepSeq = 2, StageId = "push_it",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, EffectStatus = RiskyActionRetryGuard.EffectNotApplied },
+            EffectCheckResult = new EffectCheckResult
+            {
+                Status = RiskyActionRetryGuard.StatusSucceeded,
+                Actions = new() { new() { ActionId = "action-0", EffectStatus = RiskyActionRetryGuard.EffectNotApplied } },
+            },
             Capabilities = RetryCaps,
         }, default))).Value!;
         verified.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>().Which.Retry.ReasonCode.Should().Be("network");
 
-        // 3. Finding #5: NON-temporary error (step_failed) with effect_status=already_applied on a stage with max_retries > 0
-        //    MUST NEVER automatically repeat the already-applied action!
-        var retryablePrFlow = CatalogFlow("sample-pr-already", """
-        {
-          "stages": [
-            { "stage_id": "open_pr", "title": "Open PR", "role": "developer", "kind": "bookkeeping",
-              "call": { "type": "git_action", "key": "open_pull_request" }, "max_retries": 2,
-              "routes": {
-                "pass": "complete",
-                "failed": { "ask": { "timeout": "none", "choices": { "retry": "retry", "abort": "escalate" } } }
-              }
-            }
-          ]
-        }
-        """);
-        await using var cellPr = await StartCellAsync(new OverdueWaitRestartTests.Stores(), s => s.AddSingleFireScheduler(), retryablePrFlow);
-        var start3 = (await Bridge(cellPr, b => b.StartAsync(new InternalCellStartRequest
-        {
-            RunId = "run-pr-already", Caller = Caller, WorkflowId = "sample-pr-already",
-            Issue = new IssueContext { Title = "PR" }, ProtocolVersion = "v2",
-            RunContext = Context(), Capabilities = RetryCaps,
-        }, default))).Value!;
-
-        var alreadyApplied = (await Bridge(cellPr, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-pr-already", Caller = Caller, ElsaInstanceId = start3.ElsaInstanceId,
-            BookmarkToken = start3.BookmarkToken, StepSeq = 1, StageId = "open_pr",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "step_failed", EffectStatus = RiskyActionRetryGuard.EffectAlreadyApplied },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        alreadyApplied.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>()
-            .Which.Wait.ReasonCode.Should().Be(StepErrorClassifier.ActionAlreadyApplied, "already_applied must never be auto-retried even on step_failed");
-
-        // 4. Finding #5 on DesktopCyclePolicy (open_pull_request + step_failed + already_applied):
-        //    must NEVER hit the default retry branch (DesktopCyclePolicy.cs:918).
+        // 3. Finding #5 + Round-3 Point 5 on DesktopCyclePolicy (open_pull_request + step_failed + already_applied):
+        //    must NEVER hit the default retry branch AND offers ONLY check_again, confirm_done, abort (NO retry).
         var cycleAtOpenPr = DesktopCyclePolicy.Initial("""{"title":"Fix"}""", isChild: false, protocolVersion: "v2") with { Stage = DesktopCyclePolicy.OpenPr };
         var cycleAfter = DesktopCyclePolicy.Advance(
             cycleAtOpenPr,
@@ -564,7 +600,13 @@ public class TemporaryErrorRetryBridgeTests
             lastingErrorReason: StepErrorClassifier.ActionAlreadyApplied);
         cycleAfter.PendingWait.Should().NotBeNull("DesktopCyclePolicy must pause instead of retrying open_pull_request");
         cycleAfter.PendingWait!.ReasonCode.Should().Be(StepErrorClassifier.ActionAlreadyApplied);
-        cycleAfter.Attempts.GetValueOrDefault(DesktopCyclePolicy.OpenPr).Should().Be(0, "must not consume or execute an automatic retry");
+        cycleAfter.PendingWait.Options.Select(o => o.Id).Should().NotContain("retry");
+        cycleAfter.Attempts.GetValueOrDefault(DesktopCyclePolicy.OpenPr).Should().Be(0);
+
+        // Person confirming done advances past open_pull_request to merge!
+        var confirmed = DesktopCyclePolicy.ApplyHumanResponse(cycleAfter, false, AutomaticAnswers.ChoiceConfirmDone, null, DesktopLoopSettle.ByPerson);
+        confirmed.Stage.Should().Be(DesktopCyclePolicy.Merge);
+        confirmed.DeliveredViaPr.Should().BeTrue();
     }
 
     // ── Goal D: Missing tool carries reason without inventing install flow ─
@@ -830,7 +872,7 @@ public class TemporaryErrorRetryBridgeTests
         {
             RunId = "run-req-ra", Caller = Caller, ElsaInstanceId = start2.ElsaInstanceId,
             BookmarkToken = start2.BookmarkToken, StepSeq = 1, StageId = DesktopRequirementsPolicy.Assess,
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "rate_limit", RetryAfterMs = 900_000 },
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "rate_limit", RetryAfterMs = 1_500_000 },
             Capabilities = RetryCaps,
         }, default))).Value!;
 
@@ -849,10 +891,178 @@ public class TemporaryErrorRetryBridgeTests
         {
             RunId = "run-req-ra", Caller = Caller, ElsaInstanceId = start2.ElsaInstanceId,
             BookmarkToken = retried.BookmarkToken, StepSeq = 2, StageId = DesktopRequirementsPolicy.Assess,
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "rate_limit", RetryAfterMs = 900_000 },
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "rate_limit", RetryAfterMs = 1_500_000 },
             Capabilities = RetryCaps,
         }, default))).Value!;
         sameAgain.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.ReasonCode
             .Should().Be(DesktopRequirementsPolicy.SameResultAfterAnswer, "repeated lasting error must trigger same_result_after_answer");
+    }
+
+    // ── Round-3 Point 7: Fixed eligibility at start + resume gate + parent continue child tokens ─
+
+    [Test]
+    public async Task Eligibility_fixed_at_start_resume_gates_wait_retry_and_parent_continue_includes_waiting_child_tokens()
+    {
+        var legacyFlow = CatalogFlow("sample-legacy-fixed", """
+        {
+          "retry_backoff_seconds": [10],
+          "retry_time_limit_seconds": 120,
+          "stages": [
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
+              "routes": { "pass": "complete", "failed": "escalate" }
+            }
+          ]
+        }
+        """);
+        var childFlow = SampleSubFlows.File("sample-retry-child", """
+        {
+          "retry_backoff_seconds": [10],
+          "retry_time_limit_seconds": 120,
+          "stages": [
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
+              "routes": { "pass": "complete", "failed": "escalate" }
+            }
+          ]
+        }
+        """);
+        var parentFlow = SampleSubFlows.File("retry-parent", """
+        {
+          "stages": [
+            { "stage_id": "run_child", "title": "Run child", "role": "architect", "kind": "work",
+              "sub_flow": { "workflow_id": "sample-retry-child", "version": "1.0.0", "inputs": {} },
+              "routes": { "completed": "next", "escalated": "escalate", "halted": "halt" }
+            }
+          ]
+        }
+        """, contract: null);
+        var treeFlows = SampleSubFlows.WithEngines(new[] { childFlow, parentFlow });
+
+        var disk = new OverdueWaitRestartTests.Stores();
+        await using var cell = await StartCellAsync(disk, s => s.Replace(ServiceDescriptor.Singleton<IScheduler, NeverFires>()),
+            treeFlows.Append(legacyFlow).ToArray());
+
+        // 1. Run started WITHOUT temporary_error_retry NEVER becomes eligible even if later calls declare it!
+        var legacyStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-legacy-fixed", Caller = Caller, WorkflowId = "sample-legacy-fixed",
+            Issue = new IssueContext { Title = "Legacy" }, ProtocolVersion = "v2",
+            RunContext = Context(), Capabilities = new List<string> { BrainCellCapabilities.CallsAndFill },
+        }, default))).Value!;
+        var legacyNext = await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-legacy-fixed", Caller = Caller, ElsaInstanceId = legacyStart.ElsaInstanceId,
+            BookmarkToken = legacyStart.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default));
+        legacyNext.StatusCode.Should().Be(400, "existing run started without temporary_error_retry never changes eligibility");
+
+        // 2. Parent started WITH temporary_error_retry propagates eligibility + engine 27 to child;
+        //    resume_state without capability refuses wait_retry; parent /continue passes child's token & decision!
+        var parentStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-parent-retry", Caller = Caller, WorkflowId = "retry-parent",
+            Issue = new IssueContext { Title = "Parent" }, ProtocolVersion = "v2",
+            RunContext = Context(), Capabilities = RetryCaps,
+        }, default))).Value!;
+        var spawned = parentStart.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
+        var child = spawned.Children.Single();
+
+        var childPaused = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-parent-retry", Caller = Caller, ElsaInstanceId = child.ElsaInstanceId,
+            BookmarkToken = child.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        childPaused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+
+        // resume_state WITHOUT capability MUST NOT return wait_retry!
+        var resumeNoCap = await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-parent-retry", Caller = Caller, ElsaInstanceId = child.ElsaInstanceId,
+            BookmarkToken = childPaused.BookmarkToken, ResumeState = ResumeState.Paused,
+            Capabilities = new List<string> { BrainCellCapabilities.CallsAndFill },
+        }, default));
+        resumeNoCap.StatusCode.Should().Be(409);
+        resumeNoCap.Error.Should().Be("not_resumable");
+
+        // Parent /continue WITH capability passes on the waiting child's waiting_for, bookmark_token, and wait_retry decision!
+        var parentCont = (await Bridge(cell, b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "run-parent-retry", Caller = Caller, ElsaInstanceId = parentStart.ElsaInstanceId,
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var childState = parentCont.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.ChildStates!.Single();
+        childState.WaitingFor.Should().Be("retry_wait");
+        childState.BookmarkToken.Should().Be(childPaused.BookmarkToken);
+        childState.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+    }
+
+    // ── Round-3 Point 8: Late restart past retry_time_limit_seconds stops instead of handing out work ─
+
+    [Test]
+    public async Task Late_restart_past_retry_time_limit_stops_instead_of_handing_out_work()
+    {
+        var flow = CatalogFlow("sample-late-restart", """
+        {
+          "retry_backoff_seconds": [1],
+          "retry_time_limit_seconds": 1,
+          "stages": [
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
+              "routes": { "pass": "complete", "failed": "escalate" }
+            }
+          ]
+        }
+        """);
+
+        var disk = new OverdueWaitRestartTests.Stores();
+        string instanceId;
+        await using (var cell1 = await StartCellAsync(disk, s => s.Replace(ServiceDescriptor.Singleton<IScheduler, NeverFires>()), flow))
+        {
+            var start = (await Bridge(cell1, b => b.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-late-limit", Caller = Caller, WorkflowId = "sample-late-restart",
+                Issue = new IssueContext { Title = "Late" }, ProtocolVersion = "v2",
+                RunContext = Context(), Capabilities = RetryCaps,
+            }, default))).Value!;
+            instanceId = start.ElsaInstanceId;
+
+            var paused = (await Bridge(cell1, b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-late-limit", Caller = Caller, ElsaInstanceId = instanceId,
+                BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "scan",
+                Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+                Capabilities = RetryCaps,
+            }, default))).Value!;
+            paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+        }
+
+        // Wait past the 1s retry_time_limit_seconds while cell is down, then boot cell2:
+        // OnRetryTimerAsync MUST check deadlineMs and escalate (temporary_error) instead of handing out Execute!
+        await Task.Delay(1300);
+        await using var cell2 = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
+
+        InternalCellDirectiveResponse? stopped = null;
+        for (var i = 0; i < 60; i++)
+        {
+            var cont = (await Bridge(cell2, b => b.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = "run-late-limit", Caller = Caller, ElsaInstanceId = instanceId, Capabilities = RetryCaps,
+            }, default))).Value!;
+            if (cont.Decision is InternalCellDecision.Escalate)
+            {
+                stopped = cont;
+                break;
+            }
+            cont.Decision.Should().NotBeOfType<InternalCellDecision.Execute>("past retry_time_limit_seconds must never hand out work");
+            await Task.Delay(50);
+        }
+        stopped.Should().NotBeNull();
+        stopped!.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
+            .Which.Directive.ReasonCode.Should().Be(StepErrorClassifier.TemporaryErrorExhausted);
     }
 }

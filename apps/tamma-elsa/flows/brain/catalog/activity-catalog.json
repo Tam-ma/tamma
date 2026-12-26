@@ -426,7 +426,8 @@
       "activities_added": [],
       "inputs_added": [],
       "spec_fields_added": [
-        "retry_backoff_seconds"
+        "retry_backoff_seconds",
+        "retry_time_limit_seconds"
       ]
     }
   ],

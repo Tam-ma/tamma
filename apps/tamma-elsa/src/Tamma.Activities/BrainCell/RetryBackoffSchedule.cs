@@ -1,14 +1,9 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Tamma.Activities.BrainCell;
 
 /// <summary>Result of evaluating the next backoff pause for a temporary step error.</summary>
-/// <param name="ShouldRetry">True when the step should pause for <paramref name="PauseMs"/> and retry; false when retrying stops and counts as a lasting error.</param>
-/// <param name="PauseMs">Duration in milliseconds for the durable timer (0 when <paramref name="ShouldRetry"/> is false).</param>
-/// <param name="Attempt">1-based retry pause number (1..MaxAttempts) when retrying; 0 when stopping.</param>
-/// <param name="MaxAttempts">Total pauses in the schedule.</param>
-/// <param name="RemainingWindowMs">Time remaining in the schedule window before this pause.</param>
-/// <param name="StopReason">Null when retrying; <see cref="StepErrorClassifier.TemporaryErrorExhausted"/> or <see cref="StepErrorClassifier.RetryAfterExceedsWindow"/> when stopping.</param>
 public sealed record RetryPauseDecision(
     bool ShouldRetry,
     long PauseMs,
@@ -25,90 +20,152 @@ public sealed record RetryPauseDecision(
 }
 
 /// <summary>
-/// Data-driven retry backoff schedule for temporary step errors, with code-enforced safety floors.
-/// Default pauses: 10 s, 30 s, 1 min, 3 min, 5 min (580 s total).
-/// Pure and self-contained so it carries directly into the real-activity flow rebuild.
+/// Data-driven retry backoff schedule and independent wall-clock time limit for temporary step errors,
+/// with code-enforced safety floors.
+/// Default pauses: 10 s, 30 s, 1 min, 3 min, 5 min (580 s sum); default wall-clock time limit: 1200 s (20 min),
+/// counted from the first failure so step work, pauses, and downtime all fit without starving the final pause.
 /// </summary>
 public sealed class RetryBackoffSchedule
 {
     /// <summary>Default pause durations in seconds: 10 s, 30 s, 1 min, 3 min, 5 min.</summary>
     public static readonly IReadOnlyList<int> DefaultPausesSeconds = new[] { 10, 30, 60, 180, 300 };
 
+    /// <summary>Default wall-clock time limit (seconds) from the first failure.</summary>
+    public const int DefaultTimeLimitSeconds = 1200;
+
     // Safety floors enforced in code: flow data can customize or tighten, never loosen past these bounds.
     public const int MinPauseSeconds = 1;
     public const int MaxPauseSeconds = 3600;
     public const int MaxPauses = 10;
     public const int MaxTotalSeconds = 3600;
+    public const int MinTimeLimitSeconds = 1;
+    public const int MaxTimeLimitSeconds = 7200;
 
-    public static readonly RetryBackoffSchedule Default = new(DefaultPausesSeconds);
+    public static readonly RetryBackoffSchedule Default = new(DefaultPausesSeconds, DefaultTimeLimitSeconds * 1000L);
 
     public IReadOnlyList<int> PausesSeconds { get; }
-    public long TotalWindowMs { get; }
 
-    private RetryBackoffSchedule(IReadOnlyList<int> pausesSeconds)
+    /// <summary>Sum of configured pause durations in milliseconds.</summary>
+    public long TotalPauseMs { get; }
+
+    /// <summary>Independent wall-clock time limit in milliseconds from the first failure (default 1,200,000 ms).</summary>
+    public long TimeLimitMs { get; }
+
+    /// <summary>Alias for <see cref="TimeLimitMs"/> (total allowed wall-clock window from first failure).</summary>
+    public long TotalWindowMs => TimeLimitMs;
+
+    private RetryBackoffSchedule(IReadOnlyList<int> pausesSeconds, long timeLimitMs)
     {
         PausesSeconds = pausesSeconds;
         long total = 0;
         foreach (var s in pausesSeconds) total += s * 1000L;
-        TotalWindowMs = total;
+        TotalPauseMs = total;
+        TimeLimitMs = Math.Max(0, timeLimitMs);
     }
 
-    /// <summary>Validates a flow-supplied list of pause durations (in seconds). Null means default; empty means no automatic retries.</summary>
-    public static IReadOnlyList<string> Validate(IReadOnlyList<int>? pausesSeconds, string fieldName = "retry_backoff_seconds")
+    /// <summary>Validates flow-supplied <c>retry_backoff_seconds</c> and optional <c>retry_time_limit_seconds</c>.</summary>
+    public static IReadOnlyList<string> Validate(
+        IReadOnlyList<int>? pausesSeconds,
+        string fieldName = "retry_backoff_seconds",
+        int? timeLimitSeconds = null,
+        string timeLimitFieldName = "retry_time_limit_seconds")
     {
         var errors = new List<string>();
-        if (pausesSeconds is null) return errors;
-        if (pausesSeconds.Count > MaxPauses)
-            errors.Add($"{fieldName}: at most {MaxPauses} pauses are allowed");
-
         long total = 0;
-        for (var i = 0; i < pausesSeconds.Count; i++)
+        if (pausesSeconds is not null)
         {
-            var seconds = pausesSeconds[i];
-            if (seconds < MinPauseSeconds || seconds > MaxPauseSeconds)
-                errors.Add($"{fieldName}[{i}]: must be between {MinPauseSeconds} and {MaxPauseSeconds} seconds");
-            else
-                total += seconds;
+            if (pausesSeconds.Count > MaxPauses)
+                errors.Add($"{fieldName}: at most {MaxPauses} pauses are allowed");
+
+            for (var i = 0; i < pausesSeconds.Count; i++)
+            {
+                var seconds = pausesSeconds[i];
+                if (seconds < MinPauseSeconds || seconds > MaxPauseSeconds)
+                    errors.Add($"{fieldName}[{i}]: must be between {MinPauseSeconds} and {MaxPauseSeconds} seconds");
+                else
+                    total += seconds;
+            }
+
+            if (total > MaxTotalSeconds)
+                errors.Add($"{fieldName}: total pause time ({total}s) exceeds maximum {MaxTotalSeconds}s");
         }
 
-        if (total > MaxTotalSeconds)
-            errors.Add($"{fieldName}: total pause time ({total}s) exceeds maximum {MaxTotalSeconds}s");
+        if (timeLimitSeconds is { } limit)
+        {
+            if (limit < MinTimeLimitSeconds || limit > MaxTimeLimitSeconds)
+                errors.Add($"{timeLimitFieldName}: must be between {MinTimeLimitSeconds} and {MaxTimeLimitSeconds} seconds");
+            else if (pausesSeconds is { Count: > 0 } && limit < total)
+                errors.Add($"{timeLimitFieldName}: ({limit}s) must be at least the sum of {fieldName} ({total}s)");
+        }
 
         return errors;
     }
 
     /// <summary>
     /// Builds a schedule from flow data, clamping to safety floors (defense in depth).
-    /// Null returns <see cref="Default"/>; an empty list disables automatic backoff retries.
+    /// Null <paramref name="pausesSeconds"/> uses <see cref="DefaultPausesSeconds"/>; empty list disables retries.
+    /// Null <paramref name="timeLimitSeconds"/> defaults to <see cref="DefaultTimeLimitSeconds"/> (1200s, or total pause sum if larger).
     /// </summary>
-    public static RetryBackoffSchedule FromData(IReadOnlyList<int>? pausesSeconds)
+    public static RetryBackoffSchedule FromData(IReadOnlyList<int>? pausesSeconds, int? timeLimitSeconds = null)
     {
-        if (pausesSeconds is null) return Default;
-        if (pausesSeconds.Count == 0) return new RetryBackoffSchedule(Array.Empty<int>());
-
-        var clamped = new List<int>(Math.Min(pausesSeconds.Count, MaxPauses));
-        long total = 0;
-        for (var i = 0; i < pausesSeconds.Count && clamped.Count < MaxPauses; i++)
+        IReadOnlyList<int> pauses;
+        long totalPauseSeconds = 0;
+        if (pausesSeconds is null)
         {
-            var s = Math.Clamp(pausesSeconds[i], MinPauseSeconds, MaxPauseSeconds);
-            if (total + s > MaxTotalSeconds) break;
-            clamped.Add(s);
-            total += s;
+            pauses = DefaultPausesSeconds;
+            foreach (var s in pauses) totalPauseSeconds += s;
         }
-        return new RetryBackoffSchedule(clamped);
+        else if (pausesSeconds.Count == 0)
+        {
+            pauses = Array.Empty<int>();
+        }
+        else
+        {
+            var clamped = new List<int>(Math.Min(pausesSeconds.Count, MaxPauses));
+            for (var i = 0; i < pausesSeconds.Count && clamped.Count < MaxPauses; i++)
+            {
+                var s = Math.Clamp(pausesSeconds[i], MinPauseSeconds, MaxPauseSeconds);
+                if (totalPauseSeconds + s > MaxTotalSeconds) break;
+                clamped.Add(s);
+                totalPauseSeconds += s;
+            }
+            pauses = clamped;
+        }
+
+        long limitSeconds = timeLimitSeconds is { } explicitLimit
+            ? Math.Clamp(explicitLimit, MinTimeLimitSeconds, MaxTimeLimitSeconds)
+            : Math.Max(DefaultTimeLimitSeconds, totalPauseSeconds);
+
+        return new RetryBackoffSchedule(pauses, limitSeconds * 1000L);
     }
 
-    /// <summary>Serializes the pause list as compact JSON for workflow properties.</summary>
-    public string ToJson() => JsonSerializer.Serialize(PausesSeconds);
+    private sealed record StoredSchedule(
+        [property: JsonPropertyName("pauses")] IReadOnlyList<int> Pauses,
+        [property: JsonPropertyName("time_limit_seconds")] int TimeLimitSeconds);
 
-    /// <summary>Parses a JSON array of pause durations; null or blank returns <see cref="Default"/>.</summary>
+    /// <summary>Serializes pauses and wall-clock time limit as compact JSON for workflow properties.</summary>
+    public string ToJson()
+        => JsonSerializer.Serialize(new StoredSchedule(PausesSeconds, (int)Math.Clamp(TimeLimitMs / 1000L, MinTimeLimitSeconds, MaxTimeLimitSeconds)));
+
+    /// <summary>Parses either the stored object format or a legacy JSON int array; null or blank returns <see cref="Default"/>.</summary>
     public static RetryBackoffSchedule FromJson(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return Default;
         try
         {
-            var list = JsonSerializer.Deserialize<List<int>>(json);
-            return FromData(list);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                var list = JsonSerializer.Deserialize<List<int>>(json);
+                return FromData(list);
+            }
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                var stored = JsonSerializer.Deserialize<StoredSchedule>(json);
+                if (stored is not null)
+                    return FromData(stored.Pauses, stored.TimeLimitSeconds);
+            }
+            return Default;
         }
         catch (JsonException)
         {
@@ -117,13 +174,9 @@ public sealed class RetryBackoffSchedule
     }
 
     /// <summary>
-    /// Computes whether to retry after a temporary error using a persisted wall-clock deadline so step work,
-    /// backoff pauses, and cell downtime all count toward the schedule's remaining time.
+    /// Computes whether to retry after a temporary error using the persisted wall-clock deadline
+    /// (<c>firstFailureAtMs + TimeLimitMs</c>) so step work, pauses, and downtime all count against the independent limit.
     /// </summary>
-    /// <param name="retriesAlreadyDone">Number of backoff pauses already completed for this step.</param>
-    /// <param name="nowMs">Current UTC time in Unix milliseconds.</param>
-    /// <param name="deadlineMs">Persisted wall-clock deadline (<c>firstErrorAtMs + TotalWindowMs</c>).</param>
-    /// <param name="serviceRetryAfterMs">Optional wait requested by the upstream service (<c>Retry-After</c>).</param>
     public RetryPauseDecision NextDecisionWithDeadline(
         int retriesAlreadyDone, long nowMs, long deadlineMs, long? serviceRetryAfterMs = null)
     {
@@ -133,16 +186,14 @@ public sealed class RetryBackoffSchedule
         if (done >= max)
             return RetryPauseDecision.Stop(StepErrorClassifier.TemporaryErrorExhausted, max, 0);
 
-        long remainingFromSchedule = 0;
-        for (var i = done; i < max; i++) remainingFromSchedule += PausesSeconds[i] * 1000L;
-        var remainingFromDeadline = Math.Max(0, deadlineMs - nowMs);
-        var remainingWindowMs = Math.Min(remainingFromSchedule, remainingFromDeadline);
+        var remainingWindowMs = Math.Max(0, deadlineMs - nowMs);
+        if (remainingWindowMs <= 0)
+            return RetryPauseDecision.Stop(StepErrorClassifier.TemporaryErrorExhausted, max, 0);
 
         var scheduledMs = PausesSeconds[done] * 1000L;
 
         if (serviceRetryAfterMs is > 0 and var requestedMs)
         {
-            // Owner rule: if the service says to wait longer than the time that is left, stop retrying at once.
             if (requestedMs > remainingWindowMs)
                 return RetryPauseDecision.Stop(StepErrorClassifier.RetryAfterExceedsWindow, max, remainingWindowMs);
 
@@ -159,9 +210,7 @@ public sealed class RetryBackoffSchedule
         return RetryPauseDecision.Retry(scheduledMs, done + 1, max, remainingWindowMs);
     }
 
-    /// <summary>
-    /// Computes whether to retry after a temporary error and for how long given elapsed wall-clock time.
-    /// </summary>
+    /// <summary>Convenience wrapper using <c>elapsedMs</c> against <see cref="TimeLimitMs"/>.</summary>
     public RetryPauseDecision NextDecision(int retriesAlreadyDone, long elapsedMs = 0, long? serviceRetryAfterMs = null)
-        => NextDecisionWithDeadline(retriesAlreadyDone, Math.Max(0, elapsedMs), TotalWindowMs, serviceRetryAfterMs);
+        => NextDecisionWithDeadline(retriesAlreadyDone, Math.Max(0, elapsedMs), TimeLimitMs, serviceRetryAfterMs);
 }

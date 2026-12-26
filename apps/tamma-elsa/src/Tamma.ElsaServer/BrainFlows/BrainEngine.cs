@@ -142,8 +142,14 @@ public static class BrainEngine
     /// <summary>Where a commit stage goes when there was nothing to commit.</summary>
     public const string SpecNothingToDo = "stages.routes.nothing_to_do";
 
+    /// <summary>Engine version introducing durable temporary-error retry with backoff, time limit, and effect checks.</summary>
+    public const int EngineTemporaryErrorRetry = 27;
+
     /// <summary>Flow- or stage-level pause schedule (seconds) for automatic retries of temporary errors.</summary>
     public const string SpecRetryBackoff = "retry_backoff_seconds";
+
+    /// <summary>Flow- or stage-level wall-clock retry time limit (seconds, default 1200) counted from first failure.</summary>
+    public const string SpecRetryTimeLimit = "retry_time_limit_seconds";
 
     /// <summary>
     /// The engine version that introduced a field of the declarative catalog spec. An older cell
@@ -197,8 +203,9 @@ public static class BrainEngine
         [SpecForgeAction] = 21,
         [SpecAcceptsOpenFindings] = 23,
         [SpecNothingToDo] = 24,
-        // Engine 26 is claimed by PR #909; retry_backoff_seconds lands in engine 27.
-        [SpecRetryBackoff] = 27,
+        // Engine 26 is claimed by PR #909; temporary-error retry fields land in engine 27.
+        [SpecRetryBackoff] = EngineTemporaryErrorRetry,
+        [SpecRetryTimeLimit] = EngineTemporaryErrorRetry,
     };
 
     /// <summary>A push, pull request or merge of <c>desktop-issue-cycle</c> with <c>needs_revision</c> goes back to verify.</summary>

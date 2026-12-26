@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using Tamma.Activities.BrainCell;
 
 namespace Tamma.ElsaServer.BrainCell;
 
@@ -1133,7 +1134,14 @@ public sealed class InternalCellNextStepRequest
     [JsonPropertyName("bookmark_token")] public required string BookmarkToken { get; init; }
     [JsonPropertyName("step_seq")] public required uint StepSeq { get; init; }
     [JsonPropertyName("stage_id")] public required string StageId { get; init; }
-    [JsonPropertyName("receipt")] public required StepReceipt Receipt { get; init; }
+    [JsonPropertyName("receipt")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StepReceipt? Receipt { get; init; }
+
+    /// <summary>Dedicated answer payload when the run is waiting on <c>check_effect</c> (NOT a step receipt).</summary>
+    [JsonPropertyName("effect_check_result")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EffectCheckResult? EffectCheckResult { get; init; }
 
     /// <summary>Rust: <c>skip_serializing_if = "Vec::is_empty"</c> — keep <c>null</c> for "empty".</summary>
     [JsonPropertyName("children")]
@@ -2165,6 +2173,21 @@ public sealed class ChildStateDto
     [JsonPropertyName("target")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Target { get; init; }
+
+    /// <summary>When <c>temporary_error_retry</c> is active and this child waits on <c>retry_wait</c> or <c>check_effect</c>.</summary>
+    [JsonPropertyName("waiting_for")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WaitingFor { get; init; }
+
+    /// <summary>Current bookmark token of a child waiting on <c>retry_wait</c> or <c>check_effect</c>.</summary>
+    [JsonPropertyName("bookmark_token")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BookmarkToken { get; init; }
+
+    /// <summary>Current <c>wait_retry</c> or <c>check_effect</c> decision of a waiting child.</summary>
+    [JsonPropertyName("decision")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public InternalCellDecision? Decision { get; init; }
 }
 
 public sealed class EscalationDirective
@@ -2512,16 +2535,14 @@ public sealed class RetryWaitBody
 }
 
 /// <summary>
-/// Body of a <c>check_effect</c> decision: asks Desktop to run a read-only external state check
-/// (<c>commit</c> | <c>push</c> | <c>pull_request</c> | <c>merge</c> | <c>issue</c> | <c>comment</c> | <c>deploy</c> | <c>external</c>)
-/// and answer via <c>/workflows/next-step</c> with <c>effect_status</c> (<c>not_applied</c> | <c>already_applied</c> | <c>unknown</c>).
+/// Body of a <c>check_effect</c> decision: asks Desktop to run a read-only external state check for each
+/// ordered action in <see cref="Actions"/> and answer with <see cref="EffectCheckResult"/> (NOT a step receipt).
 /// </summary>
 public sealed class EffectCheckBody
 {
     [JsonPropertyName("stage_id")] public required string StageId { get; init; }
-    [JsonPropertyName("check_kind")] public required string CheckKind { get; init; }
-    [JsonPropertyName("action_keys")] public List<string> ActionKeys { get; init; } = new();
     [JsonPropertyName("reason_code")] public required string ReasonCode { get; init; }
+    [JsonPropertyName("actions")] public List<EffectCheckAction> Actions { get; init; } = new();
 }
 
 /// <summary>serde <c>#[serde(tag = "kind", content = "body", rename_all = "snake_case")]</c>.</summary>

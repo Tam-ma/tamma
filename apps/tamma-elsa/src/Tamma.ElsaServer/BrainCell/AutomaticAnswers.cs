@@ -26,6 +26,20 @@ public static class AutomaticAnswers
     /// <summary>"Hand it to a person". From the person it ends the run; from the Orchestrator it is the question that changes hands (<see cref="HandOver"/>).</summary>
     public const string Escalate = "escalate";
 
+    /// <summary>Re-run Desktop's read-only <c>check_effect</c> on <c>risky_action_unverified</c> (never a blind repeat).</summary>
+    public const string ChoiceCheckAgain = "check_again";
+
+    /// <summary>Person-only confirmation that an unverified external action already happened, allowing the run to continue.</summary>
+    public const string ChoiceConfirmDone = "confirm_done";
+
+    /// <summary>Closed options for <c>risky_action_unverified</c> / <c>action_already_applied</c>: check again, person confirms done, or stop (NO blind retry).</summary>
+    public static IReadOnlyList<DesktopWaitOption> RiskyUnverifiedOptions() => new[]
+    {
+        new DesktopWaitOption(ChoiceCheckAgain, "Check again whether the action happened"),
+        new DesktopWaitOption(ChoiceConfirmDone, "Continue: I confirmed the action already happened"),
+        new DesktopWaitOption(Abort, "Stop this work"),
+    };
+
     /// <summary>
     /// The same wait, now the person's alone, when the Orchestrator chose to hand it over (explicit <c>escalate</c>)
     /// OR sent an automatic answer on a <see cref="PendingHumanWait.PersonOnly"/> wait that has not been handed over yet
@@ -79,8 +93,10 @@ public static class AutomaticAnswers
             .ToList();
 
     private static bool MayPick(string? workflowId, DesktopStepDirective wait, string option, IReadOnlyList<Assumption>? assumptions, bool roundLeft)
-        => (roundLeft && wait.WaitReasonCode == DesktopCyclePolicy.SameResultAfterAnswer && option == DesktopLoopSettle.ChoiceRetry)
-        || (IsLastingErrorReason(wait.WaitReasonCode) && option == DesktopLoopSettle.ChoiceRetry)
+        => (roundLeft && wait.WaitReasonCode == DesktopCyclePolicy.SameResultAfterAnswer
+            && (option == DesktopLoopSettle.ChoiceRetry || option == ChoiceCheckAgain))
+        || (IsRetryableLastingErrorReason(wait.WaitReasonCode) && option == DesktopLoopSettle.ChoiceRetry)
+        || (wait.WaitReasonCode == StepErrorClassifier.RiskyActionUnverified && option == ChoiceCheckAgain)
         || workflowId switch
         {
             DesktopRequirementsPolicy.WorkflowId => (wait.WaitReasonCode, option) switch
@@ -103,13 +119,10 @@ public static class AutomaticAnswers
             _ => false,
         };
 
-    private static bool IsLastingErrorReason(string? reasonCode)
+    private static bool IsRetryableLastingErrorReason(string? reasonCode)
         => reasonCode is StepErrorClassifier.TemporaryErrorExhausted
             or StepErrorClassifier.RetryAfterExceedsWindow
-            or StepErrorClassifier.RiskyActionUnverified
-            or StepErrorClassifier.ActionAlreadyApplied
-            or StepErrorClassifier.ToolMissing
-            or StepErrorClassifier.AccountLimit;
+            or StepErrorClassifier.ToolMissing;
 
     /// <summary>One each: past a blocked step, where the counters stay (<see cref="KeepsCounters"/>), until a step succeeds; and in a stuck review.</summary>
     private static bool MayRetry(DesktopStepDirective wait, bool roundLeft)

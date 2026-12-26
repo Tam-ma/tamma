@@ -478,6 +478,10 @@ public static class DesktopTriagePolicy
                 AnsweredResultCode = same ? result : null,
                 SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
             };
+            if (route.Target == LastingErrorTarget.Stop || route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied)
+                return s.Stage == Unmark
+                    ? Terminal(tracked, Escalate, "marker_not_removed", "Triage could not remove the tracker marker.")
+                    : Fail(tracked, route.ReasonCode);
             if (s.IsAtLeastV2)
             {
                 if (same)

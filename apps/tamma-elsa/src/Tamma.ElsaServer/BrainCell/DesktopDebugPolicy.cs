@@ -914,6 +914,8 @@ public static partial class DesktopDebugPolicy
                 AnsweredResultCode = same ? result : null,
                 SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
             };
+            if (route.Target == LastingErrorTarget.Stop || route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied)
+                return Terminal(tracked, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
             if (same)
             {
                 var personOnly = s.SameResultAutoAnswered == result;

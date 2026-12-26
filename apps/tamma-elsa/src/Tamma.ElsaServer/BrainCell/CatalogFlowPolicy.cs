@@ -248,6 +248,11 @@ public sealed record CatalogStageSpec
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<int>? RetryBackoffSeconds { get; init; }
 
+    /// <summary>Optional wall-clock retry time limit (seconds, default 1200) counted from first failure; overrides the flow's limit.</summary>
+    [JsonPropertyName("retry_time_limit_seconds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RetryTimeLimitSeconds { get; init; }
+
     [JsonIgnore] public bool IsAiStage => Kind is CatalogStageKinds.Work or CatalogStageKinds.ReviewVote;
     [JsonIgnore] public bool IsBookkeeping => Kind == CatalogStageKinds.Bookkeeping;
     [JsonIgnore] public bool IsGate => Kind == CatalogStageKinds.Gate;
@@ -298,6 +303,11 @@ public sealed record CatalogFlowSpec
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<int>? RetryBackoffSeconds { get; init; }
 
+    /// <summary>Optional wall-clock retry time limit (seconds, default 1200) counted from first failure.</summary>
+    [JsonPropertyName("retry_time_limit_seconds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RetryTimeLimitSeconds { get; init; }
+
     [JsonPropertyName("stages")] public required List<CatalogStageSpec> Stages { get; init; }
 
     /// <summary>True when the version uses any routing field, and so follows the routing rules.</summary>
@@ -337,6 +347,10 @@ public sealed record CatalogFlowState
     public string? FailedReasonCode { get; init; }
 
     public Dictionary<string, int> Attempts { get; init; } = new(StringComparer.Ordinal);
+
+    /// <summary>True when the next visit to the current stage must run <c>check_effect</c> instead of blindly executing the step.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ForceEffectCheck { get; init; }
 
     /// <summary>
     /// The questions (<c>stage:key</c>) the Orchestrator went past with <c>retry</c> at a stage without retries: once each, until
@@ -561,12 +575,13 @@ public static partial class CatalogFlowPolicy
         if (spec.Stages.Count > MaxStages)
             errors.Add($"catalog spec exceeds maximum stage count ({MaxStages})");
 
-        errors.AddRange(RetryBackoffSchedule.Validate(spec.RetryBackoffSeconds, "retry_backoff_seconds"));
+        errors.AddRange(RetryBackoffSchedule.Validate(spec.RetryBackoffSeconds, "retry_backoff_seconds", spec.RetryTimeLimitSeconds, "retry_time_limit_seconds"));
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var stage in spec.Stages)
         {
-            errors.AddRange(RetryBackoffSchedule.Validate(stage.RetryBackoffSeconds, $"stage '{stage.StageId}': retry_backoff_seconds"));
+            errors.AddRange(RetryBackoffSchedule.Validate(stage.RetryBackoffSeconds, $"stage '{stage.StageId}': retry_backoff_seconds",
+                stage.RetryTimeLimitSeconds, $"stage '{stage.StageId}': retry_time_limit_seconds"));
             if (string.IsNullOrWhiteSpace(stage.StageId))
                 errors.Add("stage_id is required");
             else if (SanitizeIdentifier(stage.StageId) != stage.StageId)
@@ -634,10 +649,12 @@ public static partial class CatalogFlowPolicy
             if (spec?.Inputs is not null) Need(BrainEngine.SpecInputs);
             if (spec?.Hashes is not null) Need(BrainEngine.SpecHashes);
             if (spec?.RetryBackoffSeconds is not null) Need(BrainEngine.SpecRetryBackoff);
+            if (spec?.RetryTimeLimitSeconds is not null) Need(BrainEngine.SpecRetryTimeLimit);
             if (spec?.Loops?.Values.Any(l => l is { Max: null }) == true) Need(BrainEngine.SpecLoopWithoutMax);
             foreach (var stage in stages ?? new List<CatalogStageSpec>())
             {
                 if (stage?.RetryBackoffSeconds is not null) Need(BrainEngine.SpecRetryBackoff);
+                if (stage?.RetryTimeLimitSeconds is not null) Need(BrainEngine.SpecRetryTimeLimit);
                 if (stage?.ReadsStages is not null) Need(BrainEngine.SpecReadsStages);
                 if (stage?.OnFail is not null) Need(BrainEngine.SpecOnFail);
                 if (stage?.OnlyOnFail == true) Need(BrainEngine.SpecOnlyOnFail);
@@ -1201,7 +1218,12 @@ public static partial class CatalogFlowPolicy
         var routed = state.Spec.UsesRoutes;
         var nextSteps = state.Steps + 1;
         // What the stage reported last time no longer holds, whatever this receipt says.
-        var progressed = NewAttempt(state, stage.StageId) with { Steps = nextSteps, StagesWithResult = routed ? WithResult(state, stage) : state.StagesWithResult };
+        var progressed = NewAttempt(state, stage.StageId) with { Steps = nextSteps, ForceEffectCheck = false, StagesWithResult = routed ? WithResult(state, stage) : state.StagesWithResult };
+
+        // Round-3 Point 9: a used-up account must never lead to a check or a question before Desktop changes account.
+        if (lastingErrorReason == StepErrorClassifier.AccountLimit)
+            return Terminal(progressed, DesktopDirectiveKinds.Escalate, StepErrorClassifier.AccountLimit,
+                $"Stage '{stage.StageId}' stopped: account limit reached.");
 
         var refused = receipt is not null && UnfinishedKey(outcome, receipt) is CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval;
         if (!refused) progressed = WithCount(WithNewList(progressed, stage), stage, receipt?.Targets);
@@ -1210,8 +1232,12 @@ public static partial class CatalogFlowPolicy
         if (stage.SubFlow is not null) return ApplyChildResult(progressed, stage, outcome, receipt);
 
         if (receipt is null)
+        {
+            if (!string.IsNullOrWhiteSpace(lastingErrorReason))
+                return Fail(progressed, stage, lastingErrorReason, $"Stage '{stage.StageId}' failed ({lastingErrorReason}).");
             return FailOrRetry(stage.ForEach is not null ? WithTargets(progressed, stage, items: null) : CallsChange(stage) ? WithCalled(progressed, stage) : progressed,
                 stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.", mayRetry: stage.ForEach is null && !CallsChange(stage));
+        }
 
         // The client fills every text before it starts the step, and filling it again gives the same.
         if (NotFilled(stage, receipt) is { } notFilled)

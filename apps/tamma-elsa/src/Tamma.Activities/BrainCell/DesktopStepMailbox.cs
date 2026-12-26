@@ -63,14 +63,20 @@ public static class DesktopStepMailbox
     /// </summary>
     public const string KeepCountsOnAutoRetryProperty = "Tamma:BrainCell:KeepCountsOnAutoRetry";
 
-    /// <summary>Optional JSON array of pause durations in seconds (flow/stage data) overriding <see cref="RetryBackoffSchedule.DefaultPausesSeconds"/>.</summary>
+    /// <summary>Optional JSON schedule (pauses + time_limit_seconds) overriding <see cref="RetryBackoffSchedule.Default"/>.</summary>
     public const string RetryBackoffSecondsProperty = "Tamma:BrainCell:RetryBackoffSeconds";
 
     /// <summary>Closed lasting-error reason recorded when a step exhausts temporary retries, hits a <c>Retry-After</c> cutoff, fails a risky-action check, or reports <c>tool_missing</c> / <c>account_limit</c>.</summary>
     public const string LastingErrorReasonProperty = "Tamma:BrainCell:LastingErrorReason";
 
-    /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c>.</summary>
+    /// <summary>Set to <c>"true"</c> when <c>check_again</c> is chosen on <c>risky_action_unverified</c> so the next step visit immediately emits <c>check_effect</c> instead of blindly repeating the mutating step.</summary>
+    public const string ForceEffectCheckProperty = "Tamma:BrainCell:ForceEffectCheck";
+
+    /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>
     public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";
+
+    /// <summary>Resume input: dedicated <see cref="EffectCheckResult"/> JSON answering a <c>check_effect</c> decision (NOT a step receipt).</summary>
+    public const string InputEffectCheckResult = "brainCellEffectCheckResult";
 
     /// <summary>Workflow input: the validated wire <c>run_context</c> JSON (absent when the start named none).</summary>
     public const string InputRunContext = "runContextJson";
@@ -263,13 +269,9 @@ public sealed record DesktopStepDirective
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? RetryMaxAttempts { get; init; }
 
-    /// <summary><see cref="DesktopDirectiveKinds.CheckEffect"/>: closed kind of external state Desktop must check (commit | push | pull_request | merge | issue | comment | deploy | external).</summary>
+    /// <summary><see cref="DesktopDirectiveKinds.CheckEffect"/>: ordered external actions ({action_id, action_key, check_kind}) Desktop must inspect.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? EffectCheckKind { get; init; }
-
-    /// <summary><see cref="DesktopDirectiveKinds.CheckEffect"/>: risky action identifiers detected on the step.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<string>? EffectCheckActions { get; init; }
+    public IReadOnlyList<EffectCheckAction>? EffectCheckActions { get; init; }
 
     /// <summary><see cref="DesktopDirectiveKinds.AwaitHuman"/> fields.</summary>
     public string? WaitId { get; init; }

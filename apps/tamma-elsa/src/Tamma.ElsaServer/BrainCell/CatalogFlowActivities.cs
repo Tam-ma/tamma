@@ -170,10 +170,16 @@ public class PrepareCatalogStep : Activity
         }
 
         var backoff = state.CurrentStage?.RetryBackoffSeconds ?? state.Spec.RetryBackoffSeconds;
-        if (backoff is not null)
-            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RetryBackoffSecondsProperty] = RetryBackoffSchedule.FromData(backoff).ToJson();
+        var timeLimit = state.CurrentStage?.RetryTimeLimitSeconds ?? state.Spec.RetryTimeLimitSeconds;
+        if (backoff is not null || timeLimit is not null)
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RetryBackoffSecondsProperty] = RetryBackoffSchedule.FromData(backoff, timeLimit).ToJson();
         else
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RetryBackoffSecondsProperty);
+
+        if (state.ForceEffectCheck)
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.ForceEffectCheckProperty] = "true";
+        else
+            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.ForceEffectCheckProperty);
 
         StepJson.Set(context, CatalogFlowPolicy.StepJsonFor(state));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);

@@ -2,287 +2,256 @@ using System.Text.Json;
 
 namespace Tamma.Activities.BrainCell;
 
-/// <summary>
-/// Classification of a step receipt for retry-with-backoff and lasting-error routing.
-/// Pure and self-contained so it carries directly into the real-activity flow rebuild.
-/// </summary>
+/// <summary>Classification of a non-succeeded desktop step receipt.</summary>
 public enum StepErrorKind
 {
-    /// <summary>The step succeeded (not an error).</summary>
+    /// <summary>Not an error (step succeeded).</summary>
     None,
 
-    /// <summary>
-    /// Transient error (<c>network</c>, <c>timeout</c>, <c>server_error</c>, <c>busy</c>, <c>rate_limit</c>):
-    /// retried without asking anyone, following the backoff pause schedule.
-    /// </summary>
+    /// <summary>Transient external failure eligible for automatic retry with backoff.</summary>
     Temporary,
 
-    /// <summary>
-    /// Used-up account limit (<c>account_limit</c>, <c>quota_exhausted</c>): Desktop's <c>ProviderHub</c>
-    /// switches to the next account immediately with no pause; the cell never inserts a backoff wait.
-    /// </summary>
+    /// <summary>Account usage/quota limit: Desktop switches accounts with no check, pause, or question.</summary>
     AccountLimit,
 
-    /// <summary>
-    /// A required tool is missing (<c>tool_missing</c>): never temporary; routed as a lasting error.
-    /// </summary>
+    /// <summary>Required local tool is missing: lasting error routed via tool-availability.</summary>
     MissingTool,
 
-    /// <summary>
-    /// Any non-temporary failure: wrong result, refusal, failed check, blocked, invalid output, or unknown reason.
-    /// </summary>
+    /// <summary>Lasting error (wrong result, refusal, failed check, unknown failure): never retried automatically.</summary>
     Lasting,
 }
 
 /// <param name="Kind">Error category.</param>
-/// <param name="ReasonCode">Closed canonical reason code (never free text).</param>
+/// <param name="ReasonCode">Closed canonical reason code (or null when <see cref="StepErrorKind.None"/>).</param>
 /// <param name="RetryAfterMs">Optional server-requested wait in milliseconds when reported by a temporary error.</param>
 public sealed record StepErrorClassification(StepErrorKind Kind, string? ReasonCode, long? RetryAfterMs = null);
 
 /// <summary>
-/// Fail-closed classifier for step receipts. Only explicitly declared transient failure codes on a
-/// <c>failed</c> receipt (with no refusal or failed check flags) are classified as <see cref="StepErrorKind.Temporary"/>.
-/// A wrong result, a refusal, a failed check, or an account limit is never temporary.
+/// Fail-closed classifier for step receipts (Round-3 closed contract).
+/// Only the 5 canonical temporary codes (<c>network</c>, <c>timeout</c>, <c>server_error</c>, <c>busy</c>, <c>rate_limit</c>)
+/// on a <c>failed</c> receipt — with NO refused single calls, NO nested refusals, and NO failed check/proof flags — are
+/// classified as <see cref="StepErrorKind.Temporary"/>. No synonyms (Desktop translates); free-text <c>notes</c> are never parsed.
 /// </summary>
 public static class StepErrorClassifier
 {
-    // Canonical temporary error families
+    // Closed temporary reason codes (ONLY these 5, ONLY on status == "failed").
     public const string Network = "network";
     public const string Timeout = "timeout";
     public const string ServerError = "server_error";
     public const string Busy = "busy";
     public const string RateLimit = "rate_limit";
 
-    // Canonical lasting / special error codes
-    public const string TemporaryErrorExhausted = "temporary_error";
-    public const string RetryAfterExceedsWindow = "retry_after_exceeds_window";
+    // Closed lasting reason codes accepted on StepReceipt.reason_code.
     public const string AccountLimit = "account_limit";
     public const string ToolMissing = "tool_missing";
-    public const string RiskyActionUnverified = "risky_action_unverified";
-    public const string ActionAlreadyApplied = "action_already_applied";
+    public const string StepFailed = "step_failed";
     public const string ActionDenied = "action_denied";
     public const string ApprovalMissing = "approval_missing";
     public const string CheckFailed = "check_failed";
     public const string WrongResult = "wrong_result";
-    public const string StepFailed = "step_failed";
 
-    private static readonly IReadOnlyDictionary<string, string> s_temporaryMap =
-        new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [Network] = Network,
-            ["network_error"] = Network,
-            ["unreachable"] = Network,
-            ["provider_turn.network"] = Network,
-            ["git_action.network"] = Network,
-            ["tracker_action.network"] = Network,
-            ["forge_action.network"] = Network,
+    // Cell-only wait reasons (emitted by the cell, NOT accepted as StepReceipt.reason_code).
+    public const string TemporaryErrorExhausted = "temporary_error";
+    public const string RetryAfterExceedsWindow = "retry_after_exceeds_window";
+    public const string RiskyActionUnverified = "risky_action_unverified";
+    public const string ActionAlreadyApplied = "action_already_applied";
 
-            [Timeout] = Timeout,
-            ["timed_out"] = Timeout,
-            ["provider_turn.timeout"] = Timeout,
-            ["git_action.timeout"] = Timeout,
-            ["tracker_action.timeout"] = Timeout,
-            ["forge_action.timeout"] = Timeout,
+    private static readonly HashSet<string> s_temporaryCodes = new(StringComparer.Ordinal)
+    {
+        Network,
+        Timeout,
+        ServerError,
+        Busy,
+        RateLimit,
+    };
 
-            [ServerError] = ServerError,
-            ["service_unavailable"] = ServerError,
-            ["unavailable"] = ServerError,
-            ["provider_turn.server_error"] = ServerError,
-            ["provider_turn.unavailable"] = ServerError,
-            ["tracker_action.server_error"] = ServerError,
-            ["forge_action.server_error"] = ServerError,
-
-            [Busy] = Busy,
-            ["overloaded"] = Busy,
-            ["provider_turn.busy"] = Busy,
-            ["provider_turn.overloaded"] = Busy,
-
-            [RateLimit] = RateLimit,
-            ["rate_limited"] = RateLimit,
-            ["provider_turn.rate_limit"] = RateLimit,
-            ["provider_turn.rate_limited"] = RateLimit,
-            ["tracker_action.rate_limit"] = RateLimit,
-            ["forge_action.rate_limit"] = RateLimit,
-        };
-
-    private static readonly HashSet<string> s_accountLimitCodes = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> s_lastingReceiptCodes = new(StringComparer.Ordinal)
     {
         AccountLimit,
-        "quota_exhausted",
-        "provider_turn.quota_exhausted",
-        "provider_turn.account_limit",
-    };
-
-    private static readonly HashSet<string> s_missingToolCodes = new(StringComparer.Ordinal)
-    {
         ToolMissing,
-        "missing_tool",
-        "provider_turn.tool_unavailable",
-    };
-
-    private static readonly HashSet<string> s_otherKnownCodes = new(StringComparer.Ordinal)
-    {
-        TemporaryErrorExhausted,
-        RetryAfterExceedsWindow,
-        RiskyActionUnverified,
-        ActionAlreadyApplied,
+        StepFailed,
         ActionDenied,
+        ApprovalMissing,
         CheckFailed,
         WrongResult,
-        StepFailed,
     };
 
     /// <summary>
-    /// True when <paramref name="code"/> is a closed error reason code accepted on <c>StepReceipt.reason_code</c>
-    /// for clients declaring <c>temporary_error_retry</c>.
+    /// True when <paramref name="code"/> is one of the 12 closed receipt error codes accepted on
+    /// <c>StepReceipt.reason_code</c> for clients declaring <c>temporary_error_retry</c>.
+    /// No synonyms; Desktop translates provider/local errors to this closed set.
     /// </summary>
     public static bool IsKnownReasonCode(string? code)
         => !string.IsNullOrEmpty(code)
-           && (s_temporaryMap.ContainsKey(code)
-               || s_accountLimitCodes.Contains(code)
-               || s_missingToolCodes.Contains(code)
-               || s_otherKnownCodes.Contains(code));
+           && (s_temporaryCodes.Contains(code) || s_lastingReceiptCodes.Contains(code));
 
-    /// <summary>Classifies a wire <c>StepReceipt</c> JSON string (fail-closed).</summary>
+    /// <summary>True when <paramref name="code"/> is one of the 5 closed temporary error codes.</summary>
+    public static bool IsTemporaryCode(string? code)
+        => !string.IsNullOrEmpty(code) && s_temporaryCodes.Contains(code);
+
+    /// <summary>True when <paramref name="code"/> is one of the 4 cell-only wait reason codes.</summary>
+    public static bool IsCellOnlyWaitReason(string? code)
+        => code is TemporaryErrorExhausted or RetryAfterExceedsWindow or RiskyActionUnverified or ActionAlreadyApplied;
+
+    /// <summary>
+    /// Classifies a step receipt JSON string using strictly structured fields.
+    /// Fail-closed: unreadable, missing, refused calls, failed proof/checks, or non-<c>failed</c> receipts are NEVER temporary.
+    /// </summary>
     public static StepErrorClassification Classify(string? receiptJson)
     {
         if (string.IsNullOrWhiteSpace(receiptJson))
-            return new StepErrorClassification(StepErrorKind.Lasting, "invalid_receipt");
+            return new StepErrorClassification(StepErrorKind.Lasting, StepFailed);
 
         try
         {
             using var doc = JsonDocument.Parse(receiptJson);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
-                return new StepErrorClassification(StepErrorKind.Lasting, "invalid_receipt");
+                return new StepErrorClassification(StepErrorKind.Lasting, StepFailed);
 
-            // Refusals and unapproved actions are NEVER temporary.
-            if (TryString(root, "action_outcome", out var actionOutcome))
-            {
-                switch (actionOutcome)
-                {
-                    case "denied":
-                        return new StepErrorClassification(StepErrorKind.Lasting, ActionDenied);
-                    case "needs_approval":
-                        return new StepErrorClassification(StepErrorKind.Lasting, ApprovalMissing);
-                    case DesktopActionOutcomes.NothingToDo:
-                        return new StepErrorClassification(StepErrorKind.Lasting, DesktopActionOutcomes.ReasonNothingToCommit);
-                }
-            }
+            var status = ReadString(root, "status");
+            if (status == "succeeded")
+                return new StepErrorClassification(StepErrorKind.None, null);
 
-            // Nested refusal object is NEVER temporary.
-            if (root.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.Object)
+            // Refusals and unapproved actions (top-level or per-call in calls[]) are never temporary.
+            var actionOutcome = ReadString(root, "action_outcome");
+            if (actionOutcome == "denied")
                 return new StepErrorClassification(StepErrorKind.Lasting, ActionDenied);
+            if (actionOutcome == "needs_approval")
+                return new StepErrorClassification(StepErrorKind.Lasting, ApprovalMissing);
 
-            // Top-level or nested failed checks / review findings / unmet acceptance criteria are NEVER temporary.
-            if (HasFailedCheck(root))
+            if (HasCallWithStatus(root, "denied"))
+                return new StepErrorClassification(StepErrorKind.Lasting, ActionDenied);
+            if (HasCallWithStatus(root, "needs_approval"))
+                return new StepErrorClassification(StepErrorKind.Lasting, ApprovalMissing);
+
+            // Only a "failed" receipt can ever be a temporary error, account limit, or missing tool.
+            // "needs_revision" and "blocked" are never retried by backoff.
+            if (status == "needs_revision")
+                return new StepErrorClassification(StepErrorKind.Lasting, WrongResult);
+            if (status == "blocked")
+                return new StepErrorClassification(StepErrorKind.Lasting, StepFailed);
+            if (status != "failed")
+                return new StepErrorClassification(StepErrorKind.Lasting, StepFailed);
+
+            // Refusals or failed checks/proofs (including single calls in calls[]) are NEVER temporary,
+            // even if reason_code claims a transient error.
+            if (HasFailedCheckOrRefusal(root))
                 return new StepErrorClassification(StepErrorKind.Lasting, CheckFailed);
 
-            if (!TryString(root, "status", out var status))
-                return new StepErrorClassification(StepErrorKind.Lasting, "invalid_receipt");
-
-            // Structured field ONLY: free-text notes are NEVER consulted for error classification.
-            var reasonCode = TryString(root, "reason_code", out var rc) ? rc : null;
-
-            switch (status)
+            var reasonCode = ReadString(root, "reason_code");
+            if (reasonCode is not null)
             {
-                case "succeeded":
-                    return new StepErrorClassification(StepErrorKind.None, null);
+                if (reasonCode == AccountLimit)
+                    return new StepErrorClassification(StepErrorKind.AccountLimit, AccountLimit);
 
-                // A wrong result or revision request is NEVER temporary.
-                case "needs_revision":
-                    return new StepErrorClassification(StepErrorKind.Lasting, WrongResult);
+                if (reasonCode == ToolMissing)
+                    return new StepErrorClassification(StepErrorKind.MissingTool, ToolMissing);
 
-                // Blocked steps are never temporary; check for missing tool or account limit so the reason carries.
-                case "blocked":
-                    if (reasonCode is not null && s_missingToolCodes.Contains(reasonCode))
-                        return new StepErrorClassification(StepErrorKind.MissingTool, ToolMissing);
-                    if (reasonCode is not null && s_accountLimitCodes.Contains(reasonCode))
-                        return new StepErrorClassification(StepErrorKind.AccountLimit, AccountLimit);
-                    return new StepErrorClassification(StepErrorKind.Lasting, "blocked");
+                if (s_temporaryCodes.Contains(reasonCode))
+                {
+                    var retryAfterMs = ExtractRetryAfterMs(root);
+                    return new StepErrorClassification(StepErrorKind.Temporary, reasonCode, retryAfterMs);
+                }
 
-                case "failed":
-                    // Account limit is never temporary (Desktop rotates to the next account immediately).
-                    if (reasonCode is not null && s_accountLimitCodes.Contains(reasonCode))
-                        return new StepErrorClassification(StepErrorKind.AccountLimit, AccountLimit);
-
-                    // Missing tool is never temporary.
-                    if (reasonCode is not null && s_missingToolCodes.Contains(reasonCode))
-                        return new StepErrorClassification(StepErrorKind.MissingTool, ToolMissing);
-
-                    // Temporary errors: only closed allowlist codes on structured reason_code.
-                    if (reasonCode is not null && s_temporaryMap.TryGetValue(reasonCode, out var canonical))
-                    {
-                        var retryAfterMs = ExtractRetryAfterMs(root);
-                        return new StepErrorClassification(StepErrorKind.Temporary, canonical, retryAfterMs);
-                    }
-
-                    return new StepErrorClassification(StepErrorKind.Lasting, reasonCode ?? StepFailed);
-
-                default:
-                    return new StepErrorClassification(StepErrorKind.Lasting, StepFailed);
+                if (s_lastingReceiptCodes.Contains(reasonCode))
+                    return new StepErrorClassification(StepErrorKind.Lasting, reasonCode);
             }
+
+            // Fail closed: unknown or absent structured reason_code is lasting. Free-text notes are NEVER parsed.
+            return new StepErrorClassification(StepErrorKind.Lasting, StepFailed);
         }
         catch (JsonException)
         {
-            return new StepErrorClassification(StepErrorKind.Lasting, "invalid_receipt");
+            return new StepErrorClassification(StepErrorKind.Lasting, StepFailed);
         }
     }
 
-    /// <summary>
-    /// True when any top-level or nested check/test/review/acceptance field reports a failure.
-    /// Ensures failed checks are never misclassified as temporary errors.
-    /// </summary>
-    private static bool HasFailedCheck(JsonElement root)
+    private static bool HasCallWithStatus(JsonElement root, string targetStatus)
     {
-        if (IsFalse(root, WaitForDesktopStepActivity.FlagTestsPassed)
-            || IsFalse(root, WaitForDesktopStepActivity.FlagLintPassed)
-            || IsFalse(root, WaitForDesktopStepActivity.FlagReviewApproved))
-            return true;
-
-        if (root.TryGetProperty("review_issues", out var issues)
-            && issues.ValueKind == JsonValueKind.Array && issues.GetArrayLength() > 0)
-            return true;
-
-        if (root.TryGetProperty("coding", out var coding) && coding.ValueKind == JsonValueKind.Object)
+        if (!root.TryGetProperty("calls", out var calls) || calls.ValueKind != JsonValueKind.Array)
+            return false;
+        foreach (var call in calls.EnumerateArray())
         {
-            if (coding.TryGetProperty("tests_failed", out var tf) && tf.ValueKind == JsonValueKind.Number
-                && tf.TryGetInt32(out var failedCount) && failedCount > 0)
+            if (call.ValueKind == JsonValueKind.Object
+                && string.Equals(ReadString(call, "status"), targetStatus, StringComparison.Ordinal))
                 return true;
-            if (HasFailedCheckEntry(coding))
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// True when the receipt reports any failed check, failed verify_gate/call, failed proof flag,
+    /// unmet/untested acceptance criteria, open review issues, or nested refusal.
+    /// Aligns with <c>CatalogFlowPolicy.Calls.cs:129</c> and <c>:160</c>.
+    /// </summary>
+    private static bool HasFailedCheckOrRefusal(JsonElement root)
+    {
+        if (IsFalse(root, "tests_passed") || IsFalse(root, "lint_passed")
+            || IsFalse(root, "review_approved") || IsFalse(root, "build_passed"))
+            return true;
+
+        // Nested refusal object.
+        if (root.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.Object)
+            return true;
+
+        // Per-call outcomes in calls[] (e.g. failed verify_gate or refused/failed single call).
+        if (root.TryGetProperty("calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var call in calls.EnumerateArray())
+            {
+                if (call.ValueKind != JsonValueKind.Object) continue;
+                var st = ReadString(call, "status");
+                if (st is "failed" or "denied" or "needs_approval" or "refused")
+                    return true;
+            }
+        }
+
+        // Open review issues.
+        if (root.TryGetProperty("review_issues", out var reviewIssues)
+            && reviewIssues.ValueKind == JsonValueKind.Array && reviewIssues.GetArrayLength() > 0)
+            return true;
+
+        // Acceptance gaps.
+        if (root.TryGetProperty("acceptance", out var acceptance) && acceptance.ValueKind == JsonValueKind.Object)
+        {
+            if ((acceptance.TryGetProperty("unmet", out var unmet) && unmet.ValueKind == JsonValueKind.Number && unmet.TryGetInt64(out var u) && u > 0)
+                || (acceptance.TryGetProperty("untested", out var untested) && untested.ValueKind == JsonValueKind.Number && untested.TryGetInt64(out var t) && t > 0))
                 return true;
         }
 
+        // Coding checks / failed tests.
+        if (root.TryGetProperty("coding", out var coding) && coding.ValueKind == JsonValueKind.Object)
+        {
+            if (coding.TryGetProperty("tests_failed", out var tf) && tf.ValueKind == JsonValueKind.Number && tf.TryGetInt64(out var failedCount) && failedCount > 0)
+                return true;
+            if (HasNonPassingChecks(coding))
+                return true;
+        }
+
+        // Debug checks / failed repro / root-cause mismatch / masking.
         if (root.TryGetProperty("debug", out var debug) && debug.ValueKind == JsonValueKind.Object)
         {
             if (IsFalse(debug, "repro_passed") || IsFalse(debug, "matches_root_cause"))
                 return true;
-            if (debug.TryGetProperty("masking", out var masking) && masking.ValueKind == JsonValueKind.Array
-                && masking.GetArrayLength() > 0)
+            if (debug.TryGetProperty("masking", out var masking) && masking.ValueKind == JsonValueKind.Array && masking.GetArrayLength() > 0)
                 return true;
-            if (HasFailedCheckEntry(debug))
-                return true;
-        }
-
-        if (root.TryGetProperty("acceptance", out var acceptance) && acceptance.ValueKind == JsonValueKind.Object)
-        {
-            if ((acceptance.TryGetProperty("unmet", out var unmet) && unmet.ValueKind == JsonValueKind.Number && unmet.TryGetInt32(out var u) && u > 0)
-                || (acceptance.TryGetProperty("untested", out var untested) && untested.ValueKind == JsonValueKind.Number && untested.TryGetInt32(out var ut) && ut > 0))
+            if (HasNonPassingChecks(debug))
                 return true;
         }
 
         return false;
     }
 
-    private static bool HasFailedCheckEntry(JsonElement container)
+    private static bool HasNonPassingChecks(JsonElement obj)
     {
-        if (!container.TryGetProperty("checks", out var checks) || checks.ValueKind != JsonValueKind.Array)
+        if (!obj.TryGetProperty("checks", out var checks) || checks.ValueKind != JsonValueKind.Array)
             return false;
-        foreach (var check in checks.EnumerateArray())
+        foreach (var item in checks.EnumerateArray())
         {
-            if (check.ValueKind == JsonValueKind.Object
-                && check.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String
-                && st.GetString() == "failed")
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var st = ReadString(item, "status");
+            if (st is "failed" or "unavailable" or "refused" or "error")
                 return true;
         }
         return false;
@@ -290,31 +259,18 @@ public static class StepErrorClassifier
 
     private static long? ExtractRetryAfterMs(JsonElement root)
     {
-        if (root.TryGetProperty("retry_after_ms", out var ms) && ms.ValueKind == JsonValueKind.Number
-            && ms.TryGetInt64(out var msVal) && msVal > 0)
+        if (root.TryGetProperty("retry_after_ms", out var ms) && ms.ValueKind == JsonValueKind.Number && ms.TryGetInt64(out var msVal) && msVal > 0)
             return msVal;
-
-        if (root.TryGetProperty("retry_after_seconds", out var sec) && sec.ValueKind == JsonValueKind.Number
-            && sec.TryGetInt64(out var secVal) && secVal > 0)
-        {
-            return secVal > long.MaxValue / 1000 ? long.MaxValue : secVal * 1000L;
-        }
-
+        if (root.TryGetProperty("retry_after_seconds", out var sec) && sec.ValueKind == JsonValueKind.Number && sec.TryGetInt64(out var secVal) && secVal > 0)
+            return secVal * 1000L;
         return null;
     }
 
-    private static bool TryString(JsonElement root, string name, out string value)
-    {
-        if (root.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
-            && prop.GetString() is { Length: > 0 } s)
-        {
-            value = s;
-            return true;
-        }
-        value = string.Empty;
-        return false;
-    }
+    private static string? ReadString(JsonElement obj, string name)
+        => obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()?.Trim() is { Length: > 0 } s ? s : null
+            : null;
 
-    private static bool IsFalse(JsonElement root, string name)
-        => root.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.False;
+    private static bool IsFalse(JsonElement obj, string name)
+        => obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.False;
 }
