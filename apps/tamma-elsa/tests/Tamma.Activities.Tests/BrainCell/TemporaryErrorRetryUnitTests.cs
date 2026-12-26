@@ -394,6 +394,39 @@ public class TemporaryErrorRetryUnitTests
         props.Keys.Should().Equal("unrelated");
     }
 
+    [Test]
+    public void TempRetryAutoRound_stores_deduplicated_stage_set_reads_legacy_single_value_and_clears_only_succeeded_stage()
+    {
+        // Legacy saved state: plain single stage id string is read as a set of one.
+        var props = new Dictionary<string, object>
+        {
+            [DesktopStepRetryState.RetryAutoRoundStageProperty] = "stage_a",
+        };
+        DesktopStepRetryState.HasUsedTempRetryAutoRound(props, "stage_a").Should().BeTrue();
+        DesktopStepRetryState.HasUsedTempRetryAutoRound(props, "stage_b").Should().BeFalse();
+
+        // Marking a second stage preserves the legacy stage and keeps the set deduplicated/bounded.
+        DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, "stage_b");
+        DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, "stage_a");
+        DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, "stage_b");
+        DesktopStepRetryState.ReadTempRetryAutoRoundStages(props).Should().BeEquivalentTo(new[] { "stage_a", "stage_b" });
+
+        // Removing stage_b (stage_b succeeded) keeps stage_a intact.
+        DesktopStepRetryState.ClearTempRetryAutoRoundForStage(props, "stage_b");
+        DesktopStepRetryState.HasUsedTempRetryAutoRound(props, "stage_a").Should().BeTrue();
+        DesktopStepRetryState.HasUsedTempRetryAutoRound(props, "stage_b").Should().BeFalse();
+
+        // Removing the last stage removes the property completely.
+        DesktopStepRetryState.ClearTempRetryAutoRoundForStage(props, "stage_a");
+        props.ContainsKey(DesktopStepRetryState.RetryAutoRoundStageProperty).Should().BeFalse();
+
+        // Full clear (person's answer) clears all unresolved stages.
+        DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, "stage_a");
+        DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, "stage_b");
+        DesktopStepRetryState.ClearTempRetryAutoRound(props);
+        props.ContainsKey(DesktopStepRetryState.RetryAutoRoundStageProperty).Should().BeFalse();
+    }
+
     // ── Round-6 Point 4: Same receipt with/without reason_code takes exact same route across every policy ─
 
     [Test]

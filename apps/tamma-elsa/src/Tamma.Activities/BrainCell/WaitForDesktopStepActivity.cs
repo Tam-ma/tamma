@@ -232,7 +232,7 @@ public class WaitForDesktopStepActivity : Activity
             DesktopStepRetryState.ClearStepRetryCounters(context.WorkflowExecutionContext.Properties);
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty);
             if (outcome == OutcomeSucceeded)
-                DesktopStepRetryState.ClearTempRetryAutoRound(context.WorkflowExecutionContext.Properties);
+                DesktopStepRetryState.ClearTempRetryAutoRoundForStage(context.WorkflowExecutionContext.Properties, stage);
             await CompleteStepAsync(context, stage, receipt, outcome);
             return;
         }

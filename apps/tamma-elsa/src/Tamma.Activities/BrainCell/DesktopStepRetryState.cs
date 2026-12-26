@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Elsa.Workflows;
 
 namespace Tamma.Activities.BrainCell;
@@ -14,7 +15,7 @@ public static class DesktopStepRetryState
     public const string RetryCountProperty = "Tamma:BrainCell:TempRetryCount";
     public const string RetryDeadlineMsProperty = "Tamma:BrainCell:TempRetryDeadlineMs";
     public const string RetryLastReceiptProperty = "Tamma:BrainCell:TempRetryLastReceipt";
-    /// <summary>Stage id that has already used its single automatic retry across temporary-retry/account-limit waits; cleared only by a person's answer or a succeeded step.</summary>
+    /// <summary>Set of unresolved stage ids (JSON array, or legacy single stage id string) that have already used their single automatic retry across temporary-retry/account-limit waits; a stage is removed when it succeeds, and the set is cleared on a person's answer.</summary>
     public const string RetryAutoRoundStageProperty = "Tamma:BrainCell:TempRetryAutoRoundStage";
 
     // Activity-scoped timer markers
@@ -134,20 +135,81 @@ public static class DesktopStepRetryState
         => context.WorkflowExecutionContext.Properties.TryGetValue(RetryLastReceiptProperty, out var raw)
             ? DesktopStepMailbox.ExtractString(raw) : null;
 
-    /// <summary>True when <paramref name="stageId"/> already used its single automatic retry across temporary-retry/account-limit failures.</summary>
-    public static bool HasUsedTempRetryAutoRound(ActivityExecutionContext context, string? stageId)
-        => !string.IsNullOrWhiteSpace(stageId)
-           && context.WorkflowExecutionContext.Properties.TryGetValue(RetryAutoRoundStageProperty, out var raw)
-           && string.Equals(DesktopStepMailbox.ExtractString(raw), stageId, StringComparison.Ordinal);
-
-    /// <summary>Marks <paramref name="stageId"/> as having used its single automatic retry across temporary-retry/account-limit failures.</summary>
-    public static void MarkTempRetryAutoRoundUsed(IDictionary<string, object> properties, string stageId)
+    /// <summary>Reads the set of unresolved stages that have used their automatic retry; legacy single-string state is treated as a set of one.</summary>
+    public static HashSet<string> ReadTempRetryAutoRoundStages(IDictionary<string, object> properties)
     {
-        if (!string.IsNullOrWhiteSpace(stageId))
-            properties[RetryAutoRoundStageProperty] = stageId;
+        var stages = new HashSet<string>(StringComparer.Ordinal);
+        if (!properties.TryGetValue(RetryAutoRoundStageProperty, out var raw))
+            return stages;
+        var text = DesktopStepMailbox.ExtractString(raw)?.Trim();
+        if (string.IsNullOrEmpty(text))
+            return stages;
+
+        if (text.StartsWith('['))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<List<string>>(text);
+                if (parsed is not null)
+                {
+                    foreach (var entry in parsed)
+                    {
+                        if (!string.IsNullOrWhiteSpace(entry))
+                            stages.Add(entry.Trim());
+                    }
+                    return stages;
+                }
+            }
+            catch (JsonException)
+            {
+                // Fall back to treating as a single legacy stage id.
+            }
+        }
+
+        stages.Add(text);
+        return stages;
     }
 
-    /// <summary>Resets the per-step automatic retry budget (called only on a person's answer or a succeeded step).</summary>
+    private static void WriteTempRetryAutoRoundStages(IDictionary<string, object> properties, HashSet<string> stages)
+    {
+        if (stages.Count == 0)
+        {
+            properties.Remove(RetryAutoRoundStageProperty);
+            return;
+        }
+        var sorted = stages.OrderBy(s => s, StringComparer.Ordinal).ToList();
+        properties[RetryAutoRoundStageProperty] = JsonSerializer.Serialize(sorted);
+    }
+
+    /// <summary>True when <paramref name="stageId"/> is in the set of unresolved stages that already used their single automatic retry.</summary>
+    public static bool HasUsedTempRetryAutoRound(ActivityExecutionContext context, string? stageId)
+        => HasUsedTempRetryAutoRound(context.WorkflowExecutionContext.Properties, stageId);
+
+    /// <summary>True when <paramref name="stageId"/> is in the set of unresolved stages that already used their single automatic retry.</summary>
+    public static bool HasUsedTempRetryAutoRound(IDictionary<string, object> properties, string? stageId)
+        => !string.IsNullOrWhiteSpace(stageId) && ReadTempRetryAutoRoundStages(properties).Contains(stageId);
+
+    /// <summary>Adds <paramref name="stageId"/> to the deduplicated set of unresolved stages (bounded by the flow's own stages).</summary>
+    public static void MarkTempRetryAutoRoundUsed(IDictionary<string, object> properties, string stageId)
+    {
+        if (string.IsNullOrWhiteSpace(stageId))
+            return;
+        var stages = ReadTempRetryAutoRoundStages(properties);
+        stages.Add(stageId);
+        WriteTempRetryAutoRoundStages(properties, stages);
+    }
+
+    /// <summary>Removes <paramref name="stageId"/> from the unresolved set when that stage succeeds, leaving other unresolved stages intact.</summary>
+    public static void ClearTempRetryAutoRoundForStage(IDictionary<string, object> properties, string? stageId)
+    {
+        if (string.IsNullOrWhiteSpace(stageId))
+            return;
+        var stages = ReadTempRetryAutoRoundStages(properties);
+        if (stages.Remove(stageId))
+            WriteTempRetryAutoRoundStages(properties, stages);
+    }
+
+    /// <summary>Clears the entire unresolved-stage set (called on a person's answer, matching today's rule across flows).</summary>
     public static void ClearTempRetryAutoRound(IDictionary<string, object> properties)
         => properties.Remove(RetryAutoRoundStageProperty);
 
