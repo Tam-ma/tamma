@@ -1397,12 +1397,11 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         if (!TryGetPropertyIgnoreCase(props, varsKey, out var varsRaw))
             throw new InvalidOperationException($"Root activity execution context properties is missing the '{varsKey}' dictionary.");
 
-        var varsObj = UnwrapValueObject(varsRaw);
-        if (varsObj.ValueKind != JsonValueKind.Object)
-            throw new InvalidOperationException($"Root activity execution context properties['{varsKey}'] must be an object, got {varsObj.ValueKind}.");
+        if (varsRaw.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException($"Root activity execution context properties['{varsKey}'] must be an object, got {varsRaw.ValueKind}.");
 
         var matches = new List<(string Key, JsonElement Value)>();
-        foreach (var entry in varsObj.EnumerateObject())
+        foreach (var entry in varsRaw.EnumerateObject())
         {
             if (string.Equals(entry.Name, variableId, StringComparison.Ordinal))
                 matches.Add((entry.Name, entry.Value));

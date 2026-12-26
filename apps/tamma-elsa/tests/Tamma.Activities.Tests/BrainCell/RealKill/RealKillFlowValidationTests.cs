@@ -281,18 +281,18 @@ public class RealKillFlowValidationTests
                             ElsaInstanceId = "turn-1",
                             WorkflowId = PostgresKillHarness.SampleTurnFlowId,
                             WorkflowVersion = "sample-turn@1.0.0",
-                            StageId = "work",
-                            StageLabel = "Work",
-                            WaitingFor = "step",
+                            StageId = "ask_user",
+                            StageLabel = "Ask",
+                            WaitingFor = "human",
                             BookmarkToken = "bm-turn-dup",
-                            Decision = new InternalCellDecision.Execute(leakedStep),
                         },
                     },
                 },
             },
         };
         Action checkDuplicate = () => CatalogScriptRealKillTests.AssertActiveTreeHasNoExecutableSteps(activeWithDuplicateChildId, tracker);
-        checkDuplicate.Should().Throw<AssertionException>("duplicate instance ids in /active must fail instead of skipping the second node");
+        checkDuplicate.Should().Throw<AssertionException>("duplicate instance ids in /active must fail even when neither node is executable")
+            .WithMessage("*duplicate instance id 'turn-1'*");
 
         var parentWithFinishedChildStillExecutable = new InternalCellDirectiveResponse
         {
@@ -395,6 +395,22 @@ public class RealKillFlowValidationTests
             readMissingLiteral.Should().Throw<InvalidOperationException>().WithMessage("*not found*");
         }
 
+        // A "state" nested under a variable called "value" or "_value" is not the literal entry either.
+        foreach (var wrapperName in new[] { "value", "_value" })
+        {
+            var nestedNode = System.Text.Json.Nodes.JsonNode.Parse(stateJson)!.AsObject();
+            var nestedVars = FindRootCtx(nestedNode)["properties"]!.AsObject()[varsKey]!.AsObject();
+            nestedVars[wrapperName] = new System.Text.Json.Nodes.JsonObject { ["state"] = decoyJson };
+            using (var nestedDoc = System.Text.Json.JsonDocument.Parse(nestedNode.ToJsonString()))
+                PostgresKillHarness.ExtractCatalogFlowState(nestedDoc.RootElement).Steps
+                    .Should().Be(realExtracted.Steps, $"a nested '{wrapperName}' entry must not replace the literal state entry");
+
+            nestedVars.Remove("state");
+            using var onlyNestedDoc = System.Text.Json.JsonDocument.Parse(nestedNode.ToJsonString());
+            Action readOnlyNested = () => PostgresKillHarness.ExtractCatalogFlowState(onlyNestedDoc.RootElement);
+            readOnlyNested.Should().Throw<InvalidOperationException>().WithMessage("*not found*");
+        }
+
         // 3. Decoys outside the root context's literal Variables["state"] entry (in root properties, in a child context,
         // under another variable key, or under a scoped suffix key) must all be ignored.
         var node = System.Text.Json.Nodes.JsonNode.Parse(stateJson)!.AsObject();
@@ -420,7 +436,8 @@ public class RealKillFlowValidationTests
                   "properties": {
                     "{{varsKey}}": {
                       "state": {{System.Text.Json.JsonSerializer.Serialize(CatalogFlowPolicy.Serialize(realExtracted))}},
-                      "state": {{System.Text.Json.JsonSerializer.Serialize(decoyJson)}}
+                      "state": {{System.Text.Json.JsonSerializer.Serialize(decoyJson)}},
+                      "value": { "state": {{System.Text.Json.JsonSerializer.Serialize(decoyJson)}} }
                     }
                   }
                 }
