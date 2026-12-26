@@ -1292,9 +1292,43 @@ public static partial class DesktopCodingPolicy
 
     public static string Serialize(DesktopCodingState s) => JsonSerializer.Serialize(s, StateJson);
 
+    private static readonly string CommitAfterAllBase = DesktopCyclePolicy.CommitAfterAll(null);
+    private static readonly string CommitAfterAllWithSaid = CommitAfterAllBase + " They said: ";
+    private static readonly string CommitDeniedGeneratedNote = DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal;
+    private static readonly string CommitReworkGeneratedNote = ApprovalChanges.NoteFor("commit");
+
     public static DesktopCodingState Deserialize(string json)
-        => JsonSerializer.Deserialize<DesktopCodingState>(json, StateJson)
-           ?? throw new InvalidOperationException("Empty desktop coding state.");
+        => MigrateSavedState(JsonSerializer.Deserialize<DesktopCodingState>(json, StateJson)
+                             ?? throw new InvalidOperationException("Empty desktop coding state."));
+
+    /// <summary>
+    /// Engine-25 runs stored engine-generated commit-decision instructions in <c>LastNotes</c>
+    /// (with <c>LastNotesBy == null</c>). Move only the engine-generated sentence into the
+    /// one-receipt field on load so it cannot leak into later stage briefs, while leaving any
+    /// person-authored note in <c>LastNotes</c>.
+    /// </summary>
+    private static DesktopCodingState MigrateSavedState(DesktopCodingState s)
+    {
+        if (s.CommitNote is not null || s.LastNotesBy is not null || string.IsNullOrWhiteSpace(s.LastNotes))
+            return s;
+        if (s.LastNotes == CommitAfterAllBase
+            || s.LastNotes == CommitDeniedGeneratedNote
+            || s.LastNotes == CommitReworkGeneratedNote)
+            return s with { CommitNote = s.LastNotes, LastNotes = null };
+        if (s.LastNotes == ApprovalChanges.CommitApprovedNote)
+            return s with { CommitApproved = true, LastNotes = null };
+        if (s.LastNotes.StartsWith(CommitAfterAllWithSaid, StringComparison.Ordinal))
+        {
+            var personNote = s.LastNotes[CommitAfterAllWithSaid.Length..];
+            return s with
+            {
+                CommitNote = CommitAfterAllBase,
+                LastNotes = string.IsNullOrWhiteSpace(personNote) ? null : personNote,
+                LastNotesBy = string.IsNullOrWhiteSpace(personNote) ? null : DesktopLoopSettle.ByPerson,
+            };
+        }
+        return s;
+    }
 
     public const string DebugNote =
         "Debugging found the root cause of the failing runs (see the debug report in the run folder). Fix that cause; do not edit the red tests.";

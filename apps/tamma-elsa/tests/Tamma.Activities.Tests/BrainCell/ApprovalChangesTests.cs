@@ -629,4 +629,85 @@ public class ApprovalChangesTests
         }
     }
 
+    [Test]
+    public void Saved_engine_25_coding_state_moves_only_generated_commit_note_into_one_shot_field()
+    {
+        var redSha = new string('a', 64);
+        var redReceipt = C.ReceiptJsonFor(C.Red, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, TestsPassed = false,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = new string('d', 64), ByteLen = 10 } },
+            Coding = new CodingReceipt
+            {
+                Checks = C.RequiredChecks(C.Red).Select(id => new CodingCheck { Id = id, Status = C.StatusDone, Evidence = "ran tests: ok" }).ToList(),
+                TestsWritten = 3, TestsFailed = 3, FailReason = C.FailAssertion, RedTestsSha256 = redSha,
+            },
+        })!;
+
+        // 1. Saved engine-25 state holding generated CommitAfterAll(null) in LastNotes (LastNotesBy == null).
+        var savedNoText = C.Serialize(Coding(C.Red, on: false) with
+        {
+            IsRevision = true,
+            LastNotes = P.CommitAfterAll(null),
+            LastNotesBy = null,
+            CommitNote = null,
+        });
+        var loadedNoText = C.Deserialize(savedNoText);
+        loadedNoText.CommitNote.Should().Be(P.CommitAfterAll(null));
+        loadedNoText.LastNotes.Should().BeNull();
+        C.StepFor(loadedNoText).Brief.Should().Contain("The person let the commit go in after all");
+        var green = C.Advance(loadedNoText, W.OutcomeSucceeded, redReceipt);
+        green.Stage.Should().Be(C.Green);
+        var greenFailed = C.Advance(green, W.OutcomeFailed, """{"status":"failed"}""");
+        C.StepFor(greenFailed).Brief.Should().NotContain("The person let the commit go in after all");
+
+        // 2. Saved engine-25 state holding CommitAfterAll(personText): only the engine-generated sentence moves to CommitNote; the person's note stays in LastNotes.
+        var savedWithText = C.Serialize(Coding(C.Red, on: false) with
+        {
+            IsRevision = true,
+            LastNotes = P.CommitAfterAll("keep the helper small"),
+            LastNotesBy = null,
+            CommitNote = null,
+        });
+        var loadedWithText = C.Deserialize(savedWithText);
+        loadedWithText.CommitNote.Should().Be(P.CommitAfterAll(null));
+        loadedWithText.LastNotes.Should().Be("keep the helper small");
+        loadedWithText.LastNotesBy.Should().Be(DesktopLoopSettle.ByPerson);
+        C.StepFor(loadedWithText).Brief.Should().Contain("The person let the commit go in after all").And.Contain("keep the helper small");
+        var green2 = C.Advance(loadedWithText, W.OutcomeSucceeded, redReceipt);
+        var green2Failed = C.Advance(green2, W.OutcomeFailed, """{"status":"failed"}""");
+        C.StepFor(green2Failed).Brief.Should().NotContain("The person let the commit go in after all").And.Contain("keep the helper small");
+
+        // 3. Saved engine-25 state with a person's own note (LastNotesBy != null) is never moved, even if it matches the generated text.
+        foreach (var note in new[] { "Please keep the public API stable", P.CommitAfterAll(null) })
+        {
+            var savedPerson = C.Serialize(Coding(C.Red, on: false) with
+            {
+                IsRevision = true,
+                LastNotes = note,
+                LastNotesBy = DesktopLoopSettle.ByPerson,
+                CommitNote = null,
+            });
+            var loadedPerson = C.Deserialize(savedPerson);
+            loadedPerson.CommitNote.Should().BeNull();
+            loadedPerson.LastNotes.Should().Be(note);
+            loadedPerson.LastNotesBy.Should().Be(DesktopLoopSettle.ByPerson);
+        }
+
+        // 4. Saved engine-25 state holding generated CommitDeniedNote + PersonsWordsAreLocal moves to CommitNote too.
+        var deniedGenerated = P.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal;
+        var savedDenied = C.Serialize(Coding(C.Red, on: false) with
+        {
+            IsRevision = true,
+            LastNotes = deniedGenerated,
+            LastNotesBy = null,
+            CommitNote = null,
+        });
+        var loadedDenied = C.Deserialize(savedDenied);
+        loadedDenied.CommitNote.Should().Be(deniedGenerated);
+        loadedDenied.LastNotes.Should().BeNull();
+        var greenDenied = C.Advance(loadedDenied, W.OutcomeSucceeded, redReceipt);
+        var greenDeniedFailed = C.Advance(greenDenied, W.OutcomeFailed, """{"status":"failed"}""");
+        C.StepFor(greenDeniedFailed).Brief.Should().NotContain(P.CommitDeniedNote.Trim());
+    }
 }
