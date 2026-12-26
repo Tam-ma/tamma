@@ -208,7 +208,9 @@ public class BrainCellPostgresTests
                     TimeSpan.FromSeconds(15),
                     sp.GetService<IWorkflowScheduler>(),
                     claimFence: sp.GetRequiredService<IRunClaimFence>(),
-                    brainCellOptions: sp.GetRequiredService<BrainCellOptions>());
+                    brainCellOptions: sp.GetRequiredService<BrainCellOptions>(),
+                    readiness: sp.GetRequiredService<WorkflowSeedReadiness>(),
+                    flowState: sp.GetService<BrainFlowStoreState>());
             },
             runtimeDesc.Lifetime));
 
@@ -865,12 +867,18 @@ public class BrainCellPostgresTests
         var (sp2, hosted2, _) = await BuildPgHostAsync(connStr, CellPool.Desktop);
         try
         {
-            using (var scope = sp2.CreateScope())
+            var sweep = new BrainCellOverdueTimerService(
+                sp2.GetRequiredService<IServiceScopeFactory>(),
+                sp2.GetRequiredService<BrainCellOptions>(),
+                sp2.GetRequiredService<TimeProvider>(),
+                NullLogger<BrainCellOverdueTimerService>.Instance,
+                sp2.GetRequiredService<WorkflowSeedReadiness>(),
+                sp2.GetService<BrainFlowStoreState>())
             {
-                var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-                var repaired = await bridge.RepairMissingDelayBookmarksAsync(default);
-                repaired.Should().BeGreaterThanOrEqualTo(1);
-            }
+                OverdueGrace = TimeSpan.Zero,
+            };
+            var repaired = await sweep.SweepOnceAsync(default);
+            repaired.Should().BeGreaterThanOrEqualTo(1);
 
             var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
             string status = "";

@@ -306,7 +306,9 @@ Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler
                     sp.GetService<Elsa.Scheduling.IWorkflowScheduler>(),
                     logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime>>(),
                     claimFence: sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>(),
-                    brainCellOptions: brainCell);
+                    brainCellOptions: brainCell,
+                    readiness: sp.GetService<Tamma.ElsaServer.WorkflowSeedReadiness>(),
+                    flowState: sp.GetService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>());
             },
             runtimeDescriptor.Lifetime));
     }
@@ -329,8 +331,8 @@ if (Tamma.ElsaServer.BrainCell.DesktopCellRetentionService.AppliesTo(brainCell))
 if (Tamma.ElsaServer.BrainCell.BrainCellParkedRunService.AppliesTo(brainCell))
     builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellParkedRunService>();
 
-// Every pool: take over overdue Elsa.Delay timers (retry pauses and person-wait deadlines) whose
-// owning cell died and took its in-memory SingleFireScheduler job down with it.
+// Every pool: periodically reconcile pending claims, overdue delay timers, and suspended waits
+// missing their delay bookmark row.
 if (Tamma.ElsaServer.BrainCell.BrainCellOverdueTimerService.AppliesTo(brainCell))
     builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellOverdueTimerService>();
 

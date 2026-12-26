@@ -110,14 +110,18 @@ public interface IRunClaimFence
 
     /// <summary>
     /// Returns up to <paramref name="limit"/> instance ids (ordered ascending, strictly after
-    /// <paramref name="afterInstanceId"/>) that hold an unfinished stored bookmark claim last
-    /// updated at or before <paramref name="olderThan"/>.
+    /// <paramref name="afterInstanceId"/> and at most <paramref name="highWaterInstanceId"/>)
+    /// that hold an unfinished stored bookmark claim last updated at or before <paramref name="olderThan"/>.
     /// </summary>
     Task<IReadOnlyList<string>> FindPendingClaimsAsync(
         string? afterInstanceId,
         DateTimeOffset olderThan,
         int limit,
-        CancellationToken ct);
+        CancellationToken ct,
+        string? highWaterInstanceId = null);
+
+    /// <summary>Returns the highest instance id currently holding a pending stored claim, or null.</summary>
+    Task<string?> FindMaxPendingClaimInstanceIdAsync(CancellationToken ct);
 }
 
 /// <summary>Ambient stack of active <see cref="RunClaimLease"/>s on the current async flow.</summary>
@@ -343,7 +347,8 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         string? afterInstanceId,
         DateTimeOffset olderThan,
         int limit,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? highWaterInstanceId = null)
     {
         ct.ThrowIfCancellationRequested();
         if (limit <= 0) return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
@@ -351,12 +356,24 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
             .Where(kv => !string.IsNullOrEmpty(kv.Value.ClaimedBookmarkId)
                          && !string.IsNullOrEmpty(kv.Value.ClaimedInputJson)
                          && kv.Value.UpdatedAt <= olderThan
-                         && (afterInstanceId is null || string.CompareOrdinal(kv.Key, afterInstanceId) > 0))
+                         && (afterInstanceId is null || string.CompareOrdinal(kv.Key, afterInstanceId) > 0)
+                         && (highWaterInstanceId is null || string.CompareOrdinal(kv.Key, highWaterInstanceId) <= 0))
             .Select(kv => kv.Key)
             .OrderBy(id => id, StringComparer.Ordinal)
             .Take(limit)
             .ToList();
         return Task.FromResult(ids);
+    }
+
+    public Task<string?> FindMaxPendingClaimInstanceIdAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var max = _entries
+            .Where(kv => !string.IsNullOrEmpty(kv.Value.ClaimedBookmarkId) && !string.IsNullOrEmpty(kv.Value.ClaimedInputJson))
+            .Select(kv => kv.Key)
+            .OrderByDescending(id => id, StringComparer.Ordinal)
+            .FirstOrDefault();
+        return Task.FromResult(max);
     }
 }
 
@@ -383,6 +400,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 {
     public const string DefaultSchema = "Elsa";
     public const string TableName = "tamma_brain_run_claims";
+    public const string PendingClaimsIndexName = "idx_tamma_brain_run_claims_pending";
     public const string SchemaLockName = "tamma:brain-cell:claim-schema";
 
     /// <summary>
@@ -412,6 +430,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _lockCheckSql;
     private readonly string _pruneSql;
     private readonly string _findPendingClaimsSql;
+    private readonly string _findMaxPendingClaimSql;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private volatile bool _initialized;
     private volatile string? _failureReason;
@@ -546,8 +565,18 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
               AND claimed_input_json IS NOT NULL
               AND updated_at <= @olderThan
               AND (@after IS NULL OR instance_id > @after)
+              AND (@highWater IS NULL OR instance_id <= @highWater)
             ORDER BY instance_id ASC
             LIMIT @limit;
+            """;
+
+        _findMaxPendingClaimSql = $"""
+            SELECT instance_id
+            FROM {_qualifiedTable}
+            WHERE claimed_bookmark_id IS NOT NULL
+              AND claimed_input_json IS NOT NULL
+            ORDER BY instance_id DESC
+            LIMIT 1;
             """;
     }
 
@@ -616,6 +645,9 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                         );
                         CREATE INDEX idx_{TableName}_updated_at
                             ON {_qualifiedTable} (updated_at);
+                        CREATE INDEX IF NOT EXISTS {PendingClaimsIndexName}
+                            ON {_qualifiedTable} (instance_id)
+                            WHERE claimed_bookmark_id IS NOT NULL AND claimed_input_json IS NOT NULL;
                         """, conn);
                     await createTable.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
@@ -624,6 +656,9 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                     await using var alterTable = new NpgsqlCommand($"""
                         ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS claimed_bookmark_id TEXT NULL;
                         ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS claimed_input_json TEXT NULL;
+                        CREATE INDEX IF NOT EXISTS {PendingClaimsIndexName}
+                            ON {_qualifiedTable} (instance_id)
+                            WHERE claimed_bookmark_id IS NOT NULL AND claimed_input_json IS NOT NULL;
                         """, conn);
                     await alterTable.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
@@ -703,14 +738,23 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private async Task<bool> TableReadyAsync(NpgsqlConnection conn, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("""
-            SELECT COUNT(*) = 2
-            FROM information_schema.columns
-            WHERE table_schema = @schema
-              AND table_name = @table
-              AND column_name IN ('claimed_bookmark_id', 'claimed_input_json');
+            SELECT (
+                SELECT COUNT(*) = 2
+                FROM information_schema.columns
+                WHERE table_schema = @schema
+                  AND table_name = @table
+                  AND column_name IN ('claimed_bookmark_id', 'claimed_input_json')
+            ) AND EXISTS (
+                SELECT 1
+                FROM pg_indexes
+                WHERE schemaname = @schema
+                  AND tablename = @table
+                  AND indexname = @idx
+            );
             """, conn);
         cmd.Parameters.AddWithValue("schema", _schema);
         cmd.Parameters.AddWithValue("table", TableName);
+        cmd.Parameters.AddWithValue("idx", PendingClaimsIndexName);
         return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
     }
 
@@ -860,7 +904,8 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         string? afterInstanceId,
         DateTimeOffset olderThan,
         int limit,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? highWaterInstanceId = null)
     {
         if (limit <= 0) return Array.Empty<string>();
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
@@ -869,12 +914,23 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         await using var cmd = new NpgsqlCommand(_findPendingClaimsSql, conn);
         cmd.Parameters.AddWithValue("olderThan", olderThan.UtcDateTime);
         cmd.Parameters.AddWithValue("after", NpgsqlTypes.NpgsqlDbType.Text, (object?)afterInstanceId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("highWater", NpgsqlTypes.NpgsqlDbType.Text, (object?)highWaterInstanceId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("limit", limit);
         var ids = new List<string>(Math.Min(limit, 64));
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
             ids.Add(reader.GetString(0));
         return ids;
+    }
+
+    public async Task<string?> FindMaxPendingClaimInstanceIdAsync(CancellationToken ct)
+    {
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_findMaxPendingClaimSql, conn);
+        var val = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return val is null or DBNull ? null : val.ToString();
     }
 
     internal static async Task VerifyInTransactionAsync(
@@ -1031,13 +1087,33 @@ internal static class ClaimInputCodec
     }
 }
 
+/// <summary>Outcome of <see cref="StoredClaimFinisher.FinishIfPendingAsync"/>.</summary>
+internal enum StoredClaimFinishStatus
+{
+    /// <summary>No pending stored claim was present (or it was already consumed).</summary>
+    Absent,
+    /// <summary>The pending stored claim was resumed and consumed.</summary>
+    Consumed,
+    /// <summary>A pending stored claim exists, but its bookmark cannot be resumed yet; callers must defer.</summary>
+    Deferred,
+}
+
 /// <summary>Result of finishing an accepted stored claim input before proceeding.</summary>
 internal sealed record FinishedStoredClaim(WorkflowState State, string BookmarkId, string StoredInputJson);
+
+/// <summary>Detailed outcome of <see cref="StoredClaimFinisher.FinishIfPendingAsync"/>.</summary>
+internal sealed record StoredClaimFinishResult(
+    WorkflowState State,
+    StoredClaimFinishStatus Status,
+    FinishedStoredClaim? Finished = null);
 
 /// <summary>
 /// Single entry point called under the run's lock at the start of every path that advances a run
 /// (<c>next-step</c>, <c>respond</c>, <c>continue</c>, start replay, expiry, and the timer):
 /// finishes any previously accepted input stored with a claim before the caller acts on the run.
+/// Checks <see cref="Tamma.ElsaServer.Endpoints.ResumeGuard.IsResumable"/> before resuming so an
+/// accepted answer that cannot advance yet returns <see cref="StoredClaimFinishStatus.Deferred"/>
+/// and blocks competing deadlines.
 /// </summary>
 internal static class StoredClaimFinisher
 {
@@ -1045,36 +1121,43 @@ internal static class StoredClaimFinisher
         => WorkflowRunClaimContext.CurrentLeaseFor(instanceId)
             is { PreviousClaimedBookmarkId.Length: > 0, PreviousClaimedInputJson.Length: > 0 };
 
-    public static async Task<(WorkflowState State, FinishedStoredClaim? Finished)> FinishIfPendingAsync(
-        IWorkflowClient client, WorkflowState state, IBookmarkStore? bookmarks, CancellationToken ct)
+    public static async Task<StoredClaimFinishResult> FinishIfPendingAsync(
+        IWorkflowClient client, WorkflowState state, IBookmarkStore? bookmarks, CancellationToken ct,
+        bool pruneOrphans = true)
     {
         var lease = WorkflowRunClaimContext.CurrentLeaseFor(state.Id);
         if (lease is not { PreviousClaimedBookmarkId: { Length: > 0 } claimedBm, PreviousClaimedInputJson: { Length: > 0 } storedJson })
-            return (state, null);
+            return new StoredClaimFinishResult(state, StoredClaimFinishStatus.Absent);
 
         if (state.Status == WorkflowStatus.Finished
             || !state.Bookmarks.Any(b => string.Equals(b.Id, claimedBm, StringComparison.Ordinal)))
         {
             if (lease.Fence is InMemoryRunClaimFence)
                 await lease.Fence.ClearBookmarkClaimAsync(state.Id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
-            return (state, null);
+            return new StoredClaimFinishResult(state, StoredClaimFinishStatus.Absent);
         }
 
-        // Prune orphan bookmark rows left behind by an earlier crash before replaying the stored input.
-        var liveIds = state.Bookmarks.Select(b => b.Id).ToArray();
-        if (bookmarks is not null)
+        // An accepted answer whose bookmark is not resumable yet must defer and block deadlines.
+        if (!Tamma.ElsaServer.Endpoints.ResumeGuard.IsResumable(state, claimedBm))
+            return new StoredClaimFinishResult(state, StoredClaimFinishStatus.Deferred);
+
+        if (pruneOrphans)
         {
-            var liveSet = liveIds.ToHashSet(StringComparer.Ordinal);
-            var orphanIds = (await bookmarks.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = state.Id }, ct).ConfigureAwait(false))
-                .Where(b => !liveSet.Contains(b.Id))
-                .Select(b => b.Id)
-                .ToList();
-            if (orphanIds.Count > 0)
-                await bookmarks.DeleteAsync(new BookmarkFilter { BookmarkIds = orphanIds }, ct).ConfigureAwait(false);
-        }
-        else if (lease.Fence is PostgresRunClaimFence pgFence)
-        {
-            await pgFence.PruneOrphanBookmarksAsync(state.Id, lease.Generation, liveIds, ct).ConfigureAwait(false);
+            var liveIds = state.Bookmarks.Select(b => b.Id).ToArray();
+            if (bookmarks is not null)
+            {
+                var liveSet = liveIds.ToHashSet(StringComparer.Ordinal);
+                var orphanIds = (await bookmarks.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = state.Id }, ct).ConfigureAwait(false))
+                    .Where(b => !liveSet.Contains(b.Id))
+                    .Select(b => b.Id)
+                    .ToList();
+                if (orphanIds.Count > 0)
+                    await bookmarks.DeleteAsync(new BookmarkFilter { BookmarkIds = orphanIds }, ct).ConfigureAwait(false);
+            }
+            else if (lease.Fence is PostgresRunClaimFence pgFence)
+            {
+                await pgFence.PruneOrphanBookmarksAsync(state.Id, lease.Generation, liveIds, ct).ConfigureAwait(false);
+            }
         }
 
         await client.RunInstanceAsync(new RunWorkflowInstanceRequest
@@ -1091,7 +1174,10 @@ internal static class StoredClaimFinisher
             await lease.Fence.ClearBookmarkClaimAsync(state.Id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
         }
 
-        return (updated, new FinishedStoredClaim(updated, claimedBm, storedJson));
+        return new StoredClaimFinishResult(
+            updated,
+            StoredClaimFinishStatus.Consumed,
+            new FinishedStoredClaim(updated, claimedBm, storedJson));
     }
 }
 

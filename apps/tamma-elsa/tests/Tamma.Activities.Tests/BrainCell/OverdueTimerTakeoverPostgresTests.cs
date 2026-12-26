@@ -123,7 +123,7 @@ public class OverdueTimerTakeoverPostgresTests
         });
 
     [Test]
-    public async Task Dead_cell_timers_and_missing_delay_row_after_crash_are_taken_over_on_Postgres()
+    public async Task Peer_resumes_overdue_timers_and_missing_delay_rows_on_Postgres()
     {
         var adminConn = RequireConnStr();
         await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_timers", async connStr =>
@@ -132,13 +132,16 @@ public class OverdueTimerTakeoverPostgresTests
             var allFlows = SampleSubFlows.WithEngines(SampleFlowCell.Flows.Concat([flow])).ToArray();
             var caller = BrainCellPostgresTests.CallerFor(CellPool.Desktop, seatId: "seat-pg-tk");
 
-            // Healthy peer cell B is ALREADY running before cell A creates the runs (never restarted).
+            // Peer cell B is already running before cell A creates the runs (never restarted).
             var (spB, hostedB, _) = await BrainCellPostgresTests.BuildPgHostAsync(
                 connStr, CellPool.Desktop,
                 extraCatalogFlows: allFlows,
                 customize: AddTakeoverService(TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(100)));
             try
             {
+                // Verify the partial pending-claim index is created on Postgres.
+                (await IndexExistsAsync(connStr, "idx_tamma_brain_run_claims_pending")).Should().BeTrue(
+                    "pending-claim sweep relies on the partial pending index");
                 string retryInst, humanInst, missingRowInst;
                 var (spA, hostedA, _) = await BrainCellPostgresTests.BuildPgHostAsync(
                     connStr, CellPool.Desktop, extraCatalogFlows: allFlows);
@@ -183,7 +186,7 @@ public class OverdueTimerTakeoverPostgresTests
                     }, default)).Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
                     humanInst = hStart.ElsaInstanceId;
 
-                    // (3) Crash between deleting Elsa.Delay row and saving state (no /continue, no restart)
+                    // (3) Suspended wait whose Elsa.Delay row is absent (no /continue, no restart)
                     var mStart = (await bridge.StartAsync(new InternalCellStartRequest
                     {
                         RunId = "run-pg-tk-missing", Caller = caller, WorkflowId = "sample-pg-tk-retry",
@@ -206,10 +209,10 @@ public class OverdueTimerTakeoverPostgresTests
                 }
 
                 // Verify BEFORE takeover that retryInst & humanInst waits are still stored in Postgres.
-                (await CountDelayBookmarksAsync(connStr, retryInst)).Should().Be(1, "cell A must not have fired retry before dying");
-                (await CountDelayBookmarksAsync(connStr, humanInst)).Should().Be(1, "cell A must not have fired human deadline before dying");
+                (await CountDelayBookmarksAsync(connStr, retryInst)).Should().Be(1, "retry delay row must still be stored");
+                (await CountDelayBookmarksAsync(connStr, humanInst)).Should().Be(1, "person-wait delay row must still be stored");
 
-                // Simulate crash between bookmark-row delete and state save on missingRowInst directly in Postgres.
+                // Remove the Elsa.Delay row directly in Postgres while WorkflowState still holds the wait.
                 await DeleteDelayBookmarksDirectAsync(connStr, missingRowInst);
                 (await CountDelayBookmarksAsync(connStr, missingRowInst)).Should().Be(0);
 
@@ -284,7 +287,7 @@ public class OverdueTimerTakeoverPostgresTests
                     RunContext = new RunContext { DeviceId = "dev-pg", ThreadId = "th-s", Origin = RunOrigin.Chat },
                 }, default)).Value!;
                 stepInst = s1.ElsaInstanceId;
-                bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("kill after claim");
+                bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("interrupted after claim");
                 await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
                 {
                     RunId = "run-pg-cl-step", Caller = caller, ElsaInstanceId = stepInst,
@@ -302,7 +305,7 @@ public class OverdueTimerTakeoverPostgresTests
                 }, default)).Value!;
                 gateInst = g1.ElsaInstanceId;
                 var wait = g1.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-                bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("kill after claim");
+                bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("interrupted after claim");
                 await FluentActions.Awaiting(() => bridge.RespondAsync(new InternalCellRespondRequest
                 {
                     RunId = "run-pg-cl-gate", Caller = caller, ElsaInstanceId = gateInst,
@@ -326,7 +329,7 @@ public class OverdueTimerTakeoverPostgresTests
                 }, default)).Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject;
                 var child = spawned.Body.Children.Single();
                 childInst = child.ElsaInstanceId;
-                bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("kill after claim");
+                bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("interrupted after claim");
                 await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
                 {
                     RunId = "run-pg-cl-parent", Caller = caller, ElsaInstanceId = childInst,
@@ -377,7 +380,7 @@ public class OverdueTimerTakeoverPostgresTests
     }
 
     [Test]
-    public async Task Unsuitable_pool_and_both_cells_down_startup_behave_safely_on_Postgres()
+    public async Task Unsuitable_pool_and_concurrent_restart_behave_safely_on_Postgres()
     {
         var adminConn = RequireConnStr();
         await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_elig", async connStr =>
@@ -437,7 +440,7 @@ public class OverdueTimerTakeoverPostgresTests
                 await BrainCellPostgresTests.StopPgHostAsync(spSaas, hostedSaas);
             }
 
-            // (2) Now start TWO Desktop cells simultaneously after both were down -> timer fires exactly once.
+            // (2) Now start TWO Desktop cells simultaneously -> timer fires exactly once.
             var tB = BrainCellPostgresTests.BuildPgHostAsync(
                 connStr, CellPool.Desktop, extraCatalogFlows: allFlows,
                 customize: AddTakeoverService(TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(50)));
@@ -455,7 +458,7 @@ public class OverdueTimerTakeoverPostgresTests
                         .FindAsync(new WorkflowInstanceFilter { Id = desktopInst });
                     var dir = ReadDirective(inst);
                     return dir?.Kind == DesktopDirectiveKinds.Execute;
-                }, "overdue timer due while both cells were down to fire once on restart", TimeSpan.FromSeconds(15));
+                }, "overdue timer to fire once after concurrent startup", TimeSpan.FromSeconds(15));
 
                 using (var scope = spB.CreateScope())
                 {
@@ -527,5 +530,19 @@ public class OverdueTimerTakeoverPostgresTests
             """, conn);
         cmd.Parameters.AddWithValue("id", instanceId);
         return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+    }
+
+    private static async Task<bool> IndexExistsAsync(string connStr, string indexName)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("""
+            SELECT EXISTS(
+                SELECT 1 FROM pg_indexes
+                WHERE schemaname = 'Elsa' AND indexname = @name
+            );
+            """, conn);
+        cmd.Parameters.AddWithValue("name", indexName);
+        return Convert.ToBoolean(await cmd.ExecuteScalarAsync());
     }
 }

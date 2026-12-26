@@ -58,7 +58,6 @@ public sealed class BrainCellParkedRunService(
 
     // Where the next sweep starts reading: runs that wait for a person stay in front for as long as it takes.
     private int _scanFrom;
-    private bool _delayRepairPending = true;
 
     /// <summary>Every enabled cell, whatever its pool.</summary>
     public static bool AppliesTo(BrainCellOptions options) => options.Enabled;
@@ -79,22 +78,10 @@ public sealed class BrainCellParkedRunService(
             options.ParkedRunHours, options.RetentionSweepMinutes);
 
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.RetentionSweepMinutes), time);
-        await TryRepairMissingDelayBookmarksAsync(stoppingToken).ConfigureAwait(false);
-        if (_delayRepairPending)
-        {
-            // If scheduling failed at startup (e.g. transient scheduler error), retry shortly
-            // without waiting for a restart or a full 30-minute sweep interval.
-            try { await Task.Delay(TimeSpan.FromSeconds(5), time, stoppingToken).ConfigureAwait(false); }
-            catch (OperationCanceledException) { return; }
-            await TryRepairMissingDelayBookmarksAsync(stoppingToken).ConfigureAwait(false);
-        }
-
         do
         {
             try
             {
-                if (_delayRepairPending)
-                    await TryRepairMissingDelayBookmarksAsync(stoppingToken).ConfigureAwait(false);
                 await SweepOnceAsync(stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -107,32 +94,6 @@ public sealed class BrainCellParkedRunService(
             }
         }
         while (await WaitNextAsync(timer, stoppingToken).ConfigureAwait(false));
-    }
-
-    private async Task TryRepairMissingDelayBookmarksAsync(CancellationToken ct)
-    {
-        try
-        {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is ElsaBrainCellBridgeService bridge)
-            {
-                var (_, repairFailed) = await bridge.RepairMissingDelayBookmarksWithStatusAsync(ct).ConfigureAwait(false);
-                _delayRepairPending = repairFailed > 0;
-            }
-            else
-            {
-                _delayRepairPending = false;
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _delayRepairPending = true;
-            logger.LogWarning("Brain cell delay-bookmark repair failed ({ErrorType}); will retry without restart.", ex.GetType().Name);
-        }
     }
 
     private static async Task<bool> WaitNextAsync(PeriodicTimer timer, CancellationToken ct)

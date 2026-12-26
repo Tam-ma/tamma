@@ -1727,42 +1727,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// The instance is a brain run (or a child in one) of this pool. Told by what the bridge stores on every
     /// instance it creates, so it also holds for a flow the index no longer has, and before the flows are loaded.
     /// </summary>
-    internal static bool IsBrainCellRun(WorkflowState state)
-        => PropString(state, PropTenant) is { Length: > 0 }
-           || PropString(state, PropPool) is { Length: > 0 };
+    internal static bool IsBrainCellRun(WorkflowState? state)
+        => state?.Properties is not null
+           && (PropString(state, PropTenant) is { Length: > 0 }
+               || PropString(state, PropPool) is { Length: > 0 });
 
-    internal static bool IsRunOf(WorkflowState state, CellPool pool)
-        => PropString(state, PropTenant) is { Length: > 0 }
+    internal static bool IsRunOf(WorkflowState? state, CellPool pool)
+        => state?.Properties is not null
+           && PropString(state, PropTenant) is { Length: > 0 }
            && string.Equals(PropString(state, PropPool), pool.ToWire(), StringComparison.Ordinal);
-
-    internal static bool IsDirectiveUnreadable(WorkflowState state)
-    {
-        if (state.Status == WorkflowStatus.Finished) return false;
-        var stored = Prop(state, DesktopStepMailbox.DirectiveProperty);
-        if (DesktopStepMailbox.Read(stored) is not { } directive)
-            return !string.IsNullOrWhiteSpace(DesktopStepMailbox.ExtractString(stored));
-        try
-        {
-            if (directive is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } stepJson })
-                _ = DecodeStep(state, stepJson);
-            else if (directive is { Kind: DesktopDirectiveKinds.AwaitHuman, WaitId: not null })
-            {
-                directive = ProjectWaitDirective(state, directive)!;
-                _ = CatalogAnswerRules.TextFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId);
-                _ = CatalogAnswerRules.BindingFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId);
-                _ = ParseWaitKind(directive.WaitKind);
-                _ = DesktopAssumptions.Read(PropString(state, DesktopAssumptions.WaitProperty));
-                if (PropString(state, PropRefusalDispute) == "true"
-                    && PropString(state, DesktopRefusalEvents.MeasuredFailureProperty) is { } failure)
-                    _ = BrainCellWire.Deserialize<MeasuredFailure>(failure);
-            }
-            return false;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return true;
-        }
-    }
 
     // ── active runs (resume after a client restart) ─────────────────────
 
@@ -2194,7 +2167,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
             // Finish any previously accepted stored input first so /continue answers with the step
             // AFTER it and never re-hands out a step or wait whose answer was already accepted.
-            (state, _) = await FinishStoredClaimAsync(client!, state!, lockCt).ConfigureAwait(false);
+            var claimFinish = await StoredClaimFinisher.FinishIfPendingAsync(client!, state!, _bookmarks, lockCt).ConfigureAwait(false);
+            state = claimFinish.State;
 
             var tempRetryOn = IsTempRetryEnabled(state!, request.Capabilities);
             if (state!.Status == WorkflowStatus.Finished)
@@ -2209,15 +2183,18 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
             // Read again: starting the parts of a run that was cut off there moves it on to wait for them.
             state = await client!.ExportStateAsync(lockCt).ConfigureAwait(false);
-            // Repair any Elsa.Delay bookmark row lost to an earlier mid-resume kill so timed waits still expire.
-            try
+            // Restore any absent Elsa.Delay bookmark row unless an accepted pending claim is deferred.
+            if (claimFinish.Status != StoredClaimFinishStatus.Deferred)
             {
-                await EnsureDelayBookmarkAsync(state, lockCt).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not RunClaimLostException and not OperationCanceledException)
-            {
-                _logger.LogWarning("Brain cell delay-bookmark repair during continue failed for {InstanceId} ({Error}); continuing",
-                    state.Id, ex.GetType().Name);
+                try
+                {
+                    await EnsureDelayBookmarkAsync(state, lockCt).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not RunClaimLostException and not OperationCanceledException)
+                {
+                    _logger.LogWarning("Brain cell delay-bookmark repair during continue failed for {InstanceId} ({Error}); continuing",
+                        state.Id, ex.GetType().Name);
+                }
             }
             // An import keeps the time the state has, so the run is not younger for this.
             DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
@@ -2548,8 +2525,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return false;
 
             var client = await _runtime.CreateClientAsync(rootId, lockCt).ConfigureAwait(false);
-            var (_, finishedRoot) = await FinishStoredClaimAsync(client, root.WorkflowState, lockCt).ConfigureAwait(false);
-            if (finishedRoot is not null)
+            var rootClaim = await StoredClaimFinisher.FinishIfPendingAsync(client, root.WorkflowState, _bookmarks, lockCt).ConfigureAwait(false);
+            if (rootClaim.Status != StoredClaimFinishStatus.Absent)
                 return false;
 
             if (root.UpdatedAt >= idleBefore)
@@ -2582,8 +2559,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 {
                     if (!StoredClaimFinisher.HasPending(child.Id)) continue;
                     var childClient = await _runtime.CreateClientAsync(child.Id, lockCt).ConfigureAwait(false);
-                    var (_, finishedChild) = await FinishStoredClaimAsync(childClient, child.WorkflowState, lockCt).ConfigureAwait(false);
-                    if (finishedChild is not null) anyChildMoved = true;
+                    var childClaim = await StoredClaimFinisher.FinishIfPendingAsync(childClient, child.WorkflowState, _bookmarks, lockCt).ConfigureAwait(false);
+                    if (childClaim.Status != StoredClaimFinishStatus.Absent) anyChildMoved = true;
                 }
                 if (anyChildMoved) return false;
                 if (now.Count != childIds.Count
@@ -2740,7 +2717,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     /// <summary>The wait's options as the client gets them: a catalog flow marks its own, a coded flow's are marked here.</summary>
-    private IReadOnlyList<DesktopWaitOption>? OptionsOf(WorkflowState state, DesktopStepDirective wait)
+    private static IReadOnlyList<DesktopWaitOption>? OptionsOf(WorkflowState state, DesktopStepDirective wait)
     {
         if (IsCatalogRun(state)) return wait.Options;
         wait = wait with { Options = WaitApprovals.Mark(wait) };
@@ -2791,7 +2768,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return obj.ToJsonString(BrainCellWire.Options);
     }
 
-    private InternalCellDecision.AwaitHuman AwaitHumanOf(WorkflowState state, DesktopStepDirective directive, bool tempRetryOn = true)
+    private static InternalCellDecision.AwaitHuman AwaitHumanOf(WorkflowState state, DesktopStepDirective directive, bool tempRetryOn = true)
     {
         directive = ProjectWaitDirective(state, directive)!;
         var text = CatalogAnswerRules.TextFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId);
@@ -3082,7 +3059,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// A run of the catalog engine: a version with a catalog spec, or any flow a <c>sub_flow</c> stage started.
     /// A run from before the stamp is one exactly when its id is.
     /// </summary>
-    private bool IsCatalogRun(WorkflowState state)
+    private static bool IsCatalogRun(WorkflowState state)
         => PropString(state, PropCatalogFlow) == "true" || Prop(state, PropDepth) is not null
            || BrainCellFlowRegistry.IsCatalogFlow(PropString(state, PropWorkflowId) ?? string.Empty);
 
@@ -3495,9 +3472,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>Test seam invoked right after the atomic bookmark-delete + claim-store transaction commits.</summary>
     internal Func<Task>? AfterBookmarkClaimForTesting { get; set; }
 
-    private Task<(WorkflowState State, FinishedStoredClaim? Finished)> FinishStoredClaimAsync(
+    private async Task<(WorkflowState State, FinishedStoredClaim? Finished)> FinishStoredClaimAsync(
         IWorkflowClient client, WorkflowState state, CancellationToken ct)
-        => StoredClaimFinisher.FinishIfPendingAsync(client, state, _bookmarks, ct);
+    {
+        var result = await StoredClaimFinisher.FinishIfPendingAsync(client, state, _bookmarks, ct).ConfigureAwait(false);
+        return (result.State, result.Finished);
+    }
 
     private async Task FinishStoredClaimsBelowAsync(IReadOnlySet<string> held, CancellationToken ct)
     {
@@ -3619,24 +3599,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     internal const string DelayBookmarkName = "Elsa.Delay";
-    private const int DelayRepairBatchSize = 100;
-
-    /// <summary>Test seam for exercising multi-batch delay repair.</summary>
-    internal int DelayRepairBatchSizeForTesting { get; set; } = DelayRepairBatchSize;
-
-    /// <summary>Test seam invoked between delay-repair batches (e.g. to finish an earlier run).</summary>
-    internal Func<Task>? AfterDelayRepairBatchForTesting { get; set; }
 
     /// <summary>
-    /// Repairs any <c>Elsa.Delay</c> timeout bookmark present in <paramref name="state"/> whose row
-    /// in Elsa's <c>Bookmarks</c> table was lost to an earlier mid-resume process kill, and re-arms
-    /// it on <see cref="IWorkflowScheduler"/> so the timed wait still expires. If scheduling fails
-    /// after the row was saved, the just-saved row is removed so the next repair attempt retries
-    /// without waiting for a restart. The caller holds the instance lock.
+    /// Restores any missing <c>Elsa.Delay</c> timeout bookmark present in <paramref name="state"/>
+    /// and schedules it on <see cref="IWorkflowScheduler"/>. The caller holds the instance lock.
     /// </summary>
     internal async Task<int> EnsureDelayBookmarkAsync(WorkflowState state, CancellationToken ct)
     {
         if (state.Status != WorkflowStatus.Running || state.SubStatus != WorkflowSubStatus.Suspended)
+            return 0;
+        if (StoredClaimFinisher.HasPending(state.Id))
             return 0;
         var delayBookmarks = state.Bookmarks
             .Where(b => string.Equals(b.Name, DelayBookmarkName, StringComparison.Ordinal))
@@ -3652,6 +3624,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         foreach (var bm in delayBookmarks)
         {
             if (existingIds.Contains(bm.Id)) continue;
+            if (!ResumeGuard.IsResumable(state, bm.Id)) continue;
             var resumeAt = bm.Payload is DelayPayload dp
                 ? dp.ResumeAt
                 : directive?.ExpiresAtMs is > 0
@@ -3692,14 +3665,17 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 }
                 catch (Exception ex) when (ex is not RunClaimLostException)
                 {
-                    // Roll back the row we just inserted so a retry without restart still sees
-                    // the missing delay bookmark and schedules it cleanly.
                     try
                     {
                         await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkId = bm.Id }, CancellationToken.None)
                             .ConfigureAwait(false);
                     }
-                    catch { }
+                    catch (Exception rollbackEx)
+                    {
+                        _logger.LogWarning(
+                            "Failed to roll back restored delay bookmark {BookmarkId} for instance {InstanceId} ({Error})",
+                            bm.Id, state.Id, rollbackEx.GetType().Name);
+                    }
                     throw;
                 }
             }
@@ -3707,88 +3683,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
 
         if (repaired > 0)
-            _logger.LogInformation("Brain cell repaired {Count} missing Elsa.Delay bookmark(s) for instance {InstanceId}", repaired, state.Id);
+            _logger.LogInformation("Brain cell restored {Count} missing Elsa.Delay bookmark(s) for instance {InstanceId}", repaired, state.Id);
         return repaired;
-    }
-
-    /// <summary>
-    /// Startup / periodic repair for this pool: pages suspended runs in batches, filters strictly
-    /// to runs carrying an <c>Elsa.Delay</c> time limit, checks their <c>Elsa.Delay</c> rows in
-    /// one batched query per page, and restores + schedules missing ones under each instance lock.
-    /// </summary>
-    public async Task<int> RepairMissingDelayBookmarksAsync(CancellationToken ct)
-        => (await RepairMissingDelayBookmarksWithStatusAsync(ct).ConfigureAwait(false)).Repaired;
-
-    internal async Task<(int Repaired, int Failed)> RepairMissingDelayBookmarksWithStatusAsync(CancellationToken ct)
-    {
-        var filter = new WorkflowInstanceFilter
-        {
-            WorkflowStatus = WorkflowStatus.Running,
-            WorkflowSubStatus = WorkflowSubStatus.Suspended,
-        };
-
-        // Snapshot all suspended ids once in sorted order and process by id chunks (keyset-safe:
-        // a run finishing between batches never shifts offsets or skips a subsequent run).
-        var allIds = (await _instances.FindManyIdsAsync(filter, ct).ConfigureAwait(false))
-            .OrderBy(id => id, StringComparer.Ordinal)
-            .ToList();
-
-        var totalRepaired = 0;
-        var totalFailed = 0;
-        var batchSize = Math.Max(1, DelayRepairBatchSizeForTesting);
-        foreach (var chunk in allIds.Chunk(batchSize))
-        {
-            var batch = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Ids = chunk }, ct)
-                .ConfigureAwait(false)).ToList();
-
-            var timed = batch
-                .Where(i => i.Status == WorkflowStatus.Running
-                            && i.SubStatus == WorkflowSubStatus.Suspended
-                            && IsRunOf(i.WorkflowState, _options.Pool)
-                            && i.WorkflowState.Bookmarks.Any(b => string.Equals(b.Name, DelayBookmarkName, StringComparison.Ordinal)))
-                .ToList();
-
-            if (timed.Count > 0)
-            {
-                var existingByInstance = (await _bookmarks.FindManyAsync(new BookmarkFilter
-                    {
-                        Name = DelayBookmarkName,
-                        WorkflowInstanceIds = timed.Select(i => i.Id).ToList(),
-                    }, ct).ConfigureAwait(false))
-                    .GroupBy(b => b.WorkflowInstanceId, StringComparer.Ordinal)
-                    .ToDictionary(g => g.Key, g => g.Select(b => b.Id).ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
-
-                foreach (var instance in timed)
-                {
-                    existingByInstance.TryGetValue(instance.Id, out var rowIds);
-                    var hasMissing = instance.WorkflowState.Bookmarks
-                        .Where(b => string.Equals(b.Name, DelayBookmarkName, StringComparison.Ordinal))
-                        .Any(b => rowIds is null || !rowIds.Contains(b.Id));
-                    if (!hasMissing) continue;
-
-                    try
-                    {
-                        totalRepaired += await WithInstanceLockAsync(instance.Id, ct, async () =>
-                        {
-                            var client = await _runtime.CreateClientAsync(instance.Id, ct).ConfigureAwait(false);
-                            var fresh = await client.ExportStateAsync(ct).ConfigureAwait(false);
-                            return await EnsureDelayBookmarkAsync(fresh, ct).ConfigureAwait(false);
-                        }).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-                    {
-                        totalFailed++;
-                        _logger.LogWarning("Brain cell delay-bookmark repair skipped instance {InstanceId} ({Error})",
-                            instance.Id, ex.GetType().Name);
-                    }
-                }
-            }
-
-            if (AfterDelayRepairBatchForTesting is { } hook)
-                await hook().ConfigureAwait(false);
-        }
-
-        return (totalRepaired, totalFailed);
     }
 
     // ── flow versions ───────────────────────────────────────────────────
@@ -3955,16 +3851,19 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     /// <summary>
-    /// Why this cell cannot read what an unfinished run waits for (its directive, its step or its wait), or null when it can.
-    /// next-step, respond and orc then answer <see cref="BrainCellResult{T}.RunUnreadable"/> before anything is changed.
+    /// Single readability check shared by bridge routes, runtime resume guards, and takeover sweeps:
+    /// returns why this cell cannot read what an unfinished run waits for (directive, step, or wait
+    /// including its options), or <c>null</c> when readable.
     /// </summary>
-    internal UnreadableReason? UnreadablePending(WorkflowState state, string request)
+    internal static UnreadableReason? CheckUnreadablePending(WorkflowState? state, ILogger? logger = null, string? request = null)
     {
+        if (state is null || state.Properties is null) return UnreadableReason.NotReadable;
         if (state.Status == WorkflowStatus.Finished) return null;
         var stored = Prop(state, DesktopStepMailbox.DirectiveProperty);
-        // The mailbox reads leniently and answers null for JSON it cannot read.
         if (DesktopStepMailbox.Read(stored) is not { } directive)
-            return string.IsNullOrWhiteSpace(DesktopStepMailbox.ExtractString(stored)) ? null : Unreadable(state, request, typeof(JsonException));
+            return string.IsNullOrWhiteSpace(DesktopStepMailbox.ExtractString(stored))
+                ? null
+                : LogUnreadable(state, logger, request, typeof(JsonException));
         try
         {
             if (directive is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } stepJson }) _ = DecodeStep(state, stepJson);
@@ -3973,8 +3872,22 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return Unreadable(state, request, ex.GetType());
+            return LogUnreadable(state, logger, request, ex.GetType());
         }
+    }
+
+    internal UnreadableReason? UnreadablePending(WorkflowState state, string request)
+        => CheckUnreadablePending(state, _logger, request);
+
+    private static UnreadableReason LogUnreadable(WorkflowState state, ILogger? logger, string? request, Type error)
+    {
+        if (logger is not null && request is not null)
+        {
+            logger.LogWarning(
+                "Brain cell cannot read what run {RunId} (instance {InstanceId}) waits for ({Error}) on {Request}",
+                PropString(state, PropRunId) ?? state.CorrelationId, state.Id, error.Name, request);
+        }
+        return typeof(JsonException).IsAssignableFrom(error) ? UnreadableReason.NotDecodable : UnreadableReason.NotReadable;
     }
 
     /// <summary>Logs a run whose step or wait cannot be read: its ids and the error type only, since a decode error's message can quote what is stored.</summary>

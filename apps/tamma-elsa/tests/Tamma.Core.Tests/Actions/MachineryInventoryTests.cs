@@ -164,6 +164,8 @@ public class MachineryInventoryTests
         "automation:early-document-decision-sweep",
         // 2026-12-22: reads the signed prompt store, no human in the loop.
         "automation:published-prompt-refresher",
+        // 2026-12-26: reconciles pending stored claims and overdue/missing delay timers, no human in the loop.
+        "automation:brain-cell-overdue-timer-service",
 
         // ── Task handlers — all 10 platform-task:* ─────────────────────────
         "platform-task:RETIRE_SECRET_VERSION",
@@ -217,7 +219,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(97, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:workflow.tenant.start = 81, + effect:project.setup.{start,conventions} (project-setup) = 83, + the live connection guard (2026-12-04) = 84, + effect:governance.approval-memory.remove = 85, + effect:agent_run.rerun = 86, + effect:runner.channel.open = 87, + effect:account.self.erase = 88, + effect:account.self.{profile.update,apikey.create,apikey.revoke} (#438) = 91, + effect:compliance.transcripts.policy.set (#440) = 92, + effect:onboarding.installation-settings.set = 93, + the brain-cell parked-run service (2026-12-14) = 94, + effect:rollback.approval.resume (emergency rollback, Story 41-31) = 95, + effect:engine.channel-outbox.acceptance-request (review of #758, 43-11 Amendment 5) = 96, + the early document-decision sweep (review of #758 round 3) = 97, + the prompt store refresher (2026-12-22) = 98, - the agent seeder (2026-12-22) = 97");
+        MachineryInventory.Should().HaveCount(98, "97 before 2026-12-26 + automation:brain-cell-overdue-timer-service = 98");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

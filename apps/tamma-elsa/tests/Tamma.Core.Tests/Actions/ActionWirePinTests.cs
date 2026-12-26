@@ -226,7 +226,9 @@ public class ActionWirePinTests
             // 2026-12-15 (review of #758) — re-queues saved document decisions after a restart.
             "early-document-decision-sweep",
             // 2026-12-22 — reads the signed prompt store.
-            "published-prompt-refresher");
+            "published-prompt-refresher",
+            // 2026-12-26 — reconciles pending stored claims and overdue/missing delay timers.
+            "brain-cell-overdue-timer-service");
     }
 
     [Test]
