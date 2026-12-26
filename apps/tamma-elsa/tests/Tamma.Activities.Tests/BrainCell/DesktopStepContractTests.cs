@@ -155,18 +155,6 @@ public class DesktopStepContractTests
     private static bool IsRequiredInnerField(string pointer)
         => RequiredInnerFields.Contains(Regex.Replace(pointer, @"/\d+(?=/|$)", "/*"));
 
-    /// <summary>
-    /// Steps whose contract report includes <c>action_outcome</c> while their step definition declares no action
-    /// call (<c>git_action</c> or <c>file_issue</c>), so <see cref="WaitForDesktopStepActivity.AttributeActionOutcomes"/>
-    /// records no <c>action.outcome</c> ledger event. Kept explicit so every other action-reporting step stays checked.
-    /// </summary>
-    private static readonly IReadOnlyDictionary<(string Flow, string Stage), string> StepsWithoutAttributedActionOutcome =
-        new Dictionary<(string Flow, string Stage), string>
-        {
-            [(DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Sync)] =
-                "sync declares only a provider_turn call (no git_action), so AttributeActionOutcomes records no action.outcome event",
-        };
-
     private static readonly string FilePath = Path.Combine(
         AppContext.BaseDirectory, "BrainCell", "Fixtures", "contract", "server-steps.v1.json");
 
@@ -1081,20 +1069,11 @@ public class DesktopStepContractTests
 
         if (expectedReport["action_outcome"]?.GetValue<string>() is { } expectedActionOutcome)
         {
-            if (StepsWithoutAttributedActionOutcome.ContainsKey((flow.Flow, stageId)))
-            {
-                events.Should().NotContain(
-                    e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.StageId == stageId,
-                    $"{label} is listed in StepsWithoutAttributedActionOutcome; remove it if the step now records action.outcome");
-            }
-            else
-            {
-                events.Should().Contain(
-                    e => e.Kind == DesktopRunEventKinds.ActionOutcome
-                         && e.StageId == stageId
-                         && e.ActionOutcome == expectedActionOutcome,
-                    $"{label} full report must record action_outcome '{expectedActionOutcome}'");
-            }
+            events.Should().Contain(
+                e => e.Kind == DesktopRunEventKinds.ActionOutcome
+                     && e.StageId == stageId
+                     && e.ActionOutcome == expectedActionOutcome,
+                $"{label} full report must record action_outcome '{expectedActionOutcome}'");
         }
 
         if (stageId == DesktopFileIssue.Stage)
