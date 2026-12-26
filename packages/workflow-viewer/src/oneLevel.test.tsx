@@ -313,6 +313,27 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     expect(dialog.getByRole('button', { name: /taste/ }).hasAttribute('disabled')).toBe(false);
   });
 
+  it('stores a map for each flow that opens a shared one, because its markers name that flow', async () => {
+    const { addLayouts } = (await import('../scripts/add-layouts.js' as string)) as { addLayouts: (d: { workflows: WorkflowMetadata[] }) => Promise<unknown> };
+    const all = [...kitchen(), flow('party', [{ ...box('dance', 'Dance', 'heat'), isStart: true }, box('cook', 'Cook for many', 'soup-cook'), box('bye', 'Go home', 'soup-end')], [
+      { from: 'dance', to: 'cook', label: 'hungry', enterAt: 'begin' }, { from: 'cook', to: 'bye', label: 'ready', enterAt: 'begin' },
+    ])];
+    await addLayouts({ workflows: all });
+    const cook = all.find((w) => w.id === 'soup-cook')!;
+    for (const parent of [undefined, 'soup', 'party']) {
+      const map = oneLevel(all, cook, parent);
+      const stored = [cook.layouts, ...(cook.callerLayouts ?? [])].filter((l) => l?.normal?.key === layoutKey(map));
+      expect(stored, String(parent)).toHaveLength(1);
+      expect(stored[0]!.all!.nodes.length).toBeGreaterThan(4);
+    }
+    // A flow without markers looks the same from everywhere.
+    expect(all.find((w) => w.id === 'heat')!.callerLayouts).toBeUndefined();
+    // The page draws it at once, without computing anything.
+    render(<WorkflowViewer metadata={all} workflowId="soup-cook" trail={['party', 'soup-cook']} />);
+    expect(screen.getByRole('button', { name: /^from: Dance/ })).toBeTruthy();
+    expect(screen.queryByText('Drawing the map…')).toBeNull();
+  });
+
   it('works with the keyboard alone, and the details give the focus back to their button', async () => {
     const user = userEvent.setup();
     render(<Page all={kitchen()} />);

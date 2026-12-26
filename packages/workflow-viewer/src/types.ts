@@ -185,6 +185,8 @@ export interface WorkflowMetadata {
   stageLinks?: WorkflowStageLink[];
   /** Map positions computed when the site was built (see `scripts/add-layouts.js`). */
   layouts?: Partial<Record<LayoutName, RoutedLayout>>;
+  /** The same for a flow with ways in and out that several flows open: its markers name the one the reader came from. */
+  callerLayouts?: Partial<Record<LayoutName, RoutedLayout>>[];
 }
 
 /** Top-level dataset: the full `workflows.json` shape. */

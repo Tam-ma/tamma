@@ -19,7 +19,7 @@ export function targetOf(workflows: readonly WorkflowMetadata[], node: WorkflowN
 }
 
 /** Flows with a step that opens this one. */
-function parentsOf(workflows: readonly WorkflowMetadata[], id: string): WorkflowMetadata[] {
+export function parentsOf(workflows: readonly WorkflowMetadata[], id: string): WorkflowMetadata[] {
   return workflows.filter((w) => w.id !== id && w.nodes.some((n) => targetOf(workflows, n)?.id === id));
 }
 
