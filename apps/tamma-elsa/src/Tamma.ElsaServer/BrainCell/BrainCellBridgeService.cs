@@ -2409,7 +2409,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var activeRun = await ActiveRunOfAsync(instance, state, context, withPrompts: false, ct,
                 tempRetryOn: tempRetryOn && IsTempRetryEligible(state), approvalChanges: request.ApprovalChanges).ConfigureAwait(false);
             if (activeRun is null)
+            {
+                more = true;
                 continue;
+            }
             if (runs.Count < MaxActiveRuns)
             {
                 runs.Add(activeRun);

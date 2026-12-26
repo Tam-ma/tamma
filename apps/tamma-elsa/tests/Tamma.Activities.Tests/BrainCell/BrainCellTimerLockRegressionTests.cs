@@ -165,7 +165,7 @@ public class BrainCellTimerLockRegressionTests
         }, CancellationToken.None)).Value!;
 
         var instanceLockKey = WorkflowInstanceLock.KeyForInstance(started.ElsaInstanceId);
-        provider.CountFor(instanceLockKey).Should().Be(0);
+        provider.CountFor(instanceLockKey).Should().Be(1, "StartAsync acquired the instance lock once");
 
         // NextStepAsync acquires workflow-instance:{id}, runs the workflow on the unwrapped
         // runtime, and schedules Elsa's DelayFor System.Timers.Timer in-flow.
@@ -180,7 +180,7 @@ public class BrainCellTimerLockRegressionTests
             Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
         }, CancellationToken.None)).Value!;
         paused.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
-        provider.CountFor(instanceLockKey).Should().Be(1, "NextStepAsync acquired the instance lock once");
+        provider.CountFor(instanceLockKey).Should().Be(2, "StartAsync and NextStepAsync each acquired the instance lock once");
 
         // Wait for Elsa's real DelayFor timer to fire autonomously via ResumeWorkflowTask.
         var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
@@ -197,7 +197,7 @@ public class BrainCellTimerLockRegressionTests
 
         state.Should().NotBeNull();
         state!.Status.Should().Be(WorkflowStatus.Finished);
-        provider.CountFor(instanceLockKey).Should().BeGreaterThanOrEqualTo(2,
+        provider.CountFor(instanceLockKey).Should().BeGreaterThanOrEqualTo(3,
             "N5: Elsa's real DelayFor timer scheduled inside locked NextStepAsync must acquire workflow-instance:{id} when it fires");
     }
 
