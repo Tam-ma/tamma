@@ -30,7 +30,7 @@ public class DebugRealKillTests
 
     private static StepReceipt FromJson(string json) => BrainCellWire.Deserialize<StepReceipt>(json);
 
-    private static readonly RealKillFlowSpec Spec = new()
+    internal static readonly RealKillFlowSpec Spec = new()
     {
         ShortName = "debug",
         Caller = DebugCaller,

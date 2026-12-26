@@ -27,7 +27,7 @@ public class RequirementsRealKillTests
         Pool = CellPool.Desktop,
     };
 
-    private static readonly RealKillFlowSpec Spec = new()
+    internal static readonly RealKillFlowSpec Spec = new()
     {
         ShortName = "req",
         Caller = ReqCaller,

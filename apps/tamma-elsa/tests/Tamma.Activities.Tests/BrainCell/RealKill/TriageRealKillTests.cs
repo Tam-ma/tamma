@@ -27,7 +27,7 @@ public class TriageRealKillTests
         Pool = CellPool.Desktop,
     };
 
-    private static readonly RealKillFlowSpec Spec = new()
+    internal static readonly RealKillFlowSpec Spec = new()
     {
         ShortName = "triage",
         Caller = TriageCaller,

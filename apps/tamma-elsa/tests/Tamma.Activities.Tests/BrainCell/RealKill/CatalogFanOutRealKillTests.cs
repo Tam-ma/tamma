@@ -60,7 +60,7 @@ public class CatalogFanOutRealKillTests
     };
 
     private static async Task<(StepReceipt FanInReceipt, List<InternalChildResult> ChildResults)> CompleteChildrenAsync(
-        SignedBridgeHttpClient client, string runId, InternalCellDirectiveResponse spawnResp)
+        IBridgeClient client, string runId, InternalCellDirectiveResponse spawnResp)
     {
         var body = spawnResp.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         body.Children.Should().HaveCount(2);

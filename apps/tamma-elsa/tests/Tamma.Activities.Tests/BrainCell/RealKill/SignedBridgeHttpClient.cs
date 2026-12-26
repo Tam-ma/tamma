@@ -12,11 +12,23 @@ internal sealed record BridgeHttpResponse<T>(int StatusCode, T? Value, string? E
     public string SafeSummary => Reason is { Length: > 0 } ? $"{StatusCode} ({ErrorCode}: {Reason})" : $"{StatusCode} ({ErrorCode})";
 }
 
+/// <summary>Bridge call surface shared by <see cref="SignedBridgeHttpClient"/> and the local in-memory flow validator.</summary>
+internal interface IBridgeClient
+{
+    Task<BridgeHttpResponse<InternalCellDirectiveResponse>> StartAsync(InternalCellStartRequest req, CancellationToken ct = default);
+    Task<BridgeHttpResponse<InternalCellDirectiveResponse>> NextStepAsync(InternalCellNextStepRequest req, CancellationToken ct = default);
+    Task<BridgeHttpResponse<InternalCellDirectiveResponse>> RespondAsync(InternalCellRespondRequest req, CancellationToken ct = default);
+    Task<BridgeHttpResponse<InternalCellDirectiveResponse>> ContinueAsync(InternalCellContinueRequest req, CancellationToken ct = default);
+    Task<BridgeHttpResponse<ActiveRunsResponse>> ActiveAsync(InternalCellActiveRequest req, CancellationToken ct = default);
+    Task<BridgeHttpResponse<RunEventsResponse>> EventsAsync(InternalCellEventsRequest req, CancellationToken ct = default);
+    Task<BridgeHttpResponse<InternalCellDirectiveResponse>> CancelAsync(InternalCellCancelRequest req, CancellationToken ct = default);
+}
+
 /// <summary>
 /// Gateway-compatible signed HTTP client that talks to a real <c>Tamma.ElsaServer</c> cell process
 /// exclusively over its signed <c>/internal/brain/v1/*</c> endpoints.
 /// </summary>
-internal sealed class SignedBridgeHttpClient : IDisposable
+internal sealed class SignedBridgeHttpClient : IBridgeClient, IDisposable
 {
     private readonly HttpClient _http;
     private readonly byte[] _cellKey;

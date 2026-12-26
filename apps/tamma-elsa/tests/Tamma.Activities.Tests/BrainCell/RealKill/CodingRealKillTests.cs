@@ -28,7 +28,7 @@ public class CodingRealKillTests
         Pool = CellPool.Desktop,
     };
 
-    private static readonly RealKillFlowSpec Spec = new()
+    internal static readonly RealKillFlowSpec Spec = new()
     {
         ShortName = "coding",
         Caller = CodingCaller,
@@ -101,7 +101,7 @@ public class CodingRealKillTests
     [Test] public Task DatabaseRestart() => RunDatabaseRestartAsync(_harness, Spec);
 
     private static List<CodingCheck> AllDone(string stage)
-        => P.RequiredChecks(stage).Select(id => new CodingCheck { Id = id, Status = P.StatusDone, Evidence = $"ok {id}" }).ToList();
+        => P.RequiredChecks(stage).Select(id => new CodingCheck { Id = id, Status = P.StatusDone, Evidence = $"ran the project's command for {id}: ok" }).ToList();
 
     private static StepReceipt Ok(string stage, bool? approved = null, DocumentKind? docs = null) => new()
     {

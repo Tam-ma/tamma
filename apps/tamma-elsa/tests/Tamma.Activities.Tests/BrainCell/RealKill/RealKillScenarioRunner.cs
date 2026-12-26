@@ -13,13 +13,13 @@ internal sealed record RealKillFlowSpec
 {
     public required string ShortName { get; init; }
     public required InternalCaller Caller { get; init; }
-    public required Func<SignedBridgeHttpClient, string, string, Task<InternalCellDirectiveResponse>> StartAsync { get; init; }
+    public required Func<IBridgeClient, string, string, Task<InternalCellDirectiveResponse>> StartAsync { get; init; }
 
     /// <summary>
     /// Advances from the start directive to the step right BEFORE the target question, returning
     /// the current directive, its stage id, and the receipt that transitions into the question.
     /// </summary>
-    public required Func<SignedBridgeHttpClient, string, InternalCellDirectiveResponse, Task<(InternalCellDirectiveResponse At, string StageId, StepReceipt Receipt)>>
+    public required Func<IBridgeClient, string, InternalCellDirectiveResponse, Task<(InternalCellDirectiveResponse At, string StageId, StepReceipt Receipt)>>
         PrepareTransitionToQuestionAsync { get; init; }
 
     public required string QuestionStageId { get; init; }
@@ -32,7 +32,7 @@ internal sealed record RealKillFlowSpec
     public bool HasActiveThreadContext { get; init; } = true;
 
     /// <summary>Finishes the run from the directive returned by answering the question to <c>Complete</c>.</summary>
-    public required Func<SignedBridgeHttpClient, string, InternalCellDirectiveResponse, Task> FinishAfterQuestionAsync { get; init; }
+    public required Func<IBridgeClient, string, InternalCellDirectiveResponse, Task> FinishAfterQuestionAsync { get; init; }
 
     public required string[] ExpectedStagesInOrder { get; init; }
     public required int ExpectedHumanResumes { get; init; }
