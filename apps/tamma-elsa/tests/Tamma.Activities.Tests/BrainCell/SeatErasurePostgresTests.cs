@@ -217,6 +217,44 @@ public class SeatErasurePostgresTests
         await cmd.ExecuteNonQueryAsync();
     }
 
+    private static async Task<string> SeedBookmarkTemplateJsonAsync(IServiceProvider sp, string connStr, string templateId = "tpl-bm-seed")
+    {
+        using (var scope = sp.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IBookmarkStore>().SaveAsync(new StoredBookmark
+            {
+                Id = templateId,
+                Name = "Test",
+                Hash = "h",
+                WorkflowInstanceId = "tpl-inst",
+                CreatedAt = DateTimeOffset.UtcNow,
+            }, default);
+        }
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync();
+        var json = (string)(await BrainCellPostgresTests.ScalarAsync(conn,
+            """SELECT to_jsonb(b)::text FROM "Elsa"."Bookmarks" b WHERE b."Id" = @id;""", ("id", templateId)))!;
+        await BrainCellPostgresTests.ExecAsync(conn, """DELETE FROM "Elsa"."Bookmarks" WHERE "Id" = @id;""", ("id", templateId));
+        return json;
+    }
+
+    private static NpgsqlCommand BuildCloneBookmarkCmd(
+        NpgsqlConnection conn, NpgsqlTransaction? tx, string templateJson, string bookmarkId, string instanceId)
+    {
+        const string sql = """
+            INSERT INTO "Elsa"."Bookmarks"
+            SELECT (jsonb_populate_record(
+                NULL::"Elsa"."Bookmarks",
+                @tpl::jsonb || jsonb_build_object('Id', @id, 'WorkflowInstanceId', @inst)
+            )).*;
+            """;
+        var cmd = tx is null ? new NpgsqlCommand(sql, conn) : new NpgsqlCommand(sql, conn, tx);
+        cmd.Parameters.AddWithValue("tpl", templateJson);
+        cmd.Parameters.AddWithValue("id", bookmarkId);
+        cmd.Parameters.AddWithValue("inst", instanceId);
+        return cmd;
+    }
+
     // ── (0) Npgsql transaction-object reuse proof + database trigger enforcement ──
 
     [Test]
@@ -230,6 +268,7 @@ public class SeatErasurePostgresTests
             {
                 var pool = CellPool.Desktop.ToWire();
                 var seatStore = sp.GetRequiredService<ISeatErasureStore>();
+                var bmTemplate = await SeedBookmarkTemplateJsonAsync(sp, connStr);
                 var pooledConnStr = new NpgsqlConnectionStringBuilder(connStr)
                 {
                     Pooling = true,
@@ -246,15 +285,8 @@ public class SeatErasurePostgresTests
                     try
                     {
                         tx1 = await conn1.BeginTransactionAsync();
-                        await using (var cmd = new NpgsqlCommand("""
-                            INSERT INTO "Elsa"."Bookmarks" ("Id", "WorkflowInstanceId", "Name", "Hash", "CreatedAt")
-                            VALUES (@id, @inst, 'Test', 'h1', NOW());
-                            """, conn1, tx1))
-                        {
-                            cmd.Parameters.AddWithValue("id", $"bm-1-{caseName}");
-                            cmd.Parameters.AddWithValue("inst", instanceId);
+                        await using (var cmd = BuildCloneBookmarkCmd(conn1, tx1, bmTemplate, $"bm-1-{caseName}", instanceId))
                             await cmd.ExecuteNonQueryAsync();
-                        }
                         if (rollbackFirst) await tx1.RollbackAsync();
                         else await tx1.CommitAsync();
                         await tx1.DisposeAsync();
@@ -281,13 +313,7 @@ public class SeatErasurePostgresTests
                         ReferenceEquals(tx1, tx2).Should().BeTrue(
                             $"Npgsql reuses NpgsqlTransaction objects ({caseName})");
 
-                        await using var cmd2 = new NpgsqlCommand("""
-                            INSERT INTO "Elsa"."Bookmarks" ("Id", "WorkflowInstanceId", "Name", "Hash", "CreatedAt")
-                            VALUES (@id, @inst, 'Test', 'h2', NOW());
-                            """, conn2, tx2);
-                        cmd2.Parameters.AddWithValue("id", $"bm-2-{caseName}");
-                        cmd2.Parameters.AddWithValue("inst", instanceId);
-
+                        await using var cmd2 = BuildCloneBookmarkCmd(conn2, tx2, bmTemplate, $"bm-2-{caseName}", instanceId);
                         var ex = await FluentActions.Awaiting(() => cmd2.ExecuteNonQueryAsync())
                             .Should().ThrowAsync<PostgresException>();
                         ex.Which.SqlState.Should().Be(SeatErasureErrors.ErasedSqlState,
@@ -443,8 +469,8 @@ public class SeatErasurePostgresTests
                 await obs.OpenAsync();
                 markConfirmed = Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(obs, $"""
                     SELECT COUNT(*) FROM "Elsa"."{PostgresSeatErasureStore.ErasuresTableName}"
-                    WHERE pool = 'desktop' AND seat_hash = @h AND expires_at > NOW();
-                    """, ("h", seatHash))) > 0;
+                    WHERE entry_key = @k AND expires_at > NOW();
+                    """, ("k", SeatErasureKeys.SeatMarkKey(seatHash)))) > 0;
                 blockedConfirmed = Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(obs, """
                     SELECT COUNT(*)
                     FROM pg_stat_activity a
@@ -701,10 +727,12 @@ public class SeatErasurePostgresTests
             var caller = SeatCaller(tenantId, seatId);
             string erasedInstId;
 
+            string bmTemplate;
             var (spA, hostedA, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop);
             var (spB, hostedB, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop);
             try
             {
+                bmTemplate = await SeedBookmarkTemplateJsonAsync(spA, connStr);
                 using (var scope = spA.CreateScope())
                 {
                     var s = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
@@ -741,10 +769,8 @@ public class SeatErasurePostgresTests
                 await using (var conn = new NpgsqlConnection(connStr))
                 {
                     await conn.OpenAsync();
-                    var ex = await FluentActions.Awaiting(() => BrainCellPostgresTests.ExecAsync(conn, """
-                        INSERT INTO "Elsa"."Bookmarks" ("Id", "WorkflowInstanceId", "Name", "Hash", "CreatedAt")
-                        VALUES ('bm-2359', @id, 'Test', 'h', NOW());
-                        """, ("id", erasedInstId))).Should().ThrowAsync<PostgresException>();
+                    await using var cmd = BuildCloneBookmarkCmd(conn, null, bmTemplate, "bm-2359", erasedInstId);
+                    var ex = await FluentActions.Awaiting(() => cmd.ExecuteNonQueryAsync()).Should().ThrowAsync<PostgresException>();
                     ex.Which.SqlState.Should().Be(SeatErasureErrors.ErasedSqlState);
                 }
 
@@ -780,10 +806,8 @@ public class SeatErasurePostgresTests
                 await using (var conn = new NpgsqlConnection(connStr))
                 {
                     await conn.OpenAsync();
-                    var ex = await FluentActions.Awaiting(() => BrainCellPostgresTests.ExecAsync(conn, """
-                        INSERT INTO "Elsa"."Bookmarks" ("Id", "WorkflowInstanceId", "Name", "Hash", "CreatedAt")
-                        VALUES ('bm-after-restart', @id, 'Test', 'h', NOW());
-                        """, ("id", erasedInstId))).Should().ThrowAsync<PostgresException>();
+                    await using var cmd = BuildCloneBookmarkCmd(conn, null, bmTemplate, "bm-after-restart", erasedInstId);
+                    var ex = await FluentActions.Awaiting(() => cmd.ExecuteNonQueryAsync()).Should().ThrowAsync<PostgresException>();
                     ex.Which.SqlState.Should().Be(SeatErasureErrors.ErasedSqlState);
                 }
 
@@ -947,6 +971,7 @@ public class SeatErasurePostgresTests
                     (PostgresRunClaimFence.TableName, "instance_id"),
                 };
                 var exportedTsv = new Dictionary<string, string>(StringComparer.Ordinal);
+                var exportedJson = new Dictionary<string, string>(StringComparer.Ordinal);
                 await using (var conn = new NpgsqlConnection(connStr))
                 {
                     await conn.OpenAsync();
@@ -957,6 +982,10 @@ public class SeatErasurePostgresTests
                         var line = await reader.ReadToEndAsync();
                         line.Should().NotBeNullOrWhiteSpace($"table {table} must have a row before erase");
                         exportedTsv[table] = line;
+
+                        var rowJson = (string)(await BrainCellPostgresTests.ScalarAsync(conn,
+                            $"""SELECT to_jsonb(t)::text FROM "Elsa"."{table}" t WHERE t."{whereCol}" = @id LIMIT 1;""", ("id", instId)))!;
+                        exportedJson[table] = rowJson;
                     }
                 }
 
@@ -1008,20 +1037,17 @@ public class SeatErasurePostgresTests
                     ex.Which.SqlState.Should().Be(SeatErasureErrors.ErasedSqlState, $"COPY into {table}");
                 }
 
-                // 2) Raw SQL INSERT into every one of the 7 tables (via Bookmark, BookmarkQueueItems, WorkflowInboxMessages, Claims, etc.).
+                // 2) Raw SQL INSERT into EVERY ONE of the 7 tables (cloning each real row) is refused with P0410.
                 await using (var conn = new NpgsqlConnection(connStr))
                 {
                     await conn.OpenAsync();
-                    var rawSqlChecks = new (string Table, string Sql)[]
+                    foreach (var (table, _) in tableCols)
                     {
-                        ("Bookmarks", """INSERT INTO "Elsa"."Bookmarks" ("Id", "WorkflowInstanceId", "Name", "Hash", "CreatedAt") VALUES ('raw-bm', @id, 'T', 'h', NOW());"""),
-                        ("BookmarkQueueItems", """INSERT INTO "Elsa"."BookmarkQueueItems" ("Id", "WorkflowInstanceId", "BookmarkId", "StimulusHash", "ActivityInstanceId", "ActivityTypeName", "CreatedAt") VALUES ('raw-q', @id, 'b', 's', 'a', 'T', NOW());"""),
-                        ("WorkflowInboxMessages", """INSERT INTO "Elsa"."WorkflowInboxMessages" ("Id", "ActivityTypeName", "Hash", "WorkflowInstanceId", "ActivityInstanceId", "CreatedAt", "ExpiresAt") VALUES ('raw-i', 'T', 'h', @id, 'a', NOW(), NOW() + INTERVAL '1 hour');"""),
-                        (PostgresRunClaimFence.TableName, $"""INSERT INTO "Elsa"."{PostgresRunClaimFence.TableName}" (instance_id, generation, updated_at) VALUES (@id, 1, NOW());"""),
-                    };
-                    foreach (var (table, sql) in rawSqlChecks)
-                    {
-                        var ex = await FluentActions.Awaiting(() => BrainCellPostgresTests.ExecAsync(conn, sql, ("id", instId)))
+                        var sql = $"""
+                            INSERT INTO "Elsa"."{table}"
+                            SELECT (jsonb_populate_record(NULL::"Elsa"."{table}", @row::jsonb)).*;
+                            """;
+                        var ex = await FluentActions.Awaiting(() => BrainCellPostgresTests.ExecAsync(conn, sql, ("row", exportedJson[table])))
                             .Should().ThrowAsync<PostgresException>($"raw SQL INSERT into {table} must be refused");
                         ex.Which.SqlState.Should().Be(SeatErasureErrors.ErasedSqlState, $"raw SQL into {table}");
                     }

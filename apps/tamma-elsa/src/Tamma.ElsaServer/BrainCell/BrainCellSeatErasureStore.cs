@@ -431,9 +431,11 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
 
     public async Task EnsureSchemaAsync(CancellationToken ct = default)
     {
+        if (_initialized && _triggersHealthy) return;
         await _initGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (_initialized && _triggersHealthy) return;
             await using var conn = new NpgsqlConnection(_connectionString);
             await conn.OpenAsync(ct).ConfigureAwait(false);
 
@@ -584,7 +586,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         await conn.OpenAsync(ct).ConfigureAwait(false);
         var ok = await CheckTriggersOnConnAsync(conn, ct).ConfigureAwait(false);
         _triggersHealthy = ok;
-        if (!ok) _failureReason = "seat_erasure_triggers_missing";
+        _failureReason = ok ? null : "seat_erasure_triggers_missing";
         return ok;
     }
 
