@@ -190,7 +190,7 @@ public class PrepareCatalogStep : Activity
         var stepJson = CatalogFlowPolicy.StepJsonFor(state);
         StepJson.Set(context, stepJson);
         if (!string.IsNullOrWhiteSpace(stepJson))
-            StageOutputs.SetStepRequestsActionOutcome(context, CatalogFlowPolicy.RequestsActionOutcome(state.CurrentStage));
+            StageOutputs.SetStepRequestsActionOutcome(context, state.CurrentStageId, CatalogFlowPolicy.RequestsActionOutcome(state.CurrentStage));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }

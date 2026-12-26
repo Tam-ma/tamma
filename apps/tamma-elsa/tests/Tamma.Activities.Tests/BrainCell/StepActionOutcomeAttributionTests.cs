@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Elsa.Extensions;
 using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
@@ -139,7 +141,27 @@ public class StepActionOutcomeAttributionTests
         return evs.Value!.Events;
     }
 
-    private static async Task<InternalCellDirectiveResponse> DriveCycleToSyncAsync(
+    private static StepReceipt VerifyReceipt(ActionOutcome? outcome = null) => new()
+    {
+        Status = ReceiptStatus.Succeeded,
+        TestsPassed = true,
+        LintPassed = true,
+        ActionOutcome = outcome,
+    };
+
+    private static async Task SetRequestedByAsync(ElsaRuntimeHarness.Host host, string instanceId, string? stageId)
+    {
+        using var scope = host.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        var instance = (await store.FindAsync(new WorkflowInstanceFilter { Id = instanceId }, default))!;
+        if (stageId is null)
+            instance.WorkflowState.Properties.Remove(DesktopStepMailbox.StepRequestsActionOutcomeProperty);
+        else
+            instance.WorkflowState.Properties[DesktopStepMailbox.StepRequestsActionOutcomeProperty] = stageId;
+        await store.SaveAsync(instance, default);
+    }
+
+    private static async Task<InternalCellDirectiveResponse> DriveCycleToVerifyAsync(
         ElsaRuntimeHarness.Host host, string runId)
     {
         var r = await StartCycleAsync(host, runId);
@@ -154,12 +176,15 @@ public class StepActionOutcomeAttributionTests
             ActionOutcome = ActionOutcome.Done,
             Documents = new() { new DocumentSummary { Kind = DocumentKind.Patch, Sha256 = new string('b', 64), ByteLen = 10 } },
         });
-        r = await NextOkAsync(host, runId, r, DesktopCyclePolicy.Verify, new StepReceipt
-        {
-            Status = ReceiptStatus.Succeeded,
-            TestsPassed = true,
-            LintPassed = true,
-        });
+        r.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.StageId.Should().Be(DesktopCyclePolicy.Verify);
+        return r;
+    }
+
+    private static async Task<InternalCellDirectiveResponse> DriveCycleToSyncAsync(
+        ElsaRuntimeHarness.Host host, string runId)
+    {
+        var r = await DriveCycleToVerifyAsync(host, runId);
+        r = await NextOkAsync(host, runId, r, DesktopCyclePolicy.Verify, VerifyReceipt());
         r.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.StageId.Should().Be(DesktopCyclePolicy.Sync);
         return r;
     }
@@ -362,6 +387,75 @@ public class StepActionOutcomeAttributionTests
             .Should().BeEmpty("plan neither declares an action call nor asks for action_outcome");
     }
 
+    /// <summary>The recorded request counts only for the step it names.</summary>
+    [TestCase(null, TestName = "Unasked_action_outcome_after_a_step_that_asked_records_no_event")]
+    [TestCase(DesktopCyclePolicy.Implement, TestName = "Unasked_action_outcome_with_a_request_of_another_step_records_no_event")]
+    public async Task Unasked_action_outcome_on_verify_records_no_event(string? requestedBy)
+    {
+        await using var host = await BuildCodedHostAsync();
+        const string runId = "run-verify-unasked";
+        var atVerify = await DriveCycleToVerifyAsync(host, runId);
+        if (requestedBy is not null)
+            await SetRequestedByAsync(host, atVerify.ElsaInstanceId, requestedBy);
+
+        var atSync = await NextOkAsync(host, runId, atVerify, DesktopCyclePolicy.Verify, VerifyReceipt(ActionOutcome.Done));
+        atSync.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.StageId.Should().Be(DesktopCyclePolicy.Sync);
+
+        (await EventsAsync(host, runId, atVerify.ElsaInstanceId))
+            .Where(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.StageId == DesktopCyclePolicy.Verify)
+            .Should().BeEmpty("verify doesn't ask for action_outcome");
+    }
+
+    [Test]
+    public async Task Sync_without_a_recorded_request_moves_on_without_an_event()
+    {
+        await using var host = await BuildCodedHostAsync();
+        const string runId = "run-sync-no-request";
+        var atSync = await DriveCycleToSyncAsync(host, runId);
+        await SetRequestedByAsync(host, atSync.ElsaInstanceId, null);
+
+        var next = await NextOkAsync(host, runId, atSync, DesktopCyclePolicy.Sync,
+            new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, Changed = false });
+        next.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.StageId.Should().Be(DesktopCyclePolicy.Review);
+
+        (await EventsAsync(host, runId, atSync.ElsaInstanceId))
+            .Where(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.StageId == DesktopCyclePolicy.Sync)
+            .Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Cancel_with_pending_claim_ignores_the_request_of_another_step()
+    {
+        await using var host = await BuildCodedHostAsync(new InMemoryRunClaimFence());
+        const string runId = "run-verify-cancel-claim";
+        var atVerify = await DriveCycleToVerifyAsync(host, runId);
+        await SetRequestedByAsync(host, atVerify.ElsaInstanceId, DesktopCyclePolicy.Implement);
+
+        using (var scope = host.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("stop after claim");
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId,
+                Caller = Caller(),
+                ElsaInstanceId = atVerify.ElsaInstanceId,
+                BookmarkToken = atVerify.BookmarkToken,
+                StepSeq = 1,
+                StageId = DesktopCyclePolicy.Verify,
+                Receipt = VerifyReceipt(ActionOutcome.Done),
+            }, default)).Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        var cancelled = await BridgeAsync(host, b => b.CancelAsync(
+            new InternalCellCancelRequest { RunId = runId, Caller = Caller(), ElsaInstanceId = null }, default));
+        cancelled.Ok.Should().BeTrue($"{cancelled.StatusCode} {cancelled.Error}");
+
+        (await EventsAsync(host, runId, atVerify.ElsaInstanceId))
+            .Where(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.StageId == DesktopCyclePolicy.Verify)
+            .Should().BeEmpty();
+    }
+
     [Test]
     public async Task Catalog_stage_with_action_done_proof_and_no_declared_call_records_action_outcome()
     {
@@ -541,7 +635,7 @@ public class StepActionOutcomeAttributionTests
     // ── Ledger key collision & replay idempotency ───────────────────────
 
     [Test]
-    public void LedgerEventId_for_stage_level_outcome_cannot_collide_with_declared_call_and_is_stable_on_replay()
+    public void LedgerEventId_is_stable_and_distinguishes_stage_outcomes_from_keyed_calls()
     {
         var stageId1 = DesktopEventLedger.LedgerEventId(
             "inst-1", "bm-1", "BRAIN.ACTION.OUTCOME", stageId: "sync", actionKey: null, actionOutcome: "done");

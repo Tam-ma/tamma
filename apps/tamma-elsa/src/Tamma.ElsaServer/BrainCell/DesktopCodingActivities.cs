@@ -136,7 +136,7 @@ public class DesktopCodingPrepareStepActivity : Activity
         StepJson.Set(context, stepJson);
         FanOutJson.Set(context, DesktopCodingPolicy.FanOutJsonFor(state));
         if (!string.IsNullOrWhiteSpace(stepJson))
-            StageOutputs.SetStepRequestsActionOutcome(context, DesktopCodingPolicy.OutputsOf(state.Stage));
+            StageOutputs.SetStepRequestsActionOutcome(context, state.Stage, DesktopCodingPolicy.OutputsOf(state.Stage));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }

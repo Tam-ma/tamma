@@ -102,7 +102,7 @@ public class DesktopTriagePrepareStepActivity : Activity
         var stepJson = DesktopTriagePolicy.StepJsonFor(state);
         StepJson.Set(context, stepJson);
         if (!string.IsNullOrWhiteSpace(stepJson))
-            StageOutputs.SetStepRequestsActionOutcome(context, DesktopTriagePolicy.OutputsOf(state.Stage));
+            StageOutputs.SetStepRequestsActionOutcome(context, state.Stage, DesktopTriagePolicy.OutputsOf(state.Stage));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }

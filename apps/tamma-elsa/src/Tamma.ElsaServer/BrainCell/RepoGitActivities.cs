@@ -82,7 +82,7 @@ public class RepoGitPrepareStepActivity : Activity
         var stepJson = RepoGitPolicy.StepJsonFor(s);
         StepJson.Set(context, stepJson);
         if (!string.IsNullOrWhiteSpace(stepJson))
-            StageOutputs.SetStepRequestsActionOutcome(context, RepoGitPolicy.OutputsOf(s.Step));
+            StageOutputs.SetStepRequestsActionOutcome(context, s.Step, RepoGitPolicy.OutputsOf(s.Step));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }

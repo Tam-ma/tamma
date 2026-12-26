@@ -79,8 +79,8 @@ public static class DesktopStepMailbox
     public const string StepSafeToRepeatProperty = "Tamma:BrainCell:StepSafeToRepeat";
 
     /// <summary>
-    /// Set to <c>"true"</c> when the active step's requested outputs include <c>action_outcome</c>;
-    /// cleared otherwise. Allows <see cref="WaitForDesktopStepActivity.AttributeActionOutcomes"/> to
+    /// The id of the active step when its requested outputs include <c>action_outcome</c>; cleared otherwise.
+    /// It counts only for the step it names. Allows <see cref="WaitForDesktopStepActivity.AttributeActionOutcomes"/> to
     /// attribute a definite stage-level outcome when the step declares no action call in <c>exact_calls</c>.
     /// </summary>
     public const string StepRequestsActionOutcomeProperty = "Tamma:BrainCell:StepRequestsActionOutcome";

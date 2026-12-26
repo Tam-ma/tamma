@@ -478,7 +478,7 @@ public class WaitForDesktopStepActivity : Activity
         var stepJson = StepJson.GetOrDefault(context) ?? context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty);
         var requestsActionOutcome = context.WorkflowExecutionContext.Properties.TryGetValue(
                 DesktopStepMailbox.StepRequestsActionOutcomeProperty, out var rawRequestsActionOutcome)
-            && string.Equals(DesktopStepMailbox.ExtractString(rawRequestsActionOutcome), "true", StringComparison.OrdinalIgnoreCase);
+            && string.Equals(DesktopStepMailbox.ExtractString(rawRequestsActionOutcome), stage, StringComparison.Ordinal);
         if (!string.IsNullOrWhiteSpace(stepJson))
         {
             foreach (var attributed in AttributeActionOutcomes(
@@ -592,29 +592,18 @@ public class WaitForDesktopStepActivity : Activity
             return ExtractAfterCallOutcomes(receiptJson, stepDoc.RootElement, afterCallsProp.GetInt32());
 
         var declared = DeclaredActionCallsOf(stepDoc.RootElement);
-        if (declared.Count == 0)
-        {
-            if (!requestsActionOutcome)
-                return Array.Empty<AttributedActionOutcome>();
-
-            var (_, stageRawOutcome) = ExtractActionFields(receiptJson, routedOutcome);
-            if (!IsDefiniteActionOutcome(stageRawOutcome))
-                return Array.Empty<AttributedActionOutcome>();
-
-            var stageReasonCode = stageRawOutcome == DesktopActionOutcomes.NothingToDo && TakesNothingToDo(stepJson)
-                ? DesktopActionOutcomes.ReasonNothingToCommit
-                : null;
-            return new[] { new AttributedActionOutcome(-1, null, stageRawOutcome!, stageReasonCode) };
-        }
+        if (declared.Count == 0 && !requestsActionOutcome)
+            return Array.Empty<AttributedActionOutcome>();
 
         var (clientKey, rawOutcome) = ExtractActionFields(receiptJson, routedOutcome);
         if (IsDefiniteActionOutcome(rawOutcome))
         {
-            var matched = declared.Count == 1
-                ? declared[0]
-                : declared.Where(d => string.Equals(d.ActionKey, clientKey, StringComparison.Ordinal)).ToList() is [var single]
-                    ? single
-                    : ((int CallIndex, string ActionKey)?)null;
+            (int CallIndex, string? ActionKey)? matched = declared.Count switch
+            {
+                0 => (-1, null),
+                1 => declared[0],
+                _ => declared.Where(d => string.Equals(d.ActionKey, clientKey, StringComparison.Ordinal)).ToList() is [var single] ? single : null,
+            };
             if (matched is { } m)
             {
                 var reasonCode = rawOutcome == DesktopActionOutcomes.NothingToDo && TakesNothingToDo(stepJson)

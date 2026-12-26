@@ -119,7 +119,7 @@ public class DesktopRequirementsPrepareStepActivity : Activity
         var stepJson = DesktopRequirementsPolicy.StepJsonFor(state);
         StepJson.Set(context, stepJson);
         if (!string.IsNullOrWhiteSpace(stepJson))
-            StageOutputs.SetStepRequestsActionOutcome(context, DesktopRequirementsPolicy.OutputsOf(state.Stage));
+            StageOutputs.SetStepRequestsActionOutcome(context, state.Stage, DesktopRequirementsPolicy.OutputsOf(state.Stage));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }

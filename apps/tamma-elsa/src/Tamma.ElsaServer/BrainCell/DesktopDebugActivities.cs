@@ -130,7 +130,7 @@ public class DesktopDebugPrepareStepActivity : Activity
         var stepJson = DesktopDebugPolicy.StepJsonFor(state);
         StepJson.Set(context, stepJson);
         if (!string.IsNullOrWhiteSpace(stepJson))
-            StageOutputs.SetStepRequestsActionOutcome(context, DesktopDebugPolicy.OutputsOf(state.Stage));
+            StageOutputs.SetStepRequestsActionOutcome(context, state.Stage, DesktopDebugPolicy.OutputsOf(state.Stage));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }

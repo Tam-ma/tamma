@@ -5050,8 +5050,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             using (var doc = JsonDocument.Parse(receiptJson))
                 if (doc.RootElement.ValueKind != JsonValueKind.Object) return (state, true);
             var routedOutcome = WaitForDesktopStepActivity.OutcomeForReceipt(receiptJson, WaitForDesktopStepActivity.RequiredFlagsFor(stepJson, state.DefinitionId));
-            var requestsActionOutcome = string.Equals(
-                PropString(state, DesktopStepMailbox.StepRequestsActionOutcomeProperty), "true", StringComparison.OrdinalIgnoreCase);
+            var requestsActionOutcome = PropString(state, DesktopStepMailbox.StepRequestsActionOutcomeProperty) is { } requestedBy
+                && string.Equals(requestedBy, directive.StageId, StringComparison.Ordinal);
             attributed = WaitForDesktopStepActivity.AttributeActionOutcomes(
                 receiptJson, routedOutcome, stepJson, state.DefinitionId, directive.StageId, requestsActionOutcome);
         }

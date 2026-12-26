@@ -169,7 +169,7 @@ public class DesktopCyclePrepareStepActivity : Activity
         StepJson.Set(context, stepJson);
         FanOutJson.Set(context, DesktopCyclePolicy.FanOutJsonFor(state));
         if (!string.IsNullOrWhiteSpace(stepJson))
-            StageOutputs.SetStepRequestsActionOutcome(context, DesktopCyclePolicy.OutputsOf(state.Stage));
+            StageOutputs.SetStepRequestsActionOutcome(context, state.Stage, DesktopCyclePolicy.OutputsOf(state.Stage));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
 }

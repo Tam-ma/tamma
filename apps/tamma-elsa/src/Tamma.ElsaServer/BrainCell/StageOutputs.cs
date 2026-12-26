@@ -51,17 +51,17 @@ public static class StageOutputs
     public static void ClearStepRequestsActionOutcome(ActivityExecutionContext context)
         => context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepRequestsActionOutcomeProperty);
 
-    /// <summary>Records on the workflow instance whether the active step's requested outputs ask for <c>action_outcome</c>.</summary>
-    public static void SetStepRequestsActionOutcome(ActivityExecutionContext context, IReadOnlyList<StageOutput>? outputs)
-        => SetStepRequestsActionOutcome(context, RequestsActionOutcome(outputs));
+    /// <summary>Records on the workflow instance that step <paramref name="stageId"/> asks for <c>action_outcome</c>, if its requested outputs do.</summary>
+    public static void SetStepRequestsActionOutcome(ActivityExecutionContext context, string stageId, IReadOnlyList<StageOutput>? outputs)
+        => SetStepRequestsActionOutcome(context, stageId, RequestsActionOutcome(outputs));
 
-    /// <summary>Records on the workflow instance whether the active step asks for <c>action_outcome</c>.</summary>
-    public static void SetStepRequestsActionOutcome(ActivityExecutionContext context, bool requestsActionOutcome)
+    /// <summary>Records on the workflow instance that step <paramref name="stageId"/> asks for <c>action_outcome</c>, if it does.</summary>
+    public static void SetStepRequestsActionOutcome(ActivityExecutionContext context, string stageId, bool requestsActionOutcome)
     {
         if (requestsActionOutcome)
-            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.StepRequestsActionOutcomeProperty] = "true";
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.StepRequestsActionOutcomeProperty] = stageId;
         else
-            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepRequestsActionOutcomeProperty);
+            ClearStepRequestsActionOutcome(context);
     }
 
     private static string TypeOf(string activity) => "Tamma.BrainCell." + activity;
