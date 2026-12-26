@@ -135,6 +135,8 @@ public class TemporaryErrorRetryPostgresTests
         bool realScheduler,
         string cellId,
         Func<IDistributedLockProvider, IDistributedLockProvider>? wrapLocks = null,
+        TimeSpan? takeoverSweepInterval = null,
+        TimeSpan? takeoverOverdueGrace = null,
         params BrainFlowFile[] extraFlows)
     {
         IDistributedLockProvider rawLocks = new PostgresAdvisoryDistributedLockProvider(connectionString, maxPoolSize: 8);
@@ -202,6 +204,18 @@ public class TemporaryErrorRetryPostgresTests
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
+        if (takeoverSweepInterval is { } interval)
+        {
+            services.AddSingleton<IHostedService>(sp => new BrainCellOverdueTimerService(
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                sp.GetRequiredService<BrainCellOptions>(),
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<ILogger<BrainCellOverdueTimerService>>())
+            {
+                SweepInterval = interval,
+                OverdueGrace = takeoverOverdueGrace ?? TimeSpan.FromMilliseconds(100),
+            });
+        }
 
         var cell = services.BuildServiceProvider();
         using (var scope = cell.CreateScope())
@@ -574,6 +588,97 @@ public class TemporaryErrorRetryPostgresTests
             releaseBothB.TrySetResult(true);
             await StopCellAsync(w1b);
             await StopCellAsync(w2b);
+        }
+    }
+
+    [Test]
+    public async Task Dead_cell_retry_pause_and_person_deadline_taken_over_by_healthy_peer_on_Postgres()
+    {
+        var cs = RequireConnectionString();
+        var flow = RetryFlow("sample-pg-takeover", pausesJson: "[1]");
+
+        // Start healthy peer cell B BEFORE cell A creates the runs (never restarted).
+        var cellB = await StartPostgresCellAsync(
+            cs, realScheduler: true, cellId: "pg-takeover-b",
+            takeoverSweepInterval: TimeSpan.FromMilliseconds(200),
+            takeoverOverdueGrace: TimeSpan.FromMilliseconds(100),
+            extraFlows: [flow]);
+
+        try
+        {
+            var runRetry = $"pg-takeover-retry-{Guid.NewGuid():N}";
+            var runHuman = $"pg-takeover-human-{Guid.NewGuid():N}";
+            string retryInstanceId, humanInstanceId;
+
+            var cellA = await StartPostgresCellAsync(cs, realScheduler: true, cellId: "pg-takeover-a", extraFlows: [flow]);
+            try
+            {
+                var rStart = (await Bridge(cellA, b => b.StartAsync(new InternalCellStartRequest
+                {
+                    RunId = runRetry, Caller = Caller, WorkflowId = "sample-pg-takeover",
+                    Issue = new IssueContext { Title = "PG dead cell retry" }, ProtocolVersion = "v2",
+                    RunContext = Context("pg-tk-r"), Capabilities = RetryCaps,
+                }, default))).Value!;
+                (await Bridge(cellA, b => b.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = runRetry, Caller = Caller, ElsaInstanceId = rStart.ElsaInstanceId,
+                    BookmarkToken = rStart.BookmarkToken, StepSeq = 1, StageId = "scan",
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+                    Capabilities = RetryCaps,
+                }, default))).Value!.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+                retryInstanceId = rStart.ElsaInstanceId;
+
+                var hStart = (await Bridge(cellA, b => b.StartAsync(new InternalCellStartRequest
+                {
+                    RunId = runHuman, Caller = Caller, WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                    Issue = new IssueContext
+                    {
+                        Title = "PG dead cell human", Summary = string.Empty,
+                        Labels = ["plan-approval", "wait-timeout:1", "tamma:chore"], Language = "csharp",
+                    },
+                    ProtocolVersion = "v2",
+                }, default))).Value!;
+                (await Bridge(cellA, b => b.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = runHuman, Caller = Caller, ElsaInstanceId = hStart.ElsaInstanceId,
+                    BookmarkToken = hStart.BookmarkToken, StepSeq = 1, StageId = "plan",
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+                }, default))).Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
+                humanInstanceId = hStart.ElsaInstanceId;
+            }
+            finally
+            {
+                // Kill cell A before the 1 s timers fire; its in-memory SingleFireScheduler dies here.
+                await StopCellAsync(cellA);
+            }
+
+            // Without restarting anything, healthy peer cell B must pick up BOTH overdue timers from Postgres
+            // and fire each exactly once.
+            await ElsaRuntimeHarness.UntilAsync(async () =>
+                (await Bridge(cellB, b => b.ContinueAsync(new InternalCellContinueRequest
+                {
+                    RunId = runRetry, Caller = Caller, ElsaInstanceId = retryInstanceId, Capabilities = RetryCaps,
+                }, default))).Value!.Decision is InternalCellDecision.Execute,
+                "healthy peer cell B to take over dead cell's retry pause on Postgres", TimeSpan.FromSeconds(10));
+
+            await ElsaRuntimeHarness.WaitForFinishedAsync(cellB, humanInstanceId, TimeSpan.FromSeconds(10));
+            await Task.Delay(350);
+
+            var retryEvents = (await Bridge(cellB, b => b.EventsAsync(new InternalCellEventsRequest
+            {
+                RunId = runRetry, Caller = Caller, ElsaInstanceId = retryInstanceId, Capabilities = RetryCaps,
+            }, default))).Value!.Events;
+            retryEvents.Count(e => e.Kind == DesktopRunEventKinds.RetryReady).Should().Be(1);
+
+            var humanEvents = (await Bridge(cellB, b => b.EventsAsync(new InternalCellEventsRequest
+            {
+                RunId = runHuman, Caller = Caller, ElsaInstanceId = humanInstanceId,
+            }, default))).Value!.Events;
+            humanEvents.Count(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired).Should().Be(1);
+        }
+        finally
+        {
+            await StopCellAsync(cellB);
         }
     }
 }

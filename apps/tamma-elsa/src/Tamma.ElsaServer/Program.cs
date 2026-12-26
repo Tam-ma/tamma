@@ -328,6 +328,11 @@ if (Tamma.ElsaServer.BrainCell.DesktopCellRetentionService.AppliesTo(brainCell))
 if (Tamma.ElsaServer.BrainCell.BrainCellParkedRunService.AppliesTo(brainCell))
     builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellParkedRunService>();
 
+// Every pool: take over overdue Elsa.Delay timers (retry pauses and person-wait deadlines) whose
+// owning cell died and took its in-memory SingleFireScheduler job down with it.
+if (Tamma.ElsaServer.BrainCell.BrainCellOverdueTimerService.AppliesTo(brainCell))
+    builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellOverdueTimerService>();
+
 // SaaS-only autonomous schedulers and watchdogs — gated OFF in Desktop cells.
 if (cellCapabilities.AllowsAdlWatchdog)
 {
