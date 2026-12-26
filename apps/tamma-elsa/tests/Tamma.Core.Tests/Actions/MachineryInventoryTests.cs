@@ -164,7 +164,7 @@ public class MachineryInventoryTests
         "automation:early-document-decision-sweep",
         // 2026-12-22: reads the signed prompt store, no human in the loop.
         "automation:published-prompt-refresher",
-        // 2026-12-26: post-retention seat erasure cleanup and startup owner check, no human in the loop.
+        // Register the scheduled seat-erasure maintenance service.
         "automation:brain-cell-seat-erasure-maintenance-service",
 
         // ── Task handlers — all 10 platform-task:* ─────────────────────────

@@ -470,7 +470,7 @@ public sealed class DesktopCellRetentionService(
     /// <summary>
     /// Deletes one run under its instance locks and durable claims. Returns the number of instances
     /// deleted (0 when the run is no longer expired or already gone), or <c>null</c> when a lock
-    /// was busy or lost. Claim rows stay behind as tombstones until pruned after the tombstone window.
+    /// was busy or lost.
     /// </summary>
     private async Task<long?> DeleteRunAsync(string rootId, RetentionCutoffs cutoffs, CancellationToken ct)
     {
@@ -520,8 +520,19 @@ public sealed class DesktopCellRetentionService(
             var seatStore = sp.GetService<ISeatErasureStore>();
             if (seatStore is not null)
             {
+                (string Pool, string TenantId, string SeatId)? seatBarrier = null;
+                var rootInst = await store.FindAsync(new WorkflowInstanceFilter { Id = rootId }, effectiveCt).ConfigureAwait(false);
+                if (rootInst?.WorkflowState is { } rootState)
+                {
+                    var tenantId = ElsaBrainCellBridgeService.PropString(rootState, ElsaBrainCellBridgeService.PropTenant);
+                    var seatId = ElsaBrainCellBridgeService.PropString(rootState, ElsaBrainCellBridgeService.PropSeat);
+                    if (!string.IsNullOrWhiteSpace(tenantId) && !string.IsNullOrWhiteSpace(seatId))
+                        seatBarrier = (options.Pool.ToWire(), tenantId, seatId);
+                }
+
                 return await seatStore.DeleteInstancesByIdsAsync(
-                    ids, deleteClaimRows: false, deleteOwnerRows: true, effectiveCt, sp, preserveErasedOwners: true).ConfigureAwait(false);
+                    ids, deleteClaimRows: true, deleteOwnerRows: true, effectiveCt, sp,
+                    preserveErasedOwners: true, seatBarrier: seatBarrier).ConfigureAwait(false);
             }
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();

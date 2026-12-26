@@ -1124,28 +1124,25 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
     public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
         => SavedChangesAsync(eventData, result, CancellationToken.None).AsTask().GetAwaiter().GetResult();
 
-    public override async Task SaveChangesFailedAsync(
-        DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+    private async Task RollbackOwnedTransactionAsync(DbContext? db)
     {
-        if (eventData.Context is { } db && _ownedTransactions.TryGetValue(db, out var owned) && _ownedTransactions.Remove(db))
+        if (db is not null && _ownedTransactions.TryGetValue(db, out var owned) && _ownedTransactions.Remove(db))
         {
             try { await owned.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
             await owned.DisposeAsync().ConfigureAwait(false);
         }
     }
+
+    public override Task SaveChangesFailedAsync(
+        DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+        => RollbackOwnedTransactionAsync(eventData.Context);
 
     public override void SaveChangesFailed(DbContextErrorEventData eventData)
         => SaveChangesFailedAsync(eventData, CancellationToken.None).GetAwaiter().GetResult();
 
-    public override async Task SaveChangesCanceledAsync(
+    public override Task SaveChangesCanceledAsync(
         DbContextEventData eventData, CancellationToken cancellationToken = default)
-    {
-        if (eventData.Context is { } db && _ownedTransactions.TryGetValue(db, out var owned) && _ownedTransactions.Remove(db))
-        {
-            try { await owned.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
-            await owned.DisposeAsync().ConfigureAwait(false);
-        }
-    }
+        => RollbackOwnedTransactionAsync(eventData.Context);
 
     public override void SaveChangesCanceled(DbContextEventData eventData)
         => SaveChangesCanceledAsync(eventData, CancellationToken.None).GetAwaiter().GetResult();

@@ -1,22 +1,12 @@
-using Elsa.Workflows.Management;
-using Elsa.Workflows.Management.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.BrainCell;
-using Tamma.ElsaServer.BrainFlows;
-using Tamma.ElsaServer.BrainFlows.Store;
 
 namespace Tamma.ElsaServer.BrainCell;
 
-/// <summary>
-/// <c>POST /internal/brain/v1/seats/erase</c>: verifies database triggers and absence of unowned
-/// Brain runs, commits the hashed erasure mark, runs an exclusive transaction barrier on the seat,
-/// marks all seat owner rows erased in one transaction (blocking all subsequent writes via the
-/// database trigger), deletes all per-instance tables including claims in batches, verifies
-/// nothing remains by id, clears tenant and seat ids, and answers erased.
-/// </summary>
+/// <summary>Coordinate erasure, process batches and verify completion.</summary>
 public sealed class BrainCellSeatEraser(
     IServiceScopeFactory scopeFactory,
     BrainCellOptions options,
@@ -61,14 +51,6 @@ public sealed class BrainCellSeatEraser(
 
             if (!await seatStore.VerifyTriggersEnabledAsync(deadlineCt).ConfigureAwait(false))
                 return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
-
-            var brainDefs = await LoadBrainDefinitionIdsAsync(sp, deadlineCt).ConfigureAwait(false);
-            var unownedCount = await seatStore.CountUnownedBrainInstancesAsync(brainDefs, deadlineCt, sp).ConfigureAwait(false);
-            if (unownedCount > 0)
-            {
-                logger.LogWarning("Seat erase deferred: {Count} Brain workflow instance(s) have no owner row.", unownedCount);
-                return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
-            }
 
             // (a) Commit the short-lived hashed erasure mark before the barrier.
             await seatStore.MarkSeatErasedAsync(
@@ -130,47 +112,18 @@ public sealed class BrainCellSeatEraser(
             return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
         }
     }
-
-    internal static async Task<HashSet<string>> LoadBrainDefinitionIdsAsync(IServiceProvider sp, CancellationToken ct)
-    {
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var k in ElsaBrainCellBridgeService.RootWorkflows.Keys) ids.Add(k);
-        foreach (var k in ElsaBrainCellBridgeService.ChildWorkflows.Keys) ids.Add(k);
-
-        if (sp.GetService<BrainFlowStoreState>()?.Active is { } active)
-        {
-            foreach (var id in active.Index.FlowIds) ids.Add(id);
-            foreach (var f in active.Files) ids.Add(f.FlowId);
-        }
-
-        if (sp.GetService<IWorkflowDefinitionStore>() is { } defStore)
-        {
-            var defs = await defStore.FindManyAsync(new WorkflowDefinitionFilter(), ct).ConfigureAwait(false);
-            foreach (var d in defs)
-            {
-                if (d.CustomProperties.ContainsKey(BrainFlowKeys.FlowVersion)
-                    || d.CustomProperties.ContainsKey(BrainFlowKeys.CatalogSpec))
-                    ids.Add(d.DefinitionId);
-            }
-        }
-
-        return ids;
-    }
 }
 
 /// <summary>
-/// Background service for enabled Brain cells: verifies at startup whether any Brain workflow
-/// instances exist without an owner row (logging one line with the count if so), runs the
-/// post-retention second pass for this pool (deleting once more by id and removing owner rows
-/// 24 hours after the last erase), and prunes expired erasure marks.
+/// Scheduled background cleanup for enabled Brain cells: removes aged erased owner rows for this
+/// pool and prunes expired erasure marks.
 /// </summary>
 public sealed class BrainCellSeatErasureMaintenanceService(
     IServiceScopeFactory scopeFactory,
     BrainCellOptions options,
     ISeatErasureStore seatStore,
     TimeProvider time,
-    ILogger<BrainCellSeatErasureMaintenanceService> logger,
-    WorkflowSeedReadiness? seedReadiness = null) : BackgroundService
+    ILogger<BrainCellSeatErasureMaintenanceService> logger) : BackgroundService
 {
     public const int SecondPassBatchSize = 500;
     public static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(5);
@@ -181,21 +134,10 @@ public sealed class BrainCellSeatErasureMaintenanceService(
     {
         if (!AppliesTo(options)) return;
 
-        while (!stoppingToken.IsCancellationRequested
-               && (!seatStore.IsReady || (seedReadiness is not null && !seedReadiness.IsReady)))
+        while (!stoppingToken.IsCancellationRequested && !seatStore.IsReady)
         {
             try { await Task.Delay(TimeSpan.FromMilliseconds(250), time, stoppingToken).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
-        }
-
-        try
-        {
-            await CheckUnownedBrainInstancesAtStartupAsync(stoppingToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-        catch (Exception ex)
-        {
-            logger.LogWarning("Brain cell startup owner check failed ({ErrorType}).", ex.GetType().Name);
         }
 
         using var timer = new PeriodicTimer(SweepInterval, time);
@@ -218,21 +160,6 @@ public sealed class BrainCellSeatErasureMaintenanceService(
     {
         try { return await timer.WaitForNextTickAsync(ct).ConfigureAwait(false); }
         catch (OperationCanceledException) { return false; }
-    }
-
-    /// <summary>Checks once at startup for Brain runs lacking an owner row; logs one line with the count if any exist.</summary>
-    public async Task<long> CheckUnownedBrainInstancesAtStartupAsync(CancellationToken ct)
-    {
-        if (!AppliesTo(options)) return 0;
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var sp = scope.ServiceProvider;
-        var brainDefs = await BrainCellSeatEraser.LoadBrainDefinitionIdsAsync(sp, ct).ConfigureAwait(false);
-        var count = await seatStore.CountUnownedBrainInstancesAsync(brainDefs, ct, sp).ConfigureAwait(false);
-        if (count > 0)
-            logger.LogWarning(
-                "Brain cell found {Count} Brain workflow instance(s) without an owner row; seat erasure will answer 503.",
-                count);
-        return count;
     }
 
     /// <summary>

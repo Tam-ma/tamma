@@ -350,7 +350,15 @@ public static class BrainCellEndpoints
         if (!check.Ok)
             return Results.Json(new { error = check.Reason }, statusCode: check.StatusCode);
 
-        var result = await run(request).ConfigureAwait(false);
+        BrainCellResult<TResponse> result;
+        try
+        {
+            result = await run(request).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsSeatBusy(ex) || SeatErasureErrors.IsRetryableDbConflict(ex))
+        {
+            return Results.Json(new { error = BrainCellSeatEraser.BusyError }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
         return result.Ok
             ? Results.Text(BrainCellWire.Serialize(result.Value), "application/json", System.Text.Encoding.UTF8, 200)
             : result.RequiredEngine is { } requiredEngine

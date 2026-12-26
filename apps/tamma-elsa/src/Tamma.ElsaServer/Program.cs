@@ -133,8 +133,7 @@ var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingC
 builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IRunClaimFence>(runClaimFence);
 builder.Services.AddSingleton(runClaimFence);
 
-// Per-run ownership ("Elsa"."tamma_brain_run_owners") and short-lived hashed erasure marks
-// ("Elsa"."tamma_brain_seat_erasures") — registered only when the Brain cell is enabled.
+// Register seat-erasure coordination for enabled Brain cells.
 if (brainCell.Enabled)
 {
     builder.Services.AddSingleton(sp => new Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore(

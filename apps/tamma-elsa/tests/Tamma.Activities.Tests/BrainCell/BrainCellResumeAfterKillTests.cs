@@ -1325,8 +1325,7 @@ public class BrainCellResumeAfterKillTests
         }
         fence.Contains("does-not-exist-916").Should().BeFalse("unknown ids must never create claim rows");
 
-        // Start a run, take a prior writer generation, then erase the seat: eraser removes the
-        // instance and its claim row immediately (the owner tombstone blocks stale writes).
+        // Check delayed writes after erasure.
         InternalCellDirectiveResponse run;
         using (var scope = sp.CreateScope())
         {
@@ -1353,7 +1352,7 @@ public class BrainCellResumeAfterKillTests
         (await fence.IsCurrentAsync(run.ElsaInstanceId, priorWriter.Generation, default)).Should().BeFalse();
         fence.Contains(run.ElsaInstanceId).Should().BeFalse("seat erasure removes claim rows too");
 
-        // Retention leaves a tombstone claim row behind for 7 days, then prunes it.
+        // Retention deletes the instance, claim row, and owner row in one step.
         var retCaller = new InternalCaller { TenantId = "tenant-ret", SeatId = "seat-ret", SeatTier = SeatTier.Pro, Pool = Pool };
         InternalCellDirectiveResponse retRun;
         using (var scope = sp.CreateScope())
@@ -1380,18 +1379,9 @@ public class BrainCellResumeAfterKillTests
         (await retention.SweepOnceAsync(default)).Should().Be(1);
 
         (await fence.IsCurrentAsync(retRun.ElsaInstanceId, priorRetWriter.Generation, default)).Should().BeFalse(
-            "retention must bump the run's claim generation so a late writer is fenced out");
-        fence.Contains(retRun.ElsaInstanceId).Should().BeTrue(
-            "retention must leave a tombstone claim row behind until no late writer is possible");
-
-        // Tombstone retention is 7 days (DefaultTombstoneRetention).
-        PostgresRunClaimFence.DefaultTombstoneRetention.Should().Be(TimeSpan.FromDays(7));
-        (await fence.PruneExpiredTombstonesAsync(clock.GetUtcNow() - PostgresRunClaimFence.DefaultTombstoneRetention, default))
-            .Should().Be(0);
-        clock.Advance(PostgresRunClaimFence.DefaultTombstoneRetention + TimeSpan.FromMinutes(1));
-        (await fence.PruneExpiredTombstonesAsync(clock.GetUtcNow() - PostgresRunClaimFence.DefaultTombstoneRetention, default))
-            .Should().Be(1);
-        fence.Contains(retRun.ElsaInstanceId).Should().BeFalse();
+            "retention removes the claim row so a late writer is fenced out");
+        fence.Contains(retRun.ElsaInstanceId).Should().BeFalse(
+            "retention deletes the claim row together with the instance and owner row");
     }
 
     [Test]

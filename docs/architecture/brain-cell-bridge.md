@@ -845,14 +845,16 @@ child (registered in `ChildWorkflows`), a coding root starts it directly instead
 ## Seat erase (account deletion)
 
 `POST /internal/brain/v1/seats/erase` (body `{"caller": {...}}`, signed like every other route)
-deletes every workflow instance whose tenant, seat and pool properties match the caller, of any
-definition and status, grouped into runs (a root and its fan-out children; a child whose root is
-already gone is deleted too). It works in every pool and pages through instances in batches of 100. Each run is deleted under the same
-per-instance locks and through the same `BulkDeleteAsync` as retention, so bookmarks, activity
-records and execution logs go too. The reply is `{"erased": true, "deleted": <instances>}`. If a
-run's lock stays busy for 2 seconds, the other runs are still deleted and the reply is
-`503 {"error": "seat_busy"}`; the gateway retries. A repeat call is safe and returns
-`deleted: 0`.
+marks the seat erased, blocks new starts during the grace window, marks all owner rows of the
+seat erased so database write guards refuse further writes, deletes every workflow instance and
+related row (including bookmarks, queue items, execution records, logs, and claims) in batches,
+and answers `{"erased": true, "deleted": <instances>}`. If the database guards are unhealthy or a
+step cannot complete within the request deadline, the reply is `503 {"error": "seat_busy"}` and
+the gateway retries. A repeat call is safe and returns `deleted: 0`.
+
+When moving a pool to this version, start it only with an empty database. Going back to an older
+image also requires an empty database, because the write guards refuse writes that do not create
+owner rows.
 
 ## Data retention (Desktop pool)
 

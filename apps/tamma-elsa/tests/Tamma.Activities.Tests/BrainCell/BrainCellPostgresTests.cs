@@ -113,7 +113,8 @@ public class BrainCellPostgresTests
         BrainFlowFile[]? extraCatalogFlows = null,
         bool resumeUnclaimed = false,
         bool recordEffects = false,
-        int? maxLockPoolSize = null)
+        int? maxLockPoolSize = null,
+        bool installSeatSchema = true)
     {
         IServiceCollection services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
@@ -242,7 +243,8 @@ public class BrainCellPostgresTests
 
         await fence.EnsureSchemaAsync(CancellationToken.None);
         var activeSeatStore = sp.GetRequiredService<ISeatErasureStore>();
-        await activeSeatStore.EnsureSchemaAsync(CancellationToken.None);
+        if (installSeatSchema)
+            await activeSeatStore.EnsureSchemaAsync(CancellationToken.None);
         if (extraCatalogFlows is { Length: > 0 })
         {
             var seeder = new WorkflowSeeder(
@@ -684,8 +686,7 @@ public class BrainCellPostgresTests
 
             var staleAcq = (await fence.AcquireAsync(run.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
 
-            // Erase marks the owner row erased, deletes all instance rows including claim rows,
-            // and the database trigger refuses any stale writer attempting to resurrect the run.
+            // Verify erasure and subsequent write refusal.
             BrainCellResult<EraseSeatResponse> erased;
             using (var scope = sp.CreateScope())
             {
@@ -706,7 +707,7 @@ public class BrainCellPostgresTests
                     .Should().Be(0, "seat erasure must remove claim rows too");
             }
 
-            // A stale writer trying to resurrect the erased run is refused by the database trigger.
+            // Check a delayed save.
             using (var scope = sp.CreateScope())
             {
                 var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
@@ -722,7 +723,7 @@ public class BrainCellPostgresTests
                     .Should().Be(0, "erased run must not be resurrected");
             }
 
-            // Retention keeps claim tombstones with bumped generation for 7 days and prunes them after.
+            // Retention deletes the instance, claim row, and owner row in one transaction.
             var retCaller = CallerFor(CellPool.Desktop, seatId: "seat-pg-ret-" + Guid.NewGuid().ToString("N")[..6]);
             InternalCellDirectiveResponse retRun;
             WorkflowInstance retSnapshot;
@@ -733,7 +734,7 @@ public class BrainCellPostgresTests
                     RunId = "run-pg-ret-" + Guid.NewGuid().ToString("N")[..8],
                     Caller = retCaller,
                     WorkflowId = DesktopCyclePolicy.RootWorkflowId,
-                    Issue = new IssueContext { Title = "Retention tombstone", Summary = string.Empty, Labels = new() { "tamma:chore" }, Language = "csharp" },
+                    Issue = new IssueContext { Title = "Retention cleanup", Summary = string.Empty, Labels = new() { "tamma:chore" }, Language = "csharp" },
                     ProtocolVersion = "v2",
                 }, default)).Value!;
                 retSnapshot = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
@@ -756,6 +757,15 @@ public class BrainCellPostgresTests
                 NullLogger<DesktopCellRetentionService>.Instance);
             (await retention.SweepOnceAsync(CancellationToken.None)).Should().Be(1);
 
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync();
+                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", retRun.ElsaInstanceId)))
+                    .Should().Be(0, "retention deletes the claim row together with the instance and owner row");
+                Convert.ToInt64(await ScalarAsync(conn, $"""SELECT COUNT(*) FROM "Elsa"."{PostgresSeatErasureStore.OwnersTableName}" WHERE instance_id = @id""", ("id", retRun.ElsaInstanceId)))
+                    .Should().Be(0, "retention deletes the owner row in the same transaction");
+            }
+
             using (WorkflowRunClaimContext.Push(new RunClaimLease(retRun.ElsaInstanceId, staleRetAcq.Generation, CancellationToken.None, fence)))
             {
                 using var scope = sp.CreateScope();
@@ -764,30 +774,13 @@ public class BrainCellPostgresTests
                     .Should().ThrowAsync<RunClaimLostException>();
             }
 
-            await using (var conn = new NpgsqlConnection(connStr))
+            // Without a claim lease, the guard trigger also refuses saving the removed run.
+            using (var scope = sp.CreateScope())
             {
-                await conn.OpenAsync();
-                Convert.ToInt64(await ScalarAsync(conn, """SELECT generation FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", retRun.ElsaInstanceId)))
-                    .Should().Be(staleRetAcq.Generation + 1);
-            }
-
-            // Fresh tombstone is NOT pruned inside 7-day retention window; once past cutoff it IS pruned!
-            PostgresRunClaimFence.DefaultTombstoneRetention.Should().Be(TimeSpan.FromDays(7));
-            await fence.PruneExpiredTombstonesAsync(DateTimeOffset.UtcNow - PostgresRunClaimFence.DefaultTombstoneRetention, CancellationToken.None);
-            await using (var conn = new NpgsqlConnection(connStr))
-            {
-                await conn.OpenAsync();
-                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", retRun.ElsaInstanceId)))
-                    .Should().Be(1);
-            }
-
-            (await fence.PruneExpiredTombstonesAsync(DateTimeOffset.UtcNow.AddMinutes(5), CancellationToken.None))
-                .Should().BeGreaterThanOrEqualTo(1);
-            await using (var conn = new NpgsqlConnection(connStr))
-            {
-                await conn.OpenAsync();
-                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", retRun.ElsaInstanceId)))
-                    .Should().Be(0);
+                var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+                var ex = await FluentActions.Awaiting(() => instStore.SaveAsync(retSnapshot, CancellationToken.None).AsTask())
+                    .Should().ThrowAsync<Exception>();
+                SeatErasureErrors.IsInstanceErased(ex.Which).Should().BeTrue();
             }
         }
         finally
@@ -1856,6 +1849,9 @@ public class BrainCellPostgresTests
                 // must NOT throw NullReferenceException and must NOT clear the stored claim input on either the
                 // parent lease or the null-state instance's own lease!
                 var nullStateId = "null-state-" + Guid.NewGuid().ToString("N")[..12];
+                await sp.GetRequiredService<ISeatErasureStore>().ReserveOwnerAsync(
+                    nullStateId, runB.ElsaInstanceId, CellPool.Desktop.ToWire(), caller.TenantId, caller.SeatId,
+                    TimeSpan.FromSeconds(5), CancellationToken.None, parentId: runB.ElsaInstanceId);
                 using (WorkflowRunClaimContext.Push(new RunClaimLease(runB.ElsaInstanceId, acqB.Generation, CancellationToken.None, fence)))
                 {
                     using var scope = sp.CreateScope();
@@ -2012,9 +2008,12 @@ public class BrainCellPostgresTests
         return killed;
     }
 
-    internal static async Task ExecAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters)
+    internal static Task ExecAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters)
+        => ExecAsync(conn, sql, null, parameters);
+
+    internal static async Task ExecAsync(NpgsqlConnection conn, string sql, NpgsqlTransaction? tx, params (string Name, object Value)[] parameters)
     {
-        await using var cmd = new NpgsqlCommand(sql, conn);
+        await using var cmd = tx is null ? new NpgsqlCommand(sql, conn) : new NpgsqlCommand(sql, conn, tx);
         foreach (var (name, value) in parameters) cmd.Parameters.AddWithValue(name, value);
         await cmd.ExecuteNonQueryAsync();
     }
