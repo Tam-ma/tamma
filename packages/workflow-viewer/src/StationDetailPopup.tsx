@@ -8,6 +8,8 @@ export interface StationDetailPopupProps {
   node: WorkflowNode;
   /** Where the step can lead; without it only the names of the outcomes are shown. */
   ways?: readonly WayOut[] | undefined;
+  /** Name of the flow this step opens; without it the id is shown. */
+  subWorkflowName?: string | undefined;
   /** Called when the popup is dismissed (X, backdrop, or Esc). */
   onClose: () => void;
   /** Follow a sub-workflow link (plain left-click → in-app navigate). */
@@ -45,6 +47,7 @@ type Tab = 'overview' | 'api' | 'code';
 export function StationDetailPopup({
   node,
   ways = [],
+  subWorkflowName,
   onClose,
   onOpenSubWorkflow,
   subWorkflowHref,
@@ -132,7 +135,7 @@ export function StationDetailPopup({
         )}
 
         <div className="twv-popup-body">
-          {tab === 'overview' && <OverviewTab node={node} ways={ways} onOpenSubWorkflow={onOpenSubWorkflow} subWorkflowHref={subWorkflowHref} k={k} />}
+          {tab === 'overview' && <OverviewTab node={node} ways={ways} subWorkflowName={subWorkflowName} onOpenSubWorkflow={onOpenSubWorkflow} subWorkflowHref={subWorkflowHref} k={k} />}
           {tab === 'api' && <ApiTab node={node} />}
           {tab === 'code' && <CodeTab node={node} hasCode={hasCode} />}
         </div>
@@ -172,12 +175,14 @@ function TabButton({
 function OverviewTab({
   node,
   ways,
+  subWorkflowName,
   onOpenSubWorkflow,
   subWorkflowHref,
   k,
 }: {
   node: WorkflowNode;
   ways: readonly WayOut[];
+  subWorkflowName?: string | undefined;
   onOpenSubWorkflow?: ((workflowId: string) => void) | undefined;
   subWorkflowHref?: ((workflowId: string) => string | undefined) | undefined;
   k: ReturnType<typeof kindOf>;
@@ -211,6 +216,7 @@ function OverviewTab({
           <div className="twv-subwf">
             <SubWorkflowPill
               workflowId={node.subWorkflowId}
+              name={subWorkflowName}
               targetId={node.subWorkflowTargetId ?? node.subWorkflowId}
               requestedVersion={node.subWorkflowVersion}
               resolves={Boolean(node.subWorkflowResolves)}
@@ -328,6 +334,7 @@ function CodeTab({ node, hasCode }: { node: WorkflowNode; hasCode: boolean }) {
  */
 function SubWorkflowPill({
   workflowId,
+  name,
   targetId,
   requestedVersion,
   resolves,
@@ -335,6 +342,8 @@ function SubWorkflowPill({
   onOpen,
 }: {
   workflowId: string;
+  /** Its name; without one the id is shown. */
+  name?: string | undefined;
   targetId: string;
   requestedVersion?: string | undefined;
   resolves: boolean;
@@ -347,7 +356,7 @@ function SubWorkflowPill({
         <a
           className="twv-subwf-pill"
           href={href}
-          title={`Open ${targetId}`}
+          title={`Open ${name ?? targetId}`}
           onClick={(e) => {
             // Let the browser handle modified / non-left clicks → new tab/window.
             if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -355,7 +364,7 @@ function SubWorkflowPill({
             onOpen?.(targetId);
           }}
         >
-          <code>{workflowId}</code>
+          {name !== undefined ? <span>{name}</span> : <code>{workflowId}</code>}
           <span className="twv-subwf-arrow" aria-hidden="true">→</span>
         </a>
         {requestedVersion && <span className="twv-tag">{requestedVersion}</span>}
@@ -368,10 +377,10 @@ function SubWorkflowPill({
         <button
           type="button"
           className="twv-subwf-pill"
-          title={`Open ${targetId}`}
+          title={`Open ${name ?? targetId}`}
           onClick={() => onOpen(targetId)}
         >
-          <code>{workflowId}</code>
+          {name !== undefined ? <span>{name}</span> : <code>{workflowId}</code>}
           <span className="twv-subwf-arrow" aria-hidden="true">→</span>
         </button>
         {requestedVersion && <span className="twv-tag">{requestedVersion}</span>}
@@ -381,7 +390,7 @@ function SubWorkflowPill({
   return (
     <>
       <span className="twv-subwf-pill twv-subwf-pill-disabled" title="Not available in this dataset">
-        <code>{workflowId}</code>
+        {name !== undefined ? <span>{name}</span> : <code>{workflowId}</code>}
         <span className="twv-subwf-unresolved">(not available in dataset)</span>
       </span>
       {requestedVersion && <span className="twv-tag">{requestedVersion}</span>}

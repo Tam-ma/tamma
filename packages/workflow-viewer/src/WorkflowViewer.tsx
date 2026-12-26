@@ -18,9 +18,9 @@ import { RoutedEdgeView, type RoutedFlowEdge } from './edges';
 import { hotSteps, routeKey, sameRoute, touchesRoute, useFocusTracking, type Focus, type RouteRef } from './highlight';
 import { WorkflowNodeView, type WorkflowFlowNode } from './nodes';
 import { BackLegend, WayLegend } from './BackLegend';
-import { FlowPath } from './FlowPath';
+import { FlowPath, SCROLLS } from './FlowPath';
 import { FailureSwitch } from './FailureSwitch';
-import { isEnd } from './oneLevel';
+import { isEnd, targetOf } from './oneLevel';
 import { useFlowPath } from './useFlowPath';
 import { waysOut } from './WaysOut';
 import { NodeDetailPanel } from './NodeDetailPanel';
@@ -294,7 +294,7 @@ function InnerViewer({
     return workflow.nodes.find((n) => n.id === stepId && !isEnd(n));
   }, [stepId, workflow]);
 
-  // When the side panel closes (selectedNode transitions from defined -> undefined)
+  // When the details close (selectedNode transitions from defined -> undefined)
   // without opening a route popup, return focus to the first trigger (or viewer region).
   const prevSelectedNodeIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -437,7 +437,7 @@ function InnerViewer({
           )}
         </div>
         )}
-        <div ref={wrapRef} className="twv-canvas-wrap" dir="ltr" data-dim={focus !== undefined ? 'true' : undefined} {...handlers}>
+        <div ref={wrapRef} className="twv-canvas-wrap" dir="ltr" data-dim={focus !== undefined ? 'true' : undefined} {...(tooWide ? SCROLLS : {})} {...handlers}>
           {ready === undefined && (
             <div className="twv-wait" role="status">
               {failed ? 'The map could not be drawn. Reload the page to try again.' : 'Drawing the map…'}
@@ -483,6 +483,7 @@ function InnerViewer({
         <NodeDetailPanel
           node={selectedNode}
           ways={waysOut(workflow, selectedNode.id)}
+          subWorkflowName={targetOf(workflows, selectedNode)?.name}
           onClose={handleClosePanel}
           {...(go !== undefined && opens(selectedNode) !== undefined ? { onOpenSubWorkflow: go } : {})}
           autoFocus={focusPanel}
@@ -511,7 +512,7 @@ function InnerViewer({
 /**
  * Interactive workflow diagram. Presentational: pass `metadata` (the full
  * dataset) and a `workflowId`; the component renders the React Flow graph with
- * lines routed around the boxes, click-to-detail side panel, sub-workflow cross-navigation,
+ * lines routed around the boxes, step details below the map, sub-workflow cross-navigation,
  * api-call endpoint detail, kind-coded nodes, and a legend. Selection is
  * controlled via `stepId`/`onStepChange` so the host can drive deep-links.
  */

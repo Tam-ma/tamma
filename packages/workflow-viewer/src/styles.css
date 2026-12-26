@@ -12,6 +12,7 @@
 
 /* The map stands in the page at its full height. Only a map wider than the page scrolls, sideways. */
 .twv-canvas-wrap { position: relative; width: 100%; overflow-x: auto; overflow-y: hidden; }
+.twv-canvas-wrap:focus-visible, .twv-map-scroll:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: -2px; }
 .twv-canvas { position: relative; margin: 0 auto; }
 .twv-canvas .react-flow, .twv-canvas .react-flow__pane, .twv-canvas .react-flow__renderer { touch-action: auto; cursor: default; }
 
@@ -265,15 +266,7 @@
 }
 .twv-port-desc { font-size: 11px; color: var(--twv-muted, #a1a1aa); margin-top: 4px; line-height: 1.45; }
 
-.twv-chips, .twv-panel-badges { display: flex; flex-wrap: wrap; gap: 5px; }
-.twv-chip {
-  font-size: 11px;
-  color: var(--twv-text-soft, #d4d4d8);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--twv-edge, #27272a);
-  border-radius: 6px;
-  padding: 2px 7px;
-}
+.twv-panel-badges { display: flex; flex-wrap: wrap; gap: 5px; }
 
 .twv-interactions { list-style: disc; margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .twv-interactions li { font-size: 12px; color: var(--twv-muted, #a1a1aa); line-height: 1.4; }

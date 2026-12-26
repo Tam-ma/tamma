@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CODED_FLOW_DESCRIPTION } from './elsaConverter';
@@ -901,6 +901,30 @@ describe('The map and its data stay together', () => {
       screenSize.to(wide! * 0.5, 600);
       expect(size()).toEqual([expect.closeTo(wide! * 0.7, 1), expect.closeTo(high! * 0.7, 1)]);
       expect(screen.getByText(/scroll sideways/)).toBeTruthy();
+    } finally {
+      screenSize.restore();
+    }
+  });
+
+  it.each([['WorkflowMap', WorkflowMap], ['WorkflowViewer', WorkflowViewer]] as const)('%s: the details of a step that opens a flow show its name, not its id', async (_name, View) => {
+    const child = makeTestWorkflow({ id: 'child-flow@1.1.0', flowId: 'child-flow', name: 'Check the parts' });
+    const { container } = render(<View metadata={[makeTestWorkflow({ id: 'names' }), child]} stepId="Beta" />);
+    const details = await waitFor(() => container.ownerDocument.querySelector<HTMLElement>('.twv-panel, .twv-popup') ?? Promise.reject(new Error('no details yet')));
+    expect(within(details).getByText('Check the parts')).toBeTruthy();
+    expect(details.querySelector('.twv-subwf')!.textContent).not.toContain('child-flow');
+  });
+
+  it.each([['WorkflowMap', WorkflowMap], ['WorkflowViewer', WorkflowViewer]] as const)('%s: Tab reaches a map that is wider than the page, and only such a map', async (_name, View) => {
+    const screenSize = resizable();
+    try {
+      const { container } = render(<View metadata={[makeTestWorkflow({ id: 'keys' })]} />);
+      await screen.findByRole('button', { name: /^Alpha/ });
+      const box = container.querySelector<HTMLElement>('.twv-canvas-wrap, .twv-map-scroll')!;
+      screenSize.to(1600, 600);
+      expect(box.tabIndex).toBe(-1);
+      screenSize.to(60, 600);
+      expect(box.tabIndex).toBe(0);
+      expect(box.getAttribute('aria-label')).toMatch(/arrow keys/);
     } finally {
       screenSize.restore();
     }

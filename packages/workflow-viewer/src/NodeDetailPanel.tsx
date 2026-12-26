@@ -7,6 +7,8 @@ export interface NodeDetailPanelProps {
   node: WorkflowNode;
   /** Where the step can lead; without it only the names of the outcomes are shown. */
   ways?: readonly WayOut[] | undefined;
+  /** Name of the flow this step opens; without it the id is shown. */
+  subWorkflowName?: string | undefined;
   /** Called when the user closes the panel. */
   onClose: () => void;
   /**
@@ -26,6 +28,7 @@ export interface NodeDetailPanelProps {
 export function NodeDetailPanel({
   node,
   ways = [],
+  subWorkflowName,
   onClose,
   onOpenSubWorkflow,
   autoFocus,
@@ -94,7 +97,7 @@ export function NodeDetailPanel({
         {node.subWorkflowId && (
           <Section title="Sub-workflow">
             <div className="twv-subwf">
-              <code>{node.subWorkflowId}</code>
+              {subWorkflowName !== undefined ? <span>{subWorkflowName}</span> : <code>{node.subWorkflowId}</code>}
               {node.subWorkflowVersion && (
                 <span className="twv-tag">{node.subWorkflowVersion}</span>
               )}

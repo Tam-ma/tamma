@@ -6,9 +6,9 @@ import { arrowTip } from './edges';
 import { hotSteps, routeKey, sameRoute, touchesRoute, useFocusTracking, type Focus, type RouteRef } from './highlight';
 import { entryStep, failureRouteCount, roundedPath, shiftAt, shownRoutes, type RoutedLayout, type RoutedPoint } from './routedLayout';
 import { BackLegend, WayLegend } from './BackLegend';
-import { FlowPath } from './FlowPath';
+import { FlowPath, SCROLLS } from './FlowPath';
 import { FailureSwitch } from './FailureSwitch';
-import { isEnd } from './oneLevel';
+import { isEnd, targetOf } from './oneLevel';
 import { useFlowPath } from './useFlowPath';
 import { StepNote, stepWords } from './StepNote';
 import { RouteMarkers } from './RouteMarkers';
@@ -310,7 +310,7 @@ export function WorkflowMap({
         </div>
       )}
       <FlowPath workflows={workflows} workflow={workflow} trail={path} onOpen={go} canOpen={canOpen} top={regionRef} />
-      <div className="twv-map-scroll" ref={wrapRef} onScroll={handleScroll}>
+      <div className="twv-map-scroll" ref={wrapRef} onScroll={handleScroll} {...(width > 0 && map.width * scale > width + 1 ? SCROLLS : {})}>
         {layout === undefined && (
           <div className="twv-wait" role="status">
             {failed ? 'The map could not be drawn. Reload the page to try again.' : 'Drawing the map…'}
@@ -443,6 +443,7 @@ export function WorkflowMap({
         <StationDetailPopup
           node={selectedNode}
           ways={waysOut(workflow, selectedNode.id)}
+          subWorkflowName={targetOf(workflows, selectedNode)?.name}
           onClose={handleClose}
           {...(go !== undefined && opens(selectedNode) !== undefined ? { onOpenSubWorkflow: go } : {})}
           subWorkflowHref={subWorkflowHref}
