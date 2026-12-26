@@ -170,7 +170,8 @@ describe('one level per map', () => {
     all.push(flow('stew', [box('hunt', 'Hunt', 'tea'), box('pot', 'Fill the pot', 'soup-cook')], [{ from: 'hunt', to: 'pot', label: 'game', enterAt: 'begin' }]));
     const cook = all[2]!;
     const names = (parent?: string): string[] => oneLevel(all, cook, parent).nodes.filter((n) => n.kind === 'entry').map((n) => n.name);
-    expect(names('stew')).toEqual(['from: Hunt', 'in_warm']);
+    // The other way in belongs to the soup.
+    expect(names('stew')).toEqual(['from: Hunt']);
     expect(names('soup')).toEqual(['from: Buy the food']);
     expect(names()).toEqual(['in_warm']);
     expect(oneLevel(all, cook).nodes.some((n) => n.goTo !== undefined)).toBe(false);
@@ -323,6 +324,14 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     expect(map.nodes.find((n) => n.id === 'peel')!.isStart).toBe(true);
     expect(shownRoutes(map, false).some((r) => r.from.startsWith('in:') || r.to === 'out:fix')).toBe(false);
     expect(shownRoutes(map, true).some((r) => r.to === 'out:fix')).toBe(true);
+  });
+
+  it('shows no way in that only another flow uses', async () => {
+    const all = [...kitchen(), flow('snack', [{ ...box('cook', 'Cook a little', 'soup-cook'), isStart: true }, box('bye', 'Serve', 'soup-end')], [{ from: 'cook', to: 'bye', label: 'ready' }])];
+    const cook = all.find((w) => w.id === 'soup-cook')!;
+    expect(oneLevel(all, cook, 'snack').nodes.filter((n) => n.kind === 'entry')).toEqual([]);
+    // Without a flow the reader came from, all ways in stay.
+    expect(oneLevel([cook], cook).nodes.filter((n) => n.kind === 'entry').map((n) => n.id)).toEqual(['in_warm']);
   });
 
   it('stores a map for each flow that opens a shared one, because its markers name that flow', async () => {
