@@ -95,7 +95,7 @@ export function NodeDetailPanel({
 
         {/* Sub-workflow cross-navigation */}
         {node.subWorkflowId && (
-          <Section title="Sub-workflow">
+          <Section title="The flow it opens">
             <div className="twv-subwf">
               {subWorkflowName !== undefined ? <span>{subWorkflowName}</span> : <code>{node.subWorkflowId}</code>}
               {node.subWorkflowVersion && (

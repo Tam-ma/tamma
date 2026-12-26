@@ -1159,6 +1159,30 @@ describe('Re-review Fix 2: Start step priority and nested container refusal', ()
     expect(wf.nodes.find((n) => n.id === 'B')?.outcomes).toEqual(['Next']);
   });
 
+  it('keeps routes to a missing and an empty target port apart, and collapses repeats of each', () => {
+    const wf = convertElsaWorkflow({
+      definitionId: 'target-ports',
+      root: {
+        id: 'F',
+        type: 'Elsa.Flowchart',
+        activities: [
+          { id: 'A', type: 'Elsa.WriteLine' },
+          { id: 'B', type: 'Elsa.Finish' },
+        ],
+        connections: [
+          { source: { activity: 'A', port: 'Done' }, target: { activity: 'B' } },
+          { source: { activity: 'A', port: 'Done' }, target: { activity: 'B' } },
+          { source: { activity: 'A', port: 'Done' }, target: { activity: 'B', port: '' } },
+          { source: { activity: 'A', port: 'Done' }, target: { activity: 'B', port: '' } },
+        ],
+      },
+    });
+    expect(wf.edges).toEqual([
+      { from: 'A', to: 'B', label: 'Done' },
+      { from: 'A', to: 'B', label: 'Done' },
+    ]);
+  });
+
   it('refuses an empty flowchart with EMPTY_FLOWCHART and a flowchart missing definitionId with MISSING_DEFINITION_ID', () => {
     expect(() =>
       convertElsaWorkflow({
