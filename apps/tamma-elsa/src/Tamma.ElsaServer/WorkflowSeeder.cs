@@ -1,18 +1,21 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Elsa.Common.Models;
 using Elsa.Workflows;
+using Elsa.Workflows.Activities;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Materializers;
 using Elsa.Workflows.Management.Models;
+using Elsa.Workflows.Memory;
+using Elsa.Workflows.Models;
 using Medallion.Threading;
 using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
 using Tamma.ElsaServer.BrainFlows.Store;
-using Elsa.Workflows.Activities;
 
 namespace Tamma.ElsaServer;
 
@@ -87,6 +90,13 @@ public class WorkflowSeeder : BackgroundService
 
     /// <summary>Stamped on each seeded row: the Brain flow file version it came from (<see cref="BrainFlowKeys.FlowVersion"/>).</summary>
     public const string FlowVersionPropertyKey = BrainFlowKeys.FlowVersion;
+
+    /// <summary>
+    /// Runs a single synchronous offline seeding pass for <c>TAMMA_MIGRATE_ONLY=true</c> without
+    /// contacting the remote flow relay or entering the background refresh loop.
+    /// </summary>
+    internal Task RunMigrateOnlySeedAsync(CancellationToken ct)
+        => RunSeedLoopAsync(maxAttempts: 5, retryDelay: TimeSpan.FromSeconds(1), ct, allowRemoteFlowFetch: false);
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -191,14 +201,32 @@ public class WorkflowSeeder : BackgroundService
                 continue;
             }
             var workflow = BrainFlowLoader.Load(file, services);
-            if (SameFlowWithoutHash(rows, file, ComputeSha256(serializer.Serialize(workflow.Root))) is { } same)
+            var rawStringData = serializer.Serialize(workflow.Root);
+            var legacyRawHash = ComputeSha256(rawStringData);
+            var canonicalStringDataHash = ComputeCanonicalJsonSha256(rawStringData);
+            var expectedMetadataHash = ComputeMetadataHash(workflow);
+            if (SameRowWithLegacyHash(rows, file, legacyRawHash, canonicalStringDataHash, expectedMetadataHash) is { } legacy)
+            {
+                // Seeded before PostgreSQL StringData became jsonb: origin proof (file hash, row id, legacy hash),
+                // canonical StringData, variables/metadata and file stamps all match, so upgrade the stored hash in place.
+                legacy.CustomProperties = new Dictionary<string, object>(legacy.CustomProperties)
+                {
+                    [SeedHashPropertyKey] = ComputeRowSeedHash(legacy),
+                };
+                await definitions.SaveAsync(legacy, ct).ConfigureAwait(false);
+                usable.Add(file);
+                continue;
+            }
+            if (SameFlowWithoutHash(rows, file, canonicalStringDataHash, expectedMetadataHash) is { } same)
             {
                 // Seeded from the same file before rows carried its hash: the same flow, so its runs carry on.
-                same.CustomProperties = new Dictionary<string, object>(same.CustomProperties)
+                var updatedProps = new Dictionary<string, object>(same.CustomProperties)
                 {
                     [BrainFlowKeys.FileSha256] = file.Sha256,
                     [BrainFlowKeys.SeededRowId] = same.Id,
                 };
+                same.CustomProperties = updatedProps;
+                updatedProps[SeedHashPropertyKey] = ComputeRowSeedHash(same);
                 await definitions.SaveAsync(same, ct).ConfigureAwait(false);
                 usable.Add(file);
                 continue;
@@ -232,16 +260,56 @@ public class WorkflowSeeder : BackgroundService
                            && FlowVersionOf(r) == file.Version.ToString()
                            && ReadCustomString(r.CustomProperties, BrainFlowKeys.FileSha256) == file.Sha256
                            && ReadCustomString(r.CustomProperties, BrainFlowKeys.SeededRowId) == r.Id
-                           && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == ComputeSha256(r.StringData ?? string.Empty))
+                           && ReadCustomString(r.CustomProperties, BrainFlowKeys.FlowchartExecutionMode) == file.FlowchartExecutionMode
+                           && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == ComputeRowSeedHash(r))
             .MaxBy(r => r.Version);
 
-    private static WorkflowDefinition? SameFlowWithoutHash(IEnumerable<WorkflowDefinition> rows, BrainFlowFile file, string seedHash)
+    internal static bool MatchesFileStamps(WorkflowDefinition row, BrainFlowFile file, bool requireFileSha256 = true)
+    {
+        var expected = BrainFlowCatalog.StampsFor(file);
+        foreach (var (key, value) in expected)
+        {
+            if (!requireFileSha256 && key == BrainFlowKeys.FileSha256) continue;
+            if (ReadCustomString(row.CustomProperties, key) != value.ToString())
+                return false;
+        }
+        if (!expected.ContainsKey(BrainFlowKeys.Subflows) && ReadCustomString(row.CustomProperties, BrainFlowKeys.Subflows) is not null)
+            return false;
+        if (!expected.ContainsKey(BrainFlowKeys.CatalogSpec) && ReadCustomString(row.CustomProperties, BrainFlowKeys.CatalogSpec) is not null)
+            return false;
+        if (!expected.ContainsKey(BrainFlowKeys.FlowchartExecutionMode) && ReadCustomString(row.CustomProperties, BrainFlowKeys.FlowchartExecutionMode) is not null)
+            return false;
+        return true;
+    }
+
+    /// <summary>
+    /// A row already seeded from <paramref name="file"/> on Elsa 3.5.3 (whose <see cref="SeedHashPropertyKey"/>
+    /// hashed raw pre-jsonb <c>StringData</c>). Accepted only with full proof of origin: stored file hash,
+    /// row identity, exact legacy hash (not missing or wrong), matching file stamps, canonical <c>StringData</c>,
+    /// and matching variables/inputs/outputs/outcomes/options/name/description.
+    /// </summary>
+    internal static WorkflowDefinition? SameRowWithLegacyHash(
+        IEnumerable<WorkflowDefinition> rows, BrainFlowFile file,
+        string legacyRawStringDataHash, string canonicalStringDataHash, string expectedMetadataHash)
+        => rows.Where(r => (r.IsPublished || !r.IsLatest)
+                           && FlowVersionOf(r) == file.Version.ToString()
+                           && ReadCustomString(r.CustomProperties, BrainFlowKeys.FileSha256) == file.Sha256
+                           && ReadCustomString(r.CustomProperties, BrainFlowKeys.SeededRowId) == r.Id
+                           && MatchesFileStamps(r, file)
+                           && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == legacyRawStringDataHash
+                           && ComputeCanonicalJsonSha256(r.StringData ?? string.Empty) == canonicalStringDataHash
+                           && ComputeMetadataHash(r) == expectedMetadataHash)
+            .MaxBy(r => r.Version);
+
+    private static WorkflowDefinition? SameFlowWithoutHash(
+        IEnumerable<WorkflowDefinition> rows, BrainFlowFile file,
+        string canonicalStringDataHash, string expectedMetadataHash)
         => rows.Where(r => (r.IsPublished || !r.IsLatest)
                            && ReadCustomString(r.CustomProperties, BrainFlowKeys.FileSha256) is null
-                           && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == seedHash
-                           && ComputeSha256(r.StringData ?? string.Empty) == seedHash
-                           && BrainFlowCatalog.StampsFor(file).Where(s => s.Key != BrainFlowKeys.FileSha256)
-                               .All(s => ReadCustomString(r.CustomProperties, s.Key) == s.Value.ToString()))
+                           && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) is not null
+                           && MatchesFileStamps(r, file, requireFileSha256: false)
+                           && ComputeCanonicalJsonSha256(r.StringData ?? string.Empty) == canonicalStringDataHash
+                           && ComputeMetadataHash(r) == expectedMetadataHash)
             .MinBy(r => r.Version); // The seeded row comes before any Studio copy of it.
 
     // Serializes seeding across the cells sharing one pool database (desktop-cell-1 and -2 booting together).
@@ -250,7 +318,7 @@ public class WorkflowSeeder : BackgroundService
             ? null
             : await _distributedLocks.AcquireLockAsync(SeedDistributedLockName, TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
 
-    internal async Task RunSeedLoopAsync(int maxAttempts, TimeSpan retryDelay, CancellationToken ct)
+    internal async Task RunSeedLoopAsync(int maxAttempts, TimeSpan retryDelay, CancellationToken ct, bool allowRemoteFlowFetch = true)
     {
         var force = string.Equals(
             Environment.GetEnvironmentVariable("ELSA_SEED_FORCE") ?? _config["Elsa:Seed:Force"],
@@ -261,7 +329,7 @@ public class WorkflowSeeder : BackgroundService
         {
             try
             {
-                await SeedAllAsync(force, ct).ConfigureAwait(false);
+                await SeedAllAsync(force, ct, allowRemoteFlowFetch).ConfigureAwait(false);
                 _readiness?.MarkReady();
                 return;
             }
@@ -286,10 +354,10 @@ public class WorkflowSeeder : BackgroundService
     }
 
     /// <summary>Seeds the cell's first flow set, and the JSON workflows on hosts other than Desktop cells.</summary>
-    public async Task SeedAllAsync(bool force = false, CancellationToken ct = default)
+    public async Task SeedAllAsync(bool force = false, CancellationToken ct = default, bool allowRemoteFlowFetch = true)
     {
         if (_flowStore is not null)
-            await SeedFirstFlowSetAsync(ct).ConfigureAwait(false);
+            await SeedFirstFlowSetAsync(ct, allowRemoteFlowFetch).ConfigureAwait(false);
 
         var seedLock = await AcquireSeedLockAsync(ct).ConfigureAwait(false);
         try
@@ -319,7 +387,7 @@ public class WorkflowSeeder : BackgroundService
     /// The last good set, so a cell that has one is ready without the network. Without one, the store
     /// is asked once; the cell starts whatever the answer, and refuses the flows it does not have.
     /// </summary>
-    private async Task SeedFirstFlowSetAsync(CancellationToken ct)
+    private async Task SeedFirstFlowSetAsync(CancellationToken ct, bool allowRemoteFlowFetch = true)
     {
         if (_flowStore!.State.Active is not null) return;
         using (var scope = _scopeFactory.CreateScope())
@@ -336,6 +404,16 @@ public class WorkflowSeeder : BackgroundService
         catch (BrainFlowRefusedException ex)
         {
             _logger.LogWarning("Brain flows: the kept copy is unusable: {Reason}", ex.Reason);
+        }
+        if (!allowRemoteFlowFetch)
+        {
+            if (kept is null)
+            {
+                _flowStore.State.Record(_time.GetUtcNow(), BrainFlowReasons.NotConfigured);
+                throw new InvalidOperationException("Brain flows: remote flow fetching is disabled in migrate-only mode and no kept flow set exists in the database.");
+            }
+            await SeedFlowSetAsync(kept, _flowStore.State, keep: false, ct).ConfigureAwait(false);
+            return;
         }
         if (_flowStore.Missing.Count > 0)
         {
@@ -389,7 +467,6 @@ public class WorkflowSeeder : BackgroundService
         var definitionId = workflow.Identity.DefinitionId;
         var name = workflow.WorkflowMetadata.Name ?? definitionId;
         var stringData = activitySerializer.Serialize(workflow.Root);
-        var seedHash = ComputeSha256(stringData);
 
         var existing = await definitionStore.FindLastVersionAsync(
             new WorkflowDefinitionFilter { DefinitionId = definitionId }, ct).ConfigureAwait(false);
@@ -423,12 +500,13 @@ public class WorkflowSeeder : BackgroundService
         // Each version owns its properties: a new draft can share the previous row's dictionary
         // (in-memory stores), and the older version must keep its own flow version stamp.
         draft.CustomProperties = new Dictionary<string, object>(draft.CustomProperties);
-        draft.CustomProperties[SeedHashPropertyKey] = seedHash;
         draft.CustomProperties.Remove(BrainFlowKeys.Subflows); // Only stamped when the file has some.
         draft.CustomProperties.Remove(BrainFlowKeys.CatalogSpec); // Only stamped when the file declares one.
+        draft.CustomProperties.Remove(BrainFlowKeys.FlowchartExecutionMode); // Explicitly set or cleared from the verified file.
         foreach (var (key, value) in BrainFlowCatalog.StampsFor(file))
             draft.CustomProperties[key] = value;
         draft.CustomProperties[BrainFlowKeys.SeededRowId] = draft.Id;
+        draft.CustomProperties[SeedHashPropertyKey] = ComputeRowSeedHash(draft);
 
         var publishResult = await publisher.PublishAsync(draft, ct).ConfigureAwait(false);
         if (!publishResult.Succeeded)
@@ -510,6 +588,266 @@ public class WorkflowSeeder : BackgroundService
     {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
         return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// SHA-256 of a seeded <see cref="WorkflowDefinition"/>'s canonical <c>StringData</c> together with
+    /// its persisted variables, definition metadata, and custom properties (excluding <see cref="SeedHashPropertyKey"/>).
+    /// </summary>
+    public static string ComputeRowSeedHash(WorkflowDefinition row)
+        => ComputeSha256($"{ComputeCanonicalJsonSha256(row.StringData ?? string.Empty)}:{ComputeMetadataHash(row)}:{ComputeCustomPropertiesHash(row.CustomProperties)}");
+
+    private static string ComputeCustomPropertiesHash(IDictionary<string, object>? props)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            if (props is not null)
+            {
+                foreach (var (key, value) in props
+                    .Where(kv => !string.Equals(kv.Key, SeedHashPropertyKey, StringComparison.Ordinal))
+                    .OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                {
+                    writer.WritePropertyName(key);
+                    WriteCanonicalValue(writer, value);
+                }
+            }
+            writer.WriteEndObject();
+        }
+        return Convert.ToHexString(SHA256.HashData(buffer.ToArray())).ToLowerInvariant();
+    }
+
+    /// <summary>Canonical SHA-256 of a <see cref="WorkflowDefinition"/>'s variables and metadata.</summary>
+    internal static string ComputeMetadataHash(WorkflowDefinition row)
+        => ComputeMetadataHash(row.Name, row.Description, row.Variables, row.Inputs, row.Outputs, row.Outcomes, row.Options);
+
+    /// <summary>Canonical SHA-256 of a loaded <see cref="Workflow"/>'s variables and metadata.</summary>
+    internal static string ComputeMetadataHash(Workflow workflow)
+        => ComputeMetadataHash(
+            workflow.WorkflowMetadata.Name ?? workflow.Identity.DefinitionId,
+            workflow.WorkflowMetadata.Description,
+            workflow.Variables,
+            workflow.Inputs,
+            workflow.Outputs,
+            workflow.Outcomes,
+            workflow.Options);
+
+    private static string ComputeMetadataHash(
+        string? name,
+        string? description,
+        IEnumerable<Variable>? variables,
+        IEnumerable<InputDefinition>? inputs,
+        IEnumerable<OutputDefinition>? outputs,
+        IEnumerable<string>? outcomes,
+        WorkflowOptions? options)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("name", name);
+            writer.WriteString("description", description);
+
+            writer.WritePropertyName("variables");
+            writer.WriteStartArray();
+            foreach (var v in (variables ?? Array.Empty<Variable>())
+                .OrderBy(v => v.Name, StringComparer.Ordinal)
+                .ThenBy(v => v.Id, StringComparer.Ordinal))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("id", v.Id);
+                writer.WriteString("name", v.Name);
+                writer.WriteString("type", v.GetType().FullName);
+                writer.WriteString("storageDriverType", v.StorageDriverType?.FullName);
+                writer.WritePropertyName("value");
+                WriteCanonicalValue(writer, v.Value);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+
+            writer.WritePropertyName("inputs");
+            writer.WriteStartArray();
+            foreach (var i in (inputs ?? Array.Empty<InputDefinition>()).OrderBy(i => i.Name, StringComparer.Ordinal))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("name", i.Name);
+                writer.WriteString("displayName", i.DisplayName);
+                writer.WriteString("description", i.Description);
+                writer.WriteString("category", i.Category);
+                writer.WriteString("type", i.Type?.FullName);
+                writer.WriteString("uiHint", i.UIHint);
+                writer.WriteString("storageDriverType", i.StorageDriverType?.FullName);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+
+            writer.WritePropertyName("outputs");
+            writer.WriteStartArray();
+            foreach (var o in (outputs ?? Array.Empty<OutputDefinition>()).OrderBy(o => o.Name, StringComparer.Ordinal))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("name", o.Name);
+                writer.WriteString("displayName", o.DisplayName);
+                writer.WriteString("description", o.Description);
+                writer.WriteString("category", o.Category);
+                writer.WriteString("type", o.Type?.FullName);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+
+            writer.WritePropertyName("outcomes");
+            writer.WriteStartArray();
+            foreach (var oc in outcomes ?? Array.Empty<string>())
+                writer.WriteStringValue(oc);
+            writer.WriteEndArray();
+
+            var opt = options ?? new WorkflowOptions();
+            writer.WritePropertyName("options");
+            writer.WriteStartObject();
+            writer.WriteString("activationStrategyType", opt.ActivationStrategyType?.FullName);
+            writer.WriteString("incidentStrategyType", opt.IncidentStrategyType?.FullName);
+            writer.WriteString("commitStrategyName", opt.CommitStrategyName);
+            if (opt.UsableAsActivity is { } usable) writer.WriteBoolean("usableAsActivity", usable);
+            else writer.WriteNull("usableAsActivity");
+            writer.WriteBoolean("autoUpdateConsumingWorkflows", opt.AutoUpdateConsumingWorkflows);
+            writer.WriteString("activityCategory", opt.ActivityCategory);
+            writer.WriteEndObject();
+
+            writer.WriteEndObject();
+        }
+        return Convert.ToHexString(SHA256.HashData(buffer.ToArray())).ToLowerInvariant();
+    }
+
+    private static void WriteCanonicalValue(Utf8JsonWriter writer, object? value)
+    {
+        if (value is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+        if (value is JsonElement el)
+        {
+            WriteCanonicalJson(writer, el);
+            return;
+        }
+        try
+        {
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(value));
+            WriteCanonicalJson(writer, doc.RootElement);
+        }
+        catch (NotSupportedException)
+        {
+            writer.WriteStringValue(value.ToString());
+        }
+    }
+
+    /// <summary>
+    /// SHA-256 of <paramref name="input"/> in a canonical JSON form (compact, object keys sorted by
+    /// <see cref="StringComparer.Ordinal"/>, numbers normalized so exponents and trailing zeros match
+    /// PostgreSQL <c>jsonb</c> numeric formatting). Falls back to <see cref="ComputeSha256"/> for non-JSON input.
+    /// </summary>
+    public static string ComputeCanonicalJsonSha256(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return ComputeSha256(input);
+        try
+        {
+            using var doc = JsonDocument.Parse(input);
+            using var buffer = new MemoryStream(input.Length);
+            using (var writer = new Utf8JsonWriter(buffer))
+                WriteCanonicalJson(writer, doc.RootElement);
+            return Convert.ToHexString(SHA256.HashData(buffer.ToArray())).ToLowerInvariant();
+        }
+        catch (JsonException)
+        {
+            return ComputeSha256(input);
+        }
+    }
+
+    private static void WriteCanonicalJson(Utf8JsonWriter writer, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var prop in element.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+                {
+                    writer.WritePropertyName(prop.Name);
+                    WriteCanonicalJson(writer, prop.Value);
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                    WriteCanonicalJson(writer, item);
+                writer.WriteEndArray();
+                break;
+            case JsonValueKind.String:
+                writer.WriteStringValue(element.GetString());
+                break;
+            case JsonValueKind.Number:
+                writer.WriteRawValue(NormalizeJsonNumber(element.GetRawText()), skipInputValidation: true);
+                break;
+            default:
+                element.WriteTo(writer);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Normalizes any RFC 8259 JSON number into a unique exact decimal form so mathematically equal
+    /// numbers (e.g. <c>1e2</c>, <c>1E+2</c>, <c>100</c>, <c>100.00</c>; <c>1.5e-2</c>, <c>0.015</c>;
+    /// <c>-0.0</c>, <c>0</c>; <c>1e30</c>, <c>1000000000000000000000000000000</c>) produce identical bytes
+    /// before and after PostgreSQL <c>jsonb</c> conversion.
+    /// </summary>
+    internal static string NormalizeJsonNumber(string raw)
+    {
+        var span = raw.AsSpan().Trim();
+        var negative = false;
+        if (span.Length > 0 && span[0] == '-')
+        {
+            negative = true;
+            span = span[1..];
+        }
+
+        long exp = 0;
+        var eIdx = span.IndexOfAny('e', 'E');
+        if (eIdx >= 0)
+        {
+            if (!long.TryParse(span[(eIdx + 1)..], System.Globalization.NumberStyles.AllowLeadingSign,
+                    System.Globalization.CultureInfo.InvariantCulture, out exp))
+                return raw;
+            span = span[..eIdx];
+        }
+
+        var dotIdx = span.IndexOf('.');
+        string digits;
+        if (dotIdx >= 0)
+        {
+            var fracLen = span.Length - dotIdx - 1;
+            exp -= fracLen;
+            digits = string.Concat(span[..dotIdx], span[(dotIdx + 1)..]);
+        }
+        else
+        {
+            digits = span.ToString();
+        }
+
+        var start = 0;
+        while (start < digits.Length && digits[start] == '0') start++;
+        if (start == digits.Length) return "0";
+
+        var end = digits.Length - 1;
+        while (end > start && digits[end] == '0')
+        {
+            end--;
+            exp++;
+        }
+
+        var sig = digits[start..(end + 1)];
+        var sign = negative ? "-" : string.Empty;
+        return exp == 0 ? $"{sign}{sig}" : $"{sign}{sig}e{exp}";
     }
 
     internal static string? ReadCustomString(IDictionary<string, object>? props, string key)

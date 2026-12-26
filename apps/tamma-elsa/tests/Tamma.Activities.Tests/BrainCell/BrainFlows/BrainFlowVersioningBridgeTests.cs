@@ -1,6 +1,7 @@
 using Elsa.Common.Models;
 using Elsa.Extensions;
 using Elsa.Workflows;
+using Elsa.Workflows.Activities.Flowchart.Activities;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
@@ -122,13 +123,95 @@ public class BrainFlowVersioningBridgeTests
         return await bridge.ExpireParkedRunAsync(rootId, idleBefore, default);
     }
 
-    private static BrainFlowFile Variant(BrainFlowFile file, string version, int elsaVersion, int engine)
+    private static BrainFlowFile Variant(BrainFlowFile file, string version, int elsaVersion, int engine, string? flowchartMode = null)
     {
         var json = System.Text.Json.Nodes.JsonNode.Parse(file.Json)!.AsObject();
         json["version"] = elsaVersion;
         json["requires"]!["engine"] = $">={engine}";
-        json["customProperties"]![BrainFlowKeys.FlowVersion] = version;
+        var props = json["customProperties"]!.AsObject();
+        props[BrainFlowKeys.FlowVersion] = version;
+        if (flowchartMode is not null) props[BrainFlowKeys.FlowchartExecutionMode] = flowchartMode;
+        else props.Remove(BrainFlowKeys.FlowchartExecutionMode);
         return BrainFlowCatalog.Parse(json.ToJsonString(), $"{file.FlowId}/{version}.json");
+    }
+
+    [Test]
+    public async Task Flowchart_execution_mode_switches_from_unmarked_to_marked_and_back_to_unmarked()
+    {
+        // v1.0.0 (unmarked) -> CounterBased
+        var v1Run = await StartAsync(DesktopTriagePolicy.WorkflowId);
+        await AssertExecutionModeAsync(v1Run.ElsaInstanceId, expectTokenBased: false);
+
+        // v1.1.0 (marked TokenBased) -> stamps Flowchart:ExecutionMode from file, runs TokenBased
+        var v2File = Variant(SampleFlowCell.Flow(DesktopTriagePolicy.WorkflowId), Newer, elsaVersion: 2, engine: 1, flowchartMode: "TokenBased");
+        await SampleFlowCell.SeedAsync(_provider, SampleFlowCell.Flows.Append(v2File).ToArray());
+
+        var v2Run = await StartAsync(DesktopTriagePolicy.WorkflowId);
+        v2Run.FlowVersion.Should().Be(Newer);
+        await AssertExecutionModeAsync(v2Run.ElsaInstanceId, expectTokenBased: true);
+
+        // v1.2.0 (unmarked again) -> explicitly removes Flowchart:ExecutionMode (does NOT inherit from v1.1.0)
+        const string v3 = "1.2.0";
+        var v3File = Variant(SampleFlowCell.Flow(DesktopTriagePolicy.WorkflowId), v3, elsaVersion: 3, engine: 1, flowchartMode: null);
+        await SampleFlowCell.SeedAsync(_provider, SampleFlowCell.Flows.Concat([v2File, v3File]).ToArray());
+
+        using (var scope = _provider.CreateScope())
+        {
+            var rows = (await scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>()
+                .FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = DesktopTriagePolicy.WorkflowId })).ToList();
+            WorkflowSeeder.ReadCustomString(rows.Single(r => WorkflowSeeder.FlowVersionOf(r) == Live).CustomProperties, BrainFlowKeys.FlowchartExecutionMode).Should().BeNull();
+            WorkflowSeeder.ReadCustomString(rows.Single(r => WorkflowSeeder.FlowVersionOf(r) == Newer).CustomProperties, BrainFlowKeys.FlowchartExecutionMode).Should().Be("TokenBased");
+            WorkflowSeeder.ReadCustomString(rows.Single(r => WorkflowSeeder.FlowVersionOf(r) == v3).CustomProperties, BrainFlowKeys.FlowchartExecutionMode).Should().BeNull();
+        }
+
+        var v3Run = await StartAsync(DesktopTriagePolicy.WorkflowId);
+        v3Run.FlowVersion.Should().Be(v3);
+        await AssertExecutionModeAsync(v3Run.ElsaInstanceId, expectTokenBased: false);
+    }
+
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public async Task Parent_and_child_with_different_flowchart_modes_each_run_their_own_mode(bool parentToken, bool childToken)
+    {
+        var parentFile = Variant(SampleFlowCell.Flow(DesktopCyclePolicy.RootWorkflowId), Newer, elsaVersion: 2, engine: 1,
+            flowchartMode: parentToken ? "TokenBased" : null);
+        var childFile = Variant(SampleFlowCell.Flow(DesktopCodingPolicy.WorkflowId), Newer, elsaVersion: 2, engine: 1,
+            flowchartMode: childToken ? "TokenBased" : null);
+        await SampleFlowCell.SeedAsync(_provider, SampleFlowCell.Flows.Concat([parentFile, childFile]).ToArray());
+
+        var parent = await StartAsync(DesktopCyclePolicy.RootWorkflowId, labels: new() { "fanout:2" });
+        parent.FlowVersion.Should().Be(Newer);
+        await AssertExecutionModeAsync(parent.ElsaInstanceId, expectTokenBased: parentToken);
+
+        var spawn = await NextAsync(parent, "plan", new StepReceipt { Status = ReceiptStatus.Succeeded });
+        spawn.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>();
+        var children = (await ActiveRunsAsync()).Single(r => r.ElsaInstanceId == parent.ElsaInstanceId).Children;
+        children.Should().NotBeEmpty();
+        foreach (var child in children)
+        {
+            child.FlowVersion.Should().Be(Newer);
+            await AssertExecutionModeAsync(child.ElsaInstanceId, expectTokenBased: childToken);
+        }
+    }
+
+    private async Task AssertExecutionModeAsync(string instanceId, bool expectTokenBased)
+    {
+        using var scope = _provider.CreateScope();
+        var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+        var state = await client.ExportStateAsync();
+        if (expectTokenBased)
+        {
+            state.Properties.Should().ContainKey(Flowchart.ExecutionModePropertyKey)
+                .WhoseValue!.ToString().Should().Be("TokenBased");
+            state.ActivityExecutionContexts.Should().Contain(c => c.Properties.ContainsKey("Flowchart.Tokens"));
+            state.ActivityExecutionContexts.Should().NotContain(c => c.Properties.ContainsKey("FlowScope"));
+        }
+        else
+        {
+            state.Properties.Should().NotContainKey(Flowchart.ExecutionModePropertyKey);
+            state.ActivityExecutionContexts.Should().Contain(c => c.Properties.ContainsKey("FlowScope"));
+            state.ActivityExecutionContexts.Should().NotContain(c => c.Properties.ContainsKey("Flowchart.Tokens"));
+        }
     }
 
     /// <summary>The cell takes a new set: the sample flows plus a newer version of each of <paramref name="flowIds"/>.</summary>

@@ -1,7 +1,7 @@
 using Elsa.Agents;
-using Elsa.EntityFrameworkCore.Extensions;
-using Elsa.EntityFrameworkCore.Modules.Management;
-using Elsa.EntityFrameworkCore.Modules.Runtime;
+using Elsa.Persistence.EFCore.Extensions;
+using Elsa.Persistence.EFCore.Modules.Management;
+using Elsa.Persistence.EFCore.Modules.Runtime;
 using Elsa.Extensions;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
@@ -26,9 +26,11 @@ Tamma.Core.Actions.ShellExecutionProfile.Initialize(
 // avoid; same guard as Tamma.Api's Program.cs).
 Tamma.Core.Actions.ActionCatalog.Validate();
 
-// Configure Serilog with Console + File + OpenSearch sinks
+var migrateOnly = Tamma.ElsaServer.BrainCell.TammaMigrateOnlyRunner.IsEnabled(builder.Configuration);
+
+// Configure Serilog with Console + File + OpenSearch sinks (OpenSearch disabled in TAMMA_MIGRATE_ONLY mode).
 var opensearchUrl = builder.Configuration["OpenSearch:Url"] ?? "http://opensearch:9200";
-var opensearchEnabled = builder.Configuration.GetValue<bool>("OpenSearch:Enabled", true);
+var opensearchEnabled = !migrateOnly && builder.Configuration.GetValue<bool>("OpenSearch:Enabled", true);
 var opensearchAllowInvalidCerts = builder.Configuration.GetValue<bool>("OpenSearch:AllowInvalidCertificates", false);
 var logIndexPrefix = builder.Configuration["OpenSearch:IndexPrefix"] ?? "tamma-elsa";
 
@@ -78,7 +80,8 @@ Log.Logger = logConfig.CreateLogger();
 
 builder.Host.UseSerilog();
 
-var brainCell = Tamma.ElsaServer.Endpoints.BrainCellEndpoints.AddBrainCell(builder.Services, builder.Configuration);
+var brainCell = Tamma.ElsaServer.Endpoints.BrainCellEndpoints.AddBrainCell(
+    builder.Services, builder.Configuration, allowRemoteFlowStore: !migrateOnly);
 var desktopCell = brainCell.Enabled && brainCell.Pool == Tamma.ElsaServer.BrainCell.CellPool.Desktop;
 
 // Pool capability policy: Desktop cells run full Elsa (management, runtime, seeder,
@@ -164,10 +167,13 @@ builder.Services.AddElsa(elsa =>
     // AgentActivity — our llm-call workflow is the execution engine.
     elsa.UseAgentPersistence(p =>
         p.UseEntityFrameworkCore(ef => ef.UsePostgreSql(connectionString)));
-    elsa.UseAgents();
+    elsa.UseAgentsCore();
     elsa.UseAgentsApi();
 
-    // Scheduling (timer/cron activities, including durable human-wait expiry timers)
+    // Scheduling (timer/cron activities, including durable human-wait expiry timers).
+    // Kept registered so IActivityRegistry has Delay/Timer descriptors during TAMMA_MIGRATE_ONLY
+    // seeding; in migrate-only mode app.Run() is never called so CreateSchedulesStartupTask and
+    // background timers never start.
     elsa.UseScheduling();
 
     // REST API for workflow CRUD (admin-authenticated; used by Elsa Studio)
@@ -210,7 +216,8 @@ builder.Services.AddElsa(elsa =>
 });
 
 // Every pool: Elsa's own scheduler can end the process on an overdue wait and lose the wait.
-Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler(builder.Services);
+if (!migrateOnly)
+    Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler(builder.Services);
 
 // Story 43-14 (D5) — decorate IWorkflowDispatcher so every dispatched
 // sub-workflow inherits the run correlation (the cycle instance id) from the
@@ -287,13 +294,18 @@ Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler
     }
 }
 
+// Guard Elsa 3.11+ interrupted-start recovery: remove abandoned unstarted BrainCell Pending rows
+// instead of restarting them with Input=null, and preserve Input on transient Pending rows of
+// non-BrainCell DispatchWorkflow child runs whose start is never repeated by a client.
+Tamma.ElsaServer.BrainCell.BrainCellStartRecoveryExtensions.AddBrainCellStartRecovery(builder.Services, builder.Configuration);
+
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
     .TryAddSingleton<TimeProvider>(builder.Services, _ => TimeProvider.System);
 
 // Desktop pool privacy: delete Tamma AI run data (Desktop workflow instances, their bookmarks
 // and execution logs) once a run has been idle for BrainCell:RunRetentionHours (default 46, so
 // with the 30-minute sweep within 47 h), or started more than BrainCell:RunMaxAgeHours (default 166) ago.
-if (Tamma.ElsaServer.BrainCell.DesktopCellRetentionService.AppliesTo(brainCell))
+if (!migrateOnly && Tamma.ElsaServer.BrainCell.DesktopCellRetentionService.AppliesTo(brainCell))
 {
     builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.DesktopCellRetentionMetrics>();
     builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.DesktopCellRetentionService>();
@@ -301,11 +313,11 @@ if (Tamma.ElsaServer.BrainCell.DesktopCellRetentionService.AppliesTo(brainCell))
 
 // Every pool: close runs parked at a client step that no client came back to (run_expired,
 // children ended too) after BrainCell:ParkedRunHours (default 24) with nothing in them updated.
-if (Tamma.ElsaServer.BrainCell.BrainCellParkedRunService.AppliesTo(brainCell))
+if (!migrateOnly && Tamma.ElsaServer.BrainCell.BrainCellParkedRunService.AppliesTo(brainCell))
     builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellParkedRunService>();
 
-// SaaS-only autonomous schedulers and watchdogs — gated OFF in Desktop cells.
-if (cellCapabilities.AllowsAdlWatchdog)
+// SaaS-only autonomous schedulers and watchdogs — gated OFF in Desktop cells and TAMMA_MIGRATE_ONLY.
+if (!migrateOnly && cellCapabilities.AllowsAdlWatchdog)
 {
     builder.Services.AddOptions<Tamma.ElsaServer.Workflows.HourlyAnalyticsRollupSchedulerOptions>()
         .Configure(opts =>
@@ -408,7 +420,7 @@ Tamma.Activities.AgentDispatch.TaskReEntryRegistration.AddTaskLoopReEntry<
 // disabled message at startup. ConnectionStrings:DefaultConnection is
 // the fallback so a single-DB dev composition still wires the bridge,
 // but never on a Brain cell: its database has no control-plane tables.
-if (brainCell.ControlPlaneConnection(builder.Configuration, connectionString) is { } cpConnection)
+if (!migrateOnly && brainCell.ControlPlaneConnection(builder.Configuration, connectionString) is { } cpConnection)
 {
     builder.Services.AddDbContextFactory<Tamma.Data.ControlPlaneDbContext>(opts =>
         opts.UseNpgsql(cpConnection, npgsql =>
@@ -620,7 +632,8 @@ builder.Services.AddNotificationHandler<Tamma.ElsaServer.Handlers.ReconcileBuffe
 // Review of #758 (rounds 2 and 3): a document decision saved before its gate was stored is
 // delivered once the gate is stored; the sweep delivers it again after a restart.
 builder.Services.AddNotificationHandler<Tamma.ElsaServer.Handlers.ReconcileEarlyDocumentDecisionHandler>();
-builder.Services.AddHostedService<Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep>();
+if (!migrateOnly)
+    builder.Services.AddHostedService<Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep>();
 
 // Story 28-5 AC4 — optional pre-drop tenant backup (pg_dump). Disabled
 // by default; the DeleteTenantWorkflow's BackupTenantDatabaseActivity
@@ -683,9 +696,20 @@ if (ScriptedProviderPosture.AssertAllowed(builder.Configuration))
 builder.Services.AddHealthChecks();
 
 // Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)
-builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();
+if (migrateOnly)
+    builder.Services.AddSingleton<Tamma.ElsaServer.WorkflowSeeder>();
+else
+    builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();
 
 var app = builder.Build();
+
+if (migrateOnly)
+{
+    // Run migrations + one synchronous seed pass + read-only sanity check and exit 0
+    // without calling app.Run() (no HTTP listener, no timers, no recovery, no sweeps, no senders).
+    await Tamma.ElsaServer.BrainCell.TammaMigrateOnlyRunner.RunAsync(app.Services, CancellationToken.None);
+    return;
+}
 
 // NB: the DCB-event drain is wired at AddElsa build time via
 // elsa.UseWorkflows(w => w.UseTammaEventPersistence()) above — it must APPEND

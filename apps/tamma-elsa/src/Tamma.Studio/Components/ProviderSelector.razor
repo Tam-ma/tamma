@@ -24,7 +24,7 @@
 </div>
 
 @code {
-    private IEnumerable<string> _selectedProviders = new List<string>();
+    private IReadOnlyCollection<string> _selectedProviders = new List<string>();
 
     /// <summary>
     /// Comma-separated list of selected provider keys.
@@ -70,9 +70,9 @@
         }
     }
 
-    private async Task OnSelectionChanged(IEnumerable<string> selectedValues)
+    private async Task OnSelectionChanged(IReadOnlyCollection<string> selectedValues)
     {
-        _selectedProviders = selectedValues;
+        _selectedProviders = selectedValues ?? Array.Empty<string>();
         var csv = string.Join(",", _selectedProviders);
         await ValueChanged.InvokeAsync(csv);
     }

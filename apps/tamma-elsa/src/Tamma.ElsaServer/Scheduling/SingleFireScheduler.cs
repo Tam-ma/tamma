@@ -1,7 +1,9 @@
 using Elsa.Scheduling;
 using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Tasks;
+using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Exceptions;
+using Elsa.Workflows.Runtime.Messages;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using ITask = Elsa.Scheduling.ITask;
 
@@ -145,7 +147,7 @@ public sealed class SingleFireScheduler(
         catch (Exception ex)
         {
             // Starting a run is not retried: the failed attempt may have left one behind.
-            retry = job.Task is ResumeWorkflowTask;
+            retry = job.Task is ResumeWorkflowTask or SingleFireResumeWorkflowTask;
             // Not the message: it can hold workflow input.
             logger.LogError("Scheduled task {Name} failed ({ErrorType}){Retry}\n{Stack}",
                 job.Name, ex.GetType().Name, retry ? "; it will be tried again" : string.Empty, ex.StackTrace);
@@ -186,9 +188,63 @@ public sealed class SingleFireScheduler(
         => cron.GetNextOccurrence(schedule.CronExpression) is var next && next == default ? null : next;
 }
 
+/// <summary>
+/// Resumes an existing workflow instance like Elsa's <see cref="ResumeWorkflowTask"/>, without
+/// swallowing <see cref="WorkflowInstanceNotFoundException"/> so <see cref="SingleFireScheduler"/>
+/// can stop recurring schedules whose run has been deleted.
+/// </summary>
+public sealed class SingleFireResumeWorkflowTask(ScheduleExistingWorkflowInstanceRequest request) : ITask
+{
+    public async ValueTask ExecuteAsync(TaskExecutionContext context)
+    {
+        var cancellationToken = context.CancellationToken;
+        var workflowRuntime = context.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+        var workflowClient = await workflowRuntime.CreateClientAsync(request.WorkflowInstanceId, cancellationToken);
+        await workflowClient.RunInstanceAsync(new RunWorkflowInstanceRequest
+        {
+            Input = request.Input,
+            Properties = request.Properties,
+            ActivityHandle = request.ActivityHandle,
+            BookmarkId = request.BookmarkId,
+        }, cancellationToken);
+    }
+}
+
+/// <summary>
+/// Schedules workflow tasks on <see cref="IScheduler"/> using <see cref="SingleFireResumeWorkflowTask"/>
+/// for existing-instance resumes so deleted runs propagate <see cref="WorkflowInstanceNotFoundException"/>.
+/// </summary>
+public sealed class SingleFireWorkflowScheduler(IScheduler scheduler) : IWorkflowScheduler
+{
+    public ValueTask ScheduleAtAsync(string taskName, ScheduleNewWorkflowInstanceRequest request, DateTimeOffset at, CancellationToken cancellationToken = default)
+        => scheduler.ScheduleAsync(taskName, new RunWorkflowTask(request), new SpecificInstantSchedule(at), cancellationToken);
+
+    public ValueTask ScheduleAtAsync(string taskName, ScheduleExistingWorkflowInstanceRequest request, DateTimeOffset at, CancellationToken cancellationToken = default)
+        => scheduler.ScheduleAsync(taskName, new SingleFireResumeWorkflowTask(request), new SpecificInstantSchedule(at), cancellationToken);
+
+    public ValueTask ScheduleRecurringAsync(string taskName, ScheduleNewWorkflowInstanceRequest request, DateTimeOffset startAt, TimeSpan interval, CancellationToken cancellationToken = default)
+        => scheduler.ScheduleAsync(taskName, new RunWorkflowTask(request), new RecurringSchedule(startAt, interval), cancellationToken);
+
+    public ValueTask ScheduleRecurringAsync(string taskName, ScheduleExistingWorkflowInstanceRequest request, DateTimeOffset startAt, TimeSpan interval, CancellationToken cancellationToken = default)
+        => scheduler.ScheduleAsync(taskName, new SingleFireResumeWorkflowTask(request), new RecurringSchedule(startAt, interval), cancellationToken);
+
+    public ValueTask ScheduleCronAsync(string taskName, ScheduleNewWorkflowInstanceRequest request, string cronExpression, CancellationToken cancellationToken = default)
+        => scheduler.ScheduleAsync(taskName, new RunWorkflowTask(request), new CronSchedule(cronExpression), cancellationToken);
+
+    public ValueTask ScheduleCronAsync(string taskName, ScheduleExistingWorkflowInstanceRequest request, string cronExpression, CancellationToken cancellationToken = default)
+        => scheduler.ScheduleAsync(taskName, new SingleFireResumeWorkflowTask(request), new CronSchedule(cronExpression), cancellationToken);
+
+    public ValueTask UnscheduleAsync(string taskName, CancellationToken cancellationToken = default)
+        => scheduler.ClearScheduleAsync(taskName, cancellationToken);
+}
+
 public static class SingleFireSchedulerExtensions
 {
-    /// <summary>Replaces Elsa's scheduler. Call after <c>AddElsa</c>.</summary>
+    /// <summary>Replaces Elsa's scheduler and workflow scheduler. Call after <c>AddElsa</c>.</summary>
     public static IServiceCollection AddSingleFireScheduler(this IServiceCollection services)
-        => services.Replace(ServiceDescriptor.Singleton<IScheduler, SingleFireScheduler>());
+    {
+        services.Replace(ServiceDescriptor.Singleton<IScheduler, SingleFireScheduler>());
+        services.Replace(ServiceDescriptor.Scoped<IWorkflowScheduler, SingleFireWorkflowScheduler>());
+        return services;
+    }
 }

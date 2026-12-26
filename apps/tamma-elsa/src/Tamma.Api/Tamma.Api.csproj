@@ -12,7 +12,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.15" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.22" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.0">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -50,7 +50,7 @@
          never a fire-time throw. Cronos 0.11.0 is already in the restore graph
          (it is what Elsa.Scheduling itself parses with); the explicit
          reference declares the dependency. No new download. -->
-    <PackageReference Include="Cronos" Version="0.11.0" />
+    <PackageReference Include="Cronos" Version="0.11.1" />
   </ItemGroup>
 
   <ItemGroup>

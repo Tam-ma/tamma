@@ -2,8 +2,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Elsa.EntityFrameworkCore.Extensions;
-using Elsa.EntityFrameworkCore.Modules.Runtime;
+using Elsa.Persistence.EFCore.Extensions;
+using Elsa.Persistence.EFCore.Modules.Runtime;
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
@@ -828,7 +828,7 @@ public class BrainFlowStoreTests
             var publisher = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionPublisher>();
             var draft = (await publisher.GetDraftAsync(Flow, Elsa.Common.Models.VersionOptions.Latest))!;
             if (ofTheSteps) draft.StringData = draft.StringData!.Replace("repo-hygiene", "git-commit-push");
-            else draft.Variables.Add(new Elsa.Workflows.Memory.Variable<string>("Added", "in Studio")); // The steps and every stamp stay the same.
+            else draft.Variables = [..draft.Variables, new Elsa.Workflows.Memory.Variable<string>("Added", "in Studio")]; // Clone list so the in-memory store does not mutate v1's row.
             (await publisher.PublishAsync(draft)).Succeeded.Should().BeTrue();
         }
         var rows = await RowsAsync();
@@ -1724,6 +1724,122 @@ public class BrainFlowStoreClientTests
         (await RefusedAsync(store)).Should().Be(BrainFlowReasons.Unreachable);
         done.Cancel();
         await serve;
+    }
+
+    [Test]
+    public void CanonicalJsonSeedHash_MatchesPostgresJsonbReordering_Exponents_AndRejectsTampering()
+    {
+        var original = """{"z":1e2,"f":1.5e-2,"negZero":-0.0,"big":1e30,"a":{"d":true,"b":"hello"},"arr":[1.00,{"y":"2","x":"1"}]}""";
+        var pgJsonbFormatted = """{ "a": { "b": "hello", "d": true }, "z": 100, "f": 0.015, "negZero": 0, "big": 1000000000000000000000000000000, "arr": [ 1, { "x": "1", "y": "2" } ] }""";
+        var tampered = """{"z":101,"f":0.015,"negZero":0,"big":1e30,"a":{"d":true,"b":"hello"},"arr":[1,{"y":"2","x":"1"}]}""";
+
+        WorkflowSeeder.ComputeCanonicalJsonSha256(pgJsonbFormatted)
+            .Should().Be(WorkflowSeeder.ComputeCanonicalJsonSha256(original));
+        WorkflowSeeder.ComputeCanonicalJsonSha256(tampered)
+            .Should().NotBe(WorkflowSeeder.ComputeCanonicalJsonSha256(original));
+    }
+
+    [Test]
+    public async Task SameRowWithLegacyHash_AndRowSeededFrom_RejectMissingOrWrongHash_ChangedVariable_AndChangedPropertyWithSameId()
+    {
+        var file = SampleFlowCell.Flow(DesktopTriagePolicy.WorkflowId);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddElsa(e =>
+        {
+            e.UseWorkflowManagement();
+            e.UseWorkflowRuntime();
+            e.AddActivitiesFrom<WaitForDesktopStepActivity>();
+            e.AddActivitiesFrom<DesktopCycleInitActivity>();
+        });
+        await using var sp = services.BuildServiceProvider();
+        await sp.GetRequiredService<Elsa.Workflows.Runtime.IRegistriesPopulator>().PopulateAsync();
+        using var scope = sp.CreateScope();
+        var serializer = scope.ServiceProvider.GetRequiredService<IActivitySerializer>();
+        var workflow = BrainFlowLoader.Load(file, scope.ServiceProvider);
+        var rawStringData = serializer.Serialize(workflow.Root);
+        var legacyRawHash = WorkflowSeeder.ComputeSha256(rawStringData);
+        var canonicalStringDataHash = WorkflowSeeder.ComputeCanonicalJsonSha256(rawStringData);
+        var expectedMetaHash = WorkflowSeeder.ComputeMetadataHash(workflow);
+
+        Elsa.Workflows.Management.Entities.WorkflowDefinition MakeLegacyRow(string id = "row-1")
+        {
+            var props = new Dictionary<string, object>(BrainFlowCatalog.StampsFor(file))
+            {
+                [BrainFlowKeys.SeededRowId] = id,
+                [WorkflowSeeder.SeedHashPropertyKey] = legacyRawHash,
+            };
+            return new Elsa.Workflows.Management.Entities.WorkflowDefinition
+            {
+                Id = id,
+                DefinitionId = file.FlowId,
+                Version = 1,
+                IsPublished = true,
+                IsLatest = true,
+                Name = workflow.WorkflowMetadata.Name ?? file.FlowId,
+                Description = workflow.WorkflowMetadata.Description,
+                Variables = workflow.Variables.ToList(),
+                Inputs = workflow.Inputs.ToList(),
+                Outputs = workflow.Outputs.ToList(),
+                Outcomes = workflow.Outcomes.ToList(),
+                Options = workflow.Options,
+                // Simulate PostgreSQL jsonb whitespace + key reordering on StringData
+                StringData = "  " + rawStringData + "\n",
+                CustomProperties = props,
+            };
+        }
+
+        // Valid legacy 3.5.3 row matches
+        var validLegacy = MakeLegacyRow();
+        WorkflowSeeder.SameRowWithLegacyHash([validLegacy], file, legacyRawHash, canonicalStringDataHash, expectedMetaHash)
+            .Should().BeSameAs(validLegacy);
+
+        // Missing old hash -> rejected
+        var missingHash = MakeLegacyRow();
+        missingHash.CustomProperties.Remove(WorkflowSeeder.SeedHashPropertyKey);
+        WorkflowSeeder.SameRowWithLegacyHash([missingHash], file, legacyRawHash, canonicalStringDataHash, expectedMetaHash)
+            .Should().BeNull("missing old hash must be rejected");
+
+        // Wrong old hash -> rejected
+        var wrongHash = MakeLegacyRow();
+        wrongHash.CustomProperties[WorkflowSeeder.SeedHashPropertyKey] = new string('0', 64);
+        WorkflowSeeder.SameRowWithLegacyHash([wrongHash], file, legacyRawHash, canonicalStringDataHash, expectedMetaHash)
+            .Should().BeNull("wrong old hash must be rejected");
+
+        // Missing/wrong file hash or row identity -> rejected
+        var wrongFileSha = MakeLegacyRow();
+        wrongFileSha.CustomProperties[BrainFlowKeys.FileSha256] = new string('f', 64);
+        WorkflowSeeder.SameRowWithLegacyHash([wrongFileSha], file, legacyRawHash, canonicalStringDataHash, expectedMetaHash)
+            .Should().BeNull();
+        var wrongRowId = MakeLegacyRow();
+        wrongRowId.CustomProperties[BrainFlowKeys.SeededRowId] = "other-id";
+        WorkflowSeeder.SameRowWithLegacyHash([wrongRowId], file, legacyRawHash, canonicalStringDataHash, expectedMetaHash)
+            .Should().BeNull();
+
+        // Changed variable on a row with the SAME id -> rejected by BOTH SameRowWithLegacyHash and RowSeededFrom
+        var changedVarLegacy = MakeLegacyRow();
+        changedVarLegacy.Variables.Add(new Elsa.Workflows.Memory.Variable { Id = "tampered", Name = "tampered", Value = "evil" });
+        WorkflowSeeder.SameRowWithLegacyHash([changedVarLegacy], file, legacyRawHash, canonicalStringDataHash, expectedMetaHash)
+            .Should().BeNull("a changed variable on the same row id must fail legacy match");
+
+        var seededRow = MakeLegacyRow();
+        seededRow.CustomProperties[WorkflowSeeder.SeedHashPropertyKey] = WorkflowSeeder.ComputeRowSeedHash(seededRow);
+        WorkflowSeeder.RowSeededFrom([seededRow], file).Should().BeSameAs(seededRow);
+        seededRow.Variables.Add(new Elsa.Workflows.Memory.Variable { Id = "tampered", Name = "tampered", Value = "evil" });
+        WorkflowSeeder.RowSeededFrom([seededRow], file)
+            .Should().BeNull("a changed variable on the same row id must fail RowSeededFrom");
+
+        // Changed custom property (e.g. injected Flowchart:ExecutionMode) on the SAME id -> rejected by BOTH
+        var changedPropLegacy = MakeLegacyRow();
+        changedPropLegacy.CustomProperties[BrainFlowKeys.FlowchartExecutionMode] = "TokenBased";
+        WorkflowSeeder.SameRowWithLegacyHash([changedPropLegacy], file, legacyRawHash, canonicalStringDataHash, expectedMetaHash)
+            .Should().BeNull("an unexpected Flowchart:ExecutionMode on the same row id must fail legacy match");
+
+        var changedPropSeeded = MakeLegacyRow();
+        changedPropSeeded.CustomProperties[WorkflowSeeder.SeedHashPropertyKey] = WorkflowSeeder.ComputeRowSeedHash(changedPropSeeded);
+        changedPropSeeded.CustomProperties[BrainFlowKeys.FlowchartExecutionMode] = "TokenBased";
+        WorkflowSeeder.RowSeededFrom([changedPropSeeded], file)
+            .Should().BeNull("an unexpected Flowchart:ExecutionMode on the same row id must fail RowSeededFrom");
     }
 
     private static int FreePort()

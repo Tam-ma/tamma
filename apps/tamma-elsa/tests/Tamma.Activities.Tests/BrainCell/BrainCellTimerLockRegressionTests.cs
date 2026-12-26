@@ -161,7 +161,10 @@ public class BrainCellTimerLockRegressionTests
         }, CancellationToken.None)).Value!;
 
         var instanceLockKey = WorkflowInstanceLock.KeyForInstance(started.ElsaInstanceId);
-        provider.CountFor(instanceLockKey).Should().Be(0);
+        // In Elsa 3.11+, StartAsync acquires workflow-instance:{id} around CreateAndRunInstanceAsync
+        // to protect the pre-activity Pending row from concurrent restarter/peer access, and releases it.
+        provider.CountFor(instanceLockKey).Should().Be(1, "StartAsync acquires the instance lock once in Elsa 3.11+");
+        provider.ActiveFor(instanceLockKey).Should().Be(0, "StartAsync must release the instance lock before returning");
 
         // NextStepAsync acquires workflow-instance:{id}, runs the workflow on the unwrapped
         // runtime, and schedules Elsa's DelayFor System.Timers.Timer in-flow.
@@ -176,7 +179,8 @@ public class BrainCellTimerLockRegressionTests
             Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
         }, CancellationToken.None)).Value!;
         paused.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
-        provider.CountFor(instanceLockKey).Should().Be(1, "NextStepAsync acquired the instance lock once");
+        provider.CountFor(instanceLockKey).Should().Be(2, "NextStepAsync acquired the instance lock once after StartAsync");
+        provider.ActiveFor(instanceLockKey).Should().Be(0, "NextStepAsync must release the instance lock before returning");
 
         // Wait for Elsa's real DelayFor timer to fire autonomously via ResumeWorkflowTask.
         var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
@@ -193,8 +197,9 @@ public class BrainCellTimerLockRegressionTests
 
         state.Should().NotBeNull();
         state!.Status.Should().Be(WorkflowStatus.Finished);
-        provider.CountFor(instanceLockKey).Should().BeGreaterThanOrEqualTo(2,
+        provider.CountFor(instanceLockKey).Should().BeGreaterThanOrEqualTo(3,
             "N5: Elsa's real DelayFor timer scheduled inside locked NextStepAsync must acquire workflow-instance:{id} when it fires");
+        provider.ActiveFor(instanceLockKey).Should().Be(0, "timer firing must release the instance lock");
     }
 
     [Test]
@@ -260,42 +265,57 @@ public class BrainCellTimerLockRegressionTests
     {
         public int Acquired;
         private readonly ConcurrentDictionary<string, int> _byKey = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, int> _activeByKey = new(StringComparer.Ordinal);
         public int CountFor(string key) => _byKey.TryGetValue(key, out var c) ? c : 0;
+        public int ActiveFor(string key) => _activeByKey.TryGetValue(key, out var c) ? c : 0;
 
         public IDistributedLock CreateLock(string name) => new L(this, name);
 
-        private void Record(string name)
+        private void RecordAcquire(string name)
         {
             Interlocked.Increment(ref Acquired);
             _byKey.AddOrUpdate(name, 1, (_, c) => c + 1);
+            _activeByKey.AddOrUpdate(name, 1, (_, c) => c + 1);
         }
+
+        private void RecordRelease(string name)
+            => _activeByKey.AddOrUpdate(name, 0, (_, c) => c - 1);
 
         private sealed class L(CountingProvider p, string name) : IDistributedLock
         {
             public string Name => name;
             public IDistributedSynchronizationHandle Acquire(TimeSpan? timeout = null, CancellationToken ct = default)
             {
-                p.Record(name);
-                return new H();
+                p.RecordAcquire(name);
+                return new H(p, name);
             }
             public ValueTask<IDistributedSynchronizationHandle> AcquireAsync(TimeSpan? timeout = null, CancellationToken ct = default)
             {
-                p.Record(name);
-                return ValueTask.FromResult<IDistributedSynchronizationHandle>(new H());
+                p.RecordAcquire(name);
+                return ValueTask.FromResult<IDistributedSynchronizationHandle>(new H(p, name));
             }
             public IDistributedSynchronizationHandle? TryAcquire(TimeSpan timeout = default, CancellationToken ct = default) => Acquire();
             public ValueTask<IDistributedSynchronizationHandle?> TryAcquireAsync(TimeSpan timeout = default, CancellationToken ct = default)
             {
-                p.Record(name);
-                return ValueTask.FromResult<IDistributedSynchronizationHandle?>(new H());
+                p.RecordAcquire(name);
+                return ValueTask.FromResult<IDistributedSynchronizationHandle?>(new H(p, name));
             }
         }
 
-        private sealed class H : IDistributedSynchronizationHandle
+        private sealed class H(CountingProvider p, string name) : IDistributedSynchronizationHandle
         {
+            private int _released;
             public CancellationToken HandleLostToken => CancellationToken.None;
-            public void Dispose() { }
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _released, 1) == 0)
+                    p.RecordRelease(name);
+            }
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
         }
     }
 
@@ -379,6 +399,7 @@ public class BrainCellTimerLockRegressionTests
             public Task<WorkflowState> ExportStateAsync(CancellationToken ct = default) => throw new NotImplementedException();
             public Task<bool> InstanceExistsAsync(CancellationToken ct = default) => Task.FromResult(true);
             public Task ImportStateAsync(WorkflowState workflowState, CancellationToken ct = default) => Task.CompletedTask;
+            public Task<bool> DeleteAsync(CancellationToken ct = default) => Task.FromResult(true);
         }
     }
 #pragma warning restore CS0618

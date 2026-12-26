@@ -93,7 +93,10 @@ public sealed class BrainCellAuthFilter : IEndpointFilter
 public static class BrainCellEndpoints
 {
     /// <summary>Registers the cell services. Throws when enabled but misconfigured (fail closed).</summary>
-    public static BrainCellOptions AddBrainCell(this IServiceCollection services, IConfiguration configuration)
+    public static BrainCellOptions AddBrainCell(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        bool allowRemoteFlowStore = true)
     {
         var options = BrainCellOptions.FromConfiguration(configuration);
         services.AddSingleton(options);
@@ -103,7 +106,7 @@ public static class BrainCellEndpoints
         services.AddScoped<BrainCellAuthFilter>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddScoped<BrainCellSeatEraser>();
-        if (options.Enabled) services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration));
+        if (options.Enabled) services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration), allowRemoteFlowStore);
         else services.AddBrainFlowState(new BrainFlowStoreOptions());
         return options;
     }
@@ -113,10 +116,14 @@ public static class BrainCellEndpoints
         => services.AddSingleton(flows).AddSingleton<BrainFlowStoreState>().AddSingleton<BrainPrompts>();
 
     /// <summary>Registers the flow store reader. WorkflowSeeder drives it.</summary>
-    public static IServiceCollection AddBrainFlowStore(this IServiceCollection services, BrainFlowStoreOptions flows)
+    public static IServiceCollection AddBrainFlowStore(
+        this IServiceCollection services,
+        BrainFlowStoreOptions flows,
+        bool allowRemoteFlowStore = true)
     {
         services.AddBrainFlowState(flows);
-        if (flows.Missing.Count == 0) services.TryAddSingleton<IBrainFlowObjectStore>(_ => new RelayBrainFlowObjectStore(flows));
+        if (allowRemoteFlowStore && flows.Missing.Count == 0)
+            services.TryAddSingleton<IBrainFlowObjectStore>(_ => new RelayBrainFlowObjectStore(flows));
         services.AddSingleton<BrainFlowStoreReader>();
         return services;
     }
@@ -156,7 +163,11 @@ public static class BrainCellEndpoints
     /// 503 with a <c>reason</c> until the definitions are seeded and the cell has a flow set.
     /// <c>flows.seq</c> is the number of the set it runs.
     /// </summary>
-    public static IResult Health(BrainCellOptions options, BrainFlowStoreState flows, Tamma.ElsaServer.WorkflowSeedReadiness seeding)
+    public static IResult Health(
+        BrainCellOptions options,
+        BrainFlowStoreState flows,
+        Tamma.ElsaServer.WorkflowSeedReadiness seeding,
+        BrainCellAmbiguousRunTracker? ambiguousRuns = null)
     {
         var reason = seeding.IsReady ? flows.Unavailable : seeding.HasFailed ? "seeding_failed" : "seeding";
         var body = new Dictionary<string, object?>
@@ -167,6 +178,7 @@ public static class BrainCellEndpoints
             ["pack_version"] = options.PackVersion,
             ["protocol_version"] = BrainCellWire.ProtocolVersion,
             ["flows"] = BrainReleaseManifest.StoreOf(flows),
+            ["ambiguous_runs"] = ambiguousRuns?.Count ?? 0,
         };
         if (reason is not null) body["reason"] = reason;
         return Results.Json(body, statusCode: reason is null ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);

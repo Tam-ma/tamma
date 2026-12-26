@@ -63,7 +63,10 @@ public class ClaimDebtSweepActivity : TammaOutcomeActivity
             {
                 DefinitionId = TechDebtTriage.SweepDefinitionId,
                 WorkflowStatus = WorkflowStatus.Running,
-                Name = MarkingRunHold.SweepName(tenant, repository),
+                // Use Names (exact match / List.Contains) rather than Name (ToLower().Contains),
+                // because Elsa 3.11+ persists the just-started Pending row with Name == null before
+                // this activity runs, and MemoryWorkflowInstanceStore throws NRE on x.Name!.ToLower().
+                Names = new List<string> { MarkingRunHold.SweepName(tenant, repository) },
             }, context.CancellationToken);
             var now = DateTimeOffset.UtcNow;
             var mine = others.Where(o => o.Id != wec.Id

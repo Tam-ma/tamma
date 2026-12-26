@@ -13,13 +13,13 @@
 
   <ItemGroup>
     <!-- ELSA Studio packages — ALL must match server version 3.5.3 exactly -->
-    <PackageReference Include="Elsa.Studio" Version="3.5.3" />
-    <PackageReference Include="Elsa.Studio.Core.BlazorWasm" Version="3.5.3" />
-    <PackageReference Include="Elsa.Studio.Shell" Version="3.5.3" />
-    <PackageReference Include="Elsa.Studio.Workflows" Version="3.5.3" />
-    <PackageReference Include="Elsa.Studio.Workflows.Designer" Version="3.5.3" />
-    <PackageReference Include="Elsa.Studio.Dashboard" Version="3.5.3" />
-    <PackageReference Include="Elsa.Studio.Login.BlazorWasm" Version="3.5.3" />
+    <PackageReference Include="Elsa.Studio" Version="3.11.3" />
+    <PackageReference Include="Elsa.Studio.Core.BlazorWasm" Version="3.11.3" />
+    <PackageReference Include="Elsa.Studio.Shell" Version="3.11.3" />
+    <PackageReference Include="Elsa.Studio.Workflows" Version="3.11.3" />
+    <PackageReference Include="Elsa.Studio.Workflows.Designer" Version="3.11.3" />
+    <PackageReference Include="Elsa.Studio.Dashboard" Version="3.11.3" />
+    <PackageReference Include="Elsa.Studio.Login.BlazorWasm" Version="3.11.3" />
 
     <!-- Blazor WASM runtime -->
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="8.0.34" />
