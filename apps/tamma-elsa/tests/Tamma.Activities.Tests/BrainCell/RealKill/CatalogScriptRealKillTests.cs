@@ -1572,7 +1572,7 @@ public class CatalogScriptRealKillTests
 
     [Test]
     [Category("RealKillNestedScriptsB")]
-    public async Task Script13_LateAnswerToCancelledRunAndRepeatAnswerToAnsweredQuestion_BothRefused()
+    public async Task Script13_LateAnswerToCancelledRunReturnsEndedStateAndRepeatAnswerIsRefused()
     {
         await using var db = await _harness.CreateTestDbAsync("sc13_late");
         var key = RealCellServerProcess.CreateTestCellKey();
@@ -1628,12 +1628,14 @@ public class CatalogScriptRealKillTests
             new[] { "get_prompt", "work", "work_on", "save_usage" }, Array.Empty<string>(),
             expectedResumes: new[] { (waitA.WaitId, "answer", AnsweredBy.User) });
 
-        // Part B: Late answer to a cancelled run is refused and moves nothing.
+        // Part B: Late answer to a cancelled run returns 200 with the terminal halt/cancelled state
+        // (with the done: token) and changes nothing; late fan-in reports return 409.
         const string runIdB = "rk-sc13-cancelled";
         var (handlesB, turnAtWaitB, waitB) = await DriveToLevel3QuestionAsync(client, runIdB, "t-sc13-b", tracker);
         var mainIdB = handlesB.MainWaitingPart.ElsaInstanceId;
         var partIdB = handlesB.PartWaitingTurn.ElsaInstanceId;
         var turnIdB = turnAtWaitB.ElsaInstanceId;
+        var treeB = new[] { mainIdB, partIdB, turnIdB };
 
         var cancelB = await MustOk(client.CancelAsync(new InternalCellCancelRequest
         {
@@ -1643,10 +1645,53 @@ public class CatalogScriptRealKillTests
         cancelB.Decision.Should().BeOfType<InternalCellDecision.Halt>()
             .Which.Reason.Code.Should().Be(HaltCode.Cancelled);
 
-        var lateAnswer = await client.RespondAsync(
-            RespondReq(ScriptCaller, runIdB, turnAtWaitB, waitB.WaitId, "answer", AnsweredBy.User, answer: null));
-        lateAnswer.StatusCode.Should().Be(409);
-        lateAnswer.ErrorCode.Should().BeOneOf("instance_finished", "not_awaiting_human");
+        // Capture full state before any late call so we prove strictly that nothing moves.
+        var beforeSnaps = new Dictionary<string, PostgresKillHarness.InstanceRowSnapshot>(StringComparer.Ordinal);
+        var beforeClaims = new Dictionary<string, (long? Generation, string? ClaimedBookmarkId, bool HasClaimedInput)>(StringComparer.Ordinal);
+        var beforeEvents = new Dictionary<string, List<RunEventDto>>(StringComparer.Ordinal);
+        foreach (var id in treeB)
+        {
+            var snap = await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, id);
+            snap.Should().NotBeNull();
+            snap!.Status.Should().Be("Finished");
+            snap.SubStatus.Should().Be("Cancelled");
+            snap.Directive!.Kind.Should().Be(DesktopDirectiveKinds.Halt);
+            snap.Directive.ReasonCode.Should().Be("cancelled");
+            beforeSnaps[id] = snap;
+
+            (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, id)).Should().BeEmpty();
+            var claim = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, id);
+            claim.HasClaimedInput.Should().BeFalse();
+            beforeClaims[id] = claim;
+
+            var evs = await client.EventsAsync(new InternalCellEventsRequest
+            {
+                RunId = runIdB,
+                Caller = ScriptCaller,
+                ElsaInstanceId = id,
+            });
+            evs.Ok.Should().BeTrue(evs.SafeSummary);
+            evs.Value!.Events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.Resumed);
+            beforeEvents[id] = evs.Value.Events;
+        }
+
+        var expectedDoneToken = $"done:{turnIdB}";
+        var lateAnswer1 = await MustOk(client.RespondAsync(
+            RespondReq(ScriptCaller, runIdB, turnAtWaitB, waitB.WaitId, "answer", AnsweredBy.User, answer: null)));
+        lateAnswer1.ElsaInstanceId.Should().Be(turnIdB);
+        lateAnswer1.BookmarkToken.Should().Be(expectedDoneToken);
+        var lateHalt1 = lateAnswer1.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason;
+        lateHalt1.Code.Should().Be(HaltCode.Cancelled);
+
+        var lateAnswer2 = await MustOk(client.RespondAsync(
+            RespondReq(ScriptCaller, runIdB, turnAtWaitB, waitB.WaitId, "answer", AnsweredBy.User, answer: null)));
+        lateAnswer2.ElsaInstanceId.Should().Be(turnIdB);
+        lateAnswer2.BookmarkToken.Should().Be(expectedDoneToken);
+        lateAnswer2.WorkflowVersion.Should().Be(lateAnswer1.WorkflowVersion);
+        lateAnswer2.PackVersion.Should().Be(lateAnswer1.PackVersion);
+        var lateHalt2 = lateAnswer2.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason;
+        lateHalt2.Code.Should().Be(HaltCode.Cancelled);
+        lateHalt2.Message.Should().Be(lateHalt1.Message);
 
         var lateFanInPart = await client.NextStepAsync(NextReq(
             ScriptCaller, runIdB, handlesB.PartWaitingTurn, "draft_turn", PassReceipt(BrainRole.Orchestrator),
@@ -1660,20 +1705,28 @@ public class CatalogScriptRealKillTests
         lateFanInMain.StatusCode.Should().Be(409);
         lateFanInMain.ErrorCode.Should().BeOneOf("instance_finished", "stale_bookmark");
 
-        foreach (var id in new[] { mainIdB, partIdB, turnIdB })
+        foreach (var id in treeB)
         {
-            var snap = await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, id);
-            snap!.Status.Should().Be("Finished");
-            snap.SubStatus.Should().Be("Cancelled");
+            var snapAfter = await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, id);
+            snapAfter.Should().BeEquivalentTo(beforeSnaps[id], "cancelled instance state must not change after late calls");
+
             (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, id)).Should().BeEmpty();
-            var evs = await client.EventsAsync(new InternalCellEventsRequest
+            (await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, id))
+                .Should().Be(beforeClaims[id], "claim row must not change after late calls");
+            (await PostgresKillHarness.ClaimInputContainsAsync(db.ConnectionString, id, "answer"))
+                .Should().BeFalse("late answer must not be stored in claims");
+
+            var evsAfter = await client.EventsAsync(new InternalCellEventsRequest
             {
                 RunId = runIdB,
                 Caller = ScriptCaller,
                 ElsaInstanceId = id,
             });
-            evs.Ok.Should().BeTrue(evs.SafeSummary);
-            evs.Value!.Events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.Resumed);
+            evsAfter.Ok.Should().BeTrue(evsAfter.SafeSummary);
+            evsAfter.Value!.Events.Should().HaveCount(beforeEvents[id].Count);
+            evsAfter.Value.Events.Should().BeEquivalentTo(beforeEvents[id], opt => opt.WithStrictOrdering());
+            evsAfter.Value.Events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.Resumed);
+            evsAfter.Value.Events.Should().NotContain(e => e.Choice != null);
         }
     }
 
