@@ -3,6 +3,7 @@ using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Mappers;
 using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Filters;
 using Medallion.Threading;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,62 +16,128 @@ namespace Tamma.ElsaServer.BrainCell;
 /// Persists the initial <see cref="WorkflowSubStatus.Pending"/> row before the first activity runs
 /// (Elsa 3.11+ <see cref="IWorkflowStartPersistence"/>).
 ///
-/// <para>For BrainCell runs (root or child), keeps Elsa's default behaviour (does not persist
-/// undeclared inputs): an interrupted start is cleaned up by <see cref="BrainCellWorkflowRestarter"/>
-/// or replaced by the caller's retry under the run's lock, so an un-retried start never turns into
-/// a phantom active run.</para>
+/// <para>For BrainCell runs (root or child), stamps <see cref="InitialStartSnapshotPropertyKey"/>
+/// on the cloned transient <c>Pending</c> snapshot ONLY (never mutating <c>context.Properties</c>),
+/// and does not persist undeclared inputs. As soon as any real commit occurs, that marker vanishes
+/// automatically; combined with zero execution progress, it proves a <c>Pending</c> row is the
+/// untouched initial snapshot written before any activity ran.</para>
 ///
 /// <para>For non-BrainCell child workflows (for example <c>DispatchWorkflow</c> children whose
-/// start is never repeated by an external client), copies <see cref="WorkflowExecutionContext.Input"/>
-/// onto the transient <c>Pending</c> snapshot only (never mutating <c>context.Properties</c>). If
-/// the process is killed before the child's first commit, Elsa's
-/// <c>RestartInterruptedWorkflowsTask</c> restarts the child with its real inputs via
-/// <c>WorkflowStateExtractor.ApplyAsync</c>. On any normal commit, Elsa overwrites
-/// <c>WorkflowState.Input</c> with its regular persistable subset, so nothing extra is kept.</para>
+/// start is never repeated by an external client), copies ONLY inputs whose names appear in the
+/// explicit non-secret allowlist <see cref="DefaultAllowedChildRecoveryInputs"/> onto the transient
+/// <c>Pending</c> snapshot. Arbitrary or undeclared inputs (including any secrets/tokens) are never
+/// written to <c>WorkflowState.Input</c>, WAL, or backups. On any normal commit, Elsa overwrites
+/// <c>WorkflowState.Input</c> with its standard persistable subset.</para>
 /// </summary>
-public sealed class TammaWorkflowStartPersistence(
-    IWorkflowInstanceStore instanceStore,
-    IWorkflowStateExtractor stateExtractor,
-    WorkflowStateMapper stateMapper) : IWorkflowStartPersistence
+public sealed class TammaWorkflowStartPersistence : IWorkflowStartPersistence
 {
+    /// <summary>
+    /// Marker stamped ONLY onto the initial <c>Pending</c> snapshot of a BrainCell run (never on
+    /// <see cref="WorkflowExecutionContext.Properties"/>), proving no activity commit has occurred yet.
+    /// </summary>
+    public const string InitialStartSnapshotPropertyKey = "Tamma:BrainCell:InitialStartSnapshot";
+
+    /// <summary>
+    /// Fixed allowlist of non-secret input names that non-BrainCell child workflows (e.g.
+    /// <c>DispatchWorkflow</c> children) need on recovery if killed before their first commit.
+    /// Undeclared keys and secrets/tokens/credentials are never copied.
+    /// </summary>
+    public static readonly IReadOnlySet<string> DefaultAllowedChildRecoveryInputs = new HashSet<string>(StringComparer.Ordinal)
+    {
+        // Elsa parent linkage
+        "ParentInstanceId",
+        // Scoping & routing identifiers (non-secret)
+        "tenantId", "repository", "Repository", "repositoryUrl", "RepositoryUrl",
+        "issueId", "issueNumber", "issueTitle", "storyId", "StoryId",
+        "sessionId", "SessionId", "correlationId", "incidentId", "juniorId", "JuniorId",
+        "branchName", "BranchName", "Branch", "baseBranch", "BaseBranch",
+        "prNumber", "prUrl", "mergeSha", "expectedHeadSha", "reviewedSha", "regressionCommitSha",
+        "releaseTag", "lastTag", "environment",
+        "documentType", "documentTypeKey", "documentRepository",
+        "parentDocumentId", "findingsDocumentId", "tasksDocumentId",
+        "priorDiagnosisDocumentId", "supersedesDocumentId", "deliveryWorkflowDefinitionId",
+        // Typed non-secret controls, roles, labels, and flags
+        "role", "agentRole", "reviewerRole", "producerRole",
+        "action", "producerAction", "mode", "debugContextMode",
+        "conflictStrategy", "workItemType", "skillLevel", "SkillLevel", "Purpose",
+        "avoidProvider", "authorModel", "feedbackVariableName", "audience",
+        "ruleBump", "topic", "version",
+        "maxRetries", "MaxContextSize", "round", "revisionNumber",
+        "taskIndex", "questionCount", "decisionExpiryMinutes", "ambiguityScore",
+        "enableTools", "producerEnableTools", "draft",
+        "closeIssue", "closeAssociatedIssue", "callerRetestsSync",
+        "skipContextGathering", "skipRelease", "canRevise", "reTest", "requestAnswers",
+        "requireDevApproval", "requireStagingApproval", "requireProdApproval",
+        "addLabels", "removeLabels", "labels", "message",
+    };
+
+    private readonly IWorkflowInstanceStore _instanceStore;
+    private readonly IWorkflowStateExtractor _stateExtractor;
+    private readonly WorkflowStateMapper _stateMapper;
+    private readonly IReadOnlySet<string> _allowedChildRecoveryInputs;
+
+    [ActivatorUtilitiesConstructor]
+    public TammaWorkflowStartPersistence(
+        IWorkflowInstanceStore instanceStore,
+        IWorkflowStateExtractor stateExtractor,
+        WorkflowStateMapper stateMapper)
+        : this(instanceStore, stateExtractor, stateMapper, DefaultAllowedChildRecoveryInputs)
+    {
+    }
+
+    internal TammaWorkflowStartPersistence(
+        IWorkflowInstanceStore instanceStore,
+        IWorkflowStateExtractor stateExtractor,
+        WorkflowStateMapper stateMapper,
+        IReadOnlySet<string> allowedChildRecoveryInputs)
+    {
+        _instanceStore = instanceStore;
+        _stateExtractor = stateExtractor;
+        _stateMapper = stateMapper;
+        _allowedChildRecoveryInputs = allowedChildRecoveryInputs;
+    }
+
     public async Task CreateAsync(WorkflowExecutionContext context, CancellationToken cancellationToken)
     {
-        var initialState = stateExtractor.Extract(context);
+        var initialState = _stateExtractor.Extract(context);
         initialState.IsExecuting = true;
 
-        if (!string.IsNullOrEmpty(context.ParentWorkflowInstanceId)
-            && !ElsaBrainCellBridgeService.IsBrainRunProperties(context.Properties)
-            && context.Input.Count > 0)
+        if (ElsaBrainCellBridgeService.IsBrainRunProperties(context.Properties))
+        {
+            // Clone Properties so context.Properties is untouched and the marker disappears on first commit.
+            initialState.Properties = new Dictionary<string, object>(initialState.Properties)
+            {
+                [InitialStartSnapshotPropertyKey] = "true",
+            };
+        }
+        else if (!string.IsNullOrEmpty(context.ParentWorkflowInstanceId) && context.Input.Count > 0)
         {
             var input = new Dictionary<string, object>(initialState.Input);
             foreach (var (key, value) in context.Input)
-                input.TryAdd(key, value);
+            {
+                if (_allowedChildRecoveryInputs.Contains(key))
+                    input.TryAdd(key, value);
+            }
             initialState.Input = input;
         }
 
-        var instance = stateMapper.Map(initialState)!;
-        await instanceStore.AddAsync(instance, cancellationToken).ConfigureAwait(false);
+        var instance = _stateMapper.Map(initialState)!;
+        await _instanceStore.AddAsync(instance, cancellationToken).ConfigureAwait(false);
     }
 }
 
 /// <summary>
 /// Decorates Elsa's <see cref="IWorkflowRestarter"/> so <c>RestartInterruptedWorkflowsTask</c>
-/// never restarts an unstarted BrainCell instance (<c>Running/Pending</c> with no directive) with
-/// <c>Input = null</c>.
-///
-/// <para>Instead, under the shared per-instance lock <c>workflow-instance:{id}</c>, any abandoned
-/// unstarted BrainCell instance is deleted cleanly via <see cref="IWorkflowInstanceManager.BulkDeleteAsync"/>:
-/// a retrying client creates a fresh run with its real input, a concurrent retry is serialized by
-/// the same lock, and a never-retried start does not linger as an active or counted run.</para>
-///
-/// <para>All other executing instances (including non-BrainCell <c>DispatchWorkflow</c> children,
-/// whose start inputs were preserved by <see cref="TammaWorkflowStartPersistence"/>) are forwarded
-/// to the inner restarter after releasing the lock.</para>
+/// and <c>InterruptedRecoveryScanner</c> never restart an unstarted BrainCell initial snapshot
+/// with <c>Input = null</c>, while passing all genuinely interrupted runs (including
+/// <see cref="WorkflowSubStatus.Interrupted"/> with <c>IsExecuting == false</c> from an orderly
+/// shutdown drain deadline breach) straight through to the inner restarter.
 /// </summary>
 public sealed class BrainCellWorkflowRestarter(
     IWorkflowRestarter inner,
     IWorkflowInstanceStore instances,
     IWorkflowInstanceManager instanceManager,
+    IBookmarkStore bookmarks,
     IDistributedLockProvider? distributedLocks,
     BrainCellInstanceLocks? localLocks,
     TimeSpan lockTimeout,
@@ -90,20 +157,51 @@ public sealed class BrainCellWorkflowRestarter(
                     new WorkflowInstanceFilter { Id = workflowInstanceId },
                     cancellationToken).ConfigureAwait(false);
 
-                // Already deleted, finished, or cleanly suspended while waiting for the lock.
-                if (instance is null || instance.Status != WorkflowStatus.Running || !instance.IsExecuting)
+                // Already deleted or finished while waiting for the lock.
+                if (instance is null || instance.Status != WorkflowStatus.Running)
                     return true;
 
-                if (!ElsaBrainCellBridgeService.IsUnstartedBrainRun(instance))
-                    return false;
+                // Cleanly suspended while waiting on the lock (neither Interrupted nor Executing):
+                // do not forward, because dispatching without a bookmark would re-schedule from start.
+                if (instance.SubStatus == WorkflowSubStatus.Suspended && !instance.IsExecuting)
+                    return true;
 
-                logger?.LogInformation(
-                    "Removing abandoned unstarted brain run {WorkflowInstanceId} (Pending without directive) instead of restarting without input.",
-                    workflowInstanceId);
-                await instanceManager.BulkDeleteAsync(
-                    new WorkflowInstanceFilter { Id = workflowInstanceId },
-                    cancellationToken).ConfigureAwait(false);
-                return true;
+                // Handle BrainCell Pending instances exclusively: delete ONLY when demonstrably the
+                // untouched initial snapshot before any work and with zero stored bookmarks; in doubt,
+                // keep the row untouched and log an error rather than deleting or restarting with null input.
+                if (instance.SubStatus == WorkflowSubStatus.Pending
+                    && ElsaBrainCellBridgeService.IsBrainRunProperties(instance.WorkflowState?.Properties))
+                {
+                    if (ElsaBrainCellBridgeService.IsProvenUnstartedFirstSnapshot(instance))
+                    {
+                        var storedBookmarks = await bookmarks.FindManyAsync(
+                            new BookmarkFilter { WorkflowInstanceId = workflowInstanceId },
+                            cancellationToken).ConfigureAwait(false);
+                        if (!storedBookmarks.Any())
+                        {
+                            logger?.LogInformation(
+                                "Removing abandoned unstarted brain run {WorkflowInstanceId} (Pending initial snapshot before any work) instead of restarting without input.",
+                                workflowInstanceId);
+                            await instanceManager.BulkDeleteAsync(
+                                new WorkflowInstanceFilter { Id = workflowInstanceId },
+                                cancellationToken).ConfigureAwait(false);
+                            return true;
+                        }
+                    }
+
+                    logger?.LogError(
+                        "Keeping ambiguous Pending brain run {WorkflowInstanceId} (IsExecuting={IsExecuting}, LogSeq={LogSeq}, Contexts={Contexts}): cannot prove no work ran; refusing to delete or restart without input.",
+                        workflowInstanceId,
+                        instance.IsExecuting,
+                        instance.WorkflowState?.ExecutionLogSequence ?? -1,
+                        instance.WorkflowState?.ActivityExecutionContexts.Count ?? -1);
+                    return true;
+                }
+
+                // Every other Running instance — including SubStatus == Interrupted (IsExecuting == false)
+                // from an orderly drain deadline breach, Executing crashes, and non-BrainCell Pending child
+                // runs — is passed on to the inner restarter after releasing this lock.
+                return false;
             }).ConfigureAwait(false);
 
         if (!handled)
@@ -152,6 +250,7 @@ public static class BrainCellStartRecoveryExtensions
                         inner,
                         sp.GetRequiredService<IWorkflowInstanceStore>(),
                         sp.GetRequiredService<IWorkflowInstanceManager>(),
+                        sp.GetRequiredService<IBookmarkStore>(),
                         sp.GetService<IDistributedLockProvider>(),
                         sp.GetService<BrainCellInstanceLocks>(),
                         lockTimeout,

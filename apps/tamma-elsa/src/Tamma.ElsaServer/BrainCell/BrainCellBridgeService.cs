@@ -453,21 +453,38 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     || !string.Equals(PropString(existing.WorkflowState, PropSeat), request.Caller.SeatId, StringComparison.Ordinal))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
 
-                // Elsa 3.11+ persists a Running/Pending row before Init runs. If the cell was killed
-                // before the first step committed, delete that half-made row under its instance lock
-                // (serializing with BrainCellWorkflowRestarter) and start cleanly with the caller's input.
-                if (IsUnstartedBrainRun(existing))
+                // Elsa 3.11+ persists a Running/Pending row before Init runs. Delete it ONLY when
+                // identity matches and it is demonstrably the untouched initial snapshot before any
+                // work (with zero stored bookmarks); in doubt, keep it untouched and report it.
+                if (existing.SubStatus == WorkflowSubStatus.Pending)
                 {
                     existing = await WithInstanceLockAsync(existing.Id, ct, async () =>
                     {
                         var fresh = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = existing.Id }, ct).ConfigureAwait(false))
                             .FirstOrDefault();
                         if (fresh is null) return null;
-                        if (IsUnstartedBrainRun(fresh))
+                        var identityMatches =
+                            string.IsNullOrEmpty(fresh.ParentWorkflowInstanceId)
+                            && string.Equals(fresh.DefinitionId, definitionId, StringComparison.Ordinal)
+                            && string.Equals(PropString(fresh.WorkflowState, PropTenant), request.Caller.TenantId, StringComparison.Ordinal)
+                            && string.Equals(PropString(fresh.WorkflowState, PropSeat), request.Caller.SeatId, StringComparison.Ordinal)
+                            && string.Equals(PropString(fresh.WorkflowState, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal)
+                            && string.Equals(PropString(fresh.WorkflowState, PropRunId), request.RunId, StringComparison.Ordinal);
+                        if (identityMatches && IsProvenUnstartedFirstSnapshot(fresh))
                         {
-                            await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = fresh.Id }, ct).ConfigureAwait(false);
-                            await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = fresh.Id }, ct).ConfigureAwait(false);
-                            return null;
+                            var storedBookmarks = await _bookmarks.FindManyAsync(
+                                new BookmarkFilter { WorkflowInstanceId = fresh.Id }, ct).ConfigureAwait(false);
+                            if (!storedBookmarks.Any())
+                            {
+                                await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = fresh.Id }, ct).ConfigureAwait(false);
+                                return null;
+                            }
+                        }
+                        if (fresh.SubStatus == WorkflowSubStatus.Pending)
+                        {
+                            _logger.LogError(
+                                "Keeping ambiguous Pending root run {RunId} (instance {InstanceId}): cannot prove no work ran.",
+                                request.RunId, fresh.Id);
                         }
                         return fresh;
                     }).ConfigureAwait(false);
@@ -1398,15 +1415,38 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
            && properties.TryGetValue(PropPool, out var pool) && !string.IsNullOrEmpty(DesktopStepMailbox.ExtractString(pool));
 
     /// <summary>
-    /// True when <paramref name="instance"/> is a half-made BrainCell instance written by Elsa 3.11+'s
-    /// <c>WorkflowStartPersistence</c> that never reached its first directive commit (e.g. process killed
-    /// during <c>StartAsync</c> or child spawn). Never treated as active/open or restarted without input.
+    /// True ONLY when <paramref name="instance"/> is demonstrably the untouched initial
+    /// <c>Running/Pending</c> snapshot written by <see cref="TammaWorkflowStartPersistence.CreateAsync"/>
+    /// before any activity executed or committed: stamped with
+    /// <see cref="TammaWorkflowStartPersistence.InitialStartSnapshotPropertyKey"/>, still
+    /// <c>Pending</c> + <c>IsExecuting</c>, no directive property (not even unreadable), no events,
+    /// no bookmarks, no activity execution contexts, no execution log progress, no incidents,
+    /// no completion callbacks, and no outputs. Callers that delete must also verify zero stored
+    /// bookmarks in <see cref="IBookmarkStore"/> and matching parent/owner identity.
     /// </summary>
-    internal static bool IsUnstartedBrainRun(Elsa.Workflows.Management.Entities.WorkflowInstance instance)
-        => instance.Status == WorkflowStatus.Running
-           && instance.SubStatus == WorkflowSubStatus.Pending
-           && IsBrainRunProperties(instance.WorkflowState?.Properties)
-           && DesktopStepMailbox.Read(Prop(instance.WorkflowState!, DesktopStepMailbox.DirectiveProperty)) is null;
+    internal static bool IsProvenUnstartedFirstSnapshot(Elsa.Workflows.Management.Entities.WorkflowInstance instance)
+    {
+        if (instance.Status != WorkflowStatus.Running
+            || instance.SubStatus != WorkflowSubStatus.Pending
+            || !instance.IsExecuting
+            || instance.WorkflowState is not { } state)
+            return false;
+
+        var props = state.Properties;
+        if (!IsBrainRunProperties(props)
+            || PropString(state, TammaWorkflowStartPersistence.InitialStartSnapshotPropertyKey) != "true")
+            return false;
+
+        return !props.ContainsKey(DesktopStepMailbox.DirectiveProperty)
+               && !props.ContainsKey(DesktopStepMailbox.EventsProperty)
+               && !props.ContainsKey(DesktopStepMailbox.UnreadableEventsProperty)
+               && state.Bookmarks.Count == 0
+               && state.ActivityExecutionContexts.Count == 0
+               && state.ExecutionLogSequence == 0
+               && state.Incidents.Count == 0
+               && state.CompletionCallbacks.Count == 0
+               && state.Output.Count == 0;
+    }
 
     // ── active runs (resume after a client restart) ─────────────────────
 
@@ -1434,7 +1474,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             var state = instance.WorkflowState;
             if (!string.IsNullOrEmpty(instance.ParentWorkflowInstanceId)
-                || IsUnstartedBrainRun(instance)
+                || IsProvenUnstartedFirstSnapshot(instance)
                 || !string.Equals(PropString(state, PropTenant), request.Caller.TenantId, StringComparison.Ordinal)
                 || !string.Equals(PropString(state, PropSeat), request.Caller.SeatId, StringComparison.Ordinal)
                 || !IsRunOf(state, _options.Pool))
@@ -1469,7 +1509,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (string.IsNullOrEmpty(request.Caller.TenantId) || string.IsNullOrEmpty(request.Caller.SeatId))
             return BrainCellResult<OpenRunsResponse>.Success(new OpenRunsResponse());
         var running = (await _instances.FindManyAsync(new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running }, ct)
-            .ConfigureAwait(false)).Where(i => IsOwnedBy(i.WorkflowState, request.Caller) && !IsUnstartedBrainRun(i)).ToList();
+            .ConfigureAwait(false)).Where(i => IsOwnedBy(i.WorkflowState, request.Caller) && !IsProvenUnstartedFirstSnapshot(i)).ToList();
         var parents = running.ToDictionary(i => i.Id, i => i.ParentWorkflowInstanceId, StringComparer.Ordinal);
 
         // The oldest question of each run. One below a parent that has ended belongs to no open run.
@@ -2410,19 +2450,30 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var started = new List<IWorkflowClient>();
         try
         {
-            // Clean up any half-made Pending children left by a killed earlier fan-out attempt.
+            // Clean up only demonstrably unstarted initial-snapshot Pending children matching this parent.
+            // INTEGRATION(#916): SpawnAsync still allocates fresh random child IDs per call, so if a kill
+            // hits after sibling #1 already reached Suspended, a retry here can start sibling #1 again.
+            // Tam-ma/tamma#916 introduces deterministic per-slot child IDs for SpawnAsync (mirroring
+            // SpawnSubFlowAsync's SubFlowChildId); join #916's fixed child IDs here with the same
+            // identity + IsProvenUnstartedFirstSnapshot + zero-bookmark guard used in SpawnSubFlowAsync.
             var priorChildren = await ChildrenOfAsync(new[] { parentState.Id }, ct).ConfigureAwait(false);
-            foreach (var orphan in priorChildren.Where(IsUnstartedBrainRun))
+            foreach (var orphan in priorChildren.Where(IsProvenUnstartedFirstSnapshot))
             {
                 await WithInstanceLockAsync(orphan.Id, ct, async () =>
                 {
                     var fresh = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = orphan.Id }, ct).ConfigureAwait(false))
                         .FirstOrDefault();
-                    if (fresh is not null && IsUnstartedBrainRun(fresh))
-                    {
-                        await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = fresh.Id }, ct).ConfigureAwait(false);
+                    if (fresh is null) return;
+                    var identityMatches =
+                        string.Equals(fresh.ParentWorkflowInstanceId, parentState.Id, StringComparison.Ordinal)
+                        && string.Equals(PropString(fresh.WorkflowState, PropTenant), PropString(parentState, PropTenant), StringComparison.Ordinal)
+                        && string.Equals(PropString(fresh.WorkflowState, PropPool), PropString(parentState, PropPool), StringComparison.Ordinal)
+                        && string.Equals(PropString(fresh.WorkflowState, PropRunId), PropString(parentState, PropRunId), StringComparison.Ordinal);
+                    if (!identityMatches || !IsProvenUnstartedFirstSnapshot(fresh)) return;
+                    var storedBookmarks = await _bookmarks.FindManyAsync(
+                        new BookmarkFilter { WorkflowInstanceId = fresh.Id }, ct).ConfigureAwait(false);
+                    if (!storedBookmarks.Any())
                         await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = fresh.Id }, ct).ConfigureAwait(false);
-                    }
                 }).ConfigureAwait(false);
             }
 
@@ -2630,12 +2681,49 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             await WithInstanceLockAsync(childId, ct, async () =>
             {
                 var existing = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
-                if (existing is not null && DesktopStepMailbox.Read(Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty)) is null)
+                if (existing is not null)
                 {
-                    // Cut off before its first step was saved, so no client was ever given anything of it.
-                    await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
-                    await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
-                    existing = null;
+                    var identityMatches =
+                        string.Equals(existing.ParentWorkflowInstanceId, parentState.Id, StringComparison.Ordinal)
+                        && string.Equals(existing.DefinitionId, child.WorkflowId, StringComparison.Ordinal)
+                        && string.Equals(PropString(existing.WorkflowState, PropTenant), PropString(parentState, PropTenant), StringComparison.Ordinal)
+                        && string.Equals(PropString(existing.WorkflowState, PropPool), PropString(parentState, PropPool), StringComparison.Ordinal)
+                        && string.Equals(PropString(existing.WorkflowState, PropRunId), PropString(parentState, PropRunId), StringComparison.Ordinal);
+
+                    if (!identityMatches)
+                    {
+                        _logger.LogError(
+                            "Refusing to reuse or delete child instance {ChildId} for parent {ParentId}: parent/owner/definition identity mismatch.",
+                            childId, parentState.Id);
+                        throw new InvalidOperationException("sub-flow child identity mismatch");
+                    }
+
+                    if (IsProvenUnstartedFirstSnapshot(existing))
+                    {
+                        var storedBookmarks = await _bookmarks.FindManyAsync(
+                            new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
+                        if (!storedBookmarks.Any())
+                        {
+                            await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
+                            existing = null;
+                        }
+                        else
+                        {
+                            _logger.LogError(
+                                "Keeping ambiguous Pending child instance {ChildId} for parent {ParentId}: stored bookmarks exist.",
+                                childId, parentState.Id);
+                            throw new InvalidOperationException("sub-flow child has unexpected stored bookmarks");
+                        }
+                    }
+                    else if (DesktopStepMailbox.Read(Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty)) is null)
+                    {
+                        // Missing or unreadable directive on an instance that is NOT a proven first snapshot:
+                        // keep it and its bookmarks untouched and report loudly instead of deleting real work.
+                        _logger.LogError(
+                            "Keeping child instance {ChildId} for parent {ParentId} with missing or unreadable directive (Status={Status}, SubStatus={SubStatus}).",
+                            childId, parentState.Id, existing.Status, existing.SubStatus);
+                        throw new InvalidOperationException("sub-flow child has missing or unreadable directive");
+                    }
                 }
                 if (existing is null)
                 {

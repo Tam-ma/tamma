@@ -5,15 +5,18 @@ using Elsa.Workflows.Activities;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Activities;
+using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.Runtime.Requests;
+using Elsa.Workflows.Runtime.Responses;
 using Elsa.Workflows.State;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
 using Tamma.Activities.Tests.Workflows;
@@ -29,8 +32,10 @@ namespace Tamma.Activities.Tests.BrainCell;
 /// Elsa 3.11+ persists a <c>Running/Pending</c> (<c>IsExecuting=true</c>) row before the first
 /// activity runs. These tests verify <see cref="BrainCellWorkflowRestarter"/>,
 /// <see cref="TammaWorkflowStartPersistence"/>, and <see cref="ElsaBrainCellBridgeService"/>
-/// handle interrupted starts across retries, never-retried runs, restarter-vs-retry races,
-/// BrainCell sub-flow children, and non-BrainCell <c>DispatchWorkflow</c> children.
+/// across retries, never-retried runs, restarter-vs-retry races, orderly shutdown drain deadline
+/// breaches (<c>SubStatus=Interrupted, IsExecuting=false</c>), mid-execution kills, ambiguous or
+/// corrupt root/child snapshots, BrainCell sub-flow children, and non-BrainCell
+/// <c>DispatchWorkflow</c> children with allowlisted typed inputs and parent completion.
 /// </summary>
 [TestFixture]
 [Category(ElsaRuntimeHarness.Category)]
@@ -45,13 +50,31 @@ public class BrainCellStartRecoveryTests
             S("beta_stage", """ "when": [{ "input": "mode", "in": ["beta"] }], "routes": { "pass": "complete" } """),
             S("alpha_stage", """ "routes": { "pass": "complete" } """)));
 
+    private static InternalCellStartRequest MakeStartRequest(string flowId, string runId, Dictionary<string, string>? inputs = null)
+    {
+        var r = StartRequest(flowId, Pool);
+        return new InternalCellStartRequest
+        {
+            RunId = runId,
+            Caller = r.Caller,
+            WorkflowId = flowId,
+            Issue = r.Issue,
+            ProtocolVersion = r.ProtocolVersion,
+            Capabilities = r.Capabilities,
+            RunContext = r.RunContext,
+            Inputs = inputs,
+        };
+    }
+
     private static async Task<WorkflowInstance> InsertHalfMadePendingRowAsync(
         IServiceProvider sp,
         string definitionId,
         string runId,
         InternalCaller caller,
         string? instanceId = null,
-        string? parentInstanceId = null)
+        string? parentInstanceId = null,
+        bool stampInitialSnapshot = true,
+        Action<WorkflowInstance>? mutate = null)
     {
         using var scope = sp.CreateScope();
         var defs = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
@@ -63,6 +86,18 @@ public class BrainCellStartRecoveryTests
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
         var id = instanceId ?? Guid.NewGuid().ToString("N");
         var now = DateTimeOffset.UtcNow.AddMinutes(-20);
+        var props = new Dictionary<string, object>
+        {
+            ["Tamma:BrainCell:TenantId"] = caller.TenantId,
+            ["Tamma:BrainCell:SeatId"] = caller.SeatId,
+            ["Tamma:BrainCell:Pool"] = Pool.ToWire(),
+            ["Tamma:BrainCell:RunId"] = runId,
+            ["Tamma:BrainCell:WorkflowId"] = definitionId,
+            [DesktopStepMailbox.FlowIdProperty] = definitionId,
+        };
+        if (stampInitialSnapshot)
+            props[TammaWorkflowStartPersistence.InitialStartSnapshotPropertyKey] = "true";
+
         var state = new WorkflowState
         {
             Id = id,
@@ -76,15 +111,7 @@ public class BrainCellStartRecoveryTests
             IsExecuting = true,
             CreatedAt = now,
             UpdatedAt = now,
-            Properties = new Dictionary<string, object>
-            {
-                ["Tamma:BrainCell:TenantId"] = caller.TenantId,
-                ["Tamma:BrainCell:SeatId"] = caller.SeatId,
-                ["Tamma:BrainCell:Pool"] = Pool.ToWire(),
-                ["Tamma:BrainCell:RunId"] = runId,
-                ["Tamma:BrainCell:WorkflowId"] = definitionId,
-                [DesktopStepMailbox.FlowIdProperty] = definitionId,
-            },
+            Properties = props,
         };
         var row = new WorkflowInstance
         {
@@ -101,24 +128,9 @@ public class BrainCellStartRecoveryTests
             UpdatedAt = now,
             WorkflowState = state,
         };
+        mutate?.Invoke(row);
         await store.AddAsync(row);
         return row;
-    }
-
-    private static InternalCellStartRequest MakeStartRequest(string flowId, string runId, Dictionary<string, string>? inputs = null)
-    {
-        var r = StartRequest(flowId, Pool);
-        return new InternalCellStartRequest
-        {
-            RunId = runId,
-            Caller = r.Caller,
-            WorkflowId = flowId,
-            Issue = r.Issue,
-            ProtocolVersion = r.ProtocolVersion,
-            Capabilities = r.Capabilities,
-            RunContext = r.RunContext,
-            Inputs = inputs,
-        };
     }
 
     [Test]
@@ -143,6 +155,9 @@ public class BrainCellStartRecoveryTests
         all.Should().HaveCount(1);
         all[0].Id.Should().Be(res.Value.ElsaInstanceId);
         all[0].SubStatus.Should().Be(WorkflowSubStatus.Suspended);
+        all[0].WorkflowState.Properties.Should().NotContainKey(
+            TammaWorkflowStartPersistence.InitialStartSnapshotPropertyKey,
+            "initial snapshot marker must not remain after first real commit");
         DesktopEventLedger.ReadEvents(all[0].WorkflowState)
             .Count(e => e.Kind == DesktopRunEventKinds.RunStarted).Should().Be(1);
     }
@@ -167,7 +182,7 @@ public class BrainCellStartRecoveryTests
         {
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
             (await store.FindAsync(new WorkflowInstanceFilter { Id = halfMade.Id })).Should().BeNull(
-                "BrainCellWorkflowRestarter must delete abandoned unstarted Pending rows instead of faulting them");
+                "BrainCellWorkflowRestarter must delete abandoned proven initial-snapshot Pending rows instead of faulting them");
         }
 
         var res = await cell.Bridge(b => b.StartAsync(req, default));
@@ -184,7 +199,7 @@ public class BrainCellStartRecoveryTests
         var caller = Caller(Pool);
         var halfMade = await InsertHalfMadePendingRowAsync(cell.Services, flow.FlowId, "run-abandoned", caller);
 
-        // Even before RestartInterruptedWorkflowsTask sweeps, /active and /open must not surface it.
+        // Even before RestartInterruptedWorkflowsTask sweeps, /active and /open must not surface a proven first snapshot.
         var active = await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = caller }, default));
         active.Ok.Should().BeTrue();
         active.Value!.Runs.Should().BeEmpty();
@@ -246,6 +261,245 @@ public class BrainCellStartRecoveryTests
     }
 
     [Test]
+    public async Task OrderlyStopDeadlineBreach_AndMidExecutionKill_ArePassedThroughToInnerRestarter()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<BrainCellInstanceLocks>();
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.AddWorkflow<SimpleFinishWorkflow>();
+        });
+        services.AddBrainCellStartRecovery();
+
+        await using var sp = services.BuildServiceProvider();
+        await ElsaRuntimeHarness.StartAsync(sp);
+
+        var drainedId = Guid.NewGuid().ToString("N");
+        var killedId = Guid.NewGuid().ToString("N");
+        using (var setupScope = sp.CreateScope())
+        {
+            var scopedSp = setupScope.ServiceProvider;
+            var defs = scopedSp.GetRequiredService<IWorkflowDefinitionService>();
+            var graph = (await defs.FindWorkflowGraphAsync(SimpleFinishWorkflow.DefId, Elsa.Common.Models.VersionOptions.Published))!;
+            var store = scopedSp.GetRequiredService<IWorkflowInstanceStore>();
+            var mapper = scopedSp.GetRequiredService<Elsa.Workflows.Management.Mappers.WorkflowStateMapper>();
+            var extractor = scopedSp.GetRequiredService<IWorkflowStateExtractor>();
+
+            // 1) Orderly stop that hits its drain deadline: TryMarkInterruptedAsync sets
+            //    Status=Running, SubStatus=Interrupted, IsExecuting=false.
+            //    InterruptedRecoveryScanner must NOT be swallowed by BrainCellWorkflowRestarter.
+            var drainedWec = await WorkflowExecutionContext.CreateAsync(scopedSp, graph, drainedId, correlationId: "corr-drain");
+            drainedWec.ScheduleWorkflow();
+            var drainedState = extractor.Extract(drainedWec);
+            drainedState.SubStatus = WorkflowSubStatus.Executing;
+            drainedState.IsExecuting = true;
+            await store.AddAsync(mapper.Map(drainedState)!);
+
+            var marked = await store.TryMarkInterruptedAsync(drainedId);
+            marked.Should().BeTrue();
+            var afterMark = (await store.FindAsync(new WorkflowInstanceFilter { Id = drainedId }))!;
+            afterMark.Status.Should().Be(WorkflowStatus.Running);
+            afterMark.SubStatus.Should().Be(WorkflowSubStatus.Interrupted);
+            afterMark.IsExecuting.Should().BeFalse("Elsa marks deadline-breached runs IsExecuting=false");
+
+            // 2) Hard kill mid-execution: Status=Running, SubStatus=Executing, IsExecuting=true.
+            var killedWec = await WorkflowExecutionContext.CreateAsync(scopedSp, graph, killedId, correlationId: "corr-kill");
+            killedWec.ScheduleWorkflow();
+            var killedState = extractor.Extract(killedWec);
+            killedState.SubStatus = WorkflowSubStatus.Executing;
+            killedState.IsExecuting = true;
+            await store.AddAsync(mapper.Map(killedState)!);
+        }
+
+        using (var scope = sp.CreateScope())
+        {
+            var scanner = scope.ServiceProvider.GetRequiredService<IInterruptedRecoveryScanner>();
+            var requeued = await scanner.ScanAndRequeueAsync(default);
+            requeued.Should().Be(1);
+        }
+
+        var drainedFinal = await ElsaRuntimeHarness.WaitForFinishedAsync(sp, drainedId, TimeSpan.FromSeconds(10));
+        drainedFinal.Status.Should().Be(WorkflowStatus.Finished);
+        drainedFinal.SubStatus.Should().Be(WorkflowSubStatus.Finished);
+        drainedFinal.Output["done"]?.ToString().Should().Be("ok");
+
+        using (var scope = sp.CreateScope())
+        {
+            var restarter = scope.ServiceProvider.GetRequiredService<IWorkflowRestarter>();
+            await restarter.RestartWorkflowAsync(killedId);
+        }
+
+        var killedFinal = await ElsaRuntimeHarness.WaitForFinishedAsync(sp, killedId, TimeSpan.FromSeconds(10));
+        killedFinal.Status.Should().Be(WorkflowStatus.Finished);
+        killedFinal.SubStatus.Should().Be(WorkflowSubStatus.Finished);
+        killedFinal.Output["done"]?.ToString().Should().Be("ok");
+    }
+
+    [Test]
+    public async Task AmbiguousOrCorruptPendingRoot_IsKeptAndReported_NeverSilentlyDeleted()
+    {
+        var flow = SampleFlowWithRequiredInput();
+        await using var cell = await BuildCellAsync(Pool, [flow]);
+        var caller = Caller(Pool);
+
+        // Case A: Pending row WITHOUT InitialStartSnapshotPropertyKey (cannot prove no work ran).
+        var noMarker = await InsertHalfMadePendingRowAsync(
+            cell.Services, flow.FlowId, "run-no-marker", caller, stampInitialSnapshot: false);
+
+        // Case B: Pending row WITH corrupt/unreadable directive JSON (even if marker present).
+        var corruptDirective = await InsertHalfMadePendingRowAsync(
+            cell.Services, flow.FlowId, "run-corrupt-dir", caller, stampInitialSnapshot: true,
+            mutate: r => r.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = "{not-valid-json");
+
+        // Case C: Pending row WITH ExecutionLogSequence > 0 (work already started).
+        var withProgress = await InsertHalfMadePendingRowAsync(
+            cell.Services, flow.FlowId, "run-progress", caller, stampInitialSnapshot: true,
+            mutate: r => r.WorkflowState.ExecutionLogSequence = 1);
+
+        // Case D: Pending row WITH a stored bookmark in IBookmarkStore.
+        var withBookmark = await InsertHalfMadePendingRowAsync(
+            cell.Services, flow.FlowId, "run-with-bm", caller, stampInitialSnapshot: true);
+        using (var scope = cell.Services.CreateScope())
+        {
+            var bmStore = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
+            await bmStore.SaveAsync(new StoredBookmark
+            {
+                Id = "bm-ambiguous-root",
+                ActivityTypeName = "Tamma.BrainCell.WaitForDesktopStepActivity",
+                Hash = "h",
+                WorkflowInstanceId = withBookmark.Id,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+        }
+
+        // Restarter must NOT delete any of the four ambiguous rows.
+        using (var scope = cell.Services.CreateScope())
+        {
+            var restarter = scope.ServiceProvider.GetRequiredService<IWorkflowRestarter>();
+            foreach (var row in new[] { noMarker, corruptDirective, withProgress, withBookmark })
+                await restarter.RestartWorkflowAsync(row.Id);
+        }
+
+        // OpenRunsAsync must NOT silently hide ambiguous Pending rows.
+        var open = await cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = caller }, default));
+        open.Ok.Should().BeTrue();
+        open.Value!.Runs.Select(r => r.RunId).Should().Contain(new[] { "run-no-marker", "run-corrupt-dir", "run-progress" });
+
+        // StartAsync retry must keep each ambiguous row intact and report failure instead of deleting it.
+        foreach (var (runId, rowId) in new[]
+        {
+            ("run-no-marker", noMarker.Id),
+            ("run-corrupt-dir", corruptDirective.Id),
+            ("run-progress", withProgress.Id),
+            ("run-with-bm", withBookmark.Id),
+        })
+        {
+            var retry = await cell.Bridge(b => b.StartAsync(
+                MakeStartRequest(flow.FlowId, runId, new Dictionary<string, string> { ["mode"] = "beta" }), default));
+            retry.Ok.Should().BeFalse($"ambiguous row {runId} must not be deleted/overwritten");
+
+            using var verifyScope = cell.Services.CreateScope();
+            var store = verifyScope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            (await store.FindAsync(new WorkflowInstanceFilter { Id = rowId })).Should().NotBeNull(
+                $"ambiguous row {runId} must be preserved for inspection");
+        }
+    }
+
+    [Test]
+    public async Task AmbiguousOrCorruptSubFlowChild_WithCorruptDirectiveOrWrongParent_IsKeptWithBookmarksAndReported()
+    {
+        var childFlow = SampleSubFlows.File("sample-child-guard", Flow("""
+            "outcomes": {"found": "complete", "missing": "escalate"}
+            """, S("look")), Contract);
+        var parentFlow = SampleSubFlows.File("parent-guard", Flow("",
+            S("first"),
+            Sub("run", "sample-child-guard", """ "routes": { "found": "complete", "missing": "escalate", "completed": "complete", "escalated": "escalate", "halted": "halt" } """,
+                inputs: """{"target": "child-input-alpha"}""")));
+
+        await using var cell = await BuildCellAsync(Pool, [parentFlow, childFlow]);
+        var req = MakeStartRequest(parentFlow.FlowId, "run-corrupt-child");
+
+        var first = await cell.Bridge(b => b.StartAsync(req, default));
+        first.Ok.Should().BeTrue();
+
+        // Crash right after the child starts and before parent records ChildInstanceIds.
+        using (var scope = cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.BeforeFanOutResumeForTesting = () => throw new InvalidOperationException("simulated crash");
+            var crashed = await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = req.RunId,
+                Caller = req.Caller,
+                ElsaInstanceId = first.Value!.ElsaInstanceId,
+                BookmarkToken = first.Value.BookmarkToken,
+                StepSeq = 1,
+                StageId = "first",
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
+            }, default);
+            crashed.Ok.Should().BeFalse();
+            crashed.Error.Should().Be("fan_out_failed");
+        }
+
+        // Locate the started child and corrupt its directive JSON while keeping its real bookmark intact.
+        string childId;
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var child = (await store.FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceId = first.Value!.ElsaInstanceId })).Single();
+            childId = child.Id;
+            child.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = "{corrupt-json";
+            await store.SaveAsync(child);
+        }
+
+        // Replay via StartAsync -> SpawnSubFlowAsync must NOT delete the child or its bookmarks.
+        var retry = await cell.Bridge(b => b.StartAsync(req, default));
+        retry.Ok.Should().BeFalse();
+        retry.Error.Should().Be("fan_out_failed");
+
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var bmStore = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
+            (await store.FindAsync(new WorkflowInstanceFilter { Id = childId })).Should().NotBeNull(
+                "corrupt-directive child must be kept untouched");
+            (await bmStore.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = childId })).Should().NotBeEmpty(
+                "corrupt-directive child's bookmarks must not be deleted");
+
+            // Also verify wrong-parent identity mismatch refuses to delete even a Pending initial snapshot.
+            var child = (await store.FindAsync(new WorkflowInstanceFilter { Id = childId }))!;
+            child.ParentWorkflowInstanceId = "some-other-parent";
+            child.SubStatus = WorkflowSubStatus.Pending;
+            child.IsExecuting = true;
+            child.WorkflowState.ParentWorkflowInstanceId = "some-other-parent";
+            child.WorkflowState.SubStatus = WorkflowSubStatus.Pending;
+            child.WorkflowState.IsExecuting = true;
+            child.WorkflowState.Properties.Remove(DesktopStepMailbox.DirectiveProperty);
+            child.WorkflowState.Properties.Remove(DesktopStepMailbox.EventsProperty);
+            child.WorkflowState.Properties[TammaWorkflowStartPersistence.InitialStartSnapshotPropertyKey] = "true";
+            child.WorkflowState.Bookmarks.Clear();
+            child.WorkflowState.ActivityExecutionContexts.Clear();
+            child.WorkflowState.ExecutionLogSequence = 0;
+            await store.SaveAsync(child);
+        }
+
+        var wrongParentRetry = await cell.Bridge(b => b.StartAsync(req, default));
+        wrongParentRetry.Ok.Should().BeFalse();
+        wrongParentRetry.Error.Should().Be("fan_out_failed");
+
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            (await store.FindAsync(new WorkflowInstanceFilter { Id = childId })).Should().NotBeNull(
+                "child with mismatched ParentWorkflowInstanceId must never be deleted");
+        }
+    }
+
+    [Test]
     public async Task InterruptedSubFlowChildStart_RestarterDeletesHalfMadeChild_AndParentRecoverySpawnsOneChild()
     {
         var childFlow = SampleSubFlows.File("sample-child-rec", Flow("""
@@ -279,8 +533,7 @@ public class BrainCellStartRecoveryTests
         spawned.Children.Should().HaveCount(1);
         spawned.Children[0].Inputs.Should().ContainKey("target").WhoseValue.Should().Be("child-input-alpha");
 
-        // Now simulate a Pending half-made BrainCell child (never reached directive) and verify
-        // BrainCellWorkflowRestarter deletes it instead of faulting it with Input=null.
+        // Proven initial-snapshot Pending BrainCell child (never reached directive) is deleted by restarter.
         var halfChild = await InsertHalfMadePendingRowAsync(
             cell.Services, childFlow.FlowId, req.RunId, req.Caller, parentInstanceId: first.Value.ElsaInstanceId);
         using (var scope = cell.Services.CreateScope())
@@ -292,8 +545,10 @@ public class BrainCellStartRecoveryTests
     }
 
     [Test]
-    public async Task InterruptedNonBrainDispatchWorkflowChild_StartPersistencePreservesInput_AndRestarterRecoversChild()
+    public async Task InterruptedNonBrainDispatchWorkflowChild_AllowlistedTypedInputsPreserved_SecretsExcluded_AndParentFinishes()
     {
+        var interceptedChildId = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
@@ -307,43 +562,161 @@ public class BrainCellStartRecoveryTests
         });
         services.AddBrainCellStartRecovery();
 
+        // Decorate IWorkflowDispatcher to simulate a kill right after TammaWorkflowStartPersistence.CreateAsync
+        // on the first dispatch of NonBrainChildWorkflow, while forwarding restarter dispatches normally.
+        var dispDesc = services.Last(d => d.ServiceType == typeof(IWorkflowDispatcher));
+        services.Remove(dispDesc);
+        services.Add(new ServiceDescriptor(
+            typeof(IWorkflowDispatcher),
+            sp =>
+            {
+                var inner = dispDesc switch
+                {
+                    { ImplementationInstance: IWorkflowDispatcher i } => i,
+                    { ImplementationFactory: { } f } => (IWorkflowDispatcher)f(sp),
+                    { ImplementationType: { } t } => (IWorkflowDispatcher)ActivatorUtilities.CreateInstance(sp, t),
+                    _ => throw new InvalidOperationException("No inner IWorkflowDispatcher"),
+                };
+                return new KillAfterChildStartPersistDispatcher(inner, sp, NonBrainChildWorkflow.DefId, interceptedChildId);
+            },
+            dispDesc.Lifetime));
+
         await using var sp = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(sp);
 
-        // Simulate a kill inside NonBrainChildWorkflow right after IWorkflowStartPersistence.CreateAsync:
-        // create the child's Pending row via the registered IWorkflowStartPersistence with real Input,
-        // then restart it through IWorkflowRestarter (passing Input=null on DispatchWorkflowInstanceRequest).
-        var defs = sp.GetRequiredService<IWorkflowDefinitionService>();
-        var graph = (await defs.FindWorkflowGraphAsync(NonBrainChildWorkflow.DefId, Elsa.Common.Models.VersionOptions.Published))!;
-        var startPersistence = sp.GetRequiredService<IWorkflowStartPersistence>();
-        var childId = Guid.NewGuid().ToString("N");
-        var wec = await WorkflowExecutionContext.CreateAsync(
-            sp,
-            graph,
-            childId,
-            correlationId: "corr-child",
-            parentWorkflowInstanceId: "parent-inst-1",
-            input: new Dictionary<string, object> { ["greeting"] = "hello-from-parent" },
-            properties: new Dictionary<string, object> { ["ParentInstanceId"] = "parent-inst-1" });
-        wec.ScheduleWorkflow();
-        await startPersistence.CreateAsync(wec, default);
+        // Start the parent workflow: DispatchWorkflow(WaitForCompletion=true) dispatches the child
+        // with typed allowlisted inputs + an undeclared secret, and suspends waiting for the child.
+        var runtime = sp.GetRequiredService<IWorkflowRuntime>();
+        var parentClient = await runtime.CreateClientAsync();
+        await parentClient.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(NonBrainParentWorkflow.DefId),
+            CorrelationId = "corr-parent-child",
+        });
 
-        // Verify the transient Pending row carries the child's input.
-        var store = sp.GetRequiredService<IWorkflowInstanceStore>();
-        var pending = (await store.FindAsync(new WorkflowInstanceFilter { Id = childId }))!;
-        pending.SubStatus.Should().Be(WorkflowSubStatus.Pending);
-        pending.IsExecuting.Should().BeTrue();
-        pending.WorkflowState.Input.Should().ContainKey("greeting");
+        var childId = await interceptedChildId.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var parentBefore = await parentClient.ExportStateAsync();
+        parentBefore.Status.Should().Be(WorkflowStatus.Running);
+        parentBefore.SubStatus.Should().Be(WorkflowSubStatus.Suspended);
 
-        // Restart via IWorkflowRestarter (exactly as RestartInterruptedWorkflowsTask does: Input=null).
+        // Verify the transient Pending row persisted ONLY allowlisted typed inputs and excluded the secret.
+        using (var scope = sp.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var pending = (await store.FindAsync(new WorkflowInstanceFilter { Id = childId }))!;
+            pending.SubStatus.Should().Be(WorkflowSubStatus.Pending);
+            pending.IsExecuting.Should().BeTrue();
+            pending.WorkflowState.Input.Should().ContainKeys("ParentInstanceId", "repository", "issueNumber", "draft", "addLabels");
+            pending.WorkflowState.Input.Should().NotContainKey("secretToken", "undeclared secrets must never be stored in WorkflowState.Input");
+        }
+
+        // Restart via BrainCellWorkflowRestarter (exactly as RestartInterruptedWorkflowsTask does: Input=null).
         using (var scope = sp.CreateScope())
             await scope.ServiceProvider.GetRequiredService<IWorkflowRestarter>().RestartWorkflowAsync(childId);
 
-        var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(sp, childId, TimeSpan.FromSeconds(10));
-        finalState.SubStatus.Should().Be(WorkflowSubStatus.Finished);
-        finalState.Incidents.Should().BeEmpty();
-        finalState.Output["echoed"]?.ToString().Should().Be("echo:hello-from-parent");
-        finalState.Input.Should().NotContainKey("greeting", "undeclared start input is not kept past first commit");
+        // Both the child AND the waiting parent must finish with typed inputs intact and no secret leaked.
+        var finalChild = await ElsaRuntimeHarness.WaitForFinishedAsync(sp, childId, TimeSpan.FromSeconds(10));
+        finalChild.SubStatus.Should().Be(WorkflowSubStatus.Finished);
+        finalChild.Incidents.Should().BeEmpty();
+        finalChild.Output["summary"]?.ToString().Should().Be("acme/app#42:True:tamma:triaging:secret=none");
+        finalChild.Input.Should().NotContainKey("repository", "transient start input is not kept past first commit");
+        finalChild.Input.Should().NotContainKey("issueNumber");
+
+        var finalParent = await ElsaRuntimeHarness.WaitForFinishedAsync(sp, parentClient.WorkflowInstanceId, TimeSpan.FromSeconds(10));
+        finalParent.Status.Should().Be(WorkflowStatus.Finished);
+        finalParent.SubStatus.Should().Be(WorkflowSubStatus.Finished);
+        finalParent.Incidents.Should().BeEmpty();
+        finalParent.Output["parentResult"]?.ToString().Should().Be("parent-got:acme/app#42:True:tamma:triaging:secret=none");
+    }
+
+    private sealed class KillAfterChildStartPersistDispatcher(
+        IWorkflowDispatcher inner,
+        IServiceProvider sp,
+        string targetDefinitionId,
+        TaskCompletionSource<string> capturedChildId) : IWorkflowDispatcher
+    {
+        public async Task<DispatchWorkflowResponse> DispatchAsync(
+            DispatchWorkflowDefinitionRequest request,
+            DispatchWorkflowOptions? options,
+            CancellationToken cancellationToken = default)
+        {
+            using (var scope = sp.CreateScope())
+            {
+                var scopedSp = scope.ServiceProvider;
+                var defs = scopedSp.GetRequiredService<IWorkflowDefinitionService>();
+                var graph = await defs.FindWorkflowGraphAsync(
+                    WorkflowDefinitionHandle.ByDefinitionVersionId(request.DefinitionVersionId),
+                    cancellationToken);
+                if (graph is not null
+                    && string.Equals(graph.Workflow.Identity.DefinitionId, targetDefinitionId, StringComparison.Ordinal)
+                    && !capturedChildId.Task.IsCompleted)
+                {
+                    var childId = request.InstanceId ?? Guid.NewGuid().ToString("N");
+                    var wec = await WorkflowExecutionContext.CreateAsync(
+                        scopedSp,
+                        graph,
+                        childId,
+                        correlationId: request.CorrelationId,
+                        parentWorkflowInstanceId: request.ParentWorkflowInstanceId,
+                        input: request.Input,
+                        properties: request.Properties,
+                        cancellationToken: cancellationToken);
+                    wec.ScheduleWorkflow();
+                    var startPersistence = scopedSp.GetRequiredService<IWorkflowStartPersistence>();
+                    await startPersistence.CreateAsync(wec, cancellationToken);
+
+                    // Round-trip WorkflowState through IWorkflowStateSerializer to match PostgreSQL JSON persistence.
+                    var store = scopedSp.GetRequiredService<IWorkflowInstanceStore>();
+                    var serializer = scopedSp.GetRequiredService<IWorkflowStateSerializer>();
+                    var saved = (await store.FindAsync(new WorkflowInstanceFilter { Id = childId }, cancellationToken))!;
+                    saved.WorkflowState = serializer.Deserialize(serializer.Serialize(saved.WorkflowState));
+                    await store.SaveAsync(saved, cancellationToken);
+
+                    capturedChildId.TrySetResult(childId);
+                    return DispatchWorkflowResponse.Success();
+                }
+            }
+
+            return await inner.DispatchAsync(request, options, cancellationToken);
+        }
+
+        public Task<DispatchWorkflowResponse> DispatchAsync(
+            DispatchWorkflowInstanceRequest request,
+            DispatchWorkflowOptions? options,
+            CancellationToken cancellationToken = default)
+            => inner.DispatchAsync(request, options, cancellationToken);
+
+        public Task<DispatchWorkflowResponse> DispatchAsync(
+            DispatchTriggerWorkflowsRequest request,
+            DispatchWorkflowOptions? options,
+            CancellationToken cancellationToken = default)
+            => inner.DispatchAsync(request, options, cancellationToken);
+
+        public Task<DispatchWorkflowResponse> DispatchAsync(
+            DispatchResumeWorkflowsRequest request,
+            DispatchWorkflowOptions? options,
+            CancellationToken cancellationToken = default)
+            => inner.DispatchAsync(request, options, cancellationToken);
+    }
+
+    public sealed class SimpleFinishWorkflow : WorkflowBase
+    {
+        public const string DefId = "test-simple-finish";
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            builder.DefinitionId = DefId;
+            builder.Root = new Sequence
+            {
+                Activities =
+                {
+                    new Elsa.Workflows.Management.Activities.SetOutput.SetOutput
+                    {
+                        OutputName = new("done"),
+                        OutputValue = new(_ => (object)"ok"),
+                    },
+                },
+            };
+        }
     }
 
     public sealed class NonBrainParentWorkflow : WorkflowBase
@@ -352,6 +725,7 @@ public class BrainCellStartRecoveryTests
         protected override void Build(IWorkflowBuilder builder)
         {
             builder.DefinitionId = DefId;
+            var childResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
             builder.Root = new Sequence
             {
                 Activities =
@@ -359,7 +733,26 @@ public class BrainCellStartRecoveryTests
                     new DispatchWorkflow
                     {
                         WorkflowDefinitionId = new(NonBrainChildWorkflow.DefId),
+                        Input = new(_ => (IDictionary<string, object>?)new Dictionary<string, object>
+                        {
+                            ["repository"] = "acme/app",
+                            ["issueNumber"] = 42,
+                            ["draft"] = true,
+                            ["addLabels"] = new[] { "tamma:triaging" },
+                            ["secretToken"] = "super-secret-value",
+                        }),
                         WaitForCompletion = new(true),
+                        Result = new(childResult),
+                    },
+                    new Elsa.Workflows.Management.Activities.SetOutput.SetOutput
+                    {
+                        OutputName = new("parentResult"),
+                        OutputValue = new(ctx =>
+                        {
+                            var res = childResult.Get(ctx);
+                            var summary = res is not null && res.TryGetValue("summary", out var v) ? v?.ToString() : "missing";
+                            return (object)$"parent-got:{summary}";
+                        }),
                     },
                 },
             };
@@ -378,13 +771,17 @@ public class BrainCellStartRecoveryTests
                 {
                     new Elsa.Workflows.Management.Activities.SetOutput.SetOutput
                     {
-                        OutputName = new("echoed"),
+                        OutputName = new("summary"),
                         OutputValue = new(ctx =>
                         {
-                            var g = ctx.GetInput<string>("greeting");
-                            if (string.IsNullOrEmpty(g))
-                                throw new InvalidOperationException("missing greeting input");
-                            return (object)$"echo:{g}";
+                            var repo = ctx.GetInput<string>("repository");
+                            var issueNum = ctx.GetInput<int>("issueNumber");
+                            var draft = ctx.GetInput<bool>("draft");
+                            var labels = ctx.GetInput<string[]>("addLabels") ?? Array.Empty<string>();
+                            var secret = ctx.GetInput<string>("secretToken");
+                            if (string.IsNullOrEmpty(repo) || issueNum != 42 || !draft || labels.Length != 1)
+                                throw new InvalidOperationException($"missing/wrong typed inputs: repo={repo}, issue={issueNum}, draft={draft}, labels={labels.Length}");
+                            return (object)$"{repo}#{issueNum}:{draft}:{string.Join(",", labels)}:secret={(secret ?? "none")}";
                         }),
                     },
                 },
