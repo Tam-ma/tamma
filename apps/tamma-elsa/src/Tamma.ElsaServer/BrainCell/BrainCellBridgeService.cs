@@ -644,7 +644,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// </summary>
     private async Task<BrainCellResult<InternalCellDirectiveResponse>> RespondToStartAsync(IWorkflowClient client, WorkflowState state, CancellationToken ct)
     {
-        var response = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is { SubFlow: true }
+        var response = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is { SubFlow: true } or { Kind: DesktopDirectiveKinds.SpawnRequest }
             ? await WithInstanceLockAsync(state.Id, ct, async () =>
                 await RespondAsync(client, await client.ExportStateAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false)).ConfigureAwait(false)
             : await RespondAsync(client, state, ct).ConfigureAwait(false);
@@ -994,7 +994,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "no_pending_step");
             }
 
-            var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);
+            var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct, claimedIsFine: true).ConfigureAwait(false);
             if (resumed is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(resumed.Value.Status, resumed.Value.Code);
 
             var next = await client!.ExportStateAsync(ct).ConfigureAwait(false);
@@ -1123,7 +1123,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         // Nothing of this run is closed yet, so the client may ask again.
                         if (await CloseExpiredChildrenAsync(state, OpenChildIds(state, directive), held, ct).ConfigureAwait(false) is { } notClosed) return notClosed;
                         var expiredInput = await ExpiredInputAsync(state, directive, ct).ConfigureAwait(false);
-                        return await ResumeAsync(client!, state, directive.BookmarkId, expiredInput, ct, claimedIsFine: IsSpawningSubFlow(directive))
+                        return await ResumeAsync(client!, state, directive.BookmarkId, expiredInput, ct, claimedIsFine: true)
                             .ConfigureAwait(false);
                     }).ConfigureAwait(false);
                     if (refused is not null)
@@ -1232,7 +1232,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             else if (workflowId == DesktopDebugPolicy.WorkflowId && choice == DesktopLoopSettle.ChoiceRetry && !string.IsNullOrWhiteSpace(request.Answer))
                 input[DesktopStepMailbox.InputHumanAnswer] = DesktopLoopSettle.DirectionIsLocal;
 
-            var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);
+            var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct, claimedIsFine: true).ConfigureAwait(false);
             if (resumed is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(resumed.Value.Status, resumed.Value.Code);
 
             var next = await client!.ExportStateAsync(ct).ConfigureAwait(false);
@@ -2394,7 +2394,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var resumed = await ResumeAsync(parent, parentState, directive.BookmarkId!, new Dictionary<string, object>
             {
                 [DesktopStepMailbox.InputSpawnedChildIds] = JsonSerializer.Serialize(spawned.Select(c => c.ElsaInstanceId)),
-            }, ct).ConfigureAwait(false);
+            }, ct, claimedIsFine: true).ConfigureAwait(false);
             if (resumed is not null) throw new InvalidOperationException($"parent fan-out resume failed: {resumed.Value.Code}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -2837,7 +2837,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (childDirective?.BookmarkId is not null && IsAtClientStep(childDirective))
                 {
                     var expiredInput = await ExpiredInputAsync(childState, childDirective, ct).ConfigureAwait(false);
-                    var res = await ResumeAsync(childClient, childState, childDirective.BookmarkId, expiredInput, ct, claimedIsFine: IsSpawningSubFlow(childDirective))
+                    var res = await ResumeAsync(childClient, childState, childDirective.BookmarkId, expiredInput, ct, claimedIsFine: true)
                         .ConfigureAwait(false);
                     if (res is null)
                     {
@@ -2870,7 +2870,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>
     /// Resumes <paramref name="bookmarkId"/> exactly once: wait until the stored state can
-    /// continue it (<see cref="ResumeGuard"/>), claim it atomically in the bookmark store, run.
+    /// continue it (<see cref="ResumeGuard"/>), claim it in the bookmark store, prune any orphan
+    /// bookmark rows left by a crash between Elsa's bookmark and state saves, and run.
     /// With <paramref name="claimedIsFine"/> a missing row is a claim that a crash cut off: the caller
     /// holds the instance's lock and the saved state still waits on the bookmark.
     /// </summary>
@@ -2881,13 +2882,24 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (!await ResumeGuard.WaitUntilResumableAsync(client, bookmarkId, ct).ConfigureAwait(false))
             return (409, "instance_state_not_ready");
 
-        // Fail closed: resume only when this call's delete removed the stored bookmark row.
-        // A missing row means another delivery already claimed it.
-        var stored = (await _bookmarks.FindManyAsync(new BookmarkFilter { BookmarkId = bookmarkId }, ct)
-            .ConfigureAwait(false)).FirstOrDefault();
+        // Under the instance lock, the committed WorkflowState is authoritative: any stored row for
+        // this instance not in live.Bookmarks is an orphan left by a crash between Elsa's bookmark
+        // commit (PersistBookmarkMiddleware) and WorkflowInstanceStore.SaveAsync.
+        var live = ResumeGuard.IsResumable(state, bookmarkId)
+            ? state
+            : await client.ExportStateAsync(ct).ConfigureAwait(false);
+        var liveIds = live.Bookmarks.Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
+        var instanceRows = (await _bookmarks.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = state.Id }, ct)
+            .ConfigureAwait(false)).ToList();
+        var stored = instanceRows.FirstOrDefault(b => string.Equals(b.Id, bookmarkId, StringComparison.Ordinal));
+        var orphanIds = instanceRows.Where(b => !liveIds.Contains(b.Id)).Select(b => b.Id).ToList();
+        if (orphanIds.Count > 0)
+            await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkIds = orphanIds }, ct).ConfigureAwait(false);
+
         if (stored is null && !claimedIsFine) return (409, "bookmark_claimed");
-        var claimed = await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkId = bookmarkId }, ct)
-            .ConfigureAwait(false) > 0;
+        var claimed = stored is not null
+            && await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkId = bookmarkId }, ct)
+                .ConfigureAwait(false) > 0;
         if (!claimed && !claimedIsFine) return (409, "bookmark_claimed");
 
         try
