@@ -1015,6 +1015,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "raw_child_summaries_forwarded");
             if (!BrainCellValidation.IsValidAutonomyDial(receipt.AutonomyDial))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_autonomy_dial");
+            if (!DesktopChecksAbsent.IsValid(receipt.ChecksAbsent))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, DesktopChecksAbsent.InvalidErrorCode);
             if (BrainCellValidation.ValidateHygieneCounts(receipt.Hygiene) is { } hygieneErr)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, hygieneErr);
             if (receipt.Result is { } result && !CatalogIds.IsValid(result))
@@ -1687,6 +1689,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<EvaluateResponse>.Fail(400, "receipt_required");
         if (!BrainCellValidation.IsValidAutonomyDial(request.Receipt?.AutonomyDial))
             return BrainCellResult<EvaluateResponse>.Fail(400, "invalid_autonomy_dial");
+        if (!DesktopChecksAbsent.IsValid(request.Receipt?.ChecksAbsent))
+            return BrainCellResult<EvaluateResponse>.Fail(400, DesktopChecksAbsent.InvalidErrorCode);
         if (request.Issue is not null && !IsValidIssue(request.Issue))
             return BrainCellResult<EvaluateResponse>.Fail(400, "invalid_issue");
 
