@@ -638,6 +638,9 @@ public static class DesktopTriagePolicy
         if (timedOut || s.PendingWait is null)
             return Go(cleared with { Assumed = true }, Criteria);
 
+        var remembered = s.PendingWait.ReasonCode is "step_failed" or "blocked" or SameResultAfterAnswer
+                         or StepErrorClassifier.TemporaryErrorExhausted or StepErrorClassifier.RetryAfterExceedsWindow
+            ? s.LastResultCode : null;
         var normalized = (choice ?? "").Trim().ToLowerInvariant();
         return normalized switch
         {
@@ -646,14 +649,14 @@ public static class DesktopTriagePolicy
             "retry" when by == DesktopLoopSettle.ByPerson => cleared with
             {
                 IsRevision = true, Attempts = new Dictionary<string, int>(),
-                AnsweredResultCode = s.PendingWait.Purpose == WaitPurposes.TechnicalStop ? s.LastResultCode : null,
+                AnsweredResultCode = remembered,
                 SameResultAutoAnswered = null,
             },
             "retry" => cleared with
             {
                 IsRevision = true,
-                AnsweredResultCode = s.PendingWait.Purpose == WaitPurposes.TechnicalStop ? s.LastResultCode : null,
-                SameResultAutoAnswered = s.PendingWait.Purpose == WaitPurposes.TechnicalStop ? s.LastResultCode : null,
+                AnsweredResultCode = remembered,
+                SameResultAutoAnswered = remembered,
             },
             "abort" => AbortStage(cleared),
             "answer" or "answered" => Go(cleared with { Said = DesktopAuthors.Add(s.Said, "answers to the clarifying questions", by) }, Fold),

@@ -224,14 +224,18 @@ public class WaitForHumanResponseActivity : Activity
         var answer = ReadString(context.WorkflowInput, DesktopStepMailbox.InputHumanAnswer);
         var answeredBy = ReadString(context.WorkflowInput, DesktopStepMailbox.InputHumanAnsweredBy);
 
+        var props = context.WorkflowExecutionContext.Properties;
+        var waitCause = props.Remove(DesktopStepRetryState.WaitRealCauseProperty, out var rawCause)
+            ? DesktopStepMailbox.ExtractString(rawCause)
+            : ReasonCode.GetOrDefault(context);
+
         if (string.Equals(answeredBy, "user", StringComparison.OrdinalIgnoreCase))
-            DesktopStepRetryState.ClearTempRetryAutoRound(context.WorkflowExecutionContext.Properties);
+            DesktopStepRetryState.ClearTempRetryAutoRound(props);
         else if (!string.IsNullOrWhiteSpace(choice)
                  && !string.Equals(choice.Trim(), "abort", StringComparison.OrdinalIgnoreCase)
                  && !string.Equals(choice.Trim(), "escalate", StringComparison.OrdinalIgnoreCase)
-                 && (DesktopStepRetryState.IsTempRetryWaitReason(ReasonCode.GetOrDefault(context))
-                     || string.Equals(ReasonCode.GetOrDefault(context), "same_result_after_answer", StringComparison.Ordinal)))
-            DesktopStepRetryState.MarkTempRetryAutoRoundUsed(context.WorkflowExecutionContext.Properties, stage);
+                 && DesktopStepRetryState.IsTempRetryWaitReason(waitCause))
+            DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, stage);
 
         Choice.Set(context, choice);
         Answer.Set(context, answer);
@@ -287,6 +291,7 @@ public class WaitForHumanResponseActivity : Activity
         Choice.Set(context, (string?)null);
         Answer.Set(context, (string?)null);
         TimedOut.Set(context, true);
+        context.WorkflowExecutionContext.Properties.Remove(DesktopStepRetryState.WaitRealCauseProperty);
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RanOutProperty] = "true";
 
         DesktopEventLedger.Append(

@@ -1229,7 +1229,8 @@ public static partial class DesktopCodingPolicy
         var (oldNotes, oldNotesBy) = commitDenied ? (null, null) : (s.LastNotes, s.LastNotesBy);
         var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
         var remembered = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
-                         || (s.KeepCountsOnAutoRetry && s.PendingWait.Purpose == WaitPurposes.TechnicalStop)
+                         || (s.KeepCountsOnAutoRetry && s.PendingWait.ReasonCode is "blocked"
+                             or StepErrorClassifier.TemporaryErrorExhausted or StepErrorClassifier.RetryAfterExceedsWindow)
             ? s.LastResultCode : null;
         var isNeedsDebugWait = s.PendingWait.ReasonCode == "needs_debug" || s.PendingWait.OriginalReasonCode == "needs_debug";
         if (keep && c == "retry" && !isNeedsDebugWait)

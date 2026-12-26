@@ -1634,7 +1634,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (stored is null) _logger.LogError("Brain cell cannot read the stored events of instance {InstanceId}", state!.Id);
         await ResendEndEventsAsync(state!, ct).ConfigureAwait(false);
 
-        // Read-only: never return 422 on /events; omit new retry events and project retry-only reasons for clients without the capability.
+        // Read-only: never return 422 on /events; omit new retry events and project retry-only reasons only for eligible runs viewed without the capability.
+        var tempRetryEligible = IsTempRetryEligible(state!);
         var tempRetryOn = IsTempRetryEnabled(state!, request.Capabilities);
         var isCatalog = IsCatalogRun(state!);
         var events = (stored ?? new())
@@ -1654,7 +1655,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 Choice = e.Choice,
                 AnsweredBy = ParseAnsweredBy(e.AnsweredBy),
                 Outcome = e.Outcome,
-                ReasonCode = ProjectReasonCode(e.ReasonCode, tempRetryOn, isCatalog),
+                ReasonCode = ProjectReasonCode(e.ReasonCode, tempRetryEligible, tempRetryOn, isCatalog),
                 Origin = e.Origin,
                 Acceptance = e.Acceptance,
                 FlowId = e.FlowId,
@@ -1864,6 +1865,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             _ => "step",
         };
         var stageId = directive?.StageId ?? string.Empty;
+        var tempRetryEligible = IsTempRetryEligible(state);
         var rawReason = question?.WaitReasonCode ?? (waitingFor == "retry_wait" ? directive?.WaitReasonCode : null);
         var hideWait = LacksApprovalChanges(state, approvalChanges);
         return new OpenRunDto
@@ -1874,11 +1876,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             FlowId = PropString(state, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,
             StageId = stageId,
             StageLabel = waitingFor == "retry_wait" ? "Waiting to retry"
-                : StageLabelOf(isCatalog ? string.Empty : workflowId, stageId, waitingFor == "human", hideWait ? null : ProjectReasonCode(directive?.WaitReasonCode, tempRetryOn, isCatalog)),
+                : StageLabelOf(isCatalog ? string.Empty : workflowId, stageId, waitingFor == "human", hideWait ? null : ProjectReasonCode(directive?.WaitReasonCode, tempRetryEligible, tempRetryOn, isCatalog)),
             WaitingFor = waitingFor,
             WaitsForPerson = question is not null,
             WaitKind = hideWait ? null : question?.WaitKind,
-            ReasonCode = hideWait ? null : ProjectReasonCode(rawReason, tempRetryOn, questionIsCatalog ?? isCatalog),
+            ReasonCode = hideWait ? null : ProjectReasonCode(rawReason, tempRetryEligible, tempRetryOn, questionIsCatalog ?? isCatalog),
             ActionKey = hideWait ? null : question?.ActionKey,
             WaitId = hideWait ? null : question?.WaitId,
             WaitingSinceMs = since.ToUnixTimeMilliseconds(),
@@ -1960,7 +1962,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // A catalog version has its own stages, so the coded labels of its id do not apply.
             StageLabel = waitingFor == "retry_wait" ? "Waiting to retry"
                 : StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, directive.StageId, waitingFor == "human",
-                    hideDecision ? null : ProjectReasonCode(directive.WaitReasonCode, tempRetryOn, IsCatalogRun(state))),
+                    hideDecision ? null : ProjectReasonCode(directive.WaitReasonCode, IsTempRetryEligible(state), tempRetryOn, IsCatalogRun(state))),
             WaitingFor = waitingFor,
             StepWaitsSinceMs = StepWaitsSince(state, directive),
             Decision = decision,
@@ -2660,7 +2662,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 _ => new InternalCellDecision.Escalate(new EscalationDirective
                 {
                     StageId = directive.StageId,
-                    ReasonCode = ProjectReasonCode(directive.ReasonCode, tempRetryOn, IsCatalogRun(state)) ?? "escalated",
+                    ReasonCode = ProjectReasonCode(directive.ReasonCode, IsTempRetryEligible(state), tempRetryOn, IsCatalogRun(state)) ?? "escalated",
                     Message = directive.Message ?? "escalated",
                 }),
             });
@@ -2731,8 +2733,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private static bool IsTempRetryEnabled(WorkflowState state, IReadOnlyList<string>? capabilities)
         => IsTempRetryEligible(state) && BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.TemporaryErrorRetry);
 
-    private static string? ProjectReasonCode(string? reasonCode, bool tempRetryOn, bool isCatalog)
-        => !tempRetryOn && reasonCode is StepErrorClassifier.AccountLimit
+    private static string? ProjectReasonCode(string? reasonCode, bool tempRetryEligible, bool tempRetryOn, bool isCatalog)
+        => tempRetryEligible && !tempRetryOn && reasonCode is StepErrorClassifier.AccountLimit
                or StepErrorClassifier.TemporaryErrorExhausted
                or StepErrorClassifier.RetryAfterExceedsWindow
             ? (isCatalog ? "stage_failed" : "step_failed")
@@ -2766,7 +2768,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             WaitId = directive.WaitId!,
             StageId = directive.StageId,
             Kind = ParseWaitKind(directive.WaitKind),
-            ReasonCode = ProjectReasonCode(directive.WaitReasonCode, tempRetryOn, IsCatalogRun(state)),
+            ReasonCode = ProjectReasonCode(directive.WaitReasonCode, IsTempRetryEligible(state), tempRetryOn, IsCatalogRun(state)),
             Question = directive.Question ?? string.Empty,
             Options = OptionsOf(state, directive)?
                 .Select(o => new WaitOption { Id = o.Id, Label = o.Label, Orchestrator = o.Orchestrator, Approves = o.Approves, ActionKey = o.ActionKey })

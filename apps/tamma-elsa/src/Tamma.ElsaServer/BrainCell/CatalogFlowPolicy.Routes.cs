@@ -185,6 +185,7 @@ public static partial class CatalogFlowPolicy
                     {
                         Key = cause.Key,
                         ReasonCode = route.Ask?.Reason ?? cause.Reason ?? cause.NeverStarted ?? ReasonAsked,
+                        CauseReasonCode = cause.Reason,
                         Choices = route.Ask?.Choices,
                         CanUndo = cause.CanUndo,
                         NeverStarted = cause.NeverStarted is not null,
@@ -518,7 +519,8 @@ public static partial class CatalogFlowPolicy
             approval ? "action_approval" : "escalation",
             ask.ReasonCode,
             ask.Orchestrator && !approval ? CatalogAnswerRules.Orchestrator : CatalogAnswerRules.PersonOnly,
-            Text: WaitTextOf(state, stage));
+            Text: WaitTextOf(state, stage),
+            CauseReasonCode: ask.CauseReasonCode);
     }
 
     /// <summary>The Orchestrator may pick this choice itself: it keeps the run going and starts no limit over.</summary>

@@ -586,7 +586,9 @@ public static partial class DesktopRequirementsPolicy
         {
             if (!s.KeepCountsOnAutoRetry)
                 return cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() };
-            var answeredResult = s.PendingWait.Purpose == WaitPurposes.TechnicalStop ? s.LastResultCode : null;
+            var answeredResult = s.PendingWait.ReasonCode is "step_failed" or "blocked" or SameResultAfterAnswer
+                                 or StepErrorClassifier.TemporaryErrorExhausted or StepErrorClassifier.RetryAfterExceedsWindow
+                ? s.LastResultCode : null;
             return by == DesktopLoopSettle.ByPerson
                 ? cleared with { IsRevision = true, Attempts = new Dictionary<string, int>(), AnsweredResultCode = answeredResult, SameResultAutoAnswered = null }
                 : cleared with { IsRevision = true, AnsweredResultCode = answeredResult, SameResultAutoAnswered = answeredResult };

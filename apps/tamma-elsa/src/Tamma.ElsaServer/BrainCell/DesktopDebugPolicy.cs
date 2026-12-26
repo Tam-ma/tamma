@@ -1360,7 +1360,8 @@ public static partial class DesktopDebugPolicy
         };
         var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
         var remembered = s.PendingWait.ReasonCode is "step_failed" or "evidence_missing" or SameResultAfterAnswer
-                         || (s.KeepCountsOnAutoRetry && s.PendingWait.Purpose == WaitPurposes.TechnicalStop)
+                         || (s.KeepCountsOnAutoRetry && s.PendingWait.ReasonCode is "blocked"
+                             or StepErrorClassifier.TemporaryErrorExhausted or StepErrorClassifier.RetryAfterExceedsWindow)
             ? s.LastResultCode : null;
         if (keep && c == ChoiceRetry)
             return cleared with

@@ -967,7 +967,12 @@ public static class DesktopCyclePolicy
                 };
                 if (!s.IsAtLeastV2 || s.IsChild)
                     return Terminal(recorded, Escalate, lastingErrorReason, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason));
-                var options = EscalationOptionsFor(s.Stage);
+                // Technical failure (used-up temporary retry): offer retry (back to the same stage, including accept) and abort.
+                var options = new[]
+                {
+                    new DesktopWaitOption("retry", "Continue with my answer"),
+                    new DesktopWaitOption("abort", "Stop this work"),
+                };
                 return PauseForDecision(
                     recorded,
                     kind: "escalation",
@@ -1468,7 +1473,8 @@ public static class DesktopCyclePolicy
                 // (while still remembering the answered result; the Orchestrator may answer the same result at most once).
                 var keepCounts = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson;
                 var remembered = wait.ReasonCode is "retries_exhausted" or "step_failed" or "child_not_completed" or UnverifiedChange or SameResultAfterAnswer
-                                 || (s.KeepCountsOnAutoRetry && wait.Purpose == WaitPurposes.TechnicalStop)
+                                 || (s.KeepCountsOnAutoRetry && wait.ReasonCode is "blocked"
+                                     or StepErrorClassifier.TemporaryErrorExhausted or StepErrorClassifier.RetryAfterExceedsWindow)
                     ? s.LastResultCode : null;
                 var answered = cleared with
                 {

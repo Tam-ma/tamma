@@ -125,6 +125,7 @@ public static class AutomaticAnswers
         else context.WorkflowExecutionContext.Properties.Remove(PersonOnlyProperty);
         if (wait?.HandedOver == true) context.WorkflowExecutionContext.Properties[HandedOverProperty] = "true";
         else context.WorkflowExecutionContext.Properties.Remove(HandedOverProperty);
+        DesktopStepRetryState.SetWaitRealCause(context, wait?.OriginalReasonCode ?? wait?.ReasonCode);
     }
 
     /// <summary>True when the answer that resumed the run is not the person's and its client declared <c>marked_answers</c>. An older client's answers count as before.</summary>

@@ -153,6 +153,7 @@ public class PrepareCatalogStep : Activity
 
         var open = CatalogFlowPolicy.PendingApprovalOf(state);
         WaitPurposes.SetOnWait(context, open?.Purpose);
+        DesktopStepRetryState.SetWaitRealCause(context, open is null ? null : (open.CauseReasonCode ?? open.ReasonCode));
         if (open is { } wait)
         {
             StepJson.Set(context, (string?)null);
@@ -176,7 +177,12 @@ public class PrepareCatalogStep : Activity
         else
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RetryBackoffSecondsProperty);
 
-        if (state.CurrentStage?.SafeToRepeat == false)
+        // Cleanup stages (undo, finally, or after a stop) never hold back or pause on account_limit / backoff retries, even when reading-only.
+        var inCleanup = state.FailedStageId is not null
+            || state.PendingEnd is not null
+            || state.CurrentStage?.OnlyOnFail == true
+            || state.CurrentStage?.Finally == true;
+        if (state.CurrentStage?.SafeToRepeat == false || inCleanup)
             context.WorkflowExecutionContext.Properties[DesktopStepMailbox.StepSafeToRepeatProperty] = "false";
         else
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepSafeToRepeatProperty);
