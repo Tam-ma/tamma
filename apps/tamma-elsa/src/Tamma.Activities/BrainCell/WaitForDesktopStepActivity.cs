@@ -827,7 +827,8 @@ public class WaitForDesktopStepActivity : Activity
     /// <summary>
     /// Routes a wire <c>StepReceipt</c> JSON to an outcome (fail-closed). A <c>succeeded</c>
     /// receipt with any flag <c>false</c> is <c>NeedsRevision</c> (the step's own answer: tests
-    /// fail, review rejects). A <c>succeeded</c> receipt missing a flag in
+    /// fail, review rejects), except when it reports an accepted lint both passed and absent: that is
+    /// <c>Failed</c>. A <c>succeeded</c> receipt missing a flag in
     /// <paramref name="requiredFlags"/> is <c>Failed</c>: it proves nothing, so it is never a pass.
     /// </summary>
     public static string OutcomeForReceipt(
