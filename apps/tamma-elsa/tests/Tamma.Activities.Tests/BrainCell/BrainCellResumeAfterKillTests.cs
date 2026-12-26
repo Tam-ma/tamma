@@ -2216,8 +2216,9 @@ public class BrainCellResumeAfterKillTests
 
     // ── (14) Round 7 Points 2 & 3: timer ExportStateAsync failure retry & start replay before EndDisputesAsync ──
 
-    [Test]
-    public async Task Timer_export_failure_retries_via_scheduler_and_stored_approval_counts()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Timer_export_failure_retries_via_scheduler_and_stored_approval_counts(bool nullState)
     {
         var fence = new InMemoryRunClaimFence();
         var failNextExport = false;
@@ -2241,7 +2242,7 @@ public class BrainCellResumeAfterKillTests
                 failNextExport = false;
                 Interlocked.Increment(ref exportFailures);
                 return true;
-            }));
+            }, nullState));
 
         var caller = Caller(Pool);
         InternalCellDirectiveResponse wait;
@@ -2569,13 +2570,13 @@ public class BrainCellResumeAfterKillTests
     }
 
 #pragma warning disable CS0618
-    private sealed class FailOnceExportWorkflowRuntime(IWorkflowRuntime inner, Func<bool> shouldFailExport) : IWorkflowRuntime
+    private sealed class FailOnceExportWorkflowRuntime(IWorkflowRuntime inner, Func<bool> shouldFailExport, bool nullState) : IWorkflowRuntime
     {
         public async ValueTask<IWorkflowClient> CreateClientAsync(CancellationToken cancellationToken = default)
-            => new Client(await inner.CreateClientAsync(cancellationToken).ConfigureAwait(false), shouldFailExport);
+            => new Client(await inner.CreateClientAsync(cancellationToken).ConfigureAwait(false), shouldFailExport, nullState);
 
         public async ValueTask<IWorkflowClient> CreateClientAsync(string? workflowInstanceId, CancellationToken cancellationToken = default)
-            => new Client(await inner.CreateClientAsync(workflowInstanceId, cancellationToken).ConfigureAwait(false), shouldFailExport);
+            => new Client(await inner.CreateClientAsync(workflowInstanceId, cancellationToken).ConfigureAwait(false), shouldFailExport, nullState);
 
         public Task<CanStartWorkflowResult> CanStartWorkflowAsync(string definitionId, Elsa.Workflows.Runtime.Parameters.StartWorkflowRuntimeParams? options = null) => inner.CanStartWorkflowAsync(definitionId, options);
         public Task<WorkflowExecutionResult> StartWorkflowAsync(string definitionId, Elsa.Workflows.Runtime.Parameters.StartWorkflowRuntimeParams? options = null) => inner.StartWorkflowAsync(definitionId, options);
@@ -2592,7 +2593,7 @@ public class BrainCellResumeAfterKillTests
         public Task UpdateBookmarkAsync(StoredBookmark bookmark, CancellationToken cancellationToken = default) => inner.UpdateBookmarkAsync(bookmark, cancellationToken);
         public Task<long> CountRunningWorkflowsAsync(Elsa.Workflows.Runtime.Requests.CountRunningWorkflowsRequest request, CancellationToken cancellationToken = default) => inner.CountRunningWorkflowsAsync(request, cancellationToken);
 
-        private sealed class Client(IWorkflowClient inner, Func<bool> shouldFailExport) : IWorkflowClient
+        private sealed class Client(IWorkflowClient inner, Func<bool> shouldFailExport, bool nullState) : IWorkflowClient
         {
             public string WorkflowInstanceId => inner.WorkflowInstanceId;
             public Task<CreateWorkflowInstanceResponse> CreateInstanceAsync(CreateWorkflowInstanceRequest request, CancellationToken cancellationToken = default) => inner.CreateInstanceAsync(request, cancellationToken);
@@ -2601,7 +2602,9 @@ public class BrainCellResumeAfterKillTests
             public Task CancelAsync(CancellationToken cancellationToken = default) => inner.CancelAsync(cancellationToken);
             public Task<WorkflowState> ExportStateAsync(CancellationToken cancellationToken = default)
                 => shouldFailExport()
-                    ? Task.FromException<WorkflowState>(new InvalidOperationException("transient export failure"))
+                    ? nullState
+                        ? Task.FromResult<WorkflowState>(null!)
+                        : Task.FromException<WorkflowState>(new InvalidOperationException("transient export failure"))
                     : inner.ExportStateAsync(cancellationToken);
             public Task<bool> InstanceExistsAsync(CancellationToken cancellationToken = default) => inner.InstanceExistsAsync(cancellationToken);
             public Task ImportStateAsync(WorkflowState workflowState, CancellationToken cancellationToken = default) => inner.ImportStateAsync(workflowState, cancellationToken);
