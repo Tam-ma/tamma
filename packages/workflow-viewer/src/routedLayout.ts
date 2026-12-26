@@ -118,10 +118,16 @@ export function layoutName(options: RoutedLayoutOptions): LayoutName {
 const LABEL_FONT = 11;
 const LABEL_HEIGHT = 18;
 const MARKER_LINE = 18;
+/** The line with the number of steps, and the small markers of a part. Must match styles.css. */
+const NOTE_LINE = 20;
+const PILL = { font: 12, line: 16, padX: 12, padY: 6 };
 /** Must match `.twv-node` in styles.css. */
 const NORMAL = { font: 13, line: 17, icon: 24, padX: 12, padY: 13, min: 168, max: 236, margin: 24, labelMax: 30 };
 const COMPACT = { font: 12, line: 15, icon: 0, padX: 8, padY: 10, min: 96, max: 118, margin: 10, labelMax: 18 };
 const LARGE = 90;
+
+/** A way in or out of a part; the same rule as in oneLevel.ts, which this file cannot import. */
+const isEnd = (node: { kind: string }): boolean => node.kind === 'entry' || node.kind === 'exit';
 
 /** Rough text width for the system font; on the wide side, so that text never touches the box. */
 export function textWidth(text: string, fontSize: number): number {
@@ -178,18 +184,25 @@ function cut(text: string, max: number): string {
 /** A small, stable fingerprint, so that stored positions are only used for the flow they were made for. */
 export function layoutKey(workflow: WorkflowMetadata): string {
   const text = JSON.stringify([
-    workflow.nodes.map((n) => [n.id, n.name, n.stage ?? '', n.group ?? '', n.recovery === true, n.isStart === true]),
+    workflow.nodes.map((n) => [n.id, n.name, n.stage ?? '', n.group ?? '', n.recovery === true, n.isStart === true, n.stepCount ?? -1, isEnd(n)]),
     workflow.edges.map((e) => [e.from, e.to, e.label ?? '', e.kind ?? '']),
     workflow.stages?.map((s) => s.id) ?? [],
+    workflow.stageLinks?.map((l) => [l.from, l.to, l.label]) ?? [],
   ]);
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  return `2-${(h >>> 0).toString(36)}-${workflow.nodes.length}-${workflow.edges.length}`;
+  return `3-${(h >>> 0).toString(36)}-${workflow.nodes.length}-${workflow.edges.length}`;
+}
+
+/** How many routes are left out until the reader asks for them. */
+export function failureRouteCount(workflow: WorkflowMetadata): number {
+  const recovery = new Set(workflow.nodes.filter((n) => n.recovery === true).map((n) => n.id));
+  return workflow.edges.filter((e) => e.kind === 'stop' || recovery.has(e.from) || recovery.has(e.to)).length;
 }
 
 /** Whether a flow has routes that are left out until the reader asks for them. */
 export function hasFailureRoutes(workflow: WorkflowMetadata): boolean {
-  return workflow.nodes.some((n) => n.recovery === true) || workflow.edges.some((e) => e.kind === 'stop');
+  return failureRouteCount(workflow) > 0;
 }
 
 export interface RouteGroup {
@@ -203,7 +216,7 @@ export interface RouteGroup {
 }
 
 /** One line per (from, to) pair; every single route stays in `routes`. */
-export function groupRoutes(edges: WorkflowEdge[], ids: ReadonlySet<string>, wanted: (e: WorkflowEdge) => boolean = () => true): RouteGroup[] {
+export function groupRoutes(edges: WorkflowEdge[], ids: ReadonlySet<string>, wanted: (e: WorkflowEdge) => boolean = () => true, words: ReadonlyMap<string, string> = new Map()): RouteGroup[] {
   const groups = new Map<string, { from: string; to: string; items: { label?: string; index: number }[] }>();
   edges.forEach((e, index) => {
     if (!ids.has(e.from) || !ids.has(e.to) || !wanted(e)) return;
@@ -225,10 +238,19 @@ export function groupRoutes(edges: WorkflowEdge[], ids: ReadonlySet<string>, wan
       from,
       to,
       edges: places,
-      label: items.length <= 3 && distinct.length > 0 && joined.length <= 36 ? joined : `${items.length} routes`,
+      label: words.get(`${from}\u0000${to}`) ?? (items.length <= 3 && distinct.length > 0 && joined.length <= 36 ? joined : `${items.length} routes`),
       routes: items.map((i) => (i.label !== undefined ? { index: i.index, label: i.label } : { index: i.index })),
     };
   });
+}
+
+/** Words of the file for all routes between two steps, where each of them is a stage of its own. */
+function wordsForLines(workflow: WorkflowMetadata): Map<string, string> {
+  const steps = (stage: string): string[] => workflow.nodes.filter((n) => n.stage === stage).map((n) => n.id);
+  return new Map((workflow.stageLinks ?? []).flatMap(({ from, to, label }) => {
+    const [a, b] = [steps(from), steps(to)];
+    return a.length === 1 && b.length === 1 ? [[`${a[0]!}\u0000${b[0]!}`, label] as const] : [];
+  }));
 }
 
 /** A route on the map: a line, or (`marker`) text in the box of the step it leaves. */
@@ -244,7 +266,7 @@ export function shownRoutes(workflow: WorkflowMetadata, failureRoutes: boolean):
   const ids = new Set(workflow.nodes.map((n) => n.id));
   const marker = (e: WorkflowEdge): boolean => e.kind === 'stop' || recovery.has(e.from) || recovery.has(e.to);
   return [
-    ...groupRoutes(workflow.edges, ids, (e) => !marker(e)).map((g) => ({ ...g, marker: false })),
+    ...groupRoutes(workflow.edges, ids, (e) => !marker(e), wordsForLines(workflow)).map((g) => ({ ...g, marker: false })),
     ...(failureRoutes ? groupRoutes(workflow.edges, ids, marker).map((g) => ({ ...g, marker: true })) : []),
   ];
 }
@@ -419,21 +441,27 @@ export function prepareLayout(workflow: WorkflowMetadata, options: RoutedLayoutO
   for (const g of marked) {
     const words = g.routes !== undefined ? [...new Set(g.routes.map((r) => r.label ?? ''))].filter((l) => l !== '').join(', ') : (g.label ?? '');
     // The recovery step lists where it goes back to; what leads there is in the details.
-    const lead = words !== '' && byId.get(g.from)!.recovery !== true ? `${words} ` : '';
-    put(g.from, { from: g.from, to: g.to, text: `${lead}→ ${byId.get(g.to)!.name}`, edges: g.edges, ...(words !== '' ? { label: words } : {}) });
+    const from = byId.get(g.from)!;
+    const lead = words !== '' && (from.recovery !== true || isEnd(from)) ? `${words} ` : '';
+    put(g.from, { from: g.from, to: g.to, text: `${lead}→ ${isEnd(byId.get(g.to)!) ? byId.get(g.to)!.name.replace(/^to: /, '') : byId.get(g.to)!.name}`, edges: g.edges, ...(words !== '' ? { label: words } : {}) });
   }
 
   const way = normalWay(workflow, order, lines);
-  const longest = Math.max(...shown.map((n) => textWidth(n.name, size.font)), 0);
+  const longest = Math.max(...shown.filter((n) => !isEnd(n)).map((n) => textWidth(n.name, size.font)), 0);
   const room = size.icon + 2 * size.padX;
   const boxWidth = Math.round(Math.min(Math.max(longest + room, size.min), size.max));
   const nodes = order.map((id) => {
     const node = byId.get(id)!;
     const own = markers.get(id) ?? [];
+    if (isEnd(node)) {
+      const text = wrapText(node.name, boxWidth - 2 * PILL.padX, PILL.font);
+      const width = own.length > 0 ? boxWidth : Math.min(boxWidth, Math.ceil(Math.max(...text.map((l) => textWidth(l, PILL.font)))) + 2 * PILL.padX);
+      return { id, width, height: 2 * PILL.padY + text.length * PILL.line + (own.length > 0 ? 6 + own.length * MARKER_LINE : 0), lines: text, markers: own, columns: 1 };
+    }
     const nameLines = wrapText(node.name, boxWidth - room, size.font);
     // The recovery step stands below the map and lists the steps it goes back to in columns.
     const columns = node.recovery === true && options.compact !== true ? 3 : 1;
-    const height = 2 * size.padY + nameLines.length * size.line + (own.length > 0 ? 6 + Math.ceil(own.length / columns) * MARKER_LINE : 0);
+    const height = 2 * size.padY + nameLines.length * size.line + (node.stepCount !== undefined ? NOTE_LINE : 0) + (own.length > 0 ? 6 + Math.ceil(own.length / columns) * MARKER_LINE : 0);
     return { id, width: boxWidth * columns, height, lines: nameLines, markers: own, columns };
   });
 

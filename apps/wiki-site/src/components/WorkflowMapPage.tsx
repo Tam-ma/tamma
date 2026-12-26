@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { WorkflowMap, type WorkflowDataset, type WorkflowMetadata } from '@tamma/workflow-viewer';
 import { wikiOf } from '../public-pages';
-import { workflowRoute } from './WorkflowDiagram';
+import { flowTrailOf, workflowRoute } from './WorkflowDiagram';
 
 /**
  * Immersive, full-bleed route for the subway/transit MAP view of a workflow.
@@ -49,7 +49,8 @@ export default function WorkflowMapPage() {
   const [failed, setFailed] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const workflowsIndex = `/${wikiOf(useLocation().pathname) ?? 'saas'}/workflows`;
+  const { pathname, state } = useLocation();
+  const workflowsIndex = `/${wikiOf(pathname) ?? 'saas'}/workflows`;
 
   useEffect(() => {
     let active = true;
@@ -84,14 +85,14 @@ export default function WorkflowMapPage() {
           else params.delete('step');
           return params;
         },
-        { replace: true },
+        { replace: true, state },
       );
     },
-    [setSearchParams],
+    [setSearchParams, state],
   );
 
   const handleNavigate = useCallback(
-    (targetWorkflowId: string, targetStep?: string) => {
+    (targetWorkflowId: string, targetStep?: string, trail?: string[]) => {
       if (!dataset) return;
       const target = dataset.workflows.find(
         (w) => w.id === targetWorkflowId || w.inventoryId === targetWorkflowId,
@@ -99,7 +100,7 @@ export default function WorkflowMapPage() {
       const route = target && workflowRoute(target);
       if (!route) return;
       const search = targetStep ? `?step=${encodeURIComponent(targetStep)}` : '';
-      navigate(`${route}/map${search}`);
+      navigate(`${route}/map${search}`, { state: { flowTrail: trail } });
     },
     [dataset, navigate],
   );
@@ -124,6 +125,7 @@ export default function WorkflowMapPage() {
       <header className="flex-none flex items-center gap-3 h-12 px-3 sm:px-4 border-b border-zinc-800 bg-[#09090b]">
         <Link
           to={detailPath}
+          state={state}
           aria-label="Back to workflow detail"
           className="inline-flex items-center justify-center w-9 h-9 -ml-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
         >
@@ -142,6 +144,7 @@ export default function WorkflowMapPage() {
         {slug && (
           <Link
             to={detailPath}
+            state={state}
             className="flex-none inline-flex items-center gap-1.5 text-[12px] text-blue-400 hover:text-blue-300 border border-blue-500/30 hover:border-blue-500/50 rounded-md px-2.5 py-1.5 transition-colors"
           >
             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} aria-hidden="true">
@@ -170,6 +173,7 @@ export default function WorkflowMapPage() {
             stepId={stepId}
             onStepChange={handleStepChange}
             onNavigate={handleNavigate}
+            trail={flowTrailOf(state) ?? null}
             subWorkflowHref={subWorkflowHref}
           />
         )}
