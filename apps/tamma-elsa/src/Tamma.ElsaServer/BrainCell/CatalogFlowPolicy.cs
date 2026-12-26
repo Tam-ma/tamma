@@ -1220,10 +1220,26 @@ public static partial class CatalogFlowPolicy
         // What the stage reported last time no longer holds, whatever this receipt says.
         var progressed = NewAttempt(state, stage.StageId) with { Steps = nextSteps, ForceEffectCheck = false, StagesWithResult = routed ? WithResult(state, stage) : state.StagesWithResult };
 
-        // Round-3 Point 9: a used-up account must never lead to a check or a question before Desktop changes account.
-        if (lastingErrorReason == StepErrorClassifier.AccountLimit)
-            return Terminal(progressed, DesktopDirectiveKinds.Escalate, StepErrorClassifier.AccountLimit,
-                $"Stage '{stage.StageId}' stopped: account limit reached.");
+        // Round-4 Point 5: an open risky-action doubt is saved on its own, independent of the flow's route,
+        // so custom route reasons/choices/escalate can never drop check_again / confirm_done / abort or restore blind retry.
+        if (lastingErrorReason is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied)
+        {
+            var failedRoute = routed ? RouteFor(stage, CatalogRouteKeys.Failed) : null;
+            var orchestratorOk = failedRoute?.Kind == CatalogRouteKind.Ask && failedRoute.Ask?.Orchestrator == true;
+            return progressed with
+            {
+                PendingAsk = new CatalogPendingAsk
+                {
+                    Key = CatalogRouteKeys.Failed,
+                    ReasonCode = lastingErrorReason,
+                    Choices = null,
+                    CanUndo = true,
+                    NoTimeout = failedRoute?.Ask?.NoTimeout == true || stage.TimeoutSeconds is not > 0,
+                    Orchestrator = orchestratorOk && lastingErrorReason == StepErrorClassifier.RiskyActionUnverified,
+                    RiskyDoubt = true,
+                },
+            };
+        }
 
         var refused = receipt is not null && UnfinishedKey(outcome, receipt) is CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval;
         if (!refused) progressed = WithCount(WithNewList(progressed, stage), stage, receipt?.Targets);

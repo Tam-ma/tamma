@@ -479,6 +479,7 @@ public sealed class StepReceiptItem
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+
 }
 
 public sealed class StepReceipt
@@ -494,15 +495,11 @@ public sealed class StepReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
 
+
     /// <summary>Optional wait requested by the upstream service (milliseconds) on a temporary failure (<c>temporary_error_retry</c>).</summary>
     [JsonPropertyName("retry_after_ms")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? RetryAfterMs { get; init; }
-
-    /// <summary>Optional pre-retry check of a risky action (<c>not_applied</c> | <c>already_applied</c> | <c>unknown</c>).</summary>
-    [JsonPropertyName("effect_status")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? EffectStatus { get; init; }
     /// <summary><c>desktop-coding</c>, with refusal disputes: a refusal the client made itself.</summary>
     [JsonPropertyName("refusal")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -1067,7 +1064,7 @@ public sealed class TriageReceipt
     public bool? CauseUnknown { get; init; }
 }
 
-public sealed class InternalCellStartRequest
+public sealed record InternalCellStartRequest
 {
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
@@ -1126,7 +1123,7 @@ public sealed class InternalChildResult
     [JsonPropertyName("outcome")] public required ChildOutcome Outcome { get; init; }
 }
 
-public sealed class InternalCellNextStepRequest
+public sealed record InternalCellNextStepRequest
 {
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
@@ -1154,7 +1151,7 @@ public sealed class InternalCellNextStepRequest
     public List<string>? Capabilities { get; init; }
 }
 
-public sealed class InternalCellRespondRequest
+public sealed record InternalCellRespondRequest
 {
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
@@ -1173,6 +1170,7 @@ public sealed class InternalCellRespondRequest
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+
 
     [JsonPropertyName("answer")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -1204,7 +1202,7 @@ public sealed class InternalCellRespondRequest
     public List<string>? Capabilities { get; init; }
 }
 
-public sealed class InternalCellEventsRequest
+public sealed record InternalCellEventsRequest
 {
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
@@ -1218,7 +1216,7 @@ public sealed class InternalCellEventsRequest
 }
 
 /// <summary><c>POST /workflows/catalog</c>: what this client may start, given what it would send with a start.</summary>
-public sealed class InternalCellCatalogRequest
+public sealed record InternalCellCatalogRequest
 {
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
 
@@ -1257,7 +1255,7 @@ public sealed class WorkflowCatalogEntry
 }
 
 /// <summary><c>POST /workflows/active</c>: the caller's unfinished root runs, optionally narrowed.</summary>
-public sealed class InternalCellActiveRequest
+public sealed record InternalCellActiveRequest
 {
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
 
@@ -1370,7 +1368,7 @@ public sealed class ActiveRunsResponse
 }
 
 /// <summary><c>POST /workflows/open</c>: everything the seat still has open, on whatever computer it was started.</summary>
-public sealed class InternalCellOpenRunsRequest
+public sealed record InternalCellOpenRunsRequest
 {
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
 
@@ -1421,6 +1419,7 @@ public sealed class OpenRunDto
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+
 
     [JsonPropertyName("action_key")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -1485,7 +1484,7 @@ public sealed class InternalCellCancelRequest
 }
 
 /// <summary><c>POST /workflows/continue</c>: the owning seat asks where a run stands, to go on with a new token.</summary>
-public sealed class InternalCellContinueRequest
+public sealed record InternalCellContinueRequest
 {
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
@@ -1554,6 +1553,11 @@ public sealed class RunEventDto
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+
+    /// <summary><c>step.effect_check_requested</c> only: external check kind (<c>commit</c> | <c>push</c> | <c>pull_request</c> | <c>merge</c> | <c>issue</c> | <c>comment</c> | <c>deploy</c> | <c>external</c>).</summary>
+    [JsonPropertyName("check_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CheckKind { get; init; }
 
     /// <summary><c>run.context_bound</c> only: <c>chat</c> | <c>issue</c> | <c>connector</c>.</summary>
     [JsonPropertyName("origin")]
@@ -2207,6 +2211,7 @@ public sealed class HaltReason
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
 
+
     /// <summary>With <c>run_expired</c>: the cell closed the run, since the computer sent no news of it for too long.</summary>
     public const string NoNews = "no_news";
 
@@ -2283,6 +2288,7 @@ public sealed class InternalAwaitHuman
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+
 
     [JsonPropertyName("question")] public required string Question { get; init; }
 
@@ -3107,6 +3113,7 @@ public sealed class DoneCheckFact
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

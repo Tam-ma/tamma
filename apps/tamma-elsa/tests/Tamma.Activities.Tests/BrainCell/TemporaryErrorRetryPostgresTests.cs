@@ -4,6 +4,7 @@ using Elsa.EntityFrameworkCore.Modules.Management;
 using Elsa.EntityFrameworkCore.Modules.Runtime;
 using Elsa.Extensions;
 using Elsa.Scheduling;
+using Elsa.Scheduling.Tasks;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Runtime;
@@ -30,13 +31,14 @@ namespace Tamma.Activities.Tests.BrainCell;
 /// <summary>
 /// Real PostgreSQL integration tests for durable backoff retry timers under the production locking stack
 /// (<see cref="PostgresAdvisoryDistributedLockProvider"/> + <see cref="DistributedLockingWorkflowRuntime"/>
-/// + <see cref="SingleFireScheduler"/>):
+/// + <see cref="SingleFireScheduler"/>). Compatible with the PostgreSQL 16 CI job that sets
+/// <c>TAMMA_PG_TEST_CONN</c> and selects tests by <c>"Postgres"</c>:
 /// <list type="number">
 ///   <item>Real OS <c>SIGKILL</c> of a worker process during <c>wait_retry</c>, followed by TWO live workers racing over PostgreSQL.</item>
 ///   <item>Real cancel during <c>wait_retry</c>, verifying timer never fires past its deadline across two workers.</item>
-///   <item>Synchronized barrier (no blind sleeps) where a valid receipt/continue/cancel meets the timer firing across two workers.</item>
+///   <item>Two-party rendezvous barrier (opens ONLY once both valid participants have actually started — no blind sleeps!)
+///         where a timer firing on worker 1 races head-on against a valid <c>CancelAsync</c> and valid <c>ContinueAsync</c>+<c>NextStepAsync</c> on worker 2.</item>
 /// </list>
-/// Runs when <c>TAMMA_PG_TEST_CONN</c> is set.
 /// </summary>
 [TestFixture]
 [Category(ElsaRuntimeHarness.Category)]
@@ -74,27 +76,34 @@ public class TemporaryErrorRetryPostgresTests
         public ValueTask ClearScheduleAsync(IEnumerable<string> keys, CancellationToken cancellationToken = default) => default;
     }
 
-    /// <summary>Wraps <see cref="SingleFireScheduler"/> to signal a barrier right when the retry timer job is about to execute (no sleeps!).</summary>
+    /// <summary>
+    /// Wraps <see cref="SingleFireScheduler"/> to participate in a two-party rendezvous barrier right when the
+    /// retry timer job starts executing (Elsa 3.5.3 <c>ITask.ExecuteAsync(TaskExecutionContext)</c>).
+    /// The barrier opens ONLY after BOTH the timer worker AND the competing valid bridge call have actually started!
+    /// </summary>
     private sealed class SignallingScheduler(
         IScheduler inner,
-        TaskCompletionSource<bool> onScheduleEntered,
-        TaskCompletionSource<bool> releaseExecution) : IScheduler
+        TaskCompletionSource<bool> onTimerStarted,
+        TaskCompletionSource<bool> releaseBoth) : IScheduler
     {
-        private sealed class BarrierTask(ITask innerTask, TaskCompletionSource<bool> entered, TaskCompletionSource<bool> release) : ITask
+        private sealed class BarrierTask(
+            ITask innerTask,
+            TaskCompletionSource<bool> onTimerStarted,
+            TaskCompletionSource<bool> releaseBoth) : ITask
         {
-            public async ValueTask ExecuteAsync(CancellationToken cancellationToken)
+            public async ValueTask ExecuteAsync(TaskExecutionContext context)
             {
-                entered.TrySetResult(true);
-                await release.Task.WaitAsync(cancellationToken);
-                await innerTask.ExecuteAsync(cancellationToken);
+                onTimerStarted.TrySetResult(true);
+                await releaseBoth.Task.WaitAsync(context.CancellationToken).ConfigureAwait(false);
+                await innerTask.ExecuteAsync(context).ConfigureAwait(false);
             }
         }
 
         public ValueTask ScheduleAsync(string name, ITask task, ISchedule schedule, CancellationToken cancellationToken = default)
-            => inner.ScheduleAsync(name, new BarrierTask(task, onScheduleEntered, releaseExecution), schedule, cancellationToken);
+            => inner.ScheduleAsync(name, new BarrierTask(task, onTimerStarted, releaseBoth), schedule, cancellationToken);
 
         public ValueTask ScheduleAsync(string name, ITask task, ISchedule schedule, IEnumerable<string>? keys = null, CancellationToken cancellationToken = default)
-            => inner.ScheduleAsync(name, new BarrierTask(task, onScheduleEntered, releaseExecution), schedule, keys, cancellationToken);
+            => inner.ScheduleAsync(name, new BarrierTask(task, onTimerStarted, releaseBoth), schedule, keys, cancellationToken);
 
         public ValueTask ClearScheduleAsync(string name, CancellationToken cancellationToken = default)
             => inner.ClearScheduleAsync(name, cancellationToken);
@@ -218,8 +227,7 @@ public class TemporaryErrorRetryPostgresTests
 
     /// <summary>
     /// Child process entry point for <see cref="Postgres_sigkill_during_backoff_wait_recovers_on_two_workers"/>.
-    /// Parks a run in <c>wait_retry</c> on PostgreSQL, writes its instance id to the ready file, and stays alive
-    /// until killed with <c>SIGKILL</c> by the parent test.
+    /// Parks a run in <c>wait_retry</c> on PostgreSQL, writes its instance id to the ready file, and blocks until killed with <c>SIGKILL</c>.
     /// </summary>
     [Test]
     public async Task PgKillChildHelper()
@@ -248,7 +256,6 @@ public class TemporaryErrorRetryPostgresTests
         }, default))).Value!;
         paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
 
-        // Signal parent that durable wait_retry is committed in PostgreSQL, then block forever waiting for SIGKILL!
         await File.WriteAllTextAsync(readyFile!, $"{start.ElsaInstanceId}|{paused.BookmarkToken}");
         await new TaskCompletionSource<bool>().Task;
     }
@@ -261,7 +268,7 @@ public class TemporaryErrorRetryPostgresTests
         var readyFile = Path.Combine(Path.GetTempPath(), $"tamma-pg-kill-{Guid.NewGuid():N}.ready");
         var testDll = typeof(TemporaryErrorRetryPostgresTests).Assembly.Location;
         var dotnetExe = Environment.ProcessPath is { } p && p.EndsWith("dotnet", StringComparison.Ordinal)
-            ? p : "/usr/local/share/dotnet/dotnet";
+            ? p : "dotnet";
 
         var psi = new ProcessStartInfo
         {
@@ -280,7 +287,6 @@ public class TemporaryErrorRetryPostgresTests
         {
             try
             {
-                // Event-driven wait for ready file (bounded, no blind sleep before kill).
                 var deadline = DateTime.UtcNow.AddSeconds(30);
                 while (!File.Exists(readyFile) && !proc.HasExited && DateTime.UtcNow < deadline)
                     await Task.Delay(50);
@@ -289,7 +295,6 @@ public class TemporaryErrorRetryPostgresTests
                 var parts = (await File.ReadAllTextAsync(readyFile)).Split('|');
                 instanceId = parts[0];
 
-                // REAL SIGKILL — abrupt process termination with zero graceful shutdown!
                 proc.Kill(entireProcessTree: true);
                 await proc.WaitForExitAsync();
             }
@@ -300,7 +305,6 @@ public class TemporaryErrorRetryPostgresTests
             }
         }
 
-        // Boot TWO independent worker cells simultaneously over the SAME PostgreSQL database!
         var flow = RetryFlow("sample-pg-kill", "[1]", timeLimitSeconds: 120);
         var worker1 = await StartPostgresCellAsync(cs, realScheduler: true, cellId: "pg-worker-1", extraFlows: flow);
         var worker2 = await StartPostgresCellAsync(cs, realScheduler: true, cellId: "pg-worker-2", extraFlows: flow);
@@ -310,7 +314,6 @@ public class TemporaryErrorRetryPostgresTests
             var waitUntil = DateTime.UtcNow.AddSeconds(15);
             while (DateTime.UtcNow < waitUntil)
             {
-                // Alternate queries across both workers!
                 var cont = (await Bridge(worker2, b => b.ContinueAsync(new InternalCellContinueRequest
                 {
                     RunId = runId, Caller = Caller, ElsaInstanceId = instanceId, Capabilities = RetryCaps,
@@ -374,14 +377,12 @@ public class TemporaryErrorRetryPostgresTests
             }, default))).Value!;
             var retryAtMs = paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>().Subject.Retry.RetryAtMs;
 
-            // Cancel on worker2 while timer was scheduled on worker1!
             var cancelled = (await Bridge(worker2, b => b.CancelAsync(new InternalCellCancelRequest
             {
                 RunId = runId, Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
             }, default))).Value!;
             cancelled.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
 
-            // Wait until wall-clock is past retryAtMs + 500ms and verify neither worker fired the cancelled timer.
             var remainingMs = (int)Math.Max(100, retryAtMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 600);
             await Task.Delay(remainingMs);
 
@@ -405,15 +406,16 @@ public class TemporaryErrorRetryPostgresTests
     }
 
     [Test]
-    public async Task Postgres_two_workers_timer_meets_valid_continue_and_cancel_via_barrier()
+    public async Task Postgres_two_workers_rendezvous_barrier_races_timer_against_valid_continue_receipt_and_cancel()
     {
         var cs = RequireConnectionString();
         var flow = RetryFlow("sample-pg-barrier", "[1]", timeLimitSeconds: 60);
 
-        // Race A: Synchronized barrier holds the timer callback on worker1 right at execution while worker2
-        // runs concurrent valid /continue and stale /next-step calls, then releases both to collide under PostgreSQL advisory lock!
-        var timerReached = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseTimer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Race A: Two-party rendezvous barrier opens ONLY after BOTH worker1's timer execution AND worker2's valid
+        // ContinueAsync task have actually started — then both collide under PostgreSQL advisory lock, followed by a valid receipt!
+        var timerStartedA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callerStartedA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBothA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var worker1 = await StartPostgresCellAsync(cs, realScheduler: true, cellId: "pg-race-w1",
             customizeScheduler: s =>
@@ -425,7 +427,7 @@ public class TemporaryErrorRetryPostgresTests
                     var inner = orig.ImplementationFactory is not null
                         ? (IScheduler)orig.ImplementationFactory(sp)
                         : (IScheduler)ActivatorUtilities.CreateInstance(sp, orig.ImplementationType!);
-                    return new SignallingScheduler(inner, timerReached, releaseTimer);
+                    return new SignallingScheduler(inner, timerStartedA, releaseBothA);
                 });
             },
             extraFlows: flow);
@@ -449,52 +451,75 @@ public class TemporaryErrorRetryPostgresTests
             }, default))).Value!;
             pausedA.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
 
-            // Wait deterministically until worker1's timer task reaches the barrier (no sleep guessing!).
-            await timerReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            // Start worker2's valid ContinueAsync participant; it signals callerStartedA and waits on releaseBothA.
+            var contTask = Task.Run(async () =>
+            {
+                callerStartedA.TrySetResult(true);
+                await releaseBothA.Task;
+                return await Bridge(worker2, b => b.ContinueAsync(new InternalCellContinueRequest
+                {
+                    RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId, Capabilities = RetryCaps,
+                }, default));
+            });
 
-            // Now release the timer AND simultaneously fire /continue + stale /next-step from worker2!
-            releaseTimer.TrySetResult(true);
-            var contTask = Bridge(worker2, b => b.ContinueAsync(new InternalCellContinueRequest
-            {
-                RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId, Capabilities = RetryCaps,
-            }, default));
-            var staleTask = Bridge(worker2, b => b.NextStepAsync(new InternalCellNextStepRequest
-            {
-                RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId,
-                BookmarkToken = pausedA.BookmarkToken, StepSeq = 1, StageId = "scan",
-                Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "busy", ExecutedRole = BrainRole.Architect },
-                Capabilities = RetryCaps,
-            }, default));
-            var (contRes, staleRes) = (await contTask, await staleTask);
+            // Open the barrier ONLY once BOTH the timer AND the valid ContinueAsync caller have actually started!
+            await Task.WhenAll(timerStartedA.Task, callerStartedA.Task).WaitAsync(TimeSpan.FromSeconds(10));
+            releaseBothA.TrySetResult(true);
+
+            var contRes = await contTask;
             contRes.Ok.Should().BeTrue();
-            staleRes.StatusCode.Should().Be(409);
-            staleRes.Error.Should().BeOneOf("retry_waiting", "stale_bookmark");
+            contRes.Value!.Decision.Should().Match<InternalCellDecision>(
+                d => d is InternalCellDecision.WaitRetry or InternalCellDecision.Execute);
 
-            // Retrieve fresh Execute token and submit a valid Succeeded receipt on worker2!
-            InternalCellDirectiveResponse? readyA = null;
+            // Once Execute is visible, submit TWO concurrent valid receipts on worker1 and worker2 (valid receipt race):
+            // exactly one succeeds (Complete) and the loser gets 409 (instance_finished or stale_bookmark)!
+            InternalCellDirectiveResponse? readyA = contRes.Value.Decision is InternalCellDecision.Execute ? contRes.Value : null;
             var until = DateTime.UtcNow.AddSeconds(10);
-            while (DateTime.UtcNow < until)
+            while (readyA is null && DateTime.UtcNow < until)
             {
                 var c = (await Bridge(worker2, b => b.ContinueAsync(new InternalCellContinueRequest
                 {
                     RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId, Capabilities = RetryCaps,
                 }, default))).Value!;
-                if (c.Decision is InternalCellDecision.Execute)
-                {
-                    readyA = c;
-                    break;
-                }
-                await Task.Delay(30);
+                if (c.Decision is InternalCellDecision.Execute) readyA = c;
+                else await Task.Delay(30);
             }
             readyA.Should().NotBeNull();
-            var doneA = (await Bridge(worker2, b => b.NextStepAsync(new InternalCellNextStepRequest
+
+            var receipt1Started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var receipt2Started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseReceipts = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var r1Task = Task.Run(async () =>
             {
-                RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId,
-                BookmarkToken = readyA!.BookmarkToken, StepSeq = 2, StageId = "scan",
-                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
-                Capabilities = RetryCaps,
-            }, default))).Value!;
-            doneA.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+                receipt1Started.TrySetResult(true);
+                await releaseReceipts.Task;
+                return await Bridge(worker1, b => b.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId,
+                    BookmarkToken = readyA!.BookmarkToken, StepSeq = 2, StageId = "scan",
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+                    Capabilities = RetryCaps,
+                }, default));
+            });
+            var r2Task = Task.Run(async () =>
+            {
+                receipt2Started.TrySetResult(true);
+                await releaseReceipts.Task;
+                return await Bridge(worker2, b => b.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId,
+                    BookmarkToken = readyA!.BookmarkToken, StepSeq = 2, StageId = "scan",
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+                    Capabilities = RetryCaps,
+                }, default));
+            });
+            await Task.WhenAll(receipt1Started.Task, receipt2Started.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            releaseReceipts.TrySetResult(true);
+
+            var (res1, res2) = (await r1Task, await r2Task);
+            new[] { res1, res2 }.Count(r => r.Ok && r.Value!.Decision is InternalCellDecision.Complete).Should().Be(1);
+            new[] { res1, res2 }.Count(r => !r.Ok && r.StatusCode == 409).Should().Be(1);
 
             var eventsA = (await Bridge(worker1, b => b.EventsAsync(new InternalCellEventsRequest
             {
@@ -504,14 +529,17 @@ public class TemporaryErrorRetryPostgresTests
         }
         finally
         {
-            releaseTimer.TrySetResult(true);
+            releaseBothA.TrySetResult(true);
             await StopCellAsync(worker1);
             await StopCellAsync(worker2);
         }
 
-        // Race B: Synchronized barrier where a valid CancelAsync on worker2 collides head-on with the timer firing on worker1!
-        var cancelTimerReached = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var cancelReleaseTimer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Race B: Two-party rendezvous barrier opens ONLY once BOTH worker1's timer execution AND worker2's valid
+        // CancelAsync have actually started — colliding head-on under PostgreSQL advisory lock!
+        var timerStartedB = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callerStartedB = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBothB = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
         var w1b = await StartPostgresCellAsync(cs, realScheduler: true, cellId: "pg-race-w1b",
             customizeScheduler: s =>
             {
@@ -522,7 +550,7 @@ public class TemporaryErrorRetryPostgresTests
                     var inner = orig.ImplementationFactory is not null
                         ? (IScheduler)orig.ImplementationFactory(sp)
                         : (IScheduler)ActivatorUtilities.CreateInstance(sp, orig.ImplementationType!);
-                    return new SignallingScheduler(inner, cancelTimerReached, cancelReleaseTimer);
+                    return new SignallingScheduler(inner, timerStartedB, releaseBothB);
                 });
             },
             extraFlows: flow);
@@ -545,14 +573,20 @@ public class TemporaryErrorRetryPostgresTests
             }, default))).Value!;
             pausedB.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
 
-            await cancelTimerReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
-
-            // Collide CancelAsync on w2b with the exact timer execution on w1b!
-            cancelReleaseTimer.TrySetResult(true);
-            var cancelRes = await Bridge(w2b, b => b.CancelAsync(new InternalCellCancelRequest
+            var cancelTask = Task.Run(async () =>
             {
-                RunId = runB, Caller = Caller, ElsaInstanceId = startB.ElsaInstanceId,
-            }, default));
+                callerStartedB.TrySetResult(true);
+                await releaseBothB.Task;
+                return await Bridge(w2b, b => b.CancelAsync(new InternalCellCancelRequest
+                {
+                    RunId = runB, Caller = Caller, ElsaInstanceId = startB.ElsaInstanceId,
+                }, default));
+            });
+
+            await Task.WhenAll(timerStartedB.Task, callerStartedB.Task).WaitAsync(TimeSpan.FromSeconds(10));
+            releaseBothB.TrySetResult(true);
+
+            var cancelRes = await cancelTask;
             cancelRes.Ok.Should().BeTrue();
             cancelRes.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
 
@@ -564,7 +598,7 @@ public class TemporaryErrorRetryPostgresTests
         }
         finally
         {
-            cancelReleaseTimer.TrySetResult(true);
+            releaseBothB.TrySetResult(true);
             await StopCellAsync(w1b);
             await StopCellAsync(w2b);
         }

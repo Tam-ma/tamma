@@ -67,10 +67,8 @@ public static class LastingErrorRouter
     {
         var reason = string.IsNullOrWhiteSpace(reasonCode) ? StepErrorClassifier.StepFailed : reasonCode;
 
-        // Round-3 Point 9: a used-up account must never lead to a check or a question before Desktop changes account.
-        if (reason == StepErrorClassifier.AccountLimit)
-            return new LastingErrorRoute(reason, LastingErrorTarget.Stop);
-
+        // Round-4 Point 8: account_limit means ALL usable accounts are exhausted (Desktop already switched accounts locally);
+        // it waits as a lasting error (Orchestrator if authorized and not already auto-answered on same result, else person) with "retry".
         // Explicit policy refusals and second occurrence of the same result after Orchestrator already answered go to the person.
         if (reason == StepErrorClassifier.ActionDenied || sameResultAlreadyAutoAnswered)
             return new LastingErrorRoute(reason, LastingErrorTarget.Person);

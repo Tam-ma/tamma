@@ -129,6 +129,9 @@ public static class DesktopStepMailbox
     /// <summary>Resume input for human wait: audit-only attribution ("auto" | "user").</summary>
     public const string InputHumanAnsweredBy = "brainCellHumanAnsweredBy";
 
+    /// <summary>Workflow input key carrying pre-shortening <see cref="StepErrorClassification"/> JSON computed from the full wire receipt.</summary>
+    public const string InputPreClassifiedError = "brainCellPreClassifiedError";
+
     /// <summary>Workflow output on a finished instance: <c>completed</c> | <c>escalated</c> | <c>halted</c>.</summary>
     public const string OutcomeOutput = "brainOutcome";
 
@@ -434,6 +437,11 @@ public sealed record DesktopRunEvent
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
 
+    /// <summary><c>step.effect_check_requested</c> only: external check kind (<c>commit</c> | <c>push</c> | <c>pull_request</c> | <c>merge</c> | <c>issue</c> | <c>comment</c> | <c>deploy</c> | <c>external</c>).</summary>
+    [JsonPropertyName("check_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CheckKind { get; init; }
+
     [JsonPropertyName("origin")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Origin { get; init; }
@@ -552,7 +560,8 @@ public static class DesktopEventLedger
         string? reasonCode = null,
         string? origin = null,
         long? waitedMs = null,
-        string? acceptance = null)
+        string? acceptance = null,
+        string? checkKind = null)
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var now = time.GetUtcNow();
@@ -570,6 +579,7 @@ public static class DesktopEventLedger
             AnsweredBy = answeredBy,
             Outcome = outcome,
             ReasonCode = reasonCode,
+            CheckKind = checkKind,
             Origin = origin,
             Acceptance = acceptance,
         }, LoggerOf(context), context.WorkflowExecutionContext.Id);
@@ -586,6 +596,7 @@ public static class DesktopEventLedger
         if (answeredBy is not null) data["answeredBy"] = answeredBy;
         if (outcome is not null) data["outcome"] = outcome;
         if (reasonCode is not null) data["reasonCode"] = reasonCode;
+        if (checkKind is not null) data["checkKind"] = checkKind;
         if (origin is not null) data["origin"] = origin;
         if (acceptance is not null) data["acceptance"] = acceptance;
         if (PropertyText(context.WorkflowExecutionContext.Properties, DesktopStepMailbox.FlowIdProperty) is { } flowId) data["flowId"] = flowId;

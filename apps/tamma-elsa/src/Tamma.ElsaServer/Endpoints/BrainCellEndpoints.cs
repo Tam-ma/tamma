@@ -247,57 +247,42 @@ public static class BrainCellEndpoints
 
     private static InternalCellStartRequest WithHeaderCapabilities(HttpContext http, InternalCellStartRequest r)
         => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
-            ? new InternalCellStartRequest
-            {
-                RunId = r.RunId, Caller = r.Caller, WorkflowId = r.WorkflowId, Issue = r.Issue,
-                ProtocolVersion = r.ProtocolVersion, Trigger = r.Trigger, Capabilities = caps,
-                RunContext = r.RunContext, FollowUpOf = r.FollowUpOf, Inputs = r.Inputs, MeasuredFailure = r.MeasuredFailure,
-            }
+            ? r with { Capabilities = caps }
             : r;
 
     private static InternalCellNextStepRequest WithHeaderCapabilities(HttpContext http, InternalCellNextStepRequest r)
         => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
-            ? new InternalCellNextStepRequest
-            {
-                RunId = r.RunId, Caller = r.Caller, ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
-                StepSeq = r.StepSeq, StageId = r.StageId, Receipt = r.Receipt, Children = r.Children, Capabilities = caps,
-            }
+            ? r with { Capabilities = caps }
             : r;
 
     private static InternalCellRespondRequest WithHeaderCapabilities(HttpContext http, InternalCellRespondRequest r)
         => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
-            ? new InternalCellRespondRequest
-            {
-                RunId = r.RunId, Caller = r.Caller, ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
-                WaitId = r.WaitId, Choice = r.Choice, ReasonCode = r.ReasonCode, Answer = r.Answer,
-                AnsweredBy = r.AnsweredBy, ResumeState = r.ResumeState, Expired = r.Expired,
-                StepWaitsForPerson = r.StepWaitsForPerson, Capabilities = caps,
-            }
+            ? r with { Capabilities = caps }
             : r;
 
     private static InternalCellCatalogRequest WithHeaderCapabilities(HttpContext http, InternalCellCatalogRequest r)
         => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
-            ? new InternalCellCatalogRequest { Caller = r.Caller, ProtocolVersion = r.ProtocolVersion, Capabilities = caps }
+            ? r with { Capabilities = caps }
             : r;
 
     private static InternalCellContinueRequest WithHeaderCapabilities(HttpContext http, InternalCellContinueRequest r)
         => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
-            ? new InternalCellContinueRequest { RunId = r.RunId, Caller = r.Caller, ElsaInstanceId = r.ElsaInstanceId, Capabilities = caps }
+            ? r with { Capabilities = caps }
             : r;
 
     private static InternalCellActiveRequest WithHeaderCapabilities(HttpContext http, InternalCellActiveRequest r)
         => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
-            ? new InternalCellActiveRequest { Caller = r.Caller, DeviceId = r.DeviceId, ThreadId = r.ThreadId, ProjectId = r.ProjectId, Capabilities = caps }
+            ? r with { Capabilities = caps }
             : r;
 
     private static InternalCellOpenRunsRequest WithHeaderCapabilities(HttpContext http, InternalCellOpenRunsRequest r)
         => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
-            ? new InternalCellOpenRunsRequest { Caller = r.Caller, After = r.After, Capabilities = caps }
+            ? r with { Capabilities = caps }
             : r;
 
     private static InternalCellEventsRequest WithHeaderCapabilities(HttpContext http, InternalCellEventsRequest r)
         => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
-            ? new InternalCellEventsRequest { RunId = r.RunId, Caller = r.Caller, ElsaInstanceId = r.ElsaInstanceId, AfterSeq = r.AfterSeq, Capabilities = caps }
+            ? r with { Capabilities = caps }
             : r;
 
     private static async Task<IResult> Handle<TRequest, TResponse>(

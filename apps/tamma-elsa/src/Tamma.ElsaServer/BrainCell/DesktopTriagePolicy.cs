@@ -89,6 +89,10 @@ public sealed record DesktopTriageState
 
     [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
     [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
+    /// <summary>True when the next visit to the current stage must run <c>check_effect</c> instead of blindly executing the step.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ForceEffectCheck { get; init; }
+
     [JsonIgnore] public bool IsTerminal => DesktopTriagePolicy.IsTerminalStage(Stage);
 }
 
@@ -474,14 +478,17 @@ public static class DesktopTriagePolicy
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
             var tracked = next with
             {
+                ForceEffectCheck = false,
                 LastResultCode = s.KeepCountsOnAutoRetry ? result : s.LastResultCode,
                 AnsweredResultCode = same ? result : null,
                 SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
             };
-            if (route.Target == LastingErrorTarget.Stop || route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied)
+            if (route.Target == LastingErrorTarget.Stop)
                 return s.Stage == Unmark
                     ? Terminal(tracked, Escalate, "marker_not_removed", "Triage could not remove the tracker marker.")
                     : Fail(tracked, route.ReasonCode);
+            var isRiskyStop = route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
+            var options = isRiskyStop ? AutomaticAnswers.RiskyUnverifiedOptions() : null;
             if (s.IsAtLeastV2)
             {
                 if (same)
@@ -489,9 +496,10 @@ public static class DesktopTriagePolicy
                     var personOnly = s.SameResultAutoAnswered == result;
                     return AskStepWait(tracked, SameResultAfterAnswer,
                         AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                        personOnly: personOnly, automaticRound: !personOnly);
+                        personOnly: personOnly, automaticRound: !personOnly, options: options, originalReason: route.ReasonCode);
                 }
-                return AskStepWait(tracked, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
+                return AskStepWait(tracked, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
+                    options: options, originalReason: route.ReasonCode);
             }
             return s.Stage switch
             {
@@ -646,7 +654,45 @@ public static class DesktopTriagePolicy
         if (timedOut || s.PendingWait is null)
             return Go(cleared with { Assumed = true }, Criteria);
 
-        return (choice ?? "").Trim().ToLowerInvariant() switch
+        var normalized = (choice ?? "").Trim().ToLowerInvariant();
+        var isRiskyWait = s.PendingWait.OriginalReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
+            || s.PendingWait.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
+        if (isRiskyWait)
+        {
+            if (normalized == AutomaticAnswers.ChoiceCheckAgain)
+                return cleared with
+                {
+                    ForceEffectCheck = true,
+                    AnsweredResultCode = s.LastResultCode,
+                    SameResultAutoAnswered = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson ? s.LastResultCode : null,
+                };
+            if (normalized == AutomaticAnswers.ChoiceConfirmDone && by == DesktopLoopSettle.ByPerson)
+            {
+                var confirmNote = $"Person confirmed external action at '{s.Stage}' already completed without automated verification.";
+                var confirmed = cleared with
+                {
+                    ForceEffectCheck = false,
+                    Said = DesktopAuthors.Add(cleared.Said, confirmNote, by),
+                    AnsweredResultCode = null,
+                    SameResultAutoAnswered = null,
+                };
+                return s.Stage switch
+                {
+                    Mark => Go(confirmed, Context),
+                    WriteLabels => Go(confirmed, Unmark),
+                    Unmark => Terminal(confirmed, Complete, "completed", "Triage completed after person confirmation."),
+                    _ => confirmed with { IsRevision = true },
+                };
+            }
+            return s.Stage switch
+            {
+                Unmark => Terminal(cleared, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
+                WriteLabels => Go(cleared with { ReasonCode = "labels_not_written" }, Unmark),
+                _ => Fail(cleared, s.PendingWait.OriginalReasonCode ?? s.PendingWait.ReasonCode ?? "step_failed"),
+            };
+        }
+
+        return normalized switch
         {
             // Only the person's retry starts the counts over (#910); an automatic retry keeps them.
             "retry" when !s.KeepCountsOnAutoRetry => cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() },
@@ -812,7 +858,8 @@ public static class DesktopTriagePolicy
     private static DesktopTriageState AskStepFailing(DesktopTriageState s) => AskStepWait(s, "step_failed", null);
 
     private static DesktopTriageState AskStepWait(
-        DesktopTriageState s, string reason, string? question, bool personOnly = false, bool? automaticRound = null)
+        DesktopTriageState s, string reason, string? question, bool personOnly = false, bool? automaticRound = null,
+        IReadOnlyList<DesktopWaitOption>? options = null, string? originalReason = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -825,13 +872,13 @@ public static class DesktopTriagePolicy
                 Purpose = WaitPurposes.TechnicalStop,
                 ReasonCode = reason,
                 Question = question ?? $"Triage cannot get past its {s.Stage} step. Fix what stops it on this computer and continue, or stop and mark the issue with an error label?",
-                Options = new[]
+                Options = options ?? new[]
                 {
                     new DesktopWaitOption("retry", "Continue: I fixed what stops it"),
                     new DesktopWaitOption("abort", "Stop triage"),
                 },
                 TimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
-                OriginalReasonCode = reason,
+                OriginalReasonCode = originalReason ?? reason,
                 PersonOnly = personOnly,
                 AutomaticRound = automaticRound,
             },

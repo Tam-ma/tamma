@@ -1464,12 +1464,29 @@ public static class DesktopCyclePolicy
                     if (normalized == AutomaticAnswers.ChoiceCheckAgain)
                         return answered with { ForceEffectCheck = true };
                     if (normalized == AutomaticAnswers.ChoiceConfirmDone && by == DesktopLoopSettle.ByPerson)
-                        return Passed(cleared, s.Stage) with
+                    {
+                        // Round-4 Point 5: record explicitly what the person confirmed, and do NOT skip normal
+                        // verification/acceptance checks on non-delivery stages!
+                        var confirmNote = $"Person confirmed external action at '{s.Stage}' already completed without automated verification.";
+                        var recordedConfirm = cleared with
                         {
-                            IsRevision = false,
-                            DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
-                            Stage = NextStageAfterSuccess(s.Stage, s.IsChild, s.IsAtLeastV2),
+                            Said = DesktopAuthors.Add(cleared.Said, confirmNote, by),
+                            LastNotes = confirmNote,
+                            LastNotesBy = by,
                         };
+                        if (s.Stage is Push or OpenPr or Merge)
+                        {
+                            return Passed(recordedConfirm, s.Stage) with
+                            {
+                                IsRevision = false,
+                                DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
+                                Stage = NextStageAfterSuccess(s.Stage, s.IsChild, s.IsAtLeastV2),
+                            };
+                        }
+                        // For stages with normal verification/acceptance conditions (Implement, Verify, Review, Accept, etc.),
+                        // never skip those checks: route to Verify so normal checks still run.
+                        return recordedConfirm with { IsRevision = true, Stage = Verify };
+                    }
                     return Terminal(cleared, Escalate, wait.OriginalReasonCode ?? wait.ReasonCode ?? "user_aborted",
                         $"Escalation at stage '{s.Stage}' ended with choice '{normalized}'.");
                 }

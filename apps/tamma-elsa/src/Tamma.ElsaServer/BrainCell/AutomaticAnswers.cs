@@ -123,7 +123,8 @@ public static class AutomaticAnswers
     private static bool IsRetryableLastingErrorReason(string? reasonCode)
         => reasonCode is StepErrorClassifier.TemporaryErrorExhausted
             or StepErrorClassifier.RetryAfterExceedsWindow
-            or StepErrorClassifier.ToolMissing;
+            or StepErrorClassifier.ToolMissing
+            or StepErrorClassifier.AccountLimit;
 
     /// <summary>One each: past a blocked step, where the counters stay (<see cref="KeepsCounters"/>), until a step succeeds; and in a stuck review.</summary>
     private static bool MayRetry(DesktopStepDirective wait, bool roundLeft)
@@ -159,9 +160,9 @@ public static class AutomaticAnswers
     public static string FormatLastingErrorQuestion(string stage, string reasonCode) => reasonCode switch
     {
         StepErrorClassifier.RiskyActionUnverified =>
-            $"The {stage} step hit a temporary error, and Tamma could not verify whether its external action already happened. Check its state before continuing, or stop?",
+            $"The {stage} step hit an error, and Tamma could not verify whether its external action already happened. Check again, confirm done (records your confirmation that '{stage}' completed externally without automated verification), or stop?",
         StepErrorClassifier.ActionAlreadyApplied =>
-            $"The {stage} step's external action appears to have already happened. Verify the state and decide how to continue, or stop?",
+            $"The {stage} step's external action appears to have already happened, or normal step checks could not be confirmed. Check again, confirm done (records your confirmation that '{stage}' completed externally without automated verification), or stop?",
         StepErrorClassifier.RetryAfterExceedsWindow =>
             $"The {stage} step was asked to wait longer than its retry window allows. Fix what stops it or wait and continue, or stop?",
         StepErrorClassifier.TemporaryErrorExhausted =>
@@ -169,7 +170,7 @@ public static class AutomaticAnswers
         StepErrorClassifier.ToolMissing =>
             $"The {stage} step failed because a required tool is missing. Install the tool on this computer and continue, or stop?",
         StepErrorClassifier.AccountLimit =>
-            $"The {stage} step hit an account limit with no fallback account available. Resolve the account limit and continue, or stop?",
+            $"All usable accounts for the {stage} step hit their account limit. Restore or add an account and try again, or stop?",
         _ =>
             $"The {stage} step stopped with error '{reasonCode}'. Fix what stops it on this computer and continue, or stop?",
     };

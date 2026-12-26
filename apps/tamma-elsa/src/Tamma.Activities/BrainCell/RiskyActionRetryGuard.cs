@@ -13,25 +13,79 @@ public enum RiskyRetryVerdict
     /// <summary>A successful Desktop check proved every risky action did NOT happen (<c>not_applied</c>).</summary>
     VerifiedNotApplied,
 
-    /// <summary>A successful Desktop check proved every risky action ALREADY happened (<c>already_applied</c>) with valid proof.</summary>
+    /// <summary>A successful Desktop check proved every risky action ALREADY happened (<c>already_applied</c>) with exact proof.</summary>
     AlreadyApplied,
 
     /// <summary>The step has risky action(s) that must be checked on Desktop before any repeat or continuation.</summary>
     NeedsCheck,
 
-    /// <summary>Check failed, was incomplete/contradictory, lacked valid proof, or reported <c>unknown</c>: never repeat blindly.</summary>
+    /// <summary>Check failed, was incomplete/contradictory, lacked exact matching proof, or reported <c>unknown</c>: never repeat blindly.</summary>
     CannotVerify,
 }
 
-/// <summary>One ordered external action the cell asks Desktop to inspect in a <c>check_effect</c> decision.</summary>
+/// <summary>Fixed identity of the intended external operation carried in <c>check_effect.actions[].target</c>.</summary>
+public sealed record EffectCheckTarget
+{
+    [JsonPropertyName("repository")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Repository { get; init; }
+
+    [JsonPropertyName("remote_ref")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RemoteRef { get; init; }
+
+    [JsonPropertyName("base_ref")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BaseRef { get; init; }
+
+    [JsonPropertyName("head_ref")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HeadRef { get; init; }
+
+    [JsonPropertyName("expected_parent_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedParentId { get; init; }
+
+    [JsonPropertyName("expected_tree_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedTreeId { get; init; }
+
+    [JsonPropertyName("pr_number")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? PrNumber { get; init; }
+
+    [JsonPropertyName("issue_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? IssueId { get; init; }
+
+    [JsonPropertyName("comment_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CommentId { get; init; }
+
+    [JsonPropertyName("environment")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Environment { get; init; }
+
+    [JsonIgnore]
+    public bool IsEmpty => Repository is null && RemoteRef is null && BaseRef is null && HeadRef is null
+        && ExpectedParentId is null && ExpectedTreeId is null && PrNumber is null && IssueId is null
+        && CommentId is null && Environment is null;
+}
+
+/// <summary>
+/// One ordered external action the cell asks Desktop to inspect in a <c>check_effect</c> decision.
+/// Duplicate actions keep their own <see cref="CallIndex"/> and <see cref="ActionId"/> (never collapsed).
+/// </summary>
 public sealed record EffectCheckAction(
     [property: JsonPropertyName("action_id")] string ActionId,
+    [property: JsonPropertyName("call_index")] int CallIndex,
     [property: JsonPropertyName("action_key")] string ActionKey,
-    [property: JsonPropertyName("check_kind")] string CheckKind);
+    [property: JsonPropertyName("check_kind")] string CheckKind,
+    [property: JsonPropertyName("target"), property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EffectCheckTarget? Target = null);
 
 /// <summary>
 /// Structured proof of an already-applied external action returned inside <c>effect_check_result.actions[].proof</c>.
-/// Texts and filesystem paths never belong here — only opaque identifiers, refs, numbers, and commit/tree hashes.
+/// Texts and filesystem paths never belong here — only opaque identifiers, refs, numbers, and full commit/tree SHAs.
 /// </summary>
 public sealed class EffectCheckProof
 {
@@ -47,17 +101,21 @@ public sealed class EffectCheckProof
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TreeId { get; init; }
 
+    [JsonPropertyName("repository")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Repository { get; init; }
+
     [JsonPropertyName("remote_ref")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RemoteRef { get; init; }
 
+    [JsonPropertyName("head_sha")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HeadSha { get; init; }
+
     [JsonPropertyName("pr_number")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? PrNumber { get; init; }
-
-    [JsonPropertyName("repository")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Repository { get; init; }
 
     [JsonPropertyName("base_ref")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -67,9 +125,25 @@ public sealed class EffectCheckProof
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? HeadRef { get; init; }
 
-    [JsonPropertyName("id")]
+    [JsonPropertyName("merge_commit_sha")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Id { get; init; }
+    public string? MergeCommitSha { get; init; }
+
+    [JsonPropertyName("issue_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? IssueId { get; init; }
+
+    [JsonPropertyName("comment_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CommentId { get; init; }
+
+    [JsonPropertyName("environment")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Environment { get; init; }
+
+    [JsonPropertyName("deployment_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeploymentId { get; init; }
 }
 
 /// <summary>Per-action result inside <see cref="EffectCheckResult"/>.</summary>
@@ -95,7 +169,7 @@ public sealed class EffectCheckResult
 
 /// <param name="Verdict">Whether repeating the step is allowed, proved done, needs a check, or cannot be verified.</param>
 /// <param name="IsRisky">True when the step includes any action with an outside effect.</param>
-/// <param name="Actions">Ordered risky actions to inspect.</param>
+/// <param name="Actions">Ordered risky actions to inspect (preserving call indices and duplicates).</param>
 /// <param name="ReasonCode">Closed wait/stop reason when not safe to repeat; null when safe.</param>
 public sealed record RiskyRetryDecision(
     RiskyRetryVerdict Verdict,
@@ -109,10 +183,11 @@ public sealed record RiskyRetryDecision(
 }
 
 /// <summary>
-/// Enforces risky-action protection purely from existing action key metadata (<see cref="ActionCatalog"/> and the
-/// step's <c>exact_calls</c> / <c>allowed_tools</c> / <c>read_only</c> / <c>approval_policy</c>) — never from a
-/// hard-coded list of flows. A risky action is repeated ONLY after a successful <c>effect_check_result</c> proves
-/// every action is <c>not_applied</c>; <c>already_applied</c> requires valid structured proof for every action.
+/// Enforces risky-action protection from the real wire <c>InternalStep</c> shape (<c>exact_calls</c> written by
+/// <c>ExactCall</c>'s JSON converter, plus step-level <c>action_key</c> / <c>approval_policy</c> / <c>read_only</c>)
+/// and <see cref="ActionCatalog"/> metadata. Never collapses duplicate calls, never trusts <c>not_applied</c> when
+/// contradicting proof is attached or the original receipt already reported the action done, and never accepts
+/// <c>external</c> as proved <c>already_applied</c>.
 /// </summary>
 public static class RiskyActionRetryGuard
 {
@@ -158,26 +233,230 @@ public static class RiskyActionRetryGuard
         => riskyActions.Count == 0 ? CheckExternal : ClassifySingleActionKind(riskyActions[0]);
 
     /// <summary>
-    /// Extracts the ordered list of risky actions from a step JSON payload so the cell can send an exact
-    /// <c>check_effect.actions[]</c> list (<c>{action_id, action_key, check_kind}</c>).
+    /// Extracts the ordered list of risky actions from the wire <c>InternalStep</c> JSON produced by
+    /// <c>BrainCellWire.Serialize</c>, keeping every call with its exact <c>call_index</c> and target identity
+    /// (never deduplicating repeated calls).
     /// </summary>
     public static IReadOnlyList<EffectCheckAction> BuildCheckActions(
         string? stepJson,
         Func<string, string?, bool?>? callChangesLookup = null)
     {
-        var keys = FindRiskyActions(stepJson, callChangesLookup);
-        if (keys.Count == 0) return Array.Empty<EffectCheckAction>();
-        var list = new List<EffectCheckAction>(keys.Count);
-        for (var i = 0; i < keys.Count; i++)
-            list.Add(new EffectCheckAction($"action-{i}", keys[i], ClassifySingleActionKind(keys[i])));
-        return list;
+        var actions = new List<EffectCheckAction>();
+        if (string.IsNullOrWhiteSpace(stepJson))
+            return actions;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(stepJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return actions;
+
+            var readOnly = root.TryGetProperty("read_only", out var ro) && ro.ValueKind == JsonValueKind.True;
+            var hasExactCalls = false;
+
+            // 1. Real wire exact_calls shape (BrainCellDtos.cs ExactCallConverter):
+            //    - git_action:     { type: "git_action", action_key, base_ref?, params? }
+            //    - tracker_action: { type: "tracker_action", action, params? }
+            //    - forge_action:   { type: "forge_action", action, params? }
+            //    - file_issue:     { type: "file_issue", kind, ... }
+            //    - hygiene_action: { type: "hygiene_action", action }
+            //    - mcp_tool:       { type: "mcp_tool", server, tool }
+            //    - provider_turn:  { type: "provider_turn", allowed_tools: [...] }
+            //    - verify_gate / project_probe / done_facts / verify_refusal: read-only, skipped.
+            if (root.TryGetProperty("exact_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
+            {
+                var callIndex = 0;
+                foreach (var call in calls.EnumerateArray())
+                {
+                    var idx = callIndex++;
+                    if (call.ValueKind != JsonValueKind.Object) continue;
+                    hasExactCalls = true;
+                    var type = ReadString(call, "type");
+                    if (type is null) continue;
+
+                    switch (type)
+                    {
+                        case "verify_gate":
+                        case "project_probe":
+                        case "done_facts":
+                        case "verify_refusal":
+                            continue;
+
+                        case "provider_turn":
+                        {
+                            if (readOnly) continue;
+                            if (call.TryGetProperty("allowed_tools", out var tools) && tools.ValueKind == JsonValueKind.Array)
+                            {
+                                var toolIdx = 0;
+                                foreach (var tool in tools.EnumerateArray())
+                                {
+                                    if (tool.ValueKind != JsonValueKind.String) continue;
+                                    var name = tool.GetString()?.Trim();
+                                    if (string.IsNullOrEmpty(name) || !IsExternalOrMutatingTool(name)) continue;
+                                    var key = $"tool:{name}";
+                                    actions.Add(new EffectCheckAction(
+                                        $"call-{idx}-tool-{toolIdx++}",
+                                        idx,
+                                        key,
+                                        ClassifySingleActionKind(name)));
+                                }
+                            }
+                            continue;
+                        }
+
+                        case "git_action":
+                        {
+                            var actionKey = ReadString(call, "action_key") ?? ReadString(call, "key");
+                            if (actionKey is null) continue;
+                            var changes = callChangesLookup?.Invoke(type, actionKey);
+                            if (changes == false) continue;
+                            if (changes == true || IsActionKeyRisky(actionKey))
+                            {
+                                actions.Add(new EffectCheckAction(
+                                    $"call-{idx}",
+                                    idx,
+                                    actionKey,
+                                    ClassifySingleActionKind(actionKey),
+                                    ExtractTarget(call)));
+                            }
+                            continue;
+                        }
+
+                        case "tracker_action":
+                        case "forge_action":
+                        {
+                            var actionKey = ReadString(call, "action") ?? ReadString(call, "action_key") ?? ReadString(call, "key");
+                            if (actionKey is null) continue;
+                            var changes = callChangesLookup?.Invoke(type, actionKey);
+                            if (changes == false) continue;
+                            if (changes == true || IsActionKeyRisky(actionKey))
+                            {
+                                actions.Add(new EffectCheckAction(
+                                    $"call-{idx}",
+                                    idx,
+                                    actionKey,
+                                    ClassifySingleActionKind(actionKey),
+                                    ExtractTarget(call)));
+                            }
+                            continue;
+                        }
+
+                        case "file_issue":
+                        {
+                            actions.Add(new EffectCheckAction(
+                                $"call-{idx}",
+                                idx,
+                                "file_issue",
+                                CheckIssue,
+                                ExtractTarget(call)));
+                            continue;
+                        }
+
+                        case "hygiene_action":
+                        {
+                            var actionKey = ReadString(call, "action") ?? "hygiene_action";
+                            var changes = callChangesLookup?.Invoke(type, actionKey);
+                            if (changes == false) continue;
+                            if (changes == true || IsActionKeyRisky(actionKey))
+                            {
+                                actions.Add(new EffectCheckAction(
+                                    $"call-{idx}",
+                                    idx,
+                                    actionKey,
+                                    ClassifySingleActionKind(actionKey),
+                                    ExtractTarget(call)));
+                            }
+                            continue;
+                        }
+
+                        case "mcp_tool":
+                        {
+                            var server = ReadString(call, "server") ?? "mcp";
+                            var tool = ReadString(call, "tool") ?? "tool";
+                            actions.Add(new EffectCheckAction(
+                                $"call-{idx}",
+                                idx,
+                                $"mcp:{server}:{tool}",
+                                CheckExternal));
+                            continue;
+                        }
+
+                        default:
+                        {
+                            var key = ReadString(call, "action_key") ?? ReadString(call, "action") ?? ReadString(call, "key") ?? type;
+                            var changes = callChangesLookup?.Invoke(type, key);
+                            if (changes == false) continue;
+                            if (changes == true || IsActionKeyRisky(key))
+                            {
+                                actions.Add(new EffectCheckAction(
+                                    $"call-{idx}",
+                                    idx,
+                                    key,
+                                    ClassifySingleActionKind(key),
+                                    ExtractTarget(call)));
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 2. Step-level action_key / approval_policy.action_key when not already represented by exact_calls.
+            var stepActionKey = ReadString(root, "action_key");
+            if (stepActionKey is not null && IsActionKeyRisky(stepActionKey)
+                && !actions.Any(a => string.Equals(a.ActionKey, stepActionKey, StringComparison.OrdinalIgnoreCase)))
+            {
+                actions.Add(new EffectCheckAction(
+                    $"step-action-{actions.Count}",
+                    -1,
+                    stepActionKey,
+                    ClassifySingleActionKind(stepActionKey)));
+            }
+
+            if (root.TryGetProperty("approval_policy", out var ap) && ap.ValueKind == JsonValueKind.Object)
+            {
+                var apKey = ReadString(ap, "action_key");
+                if (apKey is not null && IsActionKeyRisky(apKey)
+                    && !actions.Any(a => string.Equals(a.ActionKey, apKey, StringComparison.OrdinalIgnoreCase)))
+                {
+                    actions.Add(new EffectCheckAction(
+                        $"approval-action-{actions.Count}",
+                        -1,
+                        apKey,
+                        ClassifySingleActionKind(apKey)));
+                }
+            }
+
+            // 3. Fallback: top-level allowed_tools (if present without exact_calls).
+            if (!hasExactCalls && !readOnly && root.TryGetProperty("allowed_tools", out var topTools) && topTools.ValueKind == JsonValueKind.Array)
+            {
+                var toolIdx = 0;
+                foreach (var tool in topTools.EnumerateArray())
+                {
+                    if (tool.ValueKind != JsonValueKind.String) continue;
+                    var name = tool.GetString()?.Trim();
+                    if (string.IsNullOrEmpty(name) || !IsExternalOrMutatingTool(name)) continue;
+                    actions.Add(new EffectCheckAction(
+                        $"tool-{toolIdx++}",
+                        -1,
+                        $"tool:{name}",
+                        ClassifySingleActionKind(name)));
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            actions.Add(new EffectCheckAction("unreadable-0", -1, "unreadable_step", CheckExternal));
+        }
+
+        return actions;
     }
 
     /// <summary>
     /// Evaluates whether a step has risky actions that require a Desktop <c>check_effect</c> before any repeat.
-    /// Raw step receipts never satisfy a risky-action proof on their own unless an explicit
-    /// <see cref="EvaluateEffectCheckResult"/> already succeeded — except an explicit <c>already_applied</c> or
-    /// <c>unknown</c> on a legacy/direct receipt is STILL never repeated blindly.
+    /// Raw step receipts never prove <c>not_applied</c>; if the receipt already reported the action done, repeating
+    /// is refused immediately.
     /// </summary>
     public static RiskyRetryDecision Evaluate(
         string? stepJson,
@@ -188,30 +467,27 @@ public static class RiskyActionRetryGuard
         if (actions.Count == 0)
             return new RiskyRetryDecision(RiskyRetryVerdict.SafeToRetry, IsRisky: false, actions, null);
 
-        // Fail-closed: a step receipt NEVER proves not_applied (only a successful effect_check_result can).
-        // If a receipt itself reports already_applied or unknown, refuse automatic repeat immediately;
-        // otherwise require a Desktop check_effect first.
-        var receiptEffect = ReadEffectStatus(receiptJson);
-        return receiptEffect switch
-        {
-            EffectAlreadyApplied => new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, actions, StepErrorClassifier.ActionAlreadyApplied),
-            EffectUnknown => new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, actions, StepErrorClassifier.RiskyActionUnverified),
-            _ => new RiskyRetryDecision(RiskyRetryVerdict.NeedsCheck, IsRisky: true, actions, StepErrorClassifier.RiskyActionUnverified),
-        };
+        if (ReceiptReportedActionDone(receiptJson, actions))
+            return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, actions, StepErrorClassifier.ActionAlreadyApplied);
+
+        return new RiskyRetryDecision(RiskyRetryVerdict.NeedsCheck, IsRisky: true, actions, StepErrorClassifier.RiskyActionUnverified);
     }
 
     /// <summary>
     /// Validates a Desktop <c>effect_check_result</c> against the exact ordered <paramref name="expectedActions"/>
-    /// requested by <c>check_effect</c>.
+    /// requested by <c>check_effect</c> (and optional <paramref name="originalReceiptJson"/>).
     /// - Only <c>status == "succeeded"</c> can prove <c>not_applied</c> or <c>already_applied</c>.
-    /// - Every expected <c>action_id</c> must appear exactly once (incomplete, unknown, or duplicate -> <c>CannotVerify</c>).
-    /// - Contradictory statuses (mix of <c>already_applied</c> and <c>not_applied</c>) -> <c>CannotVerify</c>.
-    /// - Every <c>already_applied</c> action must carry valid structured <c>proof</c> for its <c>check_kind</c>
-    ///   with no free-text sentences or filesystem paths.
+    /// - Every expected <c>action_id</c> must appear exactly once.
+    /// - <c>not_applied</c> is rejected (counts as <c>unknown</c>) if contradicting <c>proof</c> is attached OR
+    ///   if the original receipt already reported the action as <c>done</c>.
+    /// - <c>already_applied</c> requires exact proof matching the <c>check_kind</c> and <c>target</c>; <c>external</c>
+    ///   can NEVER prove success and always counts as <c>unknown</c>.
+    /// - Contradictory mix of <c>already_applied</c> and <c>not_applied</c> counts as <c>unknown</c>.
     /// </summary>
     public static RiskyRetryDecision EvaluateEffectCheckResult(
         IReadOnlyList<EffectCheckAction> expectedActions,
-        EffectCheckResult? result)
+        EffectCheckResult? result,
+        string? originalReceiptJson = null)
     {
         if (expectedActions.Count == 0)
             return new RiskyRetryDecision(RiskyRetryVerdict.SafeToRetry, IsRisky: false, expectedActions, null);
@@ -221,6 +497,7 @@ public static class RiskyActionRetryGuard
 
         var expectedById = expectedActions.ToDictionary(a => a.ActionId, StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var receiptAlreadyDone = ReceiptReportedActionDone(originalReceiptJson, expectedActions);
 
         var allNotApplied = true;
         var allAlreadyAppliedWithProof = true;
@@ -236,12 +513,15 @@ public static class RiskyActionRetryGuard
 
             if (item.EffectStatus == EffectNotApplied)
             {
+                // Point 4: not_applied doesn't count if there is contradicting proof or the first receipt already said done!
+                if (item.Proof is not null || receiptAlreadyDone || ReceiptReportedCallDone(originalReceiptJson, expected.CallIndex))
+                    return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
                 allAlreadyAppliedWithProof = false;
             }
             else if (item.EffectStatus == EffectAlreadyApplied)
             {
                 allNotApplied = false;
-                if (!IsValidProof(expected.CheckKind, item.Proof))
+                if (!IsValidProof(expected, item.Proof))
                     return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
             }
             else
@@ -250,7 +530,6 @@ public static class RiskyActionRetryGuard
             }
         }
 
-        // Every expected action must be answered.
         if (seen.Count != expectedActions.Count)
             return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
 
@@ -260,31 +539,170 @@ public static class RiskyActionRetryGuard
         if (allAlreadyAppliedWithProof)
             return new RiskyRetryDecision(RiskyRetryVerdict.AlreadyApplied, IsRisky: true, expectedActions, StepErrorClassifier.ActionAlreadyApplied);
 
-        // Contradictory mix of already_applied and not_applied -> unknown, never repeat blindly.
         return new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, expectedActions, StepErrorClassifier.RiskyActionUnverified);
     }
 
-    /// <summary>Validates structured proof fields per <c>check_kind</c> (no paths, no free text).</summary>
-    public static bool IsValidProof(string checkKind, EffectCheckProof? proof)
+    /// <summary>
+    /// Validates structured proof fields against <paramref name="expected"/>'s <c>check_kind</c> and <c>target</c>.
+    /// <c>external</c> can NEVER prove success (always returns <c>false</c>).
+    /// </summary>
+    public static bool IsValidProof(EffectCheckAction expected, EffectCheckProof? proof)
     {
         if (proof is null) return false;
-        return checkKind switch
+        var target = expected.Target;
+        return expected.CheckKind switch
         {
-            CheckCommit => IsSafeCommitHash(proof.CommitId) && IsSafeCommitHash(proof.ParentId) && IsSafeCommitHash(proof.TreeId),
-            CheckPush => IsSafeRef(proof.RemoteRef) && IsSafeCommitHash(proof.CommitId),
-            CheckPullRequest => proof.PrNumber is > 0
-                && IsSafeRepo(proof.Repository)
+            CheckCommit => IsFullCommitSha(proof.CommitId)
+                && IsFullCommitSha(proof.ParentId)
+                && IsFullCommitSha(proof.TreeId)
+                && MatchesOptionalHex(target?.ExpectedParentId, proof.ParentId)
+                && MatchesOptionalHex(target?.ExpectedTreeId, proof.TreeId),
+
+            CheckPush => IsSafeRepo(proof.Repository)
+                && IsSafeRef(proof.RemoteRef)
+                && IsFullCommitSha(proof.HeadSha)
+                && MatchesOptionalExact(target?.Repository, proof.Repository, ignoreCase: true)
+                && MatchesOptionalExact(target?.RemoteRef, proof.RemoteRef, ignoreCase: false),
+
+            CheckPullRequest => IsSafeRepo(proof.Repository)
+                && proof.PrNumber is > 0
                 && IsSafeRef(proof.BaseRef)
                 && IsSafeRef(proof.HeadRef)
-                && IsSafeCommitHash(proof.CommitId),
-            CheckMerge or CheckIssue or CheckComment or CheckDeploy or CheckExternal => IsSafeOpaqueId(proof.Id),
+                && IsFullCommitSha(proof.HeadSha)
+                && MatchesOptionalExact(target?.Repository, proof.Repository, ignoreCase: true)
+                && (target?.PrNumber is null || target.PrNumber == proof.PrNumber)
+                && MatchesOptionalExact(target?.BaseRef, proof.BaseRef, ignoreCase: false)
+                && MatchesOptionalExact(target?.HeadRef, proof.HeadRef, ignoreCase: false),
+
+            CheckMerge => IsSafeRepo(proof.Repository)
+                && proof.PrNumber is > 0
+                && IsFullCommitSha(proof.MergeCommitSha)
+                && MatchesOptionalExact(target?.Repository, proof.Repository, ignoreCase: true)
+                && (target?.PrNumber is null || target.PrNumber == proof.PrNumber),
+
+            CheckIssue => IsSafeRepo(proof.Repository)
+                && IsSafeOpaqueId(proof.IssueId)
+                && MatchesOptionalExact(target?.Repository, proof.Repository, ignoreCase: true)
+                && MatchesOptionalExact(target?.IssueId, proof.IssueId, ignoreCase: false),
+
+            CheckComment => IsSafeRepo(proof.Repository)
+                && IsSafeOpaqueId(proof.IssueId)
+                && IsSafeOpaqueId(proof.CommentId)
+                && MatchesOptionalExact(target?.Repository, proof.Repository, ignoreCase: true)
+                && MatchesOptionalExact(target?.IssueId, proof.IssueId, ignoreCase: false)
+                && MatchesOptionalExact(target?.CommentId, proof.CommentId, ignoreCase: false),
+
+            CheckDeploy => IsSafeOpaqueId(proof.Environment)
+                && IsSafeOpaqueId(proof.DeploymentId)
+                && IsFullCommitSha(proof.HeadSha)
+                && MatchesOptionalExact(target?.Environment, proof.Environment, ignoreCase: true),
+
+            // Contract: `external` can never prove success, so it always counts as unknown.
+            CheckExternal => false,
             _ => false,
         };
     }
 
-    private static bool IsSafeCommitHash(string? value)
+    public static bool ReceiptReportedActionDone(string? receiptJson, IReadOnlyList<EffectCheckAction>? actions = null)
     {
-        if (string.IsNullOrEmpty(value) || value.Length is < 7 or > 64) return false;
+        if (string.IsNullOrWhiteSpace(receiptJson)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            if (string.Equals(ReadString(root, "action_outcome"), "done", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (actions is { Count: > 0 } && root.TryGetProperty("calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
+            {
+                var riskyIndices = new HashSet<int>(actions.Where(a => a.CallIndex >= 0).Select(a => a.CallIndex));
+                foreach (var c in calls.EnumerateArray())
+                {
+                    if (c.ValueKind != JsonValueKind.Object) continue;
+                    var status = ReadString(c, "status");
+                    if (!string.Equals(status, "done", StringComparison.OrdinalIgnoreCase)) continue;
+                    var id = ReadString(c, "id");
+                    if (id is not null && id.StartsWith("call-", StringComparison.Ordinal)
+                        && int.TryParse(id.AsSpan(5), out var idx) && riskyIndices.Contains(idx))
+                        return true;
+                }
+            }
+        }
+        catch (JsonException) { }
+        return false;
+    }
+
+    private static bool ReceiptReportedCallDone(string? receiptJson, int callIndex)
+    {
+        if (callIndex < 0 || string.IsNullOrWhiteSpace(receiptJson)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("calls", out var calls)
+                || calls.ValueKind != JsonValueKind.Array)
+                return false;
+            var wantedId = $"call-{callIndex}";
+            foreach (var c in calls.EnumerateArray())
+            {
+                if (c.ValueKind != JsonValueKind.Object) continue;
+                if (string.Equals(ReadString(c, "id"), wantedId, StringComparison.Ordinal)
+                    && string.Equals(ReadString(c, "status"), "done", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        catch (JsonException) { }
+        return false;
+    }
+
+    private static EffectCheckTarget? ExtractTarget(JsonElement call)
+    {
+        var hasParams = call.TryGetProperty("params", out var p) && p.ValueKind == JsonValueKind.Object;
+        string? FromParams(params string[] names)
+        {
+            if (!hasParams) return null;
+            foreach (var n in names)
+                if (ReadString(p, n) is { } v) return v;
+            return null;
+        }
+        long? LongFromParams(params string[] names)
+        {
+            if (!hasParams) return null;
+            foreach (var n in names)
+            {
+                if (!p.TryGetProperty(n, out var el)) continue;
+                if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var num) && num > 0) return num;
+                if (el.ValueKind == JsonValueKind.String && long.TryParse(el.GetString(), out var parsed) && parsed > 0) return parsed;
+            }
+            return null;
+        }
+
+        var target = new EffectCheckTarget
+        {
+            Repository = FromParams("repository", "repo"),
+            RemoteRef = FromParams("remote_ref", "ref", "branch"),
+            BaseRef = ReadString(call, "base_ref") ?? FromParams("base_ref", "base"),
+            HeadRef = FromParams("head_ref", "head"),
+            ExpectedParentId = FromParams("expected_parent_id", "parent_id"),
+            ExpectedTreeId = FromParams("expected_tree_id", "tree_id"),
+            PrNumber = LongFromParams("pr_number", "number", "pull_request"),
+            IssueId = FromParams("issue_id", "issue"),
+            CommentId = FromParams("comment_id", "comment"),
+            Environment = FromParams("environment", "env"),
+        };
+        return target.IsEmpty ? null : target;
+    }
+
+    private static bool MatchesOptionalHex(string? expected, string? actual)
+        => expected is null || string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase);
+
+    private static bool MatchesOptionalExact(string? expected, string? actual, bool ignoreCase)
+        => expected is null || string.Equals(expected, actual, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    /// <summary>Full Git object SHA (40 hex chars for SHA-1 or 64 hex chars for SHA-256).</summary>
+    private static bool IsFullCommitSha(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length is not (40 or 64)) return false;
         foreach (var ch in value)
         {
             var hex = (ch is >= '0' and <= '9') || (ch is >= 'a' and <= 'f') || (ch is >= 'A' and <= 'F');
@@ -326,91 +744,6 @@ public static class RiskyActionRetryGuard
             if (char.IsWhiteSpace(ch) || char.IsControl(ch)) return false;
         }
         return true;
-    }
-
-    /// <summary>Reads a valid closed <c>effect_status</c> from receipt JSON, or null if absent/invalid.</summary>
-    public static string? ReadEffectStatus(string? receiptJson)
-    {
-        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
-        try
-        {
-            using var doc = JsonDocument.Parse(receiptJson);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty("effect_status", out var prop)
-                && prop.ValueKind == JsonValueKind.String
-                && IsValidEffectStatus(prop.GetString()))
-                return prop.GetString();
-        }
-        catch (JsonException) { }
-        return null;
-    }
-
-    private static IReadOnlyList<string> FindRiskyActions(string? stepJson, Func<string, string?, bool?>? callChangesLookup)
-    {
-        var risky = new List<string>();
-        if (string.IsNullOrWhiteSpace(stepJson))
-            return risky;
-
-        try
-        {
-            using var doc = JsonDocument.Parse(stepJson);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-                return risky;
-
-            var readOnly = root.TryGetProperty("read_only", out var ro) && ro.ValueKind == JsonValueKind.True;
-
-            // 1. Exact calls on the step (catalog flows: call + after, coded flows with exact_calls).
-            if (root.TryGetProperty("exact_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var call in calls.EnumerateArray())
-                {
-                    if (call.ValueKind != JsonValueKind.Object) continue;
-                    var type = ReadString(call, "type");
-                    var key = ReadString(call, "key");
-                    if (type is null) continue;
-
-                    if (type == "verify_gate") continue;
-
-                    bool? changes = key is not null ? callChangesLookup?.Invoke(type, key) : null;
-                    if (changes == false) continue;
-
-                    if (changes == true || IsActionKeyRisky(key ?? type))
-                        risky.Add(key ?? type);
-                }
-            }
-
-            // 2. Step-level action_key or approval_policy.action_key.
-            var stepActionKey = ReadString(root, "action_key");
-            if (stepActionKey is not null && IsActionKeyRisky(stepActionKey))
-                risky.Add(stepActionKey);
-
-            if (root.TryGetProperty("approval_policy", out var ap) && ap.ValueKind == JsonValueKind.Object)
-            {
-                var apKey = ReadString(ap, "action_key");
-                if (apKey is not null && IsActionKeyRisky(apKey))
-                    risky.Add(apKey);
-            }
-
-            // 3. Allowed tools on non-read-only steps (only external/shell/mutating tools).
-            if (!readOnly && root.TryGetProperty("allowed_tools", out var tools) && tools.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var tool in tools.EnumerateArray())
-                {
-                    if (tool.ValueKind != JsonValueKind.String) continue;
-                    var name = tool.GetString();
-                    if (string.IsNullOrWhiteSpace(name)) continue;
-                    if (IsExternalOrMutatingTool(name))
-                        risky.Add($"tool:{name}");
-                }
-            }
-        }
-        catch (JsonException)
-        {
-            risky.Add("unreadable_step");
-        }
-
-        return risky.Distinct(StringComparer.Ordinal).ToList();
     }
 
     public static bool IsActionKeyRisky(string? actionKey)
