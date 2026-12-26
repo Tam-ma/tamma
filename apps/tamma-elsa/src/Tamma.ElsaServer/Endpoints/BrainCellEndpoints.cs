@@ -156,7 +156,11 @@ public static class BrainCellEndpoints
     /// 503 with a <c>reason</c> until the definitions are seeded and the cell has a flow set.
     /// <c>flows.seq</c> is the number of the set it runs.
     /// </summary>
-    public static IResult Health(BrainCellOptions options, BrainFlowStoreState flows, Tamma.ElsaServer.WorkflowSeedReadiness seeding)
+    public static IResult Health(
+        BrainCellOptions options,
+        BrainFlowStoreState flows,
+        Tamma.ElsaServer.WorkflowSeedReadiness seeding,
+        BrainCellAmbiguousRunTracker? ambiguousRuns = null)
     {
         var reason = seeding.IsReady ? flows.Unavailable : seeding.HasFailed ? "seeding_failed" : "seeding";
         var body = new Dictionary<string, object?>
@@ -167,6 +171,7 @@ public static class BrainCellEndpoints
             ["pack_version"] = options.PackVersion,
             ["protocol_version"] = BrainCellWire.ProtocolVersion,
             ["flows"] = BrainReleaseManifest.StoreOf(flows),
+            ["ambiguous_runs"] = ambiguousRuns?.Count ?? 0,
         };
         if (reason is not null) body["reason"] = reason;
         return Results.Json(body, statusCode: reason is null ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);

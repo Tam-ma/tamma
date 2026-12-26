@@ -357,6 +357,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private readonly TammaApiClient? _events;
     private readonly ICellCapabilityPolicy? _capabilities;
     private readonly BrainPrompts? _prompts;
+    private readonly BrainCellAmbiguousRunTracker? _ambiguousRuns;
 
     public ElsaBrainCellBridgeService(
         IWorkflowRuntime runtime,
@@ -372,11 +373,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         TimeProvider? time = null,
         TammaApiClient? events = null,
         ICellCapabilityPolicy? capabilities = null,
-        BrainPrompts? prompts = null)
+        BrainPrompts? prompts = null,
+        BrainCellAmbiguousRunTracker? ambiguousRuns = null)
     {
         _events = events;
         _prompts = prompts;
         _capabilities = capabilities;
+        _ambiguousRuns = ambiguousRuns;
         _flowStore = flowStore;
         _time = time ?? TimeProvider.System;
         _definitions = definitions;
@@ -453,10 +456,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     || !string.Equals(PropString(existing.WorkflowState, PropSeat), request.Caller.SeatId, StringComparison.Ordinal))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
 
-                // Elsa 3.11+ persists a Running/Pending row before Init runs. Delete it ONLY when
-                // identity matches and it is demonstrably the untouched initial snapshot before any
-                // work (with zero stored bookmarks); in doubt, keep it untouched and report it.
-                if (existing.SubStatus == WorkflowSubStatus.Pending)
+                // Elsa 3.11+ persists a Running/Pending row before Init runs (and an orderly
+                // shutdown drain deadline turns it into Running/Interrupted with IsExecuting=false).
+                // Delete it ONLY when identity matches and the last saved snapshot is demonstrably
+                // the initial pre-activity snapshot with zero stored bookmarks; in doubt, keep it
+                // untouched, report it in health + deploy logs, and return 409 run_ambiguous.
+                var ambiguousExisting = false;
+                if (existing.SubStatus == WorkflowSubStatus.Pending
+                    || (existing.SubStatus == WorkflowSubStatus.Interrupted && HasInitialStartSnapshotMarker(existing)))
                 {
                     existing = await WithInstanceLockAsync(existing.Id, ct, async () =>
                     {
@@ -477,18 +484,24 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                             if (!storedBookmarks.Any())
                             {
                                 await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = fresh.Id }, ct).ConfigureAwait(false);
+                                _ambiguousRuns?.Clear(fresh.Id);
                                 return null;
                             }
                         }
-                        if (fresh.SubStatus == WorkflowSubStatus.Pending)
+                        if (fresh.SubStatus == WorkflowSubStatus.Pending
+                            || (fresh.SubStatus == WorkflowSubStatus.Interrupted && HasInitialStartSnapshotMarker(fresh)))
                         {
+                            ambiguousExisting = true;
+                            _ambiguousRuns?.Record(fresh.Id);
                             _logger.LogError(
-                                "Keeping ambiguous Pending root run {RunId} (instance {InstanceId}): cannot prove no work ran.",
-                                request.RunId, fresh.Id);
+                                "Brain cell cannot start ambiguous root run {RunId} (instance {InstanceId}, SubStatus={SubStatus}): last saved state is unclear; keeping row untouched.",
+                                request.RunId, fresh.Id, fresh.SubStatus);
                         }
                         return fresh;
                     }).ConfigureAwait(false);
                 }
+                if (ambiguousExisting)
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_ambiguous");
             }
             if (existing is not null)
             {
@@ -1414,22 +1427,32 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
            && properties.TryGetValue(PropTenant, out var tenant) && !string.IsNullOrEmpty(DesktopStepMailbox.ExtractString(tenant))
            && properties.TryGetValue(PropPool, out var pool) && !string.IsNullOrEmpty(DesktopStepMailbox.ExtractString(pool));
 
+    /// <summary>True when <paramref name="instance"/> carries the transient initial-start-snapshot marker.</summary>
+    internal static bool HasInitialStartSnapshotMarker(Elsa.Workflows.Management.Entities.WorkflowInstance instance)
+        => instance.WorkflowState is { } state
+           && PropString(state, TammaWorkflowStartPersistence.InitialStartSnapshotPropertyKey) == "true";
+
     /// <summary>
-    /// True ONLY when <paramref name="instance"/> is demonstrably the untouched initial
-    /// <c>Running/Pending</c> snapshot written by <see cref="TammaWorkflowStartPersistence.CreateAsync"/>
-    /// before any activity executed or committed: stamped with
-    /// <see cref="TammaWorkflowStartPersistence.InitialStartSnapshotPropertyKey"/>, still
-    /// <c>Pending</c> + <c>IsExecuting</c>, no directive property (not even unreadable), no events,
-    /// no bookmarks, no activity execution contexts, no execution log progress, no incidents,
-    /// no completion callbacks, and no outputs. Callers that delete must also verify zero stored
-    /// bookmarks in <see cref="IBookmarkStore"/> and matching parent/owner identity.
+    /// True ONLY when the last saved state of <paramref name="instance"/> is the initial
+    /// pre-activity snapshot written by <see cref="TammaWorkflowStartPersistence.CreateAsync"/>
+    /// (either <c>Running/Pending, IsExecuting=true</c> from a hard kill, OR
+    /// <c>Running/Interrupted, IsExecuting=false</c> from an orderly-shutdown drain deadline
+    /// calling <c>TryMarkInterruptedAsync</c>): stamped with
+    /// <see cref="TammaWorkflowStartPersistence.InitialStartSnapshotPropertyKey"/>, no directive
+    /// property (not even unreadable), no events, no bookmarks, no activity execution contexts,
+    /// no execution log progress, no incidents, no completion callbacks, and no outputs.
+    /// Note honestly: this proves only what was last saved to storage, not that zero external
+    /// side effects occurred if the process died mid-first-activity before committing.
+    /// Callers that delete must also verify zero stored bookmarks in <see cref="IBookmarkStore"/>
+    /// and matching parent/owner identity.
     /// </summary>
     internal static bool IsProvenUnstartedFirstSnapshot(Elsa.Workflows.Management.Entities.WorkflowInstance instance)
     {
-        if (instance.Status != WorkflowStatus.Running
-            || instance.SubStatus != WorkflowSubStatus.Pending
-            || !instance.IsExecuting
-            || instance.WorkflowState is not { } state)
+        var isInitialStatus =
+            instance.Status == WorkflowStatus.Running
+            && ((instance.SubStatus == WorkflowSubStatus.Pending && instance.IsExecuting)
+                || (instance.SubStatus == WorkflowSubStatus.Interrupted && !instance.IsExecuting));
+        if (!isInitialStatus || instance.WorkflowState is not { } state)
             return false;
 
         var props = state.Properties;
@@ -1447,6 +1470,17 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                && state.CompletionCallbacks.Count == 0
                && state.Output.Count == 0;
     }
+
+    /// <summary>
+    /// True when <paramref name="instance"/> is a <c>Running</c> BrainCell row in <c>Pending</c>
+    /// (or marked <c>Interrupted</c>) whose last saved state fails <see cref="IsProvenUnstartedFirstSnapshot"/>.
+    /// </summary>
+    internal static bool IsAmbiguousPendingOrInterruptedBrainRun(Elsa.Workflows.Management.Entities.WorkflowInstance instance)
+        => instance.Status == WorkflowStatus.Running
+           && IsBrainRunProperties(instance.WorkflowState?.Properties)
+           && (instance.SubStatus == WorkflowSubStatus.Pending
+               || (instance.SubStatus == WorkflowSubStatus.Interrupted && HasInitialStartSnapshotMarker(instance)))
+           && !IsProvenUnstartedFirstSnapshot(instance);
 
     // ── active runs (resume after a client restart) ─────────────────────
 
@@ -2645,6 +2679,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>Test seam: runs after a <c>sub_flow</c> child was saved and before its parent knows it.</summary>
     internal Func<Task>? BeforeFanOutResumeForTesting { get; set; }
 
+    private sealed class AmbiguousRunException(string message) : InvalidOperationException(message);
+
     /// <summary>
     /// Starts each child of a <c>sub_flow</c> stage, or finds the one an earlier try started, and moves the
     /// parent on to wait for them. When it fails, the children stay: the next try picks them up.
@@ -2664,6 +2700,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 [DesktopStepMailbox.InputSpawnedChildIds] = JsonSerializer.Serialize(childIds),
             }, ct, claimedIsFine: true).ConfigureAwait(false);
             if (resumed is not null) throw new InvalidOperationException($"parent fan-out resume failed: {resumed.Value.Code}");
+        }
+        catch (AmbiguousRunException ex)
+        {
+            _logger.LogError(ex, "Brain cell cannot start ambiguous sub-flow child for parent {InstanceId}: {Reason}", parentState.Id, ex.Message);
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_ambiguous");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -2692,10 +2733,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
                     if (!identityMatches)
                     {
-                        _logger.LogError(
-                            "Refusing to reuse or delete child instance {ChildId} for parent {ParentId}: parent/owner/definition identity mismatch.",
-                            childId, parentState.Id);
-                        throw new InvalidOperationException("sub-flow child identity mismatch");
+                        _ambiguousRuns?.Record(childId);
+                        throw new AmbiguousRunException("sub-flow child identity mismatch");
                     }
 
                     if (IsProvenUnstartedFirstSnapshot(existing))
@@ -2705,24 +2744,21 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         if (!storedBookmarks.Any())
                         {
                             await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
+                            _ambiguousRuns?.Clear(childId);
                             existing = null;
                         }
                         else
                         {
-                            _logger.LogError(
-                                "Keeping ambiguous Pending child instance {ChildId} for parent {ParentId}: stored bookmarks exist.",
-                                childId, parentState.Id);
-                            throw new InvalidOperationException("sub-flow child has unexpected stored bookmarks");
+                            _ambiguousRuns?.Record(childId);
+                            throw new AmbiguousRunException("sub-flow child has unexpected stored bookmarks");
                         }
                     }
                     else if (DesktopStepMailbox.Read(Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty)) is null)
                     {
-                        // Missing or unreadable directive on an instance that is NOT a proven first snapshot:
-                        // keep it and its bookmarks untouched and report loudly instead of deleting real work.
-                        _logger.LogError(
-                            "Keeping child instance {ChildId} for parent {ParentId} with missing or unreadable directive (Status={Status}, SubStatus={SubStatus}).",
-                            childId, parentState.Id, existing.Status, existing.SubStatus);
-                        throw new InvalidOperationException("sub-flow child has missing or unreadable directive");
+                        // Missing or unreadable directive on an instance whose last saved state is NOT
+                        // a proven initial snapshot: keep it and its bookmarks untouched and return 409.
+                        _ambiguousRuns?.Record(childId);
+                        throw new AmbiguousRunException($"sub-flow child has missing or unreadable directive (Status={existing.Status}, SubStatus={existing.SubStatus})");
                     }
                 }
                 if (existing is null)

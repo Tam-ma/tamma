@@ -22,7 +22,7 @@ using Tamma.Activities.BrainCell;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
-using Tamma.ElsaServer.Workflows.Helpers;
+using Tamma.ElsaServer.Endpoints;
 using static Tamma.Activities.Tests.BrainCell.BrainCellCatalogFlowTests;
 using static Tamma.Activities.Tests.BrainCell.BrainCellRoutesTests;
 using static Tamma.Activities.Tests.BrainCell.SampleSubFlows;
@@ -390,7 +390,8 @@ public class BrainCellStartRecoveryTests
         open.Ok.Should().BeTrue();
         open.Value!.Runs.Select(r => r.RunId).Should().Contain(new[] { "run-no-marker", "run-corrupt-dir", "run-progress" });
 
-        // StartAsync retry must keep each ambiguous row intact and report failure instead of deleting it.
+        // StartAsync retry must keep each ambiguous row intact, report 409 run_ambiguous (not 500),
+        // and surface the ambiguous count in /internal/brain/v1/health.
         foreach (var (runId, rowId) in new[]
         {
             ("run-no-marker", noMarker.Id),
@@ -402,12 +403,72 @@ public class BrainCellStartRecoveryTests
             var retry = await cell.Bridge(b => b.StartAsync(
                 MakeStartRequest(flow.FlowId, runId, new Dictionary<string, string> { ["mode"] = "beta" }), default));
             retry.Ok.Should().BeFalse($"ambiguous row {runId} must not be deleted/overwritten");
+            retry.StatusCode.Should().Be(409, $"ambiguous row {runId} must return 409 run_ambiguous instead of 500");
+            retry.Error.Should().Be("run_ambiguous");
 
             using var verifyScope = cell.Services.CreateScope();
             var store = verifyScope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
             (await store.FindAsync(new WorkflowInstanceFilter { Id = rowId })).Should().NotBeNull(
                 $"ambiguous row {runId} must be preserved for inspection");
         }
+
+        var tracker = cell.Services.GetRequiredService<BrainCellAmbiguousRunTracker>();
+        tracker.Count.Should().BeGreaterOrEqualTo(4);
+        var health = (Microsoft.AspNetCore.Http.HttpResults.JsonHttpResult<Dictionary<string, object?>>)BrainCellEndpoints.Health(
+            cell.Services.GetRequiredService<BrainCellOptions>(),
+            cell.Services.GetRequiredService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>(),
+            cell.Services.GetRequiredService<Tamma.ElsaServer.WorkflowSeedReadiness>(),
+            tracker);
+        health.Value!["ambiguous_runs"].Should().Be(tracker.Count);
+    }
+
+    [Test]
+    public async Task OrderlyStopDeadlineBreach_DuringFirstStartOfMarkedBrainRun_NeedsInput_DeletesMarkedRow_AndClientRetrySucceeds()
+    {
+        var flow = SampleFlowWithRequiredInput();
+        await using var cell = await BuildCellAsync(Pool, [flow]);
+
+        // Case 1: Orderly shutdown drain deadline turns marked Pending row into
+        // SubStatus=Interrupted, IsExecuting=false via TryMarkInterruptedAsync;
+        // InterruptedRecoveryScanner runs BEFORE client retries.
+        var req1 = MakeStartRequest(flow.FlowId, "run-drain-scanner-first",
+            inputs: new Dictionary<string, string> { ["mode"] = "beta" });
+        var half1 = await InsertHalfMadePendingRowAsync(cell.Services, flow.FlowId, req1.RunId, req1.Caller);
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            (await store.TryMarkInterruptedAsync(half1.Id)).Should().BeTrue();
+            var afterMark = (await store.FindAsync(new WorkflowInstanceFilter { Id = half1.Id }))!;
+            afterMark.SubStatus.Should().Be(WorkflowSubStatus.Interrupted);
+            afterMark.IsExecuting.Should().BeFalse();
+
+            var scanner = scope.ServiceProvider.GetRequiredService<IInterruptedRecoveryScanner>();
+            await scanner.ScanAndRequeueAsync(default);
+
+            (await store.FindAsync(new WorkflowInstanceFilter { Id = half1.Id })).Should().BeNull(
+                "marked initial snapshot turned Interrupted by orderly stop must be deleted, not restarted without input");
+        }
+
+        var res1 = await cell.Bridge(b => b.StartAsync(req1, default));
+        res1.Ok.Should().BeTrue($"client retry must succeed, got {res1.StatusCode} {res1.Error}");
+        res1.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+            .Subject.Step.StageId.Should().Be("beta_stage", "input mode=beta must be used on retry");
+
+        // Case 2: Client retries BEFORE scanner after TryMarkInterruptedAsync turned marked Pending into Interrupted.
+        var req2 = MakeStartRequest(flow.FlowId, "run-drain-retry-first",
+            inputs: new Dictionary<string, string> { ["mode"] = "beta" });
+        var half2 = await InsertHalfMadePendingRowAsync(cell.Services, flow.FlowId, req2.RunId, req2.Caller);
+        using (var scope = cell.Services.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            (await store.TryMarkInterruptedAsync(half2.Id)).Should().BeTrue();
+        }
+
+        var res2 = await cell.Bridge(b => b.StartAsync(req2, default));
+        res2.Ok.Should().BeTrue($"client retry before scanner must succeed, got {res2.StatusCode} {res2.Error}");
+        res2.Value!.ElsaInstanceId.Should().NotBe(half2.Id);
+        res2.Value.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+            .Subject.Step.StageId.Should().Be("beta_stage");
     }
 
     [Test]
@@ -457,10 +518,12 @@ public class BrainCellStartRecoveryTests
             await store.SaveAsync(child);
         }
 
-        // Replay via StartAsync -> SpawnSubFlowAsync must NOT delete the child or its bookmarks.
+        // Replay via StartAsync -> SpawnSubFlowAsync must NOT delete the child or its bookmarks,
+        // and must return 409 run_ambiguous (not 500).
         var retry = await cell.Bridge(b => b.StartAsync(req, default));
         retry.Ok.Should().BeFalse();
-        retry.Error.Should().Be("fan_out_failed");
+        retry.StatusCode.Should().Be(409);
+        retry.Error.Should().Be("run_ambiguous");
 
         using (var scope = cell.Services.CreateScope())
         {
@@ -490,7 +553,8 @@ public class BrainCellStartRecoveryTests
 
         var wrongParentRetry = await cell.Bridge(b => b.StartAsync(req, default));
         wrongParentRetry.Ok.Should().BeFalse();
-        wrongParentRetry.Error.Should().Be("fan_out_failed");
+        wrongParentRetry.StatusCode.Should().Be(409);
+        wrongParentRetry.Error.Should().Be("run_ambiguous");
 
         using (var scope = cell.Services.CreateScope())
         {
@@ -546,7 +610,7 @@ public class BrainCellStartRecoveryTests
     }
 
     [Test]
-    public async Task InterruptedNonBrainDispatchWorkflowChild_AllowlistedTypedInputsPreserved_SecretsExcluded_AndParentFinishes()
+    public async Task InterruptedNonBrainDispatchWorkflowChild_AllInputsAllowlisted_RecoversTypedInputs_AndParentFinishes()
     {
         var interceptedChildId = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -558,13 +622,181 @@ public class BrainCellStartRecoveryTests
         {
             elsa.UseWorkflowManagement();
             elsa.UseWorkflowRuntime();
-            elsa.AddWorkflow<NonBrainParentWorkflow>();
+            elsa.AddWorkflow<NonBrainAllowlistedParentWorkflow>();
             elsa.AddWorkflow<NonBrainChildWorkflow>();
         });
         services.AddBrainCellStartRecovery();
 
-        // Decorate IWorkflowDispatcher to simulate a kill right after TammaWorkflowStartPersistence.CreateAsync
-        // on the first dispatch of NonBrainChildWorkflow, while forwarding restarter dispatches normally.
+        DecorateDispatcherForFirstChildKill(services, NonBrainChildWorkflow.DefId, interceptedChildId);
+
+        await using var sp = services.BuildServiceProvider();
+        await ElsaRuntimeHarness.StartAsync(sp);
+
+        var runtime = sp.GetRequiredService<IWorkflowRuntime>();
+        var parentClient = await runtime.CreateClientAsync();
+        await parentClient.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(NonBrainAllowlistedParentWorkflow.DefId),
+            CorrelationId = "corr-parent-child-allowlisted",
+        });
+
+        var childId = await interceptedChildId.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var parentBefore = await parentClient.ExportStateAsync();
+        parentBefore.Status.Should().Be(WorkflowStatus.Running);
+        parentBefore.SubStatus.Should().Be(WorkflowSubStatus.Suspended);
+
+        // Verify the transient Pending row persisted all allowlisted typed inputs and NO omitted marker.
+        using (var scope = sp.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var pending = (await store.FindAsync(new WorkflowInstanceFilter { Id = childId }))!;
+            pending.SubStatus.Should().Be(WorkflowSubStatus.Pending);
+            pending.IsExecuting.Should().BeTrue();
+            pending.WorkflowState.Input.Should().ContainKeys("ParentInstanceId", "repository", "issueNumber", "draft", "addLabels");
+            pending.WorkflowState.Properties.Should().NotContainKey(TammaWorkflowStartPersistence.OmittedStartInputsPropertyKey);
+        }
+
+        using (var scope = sp.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IWorkflowRestarter>().RestartWorkflowAsync(childId);
+
+        var finalChild = await ElsaRuntimeHarness.WaitForFinishedAsync(sp, childId, TimeSpan.FromSeconds(10));
+        finalChild.SubStatus.Should().Be(WorkflowSubStatus.Finished);
+        finalChild.Incidents.Should().BeEmpty();
+        finalChild.Output["summary"]?.ToString().Should().Be("acme/app#42:True:tamma:triaging");
+        finalChild.Input.Should().NotContainKey("repository", "transient start input is not kept past first commit");
+        finalChild.Input.Should().NotContainKey("issueNumber");
+
+        var finalParent = await ElsaRuntimeHarness.WaitForFinishedAsync(sp, parentClient.WorkflowInstanceId, TimeSpan.FromSeconds(10));
+        finalParent.Status.Should().Be(WorkflowStatus.Finished);
+        finalParent.SubStatus.Should().Be(WorkflowSubStatus.Finished);
+        finalParent.Incidents.Should().BeEmpty();
+        finalParent.Output["parentResult"]?.ToString().Should().Be("parent-got:acme/app#42:True:tamma:triaging");
+    }
+
+    [Test]
+    public async Task InterruptedNonBrainDispatchWorkflowChild_WithOmittedInputs_FaultsVisiblyWithNamesOnly_NeverRestartsEmpty_AndParentSeesFailure()
+    {
+        var interceptedChildId = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var childBodyExecuted = false;
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<BrainCellInstanceLocks>();
+        services.AddSingleton<Action>(() => childBodyExecuted = true);
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.AddWorkflow<NonBrainOmittedInputParentWorkflow>();
+            elsa.AddWorkflow<NonBrainOmittedInputChildWorkflow>();
+        });
+        services.AddBrainCellStartRecovery();
+
+        DecorateDispatcherForFirstChildKill(services, NonBrainOmittedInputChildWorkflow.DefId, interceptedChildId);
+
+        await using var sp = services.BuildServiceProvider();
+        await ElsaRuntimeHarness.StartAsync(sp);
+
+        var runtime = sp.GetRequiredService<IWorkflowRuntime>();
+        var parentClient = await runtime.CreateClientAsync();
+        await parentClient.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(NonBrainOmittedInputParentWorkflow.DefId),
+            CorrelationId = "corr-parent-child-omitted",
+        });
+
+        var childId = await interceptedChildId.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Verify omitted input values were NEVER persisted — only their sorted names were stored.
+        using (var scope = sp.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var pending = (await store.FindAsync(new WorkflowInstanceFilter { Id = childId }))!;
+            pending.WorkflowState.Input.Should().ContainKey("repository");
+            pending.WorkflowState.Input.Should().NotContainKeys("requirement", "context", "workItemJson", "variables", "message", "secretToken");
+            pending.WorkflowState.Properties[TammaWorkflowStartPersistence.OmittedStartInputsPropertyKey]?.ToString()
+                .Should().Be("context,message,requirement,secretToken,variables,workItemJson");
+            var serialized = JsonSerializer.Serialize(pending.WorkflowState);
+            serialized.Should().NotContain("sensitive-requirement-text");
+            serialized.Should().NotContain("super-secret-value");
+            serialized.Should().NotContain("human-freeform-message");
+        }
+
+        // Restarter must NOT run the child with empty values; it must fault visibly and wake the parent.
+        using (var scope = sp.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IWorkflowRestarter>().RestartWorkflowAsync(childId);
+
+        childBodyExecuted.Should().BeFalse("child with omitted inputs must never be restarted with empty values");
+
+        using (var scope = sp.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var faultedChild = (await store.FindAsync(new WorkflowInstanceFilter { Id = childId }))!;
+            faultedChild.Status.Should().Be(WorkflowStatus.Finished);
+            faultedChild.SubStatus.Should().Be(WorkflowSubStatus.Faulted);
+            faultedChild.IsExecuting.Should().BeFalse();
+            faultedChild.WorkflowState.Incidents.Should().HaveCount(1);
+            faultedChild.WorkflowState.Incidents[0].Message.Should().Contain("context,message,requirement,secretToken,variables,workItemJson");
+            faultedChild.WorkflowState.Incidents[0].Message.Should().NotContain("sensitive-requirement-text");
+            faultedChild.WorkflowState.Incidents[0].Message.Should().NotContain("super-secret-value");
+        }
+
+        // Parent must resume and see the structured failure output instead of hanging forever.
+        var finalParent = await ElsaRuntimeHarness.WaitForFinishedAsync(sp, parentClient.WorkflowInstanceId, TimeSpan.FromSeconds(10));
+        finalParent.Status.Should().Be(WorkflowStatus.Finished);
+        finalParent.SubStatus.Should().Be(WorkflowSubStatus.Finished);
+        finalParent.Output["parentError"]?.ToString().Should().Be(BrainCellWorkflowRestarter.OmittedStartInputsErrorCode);
+        finalParent.Output["parentOmitted"]?.ToString().Should().Be("context,message,requirement,secretToken,variables,workItemJson");
+    }
+
+    [Test]
+    public async Task MigrateOnlyRunner_RunsSeederAndCountsInstances_WithoutExecutingOrModifyingRuns()
+    {
+        var flow = SampleFlowWithRequiredInput();
+        await using var cell = await BuildCellAsync(Pool, [flow]);
+        var caller = Caller(Pool);
+
+        // Seed one ambiguous Pending root (no marker) and verify migrate-only counts it without mutating it.
+        var ambiguous = await InsertHalfMadePendingRowAsync(
+            cell.Services, flow.FlowId, "run-migrate-only-ambiguous", caller, stampInitialSnapshot: false);
+
+        var seeder = new Tamma.ElsaServer.WorkflowSeeder(
+            cell.Services.GetRequiredService<IServiceScopeFactory>(),
+            cell.Services.GetRequiredService<IConfiguration>(),
+            cell.Services.GetRequiredService<Microsoft.Extensions.Logging.ILogger<Tamma.ElsaServer.WorkflowSeeder>>(),
+            cell.Services.GetRequiredService<BrainCellOptions>(),
+            cell.Services.GetRequiredService<Tamma.ElsaServer.WorkflowSeedReadiness>(),
+            flowStore: cell.Services.GetService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreReader>());
+
+        // Build a lightweight service provider forwarding existing services plus the WorkflowSeeder instance.
+        var wrapperServices = new ServiceCollection();
+        wrapperServices.AddSingleton(seeder);
+        wrapperServices.AddSingleton(cell.Services.GetRequiredService<Tamma.ElsaServer.WorkflowSeedReadiness>());
+        wrapperServices.AddSingleton(cell.Services.GetRequiredService<BrainCellOptions>());
+        wrapperServices.AddSingleton(cell.Services.GetRequiredService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>());
+        wrapperServices.AddSingleton(cell.Services.GetRequiredService<IServiceScopeFactory>());
+        wrapperServices.AddLogging();
+        await using var migrateSp = wrapperServices.BuildServiceProvider();
+
+        var report = await TammaMigrateOnlyRunner.RunAsync(migrateSp, default);
+        report.DefinitionsCount.Should().BeGreaterOrEqualTo(1);
+        report.RunningInstancesCount.Should().Be(1);
+        report.AmbiguousRunsCount.Should().Be(1);
+
+        // Ambiguous row was NOT touched, deleted, or restarted.
+        using var scope = cell.Services.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        var after = (await store.FindAsync(new WorkflowInstanceFilter { Id = ambiguous.Id }))!;
+        after.Status.Should().Be(WorkflowStatus.Running);
+        after.SubStatus.Should().Be(WorkflowSubStatus.Pending);
+    }
+
+    private static void DecorateDispatcherForFirstChildKill(
+        ServiceCollection services,
+        string targetDefinitionId,
+        TaskCompletionSource<string> interceptedChildId)
+    {
         var dispDesc = services.Last(d => d.ServiceType == typeof(IWorkflowDispatcher));
         services.Remove(dispDesc);
         ((IServiceCollection)services).Add(new ServiceDescriptor(
@@ -578,56 +810,9 @@ public class BrainCellStartRecoveryTests
                     { ImplementationType: { } t } => (IWorkflowDispatcher)ActivatorUtilities.CreateInstance(sp, t),
                     _ => throw new InvalidOperationException("No inner IWorkflowDispatcher"),
                 };
-                return new KillAfterChildStartPersistDispatcher(inner, sp, NonBrainChildWorkflow.DefId, interceptedChildId);
+                return new KillAfterChildStartPersistDispatcher(inner, sp, targetDefinitionId, interceptedChildId);
             },
             dispDesc.Lifetime));
-
-        await using var sp = services.BuildServiceProvider();
-        await ElsaRuntimeHarness.StartAsync(sp);
-
-        // Start the parent workflow: DispatchWorkflow(WaitForCompletion=true) dispatches the child
-        // with typed allowlisted inputs + an undeclared secret, and suspends waiting for the child.
-        var runtime = sp.GetRequiredService<IWorkflowRuntime>();
-        var parentClient = await runtime.CreateClientAsync();
-        await parentClient.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
-        {
-            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(NonBrainParentWorkflow.DefId),
-            CorrelationId = "corr-parent-child",
-        });
-
-        var childId = await interceptedChildId.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var parentBefore = await parentClient.ExportStateAsync();
-        parentBefore.Status.Should().Be(WorkflowStatus.Running);
-        parentBefore.SubStatus.Should().Be(WorkflowSubStatus.Suspended);
-
-        // Verify the transient Pending row persisted ONLY allowlisted typed inputs and excluded the secret.
-        using (var scope = sp.CreateScope())
-        {
-            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-            var pending = (await store.FindAsync(new WorkflowInstanceFilter { Id = childId }))!;
-            pending.SubStatus.Should().Be(WorkflowSubStatus.Pending);
-            pending.IsExecuting.Should().BeTrue();
-            pending.WorkflowState.Input.Should().ContainKeys("ParentInstanceId", "repository", "issueNumber", "draft", "addLabels");
-            pending.WorkflowState.Input.Should().NotContainKey("secretToken", "undeclared secrets must never be stored in WorkflowState.Input");
-        }
-
-        // Restart via BrainCellWorkflowRestarter (exactly as RestartInterruptedWorkflowsTask does: Input=null).
-        using (var scope = sp.CreateScope())
-            await scope.ServiceProvider.GetRequiredService<IWorkflowRestarter>().RestartWorkflowAsync(childId);
-
-        // Both the child AND the waiting parent must finish with typed inputs intact and no secret leaked.
-        var finalChild = await ElsaRuntimeHarness.WaitForFinishedAsync(sp, childId, TimeSpan.FromSeconds(10));
-        finalChild.SubStatus.Should().Be(WorkflowSubStatus.Finished);
-        finalChild.Incidents.Should().BeEmpty();
-        finalChild.Output["summary"]?.ToString().Should().Be("acme/app#42:True:tamma:triaging:secret=none");
-        finalChild.Input.Should().NotContainKey("repository", "transient start input is not kept past first commit");
-        finalChild.Input.Should().NotContainKey("issueNumber");
-
-        var finalParent = await ElsaRuntimeHarness.WaitForFinishedAsync(sp, parentClient.WorkflowInstanceId, TimeSpan.FromSeconds(10));
-        finalParent.Status.Should().Be(WorkflowStatus.Finished);
-        finalParent.SubStatus.Should().Be(WorkflowSubStatus.Finished);
-        finalParent.Incidents.Should().BeEmpty();
-        finalParent.Output["parentResult"]?.ToString().Should().Be("parent-got:acme/app#42:True:tamma:triaging:secret=none");
     }
 
     private sealed class KillAfterChildStartPersistDispatcher(
@@ -720,13 +905,13 @@ public class BrainCellStartRecoveryTests
         }
     }
 
-    public sealed class NonBrainParentWorkflow : WorkflowBase
+    public sealed class NonBrainAllowlistedParentWorkflow : WorkflowBase
     {
-        public const string DefId = "test-nonbrain-parent";
+        public const string DefId = "test-nonbrain-allowlisted-parent";
         protected override void Build(IWorkflowBuilder builder)
         {
             builder.DefinitionId = DefId;
-            var childResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
+            var childResult = builder.WithVariable<IDictionary<string, object>?>().WithWorkflowStorage();
             builder.Root = new Sequence
             {
                 Activities =
@@ -740,7 +925,6 @@ public class BrainCellStartRecoveryTests
                             ["issueNumber"] = 42,
                             ["draft"] = true,
                             ["addLabels"] = new[] { "tamma:triaging" },
-                            ["secretToken"] = "super-secret-value",
                         }),
                         WaitForCompletion = new(true),
                         Result = new(childResult),
@@ -779,10 +963,83 @@ public class BrainCellStartRecoveryTests
                             var issueNum = ctx.GetInput<int>("issueNumber");
                             var draft = ctx.GetInput<bool>("draft");
                             var labels = ctx.GetInput<string[]>("addLabels") ?? Array.Empty<string>();
-                            var secret = ctx.GetInput<string>("secretToken");
                             if (string.IsNullOrEmpty(repo) || issueNum != 42 || !draft || labels.Length != 1)
                                 throw new InvalidOperationException($"missing/wrong typed inputs: repo={repo}, issue={issueNum}, draft={draft}, labels={labels.Length}");
-                            return (object)$"{repo}#{issueNum}:{draft}:{string.Join(",", labels)}:secret={(secret ?? "none")}";
+                            return (object)$"{repo}#{issueNum}:{draft}:{string.Join(",", labels)}";
+                        }),
+                    },
+                },
+            };
+        }
+    }
+
+    public sealed class NonBrainOmittedInputParentWorkflow : WorkflowBase
+    {
+        public const string DefId = "test-nonbrain-omitted-parent";
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            builder.DefinitionId = DefId;
+            var childResult = builder.WithVariable<IDictionary<string, object>?>().WithWorkflowStorage();
+            builder.Root = new Sequence
+            {
+                Activities =
+                {
+                    new DispatchWorkflow
+                    {
+                        WorkflowDefinitionId = new(NonBrainOmittedInputChildWorkflow.DefId),
+                        Input = new(_ => (IDictionary<string, object>?)new Dictionary<string, object>
+                        {
+                            ["repository"] = "acme/app",
+                            ["requirement"] = "sensitive-requirement-text",
+                            ["context"] = "extra-context-text",
+                            ["workItemJson"] = "{\"body\":\"private\"}",
+                            ["variables"] = new Dictionary<string, object> { ["k"] = "v" },
+                            ["message"] = "human-freeform-message",
+                            ["secretToken"] = "super-secret-value",
+                        }),
+                        WaitForCompletion = new(true),
+                        Result = new(childResult),
+                    },
+                    new Elsa.Workflows.Management.Activities.SetOutput.SetOutput
+                    {
+                        OutputName = new("parentError"),
+                        OutputValue = new(ctx =>
+                        {
+                            var res = childResult.Get(ctx);
+                            return (object)(res is not null && res.TryGetValue("error", out var v) ? v?.ToString() ?? "" : "");
+                        }),
+                    },
+                    new Elsa.Workflows.Management.Activities.SetOutput.SetOutput
+                    {
+                        OutputName = new("parentOmitted"),
+                        OutputValue = new(ctx =>
+                        {
+                            var res = childResult.Get(ctx);
+                            return (object)(res is not null && res.TryGetValue("omittedStartInputs", out var v) ? v?.ToString() ?? "" : "");
+                        }),
+                    },
+                },
+            };
+        }
+    }
+
+    public sealed class NonBrainOmittedInputChildWorkflow : WorkflowBase
+    {
+        public const string DefId = "test-nonbrain-omitted-child";
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            builder.DefinitionId = DefId;
+            builder.Root = new Sequence
+            {
+                Activities =
+                {
+                    new Elsa.Workflows.Management.Activities.SetOutput.SetOutput
+                    {
+                        OutputName = new("ran"),
+                        OutputValue = new(ctx =>
+                        {
+                            ctx.GetRequiredService<Action>()();
+                            return (object)"should-not-run";
                         }),
                     },
                 },

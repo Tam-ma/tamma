@@ -91,6 +91,13 @@ public class WorkflowSeeder : BackgroundService
     /// <summary>Stamped on each seeded row: the Brain flow file version it came from (<see cref="BrainFlowKeys.FlowVersion"/>).</summary>
     public const string FlowVersionPropertyKey = BrainFlowKeys.FlowVersion;
 
+    /// <summary>
+    /// Runs a single synchronous seeding pass for <c>TAMMA_MIGRATE_ONLY=true</c> without entering
+    /// the background flow-store refresh loop.
+    /// </summary>
+    internal Task RunMigrateOnlySeedAsync(CancellationToken ct)
+        => RunSeedLoopAsync(maxAttempts: 5, retryDelay: TimeSpan.FromSeconds(1), ct);
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         await RunSeedLoopAsync(maxAttempts: 15, retryDelay: TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
