@@ -875,7 +875,8 @@ public static partial class DesktopDebugPolicy
 
     // ── Where a receipt leads ───────────────────────────────────────────
 
-    public static DesktopDebugState Advance(DesktopDebugState s, string outcome, string? receiptJson)
+    public static DesktopDebugState Advance(
+        DesktopDebugState s, string outcome, string? receiptJson, string? lastingErrorReason = null)
     {
         if (s.IsTerminal) return s;
         var next = s with
@@ -899,6 +900,15 @@ public static partial class DesktopDebugPolicy
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
             return AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
+        if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
+        {
+            var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
+            var asked = AskPerson(next with { LastResultCode = $"{s.Stage}|{route.ReasonCode}" }, s.Stage, route.ReasonCode,
+                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
+            return route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
+                ? asked with { PendingWait = asked.PendingWait! with { PersonOnly = true } }
+                : asked;
+        }
 
         var receipt = Read(receiptJson);
         // The step activity routes a succeeded receipt with review_approved / tests_passed /

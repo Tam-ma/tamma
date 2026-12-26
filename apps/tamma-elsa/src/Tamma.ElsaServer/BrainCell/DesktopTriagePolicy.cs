@@ -448,7 +448,8 @@ public static class DesktopTriagePolicy
 
     // ── Where a receipt leads ───────────────────────────────────────────
 
-    public static DesktopTriageState Advance(DesktopTriageState s, string outcome, string? receiptJson)
+    public static DesktopTriageState Advance(
+        DesktopTriageState s, string outcome, string? receiptJson, string? lastingErrorReason = null)
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null };
@@ -459,6 +460,25 @@ public static class DesktopTriagePolicy
             return s.Stage == Unmark
                 ? Terminal(next, Escalate, "marker_not_removed", "Triage could not remove the tracker marker.")
                 : Go(next with { ReasonCode = reason }, Unmark);
+        }
+
+        if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
+        {
+            var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
+            if (s.IsAtLeastV2)
+            {
+                var asked = AskStepWait(next with { LastResultCode = $"{s.Stage}|{route.ReasonCode}" }, route.ReasonCode,
+                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
+                return route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
+                    ? asked with { PendingWait = asked.PendingWait! with { PersonOnly = true } }
+                    : asked;
+            }
+            return s.Stage switch
+            {
+                Unmark => Terminal(next, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
+                WriteLabels => Go(next with { ReasonCode = "labels_not_written" }, Unmark),
+                _ => Fail(next, route.ReasonCode),
+            };
         }
 
         // v1 only: v2+ triage has no step cap.

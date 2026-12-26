@@ -307,7 +307,8 @@ public static class DesktopCyclePolicy
     /// for runs started before that change (<paramref name="strictSameResult"/> = false), coding and debug keep their old rule.
     /// </summary>
     public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode, bool strictSameResult = true)
-        => workflowId switch
+        => reasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
+        || workflowId switch
         {
             RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or SameResultAfterAnswer or CommitDenied,
             DesktopCodingPolicy.WorkflowId => reasonCode is DesktopCodingPolicy.RedTestsEdited or CommitDenied
@@ -685,7 +686,7 @@ public static class DesktopCyclePolicy
     /// <see cref="WaitForDesktopStepActivity"/> outcome.
     /// </summary>
     public static DesktopCycleState Advance(
-        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null)
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null)
     {
         if (s.IsTerminal) return s;
         if (s.Stage == FileIssue && s.Filing is { } filing)
@@ -894,6 +895,25 @@ public static class DesktopCyclePolicy
             case WaitForDesktopStepActivity.OutcomeNeedsRevision
                 when s.Stage is Push or OpenPr or Merge && s.IsAtLeastV2 && !s.IsChild:
                 return DeliveryNotVerified(s, next);
+
+            case WaitForDesktopStepActivity.OutcomeFailed when !string.IsNullOrWhiteSpace(lastingErrorReason):
+            {
+                var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
+                var recorded = next with { LastResultCode = $"{s.Stage}|{route.ReasonCode}" };
+                if (!s.IsAtLeastV2 || s.IsChild)
+                    return Terminal(recorded, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
+                var paused = PauseForDecision(
+                    recorded,
+                    kind: "escalation",
+                    reasonCode: route.ReasonCode,
+                    actionKey: ActionKeyForStage(s.Stage),
+                    question: AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
+                    options: EscalationOptionsFor(s.Stage),
+                    originalReason: route.ReasonCode);
+                return route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
+                    ? paused with { PendingWait = paused.PendingWait! with { PersonOnly = true } }
+                    : paused;
+            }
 
             default: // NeedsRevision, Failed (and anything unknown, fail-closed)
                 return NotDone(s, next,

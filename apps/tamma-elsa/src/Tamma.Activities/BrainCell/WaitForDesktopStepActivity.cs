@@ -60,6 +60,17 @@ public class WaitForDesktopStepActivity : Activity
     private const string ChildIdsProperty = "Tamma:BrainCell:ChildIds";
     private const string StepWaitStartedAtMsProperty = "Tamma:BrainCell:StepWaitStartedAtMs";
     private const string RequiredFlagsProperty = "Tamma:BrainCell:RequiredFlags";
+    private const string RetryCountProperty = "Tamma:BrainCell:TempRetryCount";
+    private const string RetryElapsedMsProperty = "Tamma:BrainCell:TempRetryElapsedMs";
+    private const string RetryStepJsonProperty = "Tamma:BrainCell:TempRetryStepJson";
+    private const string RetryTimerIdProperty = "Tamma:BrainCell:TempRetryTimerId";
+    private const string RetryClaimedTimerIdProperty = "Tamma:BrainCell:TempRetryClaimedTimerId";
+
+    /// <summary>
+    /// Optional lookup <c>(callType, callKey) =&gt; bool?</c> backed by <c>CatalogCalls.Find(type, key)?.Changes</c>.
+    /// Wired at server composition so <see cref="RiskyActionRetryGuard"/> reads the exact call catalog metadata.
+    /// </summary>
+    public static Func<string, string?, bool?>? CallChangesLookup { get; set; }
 
     /// <summary>The actions the step asks for, fixed when it is handed out.</summary>
     private const string ActionKeysProperty = "ActionKeys";
@@ -158,6 +169,10 @@ public class WaitForDesktopStepActivity : Activity
             throw new InvalidOperationException("WaitForDesktopStepActivity requires StepJson or FanOutJson.");
 
         // What a succeeded receipt for this step must prove, fixed when the step is handed out.
+        context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty);
+        context.SetProperty(RetryStepJsonProperty, stepJson);
+        context.SetProperty(RetryCountProperty, 0);
+        context.SetProperty(RetryElapsedMsProperty, 0L);
         context.SetProperty(
             RequiredFlagsProperty,
             string.Join(",", RequiredFlagsFor(stepJson, context.WorkflowExecutionContext.Workflow.Identity.DefinitionId)));
@@ -192,6 +207,10 @@ public class WaitForDesktopStepActivity : Activity
         if (await ExpiredAsync(context, stage)) return;
 
         var receipt = ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt);
+        // Temporary-error retry with durable backoff timer (only when client declared temporary_error_retry).
+        if (TryHandleTemporaryError(context, stage, receipt))
+            return;
+
         // An instance suspended before this property existed has none: it keeps the old routing.
         var required = (context.GetProperty<string>(RequiredFlagsProperty) ?? string.Empty)
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -221,6 +240,139 @@ public class WaitForDesktopStepActivity : Activity
 
         _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
         await context.CompleteActivityWithOutcomesAsync(outcome);
+    }
+
+    /// <summary>
+    /// When the run has <c>temporary_error_retry</c> enabled, classifies failed receipts and either:
+    /// (a) schedules a durable Elsa backoff timer (<c>DelayFor</c>) and returns <c>true</c> (activity stays suspended), or
+    /// (b) records <see cref="DesktopStepMailbox.LastingErrorReasonProperty"/> and returns <c>false</c> so the step
+    /// completes with <see cref="OutcomeFailed"/> and routes as a lasting error.
+    /// </summary>
+    private bool TryHandleTemporaryError(ActivityExecutionContext context, string stage, string? receiptJson)
+    {
+        if (!context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.TemporaryRetryEnabledProperty, out var enabled)
+            || DesktopStepMailbox.ExtractString(enabled) != "true")
+            return false;
+
+        var classification = StepErrorClassifier.Classify(receiptJson);
+        if (classification.Kind == StepErrorKind.AccountLimit)
+        {
+            // Rule B: Desktop picks the next account with no pause; cell never inserts a backoff wait.
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.AccountLimit;
+            return false;
+        }
+        if (classification.Kind == StepErrorKind.MissingTool)
+        {
+            // Rule D: missing tool is a lasting error, reason carried.
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.ToolMissing;
+            return false;
+        }
+        if (classification.Kind != StepErrorKind.Temporary)
+            return false;
+
+        var stepJson = context.GetProperty<string>(RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
+
+        // Rule C: risky actions (outside effect) must be verified as not_applied before repeating.
+        var riskDecision = RiskyActionRetryGuard.Evaluate(stepJson, receiptJson, CallChangesLookup);
+        if (!riskDecision.MayRetry)
+        {
+            var reason = riskDecision.ReasonCode ?? StepErrorClassifier.RiskyActionUnverified;
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = reason;
+            DesktopEventLedger.Append(context, DesktopRunEventKinds.RetryExhausted, stageId: stage, reasonCode: reason);
+            _logger?.LogInformation("Brain step {Stage}: temporary error ({Error}) not retried because risky action could not be verified ({Reason})",
+                stage, classification.ReasonCode, reason);
+            return false;
+        }
+
+        var scheduleJson = context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.RetryBackoffSecondsProperty, out var rawSched)
+            ? DesktopStepMailbox.ExtractString(rawSched)
+            : null;
+        var schedule = RetryBackoffSchedule.FromJson(scheduleJson);
+        var retriesDone = context.GetProperty<int>(RetryCountProperty);
+        var elapsedMs = context.GetProperty<long>(RetryElapsedMsProperty);
+
+        var decision = schedule.NextDecision(retriesDone, elapsedMs, classification.RetryAfterMs);
+        if (!decision.ShouldRetry)
+        {
+            var stopReason = decision.StopReason ?? StepErrorClassifier.TemporaryErrorExhausted;
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = stopReason;
+            DesktopEventLedger.Append(context, DesktopRunEventKinds.RetryExhausted, stageId: stage, reasonCode: stopReason);
+            _logger?.LogInformation("Brain step {Stage}: temporary error ({Error}) stopped retrying ({StopReason})",
+                stage, classification.ReasonCode, stopReason);
+            return false;
+        }
+
+        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+        var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
+        var retryAtMs = nowMs + decision.PauseMs;
+        var timerId = $"retry-{stage}-{decision.Attempt}-{Guid.NewGuid():N}"[..Math.Min(32, $"retry-{stage}-{decision.Attempt}-".Length + 12)];
+
+        context.SetProperty(RetryCountProperty, decision.Attempt);
+        context.SetProperty(RetryElapsedMsProperty, elapsedMs + decision.PauseMs);
+        context.SetProperty(RetryTimerIdProperty, timerId);
+
+        // Durable Elsa timer: survives cell restart and is removed if the run is cancelled.
+        context.DelayFor(TimeSpan.FromMilliseconds(Math.Max(1, decision.PauseMs)), OnRetryTimerAsync);
+        var delayBookmarkId = context.Bookmarks.LastOrDefault()?.Id ?? timerId;
+
+        WriteDirective(context, new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.RetryWait,
+            StageId = stage,
+            BookmarkId = delayBookmarkId,
+            StepJson = stepJson,
+            WaitReasonCode = classification.ReasonCode,
+            RetryAtMs = retryAtMs,
+            RetryAttempt = decision.Attempt,
+            RetryMaxAttempts = decision.MaxAttempts,
+        });
+
+        DesktopEventLedger.Append(
+            context,
+            DesktopRunEventKinds.RetryScheduled,
+            stageId: stage,
+            reasonCode: classification.ReasonCode);
+
+        _logger?.LogInformation(
+            "Brain step {Stage}: temporary error ({Error}) scheduled durable retry {Attempt}/{Max} in {PauseMs}ms",
+            stage, classification.ReasonCode, decision.Attempt, decision.MaxAttempts, decision.PauseMs);
+        return true;
+    }
+
+    /// <summary>Durable backoff timer fired: re-emit the step with a fresh bookmark so the client executes it again.</summary>
+    private ValueTask OnRetryTimerAsync(ActivityExecutionContext context)
+    {
+        var timerId = context.GetProperty<string>(RetryTimerIdProperty);
+        if (!string.IsNullOrEmpty(timerId))
+        {
+            if (string.Equals(context.GetProperty<string>(RetryClaimedTimerIdProperty), timerId, StringComparison.Ordinal))
+                return ValueTask.CompletedTask;
+            context.SetProperty(RetryClaimedTimerIdProperty, timerId);
+        }
+
+        var stage = StageId.Get(context);
+        var stepJson = context.GetProperty<string>(RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
+        if (string.IsNullOrWhiteSpace(stepJson))
+            throw new InvalidOperationException($"WaitForDesktopStepActivity retry timer at stage '{stage}' has no StepJson.");
+
+        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+        var bookmark = context.CreateBookmark(new CreateBookmarkArgs
+        {
+            BookmarkName = StepBookmarkName,
+            Callback = OnReceiptAsync,
+        });
+        WriteDirective(context, new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.Execute,
+            StageId = stage,
+            BookmarkId = bookmark.Id,
+            StepJson = stepJson,
+            SentAtMs = time.GetUtcNow().ToUnixTimeMilliseconds(),
+        });
+        DesktopEventLedger.Append(context, DesktopRunEventKinds.RetryReady, stageId: stage);
+        StartWait(context, stage, "step", null);
+        _logger?.LogInformation("Brain step {Stage}: durable retry timer fired; step re-emitted", stage);
+        return ValueTask.CompletedTask;
     }
 
     /// <summary>Ends the wait when the resume says the suspension window expired.</summary>

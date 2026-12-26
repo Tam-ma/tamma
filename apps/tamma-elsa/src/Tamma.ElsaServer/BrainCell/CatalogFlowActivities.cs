@@ -169,6 +169,12 @@ public class PrepareCatalogStep : Activity
             return;
         }
 
+        var backoff = state.CurrentStage?.RetryBackoffSeconds ?? state.Spec.RetryBackoffSeconds;
+        if (backoff is not null)
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RetryBackoffSecondsProperty] = RetryBackoffSchedule.FromData(backoff).ToJson();
+        else
+            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RetryBackoffSecondsProperty);
+
         StepJson.Set(context, CatalogFlowPolicy.StepJsonFor(state));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
@@ -212,9 +218,12 @@ public class AdvanceCatalogFlow : CodeActivity
             context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropAnsweredAt] =
                 time.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
         }
+        string? lastingErrorReason = null;
+        if (!answered && context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty, out var rawLasting))
+            lastingErrorReason = DesktopStepMailbox.ExtractString(rawLasting);
         var next = answered
             ? CatalogFlowPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), DesktopAuthors.Of(context))
-            : CatalogFlowPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
+            : CatalogFlowPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingErrorReason);
 
         NextStateJson.Set(context, CatalogFlowPolicy.Serialize(next));
         // Kept apart from the directive, which a cancel or an expiry replaces.

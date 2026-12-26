@@ -898,8 +898,28 @@ public static partial class DesktopCodingPolicy
     // ── Where a receipt leads ───────────────────────────────────────────
 
     /// <summary>A receipt, or the debug child's outcome. What is about a disputed refusal is in <c>DesktopCodingPolicy.Refusals.cs</c>.</summary>
-    public static DesktopCodingState Advance(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null)
-        => AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
+    public static DesktopCodingState Advance(
+        DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null)
+    {
+        if (!s.IsTerminal && !IsDebugFanOut(s) && s.Stage != FileIssue
+            && outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
+        {
+            var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
+            var next = s with
+            {
+                Steps = s.Steps + 1,
+                PendingWait = null,
+                LastResultCode = $"{s.Stage}|{route.ReasonCode}",
+            };
+            if (!CanAsk(s))
+                return Terminal(next, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
+            var asked = AskPerson(next, s.Stage, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
+            return route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
+                ? asked with { PendingWait = asked.PendingWait! with { PersonOnly = true } }
+                : asked;
+        }
+        return AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
+    }
 
     private static DesktopCodingState AdvanceResult(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null)
     {

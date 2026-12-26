@@ -179,18 +179,20 @@ public static partial class CatalogFlowPolicy
                 return End(state, DesktopDirectiveKinds.Halt, ReasonCancelled, $"A person stopped the flow of stage '{stage.StageId}'.");
 
             case CatalogRouteKind.Ask:
+                var askReason = route.Ask?.Reason ?? cause.Reason ?? cause.NeverStarted ?? ReasonAsked;
+                var routed = LastingErrorRouter.Route(askReason, orchestratorAuthorized: route.Ask?.Orchestrator == true && !cause.Declined);
                 return state with
                 {
                     PendingAsk = new CatalogPendingAsk
                     {
                         Key = cause.Key,
-                        ReasonCode = route.Ask?.Reason ?? cause.Reason ?? cause.NeverStarted ?? ReasonAsked,
+                        ReasonCode = routed.ReasonCode,
                         Choices = route.Ask?.Choices,
                         CanUndo = cause.CanUndo,
                         NeverStarted = cause.NeverStarted is not null,
                         NoTimeout = route.Ask?.NoTimeout == true,
-                        // What comes after a person's "no" is the person's to say.
-                        Orchestrator = route.Ask?.Orchestrator == true && !cause.Declined,
+                        // What comes after a person's "no", or an unverified risky action, is the person's to say.
+                        Orchestrator = routed.Target == LastingErrorTarget.Orchestrator,
                         QuestionsFrom = route.Ask?.QuestionsFrom,
                     },
                 };

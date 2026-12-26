@@ -486,11 +486,22 @@ public sealed class StepReceipt
 
     /// <summary>
     /// With <c>failed</c>, on a step with a text to fill or a prompt: why the client did not start it
-    /// (<see cref="CatalogFillReasons"/>, <see cref="CatalogFlowPolicy.ReasonPromptInvalid"/>).
+    /// (<see cref="CatalogFillReasons"/>, <see cref="CatalogFlowPolicy.ReasonPromptInvalid"/>), or with
+    /// <see cref="BrainCellCapabilities.TemporaryErrorRetry"/> a closed error reason code (<see cref="StepErrorClassifier"/>).
     /// </summary>
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+
+    /// <summary>Optional wait requested by the upstream service (milliseconds) on a temporary failure (<c>temporary_error_retry</c>).</summary>
+    [JsonPropertyName("retry_after_ms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? RetryAfterMs { get; init; }
+
+    /// <summary>Optional pre-retry check of a risky action (<c>not_applied</c> | <c>already_applied</c> | <c>unknown</c>).</summary>
+    [JsonPropertyName("effect_status")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffectStatus { get; init; }
     /// <summary><c>desktop-coding</c>, with refusal disputes: a refusal the client made itself.</summary>
     [JsonPropertyName("refusal")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -2413,6 +2424,7 @@ public abstract record InternalCellDecision
     public const string KindHalt = "halt";
     public const string KindSpawnSubWorkflows = "spawn_sub_workflows";
     public const string KindAwaitHuman = "await_human";
+    public const string KindWaitRetry = "wait_retry";
 
     [JsonIgnore] public abstract string Kind { get; }
 
@@ -2451,6 +2463,22 @@ public abstract record InternalCellDecision
     {
         public override string Kind => KindAwaitHuman;
     }
+
+    /// <summary>Non-terminal durable backoff pause before retrying a step after a temporary error (<see cref="BrainCellCapabilities.TemporaryErrorRetry"/>).</summary>
+    public sealed record WaitRetry(RetryWaitBody Retry) : InternalCellDecision
+    {
+        public override string Kind => KindWaitRetry;
+    }
+}
+
+/// <summary>Body of a <c>wait_retry</c> decision: visible while the cell waits on a durable backoff timer.</summary>
+public sealed class RetryWaitBody
+{
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("reason_code")] public required string ReasonCode { get; init; }
+    [JsonPropertyName("retry_at_ms")] public required long RetryAtMs { get; init; }
+    [JsonPropertyName("attempt")] public required int Attempt { get; init; }
+    [JsonPropertyName("max_attempts")] public required int MaxAttempts { get; init; }
 }
 
 /// <summary>serde <c>#[serde(tag = "kind", content = "body", rename_all = "snake_case")]</c>.</summary>
@@ -2480,6 +2508,7 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             InternalCellDecision.KindHalt => new InternalCellDecision.Halt(Body<HaltReason>()),
             InternalCellDecision.KindSpawnSubWorkflows => new InternalCellDecision.SpawnSubWorkflows(Body<SpawnSubWorkflowsBody>()),
             InternalCellDecision.KindAwaitHuman => new InternalCellDecision.AwaitHuman(Body<InternalAwaitHuman>()),
+            InternalCellDecision.KindWaitRetry => new InternalCellDecision.WaitRetry(Body<RetryWaitBody>()),
             _ => throw new JsonException("unknown decision kind"),
         };
     }
@@ -2509,6 +2538,10 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             case InternalCellDecision.AwaitHuman w:
                 writer.WritePropertyName("body");
                 JsonSerializer.Serialize(writer, w.Wait, options);
+                break;
+            case InternalCellDecision.WaitRetry r:
+                writer.WritePropertyName("body");
+                JsonSerializer.Serialize(writer, r.Retry, options);
                 break;
             case InternalCellDecision.Complete { Body: { } completeBody }:
                 writer.WritePropertyName("body");
@@ -2768,6 +2801,13 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string RequirementsSettledBy = "requirements_settled_by";
 
+    /// <summary>
+    /// The client reports structured temporary-error codes (and optional <c>retry_after_ms</c> / <c>effect_status</c>)
+    /// on failed receipts and handles the <c>wait_retry</c> decision while the cell waits on a durable backoff timer.
+    /// Without it the client gets today's behaviour.
+    /// </summary>
+    public const string TemporaryErrorRetry = "temporary_error_retry";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }
@@ -2805,6 +2845,7 @@ public static class BrainCellWire
     public const string HeaderPool = "X-Tamma-Pool";
     public const string HeaderCellId = "X-Tamma-Cell-Id";
     public const string HeaderTenantId = "X-Tamma-Tenant-Id";
+    public const string HeaderClientCapabilities = "X-Tamma-Client-Capabilities";
 
     /// <summary><c>tamma_brain_protocol::limits::MAX_BODY_BYTES</c>.</summary>
     public const int MaxBodyBytes = 256 * 1024;

@@ -280,7 +280,7 @@ public class DesktopCodingBridgeTests
         return r;
     }
 
-    /// <summary>The Orchestrator carries on past a blocked step, but only an older client's answer starts the attempts over.</summary>
+    /// <summary>An automatic retry at a blocked step keeps the attempts for every client (#910); only the person's retry starts them over.</summary>
     [TestCase(false)]
     [TestCase(true)]
     public async Task An_automatic_retry_at_a_blocked_step_keeps_the_attempts_for_a_client_with_marked_answers(bool marked)
@@ -295,8 +295,7 @@ public class DesktopCodingBridgeTests
         r = (await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!;
         Execute(r, P.Green);
         r = await NextAsync(r, P.Green, new StepReceipt { Status = ReceiptStatus.Failed, TestsPassed = false });
-        if (marked) r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.ReasonCode.Should().Be("needs_debug");
-        else Execute(r, P.Green);
+        r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.ReasonCode.Should().Be("needs_debug");
     }
 
     /// <summary>A step that stays blocked must not go round for ever.</summary>

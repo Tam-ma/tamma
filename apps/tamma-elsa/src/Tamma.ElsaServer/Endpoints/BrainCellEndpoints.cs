@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
 using Tamma.ElsaServer.BrainFlows.Store;
@@ -95,6 +96,7 @@ public static class BrainCellEndpoints
     /// <summary>Registers the cell services. Throws when enabled but misconfigured (fail closed).</summary>
     public static BrainCellOptions AddBrainCell(this IServiceCollection services, IConfiguration configuration)
     {
+        WaitForDesktopStepActivity.CallChangesLookup = (type, key) => CatalogCalls.Find(type, key)?.Changes;
         var options = BrainCellOptions.FromConfiguration(configuration);
         services.AddSingleton(options);
         services.TryAddSingleton(TimeProvider.System);
@@ -174,15 +176,15 @@ public static class BrainCellEndpoints
 
     public static Task<IResult> Start(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellStartRequest, InternalCellDirectiveResponse>(
-            http, options, r => r.Caller, r => bridge.StartAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.StartAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> NextStep(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellNextStepRequest, InternalCellDirectiveResponse>(
-            http, options, r => r.Caller, r => bridge.NextStepAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.NextStepAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Respond(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellRespondRequest, InternalCellDirectiveResponse>(
-            http, options, r => r.Caller, r => bridge.RespondAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.RespondAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Events(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellEventsRequest, RunEventsResponse>(
@@ -198,7 +200,7 @@ public static class BrainCellEndpoints
 
     public static Task<IResult> Catalog(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellCatalogRequest, WorkflowCatalogResponse>(
-            http, options, r => r.Caller, r => bridge.CatalogAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.CatalogAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Cancel(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellCancelRequest, InternalCellDirectiveResponse>(
@@ -231,6 +233,52 @@ public static class BrainCellEndpoints
     public static Task<IResult> OrcDecide(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellOrcRequest, OrcDecideResponse>(
             http, options, r => r.Caller, r => bridge.OrcDecideAsync(r, ct));
+
+    /// <summary>Merges comma-separated capabilities from the per-request <c>x-tamma-client-capabilities</c> header when present.</summary>
+    internal static List<string>? MergeHeaderCapabilities(HttpContext http, List<string>? existing)
+    {
+        if (!http.Request.Headers.TryGetValue(BrainCellWire.HeaderClientCapabilities, out var raw) || raw.Count == 0)
+            return existing;
+        var extra = raw.SelectMany(v => (v ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Where(s => s.Length > 0).ToList();
+        if (extra.Count == 0) return existing;
+        return existing is null ? extra : existing.Concat(extra).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static InternalCellStartRequest WithHeaderCapabilities(HttpContext http, InternalCellStartRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? new InternalCellStartRequest
+            {
+                RunId = r.RunId, Caller = r.Caller, WorkflowId = r.WorkflowId, Issue = r.Issue,
+                ProtocolVersion = r.ProtocolVersion, Trigger = r.Trigger, Capabilities = caps,
+                RunContext = r.RunContext, FollowUpOf = r.FollowUpOf, Inputs = r.Inputs, MeasuredFailure = r.MeasuredFailure,
+            }
+            : r;
+
+    private static InternalCellNextStepRequest WithHeaderCapabilities(HttpContext http, InternalCellNextStepRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? new InternalCellNextStepRequest
+            {
+                RunId = r.RunId, Caller = r.Caller, ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+                StepSeq = r.StepSeq, StageId = r.StageId, Receipt = r.Receipt, Children = r.Children, Capabilities = caps,
+            }
+            : r;
+
+    private static InternalCellRespondRequest WithHeaderCapabilities(HttpContext http, InternalCellRespondRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? new InternalCellRespondRequest
+            {
+                RunId = r.RunId, Caller = r.Caller, ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+                WaitId = r.WaitId, Choice = r.Choice, ReasonCode = r.ReasonCode, Answer = r.Answer,
+                AnsweredBy = r.AnsweredBy, ResumeState = r.ResumeState, Expired = r.Expired,
+                StepWaitsForPerson = r.StepWaitsForPerson, Capabilities = caps,
+            }
+            : r;
+
+    private static InternalCellCatalogRequest WithHeaderCapabilities(HttpContext http, InternalCellCatalogRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? new InternalCellCatalogRequest { Caller = r.Caller, ProtocolVersion = r.ProtocolVersion, Capabilities = caps }
+            : r;
 
     private static async Task<IResult> Handle<TRequest, TResponse>(
         HttpContext http, BrainCellOptions options, Func<TRequest, InternalCaller> caller,

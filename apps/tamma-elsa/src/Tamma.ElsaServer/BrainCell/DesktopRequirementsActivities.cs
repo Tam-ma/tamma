@@ -134,7 +134,8 @@ public class DesktopRequirementsAdvanceActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopRequirementsPolicy.Deserialize(RequirementsStateJson.Get(context));
-        var next = DesktopRequirementsPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
+        var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
+        var next = DesktopRequirementsPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingError);
         NextRequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(next));
         StageChanged(context, current.Stage, next);
     }

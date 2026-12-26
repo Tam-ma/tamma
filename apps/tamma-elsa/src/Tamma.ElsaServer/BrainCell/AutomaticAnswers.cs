@@ -104,6 +104,34 @@ public static class AutomaticAnswers
            && DesktopStepMailbox.ExtractString(marked) == "true"
            && DesktopAuthors.Of(context) != DesktopLoopSettle.ByPerson;
 
+    /// <summary>Reads and clears any lasting-error reason recorded by <see cref="WaitForDesktopStepActivity"/> for this step.</summary>
+    public static string? ConsumeLastingErrorReason(ActivityExecutionContext context)
+    {
+        if (!context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.LastingErrorReasonProperty, out var raw))
+            return null;
+        context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty);
+        return DesktopStepMailbox.ExtractString(raw);
+    }
+
+    /// <summary>Builds a concise question for a lasting step error on a coded flow.</summary>
+    public static string FormatLastingErrorQuestion(string stage, string reasonCode) => reasonCode switch
+    {
+        StepErrorClassifier.RiskyActionUnverified =>
+            $"The {stage} step hit a temporary error, and Tamma could not verify whether its external action already happened. Check its state before continuing, or stop?",
+        StepErrorClassifier.ActionAlreadyApplied =>
+            $"The {stage} step's external action appears to have already happened. Verify the state and decide how to continue, or stop?",
+        StepErrorClassifier.RetryAfterExceedsWindow =>
+            $"The {stage} step was asked to wait longer than its retry window allows. Fix what stops it or wait and continue, or stop?",
+        StepErrorClassifier.TemporaryErrorExhausted =>
+            $"The {stage} step still hit a temporary error after all automatic retries. Fix what stops it and continue, or stop?",
+        StepErrorClassifier.ToolMissing =>
+            $"The {stage} step failed because a required tool is missing. Install the tool on this computer and continue, or stop?",
+        StepErrorClassifier.AccountLimit =>
+            $"The {stage} step hit an account limit with no fallback account available. Resolve the account limit and continue, or stop?",
+        _ =>
+            $"The {stage} step stopped with error '{reasonCode}'. Fix what stops it on this computer and continue, or stop?",
+    };
+
     /// <summary>Also when the run went on with assumptions and none was listed: nobody said that they are harmless.</summary>
     private static bool MayChangeExisting(DesktopStepDirective wait, IReadOnlyList<Assumption>? assumptions)
         => assumptions is { Count: > 0 } ? assumptions.Any(a => !a.KeepsExisting) : wait.Assumed == true;

@@ -74,6 +74,7 @@ public class DesktopTriagePrepareStepActivity : Activity
     {
         var state = DesktopTriagePolicy.Deserialize(TriageStateJson.Get(context));
         StageId.Set(context, state.Stage);
+        AutomaticAnswers.SetOnWait(context, state.PendingWait);
         WaitPurposes.SetOnWait(context, state.PendingWait?.Purpose);
 
         if (state.IsTerminal)
@@ -116,7 +117,8 @@ public class DesktopTriageAdvanceActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopTriagePolicy.Deserialize(TriageStateJson.Get(context));
-        var next = DesktopTriagePolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
+        var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
+        var next = DesktopTriagePolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingError);
         NextTriageStateJson.Set(context, DesktopTriagePolicy.Serialize(next));
         StageChanged(context, current.Stage, next);
     }

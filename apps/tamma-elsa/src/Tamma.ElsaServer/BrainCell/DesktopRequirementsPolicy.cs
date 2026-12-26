@@ -390,7 +390,8 @@ public static partial class DesktopRequirementsPolicy
 
     // ── Where a receipt leads ───────────────────────────────────────────
 
-    public static DesktopRequirementsState Advance(DesktopRequirementsState s, string outcome, string? receiptJson)
+    public static DesktopRequirementsState Advance(
+        DesktopRequirementsState s, string outcome, string? receiptJson, string? lastingErrorReason = null)
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null, IsRevision = false };
@@ -399,6 +400,15 @@ public static partial class DesktopRequirementsPolicy
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
             return AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
+        if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
+        {
+            var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
+            var asked = AskPerson(next with { LastResultCode = $"{s.Stage}|{route.ReasonCode}" }, s.Stage, route.ReasonCode,
+                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
+            return route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
+                ? asked with { PendingWait = asked.PendingWait! with { PersonOnly = true } }
+                : asked;
+        }
         if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded)
             return Retry(next, "step_failed");
 
