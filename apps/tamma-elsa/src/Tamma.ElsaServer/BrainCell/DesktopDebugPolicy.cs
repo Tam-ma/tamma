@@ -927,6 +927,7 @@ public static partial class DesktopDebugPolicy
             {
                 Rework = new ApprovalRework(wait.WaitId, Fix, "commit", denied),
                 Attempts = new Dictionary<string, int>(), FixRounds = 0, Rehypothesized = false, ReviewLoop = null,
+                SettleExtraRounds = new Dictionary<string, int>(),
                 LastResultCode = null, AnsweredResultCode = null, Rejection = Array.Empty<string>(),
                 Said = DesktopAuthors.Add(s.Said, ApprovalChanges.SaidFor("commit"), by),
             };

@@ -334,4 +334,98 @@ public class ApprovalChangesTests
         AbortLabel(disputed.PendingWait).Should().Be("Stop this work");
         C.ApplyHumanResponse(disputed, false, "abort", null).Stage.Should().Be(C.Escalate, "parent pauses instead of halting");
     }
+
+    // ── review fixes (job 5: points 2, 3, 6) ────────────────────────────
+
+    [TestCase("skip")]
+    [TestCase("deny")]
+    public void Rework_at_local_merge_keeps_the_persons_local_only_delivery_choice(string pushChoice)
+    {
+        // Full history: plan -> implement -> verify -> sync -> review -> accept -> push (skipped/denied -> local merge)
+        // -> merge (request_changes) -> repair -> verify -> sync -> review -> accept -> straight to merge.
+        var s = At(P.Plan, acceptance: true);
+        foreach (var stage in new[] { P.Plan, P.Implement, P.Verify, P.Sync, P.Review, P.Accept })
+            s = Done(s);
+        s.Stage.Should().Be(P.Push);
+
+        var pushAsked = Ask(s);
+        s = Say(pushAsked, pushChoice);
+        s.Stage.Should().Be(P.Merge);
+        s.DeliveredViaPr.Should().BeFalse();
+
+        var mergeAsked = Ask(s);
+        s = Say(mergeAsked, "request_changes");
+        s.Stage.Should().Be(P.Repair);
+
+        foreach (var next in new[] { P.Verify, P.Sync, P.Review, P.Accept, P.Merge })
+        {
+            s = Done(s);
+            s.Stage.Should().Be(next, "local-only choice must survive rework without offering push or open_pr again");
+        }
+
+        // Contrast: when push and open_pr were NOT declined (PR delivery), rework at merge still goes back through push -> open_pr -> merge.
+        var pr = At(P.Plan, acceptance: true);
+        foreach (var stage in new[] { P.Plan, P.Implement, P.Verify, P.Sync, P.Review, P.Accept, P.Push, P.OpenPr })
+            pr = Done(pr);
+        pr.Stage.Should().Be(P.Merge);
+        pr.DeliveredViaPr.Should().BeTrue();
+        pr = Say(Ask(pr), "request_changes");
+        foreach (var next in new[] { P.Verify, P.Sync, P.Review, P.Accept, P.Push, P.OpenPr, P.Merge })
+        {
+            pr = Done(pr);
+            pr.Stage.Should().Be(next);
+        }
+    }
+
+    [Test]
+    public void Commit_approval_note_does_not_leak_into_later_stage_briefs()
+    {
+        var redSha = new string('a', 64);
+        var s = Coding(C.Red);
+        var asked = C.Advance(s, W.OutcomeNeedsApproval, Asks(P.Implement));
+        var approved = C.ApplyHumanResponse(asked, false, "approve", null);
+        C.StepFor(approved).Brief.Should().Contain(ApprovalChanges.CommitApprovedNote);
+
+        // Red succeeds without notes -> Green runs and fails without notes -> Green retry must not carry commit approval text.
+        var redReceipt = C.ReceiptJsonFor(C.Red, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, TestsPassed = false,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = new string('d', 64), ByteLen = 10 } },
+            Coding = new CodingReceipt
+            {
+                Checks = C.RequiredChecks(C.Red).Select(id => new CodingCheck { Id = id, Status = C.StatusDone, Evidence = "ran tests: ok" }).ToList(),
+                TestsWritten = 3, TestsFailed = 3, FailReason = C.FailAssertion, RedTestsSha256 = redSha,
+            },
+        })!;
+        var green = C.Advance(approved, W.OutcomeSucceeded, redReceipt);
+        green.Stage.Should().Be(C.Green);
+        C.StepFor(green).Brief.Should().NotContain(ApprovalChanges.CommitApprovedNote);
+
+        var greenFailed = C.Advance(green, W.OutcomeFailed, """{"status":"failed","tests_passed":false}""");
+        greenFailed.Stage.Should().Be(C.Green);
+        C.StepFor(greenFailed).Brief.Should().NotContain(ApprovalChanges.CommitApprovedNote);
+
+        // Approval is also cleared if the approved stage itself fails without notes.
+        var redFailed = C.Advance(approved, W.OutcomeFailed, """{"status":"failed"}""");
+        redFailed.Stage.Should().Be(C.Red);
+        C.StepFor(redFailed).Brief.Should().NotContain(ApprovalChanges.CommitApprovedNote);
+    }
+
+    [Test]
+    public void Rework_resets_settle_extra_rounds_in_coding_and_debug_for_person_only()
+    {
+        var coding = Coding(C.Green) with { SettleExtraRounds = new Dictionary<string, int> { [C.SelfReview] = 1 } };
+        var codingAsked = C.Advance(coding, W.OutcomeNeedsApproval, Asks(P.Implement));
+        C.ApplyHumanResponse(codingAsked, false, "request_changes", null, Orchestrator).SettleExtraRounds[C.SelfReview].Should().Be(1);
+        C.ApplyHumanResponse(codingAsked, false, "request_changes", null, DesktopLoopSettle.ByPerson).SettleExtraRounds.Should().BeEmpty();
+
+        var debug = D.Initial(approvalChanges: true) with
+        {
+            Stage = D.Fix,
+            SettleExtraRounds = new Dictionary<string, int> { [D.Review] = 1 },
+        };
+        var debugAsked = D.Advance(debug, W.OutcomeNeedsApproval, """{"status":"succeeded","action_outcome":"needs_approval"}""");
+        D.ApplyHumanResponse(debugAsked, false, "request_changes", null, Orchestrator).SettleExtraRounds[D.Review].Should().Be(1);
+        D.ApplyHumanResponse(debugAsked, false, "request_changes", null, DesktopLoopSettle.ByPerson).SettleExtraRounds.Should().BeEmpty();
+    }
 }

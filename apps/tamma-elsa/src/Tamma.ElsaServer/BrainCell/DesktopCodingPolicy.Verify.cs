@@ -121,6 +121,7 @@ public static partial class DesktopCodingPolicy
         Redesigned = false,
         DebugRounds = 0,
         SelfReviewLoop = null,
+        SettleExtraRounds = new Dictionary<string, int>(),
         AlternativeAttempt = false,
         LastResultCode = null,
         AnsweredResultCode = null,
