@@ -334,6 +334,17 @@ public static partial class DesktopDebugPolicy
             [Verify] = (DebugChecklist.VerifyReport.ToArray(), DebugChecklist.VerifyMustRun.ToArray()),
         };
 
+    /// <summary>
+    /// Must-run checks that a stage also accepts as <see cref="CheckNotApplicable"/> when at least
+    /// one command ran to check whether it applies. The engine sees only codes and counts, so the
+    /// fix review judges the written evidence.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> MustRunAllowingNotApplicable =
+        new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal)
+        {
+            [Fix] = new HashSet<string>(DebugChecklist.FixAllowNotApplicableWithCommands, StringComparer.Ordinal),
+        };
+
     /// <summary>What a passing receipt of <paramref name="stage"/> carries (<see cref="StageOutputs"/>); null for an unknown stage.</summary>
     public static IReadOnlyList<StageOutput>? OutputsOf(string stage)
     {
@@ -625,6 +636,7 @@ public static partial class DesktopDebugPolicy
 
         if (RequiredChecks.TryGetValue(s.Stage, out var required))
         {
+            MustRunAllowingNotApplicable.TryGetValue(s.Stage, out var allowNotApplicable);
             var reported = (d?.Checks ?? new()).GroupBy(c => c.Check, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
             foreach (var code in required.Report)
@@ -632,8 +644,9 @@ public static partial class DesktopDebugPolicy
                 var mustRun = required.MustRun.Contains(code) && !(code == "repro" && s.NoRepro);
                 if (!reported.TryGetValue(code, out var c)) { missing.Add("check:" + code); continue; }
                 var ran = c.Status is CheckDone or CheckFailed;
-                if (mustRun && !ran) missing.Add("check:" + code);
-                else if (ran && c.Commands < 1) missing.Add("commands:" + code);
+                var allowedNotApplicable = c.Status == CheckNotApplicable && allowNotApplicable?.Contains(code) == true;
+                if (mustRun && !ran && !allowedNotApplicable) missing.Add("check:" + code);
+                else if ((ran || allowedNotApplicable) && c.Commands < 1) missing.Add("commands:" + code);
                 // The fix's own checks must pass; verify reports failures on purpose (they send the fix back).
                 if (s.Stage == Fix && c.Status == CheckFailed) missing.Add("failed:" + code);
             }
@@ -788,7 +801,7 @@ public static partial class DesktopDebugPolicy
                 {
                     s.NoRepro ? "a regression test covers the root cause" : "the reproduction passes in the target runtime",
                     "the failure at the root cause is loud and handled, not swallowed",
-                    "the logging that would have made this bug obvious is added",
+                    "logging is reported as done with the log statement and run output in the evidence document, or not_applicable with the reason in the evidence document and the commands used to look",
                     "the failure path has tests",
                     "the full test suite passes",
                     "no test was skipped, deleted or weakened",
@@ -818,10 +831,21 @@ public static partial class DesktopDebugPolicy
                     new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }),
                     new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, run),
                 }),
+            // The engine sees only codes and counts, so the reviewer reads the newest fix try's
+            // evidence document and judges the logging report against the diff and code.
             Review => (BrainRole.Reviewer, ModelTier.Frontier,
-                "Review the fix against the root-cause document and the regression test. Approve it, or list the changes it needs. "
+                "Review the fix against the root-cause document and the regression test. "
+                + "Check the `logging` report in the fix step's evidence document: read the reason for `not_applicable`, or find the named log statement in the diff or code and check its run output. "
+                + "If the reason is wrong or the log statement or evidence is missing, report it as a finding with a stable id. "
+                + "Approve it, or list the changes it needs. "
                 + FixReviewRules + RecheckOnly(s) + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
-                new List<string> { "the fix removes the documented cause", "review_approved reported", "every finding in review_issues with a stable id" },
+                new List<string>
+                {
+                    "the fix removes the documented cause",
+                    "the fix step's logging report is checked against the diff, code, and evidence document",
+                    "review_approved reported",
+                    "every finding in review_issues with a stable id",
+                },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read) }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
@@ -879,8 +903,13 @@ public static partial class DesktopDebugPolicy
             ? "There is no reproduction: add a regression test for the root cause. "
             : "The regression test from the reproduce stage must now pass in the target runtime. ");
         sb.Append("Run the full test suite too. Do not catch-all, disable the feature, or skip or weaken a test. ");
+        // The engine sees only check codes and command counts, so the fix step records the full
+        // evidence in its evidence document for the reviewer to judge.
         sb.Append("Report each of these in debug.checks: `error_handling` (at the root cause the failure is loud and handled, not swallowed), ");
-        sb.Append("`logging` (add the logging that would have made this bug obvious, with the project's own logger and no user data or secret), ");
+        sb.Append("`logging` (add the logging that would have made this bug obvious, with the project's own logger and no user data or secret. ");
+        sb.Append("Report `done` only for logging that is really there: name the log statement (file and line) in the evidence document and show output of a run that contains it, or say in the evidence document why it cannot be shown. A test command alone is not evidence of logging. ");
+        sb.Append("Report `not_applicable` when nothing in the changed path can fail or there is no logger and none is called for: write the reason in the evidence document and count the commands used to look. ");
+        sb.Append("Put the log statement, run output, and any `not_applicable` reason in the evidence document, not only in the reply's notes), ");
         sb.Append("`tracing` (add a trace or metric if the path needed one; not_applicable otherwise), `regression_test` and `failure_path_tests` ");
         sb.Append("(tests for the failure path). ");
         if (s.Rework is not null)
@@ -889,7 +918,8 @@ public static partial class DesktopDebugPolicy
             sb.Append(ApprovalChanges.CommitApprovedNote).Append(' ');
         if (s.InstrumentationAdded)
             sb.Append("The hunt added temporary instrumentation: remove it, or keep it as permanent observability, and report debug.instrumentation = removed | kept with the reason in the evidence document. ");
-        sb.Append("Report debug.repro_passed, tests_passed, the patch as one document, and the commands with their summarized output as one evidence document.");
+        sb.Append("Report debug.repro_passed, tests_passed, the patch as one document, and the commands with their summarized output as one evidence document. ");
+        sb.Append("On every fix try, write the evidence for all checks again in this step's evidence document, even when nothing changed since the last try.");
         if (s.Rejection.Count > 0)
             sb.Append("\n\nThe last fix was sent back: ").Append(string.Join(", ", s.Rejection)).Append('.');
         if (s.Rejection.Contains(ReviewChanges))
@@ -1492,6 +1522,8 @@ public static partial class DesktopDebugPolicy
     private static DesktopDebugState Retry(DesktopDebugState s, IReadOnlyList<string>? missing = null)
     {
         var used = (s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0) + 1;
+        if (DesktopReviewSettle.ExhaustedWithoutAnswer(s.Stage, s.Settle, used, s.RetryLimit + 1, s.AnsweredResultCode))
+            return SettleWithoutAnAnswer(s, s.Settle!);
         var result = ResultOf(s.Stage, missing);
         var next = s with
         {
@@ -1666,10 +1698,19 @@ public static partial class DesktopDebugPolicy
         return Go(s with { Settle = settle }, DesktopReviewSettle.NextStage(settle));
     }
 
+    private static DesktopDebugState SettleWithoutAnAnswer(DesktopDebugState s, ReviewSettle settle)
+        => AfterTally(ClearAnswered(s) with
+        {
+            Attempts = s.Attempts.Where(a => a.Key != s.Stage).ToDictionary(a => a.Key, a => a.Value, StringComparer.Ordinal),
+            IsRevision = false,
+            Missing = Array.Empty<string>(),
+        }, DesktopReviewSettle.DecideWithoutAnswer(s.Stage, settle));
+
     private static DesktopDebugState AfterTally(DesktopDebugState s, ReviewSettle settle)
     {
         var next = s with { Settle = settle };
         if (!settle.IsDecided) return Go(next, SettleOrchestrator);
+        if (settle.Trigger is not null) return LoopSettleWait(next, settle, string.Empty);
         var seq = s.WaitSeq + 1;
         return next with
         {

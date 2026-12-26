@@ -40,6 +40,16 @@ public static class DebugChecklist
     };
 
     /// <summary>
+    /// Checks in <see cref="FixMustRun"/> that <c>desktop-debug</c> also accepts as
+    /// <see cref="NotApplicable"/> when at least one command was run to look.
+    /// The SaaS <c>debugging</c> fix run keeps <see cref="FixMustRun"/> strict.
+    /// </summary>
+    public static readonly IReadOnlyList<string> FixAllowNotApplicableWithCommands = new[]
+    {
+        "logging",
+    };
+
+    /// <summary>
     /// After the fix: the reproduction passes; the logs again (the error is gone, no new noise,
     /// no secrets); the data (no corrupted records left); the trace shows the fixed path.
     /// </summary>

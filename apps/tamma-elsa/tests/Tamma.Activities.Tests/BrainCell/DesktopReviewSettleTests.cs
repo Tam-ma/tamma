@@ -450,6 +450,74 @@ public class DesktopReviewSettleTests
     }
 
     [Test]
+    public void Debug_settle_without_votes_advances_to_orchestrator_then_person_and_handles_same_result_and_older_state()
+    {
+        var s = DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1 };
+        s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
+        s.Stage.Should().Be(D.Settle);
+
+        // Two retries stay on settle; the third without votes moves to settle_orchestrator.
+        s = D.Advance(s, Ok, """{"status":"succeeded"}""");
+        s.Stage.Should().Be(D.Settle);
+        s.PendingWait.Should().BeNull();
+        s = D.Advance(s, Ok, """{"status":"succeeded"}""");
+        s.Stage.Should().Be(D.Settle);
+        s.PendingWait.Should().BeNull();
+        s = D.Advance(s, Ok, """{"status":"succeeded"}""");
+        s.Stage.Should().Be(D.SettleOrchestrator);
+        s.PendingWait.Should().BeNull();
+
+        // Without a settle answer at settle_orchestrator, ask the person with review_settle_person.
+        var wait1 = D.Advance(s, Ok, """{"status":"succeeded"}""");
+        wait1.Stage.Should().Be(D.SettleOrchestrator);
+        wait1.PendingWait!.Kind.Should().Be("escalation");
+        wait1.PendingWait.ReasonCode.Should().Be(S.ReasonPerson);
+        wait1.PendingWait.Options.Select(o => o.Id).Should().Equal(S.ChoiceAccept, S.ChoiceRevise, S.ChoiceEscalate);
+
+        // Using the extra round and hitting the cap again leaves only accept and escalate.
+        var revised = D.ApplyHumanResponse(wait1, false, S.ChoiceRevise);
+        revised.Stage.Should().Be(D.Hypothesize);
+        var round2 = D.Advance(revised, Ok, DesktopDebugPolicyTests.Hypotheses("h2"));
+        round2 = D.Advance(round2, Ok, DesktopDebugPolicyTests.Results(("h2", D.Confirmed)));
+        round2 = D.Advance(round2, Ok, DesktopDebugPolicyTests.RootCauseDoc());
+        round2 = D.Advance(round2, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
+        round2.Stage.Should().Be(D.Settle);
+        for (var i = 0; i <= round2.RetryLimit; i++)
+            round2 = D.Advance(round2, Ok, """{"status":"succeeded"}""");
+        round2.Stage.Should().Be(D.SettleOrchestrator);
+        var wait2 = D.Advance(round2, Ok, """{"status":"succeeded"}""");
+        wait2.PendingWait!.Kind.Should().Be("escalation");
+        wait2.PendingWait.ReasonCode.Should().Be(S.ReasonPerson);
+        wait2.PendingWait.Options.Select(o => o.Id).Should().Equal(S.ChoiceAccept, S.ChoiceEscalate);
+
+        // Same result after a retry answer on settle advances immediately without spending further retries.
+        var blocked = D.Advance(DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1 }, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")));
+        blocked = D.Advance(blocked, W.OutcomeBlocked, null);
+        blocked = D.ApplyHumanResponse(blocked, false, D.ChoiceRetry);
+        blocked.AnsweredResultCode.Should().Be("settle|blocked");
+        var afterBlockedRetry = D.Advance(blocked, Ok, """{"status":"succeeded"}""");
+        afterBlockedRetry.Stage.Should().Be(D.SettleOrchestrator);
+        afterBlockedRetry.PendingWait.Should().BeNull();
+
+        // Older persisted state (already at settle with answered step_failed) deserializes and advances cleanly.
+        var olderJson = D.Serialize(
+            D.Advance(DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1 }, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "minor", "style")))
+            with { Attempts = new Dictionary<string, int> { [D.Settle] = 2 }, AnsweredResultCode = "settle|step_failed" });
+        var loaded = D.Deserialize(olderJson);
+        var fromOlder = D.Advance(loaded, Ok, """{"status":"succeeded"}""");
+        fromOlder.Stage.Should().Be(D.SettleOrchestrator);
+        fromOlder.PendingWait.Should().BeNull();
+
+        // Failing settle_orchestrator on a stuck fix-review loop falls through to the loop wait.
+        var stuck = AtFixReviewCap();
+        for (var i = 0; i <= stuck.RetryLimit; i++)
+            stuck = D.Advance(stuck, W.OutcomeFailed, """{"status":"failed"}""");
+        stuck.Stage.Should().Be(D.SettleOrchestrator);
+        stuck.PendingWait!.Kind.Should().Be("escalation");
+        stuck.PendingWait.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+    }
+
+    [Test]
     public void A_blocked_settle_step_asks_the_person_and_retry_runs_the_settle_again()
     {
         var debug = D.Advance(AtFixReviewCap(), WaitForDesktopStepActivity.OutcomeBlocked, null);

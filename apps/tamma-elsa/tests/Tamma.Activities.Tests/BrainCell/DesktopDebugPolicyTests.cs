@@ -292,6 +292,87 @@ public class DesktopDebugPolicyTests
         ok.InstrumentationDisposition.Should().Be(P.Kept);
     }
 
+    [Test]
+    public void Fix_logging_accepts_not_applicable_with_commands_and_rejects_zero_commands_unavailable_and_other_must_run_checks()
+    {
+        var s = AtFix();
+
+        string FixWithCheck(string code, string status, int commands)
+            => Receipt(new DebugReceipt
+            {
+                ReproPassed = true,
+                Checks = Checks(P.Fix)
+                    .Select(c => c.Check == code ? new DebugCheck { Check = code, Status = status, Commands = commands } : c)
+                    .ToList(),
+            }, tests: true, kinds: new[] { DocumentKind.TestReport, DocumentKind.Patch });
+
+        // fix/logging = not_applicable with >= 1 command is accepted.
+        var accepted = P.Advance(s, Ok, FixWithCheck("logging", P.CheckNotApplicable, 1));
+        accepted.Stage.Should().Be(P.Verify);
+        accepted.Missing.Should().BeEmpty();
+
+        // fix/logging = not_applicable with 0 commands reports commands:logging (not check:logging).
+        var zeroCommands = P.Advance(s, Ok, FixWithCheck("logging", P.CheckNotApplicable, 0));
+        zeroCommands.Stage.Should().Be(P.Fix);
+        zeroCommands.Missing.Should().Equal("commands:logging");
+
+        // fix/logging = unavailable remains refused even with commands >= 1.
+        var unavailable = P.Advance(s, Ok, FixWithCheck("logging", P.CheckUnavailable, 1));
+        unavailable.Stage.Should().Be(P.Fix);
+        unavailable.Missing.Should().Equal("check:logging");
+
+        // All other fix must-run checks stay refused when not_applicable.
+        foreach (var other in new[] { "error_handling", "regression_test", "failure_path_tests" })
+        {
+            var refused = P.Advance(s, Ok, FixWithCheck(other, P.CheckNotApplicable, 1));
+            refused.Stage.Should().Be(P.Fix, other);
+            refused.Missing.Should().Equal("check:" + other);
+        }
+
+        // Other stages' must-run checks (verify/logs, gather/logs) remain refused when not_applicable.
+        var verifyLogsNa = P.Advance(AtVerify(), Ok, Receipt(new DebugReceipt
+        {
+            Masking = new(), MatchesRootCause = true, ReproPassed = true,
+            Checks = Checks(P.Verify)
+                .Select(c => c.Check == "logs" ? new DebugCheck { Check = "logs", Status = P.CheckNotApplicable, Commands = 1 } : c)
+                .ToList(),
+        }, tests: true, lint: true));
+        verifyLogsNa.Stage.Should().Be(P.Verify);
+        verifyLogsNa.Missing.Should().Equal("check:logs");
+
+        var gatherLogsNa = P.Advance(AtGather(), Ok, Receipt(new DebugReceipt
+        {
+            Evidence = P.EvidenceEnough,
+            Checks = Checks(P.Gather)
+                .Select(c => c.Check == "logs" ? new DebugCheck { Check = "logs", Status = P.CheckNotApplicable, Commands = 1 } : c)
+                .ToList(),
+        }));
+        gatherLogsNa.Stage.Should().Be(P.Gather);
+        gatherLogsNa.Missing.Should().Equal("check:logs");
+    }
+
+    [Test]
+    public void Fix_and_review_step_texts_describe_logging_evidence_and_review_check()
+    {
+        var fixStep = P.StepFor(AtFix());
+        fixStep.Brief.Should()
+            .Contain("file and line")
+            .And.Contain("A test command alone is not evidence of logging")
+            .And.Contain("not_applicable")
+            .And.Contain("count the commands used to look")
+            .And.Contain("not only in the reply's notes")
+            .And.Contain("write the evidence for all checks again in this step's evidence document");
+        fixStep.AcceptanceChecks.Should().Contain(c => c.Contains("not_applicable") && c.Contains("evidence document"));
+
+        var reviewStep = P.StepFor(AtVerify() with { Stage = P.Review });
+        reviewStep.Brief.Should()
+            .Contain("`logging` report in the fix step's evidence document")
+            .And.Contain("not_applicable")
+            .And.Contain("named log statement")
+            .And.Contain("stable id");
+        reviewStep.AcceptanceChecks.Should().Contain(c => c.Contains("logging report"));
+    }
+
     [TestCase("catch_all")]
     [TestCase("disabled_feature")]
     [TestCase("skipped_test")]

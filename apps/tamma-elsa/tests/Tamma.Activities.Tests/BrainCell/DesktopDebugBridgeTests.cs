@@ -437,6 +437,75 @@ public class DesktopDebugBridgeTests
         (await ActiveAsync(Caller(), threadId: "thread-r")).Runs.Should().ContainSingle().Which.WorkflowId.Should().Be(P.WorkflowId);
     }
 
+    [TestCase("v2")]
+    [TestCase("v3")]
+    public async Task Root_cause_review_settle_without_votes_advances_through_orchestrator_to_person(string protocol)
+    {
+        var started = await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(thread: $"thread-settle-{protocol}"), protocol: protocol), default));
+        started.Ok.Should().BeTrue(started.Error);
+        var r = started.Value!;
+        r = await NextAsync(r, P.Intake, T.Intake(P.VerdictReady, P.EnvLocal));
+        r = await NextAsync(r, P.Gather, T.Gathered(P.EvidenceEnough));
+        r = await NextAsync(r, P.Reproduce, T.Repro(true));
+
+        for (var round = 1; round <= P.DefaultMaxRounds; round++)
+        {
+            r = await NextAsync(r, P.Hypothesize, T.Hypotheses($"h{round}"));
+            r = await NextAsync(r, P.Experiment, T.Results(($"h{round}", P.Confirmed)));
+            r = await NextAsync(r, P.RootCauseStage, T.RootCauseDoc());
+            r = await NextAsync(r, P.RootCauseReview, new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                ReviewApproved = false,
+                ReviewIssues = new() { new ReviewIssueRef { Id = "rc1", Severity = "minor", Category = "style" } },
+            });
+        }
+        Execute(r, P.Settle);
+
+        // Exhaust settle without votes -> advances to settle_orchestrator.
+        for (var i = 0; i <= P.MaxRetries; i++)
+            r = await NextAsync(r, P.Settle, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        Execute(r, P.SettleOrchestrator);
+
+        // Without a settle answer at settle_orchestrator -> review_settle_person (extra round left).
+        r = await NextAsync(r, P.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        var wait1 = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait1.StageId.Should().Be(P.SettleOrchestrator);
+        wait1.Kind.Should().Be(HumanWaitKind.Escalation);
+        wait1.ReasonCode.Should().Be(DesktopReviewSettle.ReasonPerson);
+        wait1.Options.Select(o => o.Id).Should().Equal(
+            DesktopReviewSettle.ChoiceAccept, DesktopReviewSettle.ChoiceRevise, DesktopReviewSettle.ChoiceEscalate);
+
+        // Spend the extra revision round and hit the cap again -> review_settle_person without revise.
+        r = await RespondAsync(r, wait1.WaitId, DesktopReviewSettle.ChoiceRevise);
+        Execute(r, P.Hypothesize);
+        r = await NextAsync(r, P.Hypothesize, T.Hypotheses("h5"));
+        r = await NextAsync(r, P.Experiment, T.Results(("h5", P.Confirmed)));
+        r = await NextAsync(r, P.RootCauseStage, T.RootCauseDoc());
+        r = await NextAsync(r, P.RootCauseReview, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            ReviewApproved = false,
+            ReviewIssues = new() { new ReviewIssueRef { Id = "rc1", Severity = "minor", Category = "style" } },
+        });
+        Execute(r, P.Settle);
+
+        for (var i = 0; i <= P.MaxRetries; i++)
+            r = await NextAsync(r, P.Settle, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        Execute(r, P.SettleOrchestrator);
+
+        r = await NextAsync(r, P.SettleOrchestrator, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        var wait2 = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait2.StageId.Should().Be(P.SettleOrchestrator);
+        wait2.Kind.Should().Be(HumanWaitKind.Escalation);
+        wait2.ReasonCode.Should().Be(DesktopReviewSettle.ReasonPerson);
+        wait2.Options.Select(o => o.Id).Should().Equal(
+            DesktopReviewSettle.ChoiceAccept, DesktopReviewSettle.ChoiceEscalate);
+
+        r = await RespondAsync(r, wait2.WaitId, DesktopReviewSettle.ChoiceAccept);
+        Execute(r, P.Fix);
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private static RunContext Context(string thread = "thread-1", string? project = "prj-1", RunOrigin origin = RunOrigin.Chat)
