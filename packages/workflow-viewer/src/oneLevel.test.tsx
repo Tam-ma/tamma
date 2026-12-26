@@ -313,6 +313,18 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     expect(dialog.getByRole('button', { name: /taste/ }).hasAttribute('disabled')).toBe(false);
   });
 
+  it('hides the ways to and from a failure step of the larger flow, and marks where the first try begins', async () => {
+    const all = [...kitchen().filter((w) => w.id !== 'soup'), flow('try', [{ ...box('cook', 'Try to cook', 'soup-cook'), isStart: true }, box('bye', 'Serve', 'soup-end'), step('fix', { name: 'Call for help', recovery: true })], [
+      { from: 'cook', to: 'bye', label: 'ready' }, { from: 'cook', to: 'fix', label: 'salt is missing' }, { from: 'fix', to: 'cook', label: 'again', enterAt: 'begin' }, { from: 'fix', to: 'cook', label: 'warm it', enterAt: 'warm' },
+    ])];
+    const map = view('soup-cook', all);
+    const markers = Object.fromEntries(map.nodes.filter((n) => n.kind === 'entry' || n.kind === 'exit').map((n) => [n.name, n.recovery === true]));
+    expect(markers).toMatchObject({ 'from: Call for help': true, 'to: Call for help': true, 'to: Serve': false });
+    expect(map.nodes.find((n) => n.id === 'peel')!.isStart).toBe(true);
+    expect(shownRoutes(map, false).some((r) => r.from.startsWith('in:') || r.to === 'out:fix')).toBe(false);
+    expect(shownRoutes(map, true).some((r) => r.to === 'out:fix')).toBe(true);
+  });
+
   it('stores a map for each flow that opens a shared one, because its markers name that flow', async () => {
     const { addLayouts } = (await import('../scripts/add-layouts.js' as string)) as { addLayouts: (d: { workflows: WorkflowMetadata[] }) => Promise<unknown> };
     const all = [...kitchen(), flow('party', [{ ...box('dance', 'Dance', 'heat'), isStart: true }, box('cook', 'Cook for many', 'soup-cook'), box('bye', 'Go home', 'soup-end')], [

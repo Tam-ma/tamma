@@ -53,7 +53,7 @@ export function oneLevel(workflows: readonly WorkflowMetadata[], workflow: Workf
   const edges: WorkflowEdge[] = [];
   const starts = new Set<string>();
 
-  /** The marker for a step of the larger flow. One that only stops lead to or from is as hidden as they are. */
+  /** The marker for a step of the larger flow. One that only stops lead to or from is as hidden as they are, and so is one for a failure step. */
   const marker = (kind: 'entry' | 'exit', way: WorkflowEdge, stop: boolean): string => {
     const other = kind === 'entry' ? way.from : way.to;
     const id = `${kind === 'entry' ? 'in' : 'out'}:${other}`;
@@ -62,7 +62,7 @@ export function oneLevel(workflows: readonly WorkflowMetadata[], workflow: Workf
     const known = pills.get(id);
     pills.set(id, {
       node: known?.node ?? pill(id, kind, `${kind === 'entry' ? 'from' : 'to'}: ${node?.name ?? other}`, kind === 'entry' ? first : last, goTo !== undefined ? { goTo } : {}),
-      onlyStops: stop && (known?.onlyStops ?? true),
+      onlyStops: node?.recovery === true || (stop && (known?.onlyStops ?? true)),
     });
     return id;
   };
@@ -78,10 +78,12 @@ export function oneLevel(workflows: readonly WorkflowMetadata[], workflow: Workf
         entering.push({ from: marker('entry', way, kind === 'stop'), to: begin.to, ...(label !== undefined ? { label } : {}), ...(kind !== undefined ? { kind } : {}) });
       }
     }
-    if (ways.length > 0) continue;
+    // The larger flow itself begins here, also when later ways lead back to the same step.
+    const begun = entry.isStart === true && parent?.nodes.some((n) => boxes.has(n.id) && n.isStart === true) === true;
+    if (ways.length > 0 && !begun) continue;
     // A way straight through to the end has no step that could be marked as the start.
     if (entry.isStart === true && begins.every((e) => e.kind !== 'stop' && own.get(e.to)?.kind !== 'exit')) begins.forEach((e) => starts.add(e.to));
-    else {
+    else if (ways.length === 0) {
       pills.set(entry.id, { node: pill(entry.id, 'entry', entry.name, first), onlyStops: begins.length > 0 && begins.every((e) => e.kind === 'stop') });
       entering.push(...begins);
     }
