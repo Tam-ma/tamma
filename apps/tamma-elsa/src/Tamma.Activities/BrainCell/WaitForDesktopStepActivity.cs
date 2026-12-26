@@ -55,6 +55,7 @@ public class WaitForDesktopStepActivity : Activity
     public const string StepBookmarkName = "tamma-brain-step";
     public const string SpawnBookmarkName = "tamma-brain-spawn";
     public const string FanInBookmarkName = "tamma-brain-fan-in";
+    public const string EffectCheckBookmarkName = "tamma-brain-effect-check";
 
     private const string SubFlowKey = "sub_flow";
     private const string ChildIdsProperty = "Tamma:BrainCell:ChildIds";
@@ -63,7 +64,7 @@ public class WaitForDesktopStepActivity : Activity
 
     /// <summary>
     /// Optional lookup <c>(callType, callKey) =&gt; bool?</c> backed by <c>CatalogCalls.Find(type, key)?.Changes</c>.
-    /// Wired at server composition so <see cref="SafeStepRetryPolicy"/> reads the exact call catalog metadata.
+    /// Wired at server composition so <see cref="RiskyActionRetryGuard"/> reads the exact call catalog metadata.
     /// </summary>
     public static Func<string, string?, bool?>? CallChangesLookup { get; set; }
 
@@ -163,13 +164,30 @@ public class WaitForDesktopStepActivity : Activity
         if (string.IsNullOrWhiteSpace(stepJson))
             throw new InvalidOperationException("WaitForDesktopStepActivity requires StepJson or FanOutJson.");
 
+        var forceCheck = context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.ForceEffectCheckProperty, out var rawForce)
+            && string.Equals(DesktopStepMailbox.ExtractString(rawForce), "true", StringComparison.OrdinalIgnoreCase);
+
         // What a succeeded receipt for this step must prove, fixed when the step is handed out.
-        DesktopStepRetryState.ClearStepMarkers(context, stage, stepJson);
+        DesktopStepRetryState.ClearStepMarkers(context, stage, stepJson, preserveForCheckAgain: forceCheck);
         context.SetProperty(
             RequiredFlagsProperty,
             string.Join(",", RequiredFlagsFor(stepJson, context.WorkflowExecutionContext.Workflow.Identity.DefinitionId)));
         context.SetProperty(ActionKeysProperty, string.Join(",", ActionKeysOf(stepJson)));
         if (TakesNothingToDo(stepJson)) context.SetProperty(TakesNothingToDoProperty, "true");
+
+        // Round-3 Point 5 + Round-4 Point 7: when the person or Orchestrator picked "check_again",
+        // emit check_effect immediately while preserving the first failure's deadline and receipt!
+        if (forceCheck)
+        {
+            var checkActions = RiskyActionRetryGuard.BuildCheckActions(stepJson, CallChangesLookup);
+            if (checkActions.Count > 0)
+            {
+                EmitCheckEffect(context, stage, stepJson, checkActions, StepErrorClassifier.RiskyActionUnverified,
+                    originalReceipt: DesktopStepRetryState.GetFirstReceipt(context), originalOutcome: OutcomeFailed, fromCheckAgain: true);
+                await ValueTask.CompletedTask;
+                return;
+            }
+        }
 
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
         {
@@ -210,27 +228,18 @@ public class WaitForDesktopStepActivity : Activity
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var outcome = OutcomeForReceipt(receipt, required);
 
-        // Once a step reports success or an action as done, never retry or hand it out again.
-        if (outcome == OutcomeSucceeded || SafeStepRetryPolicy.HasReportedDone(receipt))
-        {
-            DesktopStepRetryState.ClearWorkflowMarkers(context.WorkflowExecutionContext.Properties);
-            await CompleteStepAsync(context, stage, receipt, outcome);
-            return;
-        }
-
-        // Per-call capability check + durable backoff retry for safe-to-repeat steps on temporary errors (#912 Part 1).
+        // Per-call capability check + risky-action guard BEFORE every automatic repeat (Finding #5 / Round-3 Point 5)
+        // + durable backoff timer for temporary errors (Round-3 Points 6, 8, 9).
         if (tempRetryOn && outcome is OutcomeFailed or OutcomeNeedsRevision or OutcomeBlocked)
         {
-            if (TryScheduleTemporaryRetry(context, stage, receipt))
+            if (TryGuardAndRetry(context, stage, receipt, outcome, verifiedNotApplied: false))
                 return;
-            // If classification recorded a lasting error (account_limit, tool_missing, temporary_error,
-            // retry_after_exceeds_window, or a temporary error on a non-safe step), route as OutcomeFailed
-            // so the flow stops or asks with that reason without automatic repeat.
+            // If guard recorded a lasting error (e.g. action_already_applied / risky_action_unverified on a NeedsRevision),
+            // route as OutcomeFailed so policies never blindly repeat the risky step!
             if (context.WorkflowExecutionContext.Properties.ContainsKey(DesktopStepMailbox.LastingErrorReasonProperty))
                 outcome = OutcomeFailed;
         }
 
-        DesktopStepRetryState.ClearWorkflowMarkers(context.WorkflowExecutionContext.Properties);
         await CompleteStepAsync(context, stage, receipt, outcome);
     }
 
@@ -263,21 +272,247 @@ public class WaitForDesktopStepActivity : Activity
         await context.CompleteActivityWithOutcomesAsync(outcome);
     }
 
-    /// <summary>
-    /// Schedules a durable backoff timer for temporary errors ONLY on steps proven safe to repeat
-    /// (declared <c>safe_to_repeat: true</c> or read-only/local catalog calls). Non-safe steps
-    /// pass through with their <c>reason_code</c> and <c>retry_after_ms</c> intact and no automatic repeat.
-    /// </summary>
-    private bool TryScheduleTemporaryRetry(
+    private void EmitCheckEffect(
         ActivityExecutionContext context,
         string stage,
-        string? receiptJson)
+        string stepJson,
+        IReadOnlyList<EffectCheckAction> actions,
+        string reasonCode,
+        string? originalReceipt,
+        string originalOutcome,
+        bool fromCheckAgain)
     {
-        if (SafeStepRetryPolicy.HasReportedDone(receiptJson))
+        context.SetProperty(DesktopStepRetryState.PendingEffectReceiptProperty, originalReceipt ?? string.Empty);
+        context.SetProperty(DesktopStepRetryState.PendingEffectOutcomeProperty, originalOutcome);
+        context.SetProperty(DesktopStepRetryState.PendingEffectActionsProperty, JsonSerializer.Serialize(actions));
+        context.SetProperty(DesktopStepRetryState.PendingEffectFromCheckAgainProperty, fromCheckAgain ? "true" : string.Empty);
+
+        var checkBookmark = context.CreateBookmark(new CreateBookmarkArgs
+        {
+            BookmarkName = EffectCheckBookmarkName,
+            Callback = OnEffectCheckReceiptAsync,
+        });
+        WriteDirective(context, new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.CheckEffect,
+            StageId = stage,
+            BookmarkId = checkBookmark.Id,
+            StepJson = stepJson,
+            WaitReasonCode = reasonCode,
+            EffectCheckActions = actions,
+        });
+        DesktopEventLedger.Append(
+            context,
+            DesktopRunEventKinds.EffectCheckRequested,
+            stageId: stage,
+            actionKey: actions.FirstOrDefault()?.ActionKey,
+            checkKind: actions.FirstOrDefault()?.CheckKind ?? RiskyActionRetryGuard.CheckExternal);
+        _logger?.LogInformation(
+            "Brain step {Stage}: requesting Desktop check_effect ({Count} action(s)) before deciding repeat/continue",
+            stage, actions.Count);
+    }
+
+    /// <summary>
+    /// Desktop responded to our <see cref="DesktopDirectiveKinds.CheckEffect"/> request with a dedicated
+    /// <see cref="EffectCheckResult"/> (NOT a step receipt).
+    /// </summary>
+    private async ValueTask OnEffectCheckReceiptAsync(ActivityExecutionContext context)
+    {
+        var stage = StageId.Get(context);
+        if (await ExpiredAsync(context, stage)) return;
+
+        var resultJson = ReadString(context.WorkflowInput, DesktopStepMailbox.InputEffectCheckResult);
+        var actionsJson = context.GetProperty<string>(DesktopStepRetryState.PendingEffectActionsProperty);
+        var originalReceipt = context.GetProperty<string>(DesktopStepRetryState.PendingEffectReceiptProperty);
+        var originalOutcome = context.GetProperty<string>(DesktopStepRetryState.PendingEffectOutcomeProperty);
+        var fromCheckAgain = string.Equals(
+            context.GetProperty<string>(DesktopStepRetryState.PendingEffectFromCheckAgainProperty),
+            "true",
+            StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(originalOutcome)) originalOutcome = OutcomeFailed;
+
+        context.SetProperty(DesktopStepRetryState.PendingEffectReceiptProperty, string.Empty);
+        context.SetProperty(DesktopStepRetryState.PendingEffectOutcomeProperty, string.Empty);
+        context.SetProperty(DesktopStepRetryState.PendingEffectActionsProperty, string.Empty);
+        context.SetProperty(DesktopStepRetryState.PendingEffectFromCheckAgainProperty, string.Empty);
+
+        var expectedActions = !string.IsNullOrWhiteSpace(actionsJson)
+            ? JsonSerializer.Deserialize<List<EffectCheckAction>>(actionsJson) ?? new List<EffectCheckAction>()
+            : new List<EffectCheckAction>();
+
+        EffectCheckResult? checkResult = null;
+        if (!string.IsNullOrWhiteSpace(resultJson))
+        {
+            try { checkResult = JsonSerializer.Deserialize<EffectCheckResult>(resultJson); }
+            catch (JsonException) { checkResult = null; }
+        }
+
+        var effectiveReceipt = !string.IsNullOrWhiteSpace(originalReceipt)
+            ? originalReceipt
+            : DesktopStepRetryState.GetFirstReceipt(context);
+        var evaluation = RiskyActionRetryGuard.EvaluateEffectCheckResult(expectedActions, checkResult, effectiveReceipt);
+
+        var tempRetryOn = string.Equals(
+            ReadString(context.WorkflowInput, DesktopStepMailbox.InputTemporaryErrorRetry),
+            "true",
+            StringComparison.OrdinalIgnoreCase);
+
+        if (evaluation.Verdict == RiskyRetryVerdict.AlreadyApplied)
+        {
+            // Round-4 Point 4: after already_applied, run the step's normal success checks against the real receipt;
+            // NEVER invent a synthetic success when normal success conditions cannot be verified!
+            var required = (context.GetProperty<string>(RequiredFlagsProperty) ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
+            if (CanCompleteFromProvedEffect(stepJson, effectiveReceipt, required))
+            {
+                var provedReceipt = BuildProvedDoneReceipt(effectiveReceipt);
+                DesktopStepRetryState.ClearWorkflowMarkers(context.WorkflowExecutionContext.Properties);
+                await CompleteStepAsync(context, stage, provedReceipt, OutcomeSucceeded);
+                return;
+            }
+
+            // Actions are proved already_applied, but normal step success conditions did NOT hold or cannot be checked:
+            // never repeat the mutating step and never invent success; surface action_already_applied.
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.ActionAlreadyApplied;
+            DesktopEventLedger.Append(context, DesktopRunEventKinds.RetryExhausted, stageId: stage, reasonCode: StepErrorClassifier.ActionAlreadyApplied);
+            await CompleteStepAsync(context, stage, effectiveReceipt, OutcomeFailed);
+            return;
+        }
+
+        if (evaluation.Verdict != RiskyRetryVerdict.VerifiedNotApplied)
+        {
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.RiskyActionUnverified;
+            DesktopEventLedger.Append(context, DesktopRunEventKinds.RetryExhausted, stageId: stage, reasonCode: StepErrorClassifier.RiskyActionUnverified);
+            await CompleteStepAsync(context, stage, effectiveReceipt, OutcomeFailed);
+            return;
+        }
+
+        // Successful check PROVED every risky action is absent (not_applied)!
+        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+        var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
+        var deadlineMs = DesktopStepRetryState.GetRetryDeadlineMs(context);
+        if (fromCheckAgain)
+        {
+            // Came from "check_again" on risky_action_unverified: now safe to hand out the step for execution!
+            var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
+            var bookmark = context.CreateBookmark(new CreateBookmarkArgs
+            {
+                BookmarkName = StepBookmarkName,
+                Callback = OnReceiptAsync,
+            });
+            WriteDirective(context, new DesktopStepDirective
+            {
+                Kind = DesktopDirectiveKinds.Execute,
+                StageId = stage,
+                BookmarkId = bookmark.Id,
+                StepJson = stepJson,
+                SentAtMs = nowMs,
+            });
+            StartWait(context, stage, "step", null);
+            return;
+        }
+
+        // Round-4 Point 7: time limit counts from first failure through check_effect too!
+        if (deadlineMs > 0 && nowMs > deadlineMs)
+        {
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.TemporaryErrorExhausted;
+            DesktopEventLedger.Append(context, DesktopRunEventKinds.RetryExhausted, stageId: stage, reasonCode: StepErrorClassifier.TemporaryErrorExhausted);
+            await CompleteStepAsync(context, stage, effectiveReceipt, OutcomeFailed);
+            return;
+        }
+
+        // If the original error was temporary (and client still supports temporary_error_retry), schedule backoff retry.
+        if (tempRetryOn && TryGuardAndRetry(context, stage, effectiveReceipt, originalOutcome, verifiedNotApplied: true))
+            return;
+
+        // Original error was lasting, verified not_applied -> safe to complete with original outcome.
+        await CompleteStepAsync(context, stage, effectiveReceipt, originalOutcome);
+    }
+
+    /// <summary>
+    /// True only when all normal step success conditions hold on <paramref name="originalReceipt"/> without inventing
+    /// missing evidence: any required flags must already pass on the real receipt, no failed checks/refusals may be
+    /// present, and steps containing a <c>provider_turn</c> or <c>verify_gate</c> (which carry model/test outputs beyond
+    /// the proved external action) never auto-complete without real step success evidence.
+    /// </summary>
+    private static bool CanCompleteFromProvedEffect(string? stepJson, string? originalReceipt, string[] requiredFlags)
+    {
+        if (string.IsNullOrWhiteSpace(originalReceipt))
             return false;
 
+        if (requiredFlags.Length > 0
+            && OutcomeForReceipt(BuildProvedDoneReceipt(originalReceipt), requiredFlags) != OutcomeSucceeded)
+            return false;
+
+        var cls = StepErrorClassifier.Classify(originalReceipt);
+        if (cls.ReasonCode is StepErrorClassifier.CheckFailed or StepErrorClassifier.ActionDenied or StepErrorClassifier.ApprovalMissing)
+            return false;
+
+        // If the step also runs a provider_turn or verify_gate (not just external action calls),
+        // proving the external action happened does NOT prove the turn's output/checks passed.
+        if (!string.IsNullOrWhiteSpace(stepJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(stepJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    if (doc.RootElement.TryGetProperty("exact_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var call in calls.EnumerateArray())
+                        {
+                            if (call.ValueKind != JsonValueKind.Object) continue;
+                            if (call.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String
+                                && t.GetString() is "provider_turn" or "verify_gate")
+                                return false;
+                        }
+                    }
+                    if (doc.RootElement.TryGetProperty("output_schema", out var schema) && schema.ValueKind != JsonValueKind.Null)
+                        return false;
+                }
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string BuildProvedDoneReceipt(string? originalReceipt)
+    {
+        if (!string.IsNullOrWhiteSpace(originalReceipt))
+        {
+            try
+            {
+                var node = System.Text.Json.Nodes.JsonNode.Parse(originalReceipt) as System.Text.Json.Nodes.JsonObject;
+                if (node is not null)
+                {
+                    node["status"] = "succeeded";
+                    node["action_outcome"] = "done";
+                    return node.ToJsonString();
+                }
+            }
+            catch (JsonException) { }
+        }
+        return """{"status":"succeeded","action_outcome":"done"}""";
+    }
+
+    /// <summary>
+    /// Guards risky external actions BEFORE every automatic repeat (regardless of error kind) and schedules durable
+    /// backoff timers for temporary errors using an independent persisted wall-clock deadline.
+    /// </summary>
+    private bool TryGuardAndRetry(
+        ActivityExecutionContext context,
+        string stage,
+        string? receiptJson,
+        string routedOutcome,
+        bool verifiedNotApplied)
+    {
         var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
-        // Prefer pre-shortening classification computed by the bridge from the full wire receipt.
+        // Round-4 Point 9: prefer pre-shortening classification computed by the bridge from the full wire receipt.
         StepErrorClassification classification;
         var preClassifiedJson = ReadString(context.WorkflowInput, DesktopStepMailbox.InputPreClassifiedError);
         if (!string.IsNullOrWhiteSpace(preClassifiedJson))
@@ -290,37 +525,11 @@ public class WaitForDesktopStepActivity : Activity
             classification = StepErrorClassifier.Classify(receiptJson);
         }
 
-        // account_limit means ALL usable accounts are exhausted (Desktop already switched locally):
-        // never pause with backoff; pass through as a lasting error that waits with "retry" as a choice.
+        // Round-4 Point 8: account_limit means ALL usable accounts are exhausted (Desktop already switched locally);
+        // never pause with backoff and never emit check_effect; pass through as a lasting error that waits!
         if (classification.Kind == StepErrorKind.AccountLimit)
         {
             context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.AccountLimit;
-            return false;
-        }
-
-        if (classification.Kind == StepErrorKind.MissingTool)
-        {
-            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.ToolMissing;
-            return false;
-        }
-
-        if (classification.Kind != StepErrorKind.Temporary)
-            return false;
-
-        bool? declaredSafe = null;
-        if (context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.StepSafeToRepeatProperty, out var rawSafe))
-        {
-            var s = DesktopStepMailbox.ExtractString(rawSafe);
-            if (string.Equals(s, "true", StringComparison.OrdinalIgnoreCase)) declaredSafe = true;
-            else if (string.Equals(s, "false", StringComparison.OrdinalIgnoreCase)) declaredSafe = false;
-        }
-
-        // Part 1 (#912): ONLY steps explicitly declared safe or proven read-only/local are retried automatically.
-        // Every other step behaves on a temporary error as it does today (question or stop), carrying reason_code & retry_after_ms.
-        if (!SafeStepRetryPolicy.IsSafeToRepeat(stepJson, declaredSafe, CallChangesLookup))
-        {
-            if (!string.IsNullOrWhiteSpace(classification.ReasonCode))
-                context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = classification.ReasonCode;
             return false;
         }
 
@@ -331,7 +540,51 @@ public class WaitForDesktopStepActivity : Activity
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
 
+        // Round-4 Point 7: record wall-clock deadline and first receipt from the FIRST failure on,
+        // BEFORE check_effect and preserved through check_again!
         DesktopStepRetryState.EnsureFirstFailureRecorded(context, stage, nowMs, schedule.TimeLimitMs, receiptJson);
+
+        // Round-3 Point 5 + Round-4 Point 4: guard risky external actions BEFORE ANY automatic repeat, whatever the error!
+        if (!verifiedNotApplied)
+        {
+            var riskDecision = RiskyActionRetryGuard.Evaluate(stepJson, receiptJson, CallChangesLookup);
+            if (riskDecision.IsRisky)
+            {
+                if (riskDecision.Verdict == RiskyRetryVerdict.CannotVerify)
+                {
+                    var reason = riskDecision.ReasonCode ?? StepErrorClassifier.RiskyActionUnverified;
+                    context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = reason;
+                    DesktopEventLedger.Append(context, DesktopRunEventKinds.RetryExhausted, stageId: stage, reasonCode: reason);
+                    _logger?.LogInformation("Brain step {Stage}: risky action unverified/already_applied ({Reason}); refusing automatic repeat", stage, reason);
+                    return false;
+                }
+
+                // Not checked yet on Desktop: ask Desktop check_effect FIRST (except clean denials/failed checks).
+                if (riskDecision.Verdict == RiskyRetryVerdict.NeedsCheck
+                    && (classification.Kind == StepErrorKind.Temporary
+                        || (routedOutcome == OutcomeFailed && classification.ReasonCode is not (StepErrorClassifier.ActionDenied or StepErrorClassifier.ApprovalMissing or StepErrorClassifier.CheckFailed))))
+                {
+                    EmitCheckEffect(
+                        context,
+                        stage,
+                        stepJson ?? string.Empty,
+                        riskDecision.Actions,
+                        classification.ReasonCode ?? StepErrorClassifier.StepFailed,
+                        originalReceipt: receiptJson,
+                        originalOutcome: routedOutcome,
+                        fromCheckAgain: false);
+                    return true;
+                }
+            }
+        }
+
+        if (classification.Kind == StepErrorKind.MissingTool)
+        {
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.ToolMissing;
+            return false;
+        }
+        if (classification.Kind != StepErrorKind.Temporary)
+            return false;
 
         var retriesDone = DesktopStepRetryState.GetRetryCount(context);
         var deadlineMs = DesktopStepRetryState.GetRetryDeadlineMs(context);
@@ -381,8 +634,8 @@ public class WaitForDesktopStepActivity : Activity
     }
 
     /// <summary>
-    /// Durable backoff timer fired: check the persisted wall-clock deadline BEFORE handing out work.
-    /// If the step already completed or the time limit has passed, never hand out work again.
+    /// Durable backoff timer fired: check the persisted wall-clock deadline BEFORE handing out work (Round-3 Point 8).
+    /// If the time limit has already passed (e.g. after a late restart), stop retrying instead of handing out work.
     /// </summary>
     private async ValueTask OnRetryTimerAsync(ActivityExecutionContext context)
     {
@@ -395,11 +648,6 @@ public class WaitForDesktopStepActivity : Activity
         }
 
         var stage = StageId.Get(context);
-        // If retry markers were already cleared (e.g. step reported done/succeeded or stage moved on), never hand out work again.
-        if (!context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepRetryState.RetryStageIdProperty, out var rawRetryStage)
-            || !string.Equals(DesktopStepMailbox.ExtractString(rawRetryStage), stage, StringComparison.Ordinal))
-            return;
-
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
         var deadlineMs = DesktopStepRetryState.GetRetryDeadlineMs(context);

@@ -9,7 +9,7 @@ public enum LastingErrorTarget
     /// <summary>Only the person may decide (explicit policy denial, or same result repeated after Orchestrator already answered).</summary>
     Person,
 
-    /// <summary>Stop/escalate immediately without asking anyone.</summary>
+    /// <summary>Stop/escalate immediately without asking anyone (e.g. account_limit before Desktop changes account).</summary>
     Stop,
 }
 

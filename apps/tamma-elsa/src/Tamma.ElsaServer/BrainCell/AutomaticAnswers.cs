@@ -26,6 +26,20 @@ public static class AutomaticAnswers
     /// <summary>"Hand it to a person". From the person it ends the run; from the Orchestrator it is the question that changes hands (<see cref="HandOver"/>).</summary>
     public const string Escalate = "escalate";
 
+    /// <summary>Re-run Desktop's read-only <c>check_effect</c> on <c>risky_action_unverified</c> (never a blind repeat).</summary>
+    public const string ChoiceCheckAgain = "check_again";
+
+    /// <summary>Person-only confirmation that an unverified external action already happened, allowing the run to continue.</summary>
+    public const string ChoiceConfirmDone = "confirm_done";
+
+    /// <summary>Closed options for <c>risky_action_unverified</c> / <c>action_already_applied</c>: check again, person confirms done, or stop (NO blind retry).</summary>
+    public static IReadOnlyList<DesktopWaitOption> RiskyUnverifiedOptions() => new[]
+    {
+        new DesktopWaitOption(ChoiceCheckAgain, "Check again whether the action happened"),
+        new DesktopWaitOption(ChoiceConfirmDone, "Continue: I confirmed the action already happened"),
+        new DesktopWaitOption(Abort, "Stop this work"),
+    };
+
     /// <summary>
     /// The same wait, now the person's alone, when the Orchestrator chose to hand it over (explicit <c>escalate</c>),
     /// sent ANY explicit automatic answer (including <c>abort</c>, <c>stop</c>, <c>deny</c>, <c>decline</c>,
@@ -80,8 +94,10 @@ public static class AutomaticAnswers
             .ToList();
 
     private static bool MayPick(string? workflowId, DesktopStepDirective wait, string option, IReadOnlyList<Assumption>? assumptions, bool roundLeft)
-        => (roundLeft && wait.WaitReasonCode == DesktopCyclePolicy.SameResultAfterAnswer && option == DesktopLoopSettle.ChoiceRetry)
+        => (roundLeft && wait.WaitReasonCode == DesktopCyclePolicy.SameResultAfterAnswer
+            && (option == DesktopLoopSettle.ChoiceRetry || option == ChoiceCheckAgain))
         || (IsRetryableLastingErrorReason(wait.WaitReasonCode) && option == DesktopLoopSettle.ChoiceRetry)
+        || (wait.WaitReasonCode == StepErrorClassifier.RiskyActionUnverified && option == ChoiceCheckAgain)
         || workflowId switch
         {
             DesktopRequirementsPolicy.WorkflowId => (wait.WaitReasonCode, option) switch
@@ -143,6 +159,10 @@ public static class AutomaticAnswers
     /// <summary>Builds a concise question for a lasting step error on a coded flow.</summary>
     public static string FormatLastingErrorQuestion(string stage, string reasonCode) => reasonCode switch
     {
+        StepErrorClassifier.RiskyActionUnverified =>
+            $"The {stage} step hit an error, and Tamma could not verify whether its external action already happened. Check again, confirm done (records your confirmation that '{stage}' completed externally without automated verification), or stop?",
+        StepErrorClassifier.ActionAlreadyApplied =>
+            $"The {stage} step's external action appears to have already happened, or normal step checks could not be confirmed. Check again, confirm done (records your confirmation that '{stage}' completed externally without automated verification), or stop?",
         StepErrorClassifier.RetryAfterExceedsWindow =>
             $"The {stage} step was asked to wait longer than its retry window allows. Fix what stops it or wait and continue, or stop?",
         StepErrorClassifier.TemporaryErrorExhausted =>
@@ -151,10 +171,8 @@ public static class AutomaticAnswers
             $"The {stage} step failed because a required tool is missing. Install the tool on this computer and continue, or stop?",
         StepErrorClassifier.AccountLimit =>
             $"All usable accounts for the {stage} step hit their account limit. Restore or add an account and try again, or stop?",
-        StepErrorClassifier.Network or StepErrorClassifier.Timeout or StepErrorClassifier.ServerError or StepErrorClassifier.Busy or StepErrorClassifier.RateLimit =>
-            $"The {stage} step hit a temporary error ({reasonCode}) and cannot be repeated automatically. Check its state and continue, or stop?",
         _ =>
-            $"The {stage} step stopped with error '{reasonCode}'. Fix what stops it and continue, or stop?",
+            $"The {stage} step stopped with error '{reasonCode}'. Fix what stops it on this computer and continue, or stop?",
     };
 
     /// <summary>Also when the run went on with assumptions and none was listed: nobody said that they are harmless.</summary>

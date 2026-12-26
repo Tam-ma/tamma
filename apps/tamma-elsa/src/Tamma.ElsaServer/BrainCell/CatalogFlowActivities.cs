@@ -176,10 +176,10 @@ public class PrepareCatalogStep : Activity
         else
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RetryBackoffSecondsProperty);
 
-        if (state.CurrentStage?.SafeToRepeat is { } safeToRepeat)
-            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.StepSafeToRepeatProperty] = safeToRepeat ? "true" : "false";
+        if (state.ForceEffectCheck)
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.ForceEffectCheckProperty] = "true";
         else
-            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepSafeToRepeatProperty);
+            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.ForceEffectCheckProperty);
 
         StepJson.Set(context, CatalogFlowPolicy.StepJsonFor(state));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);

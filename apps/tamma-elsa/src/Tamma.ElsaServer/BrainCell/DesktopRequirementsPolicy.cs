@@ -121,6 +121,10 @@ public sealed record DesktopRequirementsState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SameResultAutoAnswered { get; init; }
 
+    /// <summary>True when the next visit to the current stage must run <c>check_effect</c> instead of blindly executing the step.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ForceEffectCheck { get; init; }
+
     [JsonIgnore] public bool IsTerminal => DesktopRequirementsPolicy.IsTerminalStage(Stage);
     [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
     [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
@@ -410,22 +414,25 @@ public static partial class DesktopRequirementsPolicy
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
             var tracked = next with
             {
+                ForceEffectCheck = false,
                 LastResultCode = s.KeepCountsOnAutoRetry ? result : s.LastResultCode,
                 AnsweredResultCode = same ? result : null,
                 SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
             };
             if (route.Target == LastingErrorTarget.Stop)
                 return Terminal(tracked, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
+            var isRiskyStop = route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
+            var options = isRiskyStop ? AutomaticAnswers.RiskyUnverifiedOptions() : null;
             if (same)
             {
                 var personOnly = s.SameResultAutoAnswered == result;
                 return AskWait(tracked, s.Stage, SameResultAfterAnswer,
                     AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                    personOnly: personOnly, automaticRound: !personOnly, originalReason: route.ReasonCode);
+                    personOnly: personOnly, automaticRound: !personOnly, options: options, originalReason: route.ReasonCode);
             }
             return AskWait(tracked, s.Stage, route.ReasonCode,
                 AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                originalReason: route.ReasonCode);
+                options: options, originalReason: route.ReasonCode);
         }
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
         {
@@ -588,6 +595,32 @@ public static partial class DesktopRequirementsPolicy
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
 
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        var isRiskyWait = s.PendingWait.OriginalReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
+            || s.PendingWait.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
+        if (isRiskyWait)
+        {
+            if (c == AutomaticAnswers.ChoiceCheckAgain)
+                return cleared with
+                {
+                    ForceEffectCheck = true,
+                    AnsweredResultCode = s.LastResultCode,
+                    SameResultAutoAnswered = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson ? s.LastResultCode : null,
+                };
+            if (c == AutomaticAnswers.ChoiceConfirmDone && by == DesktopLoopSettle.ByPerson)
+            {
+                var confirmNote = $"Person confirmed external action at '{s.Stage}' already completed without automated verification.";
+                return cleared with
+                {
+                    ForceEffectCheck = false,
+                    IsRevision = true,
+                    Said = DesktopAuthors.Add(cleared.Said, confirmNote, by),
+                    AnsweredResultCode = null,
+                    SameResultAutoAnswered = null,
+                };
+            }
+            return Terminal(cleared, Escalate, s.PendingWait.OriginalReasonCode ?? s.PendingWait.ReasonCode ?? "needs_person",
+                "A person needs to decide on this request.");
+        }
         if (c == ChoiceRetry)
         {
             if (!s.KeepCountsOnAutoRetry)

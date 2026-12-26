@@ -339,6 +339,13 @@ public sealed record CatalogPendingAsk
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Orchestrator { get; init; }
 
+    /// <summary>
+    /// True when an external risky action is unverified or already applied: saved independently of the flow's route
+    /// so custom route reasons/choices can never restore blind <c>retry</c> (only <c>check_again</c>, <c>confirm_done</c>, <c>abort</c>).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RiskyDoubt { get; init; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CatalogQuestionsFrom? QuestionsFrom { get; init; }
 }

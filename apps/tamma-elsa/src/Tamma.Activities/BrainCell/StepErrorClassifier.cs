@@ -53,6 +53,8 @@ public static class StepErrorClassifier
     // Cell-only wait reasons (emitted by the cell, NOT accepted as StepReceipt.reason_code).
     public const string TemporaryErrorExhausted = "temporary_error";
     public const string RetryAfterExceedsWindow = "retry_after_exceeds_window";
+    public const string RiskyActionUnverified = "risky_action_unverified";
+    public const string ActionAlreadyApplied = "action_already_applied";
 
     private static readonly HashSet<string> s_temporaryCodes = new(StringComparer.Ordinal)
     {
@@ -87,9 +89,9 @@ public static class StepErrorClassifier
     public static bool IsTemporaryCode(string? code)
         => !string.IsNullOrEmpty(code) && s_temporaryCodes.Contains(code);
 
-    /// <summary>True when <paramref name="code"/> is one of the cell-only wait reason codes.</summary>
+    /// <summary>True when <paramref name="code"/> is one of the 4 cell-only wait reason codes.</summary>
     public static bool IsCellOnlyWaitReason(string? code)
-        => code is TemporaryErrorExhausted or RetryAfterExceedsWindow;
+        => code is TemporaryErrorExhausted or RetryAfterExceedsWindow or RiskyActionUnverified or ActionAlreadyApplied;
 
     /// <summary>
     /// Classifies a step receipt JSON string using strictly structured fields.
@@ -111,10 +113,8 @@ public static class StepErrorClassifier
             if (status == "succeeded")
                 return new StepErrorClassification(StepErrorKind.None, null);
 
-            // Once an action has reported done, it must never be treated as a retryable error.
+            // Refusals and unapproved actions (top-level or per-call in calls[]) are never temporary.
             var actionOutcome = ReadString(root, "action_outcome");
-            if (actionOutcome == "done")
-                return new StepErrorClassification(StepErrorKind.None, null);
             if (actionOutcome == "denied")
                 return new StepErrorClassification(StepErrorKind.Lasting, ActionDenied);
             if (actionOutcome == "needs_approval")
