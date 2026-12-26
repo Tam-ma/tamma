@@ -515,6 +515,13 @@ public class DesktopFileIssueTests
     }
 
     [Test]
+    public void ActionKeysOf_names_file_issue_for_a_file_issue_step()
+    {
+        var step = P.StepFor(CodingDeferred("tech_debt", "fix_next"));
+        W.ActionKeysOf(BrainCellWire.Serialize(step)).Should().Equal(F.ActionKey);
+    }
+
+    [Test]
     public void The_deferral_result_has_the_documented_wire_shape()
     {
         var json = BrainCellWire.Serialize(F.ResultOf(Filing(F.Filed, "fix_next"), F.FollowUpOf(Filing(F.Filed, "fix_next"), true, "run-1")));
