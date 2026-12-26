@@ -100,7 +100,6 @@ public static class BrainCellEndpoints
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<BrainCellRequestVerifier>();
         services.AddSingleton<BrainCellInstanceLocks>();
-        services.TryAddSingleton<ISeatErasureStore, InMemorySeatErasureStore>();
         services.TryAddSingleton<SeatErasureMetrics>();
         services.AddScoped<BrainCellAuthFilter>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
@@ -114,6 +113,15 @@ public static class BrainCellEndpoints
     public static IServiceCollection AddBrainFlowState(this IServiceCollection services, BrainFlowStoreOptions flows)
         => services.AddSingleton(flows).AddSingleton<BrainFlowStoreState>().AddSingleton<BrainPrompts>();
 
+    /// <summary>With the Brain cell enabled, a missing seat-erasure store is a startup error.</summary>
+    public static void ValidateSeatErasureStoreConfigured(IServiceProvider services, BrainCellOptions options)
+    {
+        if (!options.Enabled) return;
+        if (services.GetService<ISeatErasureStore>() is null)
+            throw new InvalidOperationException(
+                "Brain cell is enabled but no ISeatErasureStore is registered. Configure PostgreSQL seat erasure before starting the cell.");
+    }
+
     /// <summary>Registers the flow store reader. WorkflowSeeder drives it.</summary>
     public static IServiceCollection AddBrainFlowStore(this IServiceCollection services, BrainFlowStoreOptions flows)
     {
@@ -126,6 +134,7 @@ public static class BrainCellEndpoints
     public static IEndpointRouteBuilder MapBrainCellEndpoints(this IEndpointRouteBuilder app, BrainCellOptions options)
     {
         if (!options.Enabled) return app;
+        ValidateSeatErasureStoreConfigured(app.ServiceProvider, options);
 
         var group = app.MapGroup(BrainCellWire.PathPrefix).AllowAnonymous();
 

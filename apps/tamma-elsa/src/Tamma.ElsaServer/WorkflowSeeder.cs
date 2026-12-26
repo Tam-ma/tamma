@@ -331,7 +331,7 @@ public class WorkflowSeeder : BackgroundService
     {
         if (_claimFence is not null)
             await _claimFence.EnsureSchemaAsync(ct).ConfigureAwait(false);
-        if (_seatErasureStore is not null)
+        if (_brainCell is { Enabled: true } && _seatErasureStore is not null)
             await _seatErasureStore.EnsureSchemaAsync(ct).ConfigureAwait(false);
 
         if (_flowStore is not null)

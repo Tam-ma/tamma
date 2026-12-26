@@ -112,7 +112,9 @@ public class BrainCellPostgresTests
         IInterceptor? extraSaveInterceptor = null,
         BrainFlowFile[]? extraCatalogFlows = null,
         bool resumeUnclaimed = false,
-        bool recordEffects = false)
+        bool recordEffects = false,
+        bool markBackfillDone = true,
+        int? maxLockPoolSize = null)
     {
         IServiceCollection services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
@@ -129,11 +131,11 @@ public class BrainCellPostgresTests
             pool == CellPool.Desktop ? CellCapabilityPolicy.Desktop : CellCapabilityPolicy.Saas);
         services.AddSingleton<WorkflowSeedReadiness>();
 
-        IDistributedLockProvider distLock = new PostgresAdvisoryDistributedLockProvider(connStr, maxPoolSize: 16);
+        IDistributedLockProvider distLock = new PostgresAdvisoryDistributedLockProvider(connStr, maxPoolSize: maxLockPoolSize ?? 16);
         services.AddSingleton(distLock);
 
         var fence = new PostgresRunClaimFence(connStr);
-        var seatStore = new PostgresSeatErasureStore(connStr, maxLockPoolSize: 16);
+        var seatStore = new PostgresSeatErasureStore(connStr);
         var saveInterceptor = new RunClaimFencingSaveChangesInterceptor();
         var cmdInterceptor = new RunClaimFencingCommandInterceptor();
         services.AddSingleton<IRunClaimFence>(fence);
@@ -241,7 +243,10 @@ public class BrainCellPostgresTests
         foreach (var h in hosted) await h.StartAsync(CancellationToken.None);
 
         await fence.EnsureSchemaAsync(CancellationToken.None);
-        await sp.GetRequiredService<ISeatErasureStore>().EnsureSchemaAsync(CancellationToken.None);
+        var activeSeatStore = sp.GetRequiredService<ISeatErasureStore>();
+        await activeSeatStore.EnsureSchemaAsync(CancellationToken.None);
+        if (markBackfillDone)
+            await activeSeatStore.MarkOwnerBackfillDoneAsync(pool.ToWire(), CancellationToken.None);
         if (extraCatalogFlows is { Length: > 0 })
         {
             var seeder = new WorkflowSeeder(
@@ -639,30 +644,7 @@ public class BrainCellPostgresTests
         var adminConnStr = RequireConnStr();
         await WithIsolatedDatabaseAsync(adminConnStr, "erase", async connStr =>
         {
-        var bumpNextDelete = false;
-        PostgresRunClaimFence? fenceRef = null;
-        var (sp, hosted, fence) = await BuildPgHostAsync(connStr, CellPool.Desktop, customize: services =>
-        {
-            var mgrDesc = services.Last(d => d.ServiceType == typeof(IWorkflowInstanceManager));
-            services.Remove(mgrDesc);
-            services.Add(new ServiceDescriptor(
-                typeof(IWorkflowInstanceManager),
-                s =>
-                {
-                    var inner = mgrDesc.ImplementationFactory is not null
-                        ? (IWorkflowInstanceManager)mgrDesc.ImplementationFactory(s)
-                        : (IWorkflowInstanceManager)ActivatorUtilities.CreateInstance(s, mgrDesc.ImplementationType!);
-                    return BrainCellResumeAfterKillTests.BulkDeleteProxy.Wrap(inner, async (ids, ct) =>
-                    {
-                        if (!bumpNextDelete) return;
-                        bumpNextDelete = false;
-                        foreach (var id in ids)
-                            await fenceRef!.AcquireAsync(id, createIfMissing: false, ct);
-                    });
-                },
-                mgrDesc.Lifetime));
-        });
-        fenceRef = fence;
+        var (sp, hosted, fence) = await BuildPgHostAsync(connStr, CellPool.Desktop);
         var seatId = "seat-erase-" + Guid.NewGuid().ToString("N")[..8];
         var caller = CallerFor(CellPool.Desktop, seatId);
         try
@@ -704,40 +686,9 @@ public class BrainCellPostgresTests
                     .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId }))!;
             }
 
-            // First erase attempt: another writer takes a newer claim right before BulkDeleteAsync runs ->
-            // RunClaimFencingCommandInterceptor MUST reject the SQL DELETE and leave the run intact!
-            bumpNextDelete = true;
-            BrainCellResult<EraseSeatResponse> blocked;
-            using (var scope = sp.CreateScope())
-            {
-                var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
-                blocked = await eraser.EraseAsync(caller, default);
-            }
-            // Check DB directly after blocked attempt (before checking status/count):
-            long instAfterBlocked, bmAfterBlocked;
-            bool ownerReadableAfterBlocked;
-            await using (var conn = new NpgsqlConnection(connStr))
-            {
-                await conn.OpenAsync();
-                instAfterBlocked = Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", run.ElsaInstanceId)));
-                bmAfterBlocked = Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "WorkflowInstanceId" = @id""", ("id", run.ElsaInstanceId)));
-            }
-            using (var scope = sp.CreateScope())
-            {
-                var found = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
-                    .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId });
-                ownerReadableAfterBlocked = found is not null
-                    && string.Equals(ElsaBrainCellBridgeService.PropString(found.WorkflowState, ElsaBrainCellBridgeService.PropSeat), seatId, StringComparison.Ordinal);
-            }
-            TestContext.Progress.WriteLine($"[erase-diag] attempt1(blocked): ok={blocked.Ok} status={blocked.StatusCode} err={blocked.Error} dbInst={instAfterBlocked} dbBm={bmAfterBlocked} ownerReadable={ownerReadableAfterBlocked}");
-            instAfterBlocked.Should().Be(1, "blocked erase must leave WorkflowInstances row untouched");
-            bmAfterBlocked.Should().BeGreaterThanOrEqualTo(1, "blocked erase must leave Bookmarks rows untouched");
-            ownerReadableAfterBlocked.Should().BeTrue("blocked erase must leave owner properties readable");
-            (blocked.Ok, blocked.StatusCode, blocked.Error).Should().Be((false, 503, "seat_busy"));
-
             var staleAcq = (await fence.AcquireAsync(run.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
 
-            // Second erase attempt succeeds without interference.
+            // Erase bumps the claim generation itself, deletes all instance rows, and clears stored claim input.
             BrainCellResult<EraseSeatResponse> erased;
             using (var scope = sp.CreateScope())
             {

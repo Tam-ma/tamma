@@ -1304,6 +1304,7 @@ public class BrainCellResumeAfterKillTests
         {
             services.AddSingleton<TimeProvider>(clock);
             services.AddSingleton<IRunClaimFence>(fence);
+            services.AddSingleton<ISeatErasureStore>(new InMemorySeatErasureStore(clock));
             services.AddSingleton<DesktopCellRetentionMetrics>();
             services.AddScoped<BrainCellSeatEraser>();
         });
@@ -1383,6 +1384,7 @@ public class BrainCellResumeAfterKillTests
         {
             services.AddSingleton<TimeProvider>(clock);
             services.AddSingleton<IRunClaimFence>(fence);
+            services.AddSingleton<ISeatErasureStore>(new InMemorySeatErasureStore(clock));
             services.AddSingleton<DesktopCellRetentionMetrics>();
             services.AddScoped<BrainCellSeatEraser>();
 
@@ -1425,22 +1427,8 @@ public class BrainCellResumeAfterKillTests
             }, default)).Value!;
         }
 
-        // 1. Eraser: another writer takes a newer claim before BulkDeleteAsync -> erase fails (503 seat_busy), run stays!
+        // 1. Retention: advance past retention window; another writer bumps claim before delete -> delete fails, run stays!
         bumpBeforeDelete = true;
-        using (var scope = sp.CreateScope())
-        {
-            var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
-            var erased = await eraser.EraseAsync(caller, default);
-            (erased.Ok, erased.StatusCode, erased.Error).Should().Be((false, 503, "seat_busy"));
-        }
-        observedLeasesInBulkDelete.Should().Be(1, "AsyncLocal claim lease must reach BrainCellSeatEraser's BulkDeleteAsync");
-        using (var scope = sp.CreateScope())
-        {
-            (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
-                .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId })).Should().NotBeNull();
-        }
-
-        // 2. Retention: advance past retention window; another writer bumps claim before BulkDeleteAsync -> delete fails, run stays!
         clock.Advance(TimeSpan.FromHours(BrainCellOptions.DefaultRunRetentionHours + 2));
         var retention = new DesktopCellRetentionService(
             sp.GetRequiredService<IServiceScopeFactory>(),
@@ -1450,11 +1438,28 @@ public class BrainCellResumeAfterKillTests
             NullLogger<DesktopCellRetentionService>.Instance);
         var deleted = await retention.SweepOnceAsync(default);
         deleted.Should().Be(0);
-        observedLeasesInBulkDelete.Should().Be(2, "AsyncLocal claim lease must reach DesktopCellRetentionService's BulkDeleteAsync");
+        observedLeasesInBulkDelete.Should().Be(1, "AsyncLocal claim lease must reach DesktopCellRetentionService's delete");
         using (var scope = sp.CreateScope())
         {
             (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
                 .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId })).Should().NotBeNull();
+        }
+
+        // 2. Eraser: bumps the run's claim generation itself (fencing out any concurrent writer) and deletes the run.
+        bumpBeforeDelete = false;
+        var priorWriter = (await fence.AcquireAsync(run.ElsaInstanceId, createIfMissing: false, default))!;
+        using (var scope = sp.CreateScope())
+        {
+            var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
+            var erased = await eraser.EraseAsync(caller, default);
+            erased.Ok.Should().BeTrue($"{erased.StatusCode} {erased.Error}");
+            erased.Value!.Deleted.Should().Be(1);
+        }
+        (await fence.IsCurrentAsync(run.ElsaInstanceId, priorWriter.Generation, default)).Should().BeFalse();
+        using (var scope = sp.CreateScope())
+        {
+            (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId })).Should().BeNull();
         }
     }
 

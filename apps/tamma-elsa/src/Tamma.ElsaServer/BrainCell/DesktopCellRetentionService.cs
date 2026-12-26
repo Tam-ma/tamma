@@ -348,8 +348,6 @@ public sealed class DesktopCellRetentionService(
             if (pruneScope.ServiceProvider.GetService<IRunClaimFence>() is { } claimFence)
                 await claimFence.PruneExpiredTombstonesAsync(
                     time.GetUtcNow() - PostgresRunClaimFence.DefaultTombstoneRetention, ct).ConfigureAwait(false);
-            if (pruneScope.ServiceProvider.GetService<ISeatErasureStore>() is { } seatStore)
-                await seatStore.PruneExpiredAsync(ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -453,7 +451,9 @@ public sealed class DesktopCellRetentionService(
         var run = roots.Select(i => RetentionInstance.From(i, i.Id)).ToList();
         for (var parents = rootIds.ToList(); parents.Count > 0;)
         {
-            var level = await FindAsync(store, new WorkflowInstanceFilter { ParentWorkflowInstanceIds = parents }, ct).ConfigureAwait(false);
+            var level = (await FindAsync(store, new WorkflowInstanceFilter { ParentWorkflowInstanceIds = parents }, ct).ConfigureAwait(false))
+                .OrderBy(c => c.Id, StringComparer.Ordinal)
+                .ToList();
             foreach (var child in level) rootOf[child.Id] = rootOf[child.ParentWorkflowInstanceId!];
             foreach (var child in level)
             {
@@ -486,9 +486,8 @@ public sealed class DesktopCellRetentionService(
         var effectiveCt = ct;
         try
         {
-            // Root first, then everything below it in id order. Push each claim lease directly in
-            // this method's ExecutionContext (never inside async AcquireAsync) so AsyncLocal flows
-            // into BulkDeleteAsync and its EF Core fencing interceptors.
+            // Root first, then descendants level by level (parents before children, ascending by id
+            // within each level). Push each claim lease directly in this method's ExecutionContext.
             var rootHandle = await AcquireAsync(distributed, local, rootId, effectiveCt, claimFence: claimFence)
                 .ConfigureAwait(false);
             held.Push(rootHandle);
@@ -497,9 +496,10 @@ public sealed class DesktopCellRetentionService(
             effectiveCt = rootHandle.Token;
 
             var run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
-            var locked = run.Select(i => i.Id).Append(rootId).ToHashSet(StringComparer.Ordinal);
-            foreach (var childId in locked.Where(id => id != rootId).Order(StringComparer.Ordinal))
+            var locked = new HashSet<string>(StringComparer.Ordinal) { rootId };
+            foreach (var childId in run.Select(i => i.Id).Where(id => id != rootId))
             {
+                if (!locked.Add(childId)) continue;
                 var childHandle = await AcquireAsync(distributed, local, childId, effectiveCt, claimFence: claimFence)
                     .ConfigureAwait(false);
                 held.Push(childHandle);
@@ -516,9 +516,17 @@ public sealed class DesktopCellRetentionService(
             // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
             if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
 
+            var ids = run.Select(i => i.Id).ToList();
+            var seatStore = sp.GetService<ISeatErasureStore>();
+            if (seatStore is not null)
+            {
+                return await seatStore.DeleteInstancesByIdsAsync(
+                    ids, bumpClaims: false, deleteOwnerRows: true, effectiveCt, sp).ConfigureAwait(false);
+            }
+
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
             var deleted = await manager.BulkDeleteAsync(
-                new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, effectiveCt).ConfigureAwait(false);
+                new WorkflowInstanceFilter { Ids = ids }, effectiveCt).ConfigureAwait(false);
             if (claimFence is InMemoryRunClaimFence)
             {
                 foreach (var h in held)

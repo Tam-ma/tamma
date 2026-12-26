@@ -140,20 +140,30 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
             TimeSpan timeout = default,
             CancellationToken cancellationToken = default)
         {
+            var effectiveTimeout = timeout < TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan
+                ? TimeSpan.Zero
+                : timeout;
+            using var timeoutCts = effectiveTimeout == Timeout.InfiniteTimeSpan
+                ? null
+                : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (timeoutCts is not null)
+                timeoutCts.CancelAfter(effectiveTimeout);
+            var waitCt = timeoutCts?.Token ?? cancellationToken;
+
             var conn = new NpgsqlConnection(connectionString);
             try
             {
-                await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
-                var deadline = timeout == Timeout.InfiniteTimeSpan
+                await conn.OpenAsync(waitCt).ConfigureAwait(false);
+                var deadline = effectiveTimeout == Timeout.InfiniteTimeSpan
                     ? DateTime.MaxValue
-                    : DateTime.UtcNow + (timeout < TimeSpan.Zero ? TimeSpan.Zero : timeout);
+                    : DateTime.UtcNow + effectiveTimeout;
 
                 while (true)
                 {
                     await using (var cmd = new NpgsqlCommand("SELECT pg_try_advisory_lock(@k)", conn))
                     {
                         cmd.Parameters.AddWithValue("k", _key);
-                        var acquired = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+                        var acquired = await cmd.ExecuteScalarAsync(waitCt).ConfigureAwait(false);
                         if (acquired is true)
                             return new PostgresAdvisoryHandle(conn, _key, connectionString);
                     }
@@ -169,8 +179,13 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
                         ? remaining
                         : TimeSpan.FromMilliseconds(50);
                     if (delay > TimeSpan.Zero)
-                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                        await Task.Delay(delay, waitCt).ConfigureAwait(false);
                 }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeoutCts is { IsCancellationRequested: true })
+            {
+                await conn.DisposeAsync().ConfigureAwait(false);
+                return null;
             }
             catch
             {
@@ -203,7 +218,7 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
 
             var handle = await TryAcquireAsync(timeout.Value, cancellationToken).ConfigureAwait(false);
             return handle ?? throw new TimeoutException(
-                $"Timed out after {timeout.Value} waiting for PostgreSQL advisory lock '{name}'.");
+                $"Timed out after {timeout.Value} waiting for PostgreSQL advisory lock.");
         }
     }
 
