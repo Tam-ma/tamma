@@ -1,3 +1,4 @@
+using Elsa.Scheduling;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Filters;
@@ -108,19 +109,24 @@ public class OverdueTimerTakeoverPostgresTests
     }
     """, contract: SampleSubFlows.NoInputs);
 
-    private static Action<IServiceCollection> AddTakeoverService(TimeSpan sweepInterval, TimeSpan overdueGrace, int maxPerSweep = 50)
-        => services => services.AddSingleton<IHostedService>(sp => new BrainCellOverdueTimerService(
-            sp.GetRequiredService<IServiceScopeFactory>(),
-            sp.GetRequiredService<BrainCellOptions>(),
-            sp.GetRequiredService<TimeProvider>(),
-            NullLogger<BrainCellOverdueTimerService>.Instance,
-            sp.GetRequiredService<WorkflowSeedReadiness>(),
-            sp.GetRequiredService<BrainFlowStoreState>())
+    private static Action<IServiceCollection> AddTakeoverService(TimeSpan sweepInterval, TimeSpan overdueGrace, int batchSize = BrainCellOverdueTimerService.DefaultBatchSize)
+        => services =>
         {
-            SweepInterval = sweepInterval,
-            OverdueGrace = overdueGrace,
-            MaxPerSweep = maxPerSweep,
-        });
+            services.AddSingleton<BrainCellTakeoverMetrics>();
+            services.AddSingleton<IHostedService>(sp => new BrainCellOverdueTimerService(
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                sp.GetRequiredService<BrainCellOptions>(),
+                sp.GetRequiredService<TimeProvider>(),
+                NullLogger<BrainCellOverdueTimerService>.Instance,
+                sp.GetRequiredService<WorkflowSeedReadiness>(),
+                sp.GetRequiredService<BrainFlowStoreState>(),
+                sp.GetRequiredService<BrainCellTakeoverMetrics>())
+            {
+                SweepInterval = sweepInterval,
+                OverdueGrace = overdueGrace,
+                BatchSize = batchSize,
+            });
+        };
 
     [Test]
     public async Task Peer_resumes_overdue_timers_and_missing_delay_rows_on_Postgres()
@@ -139,9 +145,11 @@ public class OverdueTimerTakeoverPostgresTests
                 customize: AddTakeoverService(TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(100)));
             try
             {
-                // Verify the partial pending-claim index is created on Postgres.
-                (await IndexExistsAsync(connStr, "idx_tamma_brain_run_claims_pending")).Should().BeTrue(
-                    "pending-claim sweep relies on the partial pending index");
+                // Verify both partial indexes exist on Postgres (receipts by accepted_at, deadlines by due_at).
+                (await IndexExistsAsync(connStr, PostgresRunClaimFence.ReceiptsIndexName)).Should().BeTrue(
+                    "receipt reconciliation relies on the partial accepted_at index");
+                (await IndexExistsAsync(connStr, PostgresRunClaimFence.DueIndexName)).Should().BeTrue(
+                    "deadline reconciliation relies on the partial due_at index");
                 string retryInst, humanInst, missingRowInst;
                 var (spA, hostedA, _) = await BrainCellPostgresTests.BuildPgHostAsync(
                     connStr, CellPool.Desktop, extraCatalogFlows: allFlows);
@@ -472,6 +480,259 @@ public class OverdueTimerTakeoverPostgresTests
             {
                 await BrainCellPostgresTests.StopPgHostAsync(spB, hostedB);
                 await BrainCellPostgresTests.StopPgHostAsync(spC, hostedC);
+            }
+        });
+    }
+
+    [Test]
+    public async Task Two_thousand_due_deadlines_fire_within_60_seconds_with_production_defaults_on_Postgres()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_2000", async connStr =>
+        {
+            var flow = RetryFlow("sample-pg-2k", pauseSeconds: 300);
+            var allFlows = SampleSubFlows.WithEngines(SampleFlowCell.Flows.Concat([flow])).ToArray();
+            var caller = BrainCellPostgresTests.CallerFor(CellPool.Desktop, seatId: "seat-pg-2k");
+
+            // One cell with production defaults for BatchSize (64), MaxConcurrency (8), OverdueGrace (15s), LockTimeout (1s), PerRunTimeout (15s).
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                connStr, CellPool.Desktop,
+                extraCatalogFlows: allFlows,
+                customize: services =>
+                {
+                    services.AddSingleton<BrainCellTakeoverMetrics>();
+                    services.AddSingleton<IHostedService>(s => new BrainCellOverdueTimerService(
+                        s.GetRequiredService<IServiceScopeFactory>(),
+                        s.GetRequiredService<BrainCellOptions>(),
+                        s.GetRequiredService<TimeProvider>(),
+                        NullLogger<BrainCellOverdueTimerService>.Instance,
+                        s.GetRequiredService<WorkflowSeedReadiness>(),
+                        s.GetRequiredService<BrainFlowStoreState>(),
+                        s.GetRequiredService<BrainCellTakeoverMetrics>())
+                    {
+                        SweepInterval = TimeSpan.FromMinutes(30),
+                    });
+                });
+            try
+            {
+                // Create 1 template paused run in WaitRetry, then bulk-clone it to 2,000 due runs directly in Postgres
+                // so test setup takes ~1 s and we measure the real sweep firing 2,000 real Elsa workflows.
+                string templateId, templateDelayBmId;
+                using (var scope = sp.CreateScope())
+                {
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var s = (await bridge.StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = "run-2k-template", Caller = caller, WorkflowId = "sample-pg-2k",
+                        Issue = new IssueContext { Title = "Template 2k" }, ProtocolVersion = "v2",
+                        RunContext = new RunContext { DeviceId = "dev-pg", ThreadId = "th-2k-tpl", Origin = RunOrigin.Chat },
+                        Capabilities = RetryCaps,
+                    }, default)).Value!;
+                    (await bridge.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = "run-2k-template", Caller = caller, ElsaInstanceId = s.ElsaInstanceId,
+                        BookmarkToken = s.BookmarkToken, StepSeq = 1, StageId = "scan",
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+                        Capabilities = RetryCaps,
+                    }, default)).Value!.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+                    templateId = s.ElsaInstanceId;
+                    var tplInst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                        .FindAsync(new WorkflowInstanceFilter { Id = templateId }))!;
+                    templateDelayBmId = tplInst.WorkflowState.Bookmarks.Single(b => b.Name == "Elsa.Delay").Id;
+                }
+
+                // Clear the template's local timer so only the sweep drives all 2,000 runs.
+                var scheduler = sp.GetRequiredService<IScheduler>();
+                await scheduler.ClearScheduleAsync(templateDelayBmId);
+                await scheduler.ClearScheduleAsync(new[] { templateId, templateDelayBmId });
+
+                const int total = 2000;
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    // Read the exact column list from Elsa's schema so bulk-cloning stays schema-exact.
+                    var columns = new List<string>();
+                    await using (var colCmd = new NpgsqlCommand("""
+                        SELECT column_name FROM information_schema.columns
+                        WHERE table_schema = 'Elsa' AND table_name = 'WorkflowInstances'
+                        ORDER BY ordinal_position;
+                        """, conn))
+                    await using (var reader = await colCmd.ExecuteReaderAsync())
+                    {
+                        while (await reader.ReadAsync()) columns.Add(reader.GetString(0));
+                    }
+
+                    var pastIso = DateTimeOffset.UtcNow.AddMinutes(-2).ToString("O");
+                    var colNames = string.Join(", ", columns.Select(c => $"\"{c}\""));
+                    var selectExprs = string.Join(", ", columns.Select(c => c switch
+                    {
+                        "Id" => "'run2k-' || LPAD(g::text, 5, '0')",
+                        "CorrelationId" => "'run-2k-' || g::text",
+                        "Data" => "replace(replace(regexp_replace(w.\"Data\", '(\"[Rr]esumeAt\"[[:space:]]*:[[:space:]]*)\"[^\"]+\"', '\\1\"' || @pastIso || '\"', 'g'), @tpl, 'run2k-' || LPAD(g::text, 5, '0')), @tplBm, 'bm2k-' || LPAD(g::text, 5, '0'))",
+                        _ => $"w.\"{c}\"",
+                    }));
+
+                    // Backdate template's due_at & ResumeAt past production 15 s OverdueGrace, then clone 1,999 more instances + claim rows.
+                    await using var cloneCmd = new NpgsqlCommand($"""
+                        UPDATE "Elsa"."WorkflowInstances"
+                        SET "Data" = regexp_replace("Data", '("[Rr]esumeAt"[[:space:]]*:[[:space:]]*)"[^"]+"', '\1"' || @pastIso || '"', 'g')
+                        WHERE "Id" = @tpl;
+
+                        UPDATE "Elsa"."tamma_brain_run_claims"
+                        SET due_at = NOW() - INTERVAL '2 minutes', next_try_at = NULL, tries = 0
+                        WHERE instance_id = @tpl;
+
+                        INSERT INTO "Elsa"."WorkflowInstances" ({colNames})
+                        SELECT {selectExprs}
+                        FROM "Elsa"."WorkflowInstances" w
+                        CROSS JOIN generate_series(1, 1999) g
+                        WHERE w."Id" = @tpl;
+
+                        INSERT INTO "Elsa"."tamma_brain_run_claims"
+                            (instance_id, generation, due_at, updated_at)
+                        SELECT
+                            'run2k-' || LPAD(g::text, 5, '0'),
+                            1,
+                            NOW() - INTERVAL '2 minutes',
+                            NOW()
+                        FROM generate_series(1, 1999) g;
+                        """, conn);
+                    cloneCmd.Parameters.AddWithValue("tpl", templateId);
+                    cloneCmd.Parameters.AddWithValue("tplBm", templateDelayBmId);
+                    cloneCmd.Parameters.AddWithValue("pastIso", pastIso);
+                    await cloneCmd.ExecuteNonQueryAsync();
+                }
+
+                // Confirm the cloned template's DelayPayload.ResumeAt was backdated cleanly before timing the sweep.
+                using (var checkScope = sp.CreateScope())
+                {
+                    var checkInst = (await checkScope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                        .FindAsync(new WorkflowInstanceFilter { Id = templateId }))!;
+                    WorkflowDelayDeadline.EarliestDueAt(checkInst.WorkflowState)
+                        .Should().NotBeNull()
+                        .And.BeBefore(DateTimeOffset.UtcNow.AddMinutes(-1));
+                }
+
+                var sweep = sp.GetServices<IHostedService>().OfType<BrainCellOverdueTimerService>().Single();
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var fired = await sweep.SweepOnceAsync(default);
+                sw.Stop();
+
+                fired.Should().Be(total, "all 2,000 due deadlines must fire in a single continuous sweep");
+                sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(60),
+                    $"2,000 due deadlines with production defaults must complete within 60 s (took {sw.Elapsed.TotalSeconds:F1}s)");
+
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    await using var remCmd = new NpgsqlCommand("""
+                        SELECT COUNT(*) FROM "Elsa"."tamma_brain_run_claims" WHERE due_at IS NOT NULL;
+                        """, conn);
+                    Convert.ToInt64(await remCmd.ExecuteScalarAsync()).Should().Be(0,
+                        "every fired deadline must clear due_at in the same save transaction");
+                }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    [Test]
+    public async Task Existing_claims_table_without_new_columns_upgrades_concurrently_then_runs_with_dml_only_role_on_Postgres()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "takeover_upgrade", async connStr =>
+        {
+            // Pre-create ONLY the old 5-column claims table (no due_at, accepted_at, next_try_at, tries, no new indexes).
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync();
+                await using var setup = new NpgsqlCommand("""
+                    CREATE SCHEMA IF NOT EXISTS "Elsa";
+                    CREATE TABLE "Elsa"."tamma_brain_run_claims" (
+                        instance_id TEXT PRIMARY KEY,
+                        generation  BIGINT NOT NULL DEFAULT 1,
+                        claimed_bookmark_id TEXT NULL,
+                        claimed_input_json TEXT NULL,
+                        updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    INSERT INTO "Elsa"."tamma_brain_run_claims"
+                        (instance_id, generation, claimed_bookmark_id, claimed_input_json, updated_at)
+                    VALUES ('pre-upgrade-claim-1', 3, 'bm-old', '{"k":"v"}', NOW() - INTERVAL '5 minutes');
+                    """, conn);
+                await setup.ExecuteNonQueryAsync();
+            }
+
+            // Start two PostgresRunClaimFence instances concurrently -> advisory lock serializes upgrade cleanly.
+            var fenceA = new PostgresRunClaimFence(connStr);
+            var fenceB = new PostgresRunClaimFence(connStr);
+            await Task.WhenAll(fenceA.EnsureSchemaAsync(), fenceB.EnsureSchemaAsync());
+            fenceA.IsReady.Should().BeTrue();
+            fenceB.IsReady.Should().BeTrue();
+            (await IndexExistsAsync(connStr, PostgresRunClaimFence.ReceiptsIndexName)).Should().BeTrue();
+            (await IndexExistsAsync(connStr, PostgresRunClaimFence.DueIndexName)).Should().BeTrue();
+
+            // Backfill accepted_at on pre-existing pending claim row.
+            await fenceA.BackfillAcceptedAtAsync(default);
+
+            // Now create a restricted role with DML rights ONLY (SELECT, INSERT, UPDATE, DELETE — NO CREATE/ALTER).
+            var roleName = "tamma_claims_dml_" + Guid.NewGuid().ToString("N")[..10];
+            const string rolePass = "TammaClaimsDml123!";
+            try
+            {
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    var dbName = new NpgsqlConnectionStringBuilder(connStr).Database!;
+                    await using var grant = new NpgsqlCommand($"""
+                        CREATE ROLE "{roleName}" LOGIN PASSWORD '{rolePass}';
+                        REVOKE ALL ON DATABASE "{dbName}" FROM "{roleName}";
+                        GRANT CONNECT ON DATABASE "{dbName}" TO "{roleName}";
+                        GRANT USAGE ON SCHEMA "Elsa" TO "{roleName}";
+                        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "Elsa"."tamma_brain_run_claims" TO "{roleName}";
+                        """, conn);
+                    await grant.ExecuteNonQueryAsync();
+                }
+
+                var dmlConn = new NpgsqlConnectionStringBuilder(connStr)
+                {
+                    Username = roleName, Password = rolePass, Pooling = false,
+                }.ConnectionString;
+
+                var dmlFence = new PostgresRunClaimFence(dmlConn);
+                await dmlFence.EnsureSchemaAsync();
+                dmlFence.IsReady.Should().BeTrue("startup after upgrade must require DML rights only");
+
+                var snap = await dmlFence.GetBacklogSnapshotAsync(DateTimeOffset.UtcNow, default);
+                snap.UnsettledReceipts.Should().Be(1);
+                snap.OldestReceiptAt.Should().NotBeNull();
+
+                var claimed = await dmlFence.ClaimBatchDueReceiptsAsync(
+                    DateTimeOffset.UtcNow.AddMinutes(-1),
+                    DateTimeOffset.UtcNow,
+                    DateTimeOffset.UtcNow.AddMinutes(1),
+                    10,
+                    excludeIds: null,
+                    default);
+                claimed.Should().ContainSingle().Which.Should().Be("pre-upgrade-claim-1");
+            }
+            finally
+            {
+                try
+                {
+                    await using var conn = new NpgsqlConnection(connStr);
+                    await conn.OpenAsync();
+                    await using var drop = new NpgsqlCommand($"""
+                        REVOKE ALL ON TABLE "Elsa"."tamma_brain_run_claims" FROM "{roleName}";
+                        REVOKE ALL ON SCHEMA "Elsa" FROM "{roleName}";
+                        DROP OWNED BY "{roleName}";
+                        DROP ROLE IF EXISTS "{roleName}";
+                        """, conn);
+                    await drop.ExecuteNonQueryAsync();
+                }
+                catch { }
             }
         });
     }

@@ -7,6 +7,7 @@ using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Enums;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Models;
+using Elsa.Workflows.Runtime;
 using Medallion.Threading;
 using Tamma.ElsaServer.Workflows;
 
@@ -484,44 +485,94 @@ public sealed class DesktopCellRetentionService(
         var effectiveCt = ct;
         try
         {
-            // Root first, then everything below it in id order. Push each claim lease directly in
-            // this method's ExecutionContext (never inside async AcquireAsync) so AsyncLocal flows
-            // into BulkDeleteAsync and its EF Core fencing interceptors.
-            var rootHandle = await AcquireAsync(distributed, local, rootId, effectiveCt, claimFence: claimFence)
+            // Root first, then everything below it in id order: acquire locks BEFORE touching durable
+            // claims so an ineligible run (e.g. newer engine version or unready cell) never bumps
+            // generation or updated_at.
+            var rootHandle = await AcquireAsync(distributed, local, rootId, effectiveCt, claimFence: null)
                 .ConfigureAwait(false);
             held.Push(rootHandle);
-            if (rootHandle.Lease is { } rootLease)
-                claimScopes.Push(WorkflowRunClaimContext.Push(rootLease));
             effectiveCt = rootHandle.Token;
 
             var run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
             var locked = run.Select(i => i.Id).Append(rootId).ToHashSet(StringComparer.Ordinal);
             foreach (var childId in locked.Where(id => id != rootId).Order(StringComparer.Ordinal))
             {
-                var childHandle = await AcquireAsync(distributed, local, childId, effectiveCt, claimFence: claimFence)
+                var childHandle = await AcquireAsync(distributed, local, childId, effectiveCt, claimFence: null)
                     .ConfigureAwait(false);
                 held.Push(childHandle);
-                if (childHandle.Lease is { } childLease)
-                    claimScopes.Push(WorkflowRunClaimContext.Push(childLease));
                 effectiveCt = childHandle.Token;
             }
 
-            // Re-read under every lock and durable claim: nothing in the run can change now.
+            // Re-read under every lock: nothing in the run can change now.
             run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
             // A child started a child of its own before its lock was ours: the next sweep takes the run.
             if (run.Any(i => !locked.Contains(i.Id))) return null;
-            if (!DesktopRunRetention.IsExpired(run, cutoffs)) return 0;
-            // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
+            // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole
+            // without touching its claim row.
             if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
+
+            var readiness = sp.GetService<WorkflowSeedReadiness>();
+            if (readiness is not null && !readiness.IsReady) return null;
+
+            // Eligible: now acquire durable claim generations in root-first id order.
+            var claimOrder = new List<string>(locked.Count) { rootId };
+            claimOrder.AddRange(locked.Where(id => id != rootId).Order(StringComparer.Ordinal));
+            var acquiredLeases = new List<RunClaimLease>();
+            if (claimFence is not null)
+            {
+                foreach (var id in claimOrder)
+                {
+                    var acq = await claimFence.AcquireAsync(id, createIfMissing: false, effectiveCt).ConfigureAwait(false);
+                    if (acq is not null)
+                    {
+                        var lease = new RunClaimLease(
+                            id, acq.Generation, effectiveCt, claimFence,
+                            acq.PreviousClaimedBookmarkId, acq.PreviousClaimedInputJson);
+                        acquiredLeases.Add(lease);
+                        claimScopes.Push(WorkflowRunClaimContext.Push(lease));
+                    }
+                }
+            }
+
+            // Settle any stored receipt on root and every child BEFORE judging expiry or deleting.
+            // A deferred receipt aborts deletion completely; a settled receipt re-evaluates expiry.
+            var rawRuntime = sp.GetService<IWorkflowRuntime>();
+            var innerRuntime = rawRuntime is DistributedLockingWorkflowRuntime wrapped ? wrapped.Inner : rawRuntime;
+            var bookmarkStore = sp.GetService<IBookmarkStore>();
+            var anySettled = false;
+            if (innerRuntime is not null && claimFence is not null)
+            {
+                foreach (var id in run.Select(i => i.Id))
+                {
+                    if (!StoredReceiptSettler.HasPending(id)) continue;
+                    var client = await innerRuntime.CreateClientAsync(id, effectiveCt).ConfigureAwait(false);
+                    var freshState = await client.ExportStateAsync(effectiveCt).ConfigureAwait(false);
+                    if (freshState is null) return null;
+                    if (ElsaBrainCellBridgeService.CheckUnreadablePending(freshState) is not null) return null;
+                    var settled = await StoredReceiptSettler.SettleIfPendingAsync(
+                        client, freshState, bookmarkStore, effectiveCt, pruneOrphans: true).ConfigureAwait(false);
+                    if (settled.Status == StoredReceiptStatus.Deferred) return null;
+                    if (settled.Status == StoredReceiptStatus.Done) anySettled = true;
+                }
+            }
+            if (anySettled)
+            {
+                run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
+                if (run.Any(i => !locked.Contains(i.Id))) return null;
+                if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
+            }
+            if (!DesktopRunRetention.IsExpired(run, cutoffs)) return 0;
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
             var deleted = await manager.BulkDeleteAsync(
                 new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, effectiveCt).ConfigureAwait(false);
-            if (claimFence is InMemoryRunClaimFence)
+            if (claimFence is InMemoryRunClaimFence mem)
             {
-                foreach (var h in held)
-                    if (h.Lease is { } l)
-                        await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
+                foreach (var l in acquiredLeases)
+                {
+                    await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
+                    mem.SyncStateFromStore(l.InstanceId, null);
+                }
             }
             return deleted;
         }

@@ -14,15 +14,33 @@ namespace Tamma.ElsaServer.Scheduling;
 ///
 /// <para>Each timer ticks once, a cleared schedule does not cancel a running task, and a resume
 /// that fails is retried with exponential backoff. Running tasks receive a shutdown token tied to
+/// host shutdown (<see cref="IHostApplicationLifetime.ApplicationStopping"/>) and
 /// <see cref="Dispose"/>. Brain run readiness and eligibility are decided per run inside
 /// <see cref="DistributedLockingWorkflowRuntime"/> so non-Brain scheduled work runs immediately.</para>
 /// </summary>
-public sealed class SingleFireScheduler(
-    IServiceScopeFactory scopes,
-    ICronParser cron,
-    TimeProvider time,
-    ILogger<SingleFireScheduler> logger) : IScheduler, IDisposable
+public sealed class SingleFireScheduler : IScheduler, IDisposable
 {
+    private readonly IServiceScopeFactory scopes;
+    private readonly ICronParser cron;
+    private readonly TimeProvider time;
+    private readonly ILogger<SingleFireScheduler> logger;
+    private readonly CancellationTokenRegistration _stoppingReg;
+
+    public SingleFireScheduler(
+        IServiceScopeFactory scopes,
+        ICronParser cron,
+        TimeProvider time,
+        ILogger<SingleFireScheduler> logger,
+        IHostApplicationLifetime? lifetime = null)
+    {
+        this.scopes = scopes;
+        this.cron = cron;
+        this.time = time;
+        this.logger = logger;
+        _stoppingReg = lifetime is not null
+            ? lifetime.ApplicationStopping.Register(StopAndDrain)
+            : default;
+    }
     /// <summary>A .NET timer cannot wait longer than 49 days, so a long wait is split up.</summary>
     private static readonly TimeSpan LongestTimer = TimeSpan.FromDays(1);
     private static readonly TimeSpan LongestRetryDelay = TimeSpan.FromMinutes(5);
@@ -31,6 +49,7 @@ public sealed class SingleFireScheduler(
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
+    private readonly HashSet<Task> _inflight = new();
     private readonly CancellationTokenSource _shutdown = new();
     private bool _disposed;
 
@@ -94,16 +113,39 @@ public sealed class SingleFireScheduler(
         return ValueTask.CompletedTask;
     }
 
-    public void Dispose()
+    private void StopAndDrain()
     {
+        Task[] running;
         lock (_gate)
         {
-            if (_disposed) return;
             _disposed = true;
             foreach (var name in _jobs.Keys.ToList()) Remove(name);
+            running = _inflight.ToArray();
         }
         try { _shutdown.Cancel(); } catch { }
-        _shutdown.Dispose();
+        if (running.Length > 0)
+        {
+            try { Task.WhenAll(running).Wait(TimeSpan.FromSeconds(5)); }
+            catch { }
+        }
+    }
+
+    public void Dispose()
+    {
+        _stoppingReg.Dispose();
+        bool noInflight;
+        lock (_gate)
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                foreach (var name in _jobs.Keys.ToList()) Remove(name);
+            }
+            noInflight = _inflight.Count == 0;
+        }
+        try { _shutdown.Cancel(); } catch { }
+        if (noInflight)
+            try { _shutdown.Dispose(); } catch { }
     }
 
     /// <summary>Stops the timer. A task that already started runs to its end (linked to host shutdown).</summary>
@@ -143,8 +185,16 @@ public sealed class SingleFireScheduler(
                 Arm(job, at);
                 return;
             }
+            var task = RunAsync(job);
+            if (!task.IsCompleted)
+            {
+                _inflight.Add(task);
+                _ = task.ContinueWith(t =>
+                {
+                    lock (_gate) _inflight.Remove(t);
+                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
         }
-        _ = RunAsync(job);
     }
 
     private async Task RunAsync(Job job)
@@ -239,7 +289,11 @@ public sealed class SingleFireScheduler(
 
 public static class SingleFireSchedulerExtensions
 {
-    /// <summary>Replaces Elsa's scheduler. Call after <c>AddElsa</c>.</summary>
+    /// <summary>Replaces Elsa's scheduler and registers graceful stop on host shutdown. Call after <c>AddElsa</c>.</summary>
     public static IServiceCollection AddSingleFireScheduler(this IServiceCollection services)
-        => services.Replace(ServiceDescriptor.Singleton<IScheduler, SingleFireScheduler>());
+    {
+        services.AddSingleton<SingleFireScheduler>();
+        services.Replace(ServiceDescriptor.Singleton<IScheduler>(sp => sp.GetRequiredService<SingleFireScheduler>()));
+        return services;
+    }
 }

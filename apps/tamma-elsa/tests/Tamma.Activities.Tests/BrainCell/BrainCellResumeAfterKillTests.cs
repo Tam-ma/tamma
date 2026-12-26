@@ -1113,13 +1113,15 @@ public class BrainCellResumeAfterKillTests
             var delayBm = (await bmStore.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = wait.ElsaInstanceId }))
                 .Single(b => b.Name == "Elsa.Delay");
             await bmStore.DeleteAsync(new BookmarkFilter { BookmarkId = delayBm.Id });
-            await sp.GetRequiredService<IScheduler>().ClearScheduleAsync(new[] { delayBm.Id });
+            await sp.GetRequiredService<IScheduler>().ClearScheduleAsync(delayBm.Id);
+            await sp.GetRequiredService<IScheduler>().ClearScheduleAsync(new[] { wait.ElsaInstanceId, delayBm.Id });
 
             (await bmStore.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = wait.ElsaInstanceId }))
                 .Should().NotContain(b => b.Name == "Elsa.Delay");
         }
 
-        // Reconciliation sweep restores the missing Elsa.Delay row and re-arms SingleFireScheduler.
+        // Wait past the 1 s deadline, then run the indexed sweep: fires directly from state without inserting a bookmark row.
+        await Task.Delay(1200);
         var sweep = new BrainCellOverdueTimerService(
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetRequiredService<BrainCellOptions>(),
@@ -1129,10 +1131,10 @@ public class BrainCellResumeAfterKillTests
         {
             OverdueGrace = TimeSpan.Zero,
         };
-        var repaired = await sweep.SweepOnceAsync(default);
-        repaired.Should().Be(1);
+        var fired = await sweep.SweepOnceAsync(default);
+        fired.Should().Be(1);
 
-        // Wait for the repaired timer to fire and expire the question.
+        // The question expires cleanly without ever inserting a bookmark row.
         await ElsaRuntimeHarness.WaitForFinishedAsync(sp, wait.ElsaInstanceId);
         var events = await EventsOfSpAsync(sp, wait.ElsaInstanceId);
         events.Count(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired).Should().Be(1);
@@ -2045,9 +2047,11 @@ public class BrainCellResumeAfterKillTests
             var delayBm = (await bmStore.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = wait.ElsaInstanceId }))
                 .Single(b => b.Name == "Elsa.Delay");
             await bmStore.DeleteAsync(new BookmarkFilter { BookmarkId = delayBm.Id });
-            await sp.GetRequiredService<IScheduler>().ClearScheduleAsync(new[] { delayBm.Id });
+            await sp.GetRequiredService<IScheduler>().ClearScheduleAsync(delayBm.Id);
+            await sp.GetRequiredService<IScheduler>().ClearScheduleAsync(new[] { wait.ElsaInstanceId, delayBm.Id });
         }
 
+        await Task.Delay(1200);
         var sweep = new BrainCellOverdueTimerService(
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetRequiredService<BrainCellOptions>(),
@@ -2056,19 +2060,30 @@ public class BrainCellResumeAfterKillTests
             sp.GetRequiredService<WorkflowSeedReadiness>())
         {
             OverdueGrace = TimeSpan.Zero,
+            BackoffBase = TimeSpan.FromMilliseconds(10),
+            BeforeLockForTesting = _ =>
+            {
+                if (failScheduleOnce)
+                {
+                    failScheduleOnce = false;
+                    throw new IOException("transient failure on first sweep");
+                }
+                return Task.CompletedTask;
+            },
         };
 
-        // First repair attempt fails during ScheduleAtAsync -> rolls back the saved row and reports 0 repaired.
+        // First attempt fails -> backs off without inserting a bookmark row and reports 0 handled.
         failScheduleOnce = true;
         (await sweep.SweepOnceAsync(default)).Should().Be(0);
         using (var scope = sp.CreateScope())
         {
             var bmStore = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
             (await bmStore.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = wait.ElsaInstanceId }))
-                .Should().NotContain(b => b.Name == "Elsa.Delay", "failed schedule must roll back the restored bookmark row");
+                .Should().NotContain(b => b.Name == "Elsa.Delay", "sweep never inserts bookmark rows");
         }
 
-        // Second repair attempt (without restarting the host!) succeeds and the question expires.
+        // After short backoff, the next sweep fires the due deadline directly from state and expires the question.
+        await Task.Delay(50);
         (await sweep.SweepOnceAsync(default)).Should().Be(1);
 
         await ElsaRuntimeHarness.WaitForFinishedAsync(sp, wait.ElsaInstanceId);
@@ -2127,31 +2142,12 @@ public class BrainCellResumeAfterKillTests
                 var delayBm = (await bmStore.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = w.ElsaInstanceId }))
                     .Single(b => b.Name == "Elsa.Delay");
                 await bmStore.DeleteAsync(new BookmarkFilter { BookmarkId = delayBm.Id });
-                await sp.GetRequiredService<IScheduler>().ClearScheduleAsync(new[] { delayBm.Id });
+                await sp.GetRequiredService<IScheduler>().ClearScheduleAsync(delayBm.Id);
+                await sp.GetRequiredService<IScheduler>().ClearScheduleAsync(new[] { w.ElsaInstanceId, delayBm.Id });
             }
         }
 
-        // MaxPerSweep = 1 with moving keyset cursor starting from null: right after sweep 1 repairs run #1,
-        // complete run #1 (declining its gate finishes it!). Offset pagination would shift run #2 from index 1
-        // to 0 and skip it; the moving keyset cursor visits both.
-        var sweepOptions = new BrainCellOptions
-        {
-            Enabled = true, Pool = Pool, CellId = string.Empty,
-            Key = new byte[32], PackVersion = "tamma-elsa@test", EnableFullV3 = true,
-        };
-        var sweep = new BrainCellOverdueTimerService(
-            sp.GetRequiredService<IServiceScopeFactory>(),
-            sweepOptions,
-            sp.GetRequiredService<TimeProvider>(),
-            NullLogger<BrainCellOverdueTimerService>.Instance,
-            sp.GetRequiredService<WorkflowSeedReadiness>())
-        {
-            OverdueGrace = TimeSpan.Zero,
-            MaxPerSweep = 1,
-        };
-
-        (await sweep.SweepOnceAsync(default)).Should().Be(1);
-
+        // Complete run #1 before the sweep runs; run #2's overdue deadline is still picked up by due_at and fired.
         using (var inner = sp.CreateScope())
         {
             var b2 = inner.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
@@ -2168,9 +2164,26 @@ public class BrainCellResumeAfterKillTests
             abort.Ok.Should().BeTrue($"{abort.StatusCode} {abort.Error}");
         }
 
+        await Task.Delay(1200);
+        var sweepOptions = new BrainCellOptions
+        {
+            Enabled = true, Pool = Pool, CellId = string.Empty,
+            Key = new byte[32], PackVersion = "tamma-elsa@test", EnableFullV3 = true,
+        };
+        var sweep = new BrainCellOverdueTimerService(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sweepOptions,
+            sp.GetRequiredService<TimeProvider>(),
+            NullLogger<BrainCellOverdueTimerService>.Instance,
+            sp.GetRequiredService<WorkflowSeedReadiness>())
+        {
+            OverdueGrace = TimeSpan.Zero,
+            BatchSize = 1,
+        };
+
         (await sweep.SweepOnceAsync(default)).Should().Be(1);
 
-        // Second run MUST NOT have been skipped: its repaired timer fires and expires it cleanly.
+        // Second run MUST NOT have been skipped: its overdue deadline fires directly from state and expires it cleanly.
         await ElsaRuntimeHarness.WaitForFinishedAsync(sp, secondWait.ElsaInstanceId);
         var events = await EventsOfSpAsync(sp, secondWait.ElsaInstanceId);
         events.Count(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired).Should().Be(1);
@@ -2400,6 +2413,8 @@ public class BrainCellResumeAfterKillTests
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         customize?.Invoke(services);
+        if (!services.Any(d => d.ServiceType == typeof(IRunClaimFence)))
+            services.AddSingleton<IRunClaimFence>(new InMemoryRunClaimFence());
         var sp = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(sp);
         await SampleFlowCell.SeedAsync(sp);

@@ -3,18 +3,12 @@ using Tamma.ElsaServer.BrainFlows.Store;
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>
-/// Periodically reconciles pending work across cells sharing one pool database:
-/// <list type="bullet">
-///   <item>Pending accepted stored bookmark claims (client steps, questions without deadlines,
-///     and child runs).</item>
-///   <item>Overdue <c>Elsa.Delay</c> waits (retry pauses and person-wait deadlines).</item>
-///   <item>Suspended runs whose <c>Elsa.Delay</c> bookmark row is absent.</item>
-/// </list>
+/// Periodically reconciles unsettled stored receipts and overdue <c>Elsa.Delay</c> deadlines
+/// across cells sharing one pool database via indexed queries on <see cref="IRunClaimFence"/>.
 ///
 /// <para>Waits until the cell passes its readiness check (seeded definitions and active flow set),
-/// runs its first pass right away, then sweeps periodically until shutdown. Each phase uses a
-/// moving ring cursor with a high-water mark, a row cap, and a time budget, with distinct starting
-/// offsets per cell id.</para>
+/// runs the repeatable startup backfill of <c>due_at</c>/<c>accepted_at</c>, runs its first drain
+/// pass right away, and then sweeps periodically until host shutdown.</para>
 /// </summary>
 public sealed class BrainCellOverdueTimerService(
     IServiceScopeFactory scopeFactory,
@@ -22,37 +16,51 @@ public sealed class BrainCellOverdueTimerService(
     TimeProvider time,
     ILogger<BrainCellOverdueTimerService> logger,
     WorkflowSeedReadiness? readiness = null,
-    BrainFlowStoreState? flowState = null) : BackgroundService
+    BrainFlowStoreState? flowState = null,
+    BrainCellTakeoverMetrics? metrics = null) : BackgroundService
 {
-    public static readonly TimeSpan DefaultSweepInterval = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan DefaultSweepInterval = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan DefaultOverdueGrace = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan DefaultLockTimeout = TimeSpan.FromSeconds(1);
-    public static readonly TimeSpan DefaultPhaseTimeBudget = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan DefaultPerRunTimeout = BrainCellTakeover.DefaultPerRunTimeout;
+    public static readonly TimeSpan DefaultBackoffBase = BrainCellTakeover.DefaultBackoffBase;
+    public static readonly TimeSpan DefaultBackoffMax = BrainCellTakeover.DefaultBackoffMax;
     public static readonly TimeSpan ReadyPollInterval = TimeSpan.FromMilliseconds(100);
-    public const int DefaultMaxPerSweep = 200;
+    public const int DefaultBatchSize = BrainCellTakeover.DefaultBatchSize;
+    public const int DefaultMaxConcurrency = BrainCellTakeover.DefaultMaxConcurrency;
 
-    private readonly BrainCellTakeoverCursors _cursors = new(options.CellId);
+    private readonly BrainCellTakeoverMetrics _metrics = metrics ?? new BrainCellTakeoverMetrics();
+    private readonly bool _ownsMetrics = metrics is null;
 
-    /// <summary>Interval between bounded reconciliation sweeps.</summary>
+    /// <summary>Interval between sweeps when the queues are empty.</summary>
     public TimeSpan SweepInterval { get; init; } = DefaultSweepInterval;
 
-    /// <summary>Grace period past due / claim update before a peer reconciles a wait.</summary>
+    /// <summary>Grace period past due / receipt acceptance before a peer reconciles a run.</summary>
     public TimeSpan OverdueGrace { get; init; } = DefaultOverdueGrace;
 
-    /// <summary>Maximum number of runs or timers handled per phase in a single sweep.</summary>
-    public int MaxPerSweep { get; init; } = DefaultMaxPerSweep;
+    /// <summary>Batch size claimed per indexed query.</summary>
+    public int BatchSize { get; init; } = DefaultBatchSize;
 
-    /// <summary>Maximum wall-clock time spent per phase in a single sweep.</summary>
-    public TimeSpan PhaseTimeBudget { get; init; } = DefaultPhaseTimeBudget;
+    /// <summary>Maximum number of runs processed concurrently during a drain.</summary>
+    public int MaxConcurrency { get; init; } = DefaultMaxConcurrency;
 
     /// <summary>Short lock acquisition timeout so busy runs are skipped promptly.</summary>
     public TimeSpan LockTimeout { get; init; } = DefaultLockTimeout;
 
+    /// <summary>Per-run timeout so one slow read/execution never blocks other runs.</summary>
+    public TimeSpan PerRunTimeout { get; init; } = DefaultPerRunTimeout;
+
+    /// <summary>Base exponential backoff for failing or deferred runs.</summary>
+    public TimeSpan BackoffBase { get; init; } = DefaultBackoffBase;
+
+    /// <summary>Maximum backoff between retries of a failing or deferred run.</summary>
+    public TimeSpan BackoffMax { get; init; } = DefaultBackoffMax;
+
+    /// <summary>Metrics instance tracking unsettled receipts, overdue deadlines, and backfill unreadable count.</summary>
+    public BrainCellTakeoverMetrics Metrics => _metrics;
+
     /// <summary>Test seam invoked right before acquiring each candidate's instance lock.</summary>
     internal Func<string, Task>? BeforeLockForTesting { get; set; }
-
-    /// <summary>Exposes cursors for cursor-offset and wrap-around tests.</summary>
-    internal BrainCellTakeoverCursors Cursors => _cursors;
 
     /// <summary>Every enabled Brain cell, in both Desktop and SaaS pools.</summary>
     public static bool AppliesTo(BrainCellOptions options) => options.Enabled;
@@ -61,15 +69,31 @@ public sealed class BrainCellOverdueTimerService(
     {
         if (!AppliesTo(options)) return;
         logger.LogInformation(
-            "Brain cell reconciliation service on: grace={GraceSeconds}s, sweeping every {IntervalSeconds}s (max {MaxPerSweep}/phase).",
-            (int)OverdueGrace.TotalSeconds, (int)SweepInterval.TotalSeconds, MaxPerSweep);
+            "Brain cell reconciliation service on: grace={GraceSeconds}s, interval={IntervalSeconds}s, concurrency={Concurrency}.",
+            (int)OverdueGrace.TotalSeconds, (int)SweepInterval.TotalSeconds, MaxConcurrency);
 
-        // Wait until the cell is ready, then run the first pass immediately.
         while (!DistributedLockingWorkflowRuntime.IsCellReady(options, readiness, flowState))
         {
             if (stoppingToken.IsCancellationRequested) return;
             try { await Task.Delay(ReadyPollInterval, time, stoppingToken).ConfigureAwait(false); }
-            catch (OperationCanceledException) { return; }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+            catch (OperationCanceledException) { }
+        }
+
+        // Repeatable startup backfill of due_at/accepted_at for pre-upgrade runs.
+        try
+        {
+            var filled = await BackfillAsync(stoppingToken).ConfigureAwait(false);
+            if (filled > 0)
+                logger.LogInformation("Brain cell startup deadline backfill recorded {Count} open deadline(s).", filled);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Brain cell startup deadline backfill failed ({ErrorType}); continuing sweeps.", ex.GetType().Name);
         }
 
         using var timer = new PeriodicTimer(SweepInterval, time);
@@ -95,22 +119,35 @@ public sealed class BrainCellOverdueTimerService(
         while (await WaitNextAsync(timer, stoppingToken).ConfigureAwait(false));
     }
 
-    /// <summary>Runs one bounded sweep across all three phases and returns how many items were handled.</summary>
-    public async Task<int> SweepOnceAsync(CancellationToken ct)
+    /// <summary>Runs the repeatable startup backfill and returns how many open deadlines were recorded.</summary>
+    public Task<int> BackfillAsync(CancellationToken ct)
     {
         if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness, flowState))
-            return 0;
-
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var takeover = new BrainCellTakeover(scope.ServiceProvider, logger);
-        return await takeover.SweepOnceAsync(
-            _cursors, OverdueGrace, MaxPerSweep, PhaseTimeBudget, LockTimeout, ct, BeforeLockForTesting)
-            .ConfigureAwait(false);
+            return Task.FromResult(0);
+        return CreateTakeover().BackfillAsync(ct);
     }
+
+    /// <summary>Drains all currently due stored receipts and overdue deadlines and returns how many were handled.</summary>
+    public Task<int> SweepOnceAsync(CancellationToken ct)
+    {
+        if (!AppliesTo(options) || !DistributedLockingWorkflowRuntime.IsCellReady(options, readiness, flowState))
+            return Task.FromResult(0);
+        return CreateTakeover().SweepOnceAsync(
+            OverdueGrace, LockTimeout, PerRunTimeout, BatchSize, MaxConcurrency, BackoffBase, BackoffMax, ct, BeforeLockForTesting);
+    }
+
+    private BrainCellTakeover CreateTakeover()
+        => new(scopeFactory, options, time, _metrics, logger, readiness, flowState);
 
     private static async Task<bool> WaitNextAsync(PeriodicTimer timer, CancellationToken ct)
     {
         try { return await timer.WaitForNextTickAsync(ct).ConfigureAwait(false); }
         catch (OperationCanceledException) { return false; }
+    }
+
+    public override void Dispose()
+    {
+        base.Dispose();
+        if (_ownsMetrics) _metrics.Dispose();
     }
 }

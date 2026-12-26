@@ -234,6 +234,7 @@ builder.Services.AddElsa(elsa =>
 
 // Every pool: Elsa's own scheduler can end the process on an overdue wait and lose the wait.
 Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler(builder.Services);
+Tamma.ElsaServer.BrainCell.DeferredSafeBookmarkResumerExtensions.DecorateBookmarkResumerForBrainCell(builder.Services);
 
 // Story 43-14 (D5) — decorate IWorkflowDispatcher so every dispatched
 // sub-workflow inherits the run correlation (the cycle instance id) from the
@@ -331,10 +332,12 @@ if (Tamma.ElsaServer.BrainCell.DesktopCellRetentionService.AppliesTo(brainCell))
 if (Tamma.ElsaServer.BrainCell.BrainCellParkedRunService.AppliesTo(brainCell))
     builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellParkedRunService>();
 
-// Every pool: periodically reconcile pending claims, overdue delay timers, and suspended waits
-// missing their delay bookmark row.
+// Every pool: periodically reconcile unsettled stored receipts and overdue deadlines via indexed claims queries.
 if (Tamma.ElsaServer.BrainCell.BrainCellOverdueTimerService.AppliesTo(brainCell))
+{
+    builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.BrainCellTakeoverMetrics>();
     builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellOverdueTimerService>();
+}
 
 // SaaS-only autonomous schedulers and watchdogs — gated OFF in Desktop cells.
 if (cellCapabilities.AllowsAdlWatchdog)

@@ -867,6 +867,8 @@ public class BrainCellPostgresTests
         var (sp2, hosted2, _) = await BuildPgHostAsync(connStr, CellPool.Desktop);
         try
         {
+            // Wait past the 1 s deadline so the indexed sweep fires it directly from state.
+            await Task.Delay(1200);
             var sweep = new BrainCellOverdueTimerService(
                 sp2.GetRequiredService<IServiceScopeFactory>(),
                 sp2.GetRequiredService<BrainCellOptions>(),
