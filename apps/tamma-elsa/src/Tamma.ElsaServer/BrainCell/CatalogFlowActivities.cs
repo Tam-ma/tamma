@@ -228,9 +228,10 @@ public class AdvanceCatalogFlow : CodeActivity
         if (!answered && context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty, out var rawLasting))
             lastingErrorReason = DesktopStepMailbox.ExtractString(rawLasting);
         var abortedByPerson = !answered && AutomaticAnswers.ConsumeStepAbortedByPerson(context);
+        var stepReportedDoneCall = !answered && AutomaticAnswers.ConsumeStepReportedDoneCall(context);
         var next = answered
             ? CatalogFlowPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), DesktopAuthors.Of(context))
-            : CatalogFlowPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingErrorReason, abortedByPerson);
+            : CatalogFlowPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingErrorReason, abortedByPerson, stepReportedDoneCall);
 
         NextStateJson.Set(context, CatalogFlowPolicy.Serialize(next));
         // Kept apart from the directive, which a cancel or an expiry replaces.

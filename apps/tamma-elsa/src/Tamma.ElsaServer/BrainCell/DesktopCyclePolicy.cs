@@ -710,10 +710,10 @@ public static class DesktopCyclePolicy
     /// <see cref="WaitForDesktopStepActivity"/> outcome.
     /// </summary>
     public static DesktopCycleState Advance(
-        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false)
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false, bool stepReportedDoneCall = false)
     {
-        if (s.Rework is not { } rework || s.IsTerminal) return AdvanceResult(s, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson);
-        var next = AdvanceResult(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson);
+        if (s.Rework is not { } rework || s.IsTerminal) return AdvanceResult(s, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, stepReportedDoneCall);
+        var next = AdvanceResult(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, stepReportedDoneCall);
         if (!rework.Answered && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
             && outcome is WaitForDesktopStepActivity.OutcomeSucceeded or WaitForDesktopStepActivity.OutcomeNeedsApproval)
             return AskUnchanged(s with { Steps = next.Steps, IssueJson = next.IssueJson }, rework);
@@ -722,7 +722,7 @@ public static class DesktopCyclePolicy
     }
 
     private static DesktopCycleState AdvanceResult(
-        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson, string? lastingErrorReason = null, bool abortedByPerson = false)
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool stepReportedDoneCall = false)
     {
         if (s.IsTerminal) return s;
         if (abortedByPerson)
@@ -992,6 +992,8 @@ public static class DesktopCyclePolicy
             }
 
             default: // NeedsRevision, Failed (and anything unknown, fail-closed)
+                if (stepReportedDoneCall)
+                    return OutOfAttempts(s, next, "step_failed", MaxRetriesFor(s, s.Stage) + 1);
                 return NotDone(s, next,
                     outcome == WaitForDesktopStepActivity.OutcomeFailed ? "step_failed" : "retries_exhausted",
                     acceptGaps: outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision);

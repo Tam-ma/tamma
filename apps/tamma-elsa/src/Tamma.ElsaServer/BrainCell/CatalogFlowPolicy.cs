@@ -1168,10 +1168,10 @@ public static partial class CatalogFlowPolicy
     }
 
     public static CatalogFlowState Advance(
-        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false)
+        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool stepReportedDoneCall = false)
         => abortedByPerson
             ? Settled(AbortCurrentStage(state))
-            : Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson, lastingErrorReason), state.CurrentStage));
+            : Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson, lastingErrorReason, stepReportedDoneCall), state.CurrentStage));
 
     private static CatalogFlowState Budgeted(CatalogFlowState state, CatalogStageSpec? last)
         => state.Spec.UsesRoutes ? RouteBudget(state, last) : WithinBudget(state, last);
@@ -1193,7 +1193,8 @@ public static partial class CatalogFlowPolicy
             : Terminal(state, DesktopDirectiveKinds.Halt, reason, message);
     }
 
-    private static CatalogFlowState ApplyReceipt(CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null)
+    private static CatalogFlowState ApplyReceipt(
+        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool stepReportedDoneCall = false)
     {
         if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
 
@@ -1225,6 +1226,9 @@ public static partial class CatalogFlowPolicy
         var nextSteps = state.Steps + 1;
         // What the stage reported last time no longer holds, whatever this receipt says.
         var progressed = NewAttempt(state, stage.StageId) with { Steps = nextSteps, StagesWithResult = routed ? WithResult(state, stage) : state.StagesWithResult };
+        // If an earlier held attempt of this step already reported a completed action/call, record it before any
+        // further retry can be considered so max_retries can never run the effect twice.
+        if (stepReportedDoneCall) progressed = WithCalled(progressed, stage);
 
         var refused = receipt is not null && UnfinishedKey(outcome, receipt) is CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval;
         if (!refused) progressed = WithCount(WithNewList(progressed, stage), stage, receipt?.Targets);
@@ -1237,7 +1241,7 @@ public static partial class CatalogFlowPolicy
             if (!string.IsNullOrWhiteSpace(lastingErrorReason))
                 return Fail(progressed, stage, lastingErrorReason, $"Stage '{stage.StageId}' failed ({lastingErrorReason}).");
             return FailOrRetry(stage.ForEach is not null ? WithTargets(progressed, stage, items: null) : CallsChange(stage) ? WithCalled(progressed, stage) : progressed,
-                stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.", mayRetry: stage.ForEach is null && !CallsChange(stage));
+                stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.", mayRetry: !stepReportedDoneCall && stage.ForEach is null && !CallsChange(stage));
         }
 
         // The client fills every text before it starts the step, and filling it again gives the same.
@@ -1298,6 +1302,14 @@ public static partial class CatalogFlowPolicy
         {
             return Fail(progressed, stage, "approval_missing",
                 $"Stage '{stage.StageId}' returned while its action still needs approval.", canUndo: false);
+        }
+
+        // Exhausted backoff retries or a Retry-After exceeding the window are final BEFORE retryable
+        // receipt validation (e.g. missing executed_role on a failed receipt cannot bypass via role_mismatch).
+        if (!string.IsNullOrWhiteSpace(lastingErrorReason)
+            && (outcome == WaitForDesktopStepActivity.OutcomeFailed || receipt.Status == ReceiptStatus.Failed))
+        {
+            return Fail(progressed, stage, lastingErrorReason, $"Stage '{stage.StageId}' failed ({lastingErrorReason}).");
         }
 
         // Validate executed_role integrity (CT-2).

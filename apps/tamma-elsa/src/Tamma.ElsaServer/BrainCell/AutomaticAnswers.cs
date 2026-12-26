@@ -152,6 +152,19 @@ public static class AutomaticAnswers
         return string.Equals(DesktopStepMailbox.ExtractString(raw), "true", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Reads once and clears the marker indicating that an earlier (e.g. held <c>account_limit</c>) or current attempt
+    /// of the completing step reported a completed action/call (<c>done</c>), so the policy records that the stage's
+    /// effect may have run and never retries it automatically.
+    /// </summary>
+    public static bool ConsumeStepReportedDoneCall(ActivityExecutionContext context)
+    {
+        if (!context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.StepReportedDoneCallProperty, out var raw))
+            return false;
+        context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepReportedDoneCallProperty);
+        return string.Equals(DesktopStepMailbox.ExtractString(raw), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Builds a concise question when a reading-only step stops retrying temporary errors on a coded flow.</summary>
     public static string FormatLastingErrorQuestion(string stage, string reasonCode) => reasonCode switch
     {

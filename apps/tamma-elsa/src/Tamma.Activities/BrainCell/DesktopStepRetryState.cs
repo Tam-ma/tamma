@@ -32,6 +32,7 @@ public static class DesktopStepRetryState
         DesktopStepMailbox.StepSafeToRepeatProperty,
         DesktopStepMailbox.StepAbortedByPersonProperty,
         DesktopStepMailbox.AbortingCleanupProperty,
+        DesktopStepMailbox.StepReportedDoneCallProperty,
         RetryStageIdProperty,
         RetryCountProperty,
         RetryDeadlineMsProperty,
@@ -79,6 +80,7 @@ public static class DesktopStepRetryState
     {
         var props = context.WorkflowExecutionContext.Properties;
         props.Remove(DesktopStepMailbox.LastingErrorReasonProperty);
+        props.Remove(DesktopStepMailbox.StepReportedDoneCallProperty);
         props.Remove(RetryStageIdProperty);
         props.Remove(RetryCountProperty);
         props.Remove(RetryDeadlineMsProperty);

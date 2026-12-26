@@ -205,8 +205,9 @@ public class DesktopCycleAdvanceActivity : CodeActivity
         var receipt = ReceiptJson.GetOrDefault(context);
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
         var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
+        var stepReportedDoneCall = AutomaticAnswers.ConsumeStepReportedDoneCall(context);
 
-        var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context), lastingError, abortedByPerson);
+        var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context), lastingError, abortedByPerson, stepReportedDoneCall);
         next = next with { ChildDeferrals = DesktopFileIssue.Carry(next.ChildDeferrals, ChildResultsJson.GetOrDefault(context)) };
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Review, current.ReviewLoop, next.ReviewLoop);

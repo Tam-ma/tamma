@@ -123,11 +123,17 @@ public static class StepErrorClassifier
             if (HasCallWithStatus(root, "needs_approval"))
                 return new StepErrorClassification(StepErrorKind.Lasting, ApprovalMissing);
 
-            // account_limit on a failed receipt is always classified as AccountLimit even if earlier calls
-            // in the step reported done; WaitForDesktopStepActivity uses HasDoneCalls to warn the person
-            // and forbid automatic retry.
             var hasDoneCalls = actionOutcome == "done" || HasCallWithStatus(root, "done");
             var reasonCode = ReadString(root, "reason_code");
+
+            // Refusals or failed checks/proofs (including failed calls in calls[]) take precedence over
+            // account_limit and temporary errors so failed checks never trigger an automatic retry.
+            if (HasFailedCheckOrRefusal(root))
+                return new StepErrorClassification(StepErrorKind.Lasting, CheckFailed, HasDoneCalls: hasDoneCalls);
+
+            // account_limit on a failed receipt (with no failed check or refusal) is classified as AccountLimit
+            // even if earlier calls in the step reported done; WaitForDesktopStepActivity uses HasDoneCalls to
+            // warn the person and forbid automatic retry.
             if (status == "failed" && reasonCode == AccountLimit)
                 return new StepErrorClassification(StepErrorKind.AccountLimit, AccountLimit, HasDoneCalls: hasDoneCalls);
 
@@ -143,11 +149,6 @@ public static class StepErrorClassifier
                 return new StepErrorClassification(StepErrorKind.Lasting, StepFailed);
             if (status != "failed")
                 return new StepErrorClassification(StepErrorKind.Lasting, StepFailed);
-
-            // Refusals or failed checks/proofs (including single calls in calls[]) are NEVER temporary,
-            // even if reason_code claims a transient error.
-            if (HasFailedCheckOrRefusal(root))
-                return new StepErrorClassification(StepErrorKind.Lasting, CheckFailed);
 
             if (reasonCode is not null)
             {

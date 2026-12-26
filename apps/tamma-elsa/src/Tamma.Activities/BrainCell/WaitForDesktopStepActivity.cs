@@ -68,6 +68,8 @@ public class WaitForDesktopStepActivity : Activity
     private const string AccountLimitWaitIdProperty = "Tamma:BrainCell:AccountLimitWaitId";
     private const string AccountLimitPersonOnlyProperty = "Tamma:BrainCell:AccountLimitPersonOnly";
     private const string AccountLimitHasDoneCallsProperty = "Tamma:BrainCell:AccountLimitHasDoneCalls";
+    private const string AccountLimitDoneActionKeysProperty = "Tamma:BrainCell:AccountLimitDoneActionKeys";
+    private const string AccountLimitOpenActionKeysProperty = "Tamma:BrainCell:AccountLimitOpenActionKeys";
     private const string AccountLimitStepSafeProperty = "Tamma:BrainCell:AccountLimitStepSafe";
     private const string AccountLimitWaitStartedAtMsProperty = "Tamma:BrainCell:AccountLimitWaitStartedAtMs";
     private const string WaitPurposeProperty = "Tamma:BrainCell:WaitPurpose";
@@ -178,6 +180,8 @@ public class WaitForDesktopStepActivity : Activity
         context.SetProperty(AccountLimitWaitIdProperty, string.Empty);
         context.SetProperty(AccountLimitPersonOnlyProperty, string.Empty);
         context.SetProperty(AccountLimitHasDoneCallsProperty, string.Empty);
+        context.SetProperty(AccountLimitDoneActionKeysProperty, string.Empty);
+        context.SetProperty(AccountLimitOpenActionKeysProperty, string.Empty);
         context.SetProperty(AccountLimitStepSafeProperty, string.Empty);
         context.SetProperty(
             RequiredFlagsProperty,
@@ -229,18 +233,33 @@ public class WaitForDesktopStepActivity : Activity
         var inAbortCleanup = context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.AbortingCleanupProperty, out var rawCleanup)
             && string.Equals(DesktopStepMailbox.ExtractString(rawCleanup), "true", StringComparison.OrdinalIgnoreCase);
         var classification = tempRetryOn ? ReadClassification(context, receipt) : null;
-        if (tempRetryOn && !inAbortCleanup && outcome != OutcomeSucceeded && classification?.Kind == StepErrorKind.AccountLimit)
+        if (tempRetryOn && outcome != OutcomeSucceeded && classification?.Kind == StepErrorKind.AccountLimit)
         {
-            SuspendForAccountLimit(context, stage, receipt, outcome, classification.HasDoneCalls);
+            if (!inAbortCleanup)
+            {
+                SuspendForAccountLimit(context, stage, receipt, outcome, classification.HasDoneCalls);
+                return;
+            }
+
+            // Already in abort cleanup after a person stop: fail directly as a person-aborted step so the flow
+            // advances straight through its abort/cleanup chain without retrying or opening another question.
+            DesktopStepRetryState.ClearStepRetryCounters(context.WorkflowExecutionContext.Properties);
+            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty);
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.StepAbortedByPersonProperty] = "true";
+            await CompleteStepAsync(context, stage, receipt, OutcomeFailed);
             return;
         }
 
-        // Once a step reports success or an action as done, never retry or hand it out again.
+        // Once any attempt of a step reports success or an action as done, never retry or hand it out again.
         // Preserve AbortingCleanupProperty so a subsequent finally stage after a succeeding undo stage still skips account_limit waits.
-        if (outcome == OutcomeSucceeded || classification?.HasDoneCalls == true || SafeStepRetryPolicy.HasReportedDone(receipt))
+        var priorDone = string.Equals(context.GetProperty<string>(AccountLimitHasDoneCallsProperty), "true", StringComparison.Ordinal);
+        var reportedDone = priorDone || classification?.HasDoneCalls == true || SafeStepRetryPolicy.HasReportedDone(receipt);
+        if (outcome == OutcomeSucceeded || reportedDone)
         {
             DesktopStepRetryState.ClearStepRetryCounters(context.WorkflowExecutionContext.Properties);
             context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty);
+            if (reportedDone)
+                context.WorkflowExecutionContext.Properties[DesktopStepMailbox.StepReportedDoneCallProperty] = "true";
             await CompleteStepAsync(context, stage, receipt, outcome);
             return;
         }
@@ -305,9 +324,10 @@ public class WaitForDesktopStepActivity : Activity
         context.SetProperty(AccountLimitHasDoneCallsProperty, everDone ? "true" : "false");
         context.SetProperty(AccountLimitStepSafeProperty, stepSafe ? "true" : "false");
 
-        // Record any action_outcome on the held receipt ONCE right now so cancel/DoneActionsAsync sees completed actions
-        // (including on subtasks); OnAccountLimitResponseAsync does not record it again on stop.
-        RecordActionOutcome(context, stage, receiptJson, outcome);
+        // Record confirmed done actions (top-level action_outcome and per-call calls[].status == "done")
+        // and still-open actions separately across attempts so cancel/DoneActionsAsync and OpenActionsAsync
+        // never lose either; OnAccountLimitResponseAsync does not record them again on stop.
+        RecordActionEvidence(context, stage, receiptJson, outcome, trackOpen: true);
 
         OpenAccountLimitWait(context, stage, waitId, everDone, stepSafe, personOnly, handedOver: false, appendEvent: true);
         _logger?.LogInformation(
@@ -354,14 +374,15 @@ public class WaitForDesktopStepActivity : Activity
                 ? $"All usable accounts for the {stage} step hit their account limit, and the last action may already have happened. Check its state, restore or add an account, and choose whether to retry or stop."
                 : $"All usable accounts for the {stage} step hit their account limit. Restore or add an account and retry, or stop?";
 
-        var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
+        var openActions = ParseCsvList(context.GetProperty<string>(AccountLimitOpenActionKeysProperty));
         WriteDirective(context, new DesktopStepDirective
         {
             Kind = DesktopDirectiveKinds.AwaitHuman,
             StageId = stage,
             BookmarkId = bookmark.Id,
-            // Kept while unconfirmed (not done) so cancel/OpenActionsAsync still knows which action may have run.
-            StepJson = hasDoneCalls ? null : stepJson,
+            // Confirmed done actions are in the event ledger; only still-open unconfirmed actions stay here for cancel/OpenActionsAsync.
+            StepJson = null,
+            OpenActions = openActions.Count > 0 ? openActions : null,
             WaitId = waitId,
             WaitKind = "escalation",
             WaitReasonCode = StepErrorClassifier.AccountLimit,
@@ -440,12 +461,22 @@ public class WaitForDesktopStepActivity : Activity
                 BookmarkName = StepBookmarkName,
                 Callback = OnReceiptAsync,
             });
+            var confirmedDone = ParseCsvSet(context.GetProperty<string>(AccountLimitDoneActionKeysProperty));
+            IReadOnlyList<string>? openOnRetry = null;
+            if (confirmedDone.Count > 0)
+            {
+                openOnRetry = ActionKeysOf(stepJson)
+                    .Where(k => !confirmedDone.Contains(k))
+                    .OrderBy(k => k, StringComparer.Ordinal)
+                    .ToList();
+            }
             WriteDirective(context, new DesktopStepDirective
             {
                 Kind = DesktopDirectiveKinds.Execute,
                 StageId = stage,
                 BookmarkId = bookmark.Id,
                 StepJson = stepJson,
+                OpenActions = openOnRetry,
                 SentAtMs = nowMs,
             });
             StartWait(context, stage, "step", null);
@@ -482,31 +513,165 @@ public class WaitForDesktopStepActivity : Activity
 
         EndWait(context, stage, outcome);
         if (recordActionOutcome)
-            RecordActionOutcome(context, stage, receipt, outcome);
+            RecordActionEvidence(context, stage, receipt, outcome, trackOpen: false);
 
         _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
         await context.CompleteActivityWithOutcomesAsync(outcome);
     }
 
-    private void RecordActionOutcome(ActivityExecutionContext context, string stage, string? receipt, string outcome)
+    private void RecordActionEvidence(ActivityExecutionContext context, string stage, string? receipt, string outcome, bool trackOpen)
     {
-        var (actionKey, actionOutcome) = ExtractActionFields(receipt, outcome);
-        if (actionKey is not null || actionOutcome is not null)
+        var own = (context.GetProperty<string>(ActionKeysProperty) ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var confirmedDone = ParseCsvSet(context.GetProperty<string>(AccountLimitDoneActionKeysProperty));
+        var openKeys = ParseCsvSet(context.GetProperty<string>(AccountLimitOpenActionKeysProperty));
+
+        var (rawActionKey, actionOutcome) = ExtractActionFields(receipt, outcome);
+        string? actionKey = null;
+        if (rawActionKey is not null || actionOutcome is not null)
         {
             // What the step asked for goes on record, not what the client calls it. With several actions the client says which one.
-            var own = (context.GetProperty<string>(ActionKeysProperty) ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries);
-            actionKey = own.Length == 1 ? own[0] : own.FirstOrDefault(k => k == actionKey);
+            actionKey = own.Length == 1 ? own[0] : own.FirstOrDefault(k => k == rawActionKey);
         }
         if (actionKey is not null || actionOutcome is not null)
         {
-            DesktopEventLedger.Append(
-                context,
-                DesktopRunEventKinds.ActionOutcome,
-                stageId: stage,
-                actionKey: actionKey,
-                actionOutcome: actionOutcome,
-                reasonCode: actionOutcome == DesktopActionOutcomes.NothingToDo && context.GetProperty<string>(TakesNothingToDoProperty) == "true" ? DesktopActionOutcomes.ReasonNothingToCommit : null);
+            var isDoneOutcome = string.Equals(actionOutcome, "done", StringComparison.Ordinal);
+            if (!isDoneOutcome || actionKey is null || confirmedDone.Add(actionKey))
+            {
+                DesktopEventLedger.Append(
+                    context,
+                    DesktopRunEventKinds.ActionOutcome,
+                    stageId: stage,
+                    actionKey: actionKey,
+                    actionOutcome: actionOutcome,
+                    reasonCode: actionOutcome == DesktopActionOutcomes.NothingToDo && context.GetProperty<string>(TakesNothingToDoProperty) == "true" ? DesktopActionOutcomes.ReasonNothingToCommit : null);
+            }
+            if (isDoneOutcome && actionKey is not null)
+                openKeys.Remove(actionKey);
         }
+
+        // Per-call evidence in calls[] (e.g. after-calls push + open_pull_request): record confirmed done calls
+        // once each and track still-open calls separately across attempts.
+        var sawCallsArray = false;
+        var mappedCallKeys = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(receipt))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(receipt);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object
+                    && doc.RootElement.TryGetProperty("calls", out var callsEl)
+                    && callsEl.ValueKind == JsonValueKind.Array)
+                {
+                    sawCallsArray = true;
+                    var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
+                    var callMap = AfterCallActionKeysOf(stepJson);
+                    foreach (var v in callMap.Values) mappedCallKeys.Add(v);
+
+                    foreach (var call in callsEl.EnumerateArray())
+                    {
+                        if (call.ValueKind != JsonValueKind.Object) continue;
+                        var id = call.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
+                        var status = call.TryGetProperty("status", out var stEl) && stEl.ValueKind == JsonValueKind.String ? stEl.GetString()?.Trim().ToLowerInvariant() : null;
+                        if (string.IsNullOrEmpty(id) || !callMap.TryGetValue(id, out var callKey)) continue;
+
+                        if (string.Equals(status, "done", StringComparison.Ordinal))
+                        {
+                            if (confirmedDone.Add(callKey))
+                            {
+                                DesktopEventLedger.Append(
+                                    context,
+                                    DesktopRunEventKinds.ActionOutcome,
+                                    stageId: stage,
+                                    actionKey: callKey,
+                                    actionOutcome: "done");
+                            }
+                            openKeys.Remove(callKey);
+                        }
+                        else if (trackOpen && !string.Equals(status, "skipped", StringComparison.Ordinal))
+                        {
+                            if (!confirmedDone.Contains(callKey))
+                                openKeys.Add(callKey);
+                        }
+                    }
+                }
+            }
+            catch (JsonException) { }
+        }
+
+        if (trackOpen)
+        {
+            // Any declared action key not covered by calls[] (or when calls[] is absent) remains open unless confirmed done.
+            foreach (var k in own)
+            {
+                if (confirmedDone.Contains(k)) continue;
+                if (!sawCallsArray || !mappedCallKeys.Contains(k))
+                    openKeys.Add(k);
+            }
+        }
+
+        openKeys.ExceptWith(confirmedDone);
+        context.SetProperty(AccountLimitDoneActionKeysProperty, string.Join(",", confirmedDone.OrderBy(k => k, StringComparer.Ordinal)));
+        context.SetProperty(AccountLimitOpenActionKeysProperty, string.Join(",", openKeys.OrderBy(k => k, StringComparer.Ordinal)));
+    }
+
+    private static HashSet<string> ParseCsvSet(string? csv)
+        => string.IsNullOrWhiteSpace(csv)
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : new HashSet<string>(csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.Ordinal);
+
+    private static List<string> ParseCsvList(string? csv)
+        => string.IsNullOrWhiteSpace(csv)
+            ? new List<string>()
+            : csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+
+    private static IReadOnlyDictionary<string, string> AfterCallActionKeysOf(string? stepJson)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(stepJson)) return result;
+        try
+        {
+            using var doc = JsonDocument.Parse(stepJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("exact_calls", out var calls)
+                || calls.ValueKind != JsonValueKind.Array)
+                return result;
+
+            var list = calls.EnumerateArray().ToList();
+            var total = list.Count;
+            if (total == 0) return result;
+
+            var count = total;
+            var offset = 0;
+            if (root.TryGetProperty("after_calls", out var ac) && ac.ValueKind == JsonValueKind.Number && ac.TryGetInt32(out var afterCount)
+                && afterCount > 0 && afterCount <= total)
+            {
+                count = afterCount;
+                offset = total - afterCount;
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                var key = ActionKeyOfCall(list[offset + i]);
+                if (!string.IsNullOrWhiteSpace(key))
+                    result[$"call-{i}"] = key;
+            }
+        }
+        catch (JsonException) { }
+        return result;
+    }
+
+    private static string? ActionKeyOfCall(JsonElement call)
+    {
+        if (call.ValueKind != JsonValueKind.Object) return null;
+        if ((call.TryGetProperty("action_key", out var key) || call.TryGetProperty("action", out key))
+            && key.ValueKind == JsonValueKind.String)
+            return key.GetString();
+        if (call.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String
+            && type.GetString() == "file_issue")
+            return "file_issue";
+        return null;
     }
 
     /// <summary>

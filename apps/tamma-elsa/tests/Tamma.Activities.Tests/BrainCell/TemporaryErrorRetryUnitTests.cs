@@ -111,6 +111,28 @@ public class TemporaryErrorRetryUnitTests
         StepErrorClassifier.Classify(receipt).Kind.Should().Be(StepErrorKind.Lasting);
     }
 
+    [TestCase("""{"status":"failed","reason_code":"account_limit","tests_passed":false}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","review_approved":false}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","lint_passed":false}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","refusal":{"code":"cannot_comply"}}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","calls":[{"id":"call-0","status":"failed"}]}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","coding":{"tests_failed":1}}""")]
+    [TestCase("""{"status":"failed","reason_code":"account_limit","review_issues":[{"id":"r1","severity":"major"}]}""")]
+    public void Failed_checks_or_refusals_with_account_limit_are_lasting_not_account_limit(string receipt)
+    {
+        var cls = StepErrorClassifier.Classify(receipt);
+        cls.Kind.Should().Be(StepErrorKind.Lasting);
+        cls.ReasonCode.Should().Be(StepErrorClassifier.CheckFailed);
+    }
+
+    [Test]
+    public void Account_limit_with_done_call_and_no_failed_check_stays_account_limit_with_done_flag()
+    {
+        var cls = StepErrorClassifier.Classify("""{"status":"failed","reason_code":"account_limit","calls":[{"id":"call-0","status":"done"}]}""");
+        cls.Kind.Should().Be(StepErrorKind.AccountLimit);
+        cls.HasDoneCalls.Should().BeTrue();
+    }
+
     [TestCase("""{"status":"succeeded"}""")]
     [TestCase("""{"status":"failed","action_outcome":"done","reason_code":"network"}""")]
     [TestCase("""{"status":"failed","calls":[{"id":"call-0","status":"done"}],"reason_code":"timeout"}""")]
@@ -556,5 +578,11 @@ public class TemporaryErrorRetryUnitTests
         ev.Kind.Should().Be(DesktopRunEventKinds.RetryScheduled);
         ev.StageId.Should().Be("scan");
         ev.ReasonCode.Should().Be("rate_limit");
+
+        // Round-9 Point 6: contract doc accuracy assertions
+        md.Should().Contain("`answered_by`");
+        md.Should().Contain("/v1/workflows/open/cancel");
+        md.Should().NotContain("and `/start` replay (including for subtasks)",
+            "public /start replays the original StartRunResponse rather than returning the current account_limit wait");
     }
 }

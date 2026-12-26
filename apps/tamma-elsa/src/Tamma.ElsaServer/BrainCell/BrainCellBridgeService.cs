@@ -2163,7 +2163,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         IEnumerable<string> open = Array.Empty<string>();
         // A step this engine cannot read does not stop the run from being ended.
-        try { if (DirectiveOf(state) is { Kind: DesktopDirectiveKinds.Execute or DesktopDirectiveKinds.AwaitHuman, StepJson: { } step }) open = WaitForDesktopStepActivity.ActionKeysOf(step); }
+        try
+        {
+            var directive = DirectiveOf(state);
+            if (directive?.OpenActions is { } explicitOpen)
+                open = explicitOpen;
+            else if (directive is { Kind: DesktopDirectiveKinds.Execute or DesktopDirectiveKinds.AwaitHuman, StepJson: { } step })
+                open = WaitForDesktopStepActivity.ActionKeysOf(step);
+        }
         catch (JsonException) { }
         // Not of one that was ended before, on its own: the run went on after that, and may have done the action since.
         var below = (await ChildrenOfAsync(new[] { state.Id }, ct).ConfigureAwait(false))
