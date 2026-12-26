@@ -148,8 +148,12 @@ public class DesktopTriageApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopTriagePolicy.Deserialize(TriageStateJson.Get(context));
-        var next = DesktopTriagePolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), DesktopAuthors.Of(context));
+        var timedOut = TimedOut.GetOrDefault(context);
+        var by = DesktopAuthors.Of(context);
+        var next = DesktopTriagePolicy.ApplyHumanResponse(current, timedOut, Choice.GetOrDefault(context), by);
+        AutomaticAnswers.RecordHumanAnswerForTempRetry(
+            context, current.Stage, current.PendingWait?.OriginalReasonCode, timedOut, by,
+            resolvedToWork: !next.IsTerminal && next.PendingWait is null);
         NextTriageStateJson.Set(context, DesktopTriagePolicy.Serialize(next));
         DesktopTriageAdvanceActivity.StageChanged(context, current.Stage, next);
     }

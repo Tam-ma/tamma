@@ -26,8 +26,6 @@ public static class DesktopStepRetryState
     public const string WaitAutomaticRoundProperty = "Tamma:BrainCell:WaitAutomaticRound";
     public const string WaitPersonOnlyProperty = "Tamma:BrainCell:WaitPersonOnly";
     public const string WaitHandedOverProperty = "Tamma:BrainCell:WaitHandedOver";
-    /// <summary>Real underlying cause of the open wait (stored separately from the displayed reason_code, e.g. when a catalog ask overrides reason or a coded flow displays same_result_after_answer).</summary>
-    public const string WaitRealCauseProperty = "Tamma:BrainCell:WaitRealCause";
 
     /// <summary>All workflow-level retry, backoff, and counter markers.</summary>
     public static readonly IReadOnlyList<string> WorkflowPropertyKeys = new[]
@@ -48,7 +46,6 @@ public static class DesktopStepRetryState
         WaitAutomaticRoundProperty,
         WaitPersonOnlyProperty,
         WaitHandedOverProperty,
-        WaitRealCauseProperty,
     };
 
     /// <summary>Clears only the per-step retry counters/deadlines/receipt markers, keeping <see cref="DesktopStepMailbox.LastingErrorReasonProperty"/> intact for the Advance activity.</summary>
@@ -153,15 +150,6 @@ public static class DesktopStepRetryState
     /// <summary>Resets the per-step automatic retry budget (called only on a person's answer or a succeeded step).</summary>
     public static void ClearTempRetryAutoRound(IDictionary<string, object> properties)
         => properties.Remove(RetryAutoRoundStageProperty);
-
-    /// <summary>Records or clears the real underlying cause of the open wait separately from the displayed <c>reason_code</c>.</summary>
-    public static void SetWaitRealCause(ActivityExecutionContext context, string? cause)
-    {
-        if (!string.IsNullOrWhiteSpace(cause))
-            context.WorkflowExecutionContext.Properties[WaitRealCauseProperty] = cause;
-        else
-            context.WorkflowExecutionContext.Properties.Remove(WaitRealCauseProperty);
-    }
 
     /// <summary>True for real wait causes that share the single automatic retry budget per unresolved reading step (never ordinary <c>same_result_after_answer</c>).</summary>
     public static bool IsTempRetryWaitReason(string? reasonCode)

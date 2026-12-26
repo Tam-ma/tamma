@@ -191,9 +191,14 @@ public class DesktopCodingApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopRefusalEvents.WithClientSupport(context, DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context)));
+        var timedOut = TimedOut.GetOrDefault(context);
+        var by = DesktopAuthors.Of(context);
         var next = DesktopCodingPolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context), DesktopAuthors.Of(context),
+            current, timedOut, Choice.GetOrDefault(context), Answer.GetOrDefault(context), by,
             keepCounters: AutomaticAnswers.KeepsCounters(context));
+        AutomaticAnswers.RecordHumanAnswerForTempRetry(
+            context, current.Stage, current.PendingWait?.OriginalReasonCode, timedOut, by,
+            resolvedToWork: !next.IsTerminal && next.PendingWait is null);
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopRefusalEvents.Record(context, next.RefusalEvents);
         DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);

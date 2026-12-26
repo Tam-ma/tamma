@@ -273,7 +273,11 @@ public class DesktopCycleApplyHumanResponseActivity : CodeActivity
         var choice = Choice.GetOrDefault(context);
         var answer = Answer.GetOrDefault(context);
 
-        var next = DesktopCyclePolicy.ApplyHumanResponse(current, timedOut, choice, answer, DesktopAuthors.Of(context));
+        var by = DesktopAuthors.Of(context);
+        var next = DesktopCyclePolicy.ApplyHumanResponse(current, timedOut, choice, answer, by);
+        AutomaticAnswers.RecordHumanAnswerForTempRetry(
+            context, current.Stage, current.PendingWait?.OriginalReasonCode, timedOut, by,
+            resolvedToWork: !next.IsTerminal && next.PendingWait is null);
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopCyclePolicy.RootWorkflowId, current.Settle, next.Settle);
         DesktopFileIssue.Record(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.FileIssue, current.Filing, next.Filing);

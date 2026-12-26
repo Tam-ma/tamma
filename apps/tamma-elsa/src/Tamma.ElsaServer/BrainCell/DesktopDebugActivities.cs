@@ -175,9 +175,14 @@ public class DesktopDebugApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
+        var timedOut = TimedOut.GetOrDefault(context);
+        var by = DesktopAuthors.Of(context);
         var next = DesktopDebugPolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context), DesktopAuthors.Of(context),
+            current, timedOut, Choice.GetOrDefault(context), Answer.GetOrDefault(context), by,
             keepCounters: AutomaticAnswers.KeepsCounters(context));
+        AutomaticAnswers.RecordHumanAnswerForTempRetry(
+            context, current.Stage, current.PendingWait?.OriginalReasonCode, timedOut, by,
+            resolvedToWork: !next.IsTerminal && next.PendingWait is null);
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
         DesktopFileIssue.Record(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.FileIssue, current.Filing, next.Filing);

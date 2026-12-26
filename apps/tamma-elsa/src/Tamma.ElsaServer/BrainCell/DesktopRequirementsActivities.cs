@@ -165,8 +165,12 @@ public class DesktopRequirementsApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopRequirementsPolicy.Deserialize(RequirementsStateJson.Get(context));
-        var next = DesktopRequirementsPolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), DesktopAuthors.Of(context));
+        var timedOut = TimedOut.GetOrDefault(context);
+        var by = DesktopAuthors.Of(context);
+        var next = DesktopRequirementsPolicy.ApplyHumanResponse(current, timedOut, Choice.GetOrDefault(context), by);
+        AutomaticAnswers.RecordHumanAnswerForTempRetry(
+            context, current.Stage, current.PendingWait?.OriginalReasonCode, timedOut, by,
+            resolvedToWork: !next.IsTerminal && next.PendingWait is null);
         NextRequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(next));
         DesktopRequirementsAdvanceActivity.StageChanged(context, current.Stage, next);
     }

@@ -153,7 +153,6 @@ public class PrepareCatalogStep : Activity
 
         var open = CatalogFlowPolicy.PendingApprovalOf(state);
         WaitPurposes.SetOnWait(context, open?.Purpose);
-        DesktopStepRetryState.SetWaitRealCause(context, open is null ? null : (open.CauseReasonCode ?? open.ReasonCode));
         if (open is { } wait)
         {
             StepJson.Set(context, (string?)null);
@@ -235,9 +234,15 @@ public class AdvanceCatalogFlow : CodeActivity
             lastingErrorReason = DesktopStepMailbox.ExtractString(rawLasting);
         var abortedByPerson = !answered && AutomaticAnswers.ConsumeStepAbortedByPerson(context);
         var retryAutoRoundUsed = !answered && DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.CurrentStage?.StageId);
+        var timedOut = TimedOut.GetOrDefault(context);
+        var author = DesktopAuthors.Of(context);
         var next = answered
-            ? CatalogFlowPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), DesktopAuthors.Of(context))
+            ? CatalogFlowPolicy.ApplyHumanResponse(current, timedOut, Choice.GetOrDefault(context), author)
             : CatalogFlowPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
+        if (answered)
+            AutomaticAnswers.RecordHumanAnswerForTempRetry(
+                context, current.CurrentStageId, current.PendingAsk?.CauseReasonCode, timedOut, author,
+                resolvedToWork: !next.IsTerminal && next.PendingAsk is null);
 
         NextStateJson.Set(context, CatalogFlowPolicy.Serialize(next));
         // Kept apart from the directive, which a cancel or an expiry replaces.

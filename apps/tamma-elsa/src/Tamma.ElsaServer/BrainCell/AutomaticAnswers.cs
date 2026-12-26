@@ -125,7 +125,28 @@ public static class AutomaticAnswers
         else context.WorkflowExecutionContext.Properties.Remove(PersonOnlyProperty);
         if (wait?.HandedOver == true) context.WorkflowExecutionContext.Properties[HandedOverProperty] = "true";
         else context.WorkflowExecutionContext.Properties.Remove(HandedOverProperty);
-        DesktopStepRetryState.SetWaitRealCause(context, wait?.OriginalReasonCode ?? wait?.ReasonCode);
+    }
+
+    /// <summary>
+    /// Updates the per-step temporary-retry automatic-round marker after a policy resolves a human wait:
+    /// a person's answer clears it; an automatic answer that resolved to non-terminal work (not a handover
+    /// or stop, regardless of the choice id) spends it ONLY when the wait's real underlying cause was a
+    /// temporary-retry error (<see cref="DesktopStepRetryState.IsTempRetryWaitReason"/>).
+    /// </summary>
+    public static void RecordHumanAnswerForTempRetry(
+        ActivityExecutionContext context,
+        string stageId,
+        string? realCause,
+        bool timedOut,
+        string by,
+        bool resolvedToWork)
+    {
+        if (timedOut) return;
+        var props = context.WorkflowExecutionContext.Properties;
+        if (by == DesktopLoopSettle.ByPerson)
+            DesktopStepRetryState.ClearTempRetryAutoRound(props);
+        else if (resolvedToWork && DesktopStepRetryState.IsTempRetryWaitReason(realCause))
+            DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, stageId);
     }
 
     /// <summary>True when the answer that resumed the run is not the person's and its client declared <c>marked_answers</c>. An older client's answers count as before.</summary>

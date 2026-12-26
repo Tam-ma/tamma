@@ -449,8 +449,7 @@ public sealed record CatalogApprovalWait(
     string ReasonCode = "human_approval_required",
     string Answers = CatalogAnswerRules.PersonOnly,
     HashBinding? Binds = null,
-    CatalogWaitText? Text = null,
-    string? CauseReasonCode = null);
+    CatalogWaitText? Text = null);
 
 /// <summary>Whose answer a wait takes. Saved with the wait, so nothing has to guess it from the choices.</summary>
 public static class CatalogAnswerRules

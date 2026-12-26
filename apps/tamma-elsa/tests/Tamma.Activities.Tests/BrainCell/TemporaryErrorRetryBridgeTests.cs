@@ -2449,4 +2449,213 @@ public class TemporaryErrorRetryBridgeTests
         acctWait.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue(
             "ordinary same_result_after_answer automatic round must not consume the temporary-retry/account_limit automatic round");
     }
+
+    // ── Round-12 Point 1: Catalog choice named "escalate" mapped to "retry" still spends the 1 automatic retry ─
+
+    [Test]
+    public async Task Catalog_choice_named_escalate_mapped_to_retry_still_spends_the_single_auto_retry()
+    {
+        var flow = CatalogFlow("sample-r12-escalate-retry", """
+        {
+          "retry_backoff_seconds": [1],
+          "retry_time_limit_seconds": 60,
+          "stages": [
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
+              "routes": {
+                "pass": "complete",
+                "failed": { "ask": { "answers": "orchestrator", "timeout": "none", "choices": { "escalate": "retry", "abort": "escalate" } } }
+              }
+            }
+          ]
+        }
+        """);
+
+        var disk = new OverdueWaitRestartTests.Stores();
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
+
+        var start = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-r12-p1", Caller = Caller, WorkflowId = "sample-r12-escalate-retry",
+            Issue = new IssueContext { Title = "EscalateRetry" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r12-p1"), Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        var w1Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r12-p1", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "rate_limit", RetryAfterMs = 999_999_999, ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var w1 = w1Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w1.Options.Single(o => o.Id == "escalate").Orchestrator.Should().BeTrue();
+
+        var retried = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r12-p1", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = w1Res.BookmarkToken, WaitId = w1.WaitId,
+            Choice = "escalate", AnsweredBy = AnsweredBy.Auto, Capabilities = RetryCaps,
+        }, default))).Value!;
+        retried.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+
+        // Subsequent account_limit MUST be person-only because the resolved route of "escalate" retried the step.
+        var w2Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r12-p1", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = retried.BookmarkToken, StepSeq = 2, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var w2 = w2Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w2.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
+        w2.Options.Should().OnlyContain(o => !o.Orchestrator,
+            "an automatic choice whose resolved route retries the step must spend the 1 automatic retry even when named 'escalate'");
+
+        var autoRefused = await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r12-p1", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = w2Res.BookmarkToken, WaitId = w2.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.Auto, Capabilities = RetryCaps,
+        }, default));
+        (autoRefused.Ok, autoRefused.StatusCode, autoRefused.Error).Should().Be((false, 400, "approval_requires_user"));
+    }
+
+    // ── Round-12 Point 2: Catalog succeeded step asking with own reason "temporary_error" has no real cause ─
+
+    [Test]
+    public async Task Catalog_succeeded_step_asking_with_own_temporary_error_reason_does_not_spend_auto_retry()
+    {
+        var flow = CatalogFlow("sample-r12-pass-own-temp", """
+        {
+          "stages": [
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
+              "routes": {
+                "pass": { "ask": { "reason": "temporary_error", "answers": "orchestrator", "timeout": "none", "choices": { "retry": "retry", "abort": "escalate" } } },
+                "failed": "escalate"
+              }
+            }
+          ]
+        }
+        """);
+
+        var disk = new OverdueWaitRestartTests.Stores();
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
+
+        var start = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-r12-p2", Caller = Caller, WorkflowId = "sample-r12-pass-own-temp",
+            Issue = new IssueContext { Title = "PassOwnTemp" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r12-p2"), Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        // Succeeded step asks with flow's own display reason "temporary_error" (no underlying failure cause).
+        var w1Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r12-p2", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var w1 = w1Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w1.ReasonCode.Should().Be("temporary_error");
+        w1.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue();
+
+        var retried = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r12-p2", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = w1Res.BookmarkToken, WaitId = w1.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.Auto, Capabilities = RetryCaps,
+        }, default))).Value!;
+        retried.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+
+        // Now hit account_limit -> MUST STILL offer its 1 automatic retry because w1 had no real retry failure cause!
+        var w2Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r12-p2", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = retried.BookmarkToken, StepSeq = 2, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var w2 = w2Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w2.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
+        w2.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue(
+            "a succeeded step whose flow asks with its own reason 'temporary_error' has no failure cause and must not spend the automatic retry");
+    }
+
+    // ── Round-12 Cleanup network failure: reading undo/finally never pauses on temporary network failure ─
+
+    [Test]
+    public async Task Reading_cleanup_stage_on_temporary_network_failure_never_pauses_and_takes_todays_path()
+    {
+        var flow = CatalogFlow("sample-r12-cleanup-net", """
+        {
+          "retry_backoff_seconds": [10],
+          "retry_time_limit_seconds": 60,
+          "stages": [
+            { "stage_id": "work", "title": "Work", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
+              "routes": { "pass": "complete", "failed": { "goto": "undo_read" } }
+            },
+            { "stage_id": "undo_read", "title": "Undo Read", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "only_on_fail": true, "max_retries": 0
+            },
+            { "stage_id": "finally_read", "title": "Finally Read", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "finally": true, "max_retries": 0
+            }
+          ]
+        }
+        """);
+
+        var disk = new OverdueWaitRestartTests.Stores();
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
+
+        var start = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-r12-cleanup-net", Caller = Caller, WorkflowId = "sample-r12-cleanup-net",
+            Issue = new IssueContext { Title = "CleanupNet" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r12-cleanup-net"), Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        // Fail work with lasting step_failed -> enters reading undo_read.
+        var undoStep = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r12-cleanup-net", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "work",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "step_failed", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        undoStep.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("undo_read");
+
+        // Reading undo_read hits temporary "network" failure -> NO paused retry; goes straight to finally_read!
+        var finallyStep = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r12-cleanup-net", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = undoStep.BookmarkToken, StepSeq = 2, StageId = "undo_read",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "network", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        finallyStep.Decision.Should().BeOfType<InternalCellDecision.Execute>(
+            "reading undo stage on temporary network failure must not pause in wait_retry")
+            .Which.Step.StageId.Should().Be("finally_read");
+
+        // Reading finally_read hits temporary "network" failure -> NO paused retry; ends straight in Escalate (undo_failed)!
+        var ended = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r12-cleanup-net", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = finallyStep.BookmarkToken, StepSeq = 3, StageId = "finally_read",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "network", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        ended.Decision.Should().BeOfType<InternalCellDecision.Escalate>(
+            "reading finally stage on temporary network failure must not pause in wait_retry")
+            .Which.Directive.ReasonCode.Should().Be(CatalogFlowPolicy.ReasonUndoFailed);
+
+        var events = (await Bridge(cell, b => b.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = "run-r12-cleanup-net", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId, Capabilities = RetryCaps,
+        }, default))).Value!.Events;
+        events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.RetryScheduled);
+    }
 }

@@ -224,19 +224,6 @@ public class WaitForHumanResponseActivity : Activity
         var answer = ReadString(context.WorkflowInput, DesktopStepMailbox.InputHumanAnswer);
         var answeredBy = ReadString(context.WorkflowInput, DesktopStepMailbox.InputHumanAnsweredBy);
 
-        var props = context.WorkflowExecutionContext.Properties;
-        var waitCause = props.Remove(DesktopStepRetryState.WaitRealCauseProperty, out var rawCause)
-            ? DesktopStepMailbox.ExtractString(rawCause)
-            : ReasonCode.GetOrDefault(context);
-
-        if (string.Equals(answeredBy, "user", StringComparison.OrdinalIgnoreCase))
-            DesktopStepRetryState.ClearTempRetryAutoRound(props);
-        else if (!string.IsNullOrWhiteSpace(choice)
-                 && !string.Equals(choice.Trim(), "abort", StringComparison.OrdinalIgnoreCase)
-                 && !string.Equals(choice.Trim(), "escalate", StringComparison.OrdinalIgnoreCase)
-                 && DesktopStepRetryState.IsTempRetryWaitReason(waitCause))
-            DesktopStepRetryState.MarkTempRetryAutoRoundUsed(props, stage);
-
         Choice.Set(context, choice);
         Answer.Set(context, answer);
         TimedOut.Set(context, false);
@@ -291,7 +278,6 @@ public class WaitForHumanResponseActivity : Activity
         Choice.Set(context, (string?)null);
         Answer.Set(context, (string?)null);
         TimedOut.Set(context, true);
-        context.WorkflowExecutionContext.Properties.Remove(DesktopStepRetryState.WaitRealCauseProperty);
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RanOutProperty] = "true";
 
         DesktopEventLedger.Append(

@@ -384,7 +384,6 @@ public class TemporaryErrorRetryUnitTests
             [AutomaticAnswers.RoundProperty] = "true",
             [AutomaticAnswers.PersonOnlyProperty] = "true",
             [AutomaticAnswers.HandedOverProperty] = "true",
-            [DesktopStepRetryState.WaitRealCauseProperty] = StepErrorClassifier.TemporaryErrorExhausted,
             ["unrelated"] = "keep",
         };
         DesktopStepRetryState.ClearStepRetryCounters(props);
