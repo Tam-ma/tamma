@@ -206,6 +206,10 @@ public sealed record DesktopCodingState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ProgressRules { get; init; }
 
+    /// <summary>An automatic retry keeps the counts for any client; only the person's retry resets them (#910). Off on runs started before this change.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeepCountsOnAutoRetry { get; init; }
+
     /// <summary>Verify runs once more on the same code, because the machine or the network failed.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool VerifyRerun { get; init; }
@@ -527,6 +531,7 @@ public static partial class DesktopCodingPolicy
             IssueJson = BrainCellWire.Serialize(issue),
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion),
             ProgressRules = BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion)),
+            KeepCountsOnAutoRetry = true,
             IsBug = IsBugTask(issue.Labels),
             IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
             DebugAvailable = debugAvailable,
@@ -1121,13 +1126,17 @@ public static partial class DesktopCodingPolicy
             return cleared with { IsRevision = true, LastNotes = DesktopCyclePolicy.CommitAfterAll(answer), LastNotesBy = null };
         // What the next brief says when the person said nothing.
         var (oldNotes, oldNotesBy) = commitDenied ? (DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal, null) : (s.LastNotes, s.LastNotesBy);
-        if (keepCounters && c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
+        var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
+        if (keep && c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             return cleared with
             {
                 IsRevision = true,
                 AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList(),
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
+                AnsweredResultCode = s.KeepCountsOnAutoRetry
+                                     && s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
+                    ? s.LastResultCode : null,
             };
         if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             // The person answered a "not done" question: the counters start over and the run carries on.

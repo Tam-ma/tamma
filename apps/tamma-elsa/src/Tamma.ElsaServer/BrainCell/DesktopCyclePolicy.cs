@@ -82,6 +82,13 @@ public sealed record DesktopCycleState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ProgressRules { get; init; }
 
+    /// <summary>
+    /// An automatic retry keeps the counts instead of starting them over; only the person's retry resets them (#910).
+    /// A run started before this change has it off and keeps its old behaviour.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeepCountsOnAutoRetry { get; init; }
+
     /// <summary>The last result that was not accepted, as closed codes (stage, why),
     /// never the reply's text: a reworded reply is still the same result.</summary>
     public string? LastResultCode { get; init; }
@@ -295,16 +302,19 @@ public static class DesktopCyclePolicy
     public const string UnverifiedChange = "unverified_change";
 
     /// <summary>
-    /// The questions only a person answers, also for a client without <c>marked_answers</c>. In the issue cycle an answer to
-    /// these two starts the budgets over, so without a person a run could go on for ever; the Orchestrator answers the
-    /// coding and debug questions of the same name. In <c>desktop-coding</c> it is the test change that was refused twice.
-    /// In both, that a denied commit is made after all.
+    /// The questions only a person answers, also for a client without <c>marked_answers</c>.
+    /// <see cref="SameResultAfterAnswer"/> is for the person only across all coded flows (#910);
+    /// for runs started before that change (<paramref name="strictSameResult"/> = false), coding and debug keep their old rule.
     /// </summary>
-    public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode)
+    public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode, bool strictSameResult = true)
         => workflowId switch
         {
             RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or SameResultAfterAnswer or CommitDenied,
-            DesktopCodingPolicy.WorkflowId => reasonCode is DesktopCodingPolicy.RedTestsEdited or CommitDenied,
+            DesktopCodingPolicy.WorkflowId => reasonCode is DesktopCodingPolicy.RedTestsEdited or CommitDenied
+                || (strictSameResult && reasonCode == DesktopCodingPolicy.SameResultAfterAnswer),
+            DesktopDebugPolicy.WorkflowId => strictSameResult && reasonCode == DesktopDebugPolicy.SameResultAfterAnswer,
+            DesktopRequirementsPolicy.WorkflowId => strictSameResult && reasonCode == DesktopRequirementsPolicy.SameResultAfterAnswer,
+            DesktopTriagePolicy.WorkflowId => strictSameResult && reasonCode == DesktopTriagePolicy.SameResultAfterAnswer,
             _ => false,
         };
 
@@ -379,6 +389,7 @@ public static class DesktopCyclePolicy
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
             ProtocolVersion = normalizedProtocol,
             ProgressRules = BrainCellProtocolVersion.IsAtLeastV2(normalizedProtocol),
+            KeepCountsOnAutoRetry = true,
             AcceptanceSupported = acceptanceSupported,
             FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
@@ -1348,12 +1359,14 @@ public static class DesktopCyclePolicy
                         IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2),
                         Acceptance = AcceptanceAcceptedByPerson,
                     };
-                // The person answered: the counters start over and the cycle carries on from the answer.
+                // Only the person's retry starts the budgets over (#910); an automatic retry keeps the counts
+                // (while still remembering the answered result so the same failure goes to the person).
+                var keepCounts = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson;
                 var answered = cleared with
                 {
-                    Attempts = new Dictionary<string, int>(),
-                    Replanned = false,
-                    HumanEscalations = s.HumanEscalations + 1,
+                    Attempts = keepCounts ? s.Attempts : new Dictionary<string, int>(),
+                    Replanned = keepCounts && s.Replanned,
+                    HumanEscalations = keepCounts ? s.HumanEscalations : s.HumanEscalations + 1,
                     IsRevision = true,
                     // The answered result is kept, so the same result straight after it asks again at once.
                     AnsweredResultCode = wait.ReasonCode is "retries_exhausted" or "step_failed" or "child_not_completed" or UnverifiedChange or SameResultAfterAnswer

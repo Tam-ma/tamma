@@ -69,6 +69,10 @@ public sealed record DesktopDebugState
     /// <summary>Stages where an answer that was not the person's went past "blocked", since the last step that succeeded. There the next one is the person's.</summary>
     public IReadOnlyList<string> AutoRetriedStages { get; init; } = Array.Empty<string>();
 
+    /// <summary>An automatic retry keeps the counts for any client; only the person's retry resets them (#910). Off on runs started before this change.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeepCountsOnAutoRetry { get; init; }
+
     /// <summary>What Tamma chose where nobody stated a preference. Never the person's answers.</summary>
     public IReadOnlyList<Assumption>? Assumptions { get; init; }
 
@@ -447,6 +451,7 @@ public static partial class DesktopDebugPolicy
             Assumptions = assumptions,
             IntakeRoundLimit = Math.Clamp(intakeRoundLimit, 0, 10),
             RetryLimit = Math.Clamp(retryLimit, 0, 10),
+            KeepCountsOnAutoRetry = true,
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
@@ -1238,8 +1243,16 @@ public static partial class DesktopDebugPolicy
                 _ => s.Said,
             },
         };
-        if (keepCounters && c == ChoiceRetry)
-            return cleared with { IsRevision = true, AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList() };
+        var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
+        if (keep && c == ChoiceRetry)
+            return cleared with
+            {
+                IsRevision = true,
+                AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList(),
+                AnsweredResultCode = s.KeepCountsOnAutoRetry
+                                     && s.PendingWait.ReasonCode is "step_failed" or "evidence_missing" or SameResultAfterAnswer
+                    ? s.LastResultCode : null,
+            };
         if (c == ChoiceRetry)
             // The person answered a "not done" question: the counters start over and the flow carries on.
             // The answered result is kept, so the same result straight after it asks again at once.
