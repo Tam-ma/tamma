@@ -307,13 +307,16 @@ public static class DesktopCyclePolicy
 
     /// <summary>
     /// The questions only a person answers directly with HTTP 400 (safety floors that never go through Orchestrator retry).
-    /// For <see cref="SameResultAfterAnswer"/>, the Orchestrator may answer once and then the wait is marked <see cref="PendingHumanWait.PersonOnly"/>
-    /// (handed over via <see cref="AutomaticAnswers.HandOver"/> on released Desktops instead of returning 400).
+    /// Runs started before #913 (<paramref name="keepCountsOnAutoRetry"/> = <c>false</c>) keep the older rule where
+    /// <see cref="SameResultAfterAnswer"/> in the issue cycle is also rejected with 400 for non-user answers.
+    /// For new runs, the Orchestrator may answer <see cref="SameResultAfterAnswer"/> once and then the wait is marked
+    /// <see cref="PendingHumanWait.PersonOnly"/> (handed over via <see cref="AutomaticAnswers.HandOver"/> on released Desktops).
     /// </summary>
-    public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode)
+    public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode, bool keepCountsOnAutoRetry = true)
         => workflowId switch
         {
-            RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or CommitDenied,
+            RootWorkflowId or ChildWorkflowId => reasonCode is UnverifiedChange or CommitDenied
+                || (!keepCountsOnAutoRetry && reasonCode == SameResultAfterAnswer),
             DesktopCodingPolicy.WorkflowId => reasonCode is DesktopCodingPolicy.RedTestsEdited or CommitDenied,
             _ => false,
         };
@@ -804,7 +807,7 @@ public static class DesktopCyclePolicy
                     };
                     if (s.IsAtLeastV2 && !s.IsChild && s.AnsweredResultCode == baseMoved)
                     {
-                        var personOnly = s.SameResultAutoAnswered == baseMoved;
+                        var personOnly = !s.KeepCountsOnAutoRetry || s.SameResultAutoAnswered == baseMoved;
                         return PauseForDecision(
                             counted,
                             kind: "escalation",
@@ -945,7 +948,7 @@ public static class DesktopCyclePolicy
         };
         if (s.IsAtLeastV2 && !s.IsChild && s.AnsweredResultCode == result)
         {
-            var personOnly = s.SameResultAutoAnswered == result;
+            var personOnly = !s.KeepCountsOnAutoRetry || s.SameResultAutoAnswered == result;
             return PauseForDecision(
                 next,
                 kind: "escalation",

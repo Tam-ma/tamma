@@ -36,8 +36,13 @@ public static class AutomaticAnswers
     public static PendingHumanWait? HandOver(PendingHumanWait? wait, bool timedOut, string? choice, string by)
         => !timedOut && by == DesktopLoopSettle.ByOrchestrator && wait is not null
            && ((IsEscalate(choice) && wait.Options.Any(o => IsEscalate(o.Id)))
-               || (wait.PersonOnly && !wait.HandedOver))
+               || (wait.PersonOnly && !wait.HandedOver && !IsStopChoice(choice)))
             ? wait with { PersonOnly = true, HandedOver = true } : null;
+
+    /// <summary>True when <paramref name="choice"/> ends/stops the run (<c>abort</c> or <c>stop</c>).</summary>
+    public static bool IsStopChoice(string? choice)
+        => string.Equals(choice?.Trim(), Abort, StringComparison.OrdinalIgnoreCase)
+           || string.Equals(choice?.Trim(), "stop", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Reads the one saved rule (<see cref="DesktopStepMailbox.KeepCountsOnAutoRetryProperty"/>) for whether

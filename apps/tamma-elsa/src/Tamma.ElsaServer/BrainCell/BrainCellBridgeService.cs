@@ -195,6 +195,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// child flow has, with a space between. Not set without one. The stored name is from engine 19.
     /// </summary>
     public const string PropCallCapabilities = "Tamma:BrainCell:LocalFlows";
+    /// <summary>Set when the client declared any capability at start (Desktop v0.1.68+ always sends <c>answered_by</c>; only v0.1.60–v0.1.65 <c>desktop-requirements</c> sent neither).</summary>
+    public const string PropClientDeclaredCapabilities = "Tamma:BrainCell:ClientDeclaredCapabilities";
     /// <summary>Set when the client declared <see cref="BrainCellCapabilities.MarkedAnswers"/>.</summary>
     public const string PropMarkedAnswers = "Tamma:BrainCell:MarkedAnswers";
     /// <summary>Set on runs started with #910 rules: automatic retries keep counts and same-result rules apply across all coded flows. Absent on old runs; <c>"false"</c> on children of old parents.</summary>
@@ -571,6 +573,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 input[DesktopFileIssue.InputSupported] = true;
                 properties[PropFileIssue] = "true";
             }
+            if (request.Capabilities is { Count: > 0 })
+                properties[PropClientDeclaredCapabilities] = "true";
             if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.MarkedAnswers))
                 properties[PropMarkedAnswers] = "true";
             properties[PropKeepCountsOnAutoRetry] = "true";
@@ -1196,10 +1200,19 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "accept_requires_user");
 
             var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
-            if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode) && request.AnsweredBy != AnsweredBy.User)
+            var keepCounts = PropString(state, PropKeepCountsOnAutoRetry) == "true";
+            if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode, keepCountsOnAutoRetry: keepCounts)
+                && request.AnsweredBy != AnsweredBy.User)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             // Once the Orchestrator handed a question over, only the person answers it. An older client says "auto", so it can say "user".
             if (!isCatalog && request.AnsweredBy != AnsweredBy.User && PropString(state, AutomaticAnswers.HandedOverProperty) == "true")
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
+            // On a person-only wait, a missing author (answered_by: null) must not bypass the person-only guard.
+            // Only stopping the run (abort/stop) or pre-v0.1.68 desktop-requirements clients (which sent neither
+            // capabilities nor answered_by on a person's own click) are allowed without an explicit author.
+            if (!isCatalog && request.AnsweredBy is null && PropString(state, AutomaticAnswers.PersonOnlyProperty) == "true"
+                && !AutomaticAnswers.IsStopChoice(choice)
+                && !(workflowId == DesktopRequirementsPolicy.WorkflowId && PropString(state, PropClientDeclaredCapabilities) != "true"))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             // Whether the person or the Orchestrator goes on decides who is asked next, so here the client has to say. Without it
             // the same wait would come back for ever. Once the Orchestrator handed it over it is the person's, for every client.
