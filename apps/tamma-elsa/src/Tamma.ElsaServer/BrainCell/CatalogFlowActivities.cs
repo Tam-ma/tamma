@@ -169,6 +169,23 @@ public class PrepareCatalogStep : Activity
             return;
         }
 
+        var backoff = state.CurrentStage?.RetryBackoffSeconds ?? state.Spec.RetryBackoffSeconds;
+        var timeLimit = state.CurrentStage?.RetryTimeLimitSeconds ?? state.Spec.RetryTimeLimitSeconds;
+        if (backoff is not null || timeLimit is not null)
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.RetryBackoffSecondsProperty] = RetryBackoffSchedule.FromData(backoff, timeLimit).ToJson();
+        else
+            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.RetryBackoffSecondsProperty);
+
+        // Cleanup stages (undo, finally, or after a stop) never hold back or pause on account_limit / backoff retries, even when reading-only.
+        var inCleanup = state.FailedStageId is not null
+            || state.PendingEnd is not null
+            || state.CurrentStage?.OnlyOnFail == true
+            || state.CurrentStage?.Finally == true;
+        if (state.CurrentStage?.SafeToRepeat == false || inCleanup)
+            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.StepSafeToRepeatProperty] = "false";
+        else
+            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepSafeToRepeatProperty);
+
         StepJson.Set(context, CatalogFlowPolicy.StepJsonFor(state));
         await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
     }
@@ -212,9 +229,27 @@ public class AdvanceCatalogFlow : CodeActivity
             context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropAnsweredAt] =
                 time.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
         }
+        string? lastingErrorReason = null;
+        if (!answered && context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.LastingErrorReasonProperty, out var rawLasting))
+            lastingErrorReason = DesktopStepMailbox.ExtractString(rawLasting);
+        var abortedByPerson = !answered && AutomaticAnswers.ConsumeStepAbortedByPerson(context);
+        var retryAutoRoundUsed = !answered && DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.CurrentStage?.StageId);
+        var timedOut = TimedOut.GetOrDefault(context);
+        var author = DesktopAuthors.Of(context);
+        var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
         var next = answered
-            ? CatalogFlowPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), DesktopAuthors.Of(context))
-            : CatalogFlowPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
+            ? CatalogFlowPolicy.ApplyHumanResponse(current, timedOut, Choice.GetOrDefault(context), author)
+            : CatalogFlowPolicy.Advance(current, outcome, ReceiptJson.GetOrDefault(context), lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
+        if (answered)
+            AutomaticAnswers.RecordHumanAnswerForTempRetry(
+                context, current.CurrentStageId, current.PendingAsk?.CauseReasonCode, timedOut, author,
+                resolvedToWork: !next.IsTerminal && !CatalogFlowPolicy.IsAwaitingApproval(next));
+        else
+            AutomaticAnswers.RecordStepResultForTempRetry(
+                context, current.CurrentStageId, outcome,
+                accepted: next.StageAccepted
+                    && next.PendingAsk is null
+                    && (next.StageIndex != current.StageIndex || next.IsTerminal || next.PendingEnd is not null));
 
         NextStateJson.Set(context, CatalogFlowPolicy.Serialize(next));
         // Kept apart from the directive, which a cancel or an expiry replaces.
@@ -222,7 +257,7 @@ public class AdvanceCatalogFlow : CodeActivity
             context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropDeliveryRefused] = refusal;
         if (next.AcceptedOpenFindings is { } accepted)
             context.WorkflowExecutionContext.Properties[BrainRunEndEvent.AcceptedOpenFindingsProperty] = JsonSerializer.Serialize(accepted);
-        if (answered && !TimedOut.GetOrDefault(context)
+        if ((abortedByPerson || (answered && !TimedOut.GetOrDefault(context)))
             && context.WorkflowInput.TryGetValue(DesktopStepMailbox.InputHumanAnsweredBy, out var by) && DesktopStepMailbox.ExtractString(by) == "user")
         {
             context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropAnsweredByPerson] = "true";

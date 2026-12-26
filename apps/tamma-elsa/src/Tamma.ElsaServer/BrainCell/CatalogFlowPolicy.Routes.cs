@@ -54,8 +54,9 @@ public static partial class CatalogFlowPolicy
     /// <param name="Declined">A person said no to an approval. It stays set through a loop that ran out.</param>
     /// <param name="ChildStopped">Nothing but a person stopped the flow this stage started. It stays set likewise.</param>
     /// <param name="Question">The question that was answered (<see cref="QuestionOf"/>), if one was.</param>
+    /// <param name="CarriedCause">The real underlying cause carried from an earlier wait answered automatically to a follow-up question on the same stage; never alters the displayed reason.</param>
     private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false, bool Stops = false, string? NeverStarted = null,
-        bool Declined = false, bool ChildStopped = false, string? Question = null);
+        bool Declined = false, bool ChildStopped = false, string? Question = null, bool PersonOnly = false, string? CarriedCause = null);
 
     private static CatalogFlowState ResultNotDeclared(CatalogFlowState state, CatalogStageSpec stage, bool mayRetry)
         => FailOrRetry(state, stage, ReasonResultNotDeclared, $"Stage '{stage.StageId}' did not report one of its declared results.", mayRetry);
@@ -185,12 +186,13 @@ public static partial class CatalogFlowPolicy
                     {
                         Key = cause.Key,
                         ReasonCode = route.Ask?.Reason ?? cause.Reason ?? cause.NeverStarted ?? ReasonAsked,
+                        CauseReasonCode = cause.Reason ?? cause.CarriedCause,
                         Choices = route.Ask?.Choices,
                         CanUndo = cause.CanUndo,
                         NeverStarted = cause.NeverStarted is not null,
                         NoTimeout = route.Ask?.NoTimeout == true,
-                        // What comes after a person's "no" is the person's to say.
-                        Orchestrator = route.Ask?.Orchestrator == true && !cause.Declined,
+                        // What comes after a person's "no" is the person's to say; an already-spent temporary-retry automatic round is too.
+                        Orchestrator = route.Ask?.Orchestrator == true && !cause.Declined && !cause.PersonOnly,
                         QuestionsFrom = route.Ask?.QuestionsFrom,
                     },
                 };
@@ -380,6 +382,33 @@ public static partial class CatalogFlowPolicy
             : End(state, DesktopDirectiveKinds.Halt, reason, $"Step budget ({state.Spec.MaxSteps}) exhausted.");
     }
 
+    /// <summary>
+    /// Person chose stop/abort on an <c>account_limit</c> wait held by <see cref="WaitForDesktopStepActivity"/>:
+    /// never retries the current stage and never asks a second question; enters the stage's undo path (if any)
+    /// and runs <c>finally</c> stages just like an explicit person abort.
+    /// </summary>
+    private static CatalogFlowState AbortCurrentStage(CatalogFlowState state)
+    {
+        if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
+        var msg = $"Stage '{stage.StageId}' was stopped by a person after account limit.";
+        var cleared = state with { PendingAsk = null };
+        if (state.Spec.UsesRoutes)
+        {
+            if (cleared.PendingEnd is not null)
+            {
+                var next = NextFinally(cleared.Spec.Stages, cleared.StageIndex);
+                return next == TheEnd ? Finish(cleared) : MoveTo(cleared, next);
+            }
+            if (cleared.FailedStageId is not null)
+                return TakeInUndo(cleared, stage, new Cause(CatalogRouteKeys.Failed, ReasonAborted, msg, ByPerson: true), route: null);
+            var undo = UndoOf(cleared.Spec.Stages, stage);
+            if (undo != TheEnd)
+                return EnterUndo(cleared with { StagesWithResult = WithResult(cleared, stage) }, stage, undo, ReasonAborted);
+            return End(cleared, DesktopDirectiveKinds.Escalate, ReasonAborted, msg);
+        }
+        return Fail(cleared, stage, ReasonAborted, msg);
+    }
+
     /// <summary>The first undo stage a stage's failed route can lead to.</summary>
     private static int UndoOf(List<CatalogStageSpec> stages, CatalogStageSpec stage)
     {
@@ -427,7 +456,12 @@ public static partial class CatalogFlowPolicy
             // An answer that was not offered changes nothing: the person is asked again.
             return AskRoutes(ask).TryGetValue(id, out var picked)
                 ? Take(answered with { DeliveryRefused = refusing && picked.Kind != CatalogRouteKind.Retry }, stage,
-                    Picked(ask.CanUndo, picked) with { NeverStarted = ask.NeverStarted ? ask.ReasonCode : null, Question = QuestionOf(stage, ask) }, picked)
+                    Picked(ask.CanUndo, picked) with
+                    {
+                        NeverStarted = ask.NeverStarted ? ask.ReasonCode : null,
+                        Question = QuestionOf(stage, ask),
+                        CarriedCause = byPerson ? null : ask.CauseReasonCode,
+                    }, picked)
                 : state;
         }
 

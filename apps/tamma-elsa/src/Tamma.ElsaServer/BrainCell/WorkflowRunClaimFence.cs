@@ -942,17 +942,20 @@ internal static class ClaimInputCodec
 
     /// <summary>
     /// Compares a stored claim input against a new incoming request's input, ignoring acceptance
-    /// timestamps (<see cref="DesktopStepMailbox.InputHumanAcceptedAtMs"/>) so retrying the same
-    /// answer after a kill matches while any differing choice/receipt/actor does not.
+    /// timestamps (<see cref="DesktopStepMailbox.InputHumanAcceptedAtMs"/> and
+    /// <see cref="DesktopStepMailbox.InputReceiptAcceptedAtMs"/>) so retrying the same
+    /// answer or receipt after a kill matches while any differing choice/receipt/actor does not.
     /// </summary>
     public static bool InputsMatch(string storedJson, IDictionary<string, object> incoming)
     {
         var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(storedJson) ?? new();
         stored.Remove(DesktopStepMailbox.InputHumanAcceptedAtMs);
+        stored.Remove(DesktopStepMailbox.InputReceiptAcceptedAtMs);
         var normalized = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (key, value) in incoming)
         {
-            if (string.Equals(key, DesktopStepMailbox.InputHumanAcceptedAtMs, StringComparison.Ordinal))
+            if (string.Equals(key, DesktopStepMailbox.InputHumanAcceptedAtMs, StringComparison.Ordinal)
+                || string.Equals(key, DesktopStepMailbox.InputReceiptAcceptedAtMs, StringComparison.Ordinal))
                 continue;
             normalized[key] = value?.ToString() ?? string.Empty;
         }

@@ -33,4 +33,19 @@ public static partial class CatalogFlowPolicy
             if (stage.ActionKey is not null) Error("read_only cannot be used with action_key");
         }
     }
+
+    /// <summary>
+    /// <c>safe_to_repeat</c> in flow data only forbids automatic retry (<c>false</c>); <c>true</c> is not part of the schema.
+    /// </summary>
+    private static void ValidateSafeToRepeat(List<CatalogStageSpec> stages, string specJson, List<string> errors)
+    {
+        using var doc = JsonDocument.Parse(specJson);
+        var written = doc.RootElement.GetProperty("stages").EnumerateArray().ToList();
+        for (var i = 0; i < stages.Count; i++)
+        {
+            if (!written[i].TryGetProperty("safe_to_repeat", out var value)) continue;
+            if (value.ValueKind != JsonValueKind.False)
+                errors.Add($"stage '{stages[i].StageId}': safe_to_repeat is false or left out");
+        }
+    }
 }

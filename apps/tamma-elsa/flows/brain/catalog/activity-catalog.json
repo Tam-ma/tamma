@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 26,
+  "engine_version": 27,
   "engines": [
     {
       "engine": 1,
@@ -417,6 +417,21 @@
       "spec_fields_added": [],
       "coded_rules_added": [
         "desktop cycles request_changes"
+      ]
+    },
+    {
+      "engine": 27,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "retry_backoff_seconds",
+        "retry_time_limit_seconds",
+        "stages.safe_to_repeat"
       ]
     }
   ],
