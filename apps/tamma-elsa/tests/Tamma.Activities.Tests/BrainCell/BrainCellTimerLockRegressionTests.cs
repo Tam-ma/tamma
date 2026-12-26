@@ -379,6 +379,7 @@ public class BrainCellTimerLockRegressionTests
             public Task<WorkflowState> ExportStateAsync(CancellationToken ct = default) => throw new NotImplementedException();
             public Task<bool> InstanceExistsAsync(CancellationToken ct = default) => Task.FromResult(true);
             public Task ImportStateAsync(WorkflowState workflowState, CancellationToken ct = default) => Task.CompletedTask;
+            public Task<bool> DeleteAsync(CancellationToken ct = default) => Task.FromResult(true);
         }
     }
 #pragma warning restore CS0618

@@ -163,7 +163,7 @@
     private bool _dialogOpen;
     private RuleDto? _editing;
     private RuleFormModel _form = new();
-    private IEnumerable<Guid> _selectedChannels = Array.Empty<Guid>();
+    private IReadOnlyCollection<Guid> _selectedChannels = Array.Empty<Guid>();
     private string? _testResult;
 
     protected override async Task OnInitializedAsync()
@@ -226,7 +226,7 @@
         _dialogOpen = true;
     }
 
-    private void OnChannelsChanged(IEnumerable<Guid> selected)
+    private void OnChannelsChanged(IReadOnlyCollection<Guid> selected)
     {
         _selectedChannels = selected?.ToArray() ?? Array.Empty<Guid>();
     }

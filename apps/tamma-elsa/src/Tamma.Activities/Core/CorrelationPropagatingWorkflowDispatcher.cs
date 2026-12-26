@@ -42,7 +42,7 @@ public sealed class CorrelationPropagatingWorkflowDispatcher : IWorkflowDispatch
 
     public Task<DispatchWorkflowResponse> DispatchAsync(
         DispatchWorkflowDefinitionRequest request,
-        DispatchWorkflowOptions options,
+        DispatchWorkflowOptions? options,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -71,19 +71,19 @@ public sealed class CorrelationPropagatingWorkflowDispatcher : IWorkflowDispatch
 
     public Task<DispatchWorkflowResponse> DispatchAsync(
         DispatchWorkflowInstanceRequest request,
-        DispatchWorkflowOptions options,
+        DispatchWorkflowOptions? options,
         CancellationToken cancellationToken = default)
         => _inner.DispatchAsync(request, options, cancellationToken);
 
     public Task<DispatchWorkflowResponse> DispatchAsync(
         DispatchTriggerWorkflowsRequest request,
-        DispatchWorkflowOptions options,
+        DispatchWorkflowOptions? options,
         CancellationToken cancellationToken = default)
         => _inner.DispatchAsync(request, options, cancellationToken);
 
     public Task<DispatchWorkflowResponse> DispatchAsync(
         DispatchResumeWorkflowsRequest request,
-        DispatchWorkflowOptions options,
+        DispatchWorkflowOptions? options,
         CancellationToken cancellationToken = default)
         => _inner.DispatchAsync(request, options, cancellationToken);
 }

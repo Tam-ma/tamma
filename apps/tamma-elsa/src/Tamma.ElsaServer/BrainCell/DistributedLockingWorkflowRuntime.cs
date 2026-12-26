@@ -350,4 +350,16 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         => WorkflowInstanceLock.RunAsync(
             _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
             () => _inner.ImportStateAsync(workflowState, cancellationToken));
+
+    public Task<bool> DeleteAsync(CancellationToken cancellationToken = default)
+        => WorkflowInstanceLock.RunAsync(
+            _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
+            () => _inner.DeleteAsync(cancellationToken));
+
+    public Task<RunWorkflowInstanceResponse?> RunInstanceIfPendingAsync(
+        RunWorkflowInstanceRequest request,
+        CancellationToken cancellationToken = default)
+        => WorkflowInstanceLock.RunAsync(
+            _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
+            () => _inner.RunInstanceIfPendingAsync(request, cancellationToken));
 }

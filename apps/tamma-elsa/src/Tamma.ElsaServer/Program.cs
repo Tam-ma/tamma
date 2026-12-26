@@ -1,7 +1,7 @@
 using Elsa.Agents;
-using Elsa.EntityFrameworkCore.Extensions;
-using Elsa.EntityFrameworkCore.Modules.Management;
-using Elsa.EntityFrameworkCore.Modules.Runtime;
+using Elsa.Persistence.EFCore.Extensions;
+using Elsa.Persistence.EFCore.Modules.Management;
+using Elsa.Persistence.EFCore.Modules.Runtime;
 using Elsa.Extensions;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
@@ -164,7 +164,7 @@ builder.Services.AddElsa(elsa =>
     // AgentActivity — our llm-call workflow is the execution engine.
     elsa.UseAgentPersistence(p =>
         p.UseEntityFrameworkCore(ef => ef.UsePostgreSql(connectionString)));
-    elsa.UseAgents();
+    elsa.UseAgentsCore();
     elsa.UseAgentsApi();
 
     // Scheduling (timer/cron activities, including durable human-wait expiry timers)

@@ -28,16 +28,16 @@
 
   <ItemGroup>
     <!-- ELSA Core -->
-    <PackageReference Include="Elsa" Version="3.5.3" />
-    <PackageReference Include="Elsa.Agents.Activities" Version="3.5.3" />
-    <PackageReference Include="Elsa.Agents.Api" Version="3.5.3" />
-    <PackageReference Include="Elsa.Agents.Core" Version="3.5.3" />
-    <PackageReference Include="Elsa.Agents.Persistence" Version="3.5.3" />
-    <PackageReference Include="Elsa.Agents.Persistence.EFCore.PostgreSql" Version="3.5.3" />
-    <PackageReference Include="Elsa.Http" Version="3.5.3" />
-    <PackageReference Include="Elsa.Workflows.Api" Version="3.5.3" />
-    <PackageReference Include="Elsa.Identity" Version="3.5.3" />
-    <PackageReference Include="Elsa.Scheduling" Version="3.5.3" />
+    <PackageReference Include="Elsa" Version="3.11.1" />
+    <PackageReference Include="Elsa.Agents.Activities" Version="3.11.1" />
+    <PackageReference Include="Elsa.Agents.Api" Version="3.11.1" />
+    <PackageReference Include="Elsa.Agents.Core" Version="3.11.1" />
+    <PackageReference Include="Elsa.Agents.Persistence" Version="3.11.1" />
+    <PackageReference Include="Elsa.Agents.Persistence.EFCore.PostgreSql" Version="3.11.1" />
+    <PackageReference Include="Elsa.Http" Version="3.11.1" />
+    <PackageReference Include="Elsa.Workflows.Api" Version="3.11.1" />
+    <PackageReference Include="Elsa.Identity" Version="3.11.1" />
+    <PackageReference Include="Elsa.Scheduling" Version="3.11.1" />
     <!-- Story 41-30 (D3) — Cronos is ALREADY in the restore graph as a direct
          dependency of Elsa.Scheduling 3.5.3; this explicit reference declares
          the dependency (ScheduleWindowCalculator uses Cronos.CronExpression
@@ -49,13 +49,13 @@
     <PackageReference Include="NJsonSchema" Version="11.3.2" />
 
     <!-- ELSA Persistence -->
-    <PackageReference Include="Elsa.EntityFrameworkCore" Version="3.5.3" />
-    <PackageReference Include="Elsa.EntityFrameworkCore.PostgreSql" Version="3.5.3" />
+    <PackageReference Include="Elsa.Persistence.EFCore" Version="3.11.1" />
+    <PackageReference Include="Elsa.Persistence.EFCore.PostgreSql" Version="3.11.1" />
 
     <!-- ELSA Studio (Blazor WASM) — must match server version to avoid InputsTab NullReferenceException -->
-    <PackageReference Include="Elsa.Studio" Version="3.5.3" />
-    <PackageReference Include="Elsa.Studio.Core.BlazorWasm" Version="3.5.3" />
-    <PackageReference Include="Elsa.Studio.Login.BlazorWasm" Version="3.5.3" />
+    <PackageReference Include="Elsa.Studio" Version="3.11.1" />
+    <PackageReference Include="Elsa.Studio.Core.BlazorWasm" Version="3.11.1" />
+    <PackageReference Include="Elsa.Studio.Login.BlazorWasm" Version="3.11.1" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Server" Version="8.0.34" />
 
     <!-- Logging -->
