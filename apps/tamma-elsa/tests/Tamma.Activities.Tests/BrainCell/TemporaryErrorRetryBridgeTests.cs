@@ -287,8 +287,10 @@ public class TemporaryErrorRetryBridgeTests
                 RunId = "run-restart-retry", Caller = Caller, ElsaInstanceId = instanceId,
             }, default));
             legacyEvents.StatusCode.Should().Be(200, "read-only /events must not answer 422 without capability");
-            legacyEvents.Value!.Events.Should().NotContain(e => e.Kind is DesktopRunEventKinds.RetryScheduled
-                or DesktopRunEventKinds.RetryReady or DesktopRunEventKinds.RetryExhausted);
+            legacyEvents.Value!.Events.Should().NotContain(e =>
+                e.Kind == DesktopRunEventKinds.RetryScheduled
+                || e.Kind == DesktopRunEventKinds.RetryReady
+                || e.Kind == DesktopRunEventKinds.RetryExhausted);
 
             // Continue WITH capability while waiting returns the same WaitRetry without restarting the timer.
             var cont = (await Bridge(cell1, b => b.ContinueAsync(new InternalCellContinueRequest
