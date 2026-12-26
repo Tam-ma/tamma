@@ -290,7 +290,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         {
           "stages": [
             { "stage_id": "first", "title": "First", "role": "developer", "kind": "work", "max_retries": 0 },
-            { "stage_id": "ask", "title": "Ask", "role": "developer", "kind": "gate", "max_retries": 0, "timeout_seconds": 60 },
+            { "stage_id": "ask", "title": "Ask", "role": "developer", "kind": "gate", "max_retries": 0, "timeout_seconds": 3600 },
             { "stage_id": "last", "title": "Last", "role": "developer", "kind": "work", "max_retries": 0 }
           ]
         }

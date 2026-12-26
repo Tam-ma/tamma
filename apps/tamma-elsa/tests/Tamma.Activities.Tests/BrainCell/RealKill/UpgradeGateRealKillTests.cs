@@ -879,22 +879,21 @@ public class UpgradeGateRealKillTests
             await trap.ReleaseAndDropAsync();
         }
 
-        // Verify the accepted answer became durable well before the 60s deadline, then move the
-        // deadline under deterministic test control to just after acceptedAtMs and let it pass.
+        // Verify the accepted answer became durable well before the long initial deadline, then move the
+        // deadline under deterministic test control right past acceptedAtMs so it is already overdue.
         var (_, claimedBm, hasInput) = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, atAsk.ElsaInstanceId);
         claimedBm.Should().Be(atAsk.BookmarkToken);
         hasInput.Should().BeTrue();
         var acceptedAtMs = await PostgresKillHarness.GetClaimAcceptedAtMsAsync(db.ConnectionString, atAsk.ElsaInstanceId);
         acceptedAtMs.Should().NotBeNull("durable claim must record the acceptance timestamp");
-        acceptedAtMs!.Value.Should().BeLessThan(wait.ExpiresAtMs, "the claim must commit well before the timed wait expires");
+        acceptedAtMs!.Value.Should().BeLessThan(wait.ExpiresAtMs, "the claim must commit before the timed wait expires");
 
-        var controlledDeadlineMs = acceptedAtMs.Value + 500;
+        var controlledDeadlineMs = acceptedAtMs.Value + 1;
         await PostgresKillHarness.ShortenTimedWaitDeadlineAfterClaimAsync(
             db.ConnectionString, atAsk.ElsaInstanceId, controlledDeadlineMs);
 
-        var targetPastDeadlineMs = controlledDeadlineMs + 1000;
-        while (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < targetPastDeadlineMs)
-            await Task.Delay(50);
+        while (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() <= controlledDeadlineMs)
+            await Task.Delay(25);
 
         await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();

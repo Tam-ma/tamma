@@ -592,7 +592,12 @@ public class BrainCellSubFlowBridgeTests
         await CellAsync(Parent(), Child());
         await TryStartAsync("plan", "run-crash", Crash);
         var half = (await InstancesAsync()).Single(i => i.ParentWorkflowInstanceId is not null);
+        half.SubStatus = WorkflowSubStatus.Executing;
+        half.WorkflowState.SubStatus = WorkflowSubStatus.Executing;
+        half.WorkflowState.ActivityExecutionContexts.Clear();
         half.WorkflowState.Properties.Remove(DesktopStepMailbox.DirectiveProperty);
+        half.WorkflowState.Properties.Remove(DesktopStepMailbox.StepWaitProperty);
+        half.WorkflowState.Properties.Remove(DesktopStepMailbox.AnsweredAtProperty);
         half.WorkflowState.Properties[DesktopStepMailbox.EventsProperty] = "[]";
         half.WorkflowState.Bookmarks.Clear();
         using (var scope = _cell.Services.CreateScope())

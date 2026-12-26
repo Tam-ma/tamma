@@ -857,7 +857,7 @@ public class IssueCycleRealKillTests
     // ── 10. TAMMA_BRAIN_CELL_RESUME_UNCLAIMED=false refusal + recovery ──
 
     [Test]
-    public async Task ResumeUnclaimedOff_RefusesUnclaimedMissingBookmarkUntouched_ThenOnFreesRun()
+    public async Task ResumeUnclaimedOff_RefusesUnclaimedMissingBookmarkUntouched_ThenOnResumesRun()
     {
         await using var db = await _harness.CreateTestDbAsync("c_unclaim");
         var key = RealCellServerProcess.CreateTestCellKey();
@@ -877,7 +877,7 @@ public class IssueCycleRealKillTests
             var refusedStep = await clientOff.NextStepAsync(NextReq(runId, atPlan, "plan", DocReceipt()));
             (refusedStep.StatusCode, refusedStep.ErrorCode).Should().Be((409, "bookmark_claimed"));
             (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atPlan.ElsaInstanceId))
-                .Should().Contain("orphan-rk-step", "switch OFF must leave unclaimed stuck run untouched");
+                .Should().Contain("orphan-rk-step", "switch OFF must leave unclaimed run fixture untouched");
         }
 
         InternalCellDirectiveResponse atWait;
@@ -902,7 +902,7 @@ public class IssueCycleRealKillTests
             var refusedWait = await clientOff2.RespondAsync(RespondReq(runId, atWait, planWait.WaitId, "approve"));
             (refusedWait.StatusCode, refusedWait.ErrorCode).Should().Be((409, "bookmark_claimed"));
             (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atWait.ElsaInstanceId))
-                .Should().Contain("orphan-rk-wait", "switch OFF must leave unclaimed stuck human wait untouched");
+                .Should().Contain("orphan-rk-wait", "switch OFF must leave unclaimed wait fixture untouched");
         }
 
         await using var serverOn2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: true);
