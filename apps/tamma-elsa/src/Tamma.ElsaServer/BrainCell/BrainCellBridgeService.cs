@@ -1750,8 +1750,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }, ct).ConfigureAwait(false);
 
         var tempRetryOn = BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.TemporaryErrorRetry);
-        var runs = new List<ActiveRunDto>();
-        var more = false;
+        var candidates = new List<(WorkflowInstance Instance, RunContext? Context)>();
         foreach (var instance in instances.OrderByDescending(i => i.UpdatedAt))
         {
             var state = instance.WorkflowState;
@@ -1767,17 +1766,49 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || (request.ProjectId is not null && context?.ProjectId != request.ProjectId))
                 continue;
 
-            if (runs.Count < MaxActiveRuns && await ActiveRunOfAsync(instance, state, context, withPrompts: false, ct,
-                tempRetryOn: tempRetryOn && IsTempRetryEligible(state), approvalChanges: request.ApprovalChanges).ConfigureAwait(false) is { } run)
-            {
-                runs.Add(run);
-                continue;
-            }
-            more = true;
-            if (runs.Count == MaxActiveRuns) break;
+            candidates.Add((instance, context));
         }
 
-        return BrainCellResult<ActiveRunsResponse>.Success(new ActiveRunsResponse { Runs = runs, More = more });
+        try
+        {
+            var candidateIds = candidates.Select(c => c.Instance.Id).ToList();
+            if (await ReconcilePendingClaimsAsync(candidateIds, ct).ConfigureAwait(false))
+            {
+                var refreshed = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Ids = candidateIds }, ct).ConfigureAwait(false))
+                    .ToDictionary(i => i.Id, StringComparer.Ordinal);
+                candidates = candidates
+                    .Where(c => refreshed.TryGetValue(c.Instance.Id, out var r) && r.Status == WorkflowStatus.Running)
+                    .Select(c => (refreshed[c.Instance.Id], RunContextOf(refreshed[c.Instance.Id].WorkflowState)))
+                    .ToList();
+            }
+
+            var runs = new List<ActiveRunDto>();
+            var more = false;
+            foreach (var (instance, context) in candidates)
+            {
+                var state = instance.WorkflowState;
+                if (runs.Count < MaxActiveRuns && await ActiveRunOfAsync(instance, state, context, withPrompts: false, ct,
+                    tempRetryOn: tempRetryOn && IsTempRetryEligible(state), approvalChanges: request.ApprovalChanges).ConfigureAwait(false) is { } run)
+                {
+                    runs.Add(run);
+                    continue;
+                }
+                more = true;
+                if (runs.Count == MaxActiveRuns) break;
+            }
+
+            return BrainCellResult<ActiveRunsResponse>.Success(new ActiveRunsResponse { Runs = runs, More = more });
+        }
+        catch (RunClaimLostException ex)
+        {
+            _logger.LogWarning("Brain cell lost durable claim while listing active runs ({InstanceId}); returning 503", ex.InstanceId);
+            return BrainCellResult<ActiveRunsResponse>.Fail(503, "instance_unavailable");
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning("Brain cell timed out waiting for instance lock while listing active runs; returning 503");
+            return BrainCellResult<ActiveRunsResponse>.Fail(503, "instance_unavailable");
+        }
     }
 
     /// <summary>
@@ -1792,6 +1823,24 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<OpenRunsResponse>.Success(new OpenRunsResponse());
         var running = (await _instances.FindManyAsync(new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running }, ct)
             .ConfigureAwait(false)).Where(i => IsOwnedBy(i.WorkflowState, request.Caller)).ToList();
+        try
+        {
+            if (await ReconcilePendingClaimsAsync(running.Select(i => i.Id).ToList(), ct).ConfigureAwait(false))
+            {
+                running = (await _instances.FindManyAsync(new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running }, ct)
+                    .ConfigureAwait(false)).Where(i => IsOwnedBy(i.WorkflowState, request.Caller)).ToList();
+            }
+        }
+        catch (RunClaimLostException ex)
+        {
+            _logger.LogWarning("Brain cell lost durable claim while listing open runs ({InstanceId}); returning 503", ex.InstanceId);
+            return BrainCellResult<OpenRunsResponse>.Fail(503, "instance_unavailable");
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning("Brain cell timed out waiting for instance lock while listing open runs; returning 503");
+            return BrainCellResult<OpenRunsResponse>.Fail(503, "instance_unavailable");
+        }
         var parents = running.ToDictionary(i => i.Id, i => i.ParentWorkflowInstanceId, StringComparer.Ordinal);
 
         // The oldest question of each run. One below a parent that has ended belongs to no open run.
@@ -1988,7 +2037,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         var waiting = new List<ActiveRunDto>();
         var states = new List<ChildStateDto>();
-        foreach (var (childId, i) in (directive.ChildInstanceIds ?? Array.Empty<string>()).Select((id, i) => (id, i)))
+        var childIds = directive.ChildInstanceIds ?? Array.Empty<string>();
+        await ReconcilePendingClaimsAsync(childIds, ct).ConfigureAwait(false);
+        foreach (var (childId, i) in childIds.Select((id, i) => (id, i)))
         {
             var child = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false))
                 .FirstOrDefault();
@@ -3463,6 +3514,30 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private Task<(WorkflowState State, FinishedStoredClaim? Finished)> FinishStoredClaimAsync(
         IWorkflowClient client, WorkflowState state, CancellationToken ct)
         => StoredClaimFinisher.FinishIfPendingAsync(client, state, _bookmarks, ct);
+
+    /// <summary>
+    /// Reconciles any instances in <paramref name="instanceIds"/> that hold a durably claimed
+    /// bookmark with stored accepted input. Checks the claim table read-only first so normal runs
+    /// acquire zero extra locks, then locks pending instances one at a time in deterministic ID order
+    /// (preserving top-down parent -&gt; child lock order).
+    /// </summary>
+    private async Task<bool> ReconcilePendingClaimsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
+    {
+        if (_runClaimFence is null || instanceIds.Count == 0) return false;
+        var pending = await _runClaimFence.FindPendingClaimIdsAsync(instanceIds, ct).ConfigureAwait(false);
+        if (pending.Count == 0) return false;
+        foreach (var id in pending.OrderBy(static x => x, StringComparer.Ordinal))
+        {
+            await WithInstanceLockAsync(id, ct, async () =>
+            {
+                if (!StoredClaimFinisher.HasPending(id)) return;
+                var instanceClient = await _runtime.CreateClientAsync(id, ct).ConfigureAwait(false);
+                var instanceState = await instanceClient.ExportStateAsync(ct).ConfigureAwait(false);
+                await FinishStoredClaimAsync(instanceClient, instanceState, ct).ConfigureAwait(false);
+            }).ConfigureAwait(false);
+        }
+        return true;
+    }
 
     private async Task FinishStoredClaimsBelowAsync(IReadOnlySet<string> held, CancellationToken ct)
     {

@@ -107,6 +107,13 @@ public interface IRunClaimFence
     Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct);
     Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct);
     Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct);
+
+    /// <summary>
+    /// Returns the subset of <paramref name="instanceIds"/> that currently hold a durably claimed
+    /// bookmark with stored accepted input awaiting state save. Read-only; acquires no instance lock.
+    /// </summary>
+    Task<IReadOnlySet<string>> FindPendingClaimIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
+        => Task.FromResult<IReadOnlySet<string>>(ImmutableHashSet<string>.Empty);
 }
 
 /// <summary>Ambient stack of active <see cref="RunClaimLease"/>s on the current async flow.</summary>
@@ -218,6 +225,25 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
     public bool HasStoredInput(string instanceId) => _entries.TryGetValue(instanceId, out var e) && e.ClaimedInputJson is not null;
 
     public Task EnsureSchemaAsync(CancellationToken ct = default) => Task.CompletedTask;
+
+    public Task<IReadOnlySet<string>> FindPendingClaimIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (instanceIds.Count == 0)
+            return Task.FromResult<IReadOnlySet<string>>(ImmutableHashSet<string>.Empty);
+        HashSet<string>? pending = null;
+        foreach (var id in instanceIds)
+        {
+            if (_entries.TryGetValue(id, out var e)
+                && !string.IsNullOrEmpty(e.ClaimedBookmarkId)
+                && !string.IsNullOrEmpty(e.ClaimedInputJson))
+            {
+                pending ??= new HashSet<string>(StringComparer.Ordinal);
+                pending.Add(id);
+            }
+        }
+        return Task.FromResult<IReadOnlySet<string>>(pending ?? (IReadOnlySet<string>)ImmutableHashSet<string>.Empty);
+    }
 
     public async Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
     {
@@ -379,6 +405,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _clearDeletedClaimsSql;
     private readonly string _checkSql;
     private readonly string _lockCheckSql;
+    private readonly string _findPendingSql;
     private readonly string _pruneSql;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private volatile bool _initialized;
@@ -499,6 +526,14 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             FOR UPDATE;
             """;
 
+        _findPendingSql = $"""
+            SELECT instance_id
+            FROM {_qualifiedTable}
+            WHERE instance_id = ANY(@ids)
+              AND claimed_bookmark_id IS NOT NULL
+              AND claimed_input_json IS NOT NULL;
+            """;
+
         _pruneSql = $"""
             DELETE FROM {_qualifiedTable} c
             WHERE c.updated_at < @cutoff
@@ -511,6 +546,25 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     public string Schema => _schema;
     public bool IsReady => _initialized;
     public string? FailureReason => _failureReason;
+
+    public async Task<IReadOnlySet<string>> FindPendingClaimIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
+    {
+        if (instanceIds.Count == 0)
+            return ImmutableHashSet<string>.Empty;
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_findPendingSql, conn);
+        cmd.Parameters.AddWithValue("ids", instanceIds.ToArray());
+        HashSet<string>? pending = null;
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            pending ??= new HashSet<string>(StringComparer.Ordinal);
+            pending.Add(reader.GetString(0));
+        }
+        return pending ?? (IReadOnlySet<string>)ImmutableHashSet<string>.Empty;
+    }
 
     public async Task EnsureSchemaAsync(CancellationToken ct = default)
     {

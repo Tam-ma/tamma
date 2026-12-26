@@ -2333,6 +2333,376 @@ public class BrainCellResumeAfterKillTests
         events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
     }
 
+    // ── Parent projection and cancel with stored accepted receipts ──────
+
+    [TestCase("push", "continue")]
+    [TestCase("push", "active")]
+    [TestCase("push", "resume_state")]
+    [TestCase("open_pull_request", "continue")]
+    [TestCase("merge", "continue")]
+    [TestCase("merge_pull_request", "continue")]
+    public async Task Parent_continue_active_and_resume_state_give_each_child_step_once(string actionKey, string entryPoint)
+    {
+        var fence = new InMemoryRunClaimFence();
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
+        {
+            SampleSubFlows.File("outer", Flow("", S("start"), Gate("ok", """ "timeout": "none" """),
+                SampleSubFlows.Sub("deliver", "sample-child", SampleSubFlows.Plain), S("after"))),
+            SampleSubFlows.File("sample-child", Flow("", S("prep"),
+                S("act", $$""" "call": {"type": "git_action", "key": "{{actionKey}}"} """, "bookkeeping"))),
+        }, change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+        var req = StartRequest("outer", CellPool.Desktop);
+        var startRes = await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = $"run-once-{actionKey}-{entryPoint}",
+            Caller = req.Caller,
+            WorkflowId = "outer",
+            Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion,
+            Capabilities = req.Capabilities!.Concat(new[] { "calls_and_fill", "pr_delivery" }).ToList(),
+            RunContext = req.RunContext,
+        }, default));
+        startRes.Ok.Should().BeTrue($"{startRes.StatusCode} {startRes.Error}");
+        var s0 = startRes.Value!;
+        var parentAtGate = await cell.NextAsync(s0, "start", Done());
+        var gateWait = parentAtGate.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        var parentWaiting = await cell.RespondAsync(parentAtGate, gateWait.WaitId, "approve");
+        var childSpawn = parentWaiting.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+            .Subject.Body.Children.Should().ContainSingle().Subject;
+
+        var childAtPrep = new InternalCellDirectiveResponse
+        {
+            ElsaInstanceId = childSpawn.ElsaInstanceId,
+            BookmarkToken = childSpawn.BookmarkToken,
+            WorkflowVersion = parentWaiting.WorkflowVersion,
+            PackVersion = parentWaiting.PackVersion,
+            Decision = new InternalCellDecision.Execute(childSpawn.Step),
+        };
+        var childAtAct = await cell.NextAsync(childAtPrep, "prep", Done());
+
+        using (var scope = cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("simulated interruption after claim");
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = $"run-once-{actionKey}-{entryPoint}",
+                Caller = req.Caller,
+                ElsaInstanceId = childAtAct.ElsaInstanceId,
+                BookmarkToken = childAtAct.BookmarkToken,
+                StageId = "act",
+                StepSeq = 2,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done },
+            }, default)).Should().ThrowAsync<OperationCanceledException>();
+        }
+        fence.HasStoredInput(childAtAct.ElsaInstanceId).Should().BeTrue();
+
+        // Parent's own next-step and respond (without resume_state) never return the child's finished step.
+        var pNextSame = await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = $"run-once-{actionKey}-{entryPoint}", Caller = req.Caller, ElsaInstanceId = s0.ElsaInstanceId,
+            BookmarkToken = s0.BookmarkToken, StageId = "start", StepSeq = 1, Receipt = Done(),
+        }, default));
+        (pNextSame.Ok, pNextSame.StatusCode, pNextSame.Error).Should().Be((false, 409, "stale_bookmark"));
+
+        var pNextDiff = await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = $"run-once-{actionKey}-{entryPoint}", Caller = req.Caller, ElsaInstanceId = s0.ElsaInstanceId,
+            BookmarkToken = s0.BookmarkToken, StageId = "start", StepSeq = 1,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ExecutedRole = BrainRole.Developer },
+        }, default));
+        (pNextDiff.Ok, pNextDiff.StatusCode, pNextDiff.Error).Should().Be((false, 409, "stale_bookmark"));
+
+        var pChildrenReport = await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = $"run-once-{actionKey}-{entryPoint}", Caller = req.Caller, ElsaInstanceId = parentWaiting.ElsaInstanceId,
+            BookmarkToken = parentWaiting.BookmarkToken, StageId = "deliver", StepSeq = 2, Receipt = Done(),
+            Children = new() { new InternalChildResult { ElsaInstanceId = childAtAct.ElsaInstanceId, Outcome = ChildOutcome.Completed } },
+        }, default));
+        (pChildrenReport.Ok, pChildrenReport.StatusCode, pChildrenReport.Error).Should().Be((false, 409, "child_not_finished"));
+
+        var pRespSame = await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = $"run-once-{actionKey}-{entryPoint}", Caller = req.Caller, ElsaInstanceId = parentAtGate.ElsaInstanceId,
+            BookmarkToken = parentAtGate.BookmarkToken, WaitId = gateWait.WaitId, Choice = "approve",
+        }, default));
+        (pRespSame.Ok, pRespSame.StatusCode, pRespSame.Error).Should().Be((false, 409, "not_awaiting_human"));
+
+        var pRespDiff = await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = $"run-once-{actionKey}-{entryPoint}", Caller = req.Caller, ElsaInstanceId = parentAtGate.ElsaInstanceId,
+            BookmarkToken = parentAtGate.BookmarkToken, WaitId = gateWait.WaitId, Choice = "decline",
+        }, default));
+        (pRespDiff.Ok, pRespDiff.StatusCode, pRespDiff.Error).Should().Be((false, 409, "not_awaiting_human"));
+
+        // Now exercise the target recovery entry point: finished child step must never be handed out again.
+        if (entryPoint == "continue")
+        {
+            var cont = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = $"run-once-{actionKey}-{entryPoint}", Caller = req.Caller, ElsaInstanceId = parentWaiting.ElsaInstanceId,
+            }, default));
+            cont.Ok.Should().BeTrue($"{cont.StatusCode} {cont.Error}");
+            cont.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+                .Subject.Body.Children.Should().BeEmpty();
+        }
+        else if (entryPoint == "active")
+        {
+            var active = await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest
+            {
+                Caller = req.Caller, DeviceId = req.RunContext!.DeviceId, ThreadId = req.RunContext.ThreadId,
+            }, default));
+            active.Ok.Should().BeTrue($"{active.StatusCode} {active.Error}");
+            active.Value!.Runs.Should().ContainSingle().Subject.Children.Should().BeEmpty();
+        }
+        else
+        {
+            var resumed = await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = $"run-once-{actionKey}-{entryPoint}", Caller = req.Caller, ElsaInstanceId = parentWaiting.ElsaInstanceId,
+                BookmarkToken = parentWaiting.BookmarkToken, ResumeState = ResumeState.Suspended,
+            }, default));
+            resumed.Ok.Should().BeTrue($"{resumed.StatusCode} {resumed.Error}");
+            resumed.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+                .Subject.Body.Children.Should().BeEmpty();
+        }
+
+        fence.HasStoredInput(childAtAct.ElsaInstanceId).Should().BeFalse();
+        var childEvents = await EventsOfAsync(cell, childAtAct.ElsaInstanceId);
+        childEvents.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionKey == actionKey && e.ActionOutcome == "done");
+
+        // Parent can now finish cleanly with the child's completed outcome.
+        var afterFanIn = await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = $"run-once-{actionKey}-{entryPoint}", Caller = req.Caller, ElsaInstanceId = parentWaiting.ElsaInstanceId,
+            BookmarkToken = parentWaiting.BookmarkToken, StageId = "deliver", StepSeq = 2, Receipt = Done(),
+            Children = new() { new InternalChildResult { ElsaInstanceId = childAtAct.ElsaInstanceId, Outcome = ChildOutcome.Completed } },
+        }, default));
+        afterFanIn.Ok.Should().BeTrue($"{afterFanIn.StatusCode} {afterFanIn.Error}");
+        afterFanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.StageId.Should().Be("after");
+    }
+
+    [Test]
+    public async Task Nested_tree_continue_and_active_give_each_grandchild_step_once()
+    {
+        var fence = new InMemoryRunClaimFence();
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
+        {
+            SampleSubFlows.File("root-flow", Flow("", S("r1"), SampleSubFlows.Sub("call_mid", "sample-mid", SampleSubFlows.Plain), S("r2"))),
+            SampleSubFlows.File("sample-mid", Flow("", S("m1"), SampleSubFlows.Sub("call_leaf", "sample-leaf", SampleSubFlows.Plain), S("m2"))),
+            SampleSubFlows.File("sample-leaf", Flow("", S("l1"), S("l_push", """ "call": {"type": "git_action", "key": "push"} """, "bookkeeping"))),
+        }, change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+        var req = StartRequest("root-flow", CellPool.Desktop);
+        var r0 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-nested-once", Caller = req.Caller, WorkflowId = "root-flow", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = req.Capabilities!.Concat(new[] { "calls_and_fill" }).ToList(),
+            RunContext = req.RunContext,
+        }, default))).Value!;
+        var rootWait = await cell.NextAsync(r0, "r1", Done());
+        var midSpawn = rootWait.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        var midWait = await cell.NextAsync(new InternalCellDirectiveResponse
+        {
+            ElsaInstanceId = midSpawn.ElsaInstanceId, BookmarkToken = midSpawn.BookmarkToken,
+            WorkflowVersion = rootWait.WorkflowVersion, PackVersion = rootWait.PackVersion,
+            Decision = new InternalCellDecision.Execute(midSpawn.Step),
+        }, "m1", Done());
+        var leafSpawn = midWait.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        var leafAtPush = await cell.NextAsync(new InternalCellDirectiveResponse
+        {
+            ElsaInstanceId = leafSpawn.ElsaInstanceId, BookmarkToken = leafSpawn.BookmarkToken,
+            WorkflowVersion = midWait.WorkflowVersion, PackVersion = midWait.PackVersion,
+            Decision = new InternalCellDecision.Execute(leafSpawn.Step),
+        }, "l1", Done());
+
+        using (var scope = cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("simulated interruption");
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-nested-once", Caller = req.Caller, ElsaInstanceId = leafAtPush.ElsaInstanceId,
+                BookmarkToken = leafAtPush.BookmarkToken, StageId = "l_push", StepSeq = 2,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done },
+            }, default)).Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        // Calling /continue on the ROOT reconciles two levels down without handing out leaf's finished step.
+        var rootCont = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "run-nested-once", Caller = req.Caller, ElsaInstanceId = rootWait.ElsaInstanceId,
+        }, default));
+        rootCont.Ok.Should().BeTrue($"{rootCont.StatusCode} {rootCont.Error}");
+        fence.HasStoredInput(leafAtPush.ElsaInstanceId).Should().BeFalse();
+
+        var midCont = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "run-nested-once", Caller = req.Caller, ElsaInstanceId = midWait.ElsaInstanceId,
+        }, default));
+        midCont.Ok.Should().BeTrue($"{midCont.StatusCode} {midCont.Error}");
+        midCont.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+            .Subject.Body.Children.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Active_gives_each_root_step_once_after_accepted_final_receipt()
+    {
+        var fence = new InMemoryRunClaimFence();
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[]
+        {
+            SampleSubFlows.File("root-push", Flow("", S("prep"), S("push_step", """ "call": {"type": "git_action", "key": "push"} """, "bookkeeping"))),
+        }, change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+        var req = StartRequest("root-push", CellPool.Desktop);
+        var s0 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-root-active-once", Caller = req.Caller, WorkflowId = "root-push", Issue = req.Issue,
+            ProtocolVersion = req.ProtocolVersion, Capabilities = req.Capabilities!.Concat(new[] { "calls_and_fill" }).ToList(),
+            RunContext = req.RunContext,
+        }, default))).Value!;
+        var atPush = await cell.NextAsync(s0, "prep", Done());
+
+        using (var scope = cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("simulated interruption");
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-root-active-once", Caller = req.Caller, ElsaInstanceId = atPush.ElsaInstanceId,
+                BookmarkToken = atPush.BookmarkToken, StageId = "push_step", StepSeq = 2,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done },
+            }, default)).Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        var active = await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest
+        {
+            Caller = req.Caller, DeviceId = req.RunContext!.DeviceId, ThreadId = req.RunContext.ThreadId,
+        }, default));
+        active.Ok.Should().BeTrue($"{active.StatusCode} {active.Error}");
+        active.Value!.Runs.Should().BeEmpty("finished root must not be projected as executable again");
+        fence.HasStoredInput(atPush.ElsaInstanceId).Should().BeFalse();
+
+        var open = await cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest
+        {
+            Caller = req.Caller,
+        }, default));
+        open.Ok.Should().BeTrue($"{open.StatusCode} {open.Error}");
+        open.Value!.Runs.Should().BeEmpty();
+    }
+
+    [TestCase("push")]
+    [TestCase("open_pull_request")]
+    [TestCase("merge")]
+    [TestCase("merge_pull_request")]
+    public async Task Run_own_next_step_respond_and_open_give_each_delivery_step_once(string actionKey)
+    {
+        async Task<(TestCell Cell, InMemoryRunClaimFence Fence, InternalCellStartRequest Req, string RunId, InternalCellDirectiveResponse AtAct)> SetupInterruptedFinalDeliveryAsync(string suffix)
+        {
+            var fence = new InMemoryRunClaimFence();
+            var cell = await BuildCellAsync(CellPool.Desktop, new[]
+            {
+                SampleSubFlows.File("root-deliver", Flow("", S("prep"),
+                    S("act", $$""" "call": {"type": "git_action", "key": "{{actionKey}}"} """, "bookkeeping"))),
+            }, change: services => services.AddSingleton<IRunClaimFence>(fence));
+
+            var req = StartRequest("root-deliver", CellPool.Desktop);
+            var runId = $"run-own-{actionKey}-{suffix}";
+            var s0 = (await cell.Bridge(b => b.StartAsync(new InternalCellStartRequest
+            {
+                RunId = runId, Caller = req.Caller, WorkflowId = "root-deliver", Issue = req.Issue,
+                ProtocolVersion = req.ProtocolVersion,
+                Capabilities = req.Capabilities!.Concat(new[] { "calls_and_fill", "pr_delivery" }).ToList(),
+                RunContext = req.RunContext,
+            }, default))).Value!;
+            var atAct = await cell.NextAsync(s0, "prep", Done());
+
+            using (var scope = cell.Services.CreateScope())
+            {
+                var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("simulated interruption");
+                await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = runId, Caller = req.Caller, ElsaInstanceId = atAct.ElsaInstanceId,
+                    BookmarkToken = atAct.BookmarkToken, StageId = "act", StepSeq = 2,
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done },
+                }, default)).Should().ThrowAsync<OperationCanceledException>();
+            }
+            fence.HasStoredInput(atAct.ElsaInstanceId).Should().BeTrue();
+            return (cell, fence, req, runId, atAct);
+        }
+
+        // 1. Exact repeat of next-step returns Complete.
+        {
+            var (cell, fence, req, runId, atAct) = await SetupInterruptedFinalDeliveryAsync("same");
+            await using var _ = cell;
+            var same = await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId, Caller = req.Caller, ElsaInstanceId = atAct.ElsaInstanceId,
+                BookmarkToken = atAct.BookmarkToken, StageId = "act", StepSeq = 2,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done },
+            }, default));
+            same.Ok.Should().BeTrue($"{same.StatusCode} {same.Error}");
+            same.Value!.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+            fence.HasStoredInput(atAct.ElsaInstanceId).Should().BeFalse();
+        }
+
+        // 2. Different next-step receipt returns 409 instance_finished.
+        {
+            var (cell, fence, req, runId, atAct) = await SetupInterruptedFinalDeliveryAsync("diff");
+            await using var _ = cell;
+            var diff = await cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId, Caller = req.Caller, ElsaInstanceId = atAct.ElsaInstanceId,
+                BookmarkToken = atAct.BookmarkToken, StageId = "act", StepSeq = 2,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ActionOutcome = ActionOutcome.Failed },
+            }, default));
+            (diff.Ok, diff.StatusCode, diff.Error).Should().Be((false, 409, "instance_finished"));
+            fence.HasStoredInput(atAct.ElsaInstanceId).Should().BeFalse();
+        }
+
+        // 3. Respond without resume_state returns 409 instance_finished.
+        {
+            var (cell, fence, req, runId, atAct) = await SetupInterruptedFinalDeliveryAsync("resp");
+            await using var _ = cell;
+            var resp = await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = runId, Caller = req.Caller, ElsaInstanceId = atAct.ElsaInstanceId,
+                BookmarkToken = atAct.BookmarkToken, WaitId = "w-unused", Choice = "approve",
+            }, default));
+            (resp.Ok, resp.StatusCode, resp.Error).Should().Be((false, 409, "instance_finished"));
+            fence.HasStoredInput(atAct.ElsaInstanceId).Should().BeFalse();
+        }
+
+        // 4. Respond with resume_state returns Complete.
+        {
+            var (cell, fence, req, runId, atAct) = await SetupInterruptedFinalDeliveryAsync("resumestate");
+            await using var _ = cell;
+            var rs = await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = runId, Caller = req.Caller, ElsaInstanceId = atAct.ElsaInstanceId,
+                BookmarkToken = atAct.BookmarkToken, ResumeState = ResumeState.Suspended,
+            }, default));
+            rs.Ok.Should().BeTrue($"{rs.StatusCode} {rs.Error}");
+            rs.Value!.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+            fence.HasStoredInput(atAct.ElsaInstanceId).Should().BeFalse();
+        }
+
+        // 5. /open reconciles the stored claim and does not list the finished run.
+        {
+            var (cell, fence, req, _, atAct) = await SetupInterruptedFinalDeliveryAsync("open");
+            await using var _ = cell;
+            var open = await cell.Bridge(b => b.OpenRunsAsync(new InternalCellOpenRunsRequest
+            {
+                Caller = req.Caller,
+            }, default));
+            open.Ok.Should().BeTrue($"{open.StatusCode} {open.Error}");
+            open.Value!.Runs.Should().BeEmpty();
+            fence.HasStoredInput(atAct.ElsaInstanceId).Should().BeFalse();
+        }
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────
 
     private static StepReceipt ValidReceipt(bool? testsPassed = null, bool? lintPassed = null) => new()
