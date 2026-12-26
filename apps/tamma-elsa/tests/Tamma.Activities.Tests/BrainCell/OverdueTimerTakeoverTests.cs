@@ -3578,7 +3578,11 @@ public class OverdueTimerTakeoverTests
                         }),
                     },
                 }, default);
-            sharedRes.Should().BeEmpty("when any matching bookmark is deferred, resumer returns empty so queue retains item");
+            sharedRes.Should().ContainSingle(r => r.WorkflowInstanceId == sOk.ElsaInstanceId,
+                "ordinary callers receive the healthy match results while exact retries are queued for deferred matches");
+            var queuedDef = await scope.ServiceProvider.GetRequiredService<IBookmarkQueueStore>()
+                .FindAsync(new BookmarkQueueFilter { WorkflowInstanceId = sDef.ElsaInstanceId, BookmarkId = bmDef.Id }, default);
+            queuedDef.Should().NotBeNull("deferred match must be re-queued under its exact instance and bookmark id");
         }
 
         DesktopStepMailbox.Read(disk.Instances.List().Single(i => i.Id == sOk.ElsaInstanceId)
@@ -3727,6 +3731,9 @@ public class OverdueTimerTakeoverTests
             }
             await StopCellAsync(cellA);
         }
+        // Sort ids to match BackfillAsync's Id-ascending order so ids[0] is always the 4th row (page 1)
+        // and ids[1], ids[2] are always on page 2.
+        ids.Sort(StringComparer.Ordinal);
 
         disk.Instances.Add(new WorkflowInstance
         {
@@ -3735,10 +3742,57 @@ public class OverdueTimerTakeoverTests
             WorkflowState = null!, CreatedAt = clock.GetUtcNow().AddMinutes(-5), UpdatedAt = clock.GetUtcNow().AddMinutes(-5),
         }, i => i.Id);
 
-        var consumedInst = disk.Instances.List().Single(i => i.Id == ids[0]);
-        consumedInst.WorkflowState.Bookmarks.Remove(consumedInst.WorkflowState.Bookmarks.Single(b => b.Name == "Elsa.Delay"));
-        disk.Instances.Save(consumedInst, i => i.Id);
+        // Row on page 1 with an invalid stored timestamp (out-of-range Unix ms) so EarliestDueAt throws.
+        var badTsState = new Elsa.Workflows.State.WorkflowState
+        {
+            Id = "001-bad-ts-p1",
+            DefinitionId = "sample-backfill-retry",
+            DefinitionVersionId = "v1",
+            Status = WorkflowStatus.Running,
+            SubStatus = WorkflowSubStatus.Suspended,
+            Properties = new Dictionary<string, object>
+            {
+                [ElsaBrainCellBridgeService.PropTenant] = Caller.TenantId,
+                [ElsaBrainCellBridgeService.PropPool] = CellPool.Desktop.ToWire(),
+                [DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(new DesktopStepDirective
+                {
+                    Kind = DesktopDirectiveKinds.AwaitHuman,
+                    StageId = "ask",
+                    BookmarkId = "bm-bad-ts",
+                    ExpiresAtMs = long.MaxValue,
+                }),
+            },
+            Bookmarks =
+            [
+                new Elsa.Workflows.Models.Bookmark("bm-bad-ts", WorkflowDelayDeadline.DelayBookmarkName, "hash-bad-ts", null, "act-1", "act-inst-1", null, clock.GetUtcNow()),
+            ],
+        };
+        disk.Instances.Add(new WorkflowInstance
+        {
+            Id = "001-bad-ts-p1", DefinitionId = "sample-backfill-retry", DefinitionVersionId = "v1",
+            Status = WorkflowStatus.Running, SubStatus = WorkflowSubStatus.Suspended,
+            WorkflowState = badTsState, CreatedAt = clock.GetUtcNow().AddMinutes(-5), UpdatedAt = clock.GetUtcNow().AddMinutes(-5),
+        }, i => i.Id);
 
+        // Row on page 1 with a malformed pending receipt in the claim table so EnterRunAsync throws under the lock.
+        var badReceiptInst = disk.Instances.List().Single(i => i.Id == ids[0]);
+        var badReceiptClone = JsonSerializer.Deserialize<WorkflowInstance>(JsonSerializer.Serialize(badReceiptInst))!;
+        badReceiptClone.Id = "002-bad-receipt-p1";
+        badReceiptClone.WorkflowState.Id = "002-bad-receipt-p1";
+        disk.Instances.Add(badReceiptClone, i => i.Id);
+        var badReceiptAcq = (await fence.AcquireAsync("002-bad-receipt-p1", createIfMissing: true, default))!;
+        await fence.TryClaimBookmarkAsync(
+            "002-bad-receipt-p1",
+            badReceiptAcq.Generation,
+            badReceiptClone.WorkflowState.Bookmarks.First().Id,
+            "{not-valid-json",
+            allowUnclaimedRecovery: true,
+            deleteBookmarkFallback: null,
+            default);
+
+        // Keep ids[0]'s Elsa.Delay bookmark present during the page load, then remove it right BEFORE
+        // backfill acquires the lock so this test fails if the live-state read under the lock is removed.
+        var consumedBetweenReadAndLock = 0;
         var metrics = new BrainCellTakeoverMetrics();
         var failPageTwoOnce = 1;
         await using var cellB = await StartCellAsync(
@@ -3751,7 +3805,22 @@ public class OverdueTimerTakeoverTests
             registerSweep: false,
             extraFlows: [flow]);
 
-        var failingScopeFactory = new FailPageTwoScopeFactory(cellB.GetRequiredService<IServiceScopeFactory>(), () => Interlocked.Exchange(ref failPageTwoOnce, 0) == 1);
+        var failingScopeFactory = new FailPageTwoScopeFactory(
+            cellB.GetRequiredService<IServiceScopeFactory>(),
+            () => Interlocked.Exchange(ref failPageTwoOnce, 0) == 1,
+            onBatchLoaded: loadedIds =>
+            {
+                if (loadedIds.Contains(ids[0]) && Interlocked.Exchange(ref consumedBetweenReadAndLock, 1) == 0)
+                {
+                    var live = disk.Instances.List().Single(i => i.Id == ids[0]);
+                    var delayBm = live.WorkflowState.Bookmarks.FirstOrDefault(b => b.Name == "Elsa.Delay");
+                    if (delayBm is not null)
+                    {
+                        live.WorkflowState.Bookmarks.Remove(delayBm);
+                        disk.Instances.Save(live, i => i.Id);
+                    }
+                }
+            });
         var svc = new BrainCellOverdueTimerService(
             failingScopeFactory,
             cellB.GetRequiredService<BrainCellOptions>(),
@@ -3760,12 +3829,17 @@ public class OverdueTimerTakeoverTests
             cellB.GetRequiredService<WorkflowSeedReadiness>(),
             metrics: metrics)
         {
-            BackfillPageSize = 2,
+            BackfillPageSize = 4,
         };
 
         await FluentActions.Awaiting(() => svc.BackfillAsync(default)).Should().ThrowAsync<IOException>();
         svc.BackfillComplete.Should().BeFalse();
-        metrics.BackfillUnreadable.Should().BeGreaterThanOrEqualTo(1, "malformed row in page 1 must be isolated and counted");
+        metrics.BackfillUnreadable.Should().BeGreaterThanOrEqualTo(3,
+            "null state, invalid timestamp, and malformed pending receipt on page 1 must all be isolated and counted");
+        consumedBetweenReadAndLock.Should().Be(1,
+            "ids[0] must have had its delay bookmark removed AFTER the batch read and BEFORE the lock read");
+        fence.DueAtOf(ids[0]).Should().BeNull(
+            "the live-state check under the lock must see the consumed delay and never write the stale pre-lock deadline");
 
         var filled = await svc.BackfillAsync(default);
         svc.BackfillComplete.Should().BeTrue();
@@ -3912,6 +3986,672 @@ public class OverdueTimerTakeoverTests
             "cancelling the sweep must release the item's sweep lease so a peer can pick it up");
     }
 
+    [Test]
+    public async Task Import_with_older_state_while_pending_receipt_exists_conflicts_and_keeps_settled_state()
+    {
+        var flow = TwoStepFlow("sample-import-conflict");
+        var disk = new OverdueWaitRestartTests.Stores();
+        var sharedLocks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+
+        await using var cell = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-a",
+            sweepInterval: TimeSpan.FromMinutes(30),
+            overdueGrace: TimeSpan.FromMinutes(30),
+            claimFence: fence,
+            registerSweep: false,
+            extraFlows: [flow]);
+
+        // Run 1: test IWorkflowRuntime.ImportWorkflowStateAsync
+        var s1 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-import-1", Caller = Caller, WorkflowId = "sample-import-conflict",
+            Issue = new IssueContext { Title = "Import conflict runtime" }, ProtocolVersion = "v2",
+            RunContext = Context("th-import-1"), Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        Elsa.Workflows.State.WorkflowState oldState1;
+        using (var scope = cell.CreateScope())
+        {
+            var rt = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+            oldState1 = (await rt.ExportWorkflowStateAsync(s1.ElsaInstanceId))!;
+        }
+        var oldBm1 = s1.BookmarkToken!;
+
+        await InterruptAfterClaimAsync(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-import-1", Caller = Caller, ElsaInstanceId = s1.ElsaInstanceId,
+            BookmarkToken = oldBm1, StepSeq = 1, StageId = "step_one",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default));
+
+        using (var scope = cell.CreateScope())
+        {
+            var rt = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+            await FluentActions.Awaiting(() => rt.ImportWorkflowStateAsync(oldState1))
+                .Should().ThrowAsync<InvalidOperationException>(
+                    "importing older state after a pending receipt moved the run on must conflict");
+        }
+
+        var live1 = disk.Instances.List().Single(i => i.Id == s1.ElsaInstanceId).WorkflowState;
+        DesktopStepMailbox.Read(live1.Properties[DesktopStepMailbox.DirectiveProperty])!.StageId.Should().Be("step_two",
+            "the settled receipt effect must stay after a refused stale import");
+        live1.Bookmarks.Select(b => b.Id).Should().NotContain(oldBm1, "old bookmark must not return");
+
+        // Run 2: test IWorkflowClient.ImportStateAsync
+        var s2 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-import-2", Caller = Caller, WorkflowId = "sample-import-conflict",
+            Issue = new IssueContext { Title = "Import conflict client" }, ProtocolVersion = "v2",
+            RunContext = Context("th-import-2"), Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        Elsa.Workflows.State.WorkflowState oldState2;
+        using (var scope = cell.CreateScope())
+        {
+            var rt = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+            var cl = await rt.CreateClientAsync(s2.ElsaInstanceId);
+            oldState2 = await cl.ExportStateAsync();
+        }
+        var oldBm2 = s2.BookmarkToken!;
+
+        await InterruptAfterClaimAsync(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-import-2", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
+            BookmarkToken = oldBm2, StepSeq = 1, StageId = "step_one",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default));
+
+        using (var scope = cell.CreateScope())
+        {
+            var rt = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+            var cl = await rt.CreateClientAsync(s2.ElsaInstanceId);
+            await FluentActions.Awaiting(() => cl.ImportStateAsync(oldState2))
+                .Should().ThrowAsync<InvalidOperationException>(
+                    "client ImportStateAsync with older state after settlement must conflict");
+        }
+
+        var live2 = disk.Instances.List().Single(i => i.Id == s2.ElsaInstanceId).WorkflowState;
+        DesktopStepMailbox.Read(live2.Properties[DesktopStepMailbox.DirectiveProperty])!.StageId.Should().Be("step_two");
+        live2.Bookmarks.Select(b => b.Id).Should().NotContain(oldBm2);
+    }
+
+    [Test]
+    public async Task Shared_stimulus_with_deferred_match_does_not_redeliver_to_healthy_run_new_wait()
+    {
+        var flow = TwoStepFlow("sample-shared-stim");
+        var disk = new OverdueWaitRestartTests.Stores();
+        var sharedLocks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+
+        await using var cell = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-a",
+            sweepInterval: TimeSpan.FromMinutes(30),
+            overdueGrace: TimeSpan.FromMinutes(30),
+            claimFence: fence,
+            registerSweep: false,
+            extraFlows: [flow]);
+
+        var sDef = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-stim-def", Caller = Caller, WorkflowId = "sample-shared-stim",
+            Issue = new IssueContext { Title = "Deferred run" }, ProtocolVersion = "v2",
+            RunContext = Context("th-stim-def"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        var sOk = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-stim-ok", Caller = Caller, WorkflowId = "sample-shared-stim",
+            Issue = new IssueContext { Title = "Healthy run" }, ProtocolVersion = "v2",
+            RunContext = Context("th-stim-ok"), Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        const string sharedHash = "shared-stim-reopen-hash";
+        var bmDef = disk.Bookmarks.List().Single(b => b.WorkflowInstanceId == sDef.ElsaInstanceId);
+        var bmOk = disk.Bookmarks.List().Single(b => b.WorkflowInstanceId == sOk.ElsaInstanceId);
+        bmDef.Hash = sharedHash;
+        bmOk.Hash = sharedHash;
+        disk.Bookmarks.Save(bmDef, b => b.Id);
+        disk.Bookmarks.Save(bmOk, b => b.Id);
+
+        // Make sDef deferred while keeping its bookmark row in the store.
+        await InterruptAfterClaimAsync(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-stim-def", Caller = Caller, ElsaInstanceId = sDef.ElsaInstanceId,
+            BookmarkToken = sDef.BookmarkToken, StepSeq = 1, StageId = "step_one",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default));
+        disk.Bookmarks.Add(bmDef, b => b.Id);
+        var defInst = disk.Instances.List().Single(i => i.Id == sDef.ElsaInstanceId);
+        var savedContexts = defInst.WorkflowState.ActivityExecutionContexts.ToList();
+        defInst.WorkflowState.ActivityExecutionContexts.Clear();
+        disk.Instances.Save(defInst, i => i.Id);
+
+        // Enqueue ONE broad stimulus item matching both runs.
+        using (var scope = cell.CreateScope())
+        {
+            var queue = scope.ServiceProvider.GetRequiredService<IBookmarkQueue>();
+            await queue.EnqueueAsync(new NewBookmarkQueueItem
+            {
+                ActivityTypeName = bmOk.Name,
+                StimulusHash = sharedHash,
+                Options = new ResumeBookmarkOptions
+                {
+                    Input = new Dictionary<string, object>
+                    {
+                        [DesktopStepMailbox.InputReceipt] = JsonSerializer.Serialize(new StepReceipt
+                        {
+                            Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect,
+                        }),
+                    },
+                },
+            });
+            await scope.ServiceProvider.GetRequiredService<IBookmarkQueueProcessor>().ProcessAsync(default);
+        }
+
+        // Healthy run moved to step_two; deferred run stayed at step_one.
+        DesktopStepMailbox.Read(disk.Instances.List().Single(i => i.Id == sOk.ElsaInstanceId)
+            .WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!.StageId.Should().Be("step_two");
+        DesktopStepMailbox.Read(disk.Instances.List().Single(i => i.Id == sDef.ElsaInstanceId)
+            .WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!.StageId.Should().Be("step_one");
+
+        // Now the healthy run opens the SAME stimulus again before the deferred run recovers.
+        var bmOkStep2 = disk.Bookmarks.List().Single(b => b.WorkflowInstanceId == sOk.ElsaInstanceId);
+        bmOkStep2.Hash = sharedHash;
+        disk.Bookmarks.Save(bmOkStep2, b => b.Id);
+
+        // Process the queue again while sDef is still deferred -> MUST NOT deliver to sOk's new step_two wait.
+        using (var scope = cell.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IBookmarkQueueProcessor>().ProcessAsync(default);
+        }
+
+        var okAfter = disk.Instances.List().Single(i => i.Id == sOk.ElsaInstanceId);
+        okAfter.Status.Should().Be(WorkflowStatus.Running, "healthy run's new wait must not receive the broad retry");
+        DesktopStepMailbox.Read(okAfter.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!.StageId
+            .Should().Be("step_two", "healthy run must remain at step_two");
+
+        // Restore sDef and process -> sDef advances to step_two while sOk stays untouched at step_two.
+        defInst = disk.Instances.List().Single(i => i.Id == sDef.ElsaInstanceId);
+        foreach (var ctx in savedContexts)
+            defInst.WorkflowState.ActivityExecutionContexts.Add(ctx);
+        disk.Instances.Save(defInst, i => i.Id);
+
+        using (var scope = cell.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IBookmarkQueueProcessor>().ProcessAsync(default);
+        }
+
+        DesktopStepMailbox.Read(disk.Instances.List().Single(i => i.Id == sDef.ElsaInstanceId)
+            .WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!.StageId.Should().Be("step_two");
+        DesktopStepMailbox.Read(disk.Instances.List().Single(i => i.Id == sOk.ElsaInstanceId)
+            .WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!.StageId.Should().Be("step_two");
+    }
+
+    [Test]
+    public async Task Non_brain_filter_with_multiple_matches_delegates_directly_to_inner_resumer()
+    {
+        var bm1 = new StoredBookmark { Id = "adl-bm-1", WorkflowInstanceId = "adl-inst-1", Name = "AdlSignal", Hash = "adl-hash" };
+        var bm2 = new StoredBookmark { Id = "adl-bm-2", WorkflowInstanceId = "adl-inst-2", Name = "AdlSignal", Hash = "adl-hash" };
+
+        var inner = new Mock<IWorkflowResumer>();
+        var expected = new[]
+        {
+            new RunWorkflowInstanceResponse { WorkflowInstanceId = "adl-inst-1", Status = WorkflowStatus.Running },
+            new RunWorkflowInstanceResponse { WorkflowInstanceId = "adl-inst-2", Status = WorkflowStatus.Running },
+        };
+        inner.Setup(r => r.ResumeAsync(It.IsAny<BookmarkFilter>(), It.IsAny<ResumeBookmarkOptions?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(expected);
+
+        var bookmarks = new Mock<IBookmarkStore>();
+        bookmarks.Setup(b => b.FindManyAsync(It.IsAny<BookmarkFilter>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { bm1, bm2 });
+
+        var instances = new Mock<IWorkflowInstanceStore>();
+        instances.Setup(s => s.FindManyAsync(It.IsAny<WorkflowInstanceFilter>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new WorkflowInstance { Id = "adl-inst-1", DefinitionId = "adl-flow", DefinitionVersionId = "v1", WorkflowState = new() { Id = "adl-inst-1" } },
+                new WorkflowInstance { Id = "adl-inst-2", DefinitionId = "adl-flow", DefinitionVersionId = "v1", WorkflowState = new() { Id = "adl-inst-2" } },
+            });
+
+        var hasher = new Mock<IStimulusHasher>();
+        var queue = new Mock<IBookmarkQueue>();
+
+        var services = new ServiceCollection();
+        services.AddSingleton(inner.Object);
+        services.AddSingleton(bookmarks.Object);
+        services.AddSingleton(hasher.Object);
+        services.AddSingleton(instances.Object);
+        services.AddSingleton(queue.Object);
+        services.DecorateWorkflowResumerForBrainCell();
+
+        await using var sp = services.BuildServiceProvider();
+        var resumer = sp.GetRequiredService<IWorkflowResumer>();
+        var broadFilter = new BookmarkFilter { Name = "AdlSignal", Hash = "adl-hash" };
+        var opts = new ResumeBookmarkOptions { Input = new Dictionary<string, object> { ["k"] = "v" } };
+
+        var actual = (await resumer.ResumeAsync(broadFilter, opts)).ToList();
+        actual.Should().HaveCount(2);
+        inner.Verify(r => r.ResumeAsync(
+            It.Is<BookmarkFilter>(f => f.Name == "AdlSignal" && f.Hash == "adl-hash" && f.BookmarkId == null && f.WorkflowInstanceId == null),
+            opts,
+            It.IsAny<CancellationToken>()), Times.Once,
+            "non-Brain (ADL) filters with multiple matches must pass straight through to Elsa's inner resumer once with the original filter");
+        inner.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task Fast_clock_cell_restart_does_not_fire_brain_delay_early_and_fires_at_db_time()
+    {
+        var dbClock = new OffsetClock(TimeSpan.Zero);
+        var fastClock = new OffsetClock(TimeSpan.FromMinutes(10));
+        var retryFlow = RetryFlow("sample-fast-clock-delay", pauseSeconds: 4);
+        var disk = new OverdueWaitRestartTests.Stores();
+        var sharedLocks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence(dbClock);
+
+        string instanceId;
+        await using (var cellA = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-a",
+            sweepInterval: TimeSpan.FromMinutes(30),
+            overdueGrace: TimeSpan.FromMinutes(30),
+            claimFence: fence,
+            clock: dbClock,
+            registerSweep: false,
+            extraFlows: [retryFlow]))
+        {
+            var started = (await Bridge(cellA, b => b.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-fast-delay", Caller = Caller, WorkflowId = "sample-fast-clock-delay",
+                Issue = new IssueContext { Title = "Fast clock delay" }, ProtocolVersion = "v2",
+                RunContext = Context("th-fast-delay"), Capabilities = RetryCaps,
+            }, default))).Value!;
+            var paused = (await Bridge(cellA, b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-fast-delay", Caller = Caller, ElsaInstanceId = started.ElsaInstanceId,
+                BookmarkToken = started.BookmarkToken, StepSeq = 1, StageId = "scan",
+                Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+                Capabilities = RetryCaps,
+            }, default))).Value!;
+            paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+            instanceId = started.ElsaInstanceId;
+            await StopCellAsync(cellA);
+        }
+
+        // Restart on cell B whose local clock is 10 minutes FAST while the DB clock is real UTC.
+        await using var cellB = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-b",
+            sweepInterval: TimeSpan.FromMinutes(30),
+            overdueGrace: TimeSpan.FromMinutes(30),
+            claimFence: fence,
+            clock: fastClock,
+            registerSweep: false,
+            extraFlows: [retryFlow]);
+
+        // Wait past the 1s startup NotReady retry delay so the fast-clock scheduler definitely attempts to fire,
+        // while still ~2.5s BEFORE the 4s DB deadline.
+        await Task.Delay(1500);
+
+        var stillWaiting = disk.Instances.List().Single(i => i.Id == instanceId);
+        stillWaiting.Status.Should().Be(WorkflowStatus.Running,
+            "a cell whose local clock is 10 minutes fast must NOT fire a Brain delay early");
+        DesktopStepMailbox.Read(stillWaiting.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!
+            .Kind.Should().Be(DesktopDirectiveKinds.RetryWait);
+
+        // Once the real DB clock passes the 4s deadline, the re-armed delay fires on time.
+        await ElsaRuntimeHarness.UntilAsync(() =>
+            DesktopStepMailbox.Read(disk.Instances.List().Single(i => i.Id == instanceId)
+                .WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!.Kind == DesktopDirectiveKinds.Execute,
+            "re-armed delay to fire once the DB clock passes the deadline",
+            TimeSpan.FromSeconds(8));
+    }
+
+    [Test]
+    public async Task Fast_clock_cell_accepts_answer_before_db_deadline_using_db_clock()
+    {
+        var t0 = DateTimeOffset.UtcNow;
+        var dbClock = new MutableClock(t0);
+        var fastClock = new MutableClock(t0.AddMinutes(10));
+        var timedFlow = SampleSubFlows.File("sample-fast-clock-answer",
+            BrainCellRoutesTests.Flow("",
+                BrainCellRoutesTests.Gate("ask", """ "timeout_seconds": 60 """),
+                BrainCellRoutesTests.S("after")),
+            contract: null);
+        var disk = new OverdueWaitRestartTests.Stores();
+        var sharedLocks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence(dbClock);
+
+        InternalCellDirectiveResponse started;
+        await using (var cellA = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-a",
+            sweepInterval: TimeSpan.FromMinutes(30),
+            overdueGrace: TimeSpan.FromMinutes(30),
+            claimFence: fence,
+            clock: dbClock,
+            registerSweep: false,
+            extraFlows: [timedFlow]))
+        {
+            started = (await Bridge(cellA, b => b.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-fast-answer", Caller = Caller, WorkflowId = "sample-fast-clock-answer",
+                Issue = new IssueContext { Title = "Fast clock answer" }, ProtocolVersion = "v2",
+                RunContext = Context("th-fast-answer"), Capabilities = RetryCaps,
+            }, default))).Value!;
+            started.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
+            await StopCellAsync(cellA);
+        }
+
+        // Advance DB time to 55s (5s BEFORE the 60s deadline), while cell B's local clock is 10m55s past start.
+        dbClock.Advance(TimeSpan.FromSeconds(55));
+        fastClock.Advance(TimeSpan.FromSeconds(55));
+
+        await using var cellB = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-b",
+            sweepInterval: TimeSpan.FromMinutes(30),
+            overdueGrace: TimeSpan.FromMinutes(30),
+            claimFence: fence,
+            clock: fastClock,
+            registerSweep: false,
+            extraFlows: [timedFlow]);
+
+        var wait = (InternalCellDecision.AwaitHuman)started.Decision;
+        var answer = await Bridge(cellB, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-fast-answer", Caller = Caller, ElsaInstanceId = started.ElsaInstanceId,
+            BookmarkToken = started.BookmarkToken, WaitId = wait.Wait.WaitId,
+            Choice = "approve", AnsweredBy = AnsweredBy.User, Capabilities = RetryCaps,
+        }, default));
+
+        answer.Ok.Should().BeTrue();
+        answer.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>(
+            "an answer submitted before the DB deadline must be accepted even on a cell with a +10m fast clock")
+            .Which.Step.StageId.Should().Be("after");
+    }
+
+    [Test]
+    public async Task Steady_receipt_stream_does_not_starve_due_deadline_and_refreshes_metrics_mid_drain()
+    {
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
+        var stepFlow = TwoStepFlow("sample-turn-step");
+        var retryFlow = RetryFlow("sample-turn-deadline", pauseSeconds: 5);
+        var disk = new OverdueWaitRestartTests.Stores();
+        var sharedLocks = new SharedInMemoryDistributedLockProvider();
+        var innerFence = new InMemoryRunClaimFence(clock);
+        var metricsRefreshesDuringDrain = 0;
+        var drainActive = false;
+        innerFence.OnGetBacklogSnapshotForTesting = () =>
+        {
+            if (Volatile.Read(ref drainActive))
+                Interlocked.Increment(ref metricsRefreshesDuringDrain);
+        };
+
+        var receiptIds = new List<string>();
+        string deadlineId;
+        await using (var cellA = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-a",
+            sweepInterval: TimeSpan.FromMinutes(30),
+            overdueGrace: TimeSpan.FromMinutes(30),
+            claimFence: innerFence,
+            clock: clock,
+            registerSweep: false,
+            extraFlows: [stepFlow, retryFlow]))
+        {
+            // Create 6 runs with unsettled pending receipts.
+            for (var i = 0; i < 6; i++)
+            {
+                var s = (await Bridge(cellA, b => b.StartAsync(new InternalCellStartRequest
+                {
+                    RunId = $"run-stream-r-{i}", Caller = Caller, WorkflowId = "sample-turn-step",
+                    Issue = new IssueContext { Title = $"Receipt {i}" }, ProtocolVersion = "v2",
+                    RunContext = Context($"th-stream-r-{i}"), Capabilities = RetryCaps,
+                }, default))).Value!;
+                await InterruptAfterClaimAsync(cellA, b => b.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = $"run-stream-r-{i}", Caller = Caller, ElsaInstanceId = s.ElsaInstanceId,
+                    BookmarkToken = s.BookmarkToken, StepSeq = 1, StageId = "step_one",
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+                    Capabilities = RetryCaps,
+                }, default));
+                receiptIds.Add(s.ElsaInstanceId);
+            }
+
+            // Create 1 run with a due deadline.
+            var sd = (await Bridge(cellA, b => b.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-stream-d", Caller = Caller, WorkflowId = "sample-turn-deadline",
+                Issue = new IssueContext { Title = "Due deadline" }, ProtocolVersion = "v2",
+                RunContext = Context("th-stream-d"), Capabilities = RetryCaps,
+            }, default))).Value!;
+            (await Bridge(cellA, b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-stream-d", Caller = Caller, ElsaInstanceId = sd.ElsaInstanceId,
+                BookmarkToken = sd.BookmarkToken, StepSeq = 1, StageId = "scan",
+                Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+                Capabilities = RetryCaps,
+            }, default))).Value!.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+            deadlineId = sd.ElsaInstanceId;
+            var due = WorkflowDelayDeadline.EarliestDueAt(disk.Instances.List().Single(i => i.Id == deadlineId).WorkflowState);
+            await innerFence.SyncDueAtAsync(deadlineId, innerFence.GenerationOf(deadlineId), due, default);
+            await StopCellAsync(cellA);
+        }
+
+        var metrics = new BrainCellTakeoverMetrics();
+        await using var cellB = await StartCellAsync(
+            disk, sharedLocks, cellId: "cell-b",
+            sweepInterval: TimeSpan.FromMinutes(30),
+            overdueGrace: TimeSpan.FromSeconds(1),
+            claimFence: innerFence,
+            clock: clock,
+            metrics: metrics,
+            registerSweep: false,
+            extraFlows: [stepFlow, retryFlow]);
+
+        // Advance the shared clock AFTER cell B starts so cell B's startup bookmark scheduler
+        // does not fire deadlineId ahead of the takeover sweep under test.
+        clock.Set(innerFence.DueAtOf(deadlineId)!.Value.AddSeconds(30));
+
+        var order = new List<string>();
+        var sweep = new BrainCellOverdueTimerService(
+            cellB.GetRequiredService<IServiceScopeFactory>(),
+            cellB.GetRequiredService<BrainCellOptions>(),
+            clock,
+            NullLogger<BrainCellOverdueTimerService>.Instance,
+            cellB.GetRequiredService<WorkflowSeedReadiness>(),
+            metrics: metrics)
+        {
+            OverdueGrace = TimeSpan.FromSeconds(1),
+            MaxConcurrency = 1,
+            BeforeLockForTesting = id =>
+            {
+                order.Add(id);
+                // Simulate a long drain exceeding the periodic metrics refresh window.
+                if (order.Count == 2)
+                    clock.Advance(TimeSpan.FromSeconds(20));
+                return Task.CompletedTask;
+            },
+        };
+
+        Volatile.Write(ref drainActive, true);
+        var handled = await sweep.SweepOnceAsync(default);
+        Volatile.Write(ref drainActive, false);
+
+        handled.Should().Be(7);
+        var deadlineIndex = order.IndexOf(deadlineId);
+        deadlineIndex.Should().BeInRange(0, 2,
+            "receipts and deadlines must take turns so a steady receipt stream cannot starve a due deadline");
+        metricsRefreshesDuringDrain.Should().BeGreaterThanOrEqualTo(2,
+            "backlog metrics must refresh during a long drain, not only once after all items finish");
+    }
+
+    [Test]
+    public async Task Start_fails_with_503_and_creates_nothing_when_claim_or_save_fails_and_orphan_claim_is_harmless()
+    {
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
+        var flow = SampleSubFlows.File("sample-claim-start",
+            BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("step_one")),
+            contract: null);
+        var sharedLocks = new SharedInMemoryDistributedLockProvider();
+
+        // 1. Claim refused (AcquireAsync returns null) -> 503 instance_unavailable, zero instances created.
+        {
+            var disk = new OverdueWaitRestartTests.Stores();
+            var innerFence = new InMemoryRunClaimFence(clock);
+            var refusingFence = new FaultAcquireFence(innerFence, (_, _) => Task.FromResult<RunClaimAcquisition?>(null));
+            await using var cell = await StartCellAsync(
+                disk, sharedLocks, cellId: "cell-refuse",
+                sweepInterval: TimeSpan.FromMinutes(30), overdueGrace: TimeSpan.FromMinutes(30),
+                claimFence: refusingFence, clock: clock, registerSweep: false, extraFlows: [flow]);
+
+            var res = await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-claim-refused", Caller = Caller, WorkflowId = "sample-claim-start",
+                Issue = new IssueContext { Title = "Refused" }, ProtocolVersion = "v2",
+                RunContext = Context("th-claim-refused"), Capabilities = RetryCaps,
+            }, default));
+
+            res.Ok.Should().BeFalse();
+            res.StatusCode.Should().Be(503);
+            res.Error.Should().Be("instance_unavailable");
+            disk.Instances.List().Should().BeEmpty("no instance may be created when claim acquisition returns null");
+        }
+
+        // 2. Claim write fails (AcquireAsync throws) -> 503 instance_unavailable, zero instances created.
+        {
+            var disk = new OverdueWaitRestartTests.Stores();
+            var innerFence = new InMemoryRunClaimFence(clock);
+            var throwingFence = new FaultAcquireFence(innerFence, (_, _) => throw new IOException("claim write failed"));
+            await using var cell = await StartCellAsync(
+                disk, sharedLocks, cellId: "cell-write-fail",
+                sweepInterval: TimeSpan.FromMinutes(30), overdueGrace: TimeSpan.FromMinutes(30),
+                claimFence: throwingFence, clock: clock, registerSweep: false, extraFlows: [flow]);
+
+            var res = await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-claim-throw", Caller = Caller, WorkflowId = "sample-claim-start",
+                Issue = new IssueContext { Title = "Write fail" }, ProtocolVersion = "v2",
+                RunContext = Context("th-claim-throw"), Capabilities = RetryCaps,
+            }, default));
+
+            res.Ok.Should().BeFalse();
+            res.StatusCode.Should().Be(503);
+            res.Error.Should().Be("instance_unavailable");
+            disk.Instances.List().Should().BeEmpty("no instance may be created when claim write fails");
+        }
+
+        // 3. Transaction/save fails -> 503 instance_unavailable, zero instances created.
+        {
+            var disk = new OverdueWaitRestartTests.Stores();
+            var innerFence = new InMemoryRunClaimFence(clock);
+            await using var cell = await StartCellAsync(
+                disk, sharedLocks, cellId: "cell-tx-fail",
+                sweepInterval: TimeSpan.FromMinutes(30), overdueGrace: TimeSpan.FromMinutes(30),
+                claimFence: innerFence, clock: clock, registerSweep: false,
+                failInstanceSave: true, extraFlows: [flow]);
+
+            var res = await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-tx-fail", Caller = Caller, WorkflowId = "sample-claim-start",
+                Issue = new IssueContext { Title = "Tx fail" }, ProtocolVersion = "v2",
+                RunContext = Context("th-tx-fail"), Capabilities = RetryCaps,
+            }, default));
+
+            res.Ok.Should().BeFalse();
+            res.StatusCode.Should().Be(503);
+            res.Error.Should().Be("instance_unavailable");
+            disk.Instances.List().Should().BeEmpty("failed save must leave no instance behind");
+        }
+
+        // 4. Orphan claim row left behind without a workflow instance (kill between claim and save):
+        // does no harm to metrics, sweep, or backfill, and is cleaned up by tombstone pruning.
+        {
+            var disk = new OverdueWaitRestartTests.Stores();
+            var fence = new InMemoryRunClaimFence(clock, (id, _) => Task.FromResult(disk.Instances.List().Any(i => i.Id == id)));
+            await fence.AcquireAsync("orphan-claim-inst", createIfMissing: true, default);
+            fence.GenerationOf("orphan-claim-inst").Should().Be(1);
+
+            await using var cell = await StartCellAsync(
+                disk, sharedLocks, cellId: "cell-orphan",
+                sweepInterval: TimeSpan.FromMinutes(30), overdueGrace: TimeSpan.FromSeconds(1),
+                claimFence: fence, clock: clock, registerSweep: false, extraFlows: [flow]);
+
+            var snap = await fence.GetBacklogSnapshotAsync(default);
+            snap.UnsettledReceipts.Should().Be(0);
+            snap.OverdueDeadlines.Should().Be(0);
+
+            var svc = new BrainCellOverdueTimerService(
+                cell.GetRequiredService<IServiceScopeFactory>(),
+                cell.GetRequiredService<BrainCellOptions>(),
+                clock,
+                NullLogger<BrainCellOverdueTimerService>.Instance,
+                cell.GetRequiredService<WorkflowSeedReadiness>())
+            {
+                OverdueGrace = TimeSpan.FromSeconds(1),
+            };
+            (await svc.BackfillAsync(default)).Should().Be(0);
+            (await svc.SweepOnceAsync(default)).Should().Be(0);
+
+            clock.Advance(TimeSpan.FromHours(25));
+            var pruned = await fence.PruneExpiredTombstonesAsync(clock.GetUtcNow().AddHours(-24), default);
+            pruned.Should().Be(1, "orphan claim row without a workflow instance must be pruned cleanly");
+            fence.GenerationOf("orphan-claim-inst").Should().Be(0);
+        }
+    }
+
+    private sealed class FaultAcquireFence(
+        IRunClaimFence inner,
+        Func<string, bool, Task<RunClaimAcquisition?>> onAcquire) : IRunClaimFence
+    {
+        public bool IsReady => inner.IsReady;
+        public string? FailureReason => inner.FailureReason;
+        public Task EnsureSchemaAsync(CancellationToken ct = default) => inner.EnsureSchemaAsync(ct);
+        public Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct) => onAcquire(instanceId, createIfMissing);
+        public Task<BookmarkClaimResult> TryClaimBookmarkAsync(string instanceId, long generation, string bookmarkId, string inputJson, bool allowUnclaimedRecovery, Func<CancellationToken, Task<bool>>? deleteBookmarkFallback, CancellationToken ct)
+            => inner.TryClaimBookmarkAsync(instanceId, generation, bookmarkId, inputJson, allowUnclaimedRecovery, deleteBookmarkFallback, ct);
+        public Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct) => inner.ClearBookmarkClaimAsync(instanceId, generation, ct);
+        public Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct) => inner.IsCurrentAsync(instanceId, generation, ct);
+        public Task<bool> HasStoredInputAsync(string instanceId, CancellationToken ct) => inner.HasStoredInputAsync(instanceId, ct);
+        public Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct) => inner.PruneExpiredTombstonesAsync(olderThan, ct);
+        public Task<DateTimeOffset> GetCurrentTimeAsync(CancellationToken ct) => inner.GetCurrentTimeAsync(ct);
+        public Task<int> DeleteBookmarkRowDirectAsync(string instanceId, string bookmarkId, long generation, CancellationToken ct) => inner.DeleteBookmarkRowDirectAsync(instanceId, bookmarkId, generation, ct);
+        public Task<IReadOnlyList<ClaimedSweepItem>> ClaimBatchDueReceiptsAsync(TimeSpan grace, TimeSpan leaseDuration, int limit, IReadOnlyCollection<string>? excludeIds, CancellationToken ct)
+            => inner.ClaimBatchDueReceiptsAsync(grace, leaseDuration, limit, excludeIds, ct);
+        public Task<IReadOnlyList<ClaimedSweepItem>> ClaimBatchDueDeadlinesAsync(TimeSpan grace, TimeSpan leaseDuration, int limit, IReadOnlyCollection<string>? excludeIds, CancellationToken ct)
+            => inner.ClaimBatchDueDeadlinesAsync(grace, leaseDuration, limit, excludeIds, ct);
+        public Task RecordSweepBackoffAsync(string instanceId, DateTimeOffset expectedLeaseUntil, TimeSpan baseDelay, TimeSpan maxDelay, CancellationToken ct)
+            => inner.RecordSweepBackoffAsync(instanceId, expectedLeaseUntil, baseDelay, maxDelay, ct);
+        public Task ReleaseSweepLeaseAsync(string instanceId, DateTimeOffset leaseUntil, CancellationToken ct) => inner.ReleaseSweepLeaseAsync(instanceId, leaseUntil, ct);
+        public Task SyncDueAtAsync(string instanceId, long generation, DateTimeOffset? dueAt, CancellationToken ct) => inner.SyncDueAtAsync(instanceId, generation, dueAt, ct);
+        public Task BackfillDueAtAsync(string instanceId, DateTimeOffset dueAt, CancellationToken ct) => inner.BackfillDueAtAsync(instanceId, dueAt, ct);
+        public Task BackfillAcceptedAtAsync(CancellationToken ct) => inner.BackfillAcceptedAtAsync(ct);
+        public Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct) => inner.GetBacklogSnapshotAsync(ct);
+    }
+
+    private sealed class FailingSaveWorkflowInstanceStore(IWorkflowInstanceStore inner) : IWorkflowInstanceStore
+    {
+        public ValueTask<WorkflowInstance?> FindAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.FindAsync(filter, cancellationToken);
+        public ValueTask<Elsa.Common.Models.Page<WorkflowInstance>> FindManyAsync(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, CancellationToken cancellationToken = default) => inner.FindManyAsync(filter, pageArgs, cancellationToken);
+        public ValueTask<Elsa.Common.Models.Page<WorkflowInstance>> FindManyAsync<TOrderBy>(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => inner.FindManyAsync(filter, pageArgs, order, cancellationToken);
+        public ValueTask<IEnumerable<WorkflowInstance>> FindManyAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.FindManyAsync(filter, cancellationToken);
+        public ValueTask<IEnumerable<WorkflowInstance>> FindManyAsync<TOrderBy>(WorkflowInstanceFilter filter, WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => inner.FindManyAsync(filter, order, cancellationToken);
+        public ValueTask<long> CountAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.CountAsync(filter, cancellationToken);
+        public ValueTask<Elsa.Common.Models.Page<Elsa.Workflows.Management.Models.WorkflowInstanceSummary>> SummarizeManyAsync(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, CancellationToken cancellationToken = default) => inner.SummarizeManyAsync(filter, pageArgs, cancellationToken);
+        public ValueTask<Elsa.Common.Models.Page<Elsa.Workflows.Management.Models.WorkflowInstanceSummary>> SummarizeManyAsync<TOrderBy>(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => inner.SummarizeManyAsync(filter, pageArgs, order, cancellationToken);
+        public ValueTask<IEnumerable<Elsa.Workflows.Management.Models.WorkflowInstanceSummary>> SummarizeManyAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.SummarizeManyAsync(filter, cancellationToken);
+        public ValueTask<IEnumerable<Elsa.Workflows.Management.Models.WorkflowInstanceSummary>> SummarizeManyAsync<TOrderBy>(WorkflowInstanceFilter filter, WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => inner.SummarizeManyAsync(filter, order, cancellationToken);
+        public ValueTask<IEnumerable<string>> FindManyIdsAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.FindManyIdsAsync(filter, cancellationToken);
+        public ValueTask<Elsa.Common.Models.Page<string>> FindManyIdsAsync(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, CancellationToken cancellationToken = default) => inner.FindManyIdsAsync(filter, pageArgs, cancellationToken);
+        public ValueTask<Elsa.Common.Models.Page<string>> FindManyIdsAsync<TOrderBy>(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => inner.FindManyIdsAsync(filter, pageArgs, order, cancellationToken);
+        public ValueTask SaveAsync(WorkflowInstance instance, CancellationToken cancellationToken = default) => throw new IOException("simulated save transaction failure");
+        public ValueTask AddAsync(WorkflowInstance instance, CancellationToken cancellationToken = default) => throw new IOException("simulated add transaction failure");
+        public ValueTask UpdateAsync(WorkflowInstance instance, CancellationToken cancellationToken = default) => throw new IOException("simulated update transaction failure");
+        public ValueTask SaveManyAsync(IEnumerable<WorkflowInstance> instances, CancellationToken cancellationToken = default) => throw new IOException("simulated batch save transaction failure");
+        public ValueTask<long> DeleteAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => inner.DeleteAsync(filter, cancellationToken);
+        public Task UpdateUpdatedTimestampAsync(string workflowInstanceId, DateTimeOffset value, CancellationToken cancellationToken = default) => inner.UpdateUpdatedTimestampAsync(workflowInstanceId, value, cancellationToken);
+    }
+
     private sealed class StickyReceiptFence(IRunClaimFence inner) : IRunClaimFence
     {
         public bool IsReady => inner.IsReady;
@@ -3939,33 +4679,47 @@ public class OverdueTimerTakeoverTests
         public Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct) => inner.GetBacklogSnapshotAsync(ct);
     }
 
-    private sealed class FailPageTwoScopeFactory(IServiceScopeFactory inner, Func<bool> shouldFail) : IServiceScopeFactory
+    private sealed class FailPageTwoScopeFactory(
+        IServiceScopeFactory inner,
+        Func<bool> shouldFail,
+        Action<IReadOnlyList<string>>? onBatchLoaded = null) : IServiceScopeFactory
     {
-        public IServiceScope CreateScope() => new Scope(inner.CreateScope(), shouldFail);
+        public IServiceScope CreateScope() => new Scope(inner.CreateScope(), shouldFail, onBatchLoaded);
 
-        private sealed class Scope(IServiceScope innerScope, Func<bool> shouldFail) : IServiceScope
+        private sealed class Scope(IServiceScope innerScope, Func<bool> shouldFail, Action<IReadOnlyList<string>>? onBatchLoaded) : IServiceScope
         {
-            public IServiceProvider ServiceProvider { get; } = new Provider(innerScope.ServiceProvider, shouldFail);
+            public IServiceProvider ServiceProvider { get; } = new Provider(innerScope.ServiceProvider, shouldFail, onBatchLoaded);
             public void Dispose() => innerScope.Dispose();
         }
 
-        private sealed class Provider(IServiceProvider innerSp, Func<bool> shouldFail) : IServiceProvider
+        private sealed class Provider(IServiceProvider innerSp, Func<bool> shouldFail, Action<IReadOnlyList<string>>? onBatchLoaded) : IServiceProvider
         {
             public object? GetService(Type serviceType)
             {
                 var svc = innerSp.GetService(serviceType);
                 if (serviceType == typeof(IWorkflowInstanceStore) && svc is IWorkflowInstanceStore store)
-                    return new FailPageTwoStore(store, shouldFail);
+                    return new FailPageTwoStore(store, shouldFail, onBatchLoaded);
                 return svc;
             }
         }
 
-        private sealed class FailPageTwoStore(IWorkflowInstanceStore innerStore, Func<bool> shouldFail) : IWorkflowInstanceStore
+        private sealed class FailPageTwoStore(IWorkflowInstanceStore innerStore, Func<bool> shouldFail, Action<IReadOnlyList<string>>? onBatchLoaded) : IWorkflowInstanceStore
         {
             public ValueTask<WorkflowInstance?> FindAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => innerStore.FindAsync(filter, cancellationToken);
             public ValueTask<Elsa.Common.Models.Page<WorkflowInstance>> FindManyAsync(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, CancellationToken cancellationToken = default) => innerStore.FindManyAsync(filter, pageArgs, cancellationToken);
             public ValueTask<Elsa.Common.Models.Page<WorkflowInstance>> FindManyAsync<TOrderBy>(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => innerStore.FindManyAsync(filter, pageArgs, order, cancellationToken);
-            public ValueTask<IEnumerable<WorkflowInstance>> FindManyAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => innerStore.FindManyAsync(filter, cancellationToken);
+            public async ValueTask<IEnumerable<WorkflowInstance>> FindManyAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default)
+            {
+                var items = (await innerStore.FindManyAsync(filter, cancellationToken).ConfigureAwait(false)).ToList();
+                // Snapshot each returned instance before invoking onBatchLoaded so mutations to the backing store
+                // simulate concurrent writes occurring between the page read and the locked live-state check.
+                var snapshots = items.Select(i => i.WorkflowState is null
+                    ? i
+                    : JsonSerializer.Deserialize<WorkflowInstance>(JsonSerializer.Serialize(i))!).ToList();
+                if (onBatchLoaded is not null && filter.Ids is { Count: > 0 } loadedIds)
+                    onBatchLoaded(loadedIds.ToList());
+                return snapshots;
+            }
             public ValueTask<IEnumerable<WorkflowInstance>> FindManyAsync<TOrderBy>(WorkflowInstanceFilter filter, WorkflowInstanceOrder<TOrderBy> order, CancellationToken cancellationToken = default) => innerStore.FindManyAsync(filter, order, cancellationToken);
             public ValueTask<long> CountAsync(WorkflowInstanceFilter filter, CancellationToken cancellationToken = default) => innerStore.CountAsync(filter, cancellationToken);
             public ValueTask<Elsa.Common.Models.Page<Elsa.Workflows.Management.Models.WorkflowInstanceSummary>> SummarizeManyAsync(WorkflowInstanceFilter filter, Elsa.Common.Models.PageArgs pageArgs, CancellationToken cancellationToken = default) => innerStore.SummarizeManyAsync(filter, pageArgs, cancellationToken);
@@ -3995,6 +4749,11 @@ public class OverdueTimerTakeoverTests
         public override DateTimeOffset GetUtcNow() => _now;
         public void Set(DateTimeOffset value) => _now = value;
         public void Advance(TimeSpan delta) => _now = _now.Add(delta);
+    }
+
+    private sealed class OffsetClock(TimeSpan offset) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow + offset;
     }
 
     private sealed class DelegateTask(Func<TaskExecutionContext, ValueTask> execute) : ITask
@@ -4065,6 +4824,7 @@ public class OverdueTimerTakeoverTests
         TimeSpan? perRunTimeout = null,
         BrainCellTakeoverMetrics? metrics = null,
         TimeProvider? clock = null,
+        bool failInstanceSave = false,
         params BrainFlowFile[] extraFlows)
     {
         IServiceCollection services = new ServiceCollection();
@@ -4081,7 +4841,10 @@ public class OverdueTimerTakeoverTests
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowManagement(m => m.UseWorkflowInstances(f => f.WorkflowInstanceStore = sp =>
-                OverdueWaitRestartTests.DatabaseLikeStore.Over(sp, disk)));
+            {
+                IWorkflowInstanceStore baseStore = OverdueWaitRestartTests.DatabaseLikeStore.Over(sp, disk);
+                return failInstanceSave ? new FailingSaveWorkflowInstanceStore(baseStore) : baseStore;
+            }));
             elsa.UseWorkflowRuntime(r => r.DistributedLockProvider = _ => sharedLocks);
             elsa.UseScheduling();
             elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();

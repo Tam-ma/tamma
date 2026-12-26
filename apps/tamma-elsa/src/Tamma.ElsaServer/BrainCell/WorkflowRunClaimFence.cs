@@ -679,9 +679,13 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         return Task.CompletedTask;
     }
 
+    /// <summary>Optional test hook invoked whenever <see cref="GetBacklogSnapshotAsync"/> runs.</summary>
+    internal Action? OnGetBacklogSnapshotForTesting { get; set; }
+
     public Task<ClaimBacklogSnapshot> GetBacklogSnapshotAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        OnGetBacklogSnapshotForTesting?.Invoke();
         var now = _time.GetUtcNow();
         long receipts = 0, overdue = 0;
         DateTimeOffset? oldestReceipt = null, oldestDue = null;

@@ -676,7 +676,8 @@ public class OverdueTimerTakeoverPostgresTests
 
             // Now create a restricted role with DML rights ONLY (SELECT, INSERT, UPDATE, DELETE — NO CREATE/ALTER).
             var roleName = "tamma_claims_dml_" + Guid.NewGuid().ToString("N")[..10];
-            const string rolePass = "TammaClaimsDml123!";
+            var rolePass = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+            Exception? testError = null;
             try
             {
                 await using (var conn = new NpgsqlConnection(connStr))
@@ -714,6 +715,11 @@ public class OverdueTimerTakeoverPostgresTests
                     default);
                 claimed.Select(x => x.InstanceId).Should().ContainSingle().Which.Should().Be("pre-upgrade-claim-1");
             }
+            catch (Exception ex)
+            {
+                testError = ex;
+                throw;
+            }
             finally
             {
                 try
@@ -728,7 +734,11 @@ public class OverdueTimerTakeoverPostgresTests
                         """, conn);
                     await drop.ExecuteNonQueryAsync();
                 }
-                catch { }
+                catch (Exception cleanupEx)
+                {
+                    TestContext.Progress.WriteLine($"Cleanup of test role '{roleName}' failed: {cleanupEx}");
+                    if (testError is null) throw;
+                }
             }
         });
     }

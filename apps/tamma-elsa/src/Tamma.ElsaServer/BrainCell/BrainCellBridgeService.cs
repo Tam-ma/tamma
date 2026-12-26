@@ -509,10 +509,26 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             mem.SyncStateFromStore(instanceId, state);
     }
 
+    private async Task<long> AcceptedNowMsAsync(CancellationToken ct)
+    {
+        var now = _runClaimFence is not null
+            ? await _runClaimFence.GetCurrentTimeAsync(ct).ConfigureAwait(false)
+            : _time.GetUtcNow();
+        return now.ToUnixTimeMilliseconds();
+    }
+
+    private static bool IsStorageTransactionFailure(Exception ex)
+        => ex is System.Data.Common.DbException
+           or IOException
+           or TimeoutException
+           or Microsoft.EntityFrameworkCore.DbUpdateException
+           || (ex.InnerException is not null && IsStorageTransactionFailure(ex.InnerException));
+
     /// <summary>
     /// Acquires a durable claim for a brand-new Brain instance (root or child) before its very
     /// first save so <see cref="RunClaimFencingSaveChangesInterceptor"/> syncs <c>due_at</c> in
-    /// the same transaction as the first workflow state write.
+    /// the same transaction as the first workflow state write. Refuses to create the instance if
+    /// no claim is obtained.
     /// </summary>
     private async Task CreateAndRunWithClaimAsync(
         IWorkflowClient client, CreateAndRunWorkflowInstanceRequest request, CancellationToken ct)
@@ -521,18 +537,35 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         RunClaimAcquisition? acq = null;
         if (_runClaimFence is not null)
         {
-            acq = await _runClaimFence.AcquireAsync(client.WorkflowInstanceId, createIfMissing: true, ct).ConfigureAwait(false);
-            if (acq is not null)
+            try
             {
-                claimScope = WorkflowRunClaimContext.Push(new RunClaimLease(
-                    client.WorkflowInstanceId, acq.Generation, CancellationToken.None, _runClaimFence,
-                    acq.PreviousClaimedBookmarkId, acq.PreviousClaimedInputJson));
+                acq = await _runClaimFence.AcquireAsync(client.WorkflowInstanceId, createIfMissing: true, ct).ConfigureAwait(false);
             }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                throw new RunClaimLostException(client.WorkflowInstanceId, 0);
+            }
+
+            if (acq is null)
+                throw new RunClaimLostException(client.WorkflowInstanceId, 0);
+
+            claimScope = WorkflowRunClaimContext.Push(new RunClaimLease(
+                client.WorkflowInstanceId, acq.Generation, CancellationToken.None, _runClaimFence,
+                acq.PreviousClaimedBookmarkId, acq.PreviousClaimedInputJson));
         }
 
         try
         {
-            await client.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
+            try
+            {
+                await client.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not RunClaimLostException and not BrainRunDeferredException
+                                       && IsStorageTransactionFailure(ex))
+            {
+                throw new RunClaimLostException(client.WorkflowInstanceId, acq?.Generation ?? 0);
+            }
+
             if (_runClaimFence is InMemoryRunClaimFence && acq is not null)
             {
                 var after = await client.ExportStateAsync(ct).ConfigureAwait(false);
@@ -780,13 +813,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (flow.File is { } offering && BrainFlowSubflows.NextFlowsOf(offering) is { Count: > 0 } next)
                 properties[PropNextFlows] = JsonSerializer.Serialize(next.ToDictionary(n => n.Key, n => n.Value.ToString()));
             var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
-            await CreateAndRunWithClaimAsync(client, new CreateAndRunWorkflowInstanceRequest
+            try
             {
-                WorkflowDefinitionHandle = handle,
-                CorrelationId = request.RunId,
-                Input = input,
-                Properties = properties,
-            }, ct).ConfigureAwait(false);
+                await CreateAndRunWithClaimAsync(client, new CreateAndRunWorkflowInstanceRequest
+                {
+                    WorkflowDefinitionHandle = handle,
+                    CorrelationId = request.RunId,
+                    Input = input,
+                    Properties = properties,
+                }, ct).ConfigureAwait(false);
+            }
+            catch (RunClaimLostException)
+            {
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "instance_unavailable");
+            }
 
             var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
             _logger.LogDebug(
@@ -1254,7 +1294,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (tempRetryOn)
         {
             input[DesktopStepMailbox.InputTemporaryErrorRetry] = "true";
-            input[DesktopStepMailbox.InputReceiptAcceptedAtMs] = _time.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+            input[DesktopStepMailbox.InputReceiptAcceptedAtMs] = (await AcceptedNowMsAsync(ct).ConfigureAwait(false)).ToString(CultureInfo.InvariantCulture);
             var preClassified = StepErrorClassifier.Classify(BrainCellWire.Serialize(request.Receipt));
             input[DesktopStepMailbox.InputPreClassifiedError] = JsonSerializer.Serialize(preClassified, BrainCellWire.Options);
         }
@@ -1397,12 +1437,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return (false, invalidDirection);
                 return (true, default!);
             },
-            beforeSettleStoredReceipt: (preSettleState, claimedBm, _) =>
+            beforeSettleStoredReceipt: async (preSettleState, claimedBm, lockCt) =>
             {
                 if (request.ResumeState is null && string.Equals(claimedBm, request.BookmarkToken, StringComparison.Ordinal))
-                    incomingInput = TryBuildHumanAnswerInput(
-                        preSettleState, DesktopStepMailbox.Read(Prop(preSettleState, DesktopStepMailbox.DirectiveProperty)), request).Input;
-                return Task.CompletedTask;
+                {
+                    (incomingInput, _) = await TryBuildHumanAnswerInputAsync(
+                        preSettleState, DesktopStepMailbox.Read(Prop(preSettleState, DesktopStepMailbox.DirectiveProperty)), request, lockCt)
+                        .ConfigureAwait(false);
+                }
             },
             action: async run =>
             {
@@ -1533,7 +1575,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
             }
 
-            var (input, inputError) = TryBuildHumanAnswerInput(state, directive, request);
+            var (input, inputError) = await TryBuildHumanAnswerInputAsync(state, directive, request, lockCt).ConfigureAwait(false);
             if (inputError is not null)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(inputError.Value.Status, inputError.Value.Code);
 
@@ -1545,8 +1587,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }).ConfigureAwait(false);
     }
 
-    private (Dictionary<string, object>? Input, (int Status, string Code)? Error) TryBuildHumanAnswerInput(
-        WorkflowState state, DesktopStepDirective? directive, InternalCellRespondRequest request)
+    private async Task<(Dictionary<string, object>? Input, (int Status, string Code)? Error)> TryBuildHumanAnswerInputAsync(
+        WorkflowState state, DesktopStepDirective? directive, InternalCellRespondRequest request, CancellationToken ct)
     {
         if (directive is null || directive.Kind != DesktopDirectiveKinds.AwaitHuman || directive.BookmarkId is null)
             return (null, (409, "not_awaiting_human"));
@@ -1624,7 +1666,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             [DesktopStepMailbox.InputHumanWaitId] = request.WaitId!,
             [DesktopStepMailbox.InputHumanChoice] = choice,
-            [DesktopStepMailbox.InputHumanAcceptedAtMs] = _time.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture),
+            [DesktopStepMailbox.InputHumanAcceptedAtMs] = (await AcceptedNowMsAsync(ct).ConfigureAwait(false)).ToString(CultureInfo.InvariantCulture),
         };
         // Left out when the client did not say: nobody downstream may take that for the person.
         if (request.ReasonCode is not null || request.AnsweredBy is not null)

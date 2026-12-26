@@ -21,13 +21,21 @@ namespace Tamma.ElsaServer.Scheduling;
 public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposable
 {
     private readonly IServiceScopeFactory scopes;
-    private readonly ICronParser cron;
+    private readonly ICronParser? cron;
     private readonly TimeProvider time;
     private readonly ILogger<SingleFireScheduler> logger;
 
     public SingleFireScheduler(
         IServiceScopeFactory scopes,
-        ICronParser cron,
+        TimeProvider time,
+        ILogger<SingleFireScheduler> logger)
+        : this(scopes, cron: null, time, logger)
+    {
+    }
+
+    internal SingleFireScheduler(
+        IServiceScopeFactory scopes,
+        ICronParser? cron,
         TimeProvider time,
         ILogger<SingleFireScheduler> logger)
     {
@@ -119,9 +127,16 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
             foreach (var name in _jobs.Keys.ToList()) Remove(name);
             running = _inflight.ToArray();
         }
-        try { _shutdown.Cancel(); } catch { }
-        if (running.Length > 0)
-            await Task.WhenAll(running).WaitAsync(cancellationToken).ConfigureAwait(false);
+        // Dispatch cancellation off the caller thread so synchronous CancellationToken callbacks
+        // are bounded by cancellationToken alongside in-flight task drain.
+        var cancelTask = Task.Run(() =>
+        {
+            try { _shutdown.Cancel(); } catch { }
+        });
+        var waitAll = running.Length == 0
+            ? cancelTask
+            : Task.WhenAll(running.Append(cancelTask));
+        await waitAll.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public void Dispose()
@@ -136,9 +151,15 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
             }
             noInflight = _inflight.Count == 0;
         }
-        try { _shutdown.Cancel(); } catch { }
         if (noInflight)
+        {
+            try { _shutdown.Cancel(); } catch { }
             try { _shutdown.Dispose(); } catch { }
+        }
+        else
+        {
+            _ = Task.Run(() => { try { _shutdown.Cancel(); } catch { } });
+        }
     }
 
     /// <summary>Stops the timer. A task that already started runs to its end (linked to host shutdown).</summary>
@@ -169,6 +190,8 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
 
     private void Tick(Job job, DateTimeOffset at)
     {
+        TaskCompletionSource tcs;
+        CancellationToken shutdownToken;
         lock (_gate)
         {
             if (_disposed || _jobs.GetValueOrDefault(job.Name) != job) return;
@@ -178,30 +201,34 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
                 Arm(job, at);
                 return;
             }
-            var task = RunAsync(job);
-            if (!task.IsCompleted)
-            {
-                _inflight.Add(task);
-                _ = task.ContinueWith(t =>
-                {
-                    lock (_gate) _inflight.Remove(t);
-                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            }
-        }
-    }
-
-    private async Task RunAsync(Job job)
-    {
-        CancellationToken shutdownToken;
-        lock (_gate)
-        {
-            if (_disposed || _jobs.GetValueOrDefault(job.Name) != job)
-                return;
+            // Register the in-flight entry under _gate only; run the task outside _gate so a
+            // callback that blocks synchronously never stalls ScheduleAsync, ClearScheduleAsync, or StopAsync.
+            tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _inflight.Add(tcs.Task);
             shutdownToken = _shutdown.Token;
         }
 
+        _ = RunTrackedAsync(job, shutdownToken, tcs);
+    }
+
+    private async Task RunTrackedAsync(Job job, CancellationToken shutdownToken, TaskCompletionSource tcs)
+    {
+        try
+        {
+            await RunAsync(job, shutdownToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate) _inflight.Remove(tcs.Task);
+            tcs.TrySetResult();
+        }
+    }
+
+    private async Task RunAsync(Job job, CancellationToken shutdownToken)
+    {
         var startedAt = time.GetUtcNow();
         bool retry = false, defer = false, drop = false, gone = false;
+        TimeSpan? deferRetryAfter = null;
         try
         {
             await using var scope = scopes.CreateAsyncScope();
@@ -221,7 +248,10 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
             if (deferred.Kind == BrainRunDeferKind.Ineligible)
                 drop = true;
             else
+            {
                 defer = true;
+                deferRetryAfter = deferred.RetryAfter;
+            }
         }
         catch (Exception ex)
         {
@@ -244,8 +274,18 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
             if (defer)
             {
                 _jobs[job.Name] = job;
-                var delay = DeferBaseDelay * Math.Pow(2, Math.Min(job.Defers++, 6));
-                Arm(job, time.GetUtcNow() + (delay < MaxDeferDelay ? delay : MaxDeferDelay));
+                TimeSpan delay;
+                if (deferRetryAfter is { } explicitWait && explicitWait > TimeSpan.Zero)
+                {
+                    job.Defers = 0;
+                    delay = explicitWait;
+                }
+                else
+                {
+                    delay = DeferBaseDelay * Math.Pow(2, Math.Min(job.Defers++, 6));
+                    if (delay > MaxDeferDelay) delay = MaxDeferDelay;
+                }
+                Arm(job, time.GetUtcNow() + delay);
                 return;
             }
             if (retry)
@@ -277,7 +317,19 @@ public sealed class SingleFireScheduler : IScheduler, IHostedService, IDisposabl
 
     /// <summary>Null when the expression has no occurrence left.</summary>
     private DateTimeOffset? NextOccurrence(CronSchedule schedule)
-        => cron.GetNextOccurrence(schedule.CronExpression) is var next && next == default ? null : next;
+    {
+        DateTimeOffset next;
+        if (cron is not null)
+        {
+            next = cron.GetNextOccurrence(schedule.CronExpression);
+        }
+        else
+        {
+            using var scope = scopes.CreateScope();
+            next = scope.ServiceProvider.GetRequiredService<ICronParser>().GetNextOccurrence(schedule.CronExpression);
+        }
+        return next == default ? null : next;
+    }
 }
 
 public static class SingleFireSchedulerExtensions

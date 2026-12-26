@@ -122,6 +122,8 @@ internal sealed class BrainCellTakeover(
     public const int DefaultBatchSize = 64;
     public const int DefaultMaxConcurrency = 8;
     public const int BackfillPageSize = 200;
+    public const int DefaultMetricsRefreshEveryItems = 32;
+    public static readonly TimeSpan DefaultMetricsRefreshInterval = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan DefaultLeaseDuration = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan DefaultPerRunTimeout = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan DefaultBackoffBase = TimeSpan.FromSeconds(5);
@@ -199,8 +201,13 @@ internal sealed class BrainCellTakeover(
         return filled;
     }
 
-    private static bool IsUnreadableRowException(Exception ex)
-        => ex is System.Text.Json.JsonException or FormatException or InvalidCastException;
+    private static bool IsOutageException(Exception ex, CancellationToken ct)
+        => (ex is OperationCanceledException && ct.IsCancellationRequested)
+           || ex is System.Data.Common.DbException
+           || ex is IOException
+           || ex is TimeoutException
+           || ex is System.Net.Sockets.SocketException
+           || (ex.InnerException is not null && IsOutageException(ex.InnerException, ct));
 
     private async Task<int> BackfillBatchAsync(IRunClaimFence claimFence, List<string> ids, CancellationToken ct)
     {
@@ -219,7 +226,7 @@ internal sealed class BrainCellTakeover(
         {
             loaded = (await store.FindManyAsync(new WorkflowInstanceFilter { Ids = ids }, ct).ConfigureAwait(false)).ToList();
         }
-        catch (Exception ex) when (IsUnreadableRowException(ex))
+        catch (Exception ex) when (!IsOutageException(ex, ct))
         {
             loaded = new List<WorkflowInstance>(ids.Count);
             foreach (var id in ids)
@@ -230,7 +237,7 @@ internal sealed class BrainCellTakeover(
                     var one = await store.FindAsync(new WorkflowInstanceFilter { Id = id }, ct).ConfigureAwait(false);
                     if (one is not null) loaded.Add(one);
                 }
-                catch (Exception rowEx) when (IsUnreadableRowException(rowEx))
+                catch (Exception rowEx) when (!IsOutageException(rowEx, ct))
                 {
                     metrics.IncrementBackfillUnreadable();
                     metrics.TryWarnOncePerHour(logger, id, rowEx.GetType().Name, time.GetUtcNow());
@@ -242,50 +249,58 @@ internal sealed class BrainCellTakeover(
         foreach (var inst in loaded)
         {
             ct.ThrowIfCancellationRequested();
-            if (inst.WorkflowState is null)
+            try
             {
-                metrics.IncrementBackfillUnreadable();
-                metrics.TryWarnOncePerHour(logger, inst.Id, "unreadable_state", time.GetUtcNow());
-                continue;
-            }
-            if (!ElsaBrainCellBridgeService.IsRunOf(inst.WorkflowState, options.Pool))
-                continue;
-            if (ElsaBrainCellBridgeService.CheckUnreadablePending(inst.WorkflowState) is not null)
-            {
-                metrics.IncrementBackfillUnreadable();
-                metrics.TryWarnOncePerHour(logger, inst.Id, "unreadable", time.GetUtcNow());
-                continue;
-            }
-            if (WorkflowDelayDeadline.EarliestDueAt(inst.WorkflowState) is null)
-                continue;
-
-            // Check the live state under the instance lock before writing due_at so a deadline
-            // that was just consumed is never restored by a stale backfill read.
-            var recorded = await WorkflowInstanceLock.EnterRunAsync(
-                distributedLocks,
-                localLocks,
-                innerRuntime,
-                inst.Id,
-                TimeSpan.FromSeconds(5),
-                ct,
-                async run =>
+                if (inst.WorkflowState is null)
                 {
-                    var lease = WorkflowRunClaimContext.CurrentLeaseFor(inst.Id);
-                    var currentDue = WorkflowDelayDeadline.EarliestDueAt(run.State);
-                    if (lease is not null)
-                        await claimFence.SyncDueAtAsync(inst.Id, lease.Generation, currentDue, run.LockToken).ConfigureAwait(false);
-                    else if (currentDue is { } due)
-                        await claimFence.BackfillDueAtAsync(inst.Id, due, run.LockToken).ConfigureAwait(false);
-                    return currentDue is not null ? 1 : 0;
-                },
-                claimFence,
-                bookmarks: bookmarks,
-                brainCellOptions: options,
-                readiness: readiness,
-                checkReadiness: false,
-                pruneOrphans: false,
-                onRefused: _ => 0).ConfigureAwait(false);
-            filled += recorded;
+                    metrics.IncrementBackfillUnreadable();
+                    metrics.TryWarnOncePerHour(logger, inst.Id, "unreadable_state", time.GetUtcNow());
+                    continue;
+                }
+                if (!ElsaBrainCellBridgeService.IsRunOf(inst.WorkflowState, options.Pool))
+                    continue;
+                if (ElsaBrainCellBridgeService.CheckUnreadablePending(inst.WorkflowState) is not null)
+                {
+                    metrics.IncrementBackfillUnreadable();
+                    metrics.TryWarnOncePerHour(logger, inst.Id, "unreadable", time.GetUtcNow());
+                    continue;
+                }
+                if (WorkflowDelayDeadline.EarliestDueAt(inst.WorkflowState) is null)
+                    continue;
+
+                // Check the live state under the instance lock before writing due_at so a deadline
+                // that was just consumed is never restored by a stale backfill read.
+                var recorded = await WorkflowInstanceLock.EnterRunAsync(
+                    distributedLocks,
+                    localLocks,
+                    innerRuntime,
+                    inst.Id,
+                    TimeSpan.FromSeconds(5),
+                    ct,
+                    async run =>
+                    {
+                        var lease = WorkflowRunClaimContext.CurrentLeaseFor(inst.Id);
+                        var currentDue = WorkflowDelayDeadline.EarliestDueAt(run.State);
+                        if (lease is not null)
+                            await claimFence.SyncDueAtAsync(inst.Id, lease.Generation, currentDue, run.LockToken).ConfigureAwait(false);
+                        else if (currentDue is { } due)
+                            await claimFence.BackfillDueAtAsync(inst.Id, due, run.LockToken).ConfigureAwait(false);
+                        return currentDue is not null ? 1 : 0;
+                    },
+                    claimFence,
+                    bookmarks: bookmarks,
+                    brainCellOptions: options,
+                    readiness: readiness,
+                    checkReadiness: false,
+                    pruneOrphans: false,
+                    onRefused: _ => 0).ConfigureAwait(false);
+                filled += recorded;
+            }
+            catch (Exception rowEx) when (!IsOutageException(rowEx, ct))
+            {
+                metrics.IncrementBackfillUnreadable();
+                metrics.TryWarnOncePerHour(logger, inst.Id, rowEx.GetType().Name, time.GetUtcNow());
+            }
         }
         return filled;
     }
@@ -333,22 +348,66 @@ internal sealed class BrainCellTakeover(
 
         var excludedIneligible = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
         var totalHandled = 0;
+        var itemsProcessed = 0;
+        var lastMetricsRefreshTicks = time.GetUtcNow().UtcTicks;
+        var refreshInProgress = 0;
 
-        async Task RunWorkerAsync()
+        async Task MaybeRefreshMetricsAsync()
         {
+            var processed = Interlocked.Increment(ref itemsProcessed);
+            var nowTicks = time.GetUtcNow().UtcTicks;
+            var prevTicks = Volatile.Read(ref lastMetricsRefreshTicks);
+            var dueByTime = nowTicks - prevTicks >= DefaultMetricsRefreshInterval.Ticks;
+            var dueByCount = processed % DefaultMetricsRefreshEveryItems == 0;
+            if (!dueByTime && !dueByCount)
+                return;
+            if (Interlocked.CompareExchange(ref refreshInProgress, 1, 0) != 0)
+                return;
+            try
+            {
+                Volatile.Write(ref lastMetricsRefreshTicks, time.GetUtcNow().UtcTicks);
+                await RefreshBacklogMetricsAsync(claimFence, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                Volatile.Write(ref refreshInProgress, 0);
+            }
+        }
+
+        async Task RunWorkerAsync(int workerIndex)
+        {
+            var turn = workerIndex;
             while (!ct.IsCancellationRequested && DistributedLockingWorkflowRuntime.IsCellReady(options, readiness))
             {
                 var excludeSnapshot = excludedIneligible.IsEmpty ? null : excludedIneligible.Keys.ToArray();
+                var preferReceipt = (turn++ & 1) == 0;
 
                 ClaimedSweepItem? claimed = null;
-                ItemKind kind = ItemKind.Receipt;
+                ItemKind kind;
 
-                var receiptItems = await claimFence.ClaimBatchDueReceiptsAsync(
-                    grace, leaseDuration, limit: 1, excludeSnapshot, ct).ConfigureAwait(false);
-                if (receiptItems.Count > 0)
+                if (preferReceipt)
                 {
-                    claimed = receiptItems[0];
-                    kind = ItemKind.Receipt;
+                    var receiptItems = await claimFence.ClaimBatchDueReceiptsAsync(
+                        grace, leaseDuration, limit: 1, excludeSnapshot, ct).ConfigureAwait(false);
+                    if (receiptItems.Count > 0)
+                    {
+                        claimed = receiptItems[0];
+                        kind = ItemKind.Receipt;
+                    }
+                    else
+                    {
+                        var deadlineItems = await claimFence.ClaimBatchDueDeadlinesAsync(
+                            grace, leaseDuration, limit: 1, excludeSnapshot, ct).ConfigureAwait(false);
+                        if (deadlineItems.Count > 0)
+                        {
+                            claimed = deadlineItems[0];
+                            kind = ItemKind.Deadline;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
                 }
                 else
                 {
@@ -359,28 +418,43 @@ internal sealed class BrainCellTakeover(
                         claimed = deadlineItems[0];
                         kind = ItemKind.Deadline;
                     }
+                    else
+                    {
+                        var receiptItems = await claimFence.ClaimBatchDueReceiptsAsync(
+                            grace, leaseDuration, limit: 1, excludeSnapshot, ct).ConfigureAwait(false);
+                        if (receiptItems.Count > 0)
+                        {
+                            claimed = receiptItems[0];
+                            kind = ItemKind.Receipt;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
                 }
-
-                if (claimed is null)
-                    break;
 
                 var count = await ProcessOneAsync(
                     claimFence, claimed.InstanceId, kind, grace, lockTimeout, effectivePerRun,
                     claimed.LeaseUntil, backoffBase, backoffMax, excludedIneligible,
                     beforeLockForTesting, stoppingToken: ct, ct).ConfigureAwait(false);
                 if (count > 0) Interlocked.Add(ref totalHandled, count);
+                await MaybeRefreshMetricsAsync().ConfigureAwait(false);
             }
         }
 
         if (effectiveConcurrency == 1)
         {
-            await RunWorkerAsync().ConfigureAwait(false);
+            await RunWorkerAsync(0).ConfigureAwait(false);
         }
         else
         {
             var workers = new Task[effectiveConcurrency];
             for (var i = 0; i < effectiveConcurrency; i++)
-                workers[i] = RunWorkerAsync();
+            {
+                var idx = i;
+                workers[i] = RunWorkerAsync(idx);
+            }
             await Task.WhenAll(workers).ConfigureAwait(false);
         }
 

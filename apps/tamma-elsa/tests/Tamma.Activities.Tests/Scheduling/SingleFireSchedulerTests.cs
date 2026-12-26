@@ -218,6 +218,48 @@ public class SingleFireSchedulerTests
         ranAt.Should().Equal(Enumerable.Range(1, 3).Select(n => ManualTime.Start.AddSeconds(n)));
     }
 
+    [Test]
+    public async Task Synchronously_blocking_callback_does_not_deadlock_scheduler_and_stop_honors_timeout()
+    {
+        using var scheduler = SchedulerOn(TimeProvider.System);
+        using var started = new ManualResetEventSlim(false);
+        using var releaseTask = new ManualResetEventSlim(false);
+        using var releaseCancelCallback = new ManualResetEventSlim(false);
+
+        try
+        {
+            await scheduler.ScheduleAsync("blocker", new DelegateTask(ctx =>
+            {
+                using var reg = ctx.CancellationToken.Register(() => releaseCancelCallback.Wait(TimeSpan.FromSeconds(10)));
+                started.Set();
+                releaseTask.Wait(TimeSpan.FromSeconds(10));
+                return ValueTask.CompletedTask;
+            }), new SpecificInstantSchedule(DateTimeOffset.UtcNow.AddMilliseconds(-50)));
+
+            started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue("scheduled callback must begin executing");
+
+            // While the callback is blocking synchronously, ScheduleAsync and ClearScheduleAsync must not deadlock on _gate.
+            await scheduler.ScheduleAsync("other", Run(() => { }), new SpecificInstantSchedule(DateTimeOffset.UtcNow.AddHours(1)))
+                .AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+            await scheduler.ClearScheduleAsync("other")
+                .AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+
+            // StopAsync must honor its cancellation token even when both the task and its cancellation callback block synchronously.
+            using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            await FluentActions.Awaiting(() => scheduler.StopAsync(stopCts.Token))
+                .Should().ThrowAsync<OperationCanceledException>()
+                .WaitAsync(TimeSpan.FromSeconds(2));
+            sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2),
+                "StopAsync must bound both cancellation dispatch and task drain by the caller's token");
+        }
+        finally
+        {
+            releaseCancelCallback.Set();
+            releaseTask.Set();
+        }
+    }
+
     private SingleFireScheduler SchedulerOn(TimeProvider time) => new(
         _services.GetRequiredService<IServiceScopeFactory>(),
         new CronosCronParser(new ClockOn(time)), time, _log);
