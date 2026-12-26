@@ -1061,6 +1061,30 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_response");
         }
 
+        // Refuse a malformed automatic direction BEFORE any state change (including cancelling a refusal child
+        // above or processing lost refusal capabilities). Check under the instance lock that it is this run's
+        // own, current open wait first, then validate the form.
+        if (request.ResumeState is null && request.ReasonCode is null && request.AnsweredBy != AnsweredBy.User
+            && !string.IsNullOrWhiteSpace(request.Answer)
+            && request.Capabilities is not null
+            && !(BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.RefusalDispute)
+                 && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.RefusalFlows)))
+        {
+            var preCheck = await WithInstanceLockAsync(request.ElsaInstanceId, ct, async () =>
+            {
+                var (_, preState, preError) = await LoadOwnedAsync(
+                        request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
+                    .ConfigureAwait(false);
+                if (preError is null && NeedsNewerCell(preState!) is { } preTooOld) return preTooOld;
+                if (preError is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(preError.Value.Status, preError.Value.Code);
+                if (UnreadablePending(preState!, "respond") is { } preUnreadable)
+                    return BrainCellResult<InternalCellDirectiveResponse>.RunUnreadable(preUnreadable);
+                var preDirective = DesktopStepMailbox.Read(Prop(preState!, DesktopStepMailbox.DirectiveProperty));
+                return ValidateAutomaticDirectionAnswer(preState!, preDirective, request);
+            }).ConfigureAwait(false);
+            if (preCheck is not null) return preCheck;
+        }
+
         if (await EndRefusalFlowAboveAsync(request.ElsaInstanceId, request.Caller, request.Capabilities, ct).ConfigureAwait(false) is { } unavailable)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(unavailable.Status, unavailable.Code);
         return await WithInstanceLockAsync(request.ElsaInstanceId, ct, async () =>
@@ -1074,6 +1098,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // Before anything changes, an expiry too: the run stays as it is for a cell that can read it.
             if (UnreadablePending(state!, "respond") is { } unreadable)
                 return BrainCellResult<InternalCellDirectiveResponse>.RunUnreadable(unreadable);
+
+            // Check the run's own, current open wait and automatic direction form BEFORE processing lost refusal capabilities.
+            var currentDirective = DesktopStepMailbox.Read(Prop(state!, DesktopStepMailbox.DirectiveProperty));
+            if (ValidateAutomaticDirectionAnswer(state!, currentDirective, request) is { } invalidDirection)
+                return invalidDirection;
 
             if (LostBy(state!, request.Capabilities) is var lost and not LostSupport.Nothing)
             {
@@ -1214,20 +1243,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     options?.Any(o => o.Orchestrator && string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)) == true))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
 
-            // Closed form for automatic directions in a stuck review loop (coding, cycle, debug):
-            // non-empty automatic text other than "direction document sha256:<64 lowercase hex>" gets 400 before anything changes.
             var isLoopDirectionWait = !isCatalog && DesktopLoopSettle.IsLoopDirectionWait(workflowId, directive)
                 && choice == DesktopLoopSettle.ChoiceRetry;
-            if (isLoopDirectionWait && request.AnsweredBy != AnsweredBy.User
-                && !string.IsNullOrWhiteSpace(request.Answer)
-                && !DesktopLoopSettle.IsDirectionDocument(request.Answer))
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_direction_answer");
-            // A direction document hash is never taken as a root cause for needs_debug.
-            if (!isCatalog && workflowId == DesktopCodingPolicy.WorkflowId
-                && directive.WaitReasonCode == "needs_debug" && choice == DesktopLoopSettle.ChoiceRetry
-                && request.AnsweredBy != AnsweredBy.User
-                && DesktopLoopSettle.IsDirectionDocument(request.Answer))
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_root_cause_answer");
 
             var input = new Dictionary<string, object>
             {
@@ -1237,8 +1254,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // Left out when the client did not say: nobody downstream may take that for the person.
             if (request.ReasonCode is not null || request.AnsweredBy is not null)
                 input[DesktopStepMailbox.InputHumanAnsweredBy] = request.ReasonCode is null && request.AnsweredBy == AnsweredBy.User ? "user" : "auto";
-            // A validated direction document hash becomes Tamma's local-direction sentence so the salted hash never enters state, briefs, events, logs, or Said.
-            if (isLoopDirectionWait && DesktopLoopSettle.IsDirectionDocument(request.Answer))
+            // A validated AUTOMATIC direction document hash becomes Tamma's local-direction sentence so the salted hash never enters
+            // state, briefs, events, logs, or Said. A person's text is NEVER replaced or refused, even if it looks like the form.
+            if (isLoopDirectionWait && request.AnsweredBy != AnsweredBy.User && DesktopLoopSettle.IsDirectionDocument(request.Answer))
                 input[DesktopStepMailbox.InputHumanAnswer] = DesktopLoopSettle.DirectionIsLocal;
             // Triage, requirements, debug, catalog declarative flows, and waits with answer_stays_local
             // keep free-text answers on the computer; the cell keeps only the choice.
@@ -1256,6 +1274,65 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var next = await client!.ExportStateAsync(ct).ConfigureAwait(false);
             return await RespondAsync(client, next, ct).ConfigureAwait(false);
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Validates the closed automatic direction-document form against the run's own, current open wait
+    /// BEFORE any state change (including cancelling a refusal child or ending disputes on lost capabilities).
+    /// A person's answer is never refused here. Existing option/author refusals (e.g. <c>approval_requires_user</c>
+    /// on the cycle or on a person-only wait) take precedence unchanged.
+    /// </summary>
+    private BrainCellResult<InternalCellDirectiveResponse>? ValidateAutomaticDirectionAnswer(
+        WorkflowState state, DesktopStepDirective? directive, InternalCellRespondRequest request)
+    {
+        if (request.ResumeState is not null || request.ReasonCode is not null || request.AnsweredBy == AnsweredBy.User)
+            return null;
+        if (state.Status == WorkflowStatus.Finished
+            || directive is not { Kind: DesktopDirectiveKinds.AwaitHuman, BookmarkId: not null }
+            || !string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal)
+            || !string.Equals(directive.WaitId, request.WaitId, StringComparison.Ordinal))
+            return null;
+
+        var choice = request.Choice!.Trim().ToLowerInvariant();
+        if (directive.Options is { Count: > 0 }
+            && !directive.Options.Any(o => string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)))
+            return null;
+
+        var isCatalog = IsCatalogRun(state);
+        var options = OptionsOf(state, directive);
+        if (!isCatalog && (PropString(state, PropMarkedAnswers) == "true" || IsAboutADispute(directive))
+            && !AutomaticAnswers.Allows(options, request.AnsweredBy, choice))
+            return null;
+        var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
+        if (!isCatalog && DesktopCyclePolicy.OnlyAPersonAnswers(workflowId, directive.WaitReasonCode))
+            return null;
+        if (!isCatalog && PropString(state, AutomaticAnswers.HandedOverProperty) == "true")
+            return null;
+        if (isCatalog && !CatalogAnswerRules.Allows(
+                CatalogAnswerRules.For(PropString(state, CatalogAnswerRules.Property), directive.WaitId), request.AnsweredBy, choice,
+                options?.Any(o => o.Orchestrator && string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)) == true))
+            return null;
+
+        var isLoopDirectionWait = !isCatalog && DesktopLoopSettle.IsLoopDirectionWait(workflowId, directive)
+            && choice == DesktopLoopSettle.ChoiceRetry;
+        if (isLoopDirectionWait)
+        {
+            if (!string.IsNullOrWhiteSpace(request.Answer) && !DesktopLoopSettle.IsDirectionDocument(request.Answer))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_direction_answer");
+            return null;
+        }
+
+        // Anywhere except a coding/debug stuck review loop: an automatic answer beginning with "direction document "
+        // is refused with 400 and never stored (e.g. blocked, needs_debug, cycle, triage, requirements, catalog).
+        if (DesktopLoopSettle.StartsWithDirectionDocumentPrefix(request.Answer))
+        {
+            var code = !isCatalog && workflowId == DesktopCodingPolicy.WorkflowId && directive.WaitReasonCode == "needs_debug"
+                ? "invalid_root_cause_answer"
+                : "invalid_direction_answer";
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, code);
+        }
+
+        return null;
     }
 
     /// <summary>

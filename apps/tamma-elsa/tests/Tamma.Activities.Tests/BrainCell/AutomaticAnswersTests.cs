@@ -153,12 +153,15 @@ public class AutomaticAnswersTests
     {
         const string by = DesktopLoopSettle.ByOrchestrator;
         const string direction = "Go left.";
+        const string directionDoc = "direction document sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         var reasons = new[] { "blocked", "step_failed", "retries_exhausted", "evidence_missing", "fix_rejected", "fix_masks_symptom", "action_needs_approval", "same_result_after_answer" };
         var questions = new[] { new DesktopWaitQuestion("r1q1", "Which one?", Array.Empty<string>()) };
 
         (string, PendingHumanWait, Func<string, string?>) OfCoding(DesktopCodingState s) => (Coding, s.PendingWait!, c =>
         {
-            var next = DesktopCodingPolicy.ApplyHumanResponse(s, false, c, direction, by, keepCounters: true);
+            var answer = s.Stage == DesktopCodingPolicy.SettleOrchestrator && s.Settle is not null && DesktopLoopSettle.IsLoopWait(s.Settle, s.PendingWait!)
+                ? directionDoc : direction;
+            var next = DesktopCodingPolicy.ApplyHumanResponse(s, false, c, answer, by, keepCounters: true);
             var spent = next.DebugRounds > s.DebugRounds ? DesktopCodingPolicy.Green : null;
             return next.IsTerminal ? "ends the run"
                 : next.DeferredAs is not null ? "defers the findings"
@@ -168,7 +171,9 @@ public class AutomaticAnswersTests
         });
         (string, PendingHumanWait, Func<string, string?>) OfDebug(DesktopDebugState s) => (Debug, s.PendingWait!, c =>
         {
-            var next = DesktopDebugPolicy.ApplyHumanResponse(s, false, c, direction, by, keepCounters: true);
+            var answer = s.Stage == DesktopDebugPolicy.SettleOrchestrator && s.Settle is not null && DesktopLoopSettle.IsLoopWait(s.Settle, s.PendingWait!)
+                ? directionDoc : direction;
+            var next = DesktopDebugPolicy.ApplyHumanResponse(s, false, c, answer, by, keepCounters: true);
             var spent = next.SettleExtraRounds.Values.Sum() > s.SettleExtraRounds.Values.Sum() ? DesktopDebugPolicy.Fix : null;
             return next.IsTerminal ? "ends the run"
                 : next.DeferredAs is not null ? "defers the findings"
