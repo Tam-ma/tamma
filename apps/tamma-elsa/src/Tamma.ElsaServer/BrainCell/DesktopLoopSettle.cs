@@ -28,6 +28,8 @@ public static class DesktopLoopSettle
 {
     public const string ChoiceRetry = "retry";
     public const string ChoiceAbort = "abort";
+    /// <summary>The label of an <c>abort</c> option in a part of an issue cycle, where choosing it ends the parent too.</summary>
+    public const string AbortWholeIssueLabel = "Stop the whole issue";
     public const string ChoiceKnownIssue = DesktopFindingRisk.KnownIssue;
     public const string ChoiceKnownIssueFixNext = DesktopFindingRisk.KnownIssue + "_" + DesktopFindingRisk.WhenFixNext;
     public const string ChoiceTechDebt = DesktopFindingRisk.TechDebt;
@@ -118,7 +120,7 @@ public static class DesktopLoopSettle
     /// Orchestrator has the authority (the client approves on its own within it). person, the risk
     /// guard, or an unusable answer: an escalation the person answers.
     /// </summary>
-    public static PendingHumanWait WaitFor(ReviewSettle settle, string stage, int seq, int timeoutSeconds, string stopMessage, string? tried, string prefix)
+    public static PendingHumanWait WaitFor(ReviewSettle settle, string stage, int seq, int timeoutSeconds, string stopMessage, string? tried, string prefix, bool isPart = false)
     {
         var loop = settle.Loop;
         var open = settle.Issues is null
@@ -141,7 +143,7 @@ public static class DesktopLoopSettle
                 ReasonCode = settle.Trigger,
                 Question = question + " " + WhyPerson(settle) + rationale
                            + " Give the agents a direction, record it as a known issue, or defer it as tech debt?",
-                Options = PersonOptions(settle),
+                Options = PersonOptions(settle, isPart),
                 TimeoutSeconds = timeoutSeconds,
                 OriginalReasonCode = settle.Trigger,
                 AutomaticRound = HasAutomaticRound(settle),
@@ -154,7 +156,7 @@ public static class DesktopLoopSettle
               + (loop?.DoneKind == DesktopFindingRisk.TechDebt ? $", suggested fix: \"{loop.SuggestedFix}\"" : string.Empty);
         var options = new List<DesktopWaitOption> { new(DesktopReviewSettle.ChoiceApprove, "Go with the Orchestrator's choice",
             ActionKey: settle.Decision != DesktopReviewSettle.Revise ? AcceptKeyOf(settle) : IsPersonOnly(settle) ? null : DesktopReviewSettle.ActionRevise) };
-        options.AddRange(PersonOptions(settle));
+        options.AddRange(PersonOptions(settle, isPart));
         return new PendingHumanWait
         {
             WaitId = id,
@@ -280,7 +282,7 @@ public static class DesktopLoopSettle
 
     /// <summary>The person's four choices (continue, known issue, tech debt, cancel), the recommended one first;
     /// known issue and tech debt each with "backlog" and "fix next".</summary>
-    private static List<DesktopWaitOption> PersonOptions(ReviewSettle settle)
+    private static List<DesktopWaitOption> PersonOptions(ReviewSettle settle, bool isPart = false)
     {
         var recommended = settle.Loop?.Recommended;
         var accept = AcceptKeyOf(settle);
@@ -298,7 +300,7 @@ public static class DesktopLoopSettle
         var order = new[] { recommended ?? DesktopReviewSettle.Revise, DesktopReviewSettle.Revise, DesktopFindingRisk.TechDebt, DesktopFindingRisk.KnownIssue }
             .Distinct(StringComparer.Ordinal);
         var options = order.Where(groups.ContainsKey).SelectMany(k => groups[k]).ToList();
-        options.Add(new DesktopWaitOption(ChoiceAbort, "Cancel the run"));
+        options.Add(new DesktopWaitOption(ChoiceAbort, isPart ? AbortWholeIssueLabel : "Cancel the run"));
         return options;
 
         static List<DesktopWaitOption> Pair(DesktopWaitOption backlog, DesktopWaitOption fixNext, bool fixNextFirst)
