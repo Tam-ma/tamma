@@ -36,7 +36,7 @@ public class SingleFireSchedulerTests
         _client = new Mock<IWorkflowClient>();
         var runtime = new Mock<IWorkflowRuntime>();
         runtime.Setup(r => r.CreateClientAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(_client.Object);
-        _services = new ServiceCollection().AddSingleton(runtime.Object).BuildServiceProvider();
+        _services = new ServiceCollection().AddLogging().AddSingleton(runtime.Object).BuildServiceProvider();
         _scheduler = SchedulerOn(_time);
     }
 
@@ -159,14 +159,19 @@ public class SingleFireSchedulerTests
         _resumes.Should().Be(3, "it worked the third time");
 
         _log.Lines.Should().HaveCount(2).And.OnlyContain(l => l.Contains("bookmark") && !l.Contains("private input"));
-        _log.Lines[1].Should().Contain(nameof(IOException)).And.Contain(nameof(ResumeWorkflowTask), "the stack is logged");
+        _log.Lines[1].Should().Contain(nameof(IOException)).And.Contain(nameof(SingleFireResumeWorkflowTask), "the stack is logged");
     }
 
     [Test]
     public async Task AResumeOfADeletedRun_StopsItsSchedule([Values] bool recurring)
     {
         Resumes(_ => throw new WorkflowInstanceNotFoundException("gone", "run"));
-        await _scheduler.ScheduleAsync("bookmark", Resume(), recurring ? new CronSchedule("* * * * * *") : In(TimeSpan.Zero));
+        var workflowScheduler = new SingleFireWorkflowScheduler(_scheduler);
+        var request = new ScheduleExistingWorkflowInstanceRequest { WorkflowInstanceId = "run", BookmarkId = "bookmark" };
+        if (recurring)
+            await workflowScheduler.ScheduleCronAsync("bookmark", request, "* * * * * *");
+        else
+            await workflowScheduler.ScheduleAtAsync("bookmark", request, _time.GetUtcNow());
 
         _time.Advance(TimeSpan.FromMinutes(1));
         _resumes.Should().Be(1);
@@ -230,7 +235,7 @@ public class SingleFireSchedulerTests
         return ValueTask.CompletedTask;
     });
 
-    private static ResumeWorkflowTask Resume() => new(new ScheduleExistingWorkflowInstanceRequest { WorkflowInstanceId = "run", BookmarkId = "bookmark" });
+    private static SingleFireResumeWorkflowTask Resume() => new(new ScheduleExistingWorkflowInstanceRequest { WorkflowInstanceId = "run", BookmarkId = "bookmark" });
 
     private void Resumes(Func<int, Task> attempt) => _client
         .Setup(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()))
