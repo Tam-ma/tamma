@@ -28,6 +28,8 @@ public static class BrainFlowKeys
     public const string Pools = "tamma:pools";
     /// <summary>Declarative catalog flow specification (<see cref="CatalogFlowSpec"/> JSON) editable in Studio.</summary>
     public const string CatalogSpec = "tamma:catalogSpec";
+    /// <summary>Optional Flowchart execution mode (<c>"TokenBased"</c> or <c>"CounterBased"</c>) declared in a flow file's <c>customProperties</c>.</summary>
+    public const string FlowchartExecutionMode = "Flowchart:ExecutionMode";
     /// <summary>Stamped on definition rows only: the SHA-256 of the file a row was seeded from.</summary>
     public const string FileSha256 = "tamma:fileSha256";
     /// <summary>
@@ -59,6 +61,8 @@ public sealed record BrainFlowFile
     public required string Sha256 { get; init; }
     /// <summary>Optional declarative catalog flow specification from <c>customProperties["tamma:catalogSpec"]</c>.</summary>
     public string? CatalogSpecJson { get; init; }
+    /// <summary>Optional Flowchart execution mode from <c>customProperties["Flowchart:ExecutionMode"]</c>.</summary>
+    public string? FlowchartExecutionMode { get; init; }
 
     /// <summary><c>flowId@major.minor.patch</c>.</summary>
     public string Key => $"{FlowId}@{Version}";
@@ -145,6 +149,16 @@ public static class BrainFlowCatalog
             };
         }
 
+        string? flowchartExecutionMode = null;
+        if (props.TryGetPropertyValue(BrainFlowKeys.FlowchartExecutionMode, out var modeNode) && modeNode is not null)
+        {
+            if (modeNode is not JsonValue modeVal || !modeVal.TryGetValue<string>(out var modeStr)
+                || (!string.Equals(modeStr, "TokenBased", StringComparison.Ordinal)
+                    && !string.Equals(modeStr, "CounterBased", StringComparison.Ordinal)))
+                throw new FormatException($"{path}: customProperties.{BrainFlowKeys.FlowchartExecutionMode} must be \"TokenBased\" or \"CounterBased\"");
+            flowchartExecutionMode = modeStr;
+        }
+
         return new BrainFlowFile
         {
             FlowId = flowId,
@@ -158,6 +172,7 @@ public static class BrainFlowCatalog
             Path = expectedPath,
             Sha256 = Sha256Of(text),
             CatalogSpecJson = catalogSpecJson,
+            FlowchartExecutionMode = flowchartExecutionMode,
         };
     }
 
@@ -189,6 +204,8 @@ public static class BrainFlowCatalog
                 file.Subflows.ToDictionary(kv => kv.Key, kv => kv.Value.ToString()));
         if (!string.IsNullOrWhiteSpace(file.CatalogSpecJson))
             stamps[BrainFlowKeys.CatalogSpec] = file.CatalogSpecJson;
+        if (!string.IsNullOrWhiteSpace(file.FlowchartExecutionMode))
+            stamps[BrainFlowKeys.FlowchartExecutionMode] = file.FlowchartExecutionMode;
         return stamps;
     }
 }

@@ -246,8 +246,24 @@ public class WorkflowSeeder : BackgroundService
                            && FlowVersionOf(r) == file.Version.ToString()
                            && ReadCustomString(r.CustomProperties, BrainFlowKeys.FileSha256) == file.Sha256
                            && ReadCustomString(r.CustomProperties, BrainFlowKeys.SeededRowId) == r.Id
+                           && MatchesFileStamps(r, file)
                            && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == ComputeCanonicalJsonSha256(r.StringData ?? string.Empty))
             .MaxBy(r => r.Version);
+
+    internal static bool MatchesFileStamps(WorkflowDefinition row, BrainFlowFile file)
+    {
+        var expected = BrainFlowCatalog.StampsFor(file);
+        foreach (var (key, value) in expected)
+            if (ReadCustomString(row.CustomProperties, key) != value.ToString())
+                return false;
+        if (!expected.ContainsKey(BrainFlowKeys.Subflows) && ReadCustomString(row.CustomProperties, BrainFlowKeys.Subflows) is not null)
+            return false;
+        if (!expected.ContainsKey(BrainFlowKeys.CatalogSpec) && ReadCustomString(row.CustomProperties, BrainFlowKeys.CatalogSpec) is not null)
+            return false;
+        if (!expected.ContainsKey(BrainFlowKeys.FlowchartExecutionMode) && ReadCustomString(row.CustomProperties, BrainFlowKeys.FlowchartExecutionMode) is not null)
+            return false;
+        return true;
+    }
 
     /// <summary>
     /// A row already seeded from <paramref name="file"/> on Elsa 3.5.3 (whose <see cref="SeedHashPropertyKey"/>
@@ -453,6 +469,7 @@ public class WorkflowSeeder : BackgroundService
         draft.CustomProperties[SeedHashPropertyKey] = seedHash;
         draft.CustomProperties.Remove(BrainFlowKeys.Subflows); // Only stamped when the file has some.
         draft.CustomProperties.Remove(BrainFlowKeys.CatalogSpec); // Only stamped when the file declares one.
+        draft.CustomProperties.Remove(BrainFlowKeys.FlowchartExecutionMode); // Explicitly set or cleared from the verified file.
         foreach (var (key, value) in BrainFlowCatalog.StampsFor(file))
             draft.CustomProperties[key] = value;
         draft.CustomProperties[BrainFlowKeys.SeededRowId] = draft.Id;
