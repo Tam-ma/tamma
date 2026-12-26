@@ -4824,8 +4824,8 @@ public class BrainCellResumeAfterKillTests
 
             // Compute the exact deterministic SubFlowChildId for curDir.BookmarkId and store an owned child
             // row with a corrupt directive at that id so SpawnSubFlowAsync encounters it directly.
-            expectedSpawnChildId = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes($"{rootWait.ElsaInstanceId}:{curDir.BookmarkId}")))[..32].ToLowerInvariant();
+            expectedSpawnChildId = $"{SeatErasureKeys.BrainInstanceIdPrefix}{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes($"{rootWait.ElsaInstanceId}:{curDir.BookmarkId}")))[..32].ToLowerInvariant()}";
             var corruptChild = new Elsa.Workflows.Management.Entities.WorkflowInstance
             {
                 Id = expectedSpawnChildId,
@@ -5415,19 +5415,19 @@ public class BrainCellResumeAfterKillTests
                     },
                 },
             };
-            await store.SaveAsync(MakeOld("mmm-root", null));
-            await store.SaveAsync(MakeOld("zzz-mid", "mmm-root"));
-            await store.SaveAsync(MakeOld("aaa-leaf", "zzz-mid"));
+            await store.SaveAsync(MakeOld("tbr-mmm-root", null));
+            await store.SaveAsync(MakeOld("tbr-zzz-mid", "tbr-mmm-root"));
+            await store.SaveAsync(MakeOld("tbr-aaa-leaf", "tbr-zzz-mid"));
         }
 
         acquiredLocks.Clear();
         (await retention.SweepOnceAsync(default)).Should().Be(3);
-        var treeLocks = acquiredLocks.Where(k => k.Contains("mmm-root") || k.Contains("zzz-mid") || k.Contains("aaa-leaf")).ToList();
+        var treeLocks = acquiredLocks.Where(k => k.Contains("tbr-mmm-root") || k.Contains("tbr-zzz-mid") || k.Contains("tbr-aaa-leaf")).ToList();
         treeLocks.Should().Equal(new[]
         {
-            WorkflowInstanceLock.KeyForInstance("mmm-root"),
-            WorkflowInstanceLock.KeyForInstance("zzz-mid"),
-            WorkflowInstanceLock.KeyForInstance("aaa-leaf"),
+            WorkflowInstanceLock.KeyForInstance("tbr-mmm-root"),
+            WorkflowInstanceLock.KeyForInstance("tbr-zzz-mid"),
+            WorkflowInstanceLock.KeyForInstance("tbr-aaa-leaf"),
         }, "retention must lock parent before child (root -> mid -> leaf), even when leaf id sorts before mid id");
 
         // (d) Half-cancelled child under a finished/half-cancelled parent is STILL protected from retention.
@@ -5437,13 +5437,13 @@ public class BrainCellResumeAfterKillTests
             var oldTime = clock.GetUtcNow().AddDays(-10);
             await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
             {
-                Id = "hc-root", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", Version = 1,
+                Id = "tbr-hc-root", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", Version = 1,
                 ParentWorkflowInstanceId = null, CorrelationId = "run-ret-hc",
                 Status = WorkflowStatus.Finished, SubStatus = WorkflowSubStatus.Finished,
                 CreatedAt = oldTime, UpdatedAt = oldTime,
                 WorkflowState = new Elsa.Workflows.State.WorkflowState
                 {
-                    Id = "hc-root", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", DefinitionVersion = 1,
+                    Id = "tbr-hc-root", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", DefinitionVersion = 1,
                     Status = WorkflowStatus.Finished, SubStatus = WorkflowSubStatus.Finished,
                     Properties = new Dictionary<string, object>
                     {
@@ -5455,20 +5455,20 @@ public class BrainCellResumeAfterKillTests
             });
             await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
             {
-                Id = "hc-child", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", Version = 1,
-                ParentWorkflowInstanceId = "hc-root", CorrelationId = "run-ret-hc",
+                Id = "tbr-hc-child", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", Version = 1,
+                ParentWorkflowInstanceId = "tbr-hc-root", CorrelationId = "run-ret-hc",
                 Status = WorkflowStatus.Finished, SubStatus = WorkflowSubStatus.Cancelled,
                 CreatedAt = oldTime, UpdatedAt = oldTime,
                 WorkflowState = new Elsa.Workflows.State.WorkflowState
                 {
-                    Id = "hc-child", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", DefinitionVersion = 1,
+                    Id = "tbr-hc-child", DefinitionId = "wait-flow", DefinitionVersionId = "wait-flow:1", DefinitionVersion = 1,
                     Status = WorkflowStatus.Finished, SubStatus = WorkflowSubStatus.Cancelled,
                     Properties = new Dictionary<string, object>
                     {
                         [ElsaBrainCellBridgeService.PropTenant] = req.Caller.TenantId,
                         [ElsaBrainCellBridgeService.PropSeat] = req.Caller.SeatId,
                         [ElsaBrainCellBridgeService.PropPool] = CellPool.Desktop.ToWire(),
-                        [ElsaBrainCellBridgeService.PropParentInstance] = "hc-root",
+                        [ElsaBrainCellBridgeService.PropParentInstance] = "tbr-hc-root",
                     },
                 },
             });
@@ -5603,8 +5603,8 @@ public class BrainCellResumeAfterKillTests
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
             var rInst = (await store.FindAsync(new WorkflowInstanceFilter { Id = rootWait.ElsaInstanceId }))!;
             var curDir = DesktopStepMailbox.Read(rInst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!;
-            expectedChildId = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes($"{rootWait.ElsaInstanceId}:{curDir.BookmarkId}")))[..32].ToLowerInvariant();
+            expectedChildId = $"{SeatErasureKeys.BrainInstanceIdPrefix}{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes($"{rootWait.ElsaInstanceId}:{curDir.BookmarkId}")))[..32].ToLowerInvariant()}";
             await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
             {
                 Id = expectedChildId, DefinitionId = "sample-child", DefinitionVersionId = "sample-child:1", Version = 1,
@@ -7556,7 +7556,7 @@ public class BrainCellResumeAfterKillTests
 
                 for (var i = 0; i < 500; i++)
                 {
-                    var idI = $"blocked-idle-{i:D4}";
+                    var idI = $"tbr-blocked-idle-{i:D4}";
                     var stI = serializer.Deserialize(idleJson);
                     stI.Id = idI;
                     await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
@@ -7618,7 +7618,7 @@ public class BrainCellResumeAfterKillTests
 
                 for (var i = 0; i < 500; i++)
                 {
-                    var idC = $"blocked-cancel-{i:D4}";
+                    var idC = $"tbr-blocked-cancel-{i:D4}";
                     var stC = serializer.Deserialize(cancelJson);
                     stC.Id = idC;
                     await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
@@ -8956,7 +8956,7 @@ public class BrainCellResumeAfterKillTests
             var stateJson = serializer.Serialize(src.WorkflowState);
             await store.DeleteAsync(new WorkflowInstanceFilter { Id = template.ElsaInstanceId });
 
-            foreach (var id in new[] { "a_1", "a-2" })
+            foreach (var id in new[] { "tbr-a_1", "tbr-a-2" })
             {
                 var st = serializer.Deserialize(stateJson);
                 st.Id = id;
@@ -8969,10 +8969,10 @@ public class BrainCellResumeAfterKillTests
             }
         }
 
-        // In locale order: "a_1" comes first (blocked), "a-2" comes second (healthy, UpperBound).
-        lockProvider.BlockKey(WorkflowInstanceLock.KeyForInstance("a_1"));
-        customOrderedIds.Add(("a_1", past));
-        customOrderedIds.Add(("a-2", past));
+        // In locale order: "tbr-a_1" comes first (blocked), "tbr-a-2" comes second (healthy, UpperBound).
+        lockProvider.BlockKey(WorkflowInstanceLock.KeyForInstance("tbr-a_1"));
+        customOrderedIds.Add(("tbr-a_1", past));
+        customOrderedIds.Add(("tbr-a-2", past));
 
         var svc = new BrainCellParkedRunService(
             cell.Services.GetRequiredService<IServiceScopeFactory>(),
@@ -8986,12 +8986,12 @@ public class BrainCellResumeAfterKillTests
             InitialOffsetPicker = _ => 0,
         };
 
-        // Sweep 1 visits "a_1" (blocked); must NOT mistake "a_1" >= "a-2" as reaching the ceiling.
+        // Sweep 1 visits "tbr-a_1" (blocked); must NOT mistake "tbr-a_1" >= "tbr-a-2" as reaching the ceiling.
         (await svc.SweepOnceAsync(default)).Should().Be(0);
-        // Sweep 2 advances to "a-2" and closes it.
+        // Sweep 2 advances to "tbr-a-2" and closes it.
         (await svc.SweepOnceAsync(default)).Should().Be(1,
             "ceiling check must not rely on .NET ordinal comparison against database collation order");
-        (await ReadStateAsync(cell, "a-2")).Status.Should().Be(WorkflowStatus.Finished);
+        (await ReadStateAsync(cell, "tbr-a-2")).Status.Should().Be(WorkflowStatus.Finished);
     }
 
     [Test]

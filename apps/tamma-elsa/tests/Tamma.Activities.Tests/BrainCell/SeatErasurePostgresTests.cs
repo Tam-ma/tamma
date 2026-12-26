@@ -2670,7 +2670,45 @@ public class SeatErasurePostgresTests
                     seed.Parameters.AddWithValue("seat", seatId);
                     seed.Parameters.AddWithValue("hash", seatHash);
                     await seed.ExecuteNonQueryAsync();
+
+                    // Measure CountUnownedBrainRowsAsync plan and elapsed time on 10,000 live rows against the 3 s budget.
+                    await BrainCellPostgresTests.ExecAsync(conn, $"""
+                        ANALYZE "Elsa"."WorkflowInstances";
+                        ANALYZE "Elsa"."{PostgresRunClaimFence.TableName}";
+                        ANALYZE "Elsa"."{PostgresSeatErasureStore.OwnersTableName}";
+                        """);
+                    var planLines = new List<string>();
+                    await using (var expCmd = new NpgsqlCommand($"""
+                        EXPLAIN (ANALYZE, FORMAT TEXT)
+                        SELECT
+                            (SELECT COUNT(*) FROM (
+                                SELECT 1
+                                FROM "Elsa"."WorkflowInstances" w
+                                WHERE w."Id" LIKE '{SeatErasureKeys.BrainInstanceIdPrefix}%'
+                                  AND NOT EXISTS (SELECT 1 FROM "Elsa"."{PostgresSeatErasureStore.OwnersTableName}" o WHERE o.instance_id = w."Id")
+                                LIMIT 500
+                            ) wi)
+                          + (SELECT COUNT(*) FROM (
+                                SELECT 1
+                                FROM "Elsa"."{PostgresRunClaimFence.TableName}" c
+                                WHERE c.instance_id LIKE '{SeatErasureKeys.BrainInstanceIdPrefix}%'
+                                  AND NOT EXISTS (SELECT 1 FROM "Elsa"."{PostgresSeatErasureStore.OwnersTableName}" o WHERE o.instance_id = c.instance_id)
+                                LIMIT 500
+                            ) ci);
+                        """, conn))
+                    await using (var pr = await expCmd.ExecuteReaderAsync())
+                        while (await pr.ReadAsync()) planLines.Add(pr.GetString(0));
+                    TestContext.Progress.WriteLine($"[unowned-scan-10k-plan]\n{string.Join('\n', planLines)}");
                 }
+
+                var unownedSw = Stopwatch.StartNew();
+                var unownedCount = await seatStore.CountUnownedBrainRowsAsync(BrainCellSeatEraser.BatchSize, default, sp);
+                unownedSw.Stop();
+                unownedCount.Should().Be(0, "all 10,000 seeded rows have owner rows");
+                unownedSw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3),
+                    $"CountUnownedBrainRowsAsync on 10,000 clean rows must finish well inside the 3 s timeout (took {unownedSw.Elapsed.TotalMilliseconds:0.0}ms)");
+                TestContext.Progress.WriteLine(
+                    $"[unowned-scan-10k] elapsed_ms={unownedSw.Elapsed.TotalMilliseconds:0.00} count={unownedCount}");
 
                 // Deterministic gates prove overlap: erase signals after batch 1 and waits for the other seat
                 // to complete a live start+continue pair before batch 2 runs; the other seat keeps running across batches 2..20.
@@ -3394,8 +3432,15 @@ public class SeatErasurePostgresTests
                 runCounts.GetValueOrDefault("scheduled").Should().Be(0, "due ordinary start must wait until schema setup completes");
                 runCounts.GetValueOrDefault("dispatched").Should().Be(0, "queued dispatch must wait until schema setup completes");
 
-                // Release schema setup -> both run exactly once.
+                // Release ONLY the claim fence: both waiters must remain held while seat store is still unready.
                 await fence.EnsureSchemaAsync(default);
+                fence.IsReady.Should().BeTrue();
+                seatStore.IsReady.Should().BeFalse();
+                await Task.Delay(300);
+                runCounts.GetValueOrDefault("scheduled").Should().Be(0, "due ordinary start must stay held until seat store is also ready");
+                runCounts.GetValueOrDefault("dispatched").Should().Be(0, "queued dispatch must stay held until seat store is also ready");
+
+                // Release seat store setup -> now both run exactly once.
                 await seatStore.EnsureSchemaAsync(default);
 
                 var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15);
@@ -3552,12 +3597,27 @@ public class SeatErasurePostgresTests
                 using (var scope = sp.CreateScope())
                 {
                     var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-                    bridge.BeforeFanOutResumeForTesting = () => throw new PostgresException("pg conflict", "ERROR", "ERROR", sqlState);
+                    bridge.BeforeFanOutChildCreateForTesting = idx =>
+                        idx == 1
+                            ? throw new PostgresException("pg conflict", "ERROR", "ERROR", sqlState)
+                            : Task.CompletedTask;
                     var failed = await bridge.NextStepAsync(nextReq, default);
                     (failed.Ok, failed.StatusCode, failed.Error).Should().Be((false, 503, BrainCellSeatEraser.BusyError));
                 }
 
-                // Retrying the exact same request after parent saved at SpawnRequest succeeds with one child set.
+                // Confirm failure happened mid-fan-out: exactly 1 child exists in PostgreSQL.
+                string firstChildId;
+                DateTimeOffset firstChildCreatedAt;
+                using (var scope = sp.CreateScope())
+                {
+                    var midChildren = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                        .FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceIds = new[] { root.ElsaInstanceId } }, default)).ToList();
+                    midChildren.Should().ContainSingle("conflict must occur after child 1 is created and before child 2");
+                    firstChildId = midChildren[0].Id;
+                    firstChildCreatedAt = midChildren[0].CreatedAt;
+                }
+
+                // Retrying the exact same request after mid-fan-out conflict reuses child 1 and creates child 2.
                 InternalCellDirectiveResponse retryResp;
                 using (var scope = sp.CreateScope())
                 {
@@ -3568,6 +3628,14 @@ public class SeatErasurePostgresTests
                 }
                 var children = retryResp.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
                 children.Should().HaveCount(2);
+                children.Should().ContainSingle(c => c.ElsaInstanceId == firstChildId, "child 1 created before conflict must be reused");
+
+                using (var scope = sp.CreateScope())
+                {
+                    var persistedFirst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                        .FindAsync(new WorkflowInstanceFilter { Id = firstChildId }, default))!;
+                    persistedFirst.CreatedAt.Should().Be(firstChildCreatedAt, "reused child 1 must not be recreated");
+                }
 
                 await using var conn = new NpgsqlConnection(connStr);
                 await conn.OpenAsync();
@@ -3645,23 +3713,42 @@ public class SeatErasurePostgresTests
                     }, default);
                 }
 
-                // Helper: hold a real PostgresRunClaimFence.AcquireAsync(id, createIfMissing: true) AFTER
-                // trg_tamma_guard_erased_instance via trg_tamma_z_test_hold_write, run contender concurrently,
-                // then release the gate and assert ZERO deadlocks (40P01).
-                async Task RunUpsertVsContenderAsync(string targetId, long gateKey, Func<Task> contender)
+                // Helper: hold a real PostgresRunClaimFence.AcquireAsync AFTER trg_tamma_guard_erased_instance
+                // via trg_tamma_z_test_hold_write (BEFORE INSERT OR UPDATE), prove pre-lock in pg_locks and
+                // real contention on contender, then release the gate and assert ZERO deadlocks (40P01).
+                async Task RunUpsertVsContenderAsync(string targetId, bool createIfMissing, long gateKey, bool expectPreLock, Func<Task> contender)
                 {
-                    await InstallHoldTriggerAsync(connStr, PostgresRunClaimFence.TableName, "UPDATE", "instance_id", targetId, gateKey);
+                    await InstallHoldTriggerAsync(connStr, PostgresRunClaimFence.TableName, "INSERT OR UPDATE", "instance_id", targetId, gateKey);
                     await using var gateConn = new NpgsqlConnection(connStr);
                     await gateConn.OpenAsync();
                     await using var gateTx = await gateConn.BeginTransactionAsync();
                     await BrainCellPostgresTests.ExecAsync(gateConn, $"SELECT pg_advisory_xact_lock({gateKey});", gateTx);
                     try
                     {
-                        var upsertTask = Task.Run(() => fence.AcquireAsync(targetId, createIfMissing: true, default));
-                        await WaitForAdvisoryLockWaiterPidAsync(connStr, gateKey, TimeSpan.FromSeconds(10));
+                        var upsertTask = Task.Run(() => fence.AcquireAsync(targetId, createIfMissing: createIfMissing, default));
+                        var waiterPid = await WaitForAdvisoryLockWaiterPidAsync(connStr, gateKey, TimeSpan.FromSeconds(10));
+
+                        if (expectPreLock)
+                        {
+                            await using var chkConn = new NpgsqlConnection(connStr);
+                            await chkConn.OpenAsync();
+                            var claimLocks = Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(chkConn, $"""
+                                SELECT COUNT(*)
+                                FROM pg_locks l
+                                JOIN pg_class c ON c.oid = l.relation
+                                JOIN pg_namespace n ON n.oid = c.relnamespace
+                                WHERE l.pid = @pid
+                                  AND n.nspname = 'Elsa'
+                                  AND c.relname = '{PostgresRunClaimFence.TableName}'
+                                  AND l.granted = TRUE;
+                                """, ("pid", waiterPid)));
+                            claimLocks.Should().BeGreaterThan(0, "AcquireAsync must hold the claim lock before its guard trigger runs");
+                        }
 
                         var contenderTask = Task.Run(contender);
                         await Task.Delay(250);
+                        if (expectPreLock)
+                            contenderTask.IsCompleted.Should().BeFalse("contender must block behind AcquireAsync's pre-locked claim row");
 
                         // Release the upsert held after its guard trigger.
                         await gateTx.CommitAsync();
@@ -3677,7 +3764,7 @@ public class SeatErasurePostgresTests
                 }
 
                 // 1. Real upsert held after guard trigger vs real half-started child cleanup.
-                await RunUpsertVsContenderAsync(childId, 92000511, async () =>
+                await RunUpsertVsContenderAsync(childId, createIfMissing: true, 92000511, expectPreLock: true, async () =>
                 {
                     await seatStore.CleanupHalfStartedChildAsync(
                         childId, runParent.ElsaInstanceId, runParent.ElsaInstanceId,
@@ -3686,7 +3773,7 @@ public class SeatErasurePostgresTests
                 });
 
                 // 2. Real upsert held after guard trigger vs real normal save (fenced EF Core update).
-                await RunUpsertVsContenderAsync(runRet.ElsaInstanceId, 92000512, async () =>
+                await RunUpsertVsContenderAsync(runRet.ElsaInstanceId, createIfMissing: true, 92000512, expectPreLock: true, async () =>
                 {
                     await using var saveConn = new NpgsqlConnection(connStr);
                     await saveConn.OpenAsync();
@@ -3710,21 +3797,77 @@ public class SeatErasurePostgresTests
                 });
 
                 // 3. Real upsert held after guard trigger vs real retention delete.
-                await RunUpsertVsContenderAsync(runRet.ElsaInstanceId, 92000513, async () =>
+                await RunUpsertVsContenderAsync(runRet.ElsaInstanceId, createIfMissing: true, 92000513, expectPreLock: true, async () =>
                 {
                     await seatStore.DeleteInstancesByIdsAsync(
                         new[] { runRet.ElsaInstanceId }, deleteOwnerRows: true, default, sp,
                         preserveErasedOwners: true, seatBarrier: (pool, caller.TenantId, caller.SeatId));
                 });
 
-                // 4. Deterministic lock order on repeated owner identifier clears with reversed id lists.
+                // 4. First-time INSERT path (existing WorkflowInstances row with NO claim row yet) held on INSERT vs delete.
+                InternalCellDirectiveResponse runFreshInsert;
+                using (var scope = sp.CreateScope())
+                {
+                    runFreshInsert = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .StartAsync(StartReq("run-lo-ins", caller, "LockOrderInsert", "dev-lo"), default)).Value!;
+                }
+                await RunUpsertVsContenderAsync(runFreshInsert.ElsaInstanceId, createIfMissing: false, 92000514, expectPreLock: false, async () =>
+                {
+                    await seatStore.DeleteInstancesByIdsAsync(
+                        new[] { runFreshInsert.ElsaInstanceId }, deleteOwnerRows: true, default, sp,
+                        preserveErasedOwners: true, seatBarrier: (pool, caller.TenantId, caller.SeatId));
+                });
+
+                // 5. Deterministic lock order on concurrent owner identifier clears with forced overlap on lower id (idA).
                 var idA = "tbr-00000000000000000000000000000521";
                 var idB = "tbr-00000000000000000000000000000522";
                 await seatStore.ReserveOwnerAsync(idA, idA, pool, "t-ord", "s-ord", TimeSpan.FromSeconds(5), default);
                 await seatStore.ReserveOwnerAsync(idB, idB, pool, "t-ord", "s-ord", TimeSpan.FromSeconds(5), default);
-                await Task.WhenAll(
-                    seatStore.ClearErasedOwnerIdentifiersAsync(new[] { idB, idA }, default),
-                    seatStore.ClearErasedOwnerIdentifiersAsync(new[] { idA, idB }, default));
+
+                await using (var holdConn = new NpgsqlConnection(connStr))
+                {
+                    await holdConn.OpenAsync();
+                    await using var holdTx = await holdConn.BeginTransactionAsync();
+                    await BrainCellPostgresTests.ExecAsync(holdConn,
+                        $"""SELECT 1 FROM "Elsa"."{PostgresSeatErasureStore.OwnersTableName}" WHERE instance_id = @id FOR UPDATE;""",
+                        holdTx, ("id", idA));
+
+                    var t1 = Task.Run(() => seatStore.ClearErasedOwnerIdentifiersAsync(new[] { idB, idA }, default));
+                    var t2 = Task.Run(() => seatStore.ClearErasedOwnerIdentifiersAsync(new[] { idA, idB }, default));
+
+                    var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
+                    long waitingCount = 0;
+                    await using (var obsConn = new NpgsqlConnection(connStr))
+                    {
+                        await obsConn.OpenAsync();
+                        while (DateTimeOffset.UtcNow < deadline && waitingCount < 2)
+                        {
+                            waitingCount = Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(obsConn, $"""
+                                SELECT COUNT(*)
+                                FROM pg_stat_activity
+                                WHERE datname = current_database()
+                                  AND wait_event_type = 'Lock'
+                                  AND query LIKE '%{PostgresSeatErasureStore.OwnersTableName}%';
+                                """));
+                            if (waitingCount < 2) await Task.Delay(30);
+                        }
+                    }
+                    waitingCount.Should().BeGreaterOrEqualTo(2, "both reversed-order ClearErasedOwnerIdentifiersAsync calls must block on idA simultaneously");
+                    t1.IsCompleted.Should().BeFalse();
+                    t2.IsCompleted.Should().BeFalse();
+
+                    await holdTx.CommitAsync();
+                    await Task.WhenAll(t1, t2).WaitAsync(TimeSpan.FromSeconds(10));
+                }
+
+                await using (var verifyConn = new NpgsqlConnection(connStr))
+                {
+                    await verifyConn.OpenAsync();
+                    Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(verifyConn,
+                            $"""SELECT COUNT(*) FROM "Elsa"."{PostgresSeatErasureStore.OwnersTableName}" WHERE instance_id = ANY(@ids) AND (tenant_id IS NOT NULL OR seat_id IS NOT NULL);""",
+                            ("ids", new[] { idA, idB })))
+                        .Should().Be(0, "both owner rows must have identifiers cleared cleanly with zero deadlocks");
+                }
             }
             finally
             {
@@ -3809,7 +3952,7 @@ public class SeatErasurePostgresTests
                         {
                             Title = "ChildLockProof",
                             Summary = "s",
-                            Labels = new() { "fanout:1" },
+                            Labels = new() { "fanout:2" },
                             Language = "csharp",
                         },
                         ProtocolVersion = "v2",
@@ -3834,7 +3977,8 @@ public class SeatErasurePostgresTests
                     },
                 };
 
-                // Park parent at SpawnRequest with 1 spawned child, then reset that child to unstarted Pending.
+                // Park parent at SpawnRequest with 2 spawned children, then reset ONLY one child to unstarted Pending
+                // and verify the sibling survives untouched.
                 using (var scope = sp.CreateScope())
                 {
                     var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
@@ -3844,12 +3988,26 @@ public class SeatErasurePostgresTests
                 }
 
                 string spawnedChildId;
+                string siblingChildId;
+                DateTimeOffset siblingCreatedAt;
+                string siblingBookmarkBefore;
                 using (var scope = sp.CreateScope())
                 {
                     var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-                    var existingChild = (await instStore.FindManyAsync(
-                        new WorkflowInstanceFilter { ParentWorkflowInstanceIds = new[] { fanRoot.ElsaInstanceId } }, default)).Single();
+                    var bmStore = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
+                    var allSpawned = (await instStore.FindManyAsync(
+                        new WorkflowInstanceFilter { ParentWorkflowInstanceIds = new[] { fanRoot.ElsaInstanceId } }, default))
+                        .OrderBy(i => i.Id, StringComparer.Ordinal)
+                        .ToList();
+                    allSpawned.Should().HaveCount(2);
+                    var existingChild = allSpawned[0];
+                    var siblingChild = allSpawned[1];
                     spawnedChildId = existingChild.Id;
+                    siblingChildId = siblingChild.Id;
+                    siblingCreatedAt = siblingChild.CreatedAt;
+                    siblingBookmarkBefore = (await bmStore.FindManyAsync(
+                        new BookmarkFilter { WorkflowInstanceId = siblingChildId }, default)).Single().Id;
+
                     existingChild.SubStatus = WorkflowSubStatus.Pending;
                     existingChild.WorkflowState.SubStatus = WorkflowSubStatus.Pending;
                     existingChild.WorkflowState.ExecutionLogSequence = 0;
@@ -3859,8 +4017,7 @@ public class SeatErasurePostgresTests
                         .Where(k => !ElsaBrainCellBridgeService.InitialChildProperties.Contains(k)).ToList())
                         existingChild.WorkflowState.Properties.Remove(k);
                     await instStore.SaveAsync(existingChild, default);
-                    await scope.ServiceProvider.GetRequiredService<IBookmarkStore>()
-                        .DeleteAsync(new BookmarkFilter { WorkflowInstanceId = spawnedChildId }, default);
+                    await bmStore.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = spawnedChildId }, default);
                 }
 
                 // Hold the child's own advisory lock on a separate connection: retry must NOT delete behind our back.
@@ -3903,14 +4060,23 @@ public class SeatErasurePostgresTests
                     }
                 }
 
-                // Once the child's lock is released, the same retry acquires it, cleans the unstarted child, and succeeds.
+                // Once the child's lock is released, the same retry acquires it, cleans the unstarted child,
+                // recreates it, and keeps the sibling untouched.
                 using (var scope = sp.CreateScope())
                 {
                     var okRes = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
                         .NextStepAsync(fanNextReq, default);
                     okRes.Ok.Should().BeTrue($"retry after child lock release must succeed, got {okRes.StatusCode} {okRes.Error}");
-                    okRes.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
-                        .Subject.Body.Children.Should().ContainSingle(c => c.ElsaInstanceId == spawnedChildId);
+                    var returned = okRes.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+                        .Subject.Body.Children;
+                    returned.Should().HaveCount(2);
+                    returned.Should().ContainSingle(c => c.ElsaInstanceId == spawnedChildId);
+                    var sibDto = returned.Should().ContainSingle(c => c.ElsaInstanceId == siblingChildId).Subject;
+                    sibDto.BookmarkToken.Should().Be(siblingBookmarkBefore, "sibling child must keep its original bookmark");
+
+                    var sibAfter = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                        .FindAsync(new WorkflowInstanceFilter { Id = siblingChildId }, default))!;
+                    sibAfter.CreatedAt.Should().Be(siblingCreatedAt, "sibling child must survive untouched");
                 }
             }
             finally
@@ -3990,6 +4156,444 @@ public class SeatErasurePostgresTests
                 finally
                 {
                     await SetTriggersAsync(enable: true);
+                }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    // ── Fresh root & fresh child without manual claims recover after bookmark delete and advance once ──
+
+    [Test]
+    public async Task Fresh_root_and_fresh_child_without_manual_claim_recover_after_bookmark_delete_and_advance_once()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "se_fresh_claim", async connStr =>
+        {
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop, resumeUnclaimed: false);
+            try
+            {
+                var caller = SeatCaller("tenant-fc", "seat-fc");
+                const string runId = "run-fresh-claim-1";
+
+                InternalCellDirectiveResponse root;
+                using (var scope = sp.CreateScope())
+                {
+                    var startReq = new InternalCellStartRequest
+                    {
+                        RunId = runId,
+                        Caller = caller,
+                        WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                        Issue = new IssueContext { Title = "Fresh claim root & child", Summary = "s", Labels = new() { "fanout:2" }, Language = "csharp" },
+                        ProtocolVersion = "v2",
+                        RunContext = new RunContext { DeviceId = "dev-fc", ThreadId = "th-fc", Origin = RunOrigin.Chat },
+                    };
+                    root = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .StartAsync(startReq, default)).Value!;
+                }
+
+                // Fresh root created via unwrapped runtime starts with NO claim row in PostgreSQL.
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                            $"""SELECT COUNT(*) FROM "Elsa"."{PostgresRunClaimFence.TableName}" WHERE instance_id = @id;""",
+                            ("id", root.ElsaInstanceId)))
+                        .Should().Be(0, "fresh root starts without a manually created claim row");
+                }
+
+                var rootNext = new InternalCellNextStepRequest
+                {
+                    RunId = runId,
+                    Caller = caller,
+                    ElsaInstanceId = root.ElsaInstanceId,
+                    BookmarkToken = root.BookmarkToken,
+                    StepSeq = 1,
+                    StageId = "plan",
+                    Receipt = new StepReceipt
+                    {
+                        Status = ReceiptStatus.Succeeded,
+                        Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "ok" } },
+                    },
+                };
+
+                // Cell 1 stops immediately after taking the root's bookmark before saving state.
+                using (var scope = sp.CreateScope())
+                {
+                    var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("simulated cell kill after root bookmark delete");
+                    await FluentActions.Awaiting(() => bridge.NextStepAsync(rootNext, default))
+                        .Should().ThrowAsync<InvalidOperationException>();
+                }
+
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                            """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "Id" = @bm;""", ("bm", root.BookmarkToken)))
+                        .Should().Be(0, "root bookmark was deleted before simulated kill");
+                    var claimedBm = (string?)await BrainCellPostgresTests.ScalarAsync(conn,
+                        $"""SELECT claimed_bookmark_id FROM "Elsa"."{PostgresRunClaimFence.TableName}" WHERE instance_id = @id;""",
+                        ("id", root.ElsaInstanceId));
+                    claimedBm.Should().Be(root.BookmarkToken, "AcquireAsync must create the claim row for an existing fresh root and record the claimed bookmark");
+                }
+
+                // Cell 2 recovers with ResumeUnclaimed=false and advances the fresh root exactly once to SpawnSubWorkflows.
+                InternalCellDirectiveResponse spawned;
+                using (var scope = sp.CreateScope())
+                {
+                    var res = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .NextStepAsync(rootNext, default);
+                    res.Ok.Should().BeTrue($"second cell must recover fresh root without bookmark_claimed, got {res.StatusCode} {res.Error}");
+                    spawned = res.Value!;
+                }
+                var children = spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+                children.Should().HaveCount(2);
+
+                using (var scope = sp.CreateScope())
+                {
+                    var dup = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .NextStepAsync(rootNext, default);
+                    (dup.Ok, dup.StatusCode, dup.Error).Should().Be((false, 409, "stale_bookmark"));
+                }
+
+                // Fresh child also starts with NO claim row in PostgreSQL.
+                var child0 = children[0];
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                            $"""SELECT COUNT(*) FROM "Elsa"."{PostgresRunClaimFence.TableName}" WHERE instance_id = @id;""",
+                            ("id", child0.ElsaInstanceId)))
+                        .Should().Be(0, "fresh child starts without a manually created claim row");
+                }
+
+                var childNext = new InternalCellNextStepRequest
+                {
+                    RunId = runId,
+                    Caller = caller,
+                    ElsaInstanceId = child0.ElsaInstanceId,
+                    BookmarkToken = child0.BookmarkToken,
+                    StepSeq = 1,
+                    StageId = "implement",
+                    Receipt = rootNext.Receipt,
+                };
+
+                // Cell 1 stops immediately after taking the fresh child's bookmark before saving state.
+                using (var scope = sp.CreateScope())
+                {
+                    var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("simulated cell kill after child bookmark delete");
+                    await FluentActions.Awaiting(() => bridge.NextStepAsync(childNext, default))
+                        .Should().ThrowAsync<InvalidOperationException>();
+                }
+
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                            """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "Id" = @bm;""", ("bm", child0.BookmarkToken)))
+                        .Should().Be(0, "child bookmark was deleted before simulated kill");
+                    var claimedChildBm = (string?)await BrainCellPostgresTests.ScalarAsync(conn,
+                        $"""SELECT claimed_bookmark_id FROM "Elsa"."{PostgresRunClaimFence.TableName}" WHERE instance_id = @id;""",
+                        ("id", child0.ElsaInstanceId));
+                    claimedChildBm.Should().Be(child0.BookmarkToken, "AcquireAsync must create the claim row for an existing fresh child and record the claimed bookmark");
+                }
+
+                // Cell 2 recovers the fresh child and advances it exactly once to verify.
+                using (var scope = sp.CreateScope())
+                {
+                    var res = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .NextStepAsync(childNext, default);
+                    res.Ok.Should().BeTrue($"second cell must recover fresh child without bookmark_claimed, got {res.StatusCode} {res.Error}");
+                    res.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+                        .Subject.Step.StageId.Should().Be("verify");
+
+                    var dupChild = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .NextStepAsync(childNext, default);
+                    (dupChild.Ok, dupChild.StatusCode, dupChild.Error).Should().Be((false, 409, "stale_bookmark"));
+                }
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    // ── CountUnownedBrainRowsAsync statement timeout answers 503 seat_busy, never erased ──
+
+    [Test]
+    public async Task CountUnownedBrainRows_timeout_returns_503_seat_busy_and_never_erased()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "se_unowned_to", async connStr =>
+        {
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop);
+            try
+            {
+                var seatStore = (PostgresSeatErasureStore)sp.GetRequiredService<ISeatErasureStore>();
+                var eraser = new BrainCellSeatEraser(
+                    sp.GetRequiredService<IServiceScopeFactory>(),
+                    sp.GetRequiredService<BrainCellOptions>(),
+                    NullLogger<BrainCellSeatEraser>.Instance,
+                    seatStore);
+                var caller = SeatCaller("tenant-to", "seat-to");
+
+                // Hold an ACCESS EXCLUSIVE lock on WorkflowInstances so CountUnownedBrainRowsAsync
+                // (for a seat with 0 runs, where steps (d)-(e) have no batches) hits statement_timeout (57014).
+                seatStore.UnownedScanTimeout = TimeSpan.FromMilliseconds(50);
+                try
+                {
+                    await using (var lockConn = new NpgsqlConnection(connStr))
+                    {
+                        await lockConn.OpenAsync();
+                        await using var lockTx = await lockConn.BeginTransactionAsync();
+                        await BrainCellPostgresTests.ExecAsync(lockConn,
+                            """LOCK TABLE "Elsa"."WorkflowInstances" IN ACCESS EXCLUSIVE MODE;""", lockTx);
+
+                        var timedOut = await eraser.EraseAsync(caller, default);
+                        (timedOut.Ok, timedOut.StatusCode, timedOut.Error)
+                            .Should().Be((false, 503, BrainCellSeatEraser.BusyError),
+                                "hitting statement_timeout during unowned scan must answer 503 seat_busy, never erased");
+
+                        await lockTx.RollbackAsync();
+                    }
+                }
+                finally
+                {
+                    seatStore.UnownedScanTimeout = TimeSpan.FromSeconds(3);
+                }
+
+                // After lock release and normal timeout, repeat succeeds cleanly.
+                var ok = await eraser.EraseAsync(caller, default);
+                ok.Ok.Should().BeTrue($"{ok.StatusCode} {ok.Error}");
+                ok.Value!.Erased.Should().BeTrue();
+                ok.Value.Deleted.Should().Be(0);
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+            }
+        });
+    }
+
+    // ── Interrupted SpawnRequest: stop before spawn & kill during first child bookmark save recover via /continue ──
+
+    [Test]
+    public async Task SpawnRequest_interrupted_before_spawn_or_during_first_child_bookmark_save_recovers_via_continue()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "se_spawn_rec", async connStr =>
+        {
+            var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop, resumeUnclaimed: false);
+            try
+            {
+                var caller = SeatCaller("tenant-sr", "seat-sr");
+                var docReceipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "ok" } },
+                };
+
+                // (a) Kill/stop between saving SpawnRequest and spawning children -> /continue produces one child set.
+                const string runIdA = "run-sr-before-spawn";
+                InternalCellDirectiveResponse rootA;
+                using (var scope = sp.CreateScope())
+                {
+                    rootA = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = runIdA,
+                        Caller = caller,
+                        WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                        Issue = new IssueContext { Title = "Stop before spawn", Summary = "s", Labels = new() { "fanout:2" }, Language = "csharp" },
+                        ProtocolVersion = "v2",
+                        RunContext = new RunContext { DeviceId = "dev-sr", ThreadId = "th-sr-a", Origin = RunOrigin.Chat },
+                    }, default)).Value!;
+                }
+
+                using (var scope = sp.CreateScope())
+                {
+                    var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    bridge.BeforeFanOutChildCreateForTesting = idx =>
+                        idx == 0
+                            ? throw new PostgresException("stop before child 0", "ERROR", "ERROR", "40P01")
+                            : Task.CompletedTask;
+                    var stopped = await bridge.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = runIdA, Caller = caller, ElsaInstanceId = rootA.ElsaInstanceId,
+                        BookmarkToken = rootA.BookmarkToken, StepSeq = 1, StageId = "plan", Receipt = docReceipt,
+                    }, default);
+                    (stopped.Ok, stopped.StatusCode, stopped.Error).Should().Be((false, 503, BrainCellSeatEraser.BusyError));
+                }
+
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                            """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "ParentWorkflowInstanceId" = @p;""",
+                            ("p", rootA.ElsaInstanceId)))
+                        .Should().Be(0, "parent stopped after saving SpawnRequest and before any child was created");
+                }
+
+                InternalCellDirectiveResponse contA;
+                using (var scope = sp.CreateScope())
+                {
+                    var res = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().ContinueAsync(
+                        new InternalCellContinueRequest { RunId = runIdA, Caller = caller, ElsaInstanceId = rootA.ElsaInstanceId }, default);
+                    res.Ok.Should().BeTrue($"/continue must finish saved SpawnRequest, got {res.StatusCode} {res.Error}");
+                    contA = res.Value!;
+                }
+                var childrenA = contA.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+                childrenA.Should().HaveCount(2);
+
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    Convert.ToInt64(await BrainCellPostgresTests.ScalarAsync(conn,
+                            """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "ParentWorkflowInstanceId" = @p;""",
+                            ("p", rootA.ElsaInstanceId)))
+                        .Should().Be(2, "/continue must produce exactly one child set");
+                }
+
+                // (b) Kill during the first save of a child's bookmark -> parent recovers via /continue and goes on afterwards.
+                const string runIdB = "run-sr-child-bm-kill";
+                InternalCellDirectiveResponse rootB;
+                using (var scope = sp.CreateScope())
+                {
+                    rootB = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = runIdB,
+                        Caller = caller,
+                        WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                        Issue = new IssueContext { Title = "Kill during child bookmark save", Summary = "s", Labels = new() { "fanout:2" }, Language = "csharp" },
+                        ProtocolVersion = "v2",
+                        RunContext = new RunContext { DeviceId = "dev-sr", ThreadId = "th-sr-b", Origin = RunOrigin.Chat },
+                    }, default)).Value!;
+                }
+
+                const long bmGateKey = 92000901;
+                await using (var setupConn = new NpgsqlConnection(connStr))
+                {
+                    await setupConn.OpenAsync();
+                    await BrainCellPostgresTests.ExecAsync(setupConn, $"""
+                        CREATE OR REPLACE FUNCTION "Elsa".tamma_test_hold_child_bm() RETURNS trigger AS $$
+                        BEGIN
+                            IF NEW."WorkflowInstanceId" <> '{rootB.ElsaInstanceId.Replace("'", "''")}'
+                               AND NEW."WorkflowInstanceId" LIKE '{SeatErasureKeys.BrainInstanceIdPrefix}%' THEN
+                                PERFORM pg_advisory_xact_lock({bmGateKey});
+                            END IF;
+                            RETURN NEW;
+                        END;
+                        $$ LANGUAGE plpgsql;
+
+                        DROP TRIGGER IF EXISTS trg_tamma_z_test_hold_child_bm ON "Elsa"."Bookmarks";
+                        CREATE TRIGGER trg_tamma_z_test_hold_child_bm
+                        BEFORE INSERT ON "Elsa"."Bookmarks"
+                        FOR EACH ROW EXECUTE FUNCTION "Elsa".tamma_test_hold_child_bm();
+                        """);
+                }
+
+                try
+                {
+                    await using var gateConn = new NpgsqlConnection(connStr);
+                    await gateConn.OpenAsync();
+                    await using var gateTx = await gateConn.BeginTransactionAsync();
+                    await BrainCellPostgresTests.ExecAsync(gateConn, $"SELECT pg_advisory_xact_lock({bmGateKey});", gateTx);
+
+                    var inflight = Task.Run(async () =>
+                    {
+                        using var scope = sp.CreateScope();
+                        try
+                        {
+                            await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().NextStepAsync(
+                                new InternalCellNextStepRequest
+                                {
+                                    RunId = runIdB, Caller = caller, ElsaInstanceId = rootB.ElsaInstanceId,
+                                    BookmarkToken = rootB.BookmarkToken, StepSeq = 1, StageId = "plan", Receipt = docReceipt,
+                                }, default);
+                        }
+                        catch
+                        {
+                            // Expected: terminated backend interrupts the in-flight bookmark save.
+                        }
+                    });
+
+                    var waiterPid = await WaitForAdvisoryLockWaiterPidAsync(connStr, bmGateKey, TimeSpan.FromSeconds(15));
+                    await using (var killConn = new NpgsqlConnection(connStr))
+                    {
+                        await killConn.OpenAsync();
+                        await BrainCellPostgresTests.ExecAsync(killConn, "SELECT pg_terminate_backend(@pid);", ("pid", waiterPid));
+                    }
+
+                    await gateTx.RollbackAsync();
+                    await inflight.WaitAsync(TimeSpan.FromSeconds(15));
+                }
+                finally
+                {
+                    await using var dropConn = new NpgsqlConnection(connStr);
+                    await dropConn.OpenAsync();
+                    await BrainCellPostgresTests.ExecAsync(dropConn, """
+                        DROP TRIGGER IF EXISTS trg_tamma_z_test_hold_child_bm ON "Elsa"."Bookmarks";
+                        DROP FUNCTION IF EXISTS "Elsa".tamma_test_hold_child_bm();
+                        """);
+                }
+
+                // Parent recovers cleanly via /continue, spawns 2 live children, and advances after both children finish.
+                InternalCellDirectiveResponse contB;
+                using (var scope = sp.CreateScope())
+                {
+                    var res = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().ContinueAsync(
+                        new InternalCellContinueRequest { RunId = runIdB, Caller = caller, ElsaInstanceId = rootB.ElsaInstanceId }, default);
+                    res.Ok.Should().BeTrue($"/continue after child bookmark kill must succeed, got {res.StatusCode} {res.Error}");
+                    contB = res.Value!;
+                }
+                var childrenB = contB.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+                childrenB.Should().HaveCount(2);
+
+                var verifiedReceipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    Documents = docReceipt.Documents,
+                    TestsPassed = true,
+                    LintPassed = true,
+                };
+                var childResults = new List<InternalChildResult>();
+                foreach (var ch in childrenB)
+                {
+                    using var scope = sp.CreateScope();
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var atVerify = await bridge.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = runIdB, Caller = caller, ElsaInstanceId = ch.ElsaInstanceId,
+                        BookmarkToken = ch.BookmarkToken, StepSeq = 1, StageId = "implement", Receipt = docReceipt,
+                    }, default);
+                    atVerify.Ok.Should().BeTrue($"{atVerify.StatusCode} {atVerify.Error}");
+                    var chDone = await bridge.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = runIdB, Caller = caller, ElsaInstanceId = ch.ElsaInstanceId,
+                        BookmarkToken = atVerify.Value!.BookmarkToken, StepSeq = 2, StageId = "verify", Receipt = verifiedReceipt,
+                    }, default);
+                    chDone.Ok.Should().BeTrue($"{chDone.StatusCode} {chDone.Error}");
+                    chDone.Value!.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+                    childResults.Add(new InternalChildResult { ElsaInstanceId = ch.ElsaInstanceId, Outcome = ChildOutcome.Completed });
+                }
+
+                using (var scope = sp.CreateScope())
+                {
+                    var afterFanIn = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().NextStepAsync(
+                        new InternalCellNextStepRequest
+                        {
+                            RunId = runIdB, Caller = caller, ElsaInstanceId = rootB.ElsaInstanceId,
+                            BookmarkToken = contB.BookmarkToken, StepSeq = 2, StageId = "implement",
+                            Receipt = docReceipt, Children = childResults,
+                        }, default);
+                    afterFanIn.Ok.Should().BeTrue($"parent must advance after children finish, got {afterFanIn.StatusCode} {afterFanIn.Error}");
+                    afterFanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+                        .Subject.Step.StageId.Should().Be("verify");
                 }
             }
             finally

@@ -1,17 +1,24 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 using Elsa.Extensions;
+using Elsa.Mediator.Contracts;
+using Elsa.Mediator.Middleware.Command;
 using Elsa.Scheduling;
 using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Tasks;
+using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
+using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.Runtime.Options;
 using FluentAssertions;
 using Medallion.Threading;
 using Microsoft.AspNetCore.Http;
@@ -33,6 +40,7 @@ using Tamma.ElsaServer.BrainFlows.Store;
 using Tamma.ElsaServer.Endpoints;
 using Tamma.ElsaServer.Scheduling;
 using Tamma.ElsaServer.Workflows;
+using Tamma.FlowStore;
 
 namespace Tamma.Activities.Tests.BrainCell;
 
@@ -1031,6 +1039,7 @@ public class BrainCellSeatEraserTests
                 StageId = "plan",
                 StepJson = """{"step_seq":1,"stage_id":"plan","role":"architect","brief":"b"}""",
             });
+            var oldAt = _clock.GetUtcNow().AddHours(-72);
             await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(new WorkflowInstance
             {
                 Id = unprefixedId,
@@ -1039,6 +1048,8 @@ public class BrainCellSeatEraserTests
                 CorrelationId = runId,
                 Status = Elsa.Workflows.WorkflowStatus.Running,
                 SubStatus = Elsa.Workflows.WorkflowSubStatus.Suspended,
+                CreatedAt = oldAt,
+                UpdatedAt = oldAt,
                 WorkflowState = new Elsa.Workflows.State.WorkflowState
                 {
                     Id = unprefixedId,
@@ -1055,11 +1066,17 @@ public class BrainCellSeatEraserTests
                         [ElsaBrainCellBridgeService.PropWorkflowId] = DesktopCyclePolicy.RootWorkflowId,
                         [ElsaBrainCellBridgeService.PropProtocolVersion] = "v3",
                         [ElsaBrainCellBridgeService.PropFullV3] = "true",
+                        [ElsaBrainCellBridgeService.PropCancelRequested] = "cancelled",
                         [DesktopStepMailbox.DirectiveProperty] = directive,
                     },
                 },
             }, default);
         }
+
+        // Seed an existing claim generation on the ordinary instance to prove neither bridge endpoints
+        // nor maintenance sweeps ever acquire or bump an unprefixed instance's claim.
+        var ordinaryClaim = (await _claimFence.AcquireAsync(unprefixedId, createIfMissing: true, default))!;
+        ordinaryClaim.Generation.Should().Be(1);
 
         using (var scope = _provider.CreateScope())
         {
@@ -1137,6 +1154,34 @@ public class BrainCellSeatEraserTests
             started.Value!.ElsaInstanceId.Should().NotBe(unprefixedId);
             SeatErasureKeys.IsBrainInstanceId(started.Value.ElsaInstanceId).Should().BeTrue();
         }
+
+        // Maintenance sweeps (retention, parked-run cancel/idle, and delay-bookmark repair) must ignore the unprefixed row.
+        using var retMetrics = new DesktopCellRetentionMetrics();
+        var retention = new DesktopCellRetentionService(
+            _provider.GetRequiredService<IServiceScopeFactory>(),
+            _provider.GetRequiredService<BrainCellOptions>(),
+            _clock,
+            retMetrics,
+            NullLogger<DesktopCellRetentionService>.Instance);
+        (await retention.SweepOnceAsync(default)).Should().Be(0);
+
+        var parked = new BrainCellParkedRunService(
+            _provider.GetRequiredService<IServiceScopeFactory>(),
+            _provider.GetRequiredService<BrainCellOptions>(),
+            _clock,
+            NullLogger<BrainCellParkedRunService>.Instance);
+        (await parked.SweepOnceAsync(default)).Should().Be(0);
+
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var (repaired, failed) = await bridge.RepairPendingDelayTimersAsync(default);
+            (repaired, failed).Should().Be((0, 0));
+        }
+
+        (await FindInstanceAsync(unprefixedId)).Should().NotBeNull("unprefixed ordinary row must stay untouched");
+        (await _claimFence.IsCurrentAsync(unprefixedId, ordinaryClaim.Generation, default))
+            .Should().BeTrue("ordinary run's claim generation must remain unchanged after all bridge calls and maintenance sweeps");
     }
 
     [Test]
@@ -1234,10 +1279,11 @@ public class BrainCellSeatEraserTests
     }
 
     [Test]
-    public async Task StartupSchemaGate_HoldsScheduledRunAndQueuedDispatchUntilSetupCompletes()
+    public async Task Scheduled_work_waits_for_schema_readiness()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
         var seatStore = new InMemorySeatErasureStore(clock) { IsReady = false };
+        var claimFence = new GateableClaimFence();
         var scheduledRuns = 0;
 
         var schedTask = new Mock<Elsa.Scheduling.ITask>();
@@ -1252,6 +1298,7 @@ public class BrainCellSeatEraserTests
         var gateServices = new ServiceCollection();
         gateServices.AddLogging();
         gateServices.AddSingleton<ISeatErasureStore>(seatStore);
+        gateServices.AddSingleton<IRunClaimFence>(claimFence);
         await using var gateSp = gateServices.BuildServiceProvider();
 
         using var scheduler = new SingleFireScheduler(
@@ -1260,16 +1307,580 @@ public class BrainCellSeatEraserTests
             clock,
             NullLogger<SingleFireScheduler>.Instance);
 
+        var innerChannel = new TestCommandsChannel();
+        var gatedChannel = new SchemaGatedCommandsChannel(innerChannel, gateSp);
+        var queuedCmd = new CommandContext(
+            Mock.Of<ICommand>(),
+            Mock.Of<ICommandStrategy>(),
+            typeof(object),
+            new Dictionary<object, object>(),
+            gateSp,
+            default);
+        gatedChannel.Writer.TryWrite(queuedCmd).Should().BeTrue("enqueuing dispatches stays non-blocking");
+
+        var waitToReadTask = gatedChannel.Reader.WaitToReadAsync(default).AsTask();
         await scheduler.ScheduleAsync("due-start", schedTask.Object, new SpecificInstantSchedule(clock.GetUtcNow()), default);
         clock.Advance(TimeSpan.FromMilliseconds(50));
         await Task.Delay(100);
-        Volatile.Read(ref scheduledRuns).Should().Be(0, "due start must wait while schema setup is held");
+        Volatile.Read(ref scheduledRuns).Should().Be(0, "due start must wait while both stores are unready");
+        gatedChannel.Reader.TryRead(out _).Should().BeFalse("queued dispatch must not drain while both stores are unready");
+        waitToReadTask.IsCompleted.Should().BeFalse("WaitToReadAsync must stay held while both stores are unready");
 
-        // Release schema gate: due start runs exactly once.
+        // Releasing ONLY the seat store keeps both waiters held until the claim fence is ready too.
         seatStore.IsReady = true;
+        await Task.Delay(100);
+        Volatile.Read(ref scheduledRuns).Should().Be(0, "due start must stay held while claim fence is still unready");
+        gatedChannel.Reader.TryRead(out _).Should().BeFalse("queued dispatch must stay held while claim fence is still unready");
+        waitToReadTask.IsCompleted.Should().BeFalse("WaitToReadAsync must stay held while claim fence is still unready");
+
+        // Releasing the claim fence unblocks both scheduled work and queued dispatch once.
+        claimFence.SetReady();
+        (await waitToReadTask.WaitAsync(TimeSpan.FromSeconds(3))).Should().BeTrue();
+        gatedChannel.Reader.TryRead(out var drained).Should().BeTrue();
+        drained.Should().BeSameAs(queuedCmd);
+
         await WaitUntilAsync(() => Volatile.Read(ref scheduledRuns) == 1, TimeSpan.FromSeconds(3));
         await Task.Delay(100);
         Volatile.Read(ref scheduledRuns).Should().Be(1);
+    }
+
+    [Test]
+    public async Task WorkflowSeeder_retries_unready_seat_store_when_flow_store_offline_and_unblocks_waiters()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+        var innerSeatStore = new InMemorySeatErasureStore(clock);
+        var delayedSeatStore = new DelayedReadySeatStore(innerSeatStore, failCount: 15);
+        var readyClaimFence = new InMemoryRunClaimFence(clock);
+        var readiness = new WorkflowSeedReadiness();
+        var brainOpts = new BrainCellOptions { Enabled = true, Pool = CellPool.Desktop, CellId = "seeder-retry-cell", Key = new byte[32] };
+
+        var flowStoreOpts = new BrainFlowStoreOptions { Refresh = TimeSpan.FromMilliseconds(10) };
+        var flowState = new BrainFlowStoreState(flowStoreOpts);
+        var offlineObjStore = new Mock<IBrainFlowObjectStore>();
+        offlineObjStore
+            .Setup(s => s.GetAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new BrainFlowRefusedException(BrainFlowReasons.Unreachable));
+
+        var flowReader = new BrainFlowStoreReader(
+            flowStoreOpts,
+            flowState,
+            _provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<BrainFlowStoreReader>.Instance,
+            offlineObjStore.Object,
+            brainOpts);
+
+        // Two background waiters (scheduled task + queued dispatch channel) blocked on StartupSchemaReadiness.
+        var scheduledRuns = 0;
+        var schedTask = new Mock<Elsa.Scheduling.ITask>();
+        schedTask.Setup(t => t.ExecuteAsync(It.IsAny<TaskExecutionContext>())).Returns(() =>
+        {
+            Interlocked.Increment(ref scheduledRuns);
+            return ValueTask.CompletedTask;
+        });
+
+        var gateServices = new ServiceCollection();
+        gateServices.AddLogging();
+        gateServices.AddSingleton<IRunClaimFence>(readyClaimFence);
+        gateServices.AddSingleton<ISeatErasureStore>(delayedSeatStore);
+        await using var gateSp = gateServices.BuildServiceProvider();
+
+        using var scheduler = new SingleFireScheduler(
+            gateSp.GetRequiredService<IServiceScopeFactory>(),
+            new NullCronParser(),
+            clock,
+            NullLogger<SingleFireScheduler>.Instance);
+        await scheduler.ScheduleAsync("seeder-waiter", schedTask.Object, new SpecificInstantSchedule(clock.GetUtcNow()), default);
+        clock.Advance(TimeSpan.FromMilliseconds(50));
+
+        var gatedChannel = new SchemaGatedCommandsChannel(new TestCommandsChannel(), gateSp);
+        var cmd = new CommandContext(
+            Mock.Of<ICommand>(), Mock.Of<ICommandStrategy>(), typeof(object), new Dictionary<object, object>(), gateSp, default);
+        gatedChannel.Writer.TryWrite(cmd).Should().BeTrue();
+        var dispatchWait = gatedChannel.Reader.WaitToReadAsync(default).AsTask();
+
+        var seeder = new WorkflowSeeder(
+            _provider.GetRequiredService<IServiceScopeFactory>(),
+            new ConfigurationBuilder().Build(),
+            NullLogger<WorkflowSeeder>.Instance,
+            brainCell: brainOpts,
+            readiness: readiness,
+            flowStore: flowReader,
+            time: new InstantDelayTimeProvider(),
+            claimFence: readyClaimFence,
+            seatErasureStore: delayedSeatStore);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await seeder.StartAsync(cts.Token);
+        try
+        {
+            await WaitUntilAsync(() => delayedSeatStore.IsReady && readiness.IsReady, TimeSpan.FromSeconds(8));
+            delayedSeatStore.IsReady.Should().BeTrue("WorkflowSeeder must retry unready seat store even when claim fence is ready and remote flow store is offline");
+            delayedSeatStore.EnsureCalls.Should().BeGreaterOrEqualTo(16);
+            flowState.Active.Should().BeNull("remote flow store stayed offline throughout recovery");
+            readiness.IsReady.Should().BeTrue();
+
+            (await dispatchWait.WaitAsync(TimeSpan.FromSeconds(3))).Should().BeTrue("queued dispatch waiter must continue once seat store becomes ready");
+            await WaitUntilAsync(() => Volatile.Read(ref scheduledRuns) == 1, TimeSpan.FromSeconds(3));
+            Volatile.Read(ref scheduledRuns).Should().Be(1, "scheduled waiter must continue once seat store becomes ready");
+        }
+        finally
+        {
+            await seeder.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Test]
+    public async Task SingleFireScheduler_rechecks_cleared_replaced_and_recurring_after_schema_wait_and_omits_erased_job_name()
+    {
+        var clock = new ManualTimerProvider(new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero));
+        var seatStore = new InMemorySeatErasureStore(clock) { IsReady = false };
+        var schedLogger = new CapturingLogger<SingleFireScheduler>();
+
+        var runtime = new Mock<IWorkflowRuntime>();
+        var wfClient = new Mock<IWorkflowClient>();
+        const string erasedId = "tbr-00000000000000000000000000000777";
+        await seatStore.ReserveOwnerAsync(erasedId, erasedId, CellPool.Desktop.ToWire(), "t-sched", "s-sched", TimeSpan.FromSeconds(5), default);
+        await seatStore.MarkSeatOwnersErasedAndListIdsAsync(CellPool.Desktop.ToWire(), "t-sched", "s-sched", TimeSpan.FromSeconds(5), default);
+        wfClient
+            .Setup(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PostgresException("erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState));
+        runtime
+            .Setup(r => r.CreateClientAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(wfClient.Object);
+
+        var gateServices = new ServiceCollection();
+        gateServices.AddLogging();
+        gateServices.AddSingleton<ISeatErasureStore>(seatStore);
+        gateServices.AddSingleton(runtime.Object);
+        await using var gateSp = gateServices.BuildServiceProvider();
+
+        using var scheduler = new SingleFireScheduler(
+            gateSp.GetRequiredService<IServiceScopeFactory>(),
+            new NullCronParser(),
+            clock,
+            schedLogger);
+
+        var clearedRuns = 0;
+        var oldReplacedRuns = 0;
+        var newReplacedRuns = 0;
+        var recurringRunTimes = new ConcurrentQueue<DateTimeOffset>();
+
+        var clearedTask = new Mock<Elsa.Scheduling.ITask>();
+        clearedTask.Setup(t => t.ExecuteAsync(It.IsAny<TaskExecutionContext>())).Returns(() =>
+        {
+            Interlocked.Increment(ref clearedRuns);
+            return ValueTask.CompletedTask;
+        });
+
+        var oldTask = new Mock<Elsa.Scheduling.ITask>();
+        oldTask.Setup(t => t.ExecuteAsync(It.IsAny<TaskExecutionContext>())).Returns(() =>
+        {
+            Interlocked.Increment(ref oldReplacedRuns);
+            return ValueTask.CompletedTask;
+        });
+
+        var newTask = new Mock<Elsa.Scheduling.ITask>();
+        newTask.Setup(t => t.ExecuteAsync(It.IsAny<TaskExecutionContext>())).Returns(() =>
+        {
+            Interlocked.Increment(ref newReplacedRuns);
+            return ValueTask.CompletedTask;
+        });
+
+        var recurringTask = new Mock<Elsa.Scheduling.ITask>();
+        recurringTask.Setup(t => t.ExecuteAsync(It.IsAny<TaskExecutionContext>())).Returns(() =>
+        {
+            recurringRunTimes.Enqueue(clock.GetUtcNow());
+            return ValueTask.CompletedTask;
+        });
+
+        var t0 = clock.GetUtcNow();
+        await scheduler.ScheduleAsync("cleared-job", clearedTask.Object, new SpecificInstantSchedule(t0), default);
+        await scheduler.ScheduleAsync("replaced-job", oldTask.Object, new SpecificInstantSchedule(t0), default);
+        await scheduler.ScheduleAsync("recurring-job", recurringTask.Object, new RecurringSchedule(t0, TimeSpan.FromSeconds(10)), default);
+
+        // Fire all three ticks while schema readiness is held.
+        clock.Advance(TimeSpan.Zero);
+        await Task.Delay(50);
+
+        // Clear one job, replace the second, and let 30s pass while waiting on schema readiness.
+        await scheduler.ClearScheduleAsync("cleared-job", default);
+        await scheduler.ScheduleAsync("replaced-job", newTask.Object, new SpecificInstantSchedule(clock.GetUtcNow()), default);
+        clock.Advance(TimeSpan.FromSeconds(30));
+        await Task.Delay(50);
+
+        Volatile.Read(ref clearedRuns).Should().Be(0);
+        Volatile.Read(ref oldReplacedRuns).Should().Be(0);
+        Volatile.Read(ref newReplacedRuns).Should().Be(0);
+        recurringRunTimes.Should().BeEmpty();
+
+        // Release schema readiness.
+        seatStore.IsReady = true;
+        await WaitUntilAsync(() => Volatile.Read(ref newReplacedRuns) == 1 && recurringRunTimes.Count == 1, TimeSpan.FromSeconds(3));
+        await Task.Delay(100);
+
+        Volatile.Read(ref clearedRuns).Should().Be(0, "a job cleared while waiting for schema readiness must never run");
+        Volatile.Read(ref oldReplacedRuns).Should().Be(0, "a job replaced while waiting for schema readiness must never run");
+        Volatile.Read(ref newReplacedRuns).Should().Be(1, "only the replacement job may run once");
+
+        // Recurring job captured startedAt AFTER waiting (t0 + 30s), so advancing 5s must NOT fire LatePause (+1s),
+        // and advancing another 5s (to t0 + 40s) fires the second occurrence on its true 10s interval.
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await Task.Delay(80);
+        recurringRunTimes.Should().HaveCount(1, "startedAt taken after WaitAsync must not treat startup wait as a late run");
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await WaitUntilAsync(() => recurringRunTimes.Count == 2, TimeSpan.FromSeconds(3));
+        var times = recurringRunTimes.ToArray();
+        (times[1] - times[0]).Should().Be(TimeSpan.FromSeconds(10));
+        await scheduler.ClearScheduleAsync("recurring-job", default);
+
+        // Erased Brain run log must NOT include job name.
+        const string sensitiveJobName = "resume:tbr-00000000000000000000000000000777:secret-bookmark";
+        var resumeTask = new ResumeWorkflowTask(new ScheduleExistingWorkflowInstanceRequest
+        {
+            WorkflowInstanceId = erasedId,
+            BookmarkId = "bm-erased-log",
+        });
+        await scheduler.ScheduleAsync(sensitiveJobName, resumeTask, new SpecificInstantSchedule(clock.GetUtcNow()), default);
+        clock.Advance(TimeSpan.Zero);
+        await WaitUntilAsync(() => schedLogger.Entries.Any(e => e.Message.Contains("no longer exists", StringComparison.Ordinal)), TimeSpan.FromSeconds(3));
+        schedLogger.Entries.Should().Contain(e => e.Message == "Scheduled task stopped: its run no longer exists.");
+        schedLogger.Entries.Should().NotContain(e => e.Message.Contains(sensitiveJobName, StringComparison.Ordinal));
+    }
+
+    [Test]
+    public async Task SpawnRequest_fingerprint_canonicalizes_json_key_order_rejects_changed_receipt_and_covers_respond()
+    {
+        // 1. Direct canonicalization check: nested JSON objects and dictionaries with reordered keys produce identical digests.
+        var reqA = new InternalCellNextStepRequest
+        {
+            RunId = "r-fp",
+            Caller = Caller("tenant-a", "seat-1"),
+            ElsaInstanceId = "tbr-fp-1",
+            BookmarkToken = "bm-fp-1",
+            StepSeq = 1,
+            StageId = "plan",
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                Counts = new Dictionary<string, int> { ["z"] = 1, ["a"] = 2 },
+                Report = new Dictionary<string, JsonElement>
+                {
+                    ["outer"] = JsonDocument.Parse("""{"b":2,"a":{"y":9,"x":8}}""").RootElement.Clone(),
+                    ["flag"] = JsonDocument.Parse("true").RootElement.Clone(),
+                },
+            },
+        };
+        var reqReordered = new InternalCellNextStepRequest
+        {
+            RunId = "r-fp",
+            Caller = Caller("tenant-a", "seat-1"),
+            ElsaInstanceId = "tbr-fp-1",
+            BookmarkToken = "bm-fp-1",
+            StepSeq = 1,
+            StageId = "plan",
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                Counts = new Dictionary<string, int> { ["a"] = 2, ["z"] = 1 },
+                Report = new Dictionary<string, JsonElement>
+                {
+                    ["flag"] = JsonDocument.Parse("true").RootElement.Clone(),
+                    ["outer"] = JsonDocument.Parse("""{"a":{"x":8,"y":9},"b":2}""").RootElement.Clone(),
+                },
+            },
+        };
+        var reqChanged = new InternalCellNextStepRequest
+        {
+            RunId = "r-fp",
+            Caller = Caller("tenant-a", "seat-1"),
+            ElsaInstanceId = "tbr-fp-1",
+            BookmarkToken = "bm-fp-1",
+            StepSeq = 1,
+            StageId = "plan",
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                Counts = new Dictionary<string, int> { ["a"] = 99, ["z"] = 1 },
+                Report = reqReordered.Receipt.Report,
+            },
+        };
+        ElsaBrainCellBridgeService.NextStepRequestFingerprint(reqReordered)
+            .Should().Be(ElsaBrainCellBridgeService.NextStepRequestFingerprint(reqA),
+                "reordered JSON keys must hash to the same request fingerprint");
+        ElsaBrainCellBridgeService.NextStepRequestFingerprint(reqChanged)
+            .Should().NotBe(ElsaBrainCellBridgeService.NextStepRequestFingerprint(reqA),
+                "a changed receipt value must produce a different request fingerprint");
+
+        // 2. End-to-end through /next-step parked at SpawnRequest: reordered keys succeed, changed receipt returns 409 stale_bookmark.
+        var (runId, root) = await StartAsync("Canonical fp next-step", seatId: "seat-1", tenantId: "tenant-a", labels: ["fanout:2"]);
+        var firstReq = new InternalCellNextStepRequest
+        {
+            RunId = runId,
+            Caller = Caller("tenant-a", "seat-1"),
+            ElsaInstanceId = root.ElsaInstanceId,
+            BookmarkToken = root.BookmarkToken,
+            StepSeq = 1,
+            StageId = "plan",
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                Counts = new Dictionary<string, int> { ["z"] = 1, ["a"] = 2 },
+                Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "ok" } },
+            },
+        };
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.BeforeFanOutResumeForTesting = () => throw new PostgresException("conflict", "ERROR", "ERROR", "40P01");
+            var paused = await bridge.NextStepAsync(firstReq, default);
+            (paused.Ok, paused.StatusCode, paused.Error).Should().Be((false, 503, BrainCellSeatEraser.BusyError));
+        }
+
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var diffReceipt = await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId,
+                Caller = Caller("tenant-a", "seat-1"),
+                ElsaInstanceId = root.ElsaInstanceId,
+                BookmarkToken = root.BookmarkToken,
+                StepSeq = 1,
+                StageId = "plan",
+                Receipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    Counts = new Dictionary<string, int> { ["a"] = 99, ["z"] = 1 },
+                    Documents = firstReq.Receipt.Documents,
+                },
+            }, default);
+            (diffReceipt.Ok, diffReceipt.StatusCode, diffReceipt.Error).Should().Be((false, 409, "stale_bookmark"));
+
+            var sameReordered = await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = runId,
+                Caller = Caller("tenant-a", "seat-1"),
+                ElsaInstanceId = root.ElsaInstanceId,
+                BookmarkToken = root.BookmarkToken,
+                StepSeq = 1,
+                StageId = "plan",
+                Receipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded,
+                    Counts = new Dictionary<string, int> { ["a"] = 2, ["z"] = 1 },
+                    Documents = firstReq.Receipt.Documents,
+                },
+            }, default);
+            sameReordered.Ok.Should().BeTrue($"reordered keys retry must succeed, got {sameReordered.StatusCode} {sameReordered.Error}");
+            sameReordered.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+                .Subject.Body.Children.Should().HaveCount(2);
+        }
+
+        // 3. End-to-end through /respond parked at SpawnRequest: different answer refused, same answer succeeds.
+        var (respRunId, respRoot) = await StartAsync("Canonical fp respond", seatId: "seat-1", tenantId: "tenant-a", labels: ["plan-approval", "fanout:2"]);
+        var planWait = await NextStepAsync(respRunId, respRoot, "seat-1", "tenant-a");
+        var waitId = planWait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId;
+        var respondReq = new InternalCellRespondRequest
+        {
+            RunId = respRunId,
+            Caller = Caller("tenant-a", "seat-1"),
+            ElsaInstanceId = planWait.ElsaInstanceId,
+            BookmarkToken = planWait.BookmarkToken,
+            WaitId = waitId,
+            Choice = "approve",
+            AnsweredBy = AnsweredBy.User,
+        };
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.BeforeFanOutResumeForTesting = () => throw new PostgresException("conflict", "ERROR", "ERROR", "40P01");
+            var paused = await bridge.RespondAsync(respondReq, default);
+            (paused.Ok, paused.StatusCode, paused.Error).Should().Be((false, 503, BrainCellSeatEraser.BusyError));
+        }
+
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var changedRespond = await bridge.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = respRunId,
+                Caller = Caller("tenant-a", "seat-1"),
+                ElsaInstanceId = planWait.ElsaInstanceId,
+                BookmarkToken = planWait.BookmarkToken,
+                WaitId = waitId,
+                Choice = "reject",
+                AnsweredBy = AnsweredBy.User,
+            }, default);
+            (changedRespond.Ok, changedRespond.StatusCode).Should().Be((false, 409));
+
+            var retryRespond = await bridge.RespondAsync(respondReq, default);
+            retryRespond.Ok.Should().BeTrue($"same /respond retry must succeed, got {retryRespond.StatusCode} {retryRespond.Error}");
+            retryRespond.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+                .Subject.Body.Children.Should().HaveCount(2);
+        }
+    }
+
+    [Test]
+    public async Task PrepareExistingChildForSpawn_maps_seat_busy_and_db_conflicts_to_seat_busy_and_plain_timeout_to_instance_unavailable()
+    {
+        var (runId, root) = await StartAsync("Spawn child conflict mapping", seatId: "seat-1", tenantId: "tenant-a", labels: ["fanout:2"]);
+        var nextReq = new InternalCellNextStepRequest
+        {
+            RunId = runId,
+            Caller = Caller("tenant-a", "seat-1"),
+            ElsaInstanceId = root.ElsaInstanceId,
+            BookmarkToken = root.BookmarkToken,
+            StepSeq = 1,
+            StageId = "plan",
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "ok" } },
+            },
+        };
+
+        // Pause parent at SpawnRequest after spawning children, then reset child 0 to unstarted Pending.
+        using (var scope = _provider.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.BeforeFanOutResumeForTesting = () => throw new PostgresException("pause", "ERROR", "ERROR", "40P01");
+            (await bridge.NextStepAsync(nextReq, default)).StatusCode.Should().Be(503);
+        }
+
+        string childId;
+        using (var scope = _provider.CreateScope())
+        {
+            var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var child = (await instStore.FindManyAsync(
+                new WorkflowInstanceFilter { ParentWorkflowInstanceIds = new[] { root.ElsaInstanceId } }, default)).First();
+            childId = child.Id;
+            child.SubStatus = WorkflowSubStatus.Pending;
+            child.WorkflowState.SubStatus = WorkflowSubStatus.Pending;
+            child.WorkflowState.ExecutionLogSequence = 0;
+            child.WorkflowState.ActivityExecutionContexts.Clear();
+            child.WorkflowState.Bookmarks.Clear();
+            foreach (var k in child.WorkflowState.Properties.Keys
+                .Where(k => !ElsaBrainCellBridgeService.InitialChildProperties.Contains(k)).ToList())
+                child.WorkflowState.Properties.Remove(k);
+            await instStore.SaveAsync(child, default);
+            await scope.ServiceProvider.GetRequiredService<IBookmarkStore>()
+                .DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, default);
+        }
+
+        // SeatBusyException, 40P01, and 40001 during child cleanup must map to 503 seat_busy.
+        foreach (var ex in new Exception[]
+        {
+            new SeatBusyException("seat lock busy"),
+            new PostgresException("deadlock", "ERROR", "ERROR", "40P01"),
+            new PostgresException("serialization", "ERROR", "ERROR", "40001"),
+        })
+        {
+            using var scope = _provider.CreateScope();
+            var sp = scope.ServiceProvider;
+            var bridge = new ElsaBrainCellBridgeService(
+                sp.GetRequiredService<IWorkflowRuntime>(),
+                sp.GetRequiredService<IBookmarkStore>(),
+                sp.GetRequiredService<IWorkflowInstanceStore>(),
+                sp.GetRequiredService<IWorkflowDefinitionStore>(),
+                sp.GetRequiredService<BrainFlowStoreState>(),
+                sp.GetRequiredService<BrainCellOptions>(),
+                sp.GetRequiredService<BrainCellInstanceLocks>(),
+                NullLogger<ElsaBrainCellBridgeService>.Instance,
+                runClaimFence: _claimFence,
+                seatErasureStore: new ThrowingOnChildCleanupStore(_seatStore, ex),
+                services: sp);
+            var res = await bridge.NextStepAsync(nextReq, default);
+            (res.Ok, res.StatusCode, res.Error).Should().Be((false, 503, BrainCellSeatEraser.BusyError),
+                $"{ex.GetType().Name} must map to 503 seat_busy, not instance_unavailable");
+        }
+
+        // Plain lock TimeoutException on the child lock still maps to 503 instance_unavailable.
+        using (var scope = _provider.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            var childTimeoutLock = new SelectiveTimeoutLockProvider(WorkflowInstanceLock.KeyForInstance(childId));
+            var bridge = new ElsaBrainCellBridgeService(
+                sp.GetRequiredService<IWorkflowRuntime>(),
+                sp.GetRequiredService<IBookmarkStore>(),
+                sp.GetRequiredService<IWorkflowInstanceStore>(),
+                sp.GetRequiredService<IWorkflowDefinitionStore>(),
+                sp.GetRequiredService<BrainFlowStoreState>(),
+                sp.GetRequiredService<BrainCellOptions>(),
+                sp.GetRequiredService<BrainCellInstanceLocks>(),
+                NullLogger<ElsaBrainCellBridgeService>.Instance,
+                distributedLocks: childTimeoutLock,
+                runClaimFence: _claimFence,
+                seatErasureStore: _seatStore,
+                services: sp);
+            var res = await bridge.NextStepAsync(nextReq, default);
+            (res.Ok, res.StatusCode, res.Error).Should().Be((false, 503, "instance_unavailable"));
+        }
+    }
+
+    [Test]
+    public async Task ErasedRunSkippingWorkflowResumer_handles_mixed_stimulus_matches_vanishing_erased_bookmark_and_propagates_errors()
+    {
+        const string erasedBrainId = "tbr-00000000000000000000000000000801";
+        const string liveBrainId = "tbr-00000000000000000000000000000802";
+        const string ordinaryLiveId = "ordinary-stimulus-live-1";
+        const string stimHash = "shared-stimulus-hash-1";
+
+        await _seatStore.ReserveOwnerAsync(erasedBrainId, erasedBrainId, CellPool.Desktop.ToWire(), "t-stim", "s-erased", TimeSpan.FromSeconds(5), default);
+        await _seatStore.MarkSeatOwnersErasedAndListIdsAsync(CellPool.Desktop.ToWire(), "t-stim", "s-erased", TimeSpan.FromSeconds(5), default);
+        await _seatStore.ReserveOwnerAsync(liveBrainId, liveBrainId, CellPool.Desktop.ToWire(), "t-stim", "s-live", TimeSpan.FromSeconds(5), default);
+
+        var bookmarkList = new List<StoredBookmark>
+        {
+            new() { Id = "bm-erased", Hash = stimHash, Name = "Shared", WorkflowInstanceId = erasedBrainId, CreatedAt = _clock.GetUtcNow() },
+            new() { Id = "bm-live-brain", Hash = stimHash, Name = "Shared", WorkflowInstanceId = liveBrainId, CreatedAt = _clock.GetUtcNow() },
+            new() { Id = "bm-ordinary", Hash = stimHash, Name = "Shared", WorkflowInstanceId = ordinaryLiveId, CreatedAt = _clock.GetUtcNow() },
+        };
+
+        var bookmarkStore = new Mock<IBookmarkStore>();
+        bookmarkStore
+            .Setup(s => s.FindManyAsync(It.IsAny<BookmarkFilter>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => bookmarkList.ToList());
+
+        var resumedIds = new List<string>();
+        var inner = new Mock<IWorkflowResumer>();
+        inner
+            .Setup(r => r.ResumeAsync(It.IsAny<BookmarkFilter>(), It.IsAny<ResumeBookmarkOptions?>(), It.IsAny<CancellationToken>()))
+            .Returns((BookmarkFilter f, ResumeBookmarkOptions? _, CancellationToken _) =>
+            {
+                if (string.IsNullOrWhiteSpace(f.WorkflowInstanceId) && string.IsNullOrWhiteSpace(f.BookmarkId))
+                {
+                    // Simulate erased bookmark disappearing before the catch block runs.
+                    bookmarkList.RemoveAll(b => b.Id == "bm-erased");
+                    return Task.FromException<IEnumerable<RunWorkflowInstanceResponse>>(
+                        new PostgresException("erased", "ERROR", "ERROR", SeatErasureErrors.ErasedSqlState));
+                }
+                if (f.WorkflowInstanceId is not null)
+                    resumedIds.Add(f.WorkflowInstanceId);
+                return Task.FromResult<IEnumerable<RunWorkflowInstanceResponse>>(new[] { new RunWorkflowInstanceResponse() });
+            });
+
+        var logger = new CapturingLogger<ErasedRunSkippingWorkflowResumer>();
+        var resumer = new ErasedRunSkippingWorkflowResumer(inner.Object, bookmarkStore.Object, _seatStore, logger);
+
+        var responses = (await resumer.ResumeAsync(new BookmarkFilter { Hash = stimHash }, null, default)).ToList();
+        responses.Should().HaveCount(2);
+        resumedIds.Should().Equal(new[] { liveBrainId, ordinaryLiveId },
+            "both live Brain and ordinary bookmarks must still resume even when the erased bookmark vanishes before catch");
+        logger.Entries.Should().ContainSingle(e => e.Message == "Skipped bookmark resume for an erased run.");
+
+        // Unrelated DB error from IsInstanceErasedAsync must propagate unchanged (never swallowed).
+        var dbErrStore = new ThrowingOnInstanceErasedStore(_seatStore, new PostgresException("deadlock", "ERROR", "ERROR", "40P01"));
+        var dbErrResumer = new ErasedRunSkippingWorkflowResumer(inner.Object, bookmarkStore.Object, dbErrStore, logger);
+        await FluentActions.Awaiting(() => dbErrResumer.ResumeAsync(new BookmarkFilter { WorkflowInstanceId = liveBrainId }, null, default))
+            .Should().ThrowAsync<PostgresException>()
+            .Where(ex => ex.SqlState == "40P01");
+
+        // Cancellation from IsInstanceErasedAsync must propagate unchanged.
+        var cancelStore = new ThrowingOnInstanceErasedStore(_seatStore, new OperationCanceledException("cancelled"));
+        var cancelResumer = new ErasedRunSkippingWorkflowResumer(inner.Object, bookmarkStore.Object, cancelStore, logger);
+        await FluentActions.Awaiting(() => cancelResumer.ResumeAsync(new BookmarkFilter { WorkflowInstanceId = liveBrainId }, null, default))
+            .Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Test]
@@ -1706,9 +2317,9 @@ public class BrainCellSeatEraserTests
         services.AddSingleton<DesktopCellRetentionMetrics>();
 
         await using var sp = services.BuildServiceProvider();
-        const string rootId = "z-root";
-        const string childId = "m-child";
-        const string grandChildId = "a-grandchild";
+        const string rootId = "tbr-z-root";
+        const string childId = "tbr-m-child";
+        const string grandChildId = "tbr-a-grandchild";
 
         var old = _clock.GetUtcNow().AddHours(-100);
         using (var scope = sp.CreateScope())
@@ -1858,6 +2469,31 @@ public class BrainCellSeatEraserTests
             },
         });
         SeatErasureErrors.IsUnstartedInitialChildData(cleanChildJson, allowed).Should().BeTrue();
+
+        // Elsa PreserveReferenceHandler JSON shape ($id / $values) must be accepted when empty and rejected when non-empty.
+        const string elsaRefEmptyJson = """{"$id":"1","subStatus":"Pending","executionLogSequence":0,"bookmarks":{"$id":"2","$values":[]},"activityExecutionContexts":{"$id":"3","$values":[]},"incidents":{"$id":"4","$values":[]},"properties":{"$id":"5","Tamma:BrainCell:Tenant":"t1","Tamma:BrainCell:Pool":"desktop"}}""";
+        SeatErasureErrors.IsUnstartedInitialChildData(elsaRefEmptyJson, allowed).Should().BeTrue();
+        const string elsaRefNonEmptyBmJson = """{"$id":"1","subStatus":"Pending","executionLogSequence":0,"bookmarks":{"$id":"2","$values":[{"id":"b1"}]},"properties":{"$id":"5"}}""";
+        SeatErasureErrors.IsUnstartedInitialChildData(elsaRefNonEmptyBmJson, allowed).Should().BeFalse();
+
+        // Real Elsa IWorkflowStateSerializer output for an unstarted Pending child must be accepted.
+        using (var scope = _provider.CreateScope())
+        {
+            var serializer = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>();
+            var realJson = serializer.Serialize(new Elsa.Workflows.State.WorkflowState
+            {
+                Id = "tbr-real-unstarted-1",
+                DefinitionId = DesktopCyclePolicy.ChildWorkflowId,
+                Status = WorkflowStatus.Running,
+                SubStatus = WorkflowSubStatus.Pending,
+                Properties = new Dictionary<string, object>
+                {
+                    [ElsaBrainCellBridgeService.PropTenant] = "t1",
+                    [ElsaBrainCellBridgeService.PropPool] = "desktop",
+                },
+            });
+            SeatErasureErrors.IsUnstartedInitialChildData(realJson, allowed).Should().BeTrue();
+        }
     }
 
     [Test]
@@ -2168,5 +2804,200 @@ public class BrainCellSeatEraserTests
     private sealed class NullCronParser : ICronParser
     {
         public DateTimeOffset GetNextOccurrence(string expression) => DateTimeOffset.MaxValue;
+    }
+
+    private sealed class TestCommandsChannel : ICommandsChannel
+    {
+        private readonly Channel<CommandContext> _channel = Channel.CreateUnbounded<CommandContext>();
+        public ChannelWriter<CommandContext> Writer => _channel.Writer;
+        public ChannelReader<CommandContext> Reader => _channel.Reader;
+    }
+
+    private sealed class GateableClaimFence : IRunClaimFence
+    {
+        private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool _isReady;
+        public bool IsReady => _isReady;
+        public string? FailureReason => _isReady ? null : "unready";
+        public void SetReady() { _isReady = true; _ready.TrySetResult(); }
+        public Task EnsureSchemaAsync(CancellationToken ct = default) { SetReady(); return Task.CompletedTask; }
+        public Task WaitUntilReadyAsync(CancellationToken ct = default) => _isReady ? Task.CompletedTask : _ready.Task.WaitAsync(ct);
+        public Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct) => Task.FromResult<RunClaimAcquisition?>(new RunClaimAcquisition(1, null, null));
+        public Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct) => Task.FromResult(true);
+        public Task<BookmarkClaimResult> TryClaimBookmarkAsync(string instanceId, long generation, string bookmarkId, string inputJson, bool allowUnclaimedRecovery, Func<CancellationToken, Task<bool>>? deleteBookmarkFallback, CancellationToken ct) => Task.FromResult(new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedFresh, inputJson));
+        public Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct) => Task.CompletedTask;
+        public Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct) => Task.FromResult(0);
+    }
+
+    private sealed class DelayedReadySeatStore(ISeatErasureStore inner, int failCount) : ISeatErasureStore
+    {
+        private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _calls;
+        private volatile bool _isReady;
+        public int EnsureCalls => Volatile.Read(ref _calls);
+        public bool IsReady => _isReady;
+        public bool TriggersHealthy => _isReady;
+        public string? FailureReason => _isReady ? null : "seat_erasure_store_unavailable";
+        public Task EnsureSchemaAsync(CancellationToken ct = default)
+        {
+            if (Interlocked.Increment(ref _calls) <= failCount)
+                throw new NpgsqlException("transient db outage");
+            _isReady = true;
+            _ready.TrySetResult();
+            return Task.CompletedTask;
+        }
+        public Task WaitUntilReadyAsync(CancellationToken ct = default) => _isReady ? Task.CompletedTask : _ready.Task.WaitAsync(ct);
+        public Task<bool> VerifyTriggersEnabledAsync(CancellationToken ct = default) => Task.FromResult(_isReady);
+        public Task ReserveOwnerAsync(string instanceId, string rootId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct, string? parentId = null) => inner.ReserveOwnerAsync(instanceId, rootId, pool, tenantId, seatId, timeout, ct, parentId);
+        public Task CleanupHalfStartedChildAsync(string childId, string parentId, string rootId, string expectedDefinitionId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct, IServiceProvider? services = null) => inner.CleanupHalfStartedChildAsync(childId, parentId, rootId, expectedDefinitionId, pool, tenantId, seatId, timeout, ct, services);
+        public Task<string?> TryGetRootIdAsync(string instanceId, CancellationToken ct) => inner.TryGetRootIdAsync(instanceId, ct);
+        public Task<bool> IsInstanceErasedAsync(string instanceId, CancellationToken ct) => inner.IsInstanceErasedAsync(instanceId, ct);
+        public Task<IReadOnlySet<string>> GetErasedInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => inner.GetErasedInstanceIdsAsync(instanceIds, ct);
+        public Task<bool> IsSeatErasedAsync(string pool, string tenantId, string seatId, CancellationToken ct) => inner.IsSeatErasedAsync(pool, tenantId, seatId, ct);
+        public Task MarkSeatErasedAsync(string pool, string tenantId, string seatId, TimeSpan grace, CancellationToken ct) => inner.MarkSeatErasedAsync(pool, tenantId, seatId, grace, ct);
+        public Task AcquireAndReleaseExclusiveSeatBarrierAsync(string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct) => inner.AcquireAndReleaseExclusiveSeatBarrierAsync(pool, tenantId, seatId, timeout, ct);
+        public Task<IReadOnlyList<string>> MarkSeatOwnersErasedAndListIdsAsync(string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct) => inner.MarkSeatOwnersErasedAndListIdsAsync(pool, tenantId, seatId, timeout, ct);
+        public Task ClearErasedOwnerIdentifiersAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => inner.ClearErasedOwnerIdentifiersAsync(instanceIds, ct);
+        public Task<long> DeleteInstancesByIdsAsync(IReadOnlyCollection<string> instanceIds, bool deleteOwnerRows, CancellationToken ct, IServiceProvider? services = null, bool preserveErasedOwners = false, IList<string>? deletedBookmarkIds = null, (string Pool, string TenantId, string SeatId)? seatBarrier = null) => inner.DeleteInstancesByIdsAsync(instanceIds, deleteOwnerRows, ct, services, preserveErasedOwners, deletedBookmarkIds, seatBarrier);
+        public Task<bool> AnyInstanceRowsExistAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct, IServiceProvider? services = null, IReadOnlyCollection<string>? bookmarkIds = null) => inner.AnyInstanceRowsExistAsync(instanceIds, ct, services, bookmarkIds);
+        public Task<long> CountUnownedBrainRowsAsync(int limit, CancellationToken ct, IServiceProvider? services = null) => inner.CountUnownedBrainRowsAsync(limit, ct, services);
+        public Task<int> RunSecondPassBatchAsync(string pool, DateTimeOffset erasedBefore, int limit, CancellationToken ct, IServiceProvider? services = null) => inner.RunSecondPassBatchAsync(pool, erasedBefore, limit, ct, services);
+        public Task<int> PruneExpiredMarksAsync(CancellationToken ct) => inner.PruneExpiredMarksAsync(ct);
+    }
+
+    private sealed class InstantDelayTimeProvider : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            => TimeProvider.System.CreateTimer(callback, state, dueTime > TimeSpan.Zero ? TimeSpan.FromMilliseconds(1) : dueTime, period);
+    }
+
+    private sealed class ManualTimerProvider(DateTimeOffset start) : TimeProvider
+    {
+        private readonly object _gate = new();
+        private readonly List<ManualTimer> _timers = new();
+        private DateTimeOffset _now = start;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_gate) return _now;
+        }
+
+        public void Advance(TimeSpan by)
+        {
+            DateTimeOffset end;
+            lock (_gate) end = _now + by;
+            while (true)
+            {
+                ManualTimer? next;
+                lock (_gate)
+                {
+                    next = _timers.Where(t => t.Due <= end).MinBy(t => t.Due);
+                    if (next is null)
+                    {
+                        if (end > _now) _now = end;
+                        return;
+                    }
+                    _timers.Remove(next);
+                    if (next.Due > _now) _now = next.Due;
+                }
+                next.Tick();
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            lock (_gate)
+            {
+                var timer = new ManualTimer(this, _now + (dueTime > TimeSpan.Zero ? dueTime : TimeSpan.Zero), () => callback(state));
+                _timers.Add(timer);
+                return timer;
+            }
+        }
+
+        private sealed class ManualTimer(ManualTimerProvider owner, DateTimeOffset due, Action tick) : ITimer
+        {
+            public DateTimeOffset Due => due;
+            public void Tick() => tick();
+            public void Dispose() { lock (owner._gate) owner._timers.Remove(this); }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+        }
+    }
+
+    private sealed class ThrowingOnChildCleanupStore(ISeatErasureStore inner, Exception ex) : ISeatErasureStore
+    {
+        public bool IsReady => inner.IsReady;
+        public bool TriggersHealthy => inner.TriggersHealthy;
+        public string? FailureReason => inner.FailureReason;
+        public Task EnsureSchemaAsync(CancellationToken ct = default) => inner.EnsureSchemaAsync(ct);
+        public Task WaitUntilReadyAsync(CancellationToken ct = default) => inner.WaitUntilReadyAsync(ct);
+        public Task<bool> VerifyTriggersEnabledAsync(CancellationToken ct = default) => inner.VerifyTriggersEnabledAsync(ct);
+        public Task ReserveOwnerAsync(string instanceId, string rootId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct, string? parentId = null) => inner.ReserveOwnerAsync(instanceId, rootId, pool, tenantId, seatId, timeout, ct, parentId);
+        public Task CleanupHalfStartedChildAsync(string childId, string parentId, string rootId, string expectedDefinitionId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct, IServiceProvider? services = null) => Task.FromException(ex);
+        public Task<string?> TryGetRootIdAsync(string instanceId, CancellationToken ct) => inner.TryGetRootIdAsync(instanceId, ct);
+        public Task<bool> IsInstanceErasedAsync(string instanceId, CancellationToken ct) => inner.IsInstanceErasedAsync(instanceId, ct);
+        public Task<IReadOnlySet<string>> GetErasedInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => inner.GetErasedInstanceIdsAsync(instanceIds, ct);
+        public Task<bool> IsSeatErasedAsync(string pool, string tenantId, string seatId, CancellationToken ct) => inner.IsSeatErasedAsync(pool, tenantId, seatId, ct);
+        public Task MarkSeatErasedAsync(string pool, string tenantId, string seatId, TimeSpan grace, CancellationToken ct) => inner.MarkSeatErasedAsync(pool, tenantId, seatId, grace, ct);
+        public Task AcquireAndReleaseExclusiveSeatBarrierAsync(string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct) => inner.AcquireAndReleaseExclusiveSeatBarrierAsync(pool, tenantId, seatId, timeout, ct);
+        public Task<IReadOnlyList<string>> MarkSeatOwnersErasedAndListIdsAsync(string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct) => inner.MarkSeatOwnersErasedAndListIdsAsync(pool, tenantId, seatId, timeout, ct);
+        public Task ClearErasedOwnerIdentifiersAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => inner.ClearErasedOwnerIdentifiersAsync(instanceIds, ct);
+        public Task<long> DeleteInstancesByIdsAsync(IReadOnlyCollection<string> instanceIds, bool deleteOwnerRows, CancellationToken ct, IServiceProvider? services = null, bool preserveErasedOwners = false, IList<string>? deletedBookmarkIds = null, (string Pool, string TenantId, string SeatId)? seatBarrier = null) => inner.DeleteInstancesByIdsAsync(instanceIds, deleteOwnerRows, ct, services, preserveErasedOwners, deletedBookmarkIds, seatBarrier);
+        public Task<bool> AnyInstanceRowsExistAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct, IServiceProvider? services = null, IReadOnlyCollection<string>? bookmarkIds = null) => inner.AnyInstanceRowsExistAsync(instanceIds, ct, services, bookmarkIds);
+        public Task<long> CountUnownedBrainRowsAsync(int limit, CancellationToken ct, IServiceProvider? services = null) => inner.CountUnownedBrainRowsAsync(limit, ct, services);
+        public Task<int> RunSecondPassBatchAsync(string pool, DateTimeOffset erasedBefore, int limit, CancellationToken ct, IServiceProvider? services = null) => inner.RunSecondPassBatchAsync(pool, erasedBefore, limit, ct, services);
+        public Task<int> PruneExpiredMarksAsync(CancellationToken ct) => inner.PruneExpiredMarksAsync(ct);
+    }
+
+    private sealed class ThrowingOnInstanceErasedStore(ISeatErasureStore inner, Exception ex) : ISeatErasureStore
+    {
+        public bool IsReady => inner.IsReady;
+        public bool TriggersHealthy => inner.TriggersHealthy;
+        public string? FailureReason => inner.FailureReason;
+        public Task EnsureSchemaAsync(CancellationToken ct = default) => inner.EnsureSchemaAsync(ct);
+        public Task WaitUntilReadyAsync(CancellationToken ct = default) => inner.WaitUntilReadyAsync(ct);
+        public Task<bool> VerifyTriggersEnabledAsync(CancellationToken ct = default) => inner.VerifyTriggersEnabledAsync(ct);
+        public Task ReserveOwnerAsync(string instanceId, string rootId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct, string? parentId = null) => inner.ReserveOwnerAsync(instanceId, rootId, pool, tenantId, seatId, timeout, ct, parentId);
+        public Task CleanupHalfStartedChildAsync(string childId, string parentId, string rootId, string expectedDefinitionId, string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct, IServiceProvider? services = null) => inner.CleanupHalfStartedChildAsync(childId, parentId, rootId, expectedDefinitionId, pool, tenantId, seatId, timeout, ct, services);
+        public Task<string?> TryGetRootIdAsync(string instanceId, CancellationToken ct) => inner.TryGetRootIdAsync(instanceId, ct);
+        public Task<bool> IsInstanceErasedAsync(string instanceId, CancellationToken ct) => Task.FromException<bool>(ex);
+        public Task<IReadOnlySet<string>> GetErasedInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => inner.GetErasedInstanceIdsAsync(instanceIds, ct);
+        public Task<bool> IsSeatErasedAsync(string pool, string tenantId, string seatId, CancellationToken ct) => inner.IsSeatErasedAsync(pool, tenantId, seatId, ct);
+        public Task MarkSeatErasedAsync(string pool, string tenantId, string seatId, TimeSpan grace, CancellationToken ct) => inner.MarkSeatErasedAsync(pool, tenantId, seatId, grace, ct);
+        public Task AcquireAndReleaseExclusiveSeatBarrierAsync(string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct) => inner.AcquireAndReleaseExclusiveSeatBarrierAsync(pool, tenantId, seatId, timeout, ct);
+        public Task<IReadOnlyList<string>> MarkSeatOwnersErasedAndListIdsAsync(string pool, string tenantId, string seatId, TimeSpan timeout, CancellationToken ct) => inner.MarkSeatOwnersErasedAndListIdsAsync(pool, tenantId, seatId, timeout, ct);
+        public Task ClearErasedOwnerIdentifiersAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => inner.ClearErasedOwnerIdentifiersAsync(instanceIds, ct);
+        public Task<long> DeleteInstancesByIdsAsync(IReadOnlyCollection<string> instanceIds, bool deleteOwnerRows, CancellationToken ct, IServiceProvider? services = null, bool preserveErasedOwners = false, IList<string>? deletedBookmarkIds = null, (string Pool, string TenantId, string SeatId)? seatBarrier = null) => inner.DeleteInstancesByIdsAsync(instanceIds, deleteOwnerRows, ct, services, preserveErasedOwners, deletedBookmarkIds, seatBarrier);
+        public Task<bool> AnyInstanceRowsExistAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct, IServiceProvider? services = null, IReadOnlyCollection<string>? bookmarkIds = null) => inner.AnyInstanceRowsExistAsync(instanceIds, ct, services, bookmarkIds);
+        public Task<long> CountUnownedBrainRowsAsync(int limit, CancellationToken ct, IServiceProvider? services = null) => inner.CountUnownedBrainRowsAsync(limit, ct, services);
+        public Task<int> RunSecondPassBatchAsync(string pool, DateTimeOffset erasedBefore, int limit, CancellationToken ct, IServiceProvider? services = null) => inner.RunSecondPassBatchAsync(pool, erasedBefore, limit, ct, services);
+        public Task<int> PruneExpiredMarksAsync(CancellationToken ct) => inner.PruneExpiredMarksAsync(ct);
+    }
+
+    private sealed class SelectiveTimeoutLockProvider(string timeoutKey) : IDistributedLockProvider
+    {
+        public IDistributedLock CreateLock(string name) => new SelectiveLock(name, string.Equals(name, timeoutKey, StringComparison.Ordinal));
+
+        private sealed class SelectiveLock(string name, bool shouldTimeout) : IDistributedLock
+        {
+            public string Name => name;
+            public IDistributedSynchronizationHandle Acquire(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+                => shouldTimeout ? throw new TimeoutException("child lock busy") : new Handle();
+            public ValueTask<IDistributedSynchronizationHandle> AcquireAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+                => shouldTimeout
+                    ? ValueTask.FromException<IDistributedSynchronizationHandle>(new TimeoutException("child lock busy"))
+                    : ValueTask.FromResult<IDistributedSynchronizationHandle>(new Handle());
+            public IDistributedSynchronizationHandle? TryAcquire(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+                => shouldTimeout ? null : new Handle();
+            public ValueTask<IDistributedSynchronizationHandle?> TryAcquireAsync(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+                => ValueTask.FromResult<IDistributedSynchronizationHandle?>(shouldTimeout ? null : new Handle());
+
+            private sealed class Handle : IDistributedSynchronizationHandle
+            {
+                public CancellationToken HandleLostToken => CancellationToken.None;
+                public void Dispose() { }
+                public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+            }
+        }
     }
 }
