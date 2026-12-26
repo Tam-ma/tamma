@@ -53,7 +53,9 @@ public class DesktopDirectionByHashTests
 
     private static ReviewSettle StuckSettle(string reviewStage) => new()
     {
+        Seq = 1,
         ReviewStage = reviewStage,
+        Mode = DesktopReviewSettle.Orchestrator,
         Trigger = DesktopReviewProgress.StuckReason,
         Decision = DesktopReviewSettle.Person,
         DecidedBy = DesktopReviewSettle.ByRule,
