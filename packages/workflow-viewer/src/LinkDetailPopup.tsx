@@ -7,6 +7,8 @@ export interface LinkDetailPopupProps {
   target: { id: string; name: string };
   /** The trigger / branch condition, when the edge is conditional. */
   trigger?: string | undefined;
+  /** Full list of triggers when multiple parallel routes share `(source, target)`. */
+  triggers?: readonly string[] | undefined;
   /** Rail colour, for the header dot (matches the line on the map). */
   color: string;
   /** Dismiss the panel (X, backdrop, or Esc). */
@@ -29,6 +31,7 @@ export function LinkDetailPopup({
   source,
   target,
   trigger,
+  triggers,
   color,
   onClose,
   onGoToStep,
@@ -123,12 +126,22 @@ export function LinkDetailPopup({
           </div>
 
           <section className="twv-section">
-            <h4 className="twv-section-title">Trigger</h4>
-            <p className="twv-panel-desc">
-              {trigger
-                ? trigger
-                : 'Unconditional — this transition is always taken once the source step completes.'}
-            </p>
+            <h4 className="twv-section-title">
+              {triggers !== undefined && triggers.length > 1 ? `Routes (${triggers.length})` : 'Trigger'}
+            </h4>
+            {triggers !== undefined && triggers.length > 1 ? (
+              <ul className="twv-interactions">
+                {triggers.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="twv-panel-desc">
+                {trigger !== undefined && trigger !== ''
+                  ? trigger
+                  : 'Unconditional — this transition is always taken once the source step completes.'}
+              </p>
+            )}
           </section>
 
           <p className="twv-panel-hint">Tap a step above to open its details.</p>

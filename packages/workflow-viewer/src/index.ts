@@ -26,9 +26,11 @@ export { KIND_DESCRIPTORS, KIND_ORDER, kindOf } from './kinds';
 export type { KindDescriptor } from './kinds';
 export {
   BUILTIN_ELSA_ACTIVITY_TYPES,
+  CODED_FLOW_DESCRIPTION,
   ElsaConversionError,
   convertElsaWorkflow,
   convertElsaDataset,
+  matchesSemVerRange,
 } from './elsaConverter';
 export type {
   ElsaConversionErrorCode,

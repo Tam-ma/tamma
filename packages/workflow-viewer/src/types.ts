@@ -73,7 +73,9 @@ export interface WorkflowNode {
   isStart?: boolean;
   /** For dispatch nodes: the target workflow's id (cross-navigation link). */
   subWorkflowId?: string;
-  /** Whether `subWorkflowId` resolves to a known workflow in the same dataset. */
+  /** Optional version or semver range pinned for the sub-workflow (e.g. `^1.0.0`). */
+  subWorkflowVersion?: string;
+  /** Whether `subWorkflowId` resolves to a known workflow (and matching version) in the same dataset. */
   subWorkflowResolves?: boolean;
   /** For `api-call` nodes: the endpoint detail panel content. */
   api?: WorkflowApiDetail;
@@ -91,14 +93,20 @@ export interface WorkflowEdge {
 
 /** A single workflow: its graph plus catalogue metadata. */
 export interface WorkflowMetadata {
-  /** Workflow definition id (slug, e.g. `single-issue-cycle`). */
+  /** Unique id in the dataset (the definition id, or `<flowId>@<version>` for non-latest versions). */
   id: string;
+  /** Base workflow definition id (same as `id` for the latest or only version). */
+  flowId?: string;
+  /** Published semantic version (`major.minor.patch`), when present. */
+  version?: string;
   /** Inventory id from the wiki catalogue (may differ via aliasing). */
   inventoryId?: string;
   /** Display name. */
   name: string;
   /** Short description. */
   description: string;
+  /** Optional scope note from the exporter (e.g. runtime pauses outside static routes). */
+  note?: string;
   /** Source wiki page slug (if catalogued). */
   wikiPage?: string | null;
   /** Sort order within the catalogue. */

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -8,6 +8,7 @@ import {
   MiniMap,
   useNodesState,
   useEdgesState,
+  type EdgeMouseHandler,
   type NodeTypes,
   type NodeMouseHandler,
 } from '@xyflow/react';
@@ -18,6 +19,7 @@ import type { WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
 import { buildGraph } from './layout';
 import { WorkflowNodeView, type WorkflowFlowNode } from './nodes';
 import { NodeDetailPanel } from './NodeDetailPanel';
+import { LinkDetailPopup } from './LinkDetailPopup';
 import { kindOf, KIND_ORDER, KIND_DESCRIPTORS } from './kinds';
 
 const nodeTypes: NodeTypes = { workflowNode: WorkflowNodeView };
@@ -82,11 +84,13 @@ function InnerViewer({
     graph.nodes as WorkflowFlowNode[],
   );
   const [edges, setEdges, onEdgesChange] = useEdgesState(graph.edges);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
   // Re-seed graph when the workflow changes.
   useEffect(() => {
     setNodes(graph.nodes as WorkflowFlowNode[]);
     setEdges(graph.edges);
+    setSelectedEdgeId(null);
   }, [graph, setNodes, setEdges]);
 
   // Selected node is derived from the controlled `stepId`.
@@ -104,10 +108,48 @@ function InnerViewer({
 
   const handleNodeClick = useCallback<NodeMouseHandler<WorkflowFlowNode>>(
     (_evt, node) => {
+      setSelectedEdgeId(null);
       onStepChange?.(node.id === stepId ? null : node.id);
     },
     [onStepChange, stepId],
   );
+
+  const handleEdgeClick = useCallback<EdgeMouseHandler>(
+    (_evt, edge) => {
+      const data = edge.data as { labels?: readonly string[] } | undefined;
+      if (data?.labels !== undefined && data.labels.length > 1) {
+        onStepChange?.(null);
+        setSelectedEdgeId((prev) => (prev === edge.id ? null : edge.id));
+      }
+    },
+    [onStepChange],
+  );
+
+  const handleCloseEdgePopup = useCallback(() => setSelectedEdgeId(null), []);
+
+  const handleGoToStepFromEdge = useCallback(
+    (id: string) => {
+      setSelectedEdgeId(null);
+      onStepChange?.(id);
+    },
+    [onStepChange],
+  );
+
+  const selectedEdgeInfo = useMemo(() => {
+    if (selectedEdgeId === null || !workflow) return undefined;
+    const edge = graph.edges.find((e) => e.id === selectedEdgeId);
+    if (!edge) return undefined;
+    const data = edge.data as { labels?: readonly string[] } | undefined;
+    if (!data?.labels || data.labels.length <= 1) return undefined;
+    const sourceNode = workflow.nodes.find((n) => n.id === edge.source);
+    const targetNode = workflow.nodes.find((n) => n.id === edge.target);
+    return {
+      source: { id: edge.source, name: sourceNode?.name ?? edge.source },
+      target: { id: edge.target, name: targetNode?.name ?? edge.target },
+      trigger: typeof edge.label === 'string' ? edge.label : undefined,
+      triggers: data.labels,
+    };
+  }, [selectedEdgeId, workflow, graph.edges]);
 
   const handleClosePanel = useCallback(() => onStepChange?.(null), [onStepChange]);
 
@@ -137,6 +179,7 @@ function InnerViewer({
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onNodeClick={handleNodeClick}
+          onEdgeClick={handleEdgeClick}
           nodeTypes={nodeTypes}
           fitView
           fitViewOptions={{ padding: 0.2 }}
@@ -172,6 +215,18 @@ function InnerViewer({
           node={selectedNode}
           onClose={handleClosePanel}
           onOpenSubWorkflow={handleOpenSub}
+        />
+      )}
+
+      {selectedEdgeInfo !== undefined && (
+        <LinkDetailPopup
+          source={selectedEdgeInfo.source}
+          target={selectedEdgeInfo.target}
+          trigger={selectedEdgeInfo.trigger}
+          triggers={selectedEdgeInfo.triggers}
+          color="#71717a"
+          onClose={handleCloseEdgePopup}
+          onGoToStep={handleGoToStepFromEdge}
         />
       )}
     </div>

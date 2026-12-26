@@ -283,6 +283,7 @@ export function WorkflowMap({
           source={{ id: selectedRail.from, name: selectedRail.fromName }}
           target={{ id: selectedRail.to, name: selectedRail.toName }}
           trigger={selectedRail.trigger}
+          triggers={selectedRail.triggers}
           color={selectedRail.color}
           onClose={handleLinkClose}
           onGoToStep={handleGoToStep}
@@ -323,6 +324,8 @@ interface RailPath {
   toName: string;
   /** Trigger / branch condition, when the edge is conditional. */
   trigger?: string;
+  /** Full list of triggers when multiple parallel routes share this rail. */
+  triggers?: readonly string[];
   /** Hover tooltip, e.g. "Validate → Gather Context  ·  when: Valid". */
   title: string;
 }
@@ -402,6 +405,8 @@ function computeGeometry(layout: MapLayout, width: number): Geometry {
     // just repeats the target step name is noise, so drop it.
     const trigger =
       rail.label && rail.label !== b.node.name ? rail.label : undefined;
+    const triggers =
+      rail.labels && rail.labels.length > 1 ? rail.labels : undefined;
     railPaths.push({
       id: rail.id,
       d,
@@ -412,9 +417,12 @@ function computeGeometry(layout: MapLayout, width: number): Geometry {
       fromName: a.node.name,
       toName: b.node.name,
       ...(trigger ? { trigger } : {}),
-      title: trigger
-        ? `${a.node.name} → ${b.node.name}  ·  when: ${trigger}`
-        : `${a.node.name} → ${b.node.name}`,
+      ...(triggers ? { triggers } : {}),
+      title: triggers
+        ? `${a.node.name} → ${b.node.name}  ·  ${triggers.join(', ')}`
+        : trigger
+          ? `${a.node.name} → ${b.node.name}  ·  when: ${trigger}`
+          : `${a.node.name} → ${b.node.name}`,
     });
     if (trigger) {
       railLabels.push({ id: rail.id, label: trigger, x: labelX, y: labelY });

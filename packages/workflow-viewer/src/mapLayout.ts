@@ -30,8 +30,10 @@ export interface MapRail {
   id: string;
   from: string;
   to: string;
-  /** Branch label (outcome), if any. */
+  /** Branch label (outcome), if any. For grouped parallel routes, holds a concise summary. */
   label?: string | undefined;
+  /** All distinct route labels when multiple parallel routes share `(from, to)`. */
+  labels?: readonly string[] | undefined;
   fromRow: number;
   fromLane: number;
   toRow: number;
@@ -190,28 +192,71 @@ export function buildMapLayout(workflow: WorkflowMetadata): MapLayout {
   const stationById = new Map(stations.map((s) => [s.node.id, s]));
   const rowCount = ys.length;
 
-  // ---- rails. Colour ("line") by source lane; flag upward/loop-back edges.
-  const rails: MapRail[] = [];
+  // ---- rails. Group parallel routes between the same (from, to) pair into one
+  // visible rail so lines and labels never stack on top of each other. Pairs with
+  // a single edge keep their exact shape (no `labels` field) so non-parallel maps
+  // are completely unchanged.
+  const grouped = new Map<string, { from: string; to: string; firstIndex: number; edges: typeof validEdges }>();
   validEdges.forEach((e, i) => {
-    const a = stationById.get(e.from);
-    const b = stationById.get(e.to);
-    if (!a || !b) return;
+    const key = `${e.from}\u0000${e.to}`;
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.edges.push(e);
+    } else {
+      grouped.set(key, { from: e.from, to: e.to, firstIndex: i, edges: [e] });
+    }
+  });
+
+  const rails: MapRail[] = [];
+  for (const group of grouped.values()) {
+    const a = stationById.get(group.from);
+    const b = stationById.get(group.to);
+    if (!a || !b) continue;
     const isBackEdge = b.row <= a.row;
+    if (group.edges.length === 1) {
+      const e = group.edges[0]!;
+      rails.push({
+        id: `${e.from}__${e.to}__${e.label ?? ''}__${group.firstIndex}`,
+        from: e.from,
+        to: e.to,
+        label: e.label,
+        fromRow: a.row,
+        fromLane: a.lane,
+        toRow: b.row,
+        toLane: b.lane,
+        line: a.lane,
+        isBackEdge,
+      });
+      continue;
+    }
+
+    const distinctLabels: string[] = [];
+    for (const e of group.edges) {
+      const text = e.label !== undefined && e.label !== '' ? e.label : '(unconditional)';
+      if (!distinctLabels.includes(text)) {
+        distinctLabels.push(text);
+      }
+    }
+    const joined = distinctLabels.join(', ');
+    const summaryLabel =
+      distinctLabels.length <= 2 && joined.length <= 24
+        ? joined
+        : `${group.edges.length} routes`;
+
     rails.push({
-      id: `${e.from}__${e.to}__${e.label ?? ''}__${i}`,
-      from: e.from,
-      to: e.to,
-      label: e.label,
+      id: `${group.from}__${group.to}__multi__${group.firstIndex}`,
+      from: group.from,
+      to: group.to,
+      label: summaryLabel,
+      labels: distinctLabels,
       fromRow: a.row,
       fromLane: a.lane,
       toRow: b.row,
       toLane: b.lane,
-      // Line colour keyed by the lane the rail departs from, which makes
-      // branches that share a lane share a colour (subway-line feel).
       line: a.lane,
       isBackEdge,
     });
-  });
+  }
 
   return { stations, rails, laneCount, rowCount };
 }
