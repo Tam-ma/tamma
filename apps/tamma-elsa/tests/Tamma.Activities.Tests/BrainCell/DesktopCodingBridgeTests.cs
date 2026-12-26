@@ -298,20 +298,30 @@ public class DesktopCodingBridgeTests
         r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.ReasonCode.Should().Be("needs_debug");
     }
 
-    /// <summary>A step that stays blocked must not go round for ever.</summary>
+    /// <summary>A step that stays blocked must not go round for ever (neither with marked_answers nor on released Desktops).</summary>
     [TestCase(false)]
     [TestCase(true)]
     public async Task A_step_blocked_again_after_an_automatic_retry_needs_the_person(bool marked)
     {
         var r = await BlockAsync((await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(), marked: marked), default))).Value!);
         r = await BlockAsync((await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!);
-        r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.Options.Should().NotContain(o => o.Orchestrator);
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.ReasonCode.Should().Be(P.SameResultAfterAnswer);
+        wait.Options.Should().NotContain(o => o.Orchestrator);
         if (marked)
         {
             (await AnswerAsync(r, "retry", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
             Execute((await AnswerAsync(r, "retry", AnsweredBy.User)).Value!, P.Design);
         }
-        else Execute((await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!, P.Design);
+        else
+        {
+            // Released Desktop without marked_answers: first automatic retry hands the wait over (200 AwaitHuman, same wait_id)
+            // instead of 400 so Desktop leaves RESPOND and shows the card; the person's retry then proceeds.
+            var handed = (await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!;
+            handed.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.WaitId.Should().Be(wait.WaitId);
+            (await AnswerAsync(handed, "retry", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+            Execute((await AnswerAsync(handed, "retry", AnsweredBy.User)).Value!, P.Design);
+        }
 
         Task<InternalCellDirectiveResponse> BlockAsync(InternalCellDirectiveResponse at) => NextAsync(at, P.Design, new StepReceipt { Status = ReceiptStatus.Blocked });
     }

@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 26;
+    public const int ApiVersion = 27;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -197,7 +197,8 @@ public static class BrainEngine
         [SpecForgeAction] = 21,
         [SpecAcceptsOpenFindings] = 23,
         [SpecNothingToDo] = 24,
-        [SpecRetryBackoff] = 26,
+        // Engine 26 is claimed by PR #909; retry_backoff_seconds lands in engine 27.
+        [SpecRetryBackoff] = 27,
     };
 
     /// <summary>A push, pull request or merge of <c>desktop-issue-cycle</c> with <c>needs_revision</c> goes back to verify.</summary>

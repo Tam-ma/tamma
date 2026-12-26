@@ -56,14 +56,21 @@ public static class DesktopStepMailbox
     /// </summary>
     public const string StepWaitProperty = "Tamma:BrainCell:StepWait";
 
-    /// <summary><c>"true"</c> when the client declared <c>temporary_error_retry</c>: temporary step errors pause on a durable backoff timer.</summary>
-    public const string TemporaryRetryEnabledProperty = "Tamma:BrainCell:TemporaryRetryEnabled";
+    /// <summary>
+    /// Saved run-level rule (#910): <c>"true"</c> for runs started with the new automatic-retry and same-result rules,
+    /// <c>"false"</c> for children spawned by an old parent, absent for runs that started before this change.
+    /// Both the bridge and every Init activity read this one saved rule.
+    /// </summary>
+    public const string KeepCountsOnAutoRetryProperty = "Tamma:BrainCell:KeepCountsOnAutoRetry";
 
     /// <summary>Optional JSON array of pause durations in seconds (flow/stage data) overriding <see cref="RetryBackoffSchedule.DefaultPausesSeconds"/>.</summary>
     public const string RetryBackoffSecondsProperty = "Tamma:BrainCell:RetryBackoffSeconds";
 
     /// <summary>Closed lasting-error reason recorded when a step exhausts temporary retries, hits a <c>Retry-After</c> cutoff, fails a risky-action check, or reports <c>tool_missing</c> / <c>account_limit</c>.</summary>
     public const string LastingErrorReasonProperty = "Tamma:BrainCell:LastingErrorReason";
+
+    /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c>.</summary>
+    public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";
 
     /// <summary>Workflow input: the validated wire <c>run_context</c> JSON (absent when the start named none).</summary>
     public const string InputRunContext = "runContextJson";
@@ -165,6 +172,9 @@ public static class DesktopDirectiveKinds
     /// <summary>Suspended on a durable Elsa backoff timer waiting to retry a step after a temporary error.</summary>
     public const string RetryWait = "retry_wait";
 
+    /// <summary>Suspended asking Desktop to verify whether a risky external action already happened before retrying.</summary>
+    public const string CheckEffect = "check_effect";
+
     public const string Complete = "complete";
     public const string NotDelivered = "not_delivered";
     public const string Escalate = "escalate";
@@ -252,6 +262,14 @@ public sealed record DesktopStepDirective
     /// <summary><see cref="DesktopDirectiveKinds.RetryWait"/>: total retry pauses in the schedule.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? RetryMaxAttempts { get; init; }
+
+    /// <summary><see cref="DesktopDirectiveKinds.CheckEffect"/>: closed kind of external state Desktop must check (commit | push | pull_request | merge | issue | comment | deploy | external).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffectCheckKind { get; init; }
+
+    /// <summary><see cref="DesktopDirectiveKinds.CheckEffect"/>: risky action identifiers detected on the step.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? EffectCheckActions { get; init; }
 
     /// <summary><see cref="DesktopDirectiveKinds.AwaitHuman"/> fields.</summary>
     public string? WaitId { get; init; }
@@ -498,6 +516,9 @@ public static class DesktopRunEventKinds
 
     /// <summary>Automatic retries for a temporary error stopped (exhausted, Retry-After exceeded window, or unverified risky action).</summary>
     public const string RetryExhausted = "step.retry_exhausted";
+
+    /// <summary>Cell asked Desktop to verify whether a risky external action already happened before repeating it.</summary>
+    public const string EffectCheckRequested = "step.effect_check_requested";
 }
 
 /// <summary>

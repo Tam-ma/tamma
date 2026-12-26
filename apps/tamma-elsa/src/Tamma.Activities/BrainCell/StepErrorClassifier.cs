@@ -170,19 +170,19 @@ public static class StepErrorClassifier
                 }
             }
 
-            // Failed checks are NEVER temporary.
-            if (IsFalse(root, WaitForDesktopStepActivity.FlagTestsPassed)
-                || IsFalse(root, WaitForDesktopStepActivity.FlagLintPassed)
-                || IsFalse(root, WaitForDesktopStepActivity.FlagReviewApproved))
-            {
+            // Nested refusal object is NEVER temporary.
+            if (root.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.Object)
+                return new StepErrorClassification(StepErrorKind.Lasting, ActionDenied);
+
+            // Top-level or nested failed checks / review findings / unmet acceptance criteria are NEVER temporary.
+            if (HasFailedCheck(root))
                 return new StepErrorClassification(StepErrorKind.Lasting, CheckFailed);
-            }
 
             if (!TryString(root, "status", out var status))
                 return new StepErrorClassification(StepErrorKind.Lasting, "invalid_receipt");
 
+            // Structured field ONLY: free-text notes are NEVER consulted for error classification.
             var reasonCode = TryString(root, "reason_code", out var rc) ? rc : null;
-            var noteTokens = ExtractExactNoteTokens(root);
 
             switch (status)
             {
@@ -195,23 +195,23 @@ public static class StepErrorClassifier
 
                 // Blocked steps are never temporary; check for missing tool or account limit so the reason carries.
                 case "blocked":
-                    if (MatchesSet(reasonCode, noteTokens, s_missingToolCodes))
+                    if (reasonCode is not null && s_missingToolCodes.Contains(reasonCode))
                         return new StepErrorClassification(StepErrorKind.MissingTool, ToolMissing);
-                    if (MatchesSet(reasonCode, noteTokens, s_accountLimitCodes))
+                    if (reasonCode is not null && s_accountLimitCodes.Contains(reasonCode))
                         return new StepErrorClassification(StepErrorKind.AccountLimit, AccountLimit);
                     return new StepErrorClassification(StepErrorKind.Lasting, "blocked");
 
                 case "failed":
                     // Account limit is never temporary (Desktop rotates to the next account immediately).
-                    if (MatchesSet(reasonCode, noteTokens, s_accountLimitCodes))
+                    if (reasonCode is not null && s_accountLimitCodes.Contains(reasonCode))
                         return new StepErrorClassification(StepErrorKind.AccountLimit, AccountLimit);
 
                     // Missing tool is never temporary.
-                    if (MatchesSet(reasonCode, noteTokens, s_missingToolCodes))
+                    if (reasonCode is not null && s_missingToolCodes.Contains(reasonCode))
                         return new StepErrorClassification(StepErrorKind.MissingTool, ToolMissing);
 
-                    // Temporary errors: only closed allowlist codes.
-                    if (TryTemporaryCanonical(reasonCode, noteTokens, out var canonical))
+                    // Temporary errors: only closed allowlist codes on structured reason_code.
+                    if (reasonCode is not null && s_temporaryMap.TryGetValue(reasonCode, out var canonical))
                     {
                         var retryAfterMs = ExtractRetryAfterMs(root);
                         return new StepErrorClassification(StepErrorKind.Temporary, canonical, retryAfterMs);
@@ -229,43 +229,63 @@ public static class StepErrorClassifier
         }
     }
 
-    private static bool TryTemporaryCanonical(string? reasonCode, IReadOnlyList<string> noteTokens, out string canonical)
-    {
-        if (reasonCode is not null)
-            return s_temporaryMap.TryGetValue(reasonCode, out canonical!);
-
-        foreach (var token in noteTokens)
-        {
-            if (s_temporaryMap.TryGetValue(token, out canonical!))
-                return true;
-        }
-
-        canonical = string.Empty;
-        return false;
-    }
-
-    private static bool MatchesSet(string? reasonCode, IReadOnlyList<string> noteTokens, HashSet<string> codes)
-    {
-        if (reasonCode is not null)
-            return codes.Contains(reasonCode);
-
-        foreach (var token in noteTokens)
-        {
-            if (codes.Contains(token))
-                return true;
-        }
-        return false;
-    }
-
     /// <summary>
-    /// Splits semicolon-separated closed reason tokens from <c>notes</c>. Only exact token matches against
-    /// closed sets are ever inspected (free text never matches).
+    /// True when any top-level or nested check/test/review/acceptance field reports a failure.
+    /// Ensures failed checks are never misclassified as temporary errors.
     /// </summary>
-    private static IReadOnlyList<string> ExtractExactNoteTokens(JsonElement root)
+    private static bool HasFailedCheck(JsonElement root)
     {
-        if (!TryString(root, "notes", out var notes) || string.IsNullOrWhiteSpace(notes))
-            return Array.Empty<string>();
-        return notes.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (IsFalse(root, WaitForDesktopStepActivity.FlagTestsPassed)
+            || IsFalse(root, WaitForDesktopStepActivity.FlagLintPassed)
+            || IsFalse(root, WaitForDesktopStepActivity.FlagReviewApproved))
+            return true;
+
+        if (root.TryGetProperty("review_issues", out var issues)
+            && issues.ValueKind == JsonValueKind.Array && issues.GetArrayLength() > 0)
+            return true;
+
+        if (root.TryGetProperty("coding", out var coding) && coding.ValueKind == JsonValueKind.Object)
+        {
+            if (coding.TryGetProperty("tests_failed", out var tf) && tf.ValueKind == JsonValueKind.Number
+                && tf.TryGetInt32(out var failedCount) && failedCount > 0)
+                return true;
+            if (HasFailedCheckEntry(coding))
+                return true;
+        }
+
+        if (root.TryGetProperty("debug", out var debug) && debug.ValueKind == JsonValueKind.Object)
+        {
+            if (IsFalse(debug, "repro_passed") || IsFalse(debug, "matches_root_cause"))
+                return true;
+            if (debug.TryGetProperty("masking", out var masking) && masking.ValueKind == JsonValueKind.Array
+                && masking.GetArrayLength() > 0)
+                return true;
+            if (HasFailedCheckEntry(debug))
+                return true;
+        }
+
+        if (root.TryGetProperty("acceptance", out var acceptance) && acceptance.ValueKind == JsonValueKind.Object)
+        {
+            if ((acceptance.TryGetProperty("unmet", out var unmet) && unmet.ValueKind == JsonValueKind.Number && unmet.TryGetInt32(out var u) && u > 0)
+                || (acceptance.TryGetProperty("untested", out var untested) && untested.ValueKind == JsonValueKind.Number && untested.TryGetInt32(out var ut) && ut > 0))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasFailedCheckEntry(JsonElement container)
+    {
+        if (!container.TryGetProperty("checks", out var checks) || checks.ValueKind != JsonValueKind.Array)
+            return false;
+        foreach (var check in checks.EnumerateArray())
+        {
+            if (check.ValueKind == JsonValueKind.Object
+                && check.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String
+                && st.GetString() == "failed")
+                return true;
+        }
+        return false;
     }
 
     private static long? ExtractRetryAfterMs(JsonElement root)

@@ -27,13 +27,26 @@ public static class AutomaticAnswers
     public const string Escalate = "escalate";
 
     /// <summary>
-    /// The same wait, now the person's alone, when the Orchestrator chose to hand it over; null for any other answer. The run
-    /// does not end: nobody but the Orchestrator has seen the question yet. An answer without an author is not the
-    /// Orchestrator's: an older client may leave it out for a person who wants the run to stop.
+    /// The same wait, now the person's alone, when the Orchestrator chose to hand it over (explicit <c>escalate</c>)
+    /// OR sent an automatic answer on a <see cref="PendingHumanWait.PersonOnly"/> wait that has not been handed over yet
+    /// (so released Desktops v0.1.70–v0.1.76 leave <c>RESPOND</c> and show the card to the person instead of getting stuck on HTTP 400);
+    /// null for any other answer. An answer without an author is not the Orchestrator's: an older client may leave it out for a person
+    /// who wants the run to stop.
     /// </summary>
     public static PendingHumanWait? HandOver(PendingHumanWait? wait, bool timedOut, string? choice, string by)
-        => !timedOut && by == DesktopLoopSettle.ByOrchestrator && IsEscalate(choice) && wait?.Options.Any(o => IsEscalate(o.Id)) == true
+        => !timedOut && by == DesktopLoopSettle.ByOrchestrator && wait is not null
+           && ((IsEscalate(choice) && wait.Options.Any(o => IsEscalate(o.Id)))
+               || (wait.PersonOnly && !wait.HandedOver))
             ? wait with { PersonOnly = true, HandedOver = true } : null;
+
+    /// <summary>
+    /// Reads the one saved rule (<see cref="DesktopStepMailbox.KeepCountsOnAutoRetryProperty"/>) for whether
+    /// this run uses the #910 automatic-retry and same-result rules. Children of old parents receive <c>"false"</c>
+    /// from the bridge so parent and child always agree.
+    /// </summary>
+    public static bool KeepCountsOnAutoRetry(ActivityExecutionContext context)
+        => !context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.KeepCountsOnAutoRetryProperty, out var raw)
+           || DesktopStepMailbox.ExtractString(raw) != "false";
 
     private static bool IsEscalate(string? choice) => string.Equals(choice?.Trim(), Escalate, StringComparison.OrdinalIgnoreCase);
 
@@ -61,7 +74,9 @@ public static class AutomaticAnswers
             .ToList();
 
     private static bool MayPick(string? workflowId, DesktopStepDirective wait, string option, IReadOnlyList<Assumption>? assumptions, bool roundLeft)
-        => workflowId switch
+        => (roundLeft && wait.WaitReasonCode == DesktopCyclePolicy.SameResultAfterAnswer && option == DesktopLoopSettle.ChoiceRetry)
+        || (IsLastingErrorReason(wait.WaitReasonCode) && option == DesktopLoopSettle.ChoiceRetry)
+        || workflowId switch
         {
             DesktopRequirementsPolicy.WorkflowId => (wait.WaitReasonCode, option) switch
             {
@@ -82,6 +97,14 @@ public static class AutomaticAnswers
             },
             _ => false,
         };
+
+    private static bool IsLastingErrorReason(string? reasonCode)
+        => reasonCode is StepErrorClassifier.TemporaryErrorExhausted
+            or StepErrorClassifier.RetryAfterExceedsWindow
+            or StepErrorClassifier.RiskyActionUnverified
+            or StepErrorClassifier.ActionAlreadyApplied
+            or StepErrorClassifier.ToolMissing
+            or StepErrorClassifier.AccountLimit;
 
     /// <summary>One each: past a blocked step, where the counters stay (<see cref="KeepsCounters"/>), until a step succeeds; and in a stuck review.</summary>
     private static bool MayRetry(DesktopStepDirective wait, bool roundLeft)

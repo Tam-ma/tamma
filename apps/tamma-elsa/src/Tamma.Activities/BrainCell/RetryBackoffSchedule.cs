@@ -117,16 +117,17 @@ public sealed class RetryBackoffSchedule
     }
 
     /// <summary>
-    /// Computes whether to retry after a temporary error and for how long.
-    /// If the service asks to wait longer than the time remaining in the schedule window, stops retrying at once.
+    /// Computes whether to retry after a temporary error using a persisted wall-clock deadline so step work,
+    /// backoff pauses, and cell downtime all count toward the schedule's remaining time.
     /// </summary>
     /// <param name="retriesAlreadyDone">Number of backoff pauses already completed for this step.</param>
-    /// <param name="elapsedBackoffMs">Total backoff wait time already spent for this step.</param>
+    /// <param name="nowMs">Current UTC time in Unix milliseconds.</param>
+    /// <param name="deadlineMs">Persisted wall-clock deadline (<c>firstErrorAtMs + TotalWindowMs</c>).</param>
     /// <param name="serviceRetryAfterMs">Optional wait requested by the upstream service (<c>Retry-After</c>).</param>
-    public RetryPauseDecision NextDecision(int retriesAlreadyDone, long elapsedBackoffMs = 0, long? serviceRetryAfterMs = null)
+    public RetryPauseDecision NextDecisionWithDeadline(
+        int retriesAlreadyDone, long nowMs, long deadlineMs, long? serviceRetryAfterMs = null)
     {
         var done = Math.Max(0, retriesAlreadyDone);
-        var elapsed = Math.Max(0, elapsedBackoffMs);
         var max = PausesSeconds.Count;
 
         if (done >= max)
@@ -134,8 +135,8 @@ public sealed class RetryBackoffSchedule
 
         long remainingFromSchedule = 0;
         for (var i = done; i < max; i++) remainingFromSchedule += PausesSeconds[i] * 1000L;
-        var remainingFromTotal = Math.Max(0, TotalWindowMs - elapsed);
-        var remainingWindowMs = Math.Min(remainingFromSchedule, remainingFromTotal);
+        var remainingFromDeadline = Math.Max(0, deadlineMs - nowMs);
+        var remainingWindowMs = Math.Min(remainingFromSchedule, remainingFromDeadline);
 
         var scheduledMs = PausesSeconds[done] * 1000L;
 
@@ -157,4 +158,10 @@ public sealed class RetryBackoffSchedule
 
         return RetryPauseDecision.Retry(scheduledMs, done + 1, max, remainingWindowMs);
     }
+
+    /// <summary>
+    /// Computes whether to retry after a temporary error and for how long given elapsed wall-clock time.
+    /// </summary>
+    public RetryPauseDecision NextDecision(int retriesAlreadyDone, long elapsedMs = 0, long? serviceRetryAfterMs = null)
+        => NextDecisionWithDeadline(retriesAlreadyDone, Math.Max(0, elapsedMs), TotalWindowMs, serviceRetryAfterMs);
 }

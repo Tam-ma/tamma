@@ -1243,7 +1243,8 @@ public static partial class CatalogFlowPolicy
         if (MayHaveCalled(stage, receipt)) progressed = WithCalled(progressed, stage);
 
         // A refused or unapproved action did not happen, so a spent budget has nothing of this stage to undo.
-        if (routed && UnfinishedKey(outcome, receipt) is { } unfinished)
+        var isRiskyStop = lastingErrorReason is StepErrorClassifier.ActionAlreadyApplied or StepErrorClassifier.RiskyActionUnverified;
+        if (routed && !isRiskyStop && UnfinishedKey(outcome, receipt) is { } unfinished)
             return RouteBudget(Take(progressed, stage, unfinished), unfinished == CatalogRouteKeys.Blocked ? stage : null);
 
         if (targets is not null && IsOtherCount(progressed, stage, receipt.Items))
@@ -1256,9 +1257,10 @@ public static partial class CatalogFlowPolicy
         // holds for a target changed by any attempt: only a person may start another one.
         var mayRetry = (!routed || receipt.ActionOutcome != ActionOutcome.Done) && !MayHaveChanged(progressed, stage) && !RepeatsACall(progressed, stage);
 
-        if (outcome is WaitForDesktopStepActivity.OutcomeBlocked or WaitForDesktopStepActivity.OutcomeDenied
-            || receipt.Status == ReceiptStatus.Blocked
-            || receipt.ActionOutcome == ActionOutcome.Denied)
+        if (!isRiskyStop
+            && (outcome is WaitForDesktopStepActivity.OutcomeBlocked or WaitForDesktopStepActivity.OutcomeDenied
+                || receipt.Status == ReceiptStatus.Blocked
+                || receipt.ActionOutcome == ActionOutcome.Denied))
         {
             var message = $"Stage '{stage.StageId}' reported blocked or denied.";
             // A refused action did not happen, so there is nothing of this stage to undo.

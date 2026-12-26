@@ -83,6 +83,10 @@ public sealed record DesktopTriageState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool KeepCountsOnAutoRetry { get; init; }
 
+    /// <summary>The result the Orchestrator already answered once (#910): if the exact same result returns again, only the person answers.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SameResultAutoAnswered { get; init; }
+
     [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
     [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
     [JsonIgnore] public bool IsTerminal => DesktopTriagePolicy.IsTerminalStage(Stage);
@@ -206,7 +210,8 @@ public static class DesktopTriagePolicy
         string? protocolVersion = null,
         int stepBudget = MaxSteps,
         int reviewRoundLimit = MaxReviewRounds,
-        int retryLimit = MaxRetries)
+        int retryLimit = MaxRetries,
+        bool keepCountsOnAutoRetry = true)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         var state = new DesktopTriageState
@@ -217,7 +222,7 @@ public static class DesktopTriagePolicy
             StepBudget = Math.Clamp(stepBudget, 1, MaxStepBudget),
             ReviewRoundLimit = Math.Clamp(reviewRoundLimit, 0, MaxReviewRoundLimit),
             RetryLimit = Math.Clamp(retryLimit, 0, MaxRetryLimit),
-            KeepCountsOnAutoRetry = true,
+            KeepCountsOnAutoRetry = keepCountsOnAutoRetry,
         };
         // Children (and anything already triaged) are never triaged again.
         return TriageLabels.SkipTriage(issue.Labels)
@@ -465,19 +470,30 @@ public static class DesktopTriagePolicy
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
             var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
+            var result = $"{s.Stage}|{route.ReasonCode}";
+            var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+            var tracked = next with
+            {
+                LastResultCode = s.KeepCountsOnAutoRetry ? result : s.LastResultCode,
+                AnsweredResultCode = same ? result : null,
+                SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
+            };
             if (s.IsAtLeastV2)
             {
-                var asked = AskStepWait(next with { LastResultCode = $"{s.Stage}|{route.ReasonCode}" }, route.ReasonCode,
-                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
-                return route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
-                    ? asked with { PendingWait = asked.PendingWait! with { PersonOnly = true } }
-                    : asked;
+                if (same)
+                {
+                    var personOnly = s.SameResultAutoAnswered == result;
+                    return AskStepWait(tracked, SameResultAfterAnswer,
+                        AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
+                        personOnly: personOnly, automaticRound: !personOnly);
+                }
+                return AskStepWait(tracked, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
             }
             return s.Stage switch
             {
-                Unmark => Terminal(next, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
-                WriteLabels => Go(next with { ReasonCode = "labels_not_written" }, Unmark),
-                _ => Fail(next, route.ReasonCode),
+                Unmark => Terminal(tracked, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
+                WriteLabels => Go(tracked with { ReasonCode = "labels_not_written" }, Unmark),
+                _ => Fail(tracked, route.ReasonCode),
             };
         }
 
@@ -620,6 +636,8 @@ public static class DesktopTriagePolicy
         DesktopTriageState s, bool timedOut, string? choice, string by = DesktopLoopSettle.ByPerson)
     {
         if (s.IsTerminal) return s;
+        if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed)
+            return s with { PendingWait = handed };
         var cleared = s with { PendingWait = null };
         if (timedOut || s.PendingWait is null)
             return Go(cleared with { Assumed = true }, Criteria);
@@ -631,12 +649,14 @@ public static class DesktopTriagePolicy
             "retry" when by == DesktopLoopSettle.ByPerson => cleared with
             {
                 IsRevision = true, Attempts = new Dictionary<string, int>(),
-                AnsweredResultCode = s.PendingWait.ReasonCode is "step_failed" or SameResultAfterAnswer ? s.LastResultCode : null,
+                AnsweredResultCode = s.PendingWait.Purpose == WaitPurposes.TechnicalStop ? s.LastResultCode : null,
+                SameResultAutoAnswered = null,
             },
             "retry" => cleared with
             {
                 IsRevision = true,
-                AnsweredResultCode = s.PendingWait.ReasonCode is "step_failed" or SameResultAfterAnswer ? s.LastResultCode : null,
+                AnsweredResultCode = s.PendingWait.Purpose == WaitPurposes.TechnicalStop ? s.LastResultCode : null,
+                SameResultAutoAnswered = s.PendingWait.Purpose == WaitPurposes.TechnicalStop ? s.LastResultCode : null,
             },
             "abort" => s.Stage switch
             {
@@ -734,7 +754,8 @@ public static class DesktopTriagePolicy
             attempts = fresh;
         }
         var clearedAnswered = s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal) ? null : s.AnsweredResultCode;
-        return s with { Stage = stage, Attempts = attempts, AnsweredResultCode = clearedAnswered, IsRevision = stage is Draft or Decompose && s.IsRevision };
+        var clearedSameAuto = s.SameResultAutoAnswered is { } sr && sr.StartsWith(s.Stage + "|", StringComparison.Ordinal) ? null : s.SameResultAutoAnswered;
+        return s with { Stage = stage, Attempts = attempts, AnsweredResultCode = clearedAnswered, SameResultAutoAnswered = clearedSameAuto, IsRevision = stage is Draft or Decompose && s.IsRevision };
     }
 
     private static DesktopTriageState ToLabels(DesktopTriageState s, string? fallbackReason)
@@ -763,10 +784,15 @@ public static class DesktopTriagePolicy
             Attempts = attempts, IsRevision = true,
             LastResultCode = s.KeepCountsOnAutoRetry ? result : s.LastResultCode,
             AnsweredResultCode = same ? result : null,
+            SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
         };
         if (same && s.IsAtLeastV2)
+        {
+            var personOnly = s.SameResultAutoAnswered == result;
             return AskStepWait(next, SameResultAfterAnswer,
-                $"Triage's {s.Stage} step came back the same right after your answer. Fix what stops it on this computer and continue, or stop and mark the issue with an error label?");
+                $"Triage's {s.Stage} step came back the same right after your answer. Fix what stops it on this computer and continue, or stop and mark the issue with an error label?",
+                personOnly: personOnly, automaticRound: !personOnly);
+        }
         if (used <= s.RetryLimit) return next;
         // v2+: ask the person and carry on from the answer, cleanup steps included.
         if (s.IsAtLeastV2) return AskStepFailing(next);
@@ -781,7 +807,8 @@ public static class DesktopTriagePolicy
 
     private static DesktopTriageState AskStepFailing(DesktopTriageState s) => AskStepWait(s, "step_failed", null);
 
-    private static DesktopTriageState AskStepWait(DesktopTriageState s, string reason, string? question)
+    private static DesktopTriageState AskStepWait(
+        DesktopTriageState s, string reason, string? question, bool personOnly = false, bool? automaticRound = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -801,6 +828,8 @@ public static class DesktopTriagePolicy
                 },
                 TimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
                 OriginalReasonCode = reason,
+                PersonOnly = personOnly,
+                AutomaticRound = automaticRound,
             },
         };
     }

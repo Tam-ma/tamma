@@ -57,8 +57,19 @@ public class TemporaryErrorRetryUnitTests
     [TestCase("""{"status":"failed","tests_passed":false,"reason_code":"timeout"}""", StepErrorKind.Lasting)]
     [TestCase("""{"status":"failed","lint_passed":false,"reason_code":"busy"}""", StepErrorKind.Lasting)]
     [TestCase("""{"status":"failed","review_approved":false,"reason_code":"server_error"}""", StepErrorKind.Lasting)]
+    [TestCase("""{"status":"failed","reason_code":"timeout","refusal":{"code":"red_tests_edited","subject_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}""", StepErrorKind.Lasting)]
+    [TestCase("""{"status":"failed","reason_code":"network","coding":{"tests_failed":2}}""", StepErrorKind.Lasting)]
+    [TestCase("""{"status":"failed","reason_code":"network","coding":{"checks":[{"id":"tests","status":"failed","evidence":"x"}]}}""", StepErrorKind.Lasting)]
+    [TestCase("""{"status":"failed","reason_code":"busy","debug":{"repro_passed":false}}""", StepErrorKind.Lasting)]
+    [TestCase("""{"status":"failed","reason_code":"busy","debug":{"matches_root_cause":false}}""", StepErrorKind.Lasting)]
+    [TestCase("""{"status":"failed","reason_code":"busy","debug":{"masking":["catch_all"]}}""", StepErrorKind.Lasting)]
+    [TestCase("""{"status":"failed","reason_code":"busy","debug":{"checks":[{"id":"logs","status":"failed"}]}}""", StepErrorKind.Lasting)]
+    [TestCase("""{"status":"failed","reason_code":"timeout","acceptance":{"criteria":3,"met":2,"unmet":1,"untested":0}}""", StepErrorKind.Lasting)]
+    [TestCase("""{"status":"failed","reason_code":"timeout","review_issues":[{"id":"f1","severity":"major","category":"correctness"}]}""", StepErrorKind.Lasting)]
     [TestCase("""{"status":"blocked","reason_code":"rate_limit"}""", StepErrorKind.Lasting)]
     [TestCase("""{"status":"failed","notes":"provider_turn.failed"}""", StepErrorKind.Lasting)]
+    [TestCase("""{"status":"failed","notes":"unknown; timeout"}""", StepErrorKind.Lasting)]
+    [TestCase("""{"status":"failed","notes":"timeout"}""", StepErrorKind.Lasting)]
     [TestCase("""{"status":"failed","notes":"something about network timeout in free text"}""", StepErrorKind.Lasting)]
     [TestCase("""{"status":"failed"}""", StepErrorKind.Lasting)]
     [TestCase("not-json", StepErrorKind.Lasting)]
@@ -152,6 +163,30 @@ public class TemporaryErrorRetryUnitTests
         custom.NextDecision(2, 20_000).ShouldRetry.Should().BeFalse();
     }
 
+    [Test]
+    public void Wall_clock_deadline_counts_step_work_and_downtime_not_only_pauses()
+    {
+        // Schedule [10, 30] -> 40s total window from first error at t=1_000_000.
+        var schedule = RetryBackoffSchedule.FromData(new[] { 10, 30 });
+        const long startMs = 1_000_000;
+        var deadlineMs = startMs + schedule.TotalWindowMs; // 1_040_000
+
+        // Attempt 1 at t=startMs: 40s left -> schedules 10s pause.
+        var d1 = schedule.NextDecisionWithDeadline(0, startMs, deadlineMs);
+        d1.ShouldRetry.Should().BeTrue();
+        d1.PauseMs.Should().Be(10_000);
+
+        // Suppose step work + downtime consumed 20s (now t = startMs + 20s, only 20s left < 30s scheduled pause!).
+        var d2 = schedule.NextDecisionWithDeadline(1, startMs + 20_000, deadlineMs);
+        d2.ShouldRetry.Should().BeFalse("work + downtime left only 20s before deadline, less than the 30s pause");
+        d2.StopReason.Should().Be(StepErrorClassifier.TemporaryErrorExhausted);
+
+        // And a Retry-After of 25s when 15s work elapsed (25s left) fits if <= remaining, while 26s stops immediately.
+        var d3 = schedule.NextDecisionWithDeadline(1, startMs + 15_000, deadlineMs, serviceRetryAfterMs: 26_000);
+        d3.ShouldRetry.Should().BeFalse();
+        d3.StopReason.Should().Be(StepErrorClassifier.RetryAfterExceedsWindow);
+    }
+
     // ── Goal C: RiskyActionRetryGuard (driven by existing action-key data) ─
 
     private static bool? CatalogLookup(string type, string? key) => CatalogCalls.Find(type, key)?.Changes;
@@ -171,7 +206,13 @@ public class TemporaryErrorRetryUnitTests
     [TestCase("""{"stage_id":"mcp","exact_calls":[{"type":"mcp_tool","server":"s","tool":"deploy"}]}""")]
     public void Risky_actions_cannot_repeat_without_verified_not_applied_check(string stepJson)
     {
-        var unverified = RiskyActionRetryGuard.Evaluate(stepJson, """{"status":"failed","reason_code":"network"}""", CatalogLookup);
+        var uncheckedReceipt = RiskyActionRetryGuard.Evaluate(stepJson, """{"status":"failed","reason_code":"network"}""", CatalogLookup);
+        uncheckedReceipt.IsRisky.Should().BeTrue();
+        uncheckedReceipt.Verdict.Should().Be(RiskyRetryVerdict.NeedsCheck);
+        uncheckedReceipt.MayRetry.Should().BeFalse();
+        uncheckedReceipt.CheckKind.Should().NotBeNullOrEmpty();
+
+        var unverified = RiskyActionRetryGuard.Evaluate(stepJson, """{"status":"failed","reason_code":"network","effect_status":"unknown"}""", CatalogLookup);
         unverified.IsRisky.Should().BeTrue();
         unverified.Verdict.Should().Be(RiskyRetryVerdict.CannotVerify);
         unverified.MayRetry.Should().BeFalse();
@@ -186,6 +227,20 @@ public class TemporaryErrorRetryUnitTests
         verified.Verdict.Should().Be(RiskyRetryVerdict.VerifiedNotApplied);
         verified.MayRetry.Should().BeTrue();
         verified.ReasonCode.Should().BeNull();
+    }
+
+    [TestCase("commit", RiskyActionRetryGuard.CheckCommit)]
+    [TestCase("push", RiskyActionRetryGuard.CheckPush)]
+    [TestCase("open_pull_request", RiskyActionRetryGuard.CheckPullRequest)]
+    [TestCase("merge", RiskyActionRetryGuard.CheckMerge)]
+    [TestCase("merge_pull_request", RiskyActionRetryGuard.CheckMerge)]
+    [TestCase("tracker.issue.create", RiskyActionRetryGuard.CheckIssue)]
+    [TestCase("forge.pr.comment", RiskyActionRetryGuard.CheckComment)]
+    [TestCase("agent-action:deploy", RiskyActionRetryGuard.CheckDeploy)]
+    [TestCase("tool:bash", RiskyActionRetryGuard.CheckExternal)]
+    public void Risky_action_check_kind_is_classified_per_action_type(string actionKey, string expectedKind)
+    {
+        RiskyActionRetryGuard.ClassifyCheckKind(new[] { actionKey }).Should().Be(expectedKind);
     }
 
     [TestCase("""{"stage_id":"plan","exact_calls":[{"type":"provider_turn","role":"architect","tier":"balanced","allowed_tools":["read","grep","glob"]}]}""")]
@@ -246,12 +301,42 @@ public class TemporaryErrorRetryUnitTests
 
     [TestCase(StepErrorClassifier.RiskyActionUnverified)]
     [TestCase(StepErrorClassifier.ActionAlreadyApplied)]
-    [TestCase(StepErrorClassifier.ActionDenied)]
-    [TestCase("same_result_after_answer")]
-    public void Unverified_risky_actions_refusals_and_same_results_always_go_to_person(string reason)
+    [TestCase(StepErrorClassifier.TemporaryErrorExhausted)]
+    public void Orchestrator_tries_first_when_authorized_then_person_when_same_result_repeats(string reason)
     {
-        var routed = LastingErrorRouter.Route(reason, orchestratorAuthorized: true);
+        var first = LastingErrorRouter.Route(reason, orchestratorAuthorized: true, sameResultAlreadyAutoAnswered: false);
+        first.Target.Should().Be(LastingErrorTarget.Orchestrator);
+        first.ReasonCode.Should().Be(reason);
+
+        var second = LastingErrorRouter.Route(reason, orchestratorAuthorized: true, sameResultAlreadyAutoAnswered: true);
+        second.Target.Should().Be(LastingErrorTarget.Person);
+        second.ReasonCode.Should().Be(reason);
+
+        var unauthorized = LastingErrorRouter.Route(reason, orchestratorAuthorized: false, sameResultAlreadyAutoAnswered: false);
+        unauthorized.Target.Should().Be(LastingErrorTarget.Person);
+    }
+
+    [Test]
+    public void Explicit_policy_refusal_always_goes_to_person()
+    {
+        var routed = LastingErrorRouter.Route(StepErrorClassifier.ActionDenied, orchestratorAuthorized: true);
         routed.Target.Should().Be(LastingErrorTarget.Person);
-        routed.ReasonCode.Should().Be(reason);
+        routed.ReasonCode.Should().Be(StepErrorClassifier.ActionDenied);
+    }
+
+    [TestCase(LastingErrorRouter.ToolOutcomeAvailable, false, ToolAvailabilityAction.RepeatStep)]
+    [TestCase(LastingErrorRouter.ToolOutcomeAlternative, false, ToolAvailabilityAction.RepeatStep)]
+    [TestCase(LastingErrorRouter.ToolOutcomeProceedWithout, false, ToolAvailabilityAction.RepeatStep)]
+    [TestCase(LastingErrorRouter.ToolOutcomeInstallRequested, true, ToolAvailabilityAction.RepeatStep)]
+    [TestCase(LastingErrorRouter.ToolOutcomeInstallRequested, false, ToolAvailabilityAction.AskPerson)]
+    [TestCase(LastingErrorRouter.ToolOutcomeNotAvailable, true, ToolAvailabilityAction.AskPerson)]
+    [TestCase(LastingErrorRouter.ToolOutcomeStoppedByPerson, true, ToolAvailabilityAction.StopRun)]
+    [TestCase(LastingErrorRouter.ToolOutcomeStoppedByPerson, false, ToolAvailabilityAction.AskPerson)]
+    public void Tool_availability_1_0_1_outcomes_route_safely(string outcome, bool endedByPerson, ToolAvailabilityAction expected)
+    {
+        var route = LastingErrorRouter.RouteToolAvailabilityResult(outcome, endedByPerson);
+        route.Action.Should().Be(expected);
+        if (expected == ToolAvailabilityAction.RepeatStep)
+            route.StepNote.Should().NotBeNullOrWhiteSpace();
     }
 }

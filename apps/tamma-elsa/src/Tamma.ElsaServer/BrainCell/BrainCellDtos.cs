@@ -1202,6 +1202,11 @@ public sealed class InternalCellEventsRequest
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
     [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
     [JsonPropertyName("after_seq")] public uint AfterSeq { get; init; }
+
+    /// <summary>Per-call client capabilities (also populated from <c>x-tamma-client-capabilities</c>).</summary>
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; init; }
 }
 
 /// <summary><c>POST /workflows/catalog</c>: what this client may start, given what it would send with a start.</summary>
@@ -1259,6 +1264,11 @@ public sealed class InternalCellActiveRequest
     [JsonPropertyName("project_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProjectId { get; init; }
+
+    /// <summary>Per-call client capabilities (also populated from <c>x-tamma-client-capabilities</c>).</summary>
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; init; }
 }
 
 /// <summary>One unfinished run, with what it is waiting for, so a restarted client can pick it up.</summary>
@@ -1360,6 +1370,11 @@ public sealed class InternalCellOpenRunsRequest
     [JsonPropertyName("after")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OpenRunsAfter? After { get; init; }
+
+    /// <summary>Per-call client capabilities (also populated from <c>x-tamma-client-capabilities</c>).</summary>
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; init; }
 }
 
 /// <summary>Where a page of open runs starts: behind the run with these two values.</summary>
@@ -1469,6 +1484,11 @@ public sealed class InternalCellContinueRequest
 
     /// <summary>The run's instance, as the gateway keeps it: a root or one of its parts.</summary>
     [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
+
+    /// <summary>Per-call client capabilities (also populated from <c>x-tamma-client-capabilities</c>).</summary>
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; init; }
 }
 
 public sealed class RunEventDto
@@ -2425,6 +2445,7 @@ public abstract record InternalCellDecision
     public const string KindSpawnSubWorkflows = "spawn_sub_workflows";
     public const string KindAwaitHuman = "await_human";
     public const string KindWaitRetry = "wait_retry";
+    public const string KindCheckEffect = "check_effect";
 
     [JsonIgnore] public abstract string Kind { get; }
 
@@ -2469,6 +2490,15 @@ public abstract record InternalCellDecision
     {
         public override string Kind => KindWaitRetry;
     }
+
+    /// <summary>
+    /// Non-terminal read-only check asking Desktop whether a risky external action already happened
+    /// before the cell repeats it (<see cref="BrainCellCapabilities.TemporaryErrorRetry"/>).
+    /// </summary>
+    public sealed record CheckEffect(EffectCheckBody Check) : InternalCellDecision
+    {
+        public override string Kind => KindCheckEffect;
+    }
 }
 
 /// <summary>Body of a <c>wait_retry</c> decision: visible while the cell waits on a durable backoff timer.</summary>
@@ -2479,6 +2509,19 @@ public sealed class RetryWaitBody
     [JsonPropertyName("retry_at_ms")] public required long RetryAtMs { get; init; }
     [JsonPropertyName("attempt")] public required int Attempt { get; init; }
     [JsonPropertyName("max_attempts")] public required int MaxAttempts { get; init; }
+}
+
+/// <summary>
+/// Body of a <c>check_effect</c> decision: asks Desktop to run a read-only external state check
+/// (<c>commit</c> | <c>push</c> | <c>pull_request</c> | <c>merge</c> | <c>issue</c> | <c>comment</c> | <c>deploy</c> | <c>external</c>)
+/// and answer via <c>/workflows/next-step</c> with <c>effect_status</c> (<c>not_applied</c> | <c>already_applied</c> | <c>unknown</c>).
+/// </summary>
+public sealed class EffectCheckBody
+{
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("check_kind")] public required string CheckKind { get; init; }
+    [JsonPropertyName("action_keys")] public List<string> ActionKeys { get; init; } = new();
+    [JsonPropertyName("reason_code")] public required string ReasonCode { get; init; }
 }
 
 /// <summary>serde <c>#[serde(tag = "kind", content = "body", rename_all = "snake_case")]</c>.</summary>
@@ -2509,6 +2552,7 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             InternalCellDecision.KindSpawnSubWorkflows => new InternalCellDecision.SpawnSubWorkflows(Body<SpawnSubWorkflowsBody>()),
             InternalCellDecision.KindAwaitHuman => new InternalCellDecision.AwaitHuman(Body<InternalAwaitHuman>()),
             InternalCellDecision.KindWaitRetry => new InternalCellDecision.WaitRetry(Body<RetryWaitBody>()),
+            InternalCellDecision.KindCheckEffect => new InternalCellDecision.CheckEffect(Body<EffectCheckBody>()),
             _ => throw new JsonException("unknown decision kind"),
         };
     }
@@ -2542,6 +2586,10 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             case InternalCellDecision.WaitRetry r:
                 writer.WritePropertyName("body");
                 JsonSerializer.Serialize(writer, r.Retry, options);
+                break;
+            case InternalCellDecision.CheckEffect c:
+                writer.WritePropertyName("body");
+                JsonSerializer.Serialize(writer, c.Check, options);
                 break;
             case InternalCellDecision.Complete { Body: { } completeBody }:
                 writer.WritePropertyName("body");

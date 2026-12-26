@@ -188,15 +188,15 @@ public static class BrainCellEndpoints
 
     public static Task<IResult> Events(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellEventsRequest, RunEventsResponse>(
-            http, options, r => r.Caller, r => bridge.EventsAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.EventsAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Active(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellActiveRequest, ActiveRunsResponse>(
-            http, options, r => r.Caller, r => bridge.ActiveAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.ActiveAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Open(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellOpenRunsRequest, OpenRunsResponse>(
-            http, options, r => r.Caller, r => bridge.OpenRunsAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.OpenRunsAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Catalog(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellCatalogRequest, WorkflowCatalogResponse>(
@@ -208,7 +208,7 @@ public static class BrainCellEndpoints
 
     public static Task<IResult> Continue(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellContinueRequest, InternalCellDirectiveResponse>(
-            http, options, r => r.Caller, r => bridge.ContinueAsync(r, ct));
+            http, options, r => r.Caller, r => bridge.ContinueAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> Intervene(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellInterveneRequest, InternalCellDirectiveResponse>(
@@ -278,6 +278,26 @@ public static class BrainCellEndpoints
     private static InternalCellCatalogRequest WithHeaderCapabilities(HttpContext http, InternalCellCatalogRequest r)
         => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
             ? new InternalCellCatalogRequest { Caller = r.Caller, ProtocolVersion = r.ProtocolVersion, Capabilities = caps }
+            : r;
+
+    private static InternalCellContinueRequest WithHeaderCapabilities(HttpContext http, InternalCellContinueRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? new InternalCellContinueRequest { RunId = r.RunId, Caller = r.Caller, ElsaInstanceId = r.ElsaInstanceId, Capabilities = caps }
+            : r;
+
+    private static InternalCellActiveRequest WithHeaderCapabilities(HttpContext http, InternalCellActiveRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? new InternalCellActiveRequest { Caller = r.Caller, DeviceId = r.DeviceId, ThreadId = r.ThreadId, ProjectId = r.ProjectId, Capabilities = caps }
+            : r;
+
+    private static InternalCellOpenRunsRequest WithHeaderCapabilities(HttpContext http, InternalCellOpenRunsRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? new InternalCellOpenRunsRequest { Caller = r.Caller, After = r.After, Capabilities = caps }
+            : r;
+
+    private static InternalCellEventsRequest WithHeaderCapabilities(HttpContext http, InternalCellEventsRequest r)
+        => MergeHeaderCapabilities(http, r.Capabilities) is { } caps && !ReferenceEquals(caps, r.Capabilities)
+            ? new InternalCellEventsRequest { RunId = r.RunId, Caller = r.Caller, ElsaInstanceId = r.ElsaInstanceId, AfterSeq = r.AfterSeq, Capabilities = caps }
             : r;
 
     private static async Task<IResult> Handle<TRequest, TResponse>(

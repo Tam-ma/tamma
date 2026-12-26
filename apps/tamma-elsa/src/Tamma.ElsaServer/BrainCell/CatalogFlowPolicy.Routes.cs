@@ -198,6 +198,9 @@ public static partial class CatalogFlowPolicy
                 };
 
             case CatalogRouteKind.Retry:
+                // Never repeat an external action automatically when it was already applied or cannot be verified.
+                if (!cause.ByPerson && cause.Reason is StepErrorClassifier.ActionAlreadyApplied or StepErrorClassifier.RiskyActionUnverified)
+                    return Follow(state, stage, cause, new CatalogRoute { Kind = CatalogRouteKind.Ask, Ask = new CatalogAsk { Reason = cause.Reason, NoTimeout = stage.TimeoutSeconds is not > 0 } });
                 var attempts = new Dictionary<string, int>(state.Attempts, StringComparer.Ordinal);
                 // Only a person starts the attempts over. For the Orchestrator this is one of them.
                 if (cause.ByPerson) attempts.Remove(stage.StageId);

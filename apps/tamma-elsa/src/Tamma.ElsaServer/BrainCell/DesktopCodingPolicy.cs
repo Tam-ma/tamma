@@ -210,6 +210,10 @@ public sealed record DesktopCodingState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool KeepCountsOnAutoRetry { get; init; }
 
+    /// <summary>The result the Orchestrator already answered once (#910): if the exact same result returns again, only the person answers.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SameResultAutoAnswered { get; init; }
+
     /// <summary>Verify runs once more on the same code, because the machine or the network failed.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool VerifyRerun { get; init; }
@@ -521,7 +525,8 @@ public static partial class DesktopCodingPolicy
         string? instanceId = null,
         bool refusalFlowsSupported = false,
         string? runId = null,
-        bool missingToolRulesSupported = false)
+        bool missingToolRulesSupported = false,
+        bool keepCountsOnAutoRetry = true)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
@@ -531,7 +536,7 @@ public static partial class DesktopCodingPolicy
             IssueJson = BrainCellWire.Serialize(issue),
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion),
             ProgressRules = BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion)),
-            KeepCountsOnAutoRetry = true,
+            KeepCountsOnAutoRetry = keepCountsOnAutoRetry,
             IsBug = IsBugTask(issue.Labels),
             IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
             DebugAvailable = debugAvailable,
@@ -905,18 +910,26 @@ public static partial class DesktopCodingPolicy
             && outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
             var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
+            var result = $"{s.Stage}|{route.ReasonCode}";
+            var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
             var next = s with
             {
                 Steps = s.Steps + 1,
                 PendingWait = null,
-                LastResultCode = $"{s.Stage}|{route.ReasonCode}",
+                LastResultCode = result,
+                AnsweredResultCode = same ? result : null,
+                SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
             };
             if (!CanAsk(s))
                 return Terminal(next, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
-            var asked = AskPerson(next, s.Stage, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
-            return route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
-                ? asked with { PendingWait = asked.PendingWait! with { PersonOnly = true } }
-                : asked;
+            if (same)
+            {
+                var personOnly = s.SameResultAutoAnswered == result;
+                return AskWait(next, s.Stage, SameResultAfterAnswer,
+                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
+                    personOnly: personOnly, automaticRound: !personOnly);
+            }
+            return AskWait(next, s.Stage, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
         }
         return AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
     }
@@ -962,11 +975,29 @@ public static partial class DesktopCodingPolicy
         }
 
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
-            return CanAsk(s) && redEdit is not null
-                ? AskAboutRedEdit(next, redEdit, "blocked", NotCounted("The step reported that it is blocked.", receipt))
-                : CanAsk(s)
-                ? AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked.{LastResult(next)} What should Tamma do to get past it?")
-                : Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
+        {
+            if (CanAsk(s) && redEdit is not null)
+                return AskAboutRedEdit(next, redEdit, "blocked", NotCounted("The step reported that it is blocked.", receipt));
+            if (!CanAsk(s))
+                return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
+            if (!s.KeepCountsOnAutoRetry)
+                return AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked.{LastResult(next)} What should Tamma do to get past it?");
+            var blockedResult = $"{s.Stage}|blocked";
+            var sameBlocked = s.AnsweredResultCode == blockedResult;
+            var tracked = next with
+            {
+                LastResultCode = blockedResult,
+                AnsweredResultCode = sameBlocked ? blockedResult : null,
+                SameResultAutoAnswered = s.SameResultAutoAnswered == blockedResult ? blockedResult : null,
+            };
+            var personOnly = sameBlocked && s.SameResultAutoAnswered == blockedResult;
+            var autoRound = !personOnly && !s.AutoRetriedStages.Contains(s.Stage);
+            return sameBlocked
+                ? AskWait(tracked, s.Stage, SameResultAfterAnswer,
+                    $"The {s.Stage} step is still blocked right after your answer.{LastResult(tracked)} What should Tamma do differently?",
+                    personOnly: personOnly, automaticRound: autoRound)
+                : AskPerson(tracked, s.Stage, "blocked", $"The {s.Stage} step is blocked.{LastResult(tracked)} What should Tamma do to get past it?");
+        }
         if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval)
             return CanAsk(s)
                 ? AskPerson(next, s.Stage, ActionNeedsApproval, $"The {s.Stage} step's commit needs your approval. Approve it on this computer and continue, or stop?")
@@ -1147,6 +1178,9 @@ public static partial class DesktopCodingPolicy
         // What the next brief says when the person said nothing.
         var (oldNotes, oldNotesBy) = commitDenied ? (DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal, null) : (s.LastNotes, s.LastNotesBy);
         var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
+        var remembered = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
+                         || (s.KeepCountsOnAutoRetry && s.PendingWait.Purpose == WaitPurposes.TechnicalStop)
+            ? s.LastResultCode : null;
         if (keep && c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             return cleared with
             {
@@ -1154,9 +1188,8 @@ public static partial class DesktopCodingPolicy
                 AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList(),
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
-                AnsweredResultCode = s.KeepCountsOnAutoRetry
-                                     && s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
-                    ? s.LastResultCode : null,
+                AnsweredResultCode = s.KeepCountsOnAutoRetry ? remembered : null,
+                SameResultAutoAnswered = s.KeepCountsOnAutoRetry ? remembered : null,
             };
         if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             // The person answered a "not done" question: the counters start over and the run carries on.
@@ -1172,8 +1205,8 @@ public static partial class DesktopCodingPolicy
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
                 // The answered result is kept, so the same result straight after it asks again at once.
-                AnsweredResultCode = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
-                    ? s.LastResultCode : null,
+                AnsweredResultCode = remembered,
+                SameResultAutoAnswered = null,
             };
         // A settle wait never offers retry, so this comes after the "not done" answer above.
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
@@ -1772,6 +1805,8 @@ public static partial class DesktopCodingPolicy
             // The answered stage succeeded: its answered result is no longer remembered.
             AnsweredResultCode = s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal)
                 ? null : s.AnsweredResultCode,
+            SameResultAutoAnswered = s.SameResultAutoAnswered is { } sr && sr.StartsWith(s.Stage + "|", StringComparison.Ordinal)
+                ? null : s.SameResultAutoAnswered,
         };
 
     /// <summary>
@@ -1802,10 +1837,15 @@ public static partial class DesktopCodingPolicy
             RedEditMissing = keepProposal ? s.RedEditMissing : null,
             LastResultCode = result,
             AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
+            SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
         };
         if (CanAsk(s) && s.AnsweredResultCode == result)
-            return AskPerson(next, to, SameResultAfterAnswer,
-                $"The {from} stage came back the same right after your answer.{LastResult(next)} What should Tamma do differently?");
+        {
+            var personOnly = s.SameResultAutoAnswered == result;
+            return AskWait(next, to, SameResultAfterAnswer,
+                $"The {from} stage came back the same right after your answer.{LastResult(next)} What should Tamma do differently?",
+                personOnly: personOnly, automaticRound: s.KeepCountsOnAutoRetry ? !personOnly : null);
+        }
         if (used >= MaxRetriesFor(s, from))
             return key == GreenFailures ? DebugHandoff(next)
                 : key == Green ? OutOfRefusals(next, to, used)
@@ -1864,6 +1904,10 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>Pause for the person's answer; the run carries on at <paramref name="resumeAt"/> with it.</summary>
     private static DesktopCodingState AskPerson(DesktopCodingState s, string resumeAt, string reason, string question)
+        => AskWait(s, resumeAt, reason, question);
+
+    private static DesktopCodingState AskWait(
+        DesktopCodingState s, string resumeAt, string reason, string question, bool personOnly = false, bool? automaticRound = null)
     {
         var seq = s.WaitSeq + 1;
         return s with
@@ -1884,7 +1928,8 @@ public static partial class DesktopCodingPolicy
                 },
                 TimeoutSeconds = s.WaitTimeoutSeconds,
                 OriginalReasonCode = reason,
-                AutomaticRound = reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null,
+                AutomaticRound = automaticRound ?? (reason == "blocked" ? !s.AutoRetriedStages.Contains(resumeAt) : null),
+                PersonOnly = personOnly,
             },
         };
     }

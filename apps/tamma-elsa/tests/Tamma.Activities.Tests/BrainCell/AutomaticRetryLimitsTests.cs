@@ -36,7 +36,7 @@ public class AutomaticRetryLimitsTests
 {
     private static string Failed(string notes = "boom") => "{\"status\":\"failed\",\"notes\":\"" + notes + "\"}";
 
-    // ── Rule 1: OnlyAPersonAnswers ──────────────────────────────────────
+    // ── Rule 1: OnlyAPersonAnswers & HandOver (no 400 to released Desktops) ──
 
     [TestCase(P.RootWorkflowId)]
     [TestCase(P.ChildWorkflowId)]
@@ -44,18 +44,89 @@ public class AutomaticRetryLimitsTests
     [TestCase(D.WorkflowId)]
     [TestCase(R.WorkflowId)]
     [TestCase(T.WorkflowId)]
-    public void Same_result_after_answer_is_for_the_person_only_in_every_coded_flow(string workflowId)
+    public void Same_result_after_answer_is_not_rejected_with_hard_400_via_OnlyAPersonAnswers(string workflowId)
     {
-        P.OnlyAPersonAnswers(workflowId, P.SameResultAfterAnswer).Should().BeTrue();
+        // Released Desktops v0.1.70-v0.1.76 get stuck on HTTP 400; PersonOnly waits are handed over instead.
+        P.OnlyAPersonAnswers(workflowId, P.SameResultAfterAnswer).Should().BeFalse();
     }
 
-    [TestCase(C.WorkflowId, false)]
-    [TestCase(D.WorkflowId, false)]
-    [TestCase(P.RootWorkflowId, true)]
-    [TestCase(P.ChildWorkflowId, true)]
-    public void Old_runs_keep_their_previous_OnlyAPersonAnswers_rules(string workflowId, bool expected)
+    [Test]
+    public void Same_result_after_person_answer_allows_one_orchestrator_retry_then_person_and_different_result_resets()
     {
-        P.OnlyAPersonAnswers(workflowId, P.SameResultAfterAnswer, strictSameResult: false).Should().Be(expected);
+        var asked = ReqFailAssessUntilAsked(R.Initial());
+        var afterPerson = R.ApplyHumanResponse(asked, false, R.ChoiceRetry, L.ByPerson);
+        afterPerson.Attempts.Should().BeEmpty();
+        afterPerson.SameResultAutoAnswered.Should().BeNull();
+
+        // Same result after person's answer -> Orchestrator may answer once (AutomaticRound = true, PersonOnly = false).
+        var same1 = R.Advance(afterPerson, W.OutcomeFailed, Failed("still broken"));
+        same1.PendingWait!.ReasonCode.Should().Be(R.SameResultAfterAnswer);
+        same1.PendingWait.PersonOnly.Should().BeFalse();
+        same1.PendingWait.AutomaticRound.Should().BeTrue();
+
+        // Orchestrator answers once -> counts kept, SameResultAutoAnswered recorded.
+        var autoOnce = R.ApplyHumanResponse(same1, false, R.ChoiceRetry, L.ByOrchestrator);
+        autoOnce.SameResultAutoAnswered.Should().Be($"{R.Assess}|step_failed");
+
+        // Same result again after Orchestrator's one answer -> PersonOnly = true, AutomaticRound = false.
+        var same2 = R.Advance(autoOnce, W.OutcomeFailed, Failed("still broken again"));
+        same2.PendingWait!.ReasonCode.Should().Be(R.SameResultAfterAnswer);
+        same2.PendingWait.PersonOnly.Should().BeTrue();
+        same2.PendingWait.AutomaticRound.Should().BeFalse();
+
+        // Automatic answer on PersonOnly hands the wait over to the person (same wait_id, HandedOver = true).
+        var handed = R.ApplyHumanResponse(same2, false, R.ChoiceRetry, L.ByOrchestrator);
+        handed.PendingWait.Should().NotBeNull();
+        handed.PendingWait!.WaitId.Should().Be(same2.PendingWait.WaitId);
+        handed.PendingWait.PersonOnly.Should().BeTrue();
+        handed.PendingWait.HandedOver.Should().BeTrue();
+
+        // A different result clears the tracking and starts over.
+        var different = R.Advance(autoOnce, W.OutcomeSucceeded, "{\"status\":\"succeeded\"}");
+        different.SameResultAutoAnswered.Should().BeNull();
+        different.AnsweredResultCode.Should().BeNull();
+    }
+
+    [Test]
+    public void Blocked_results_are_tracked_across_all_coded_flows_and_never_loop_endlessly()
+    {
+        // Requirements
+        var r1 = R.Advance(R.Initial(), W.OutcomeBlocked, null);
+        r1.PendingWait!.ReasonCode.Should().Be("blocked");
+        var rAuto = R.ApplyHumanResponse(r1, false, R.ChoiceRetry, L.ByOrchestrator);
+        var r2 = R.Advance(rAuto, W.OutcomeBlocked, null);
+        r2.PendingWait!.ReasonCode.Should().Be(R.SameResultAfterAnswer);
+        r2.PendingWait.PersonOnly.Should().BeTrue();
+        r2.PendingWait.AutomaticRound.Should().BeFalse();
+
+        // Coding
+        var c1 = C.Advance(CodingAtDesign(), W.OutcomeBlocked, null);
+        c1.PendingWait!.ReasonCode.Should().Be("blocked");
+        c1.PendingWait.AutomaticRound.Should().BeTrue();
+        var cAuto = C.ApplyHumanResponse(c1, false, "retry", null, L.ByOrchestrator);
+        var c2 = C.Advance(cAuto, W.OutcomeBlocked, null);
+        c2.PendingWait!.ReasonCode.Should().Be(C.SameResultAfterAnswer);
+        c2.PendingWait.PersonOnly.Should().BeTrue();
+        c2.PendingWait.AutomaticRound.Should().BeFalse();
+
+        // Debug
+        var d1 = D.Advance(DebugAtGather(), W.OutcomeBlocked, null);
+        d1.PendingWait!.ReasonCode.Should().Be("blocked");
+        d1.PendingWait.AutomaticRound.Should().BeTrue();
+        var dAuto = D.ApplyHumanResponse(d1, false, D.ChoiceRetry, null, L.ByOrchestrator);
+        var d2 = D.Advance(dAuto, W.OutcomeBlocked, null);
+        d2.PendingWait!.ReasonCode.Should().Be(D.SameResultAfterAnswer);
+        d2.PendingWait.PersonOnly.Should().BeTrue();
+        d2.PendingWait.AutomaticRound.Should().BeFalse();
+
+        // Issue cycle
+        var p1 = P.Advance(CycleAtImplement(), W.OutcomeBlocked, null);
+        p1.PendingWait!.ReasonCode.Should().Be("blocked");
+        var pAuto = P.ApplyHumanResponse(p1, false, "retry", null, L.ByOrchestrator);
+        var p2 = P.Advance(pAuto, W.OutcomeBlocked, null);
+        p2.PendingWait!.ReasonCode.Should().Be(P.SameResultAfterAnswer);
+        p2.PendingWait.PersonOnly.Should().BeTrue();
+        p2.PendingWait.AutomaticRound.Should().BeFalse();
     }
 
     // ── Desktop Coding ──────────────────────────────────────────────────
@@ -79,7 +150,8 @@ public class AutomaticRetryLimitsTests
 
         var again = C.Advance(retried, W.OutcomeFailed, Failed("reworded failure"));
         again.PendingWait!.ReasonCode.Should().Be(C.SameResultAfterAnswer);
-        P.OnlyAPersonAnswers(C.WorkflowId, again.PendingWait.ReasonCode).Should().BeTrue();
+        again.PendingWait.PersonOnly.Should().BeTrue();
+        again.PendingWait.AutomaticRound.Should().BeFalse();
     }
 
     [Test]
@@ -152,7 +224,8 @@ public class AutomaticRetryLimitsTests
 
         var again = D.Advance(retried, W.OutcomeSucceeded, DebugEvidenceMissing());
         again.PendingWait!.ReasonCode.Should().Be(D.SameResultAfterAnswer);
-        P.OnlyAPersonAnswers(D.WorkflowId, again.PendingWait.ReasonCode).Should().BeTrue();
+        again.PendingWait.PersonOnly.Should().BeTrue();
+        again.PendingWait.AutomaticRound.Should().BeFalse();
     }
 
     [Test]
@@ -215,13 +288,16 @@ public class AutomaticRetryLimitsTests
 
         var sameAuto = R.Advance(autoRetried, W.OutcomeFailed, Failed("different text"));
         sameAuto.PendingWait!.ReasonCode.Should().Be(R.SameResultAfterAnswer);
-        P.OnlyAPersonAnswers(R.WorkflowId, sameAuto.PendingWait.ReasonCode).Should().BeTrue();
+        sameAuto.PendingWait.PersonOnly.Should().BeTrue();
+        sameAuto.PendingWait.AutomaticRound.Should().BeFalse();
 
-        // After person's retry too
+        // After person's retry, the Orchestrator gets one answer on same_result_after_answer, then person only.
         var personRetried = R.ApplyHumanResponse(sameAuto, false, R.ChoiceRetry, L.ByPerson);
         personRetried.Attempts.Should().BeEmpty("person's retry resets counts");
         var samePerson = R.Advance(personRetried, W.OutcomeFailed, Failed("still failing"));
         samePerson.PendingWait!.ReasonCode.Should().Be(R.SameResultAfterAnswer);
+        samePerson.PendingWait.PersonOnly.Should().BeFalse();
+        samePerson.PendingWait.AutomaticRound.Should().BeTrue();
     }
 
     [Test]
@@ -297,7 +373,8 @@ public class AutomaticRetryLimitsTests
 
         var again = P.Advance(retried, W.OutcomeNeedsRevision, "{\"status\":\"needs_revision\"}");
         again.PendingWait!.ReasonCode.Should().Be(P.SameResultAfterAnswer);
-        P.OnlyAPersonAnswers(P.RootWorkflowId, again.PendingWait.ReasonCode).Should().BeTrue();
+        again.PendingWait.PersonOnly.Should().BeTrue();
+        again.PendingWait.AutomaticRound.Should().BeFalse();
     }
 
     [Test]
@@ -432,13 +509,13 @@ public class AutomaticRetryLimitsBridgeTests
     }
 
     [Test]
-    public async Task Unmarked_client_same_result_after_automatic_retry_is_refused_for_auto_and_accepted_for_user_in_requirements()
+    public async Task Unmarked_client_same_result_after_automatic_retry_hands_over_with_200_instead_of_400_and_person_answers()
     {
         var start = (await Bridge(b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-req-910", Caller = Caller, WorkflowId = R.WorkflowId,
             Issue = new IssueContext { Title = "Req" }, ProtocolVersion = "v2", RunContext = Context(),
-            // No marked_answers capability!
+            // No marked_answers capability (simulates released Desktop v0.1.70-v0.1.76)!
         }, default))).Value!;
 
         var cur = start;
@@ -462,7 +539,7 @@ public class AutomaticRetryLimitsBridgeTests
         }, default))).Value!;
         retried.Decision.Should().BeOfType<InternalCellDecision.Execute>();
 
-        // Same failure right after automatic retry -> same_result_after_answer (person only!).
+        // Same failure right after automatic retry -> same_result_after_answer (PersonOnly = true).
         var same = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run-req-910", Caller = Caller, ElsaInstanceId = retried.ElsaInstanceId,
@@ -472,23 +549,31 @@ public class AutomaticRetryLimitsBridgeTests
         var wait2 = same.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         wait2.ReasonCode.Should().Be(R.SameResultAfterAnswer);
 
-        // Automatic answer and missing author are both refused.
-        foreach (var by in new AnsweredBy?[] { AnsweredBy.Auto, null })
+        // Released Desktop without marked_answers gets 200 OK handover (same wait_id, NOT 400) so it leaves RESPOND and shows the card!
+        var handedOver = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
-            var refused = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
-            {
-                RunId = "run-req-910", Caller = Caller, ElsaInstanceId = same.ElsaInstanceId,
-                BookmarkToken = same.BookmarkToken, WaitId = wait2.WaitId, Choice = R.ChoiceRetry, AnsweredBy = by,
-            }, default));
-            refused.StatusCode.Should().Be(400);
-            refused.Error.Should().Be("approval_requires_user");
-        }
+            RunId = "run-req-910", Caller = Caller, ElsaInstanceId = same.ElsaInstanceId,
+            BookmarkToken = same.BookmarkToken, WaitId = wait2.WaitId, Choice = R.ChoiceRetry, AnsweredBy = AnsweredBy.Auto,
+        }, default));
+        handedOver.Ok.Should().BeTrue("released Desktops must not get HTTP 400 and wedge in RESPOND");
+        var wait3 = handedOver.Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait3.WaitId.Should().Be(wait2.WaitId);
+        wait3.ReasonCode.Should().Be(R.SameResultAfterAnswer);
+
+        // Once handed over, another automatic answer is refused with 400 (PR #907 invariant).
+        var refused = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-req-910", Caller = Caller, ElsaInstanceId = handedOver.Value.ElsaInstanceId,
+            BookmarkToken = handedOver.Value.BookmarkToken, WaitId = wait3.WaitId, Choice = R.ChoiceRetry, AnsweredBy = AnsweredBy.Auto,
+        }, default));
+        refused.StatusCode.Should().Be(400);
+        refused.Error.Should().Be("approval_requires_user");
 
         // Person's retry succeeds and resets counts.
         var byUser = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
-            RunId = "run-req-910", Caller = Caller, ElsaInstanceId = same.ElsaInstanceId,
-            BookmarkToken = same.BookmarkToken, WaitId = wait2.WaitId, Choice = R.ChoiceRetry, AnsweredBy = AnsweredBy.User,
+            RunId = "run-req-910", Caller = Caller, ElsaInstanceId = handedOver.Value.ElsaInstanceId,
+            BookmarkToken = handedOver.Value.BookmarkToken, WaitId = wait3.WaitId, Choice = R.ChoiceRetry, AnsweredBy = AnsweredBy.User,
         }, default))).Value!;
         byUser.Decision.Should().BeOfType<InternalCellDecision.Execute>();
     }
@@ -520,7 +605,7 @@ public class AutomaticRetryLimitsBridgeTests
         }, default))).Value!;
         retried.Decision.Should().BeOfType<InternalCellDecision.Execute>();
 
-        // Blocked again at the same stage -> AutomaticRound is now false -> person only.
+        // Blocked again at the same stage -> same_result_after_answer, PersonOnly = true, AutomaticRound = false.
         var blocked2 = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run-dbg-blocked", Caller = Caller, ElsaInstanceId = retried.ElsaInstanceId,
@@ -528,7 +613,7 @@ public class AutomaticRetryLimitsBridgeTests
             Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
         }, default))).Value!;
         var wait2 = blocked2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        wait2.ReasonCode.Should().Be("blocked");
+        wait2.ReasonCode.Should().Be(D.SameResultAfterAnswer);
         wait2.Options.Single(o => o.Id == D.ChoiceRetry).Orchestrator.Should().BeFalse("second blocked goes to the person");
 
         var refused = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
@@ -538,5 +623,65 @@ public class AutomaticRetryLimitsBridgeTests
         }, default));
         refused.StatusCode.Should().Be(400);
         refused.Error.Should().Be("approval_requires_user");
+    }
+
+    [Test]
+    public async Task Old_parent_and_new_debug_child_agree_on_saved_keep_counts_rule()
+    {
+        // Start a debug child with PropKeepCountsOnAutoRetry == "false" (what ChildRequestOf stamps for an old parent).
+        string childId;
+        using (var scope = _provider.CreateScope())
+        {
+            var runtime = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+            var childClient = await runtime.CreateClientAsync();
+            await childClient.CreateAndRunInstanceAsync(new Elsa.Workflows.Runtime.Messages.CreateAndRunWorkflowInstanceRequest
+            {
+                WorkflowDefinitionHandle = Elsa.Workflows.Models.WorkflowDefinitionHandle.ByDefinitionId(D.WorkflowId, Elsa.Common.Models.VersionOptions.Published),
+                Input = new Dictionary<string, object> { [DesktopStepMailbox.InputProtocolVersion] = "v2" },
+                Properties = new Dictionary<string, object>
+                {
+                    [DesktopStepMailbox.KeepCountsOnAutoRetryProperty] = "false",
+                    [ElsaBrainCellBridgeService.PropTenant] = Caller.TenantId,
+                    [ElsaBrainCellBridgeService.PropSeat] = Caller.SeatId,
+                    [ElsaBrainCellBridgeService.PropPool] = "desktop",
+                    [ElsaBrainCellBridgeService.PropWorkflowId] = D.WorkflowId,
+                    [ElsaBrainCellBridgeService.PropProtocolVersion] = "v2",
+                },
+            });
+            var childState = await childClient.ExportStateAsync();
+            childId = childState.Id;
+            DesktopStepMailbox.ExtractString(childState.Properties[DesktopStepMailbox.KeepCountsOnAutoRetryProperty]).Should().Be("false");
+        }
+
+        // Drive the child to a blocked wait and answer with Auto (no marked_answers): old rule resets attempts & does not track blocked.
+        var cur = (await Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "run-old-parent", Caller = Caller, ElsaInstanceId = childId,
+        }, default))).Value!;
+        cur = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-old-parent", Caller = Caller, ElsaInstanceId = childId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = 1, StageId = D.Intake,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
+        }, default))).Value!;
+        var wait1 = cur.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait1.ReasonCode.Should().Be("blocked");
+
+        var retried = (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-old-parent", Caller = Caller, ElsaInstanceId = childId,
+            BookmarkToken = cur.BookmarkToken, WaitId = wait1.WaitId, Choice = D.ChoiceRetry, AnsweredBy = AnsweredBy.Auto,
+        }, default))).Value!;
+        retried.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+
+        // Under old rule (KeepCountsOnAutoRetry == false), blocked again is still "blocked" (not same_result_after_answer).
+        var blocked2 = (await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-old-parent", Caller = Caller, ElsaInstanceId = childId,
+            BookmarkToken = retried.BookmarkToken, StepSeq = 2, StageId = D.Intake,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Blocked },
+        }, default))).Value!;
+        blocked2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.ReasonCode
+            .Should().Be("blocked", "child of old parent initialized KeepCountsOnAutoRetry=false and agrees with parent's saved rule");
     }
 }

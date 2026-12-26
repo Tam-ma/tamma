@@ -15,7 +15,10 @@ public enum RiskyRetryVerdict
     /// <summary>The step's risky action ALREADY happened (<c>effect_status: already_applied</c>): never repeat it.</summary>
     AlreadyApplied,
 
-    /// <summary>The step has a risky action and it could not be verified as not applied: do not repeat, treat as lasting error.</summary>
+    /// <summary>The step has a risky action and Desktop has not yet checked whether it happened (<c>effect_status</c> absent): ask Desktop to check first.</summary>
+    NeedsCheck,
+
+    /// <summary>The step has a risky action and Desktop could not verify whether it happened (<c>effect_status: unknown</c>): do not repeat, route to Orchestrator then person.</summary>
     CannotVerify,
 }
 
@@ -23,11 +26,13 @@ public enum RiskyRetryVerdict
 /// <param name="IsRisky">True when the step includes any action with an outside effect.</param>
 /// <param name="RiskyActions">Identifiers of the risky actions detected from the step's action key metadata.</param>
 /// <param name="ReasonCode">Closed lasting error reason when repeating is blocked; null when retrying is allowed.</param>
+/// <param name="CheckKind">Closed kind of external check Desktop should perform when <paramref name="IsRisky"/> is true.</param>
 public sealed record RiskyRetryDecision(
     RiskyRetryVerdict Verdict,
     bool IsRisky,
     IReadOnlyList<string> RiskyActions,
-    string? ReasonCode)
+    string? ReasonCode,
+    string? CheckKind = null)
 {
     public bool MayRetry => Verdict is RiskyRetryVerdict.SafeToRetry or RiskyRetryVerdict.VerifiedNotApplied;
 }
@@ -45,9 +50,44 @@ public static class RiskyActionRetryGuard
     public const string EffectAlreadyApplied = "already_applied";
     public const string EffectUnknown = "unknown";
 
+    // Closed check kinds sent in Decision.check_effect so Desktop knows exactly what external state to inspect.
+    public const string CheckCommit = "commit";
+    public const string CheckPush = "push";
+    public const string CheckPullRequest = "pull_request";
+    public const string CheckMerge = "merge";
+    public const string CheckIssue = "issue";
+    public const string CheckComment = "comment";
+    public const string CheckDeploy = "deploy";
+    public const string CheckExternal = "external";
+
     /// <summary>Closed set of valid wire values for <c>StepReceipt.effect_status</c>.</summary>
     public static bool IsValidEffectStatus(string? status)
         => status is EffectNotApplied or EffectAlreadyApplied or EffectUnknown;
+
+    /// <summary>Closed set of valid wire values for <c>EffectCheckBody.check_kind</c>.</summary>
+    public static bool IsValidCheckKind(string? kind)
+        => kind is CheckCommit or CheckPush or CheckPullRequest or CheckMerge or CheckIssue or CheckComment or CheckDeploy or CheckExternal;
+
+    /// <summary>
+    /// Maps detected risky action keys to the closed check kind telling Desktop what to inspect:
+    /// commit (HEAD / working tree), push (remote branch ref), pull_request (forge PR for head→base),
+    /// merge (PR merged / commit on base), issue (tracker issue), comment (issue/PR comment), deploy (deployment ref), or external.
+    /// </summary>
+    public static string ClassifyCheckKind(IReadOnlyList<string> riskyActions)
+    {
+        foreach (var action in riskyActions)
+        {
+            var a = action.ToLowerInvariant();
+            if (a.Contains("merge", StringComparison.Ordinal)) return CheckMerge;
+            if (a.Contains("pull_request", StringComparison.Ordinal) || a.Contains("open_pr", StringComparison.Ordinal) || a.Contains("forge.pr.open", StringComparison.Ordinal)) return CheckPullRequest;
+            if (a.Contains("push", StringComparison.Ordinal)) return CheckPush;
+            if (a.Contains("commit", StringComparison.Ordinal)) return CheckCommit;
+            if (a.Contains("comment", StringComparison.Ordinal)) return CheckComment;
+            if (a.Contains("issue", StringComparison.Ordinal) || a.Contains("file_issue", StringComparison.Ordinal) || a.Contains("label", StringComparison.Ordinal)) return CheckIssue;
+            if (a.Contains("deploy", StringComparison.Ordinal) || a.Contains("release", StringComparison.Ordinal) || a.Contains("publish", StringComparison.Ordinal)) return CheckDeploy;
+        }
+        return CheckExternal;
+    }
 
     /// <summary>Tools that stay strictly inside the local workspace without spawning arbitrary external commands.</summary>
     private static readonly HashSet<string> s_safeTools = new(StringComparer.Ordinal)
@@ -90,12 +130,31 @@ public static class RiskyActionRetryGuard
             return new RiskyRetryDecision(RiskyRetryVerdict.SafeToRetry, IsRisky: false, riskyActions, null);
 
         var effectStatus = ReadEffectStatus(receiptJson);
+        var checkKind = ClassifyCheckKind(riskyActions);
         return effectStatus switch
         {
-            EffectNotApplied => new RiskyRetryDecision(RiskyRetryVerdict.VerifiedNotApplied, IsRisky: true, riskyActions, null),
-            EffectAlreadyApplied => new RiskyRetryDecision(RiskyRetryVerdict.AlreadyApplied, IsRisky: true, riskyActions, StepErrorClassifier.ActionAlreadyApplied),
-            _ => new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, riskyActions, StepErrorClassifier.RiskyActionUnverified),
+            EffectNotApplied => new RiskyRetryDecision(RiskyRetryVerdict.VerifiedNotApplied, IsRisky: true, riskyActions, null, checkKind),
+            EffectAlreadyApplied => new RiskyRetryDecision(RiskyRetryVerdict.AlreadyApplied, IsRisky: true, riskyActions, StepErrorClassifier.ActionAlreadyApplied, checkKind),
+            EffectUnknown => new RiskyRetryDecision(RiskyRetryVerdict.CannotVerify, IsRisky: true, riskyActions, StepErrorClassifier.RiskyActionUnverified, checkKind),
+            _ => new RiskyRetryDecision(RiskyRetryVerdict.NeedsCheck, IsRisky: true, riskyActions, StepErrorClassifier.RiskyActionUnverified, checkKind),
         };
+    }
+
+    /// <summary>Extracts the validated <c>effect_status</c> from a receipt JSON string, or null when absent/invalid.</summary>
+    public static string? ReadEffectStatus(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("effect_status", out var prop)
+                && prop.ValueKind == JsonValueKind.String
+                && IsValidEffectStatus(prop.GetString()))
+                return prop.GetString();
+        }
+        catch (JsonException) { }
+        return null;
     }
 
     /// <summary>
@@ -276,20 +335,5 @@ public static class RiskyActionRetryGuard
 
         // Fail closed for bash / shell / unknown tools.
         return true;
-    }
-
-    private static string? ReadEffectStatus(string? receiptJson)
-    {
-        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
-        try
-        {
-            using var doc = JsonDocument.Parse(receiptJson);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty("effect_status", out var prop)
-                && prop.ValueKind == JsonValueKind.String)
-                return prop.GetString();
-        }
-        catch (JsonException) { }
-        return null;
     }
 }

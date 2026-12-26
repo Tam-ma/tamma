@@ -290,10 +290,14 @@ public class DesktopSameResultAfterAnswerTests
     }
 
     [Test]
-    public void A_blocked_question_answered_remembers_no_result()
+    public void A_blocked_question_answered_tracks_blocked_on_new_runs_and_remembers_nothing_on_old_runs()
     {
         var blocked = P.Advance(CycleAt(P.Implement), W.OutcomeBlocked, null);
         blocked.PendingWait!.ReasonCode.Should().Be("blocked");
-        P.ApplyHumanResponse(blocked, false, "retry", "installed it").AnsweredResultCode.Should().BeNull();
+        P.ApplyHumanResponse(blocked, false, "retry", "installed it").AnsweredResultCode.Should().Be($"{P.Implement}|blocked");
+
+        var old = CycleAt(P.Implement) with { KeepCountsOnAutoRetry = false };
+        var oldBlocked = P.Advance(old, W.OutcomeBlocked, null);
+        P.ApplyHumanResponse(oldBlocked, false, "retry", "installed it").AnsweredResultCode.Should().BeNull();
     }
 }

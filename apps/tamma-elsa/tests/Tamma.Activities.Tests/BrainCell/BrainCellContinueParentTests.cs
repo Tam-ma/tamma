@@ -94,6 +94,116 @@ public class BrainCellContinueParentTests
         on.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.StageId.Should().Be(C.Verify);
     }
 
+    [Test]
+    public async Task A_part_that_waits_for_a_person_is_listed_as_waiting_and_continues_at_its_question()
+    {
+        var root = await Ok(Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-wait", Caller = Caller(), WorkflowId = C.RootWorkflowId, ProtocolVersion = "v2",
+            Issue = new IssueContext { Title = "t", Summary = string.Empty, Labels = new() { "tamma:feature" }, Language = "csharp" },
+        }, default)));
+        var spawned = await Ok(Bridge(b => b.NextStepAsync(Next(root.ElsaInstanceId, root.BookmarkToken, C.Plan), default)));
+        var child = Body(spawned).Children.Single();
+
+        // Drive the desktop-coding part to a real question (stuck self-review settle approval).
+        var redSha = new string('a', 64);
+        static List<CodingCheck> AllDone(string stage)
+            => DesktopCodingPolicy.RequiredChecks(stage)
+                .Select(id => new CodingCheck { Id = id, Status = DesktopCodingPolicy.StatusDone, Evidence = $"ran {id}: ok" })
+                .ToList();
+        var at = await Ok(Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-wait", Caller = Caller(), ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken,
+            StepSeq = 1, StageId = DesktopCodingPolicy.Design,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Coding = new CodingReceipt { Checks = AllDone(DesktopCodingPolicy.Design) } },
+        }, default)));
+        at = await Ok(Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-wait", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+            StepSeq = 1, StageId = DesktopCodingPolicy.Red,
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded, TestsPassed = false,
+                Documents = new() { new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = new string('d', 64), ByteLen = 10 } },
+                Coding = new CodingReceipt
+                {
+                    Checks = AllDone(DesktopCodingPolicy.Red), TestsWritten = 3, TestsFailed = 3,
+                    FailReason = DesktopCodingPolicy.FailAssertion, RedTestsSha256 = redSha,
+                },
+            },
+        }, default)));
+        for (var i = 0; i < 3; i++)
+        {
+            at = await Ok(Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-wait", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+                StepSeq = 1, StageId = DesktopCodingPolicy.Green,
+                Receipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded, TestsPassed = true,
+                    Coding = new CodingReceipt { Checks = AllDone(DesktopCodingPolicy.Green), RedTestsSha256 = redSha },
+                },
+            }, default)));
+            if (i == 0)
+            {
+                at = await Ok(Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = "run-wait", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+                    StepSeq = 1, StageId = DesktopCodingPolicy.Refactor,
+                    Receipt = new StepReceipt
+                    {
+                        Status = ReceiptStatus.Succeeded, TestsPassed = true,
+                        Coding = new CodingReceipt { Checks = AllDone(DesktopCodingPolicy.Refactor), RedTestsSha256 = redSha },
+                    },
+                }, default)));
+            }
+            at = await Ok(Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-wait", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+                StepSeq = 1, StageId = DesktopCodingPolicy.Verify,
+                Receipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true,
+                    Coding = new CodingReceipt { Checks = AllDone(DesktopCodingPolicy.Verify) },
+                },
+            }, default)));
+            at = await Ok(Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-wait", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+                StepSeq = 1, StageId = DesktopCodingPolicy.SelfReview,
+                Receipt = new StepReceipt
+                {
+                    Status = ReceiptStatus.NeedsRevision, ReviewApproved = false, TestsPassed = true,
+                    ReviewIssues = new() { new ReviewIssueRef { Id = "sum_order", Severity = "major", Category = "acceptance" } },
+                    Coding = new CodingReceipt { Checks = AllDone(DesktopCodingPolicy.SelfReview) },
+                },
+            }, default)));
+        }
+        var asked = await Ok(Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-wait", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+            StepSeq = 1, StageId = DesktopCodingPolicy.SettleOrchestrator,
+            Receipt = new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded,
+                Settle = new SettleReceipt { Decision = "revise", Reason = "because", Direction = "Sort by raw value.", Rationale = "the reason" },
+            },
+        }, default)));
+        var wait = asked.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+        // Parent's continue names the part as WaitingForPerson in ChildStates, with no step to run for it.
+        var parentAgain = await ContinueAsync(root.ElsaInstanceId);
+        parentAgain.BookmarkToken.Should().Be(spawned.BookmarkToken);
+        Body(parentAgain).Children.Should().BeEmpty();
+        Body(parentAgain).ChildStates!.Select(s => (s.ChildRunId, s.State))
+            .Should().Equal((child.ElsaInstanceId, ChildRunState.WaitingForPerson));
+
+        // Continue on the part itself then gives its open question.
+        var childAgain = await ContinueAsync(child.ElsaInstanceId);
+        childAgain.BookmarkToken.Should().Be(asked.BookmarkToken);
+        childAgain.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.Should().BeEquivalentTo(wait);
+    }
+
     private async Task EndAsync(InternalChildSpawn part, string first)
     {
         var at = await Ok(Bridge(b => b.NextStepAsync(Next(part.ElsaInstanceId, part.BookmarkToken, first), default)));
