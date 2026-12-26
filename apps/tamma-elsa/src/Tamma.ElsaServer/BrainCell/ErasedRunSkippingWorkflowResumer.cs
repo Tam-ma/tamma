@@ -1,6 +1,7 @@
 using System.Diagnostics.Metrics;
 using Elsa.Workflows;
 using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Entities;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.Runtime.Options;
@@ -101,31 +102,48 @@ public sealed class ErasedRunSkippingWorkflowResumer(
             return Array.Empty<RunWorkflowInstanceResponse>();
         }
 
+        var isStimulusOnly = string.IsNullOrWhiteSpace(filter.WorkflowInstanceId)
+                             && string.IsNullOrWhiteSpace(filter.BookmarkId);
+        List<StoredBookmark>? originalMatches = null;
+        if (isStimulusOnly)
+        {
+            originalMatches = (await bookmarkStore.FindManyAsync(filter, cancellationToken).ConfigureAwait(false)).ToList();
+        }
+
         try
         {
             return await inner.ResumeAsync(filter, options, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
         {
-            // Stimulus-only filter may match both a refused Brain bookmark and a live ordinary bookmark.
-            if (string.IsNullOrWhiteSpace(filter.WorkflowInstanceId) && string.IsNullOrWhiteSpace(filter.BookmarkId))
+            // Stimulus-only filter may match erased Brain, live Brain, and ordinary bookmarks together.
+            // Handle each originally matched bookmark individually so live Brain and ordinary bookmarks still deliver.
+            if (isStimulusOnly && originalMatches is { Count: > 0 })
             {
-                var matches = (await bookmarkStore.FindManyAsync(filter, cancellationToken).ConfigureAwait(false)).ToList();
-                if (matches.Any(b => SeatErasureKeys.IsBrainInstanceId(b.WorkflowInstanceId)))
+                var responses = new List<RunWorkflowInstanceResponse>();
+                var skippedAny = false;
+                foreach (var bm in originalMatches)
                 {
-                    var responses = new List<RunWorkflowInstanceResponse>();
-                    foreach (var bm in matches)
+                    if (await IsErasedBrainRunAsync(bm.WorkflowInstanceId, cancellationToken).ConfigureAwait(false))
                     {
-                        if (SeatErasureKeys.IsBrainInstanceId(bm.WorkflowInstanceId))
-                        {
-                            RecordSkipped();
-                            continue;
-                        }
-                        var singleFilter = new BookmarkFilter { BookmarkId = bm.Id, WorkflowInstanceId = bm.WorkflowInstanceId };
-                        responses.AddRange(await ResumeAsync(singleFilter, options, cancellationToken).ConfigureAwait(false));
+                        RecordSkipped();
+                        skippedAny = true;
+                        continue;
                     }
-                    return responses;
+                    var singleFilter = new BookmarkFilter { BookmarkId = bm.Id, WorkflowInstanceId = bm.WorkflowInstanceId };
+                    try
+                    {
+                        responses.AddRange(await inner.ResumeAsync(singleFilter, options, cancellationToken).ConfigureAwait(false));
+                    }
+                    catch (Exception itemEx) when (SeatErasureErrors.IsInstanceErased(itemEx))
+                    {
+                        RecordSkipped();
+                        skippedAny = true;
+                    }
                 }
+                if (!skippedAny)
+                    RecordSkipped();
+                return responses;
             }
 
             RecordSkipped();
@@ -137,14 +155,7 @@ public sealed class ErasedRunSkippingWorkflowResumer(
     {
         if (seatStore is null || !SeatErasureKeys.IsBrainInstanceId(instanceId))
             return false;
-        try
-        {
-            return await seatStore.IsInstanceErasedAsync(instanceId!, ct).ConfigureAwait(false);
-        }
-        catch
-        {
-            return false;
-        }
+        return await seatStore.IsInstanceErasedAsync(instanceId!, ct).ConfigureAwait(false);
     }
 
     private void RecordSkipped()

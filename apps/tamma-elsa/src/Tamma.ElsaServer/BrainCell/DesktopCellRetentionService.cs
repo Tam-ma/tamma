@@ -418,6 +418,7 @@ public sealed class DesktopCellRetentionService(
 
         return old.Select(s => (At: s.CreatedAt, s.Id))
             .Concat(idle.Select(s => (At: s.UpdatedAt ?? s.CreatedAt, s.Id)))
+            .Where(c => SeatErasureKeys.IsBrainInstanceId(c.Id))
             .OrderBy(c => c.At)
             .ThenBy(c => c.Id, StringComparer.Ordinal)
             .Select(c => c.Id)
@@ -429,7 +430,7 @@ public sealed class DesktopCellRetentionService(
 
     private async Task<List<WorkflowInstance>> FindAsync(IWorkflowInstanceStore store, WorkflowInstanceFilter filter, CancellationToken ct)
         => (await store.FindManyAsync(filter, ct).ConfigureAwait(false))
-            .Where(i => ElsaBrainCellBridgeService.IsRunOf(i.WorkflowState, options.Pool)).ToList();
+            .Where(i => SeatErasureKeys.IsBrainInstanceId(i.Id) && ElsaBrainCellBridgeService.IsRunOf(i.WorkflowState, options.Pool)).ToList();
 
     /// <summary>The roots of the runs these instances are in. When a parent is gone, its id still names the run.</summary>
     private async Task<HashSet<string>> RootsOfAsync(IWorkflowInstanceStore store, IReadOnlyCollection<string> ids, CancellationToken ct)

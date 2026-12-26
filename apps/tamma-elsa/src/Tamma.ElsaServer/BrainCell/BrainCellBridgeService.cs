@@ -674,6 +674,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         int erasedStatus = 404,
         string erasedError = "unknown_instance")
     {
+        if (!SeatErasureKeys.IsBrainInstanceId(instanceId))
+            return BrainCellResult<T>.Fail(404, "unknown_instance");
+
         try
         {
             return await WorkflowInstanceLock.RunAsync(
@@ -4221,20 +4224,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return !bookmarkRows.Any();
     }
 
-    private static string NextStepRequestFingerprint(InternalCellNextStepRequest request)
+    internal static string NextStepRequestFingerprint(InternalCellNextStepRequest request)
     {
         var payload = string.Join("\0",
             "next-step",
             request.BookmarkToken ?? string.Empty,
             request.StageId ?? string.Empty,
             request.StepSeq.ToString(CultureInfo.InvariantCulture),
-            BrainCellWire.Serialize(request.Receipt),
-            request.Children is { Count: > 0 } ? BrainCellWire.Serialize(request.Children) : string.Empty);
+            CanonicalJson(BrainCellWire.Serialize(request.Receipt)),
+            request.Children is { Count: > 0 } ? CanonicalJson(BrainCellWire.Serialize(request.Children)) : string.Empty);
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload)))
             .ToLowerInvariant();
     }
 
-    private static string RespondRequestFingerprint(InternalCellRespondRequest request)
+    internal static string RespondRequestFingerprint(InternalCellRespondRequest request)
     {
         var payload = string.Join("\0",
             "respond",
@@ -4246,6 +4249,40 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             request.AnsweredBy?.ToString() ?? string.Empty);
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload)))
             .ToLowerInvariant();
+    }
+
+    private static string CanonicalJson(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+            WriteCanonicalJsonElement(writer, doc.RootElement);
+        return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    private static void WriteCanonicalJsonElement(Utf8JsonWriter writer, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var prop in element.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+                {
+                    writer.WritePropertyName(prop.Name);
+                    WriteCanonicalJsonElement(writer, prop.Value);
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                    WriteCanonicalJsonElement(writer, item);
+                writer.WriteEndArray();
+                break;
+            default:
+                element.WriteTo(writer);
+                break;
+        }
     }
 
     private async Task<WorkflowInstance?> PrepareExistingChildForSpawnAsync(
@@ -4299,7 +4336,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return existing;
             }).ConfigureAwait(false);
         }
-        catch (TimeoutException)
+        catch (TimeoutException ex) when (!SeatErasureErrors.IsSeatBusy(ex) && !SeatErasureErrors.IsRetryableDbConflict(ex))
         {
             throw new SpawnChildUnavailableException("existing_child_busy");
         }
@@ -4335,6 +4372,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 WorkflowState childState;
                 if (existing is null)
                 {
+                    if (BeforeFanOutChildCreateForTesting is { } childHook)
+                        await childHook(i).ConfigureAwait(false);
                     var rootId = await ResolveRootIdForChildAsync(parentState.Id, ct).ConfigureAwait(false);
                     await ReserveOwnerOrThrowAsync(
                         childId, rootId, PropString(parentState, PropTenant), PropString(parentState, PropSeat), ct, parentId: parentState.Id).ConfigureAwait(false);
@@ -4529,6 +4568,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>Test seam: runs after a <c>sub_flow</c> child was saved and before its parent knows it.</summary>
     internal Func<Task>? BeforeFanOutResumeForTesting { get; set; }
+
+    /// <summary>Test seam: runs in <see cref="SpawnAsync"/> before creating fan-out child index <c>i</c>.</summary>
+    internal Func<int, Task>? BeforeFanOutChildCreateForTesting { get; set; }
 
     /// <summary>
     /// Starts each child of a <c>sub_flow</c> stage, or finds the one an earlier try started, and moves the
@@ -5565,6 +5607,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // Snapshot all suspended ids once in sorted order and process by id chunks (keyset-safe:
         // a run finishing between batches never shifts offsets or skips a subsequent run).
         var allIds = (await _instances.FindManyIdsAsync(filter, ct).ConfigureAwait(false))
+            .Where(SeatErasureKeys.IsBrainInstanceId)
             .OrderBy(id => id, StringComparer.Ordinal)
             .ToList();
 
@@ -5577,7 +5620,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 .ConfigureAwait(false)).ToList();
 
             var timed = batch
-                .Where(i => i.Status == WorkflowStatus.Running
+                .Where(i => SeatErasureKeys.IsBrainInstanceId(i.Id)
+                            && i.Status == WorkflowStatus.Running
                             && i.SubStatus == WorkflowSubStatus.Suspended
                             && IsRunOf(i.WorkflowState, _options.Pool)
                             && i.WorkflowState.Bookmarks.Any(b => string.Equals(b.Name, DelayBookmarkName, StringComparison.Ordinal)))

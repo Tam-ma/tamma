@@ -121,8 +121,7 @@ public static class SeatErasureErrors
             {
                 if (TryGetPropertyIgnoreCase(root, listName, out var arr))
                 {
-                    if (arr.ValueKind == JsonValueKind.Null) continue;
-                    if (arr.ValueKind != JsonValueKind.Array || arr.GetArrayLength() != 0)
+                    if (!IsEmptyJsonList(arr))
                         return false;
                 }
             }
@@ -131,13 +130,41 @@ public static class SeatErasureErrors
                 return false;
 
             foreach (var prop in props.EnumerateObject())
+            {
+                if (prop.Name is "$id" or "$type") continue;
                 if (!allowedProperties.Contains(prop.Name))
                     return false;
+            }
 
             return true;
         }
         catch (JsonException)
         {
+            return false;
+        }
+
+        static bool IsEmptyJsonList(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Null) return true;
+            if (element.ValueKind == JsonValueKind.Array) return element.GetArrayLength() == 0;
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                var foundValues = false;
+                foreach (var prop in element.EnumerateObject())
+                {
+                    if (prop.Name == "$values")
+                    {
+                        if (prop.Value.ValueKind != JsonValueKind.Array || prop.Value.GetArrayLength() != 0)
+                            return false;
+                        foundValues = true;
+                    }
+                    else if (!prop.Name.StartsWith('$'))
+                    {
+                        return false;
+                    }
+                }
+                return foundValues;
+            }
             return false;
         }
 
@@ -1441,6 +1468,27 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                     }
                     if (!SeatErasureErrors.IsUnstartedInitialChildData(rawJson, ElsaBrainCellBridgeService.InitialChildProperties))
                         throw new SeatOwnerConflictException("Child instance state is unreadable or already started.");
+                    if (services?.GetService<IWorkflowStateSerializer>() is { } stateSerializer)
+                    {
+                        Elsa.Workflows.State.WorkflowState? parsedState;
+                        try
+                        {
+                            parsedState = stateSerializer.Deserialize(rawJson!);
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            throw new SeatOwnerConflictException("Child instance state is unreadable or already started.");
+                        }
+                        if (parsedState is null
+                            || parsedState.SubStatus != WorkflowSubStatus.Pending
+                            || parsedState.ExecutionLogSequence > 0
+                            || parsedState.Incidents.Count > 0
+                            || parsedState.ActivityExecutionContexts.Count > 0
+                            || parsedState.Bookmarks.Count > 0
+                            || parsedState.Properties is null
+                            || !parsedState.Properties.Keys.All(ElsaBrainCellBridgeService.InitialChildProperties.Contains))
+                            throw new SeatOwnerConflictException("Child instance state is unreadable or already started.");
+                    }
                 }
             }
 
@@ -1666,13 +1714,16 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         return deleted;
     }
 
+    /// <summary>Statement timeout for <see cref="CountUnownedBrainRowsAsync"/>. Exposed internally for timeout tests.</summary>
+    internal TimeSpan UnownedScanTimeout { get; set; } = TimeSpan.FromSeconds(3);
+
     public async Task<long> CountUnownedBrainRowsAsync(int limit, CancellationToken ct, IServiceProvider? services = null)
     {
         if (limit <= 0) return 0L;
         EnsureReadyForRequest();
         var bounded = Math.Clamp(limit, 1, 10_000);
         long count = 0;
-        var timeout = TimeSpan.FromSeconds(3);
+        var timeout = UnownedScanTimeout;
         await RunTimedTxAsync(timeout, ct, async (conn, tx, opCt) =>
         {
             await ExecAsync(conn, tx, $"SET LOCAL statement_timeout = '{ClampMs(timeout)}ms';", opCt).ConfigureAwait(false);

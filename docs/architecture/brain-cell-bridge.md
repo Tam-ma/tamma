@@ -306,7 +306,7 @@ step, the open question, or the parts the run waits for, with the bookmark it al
 the ending, as `respond` does. It never moves the run, does not touch when it last moved, and does not start the 24 hours of a
 quiet run again. Root runs and parts alike.
 
-One exception: a run that was cut off just before it started its parts starts them now, since the answer that was lost would have.
+One exception: a run that was cut off just before it started its parts starts them now, since the answer that was lost would have. A saved-but-unfinished `SpawnRequest` is finished either by client `/continue` or by repeating the same request that triggered the spawn.
 
 - **What may have happened:** the step may have been done before the answer was lost. The cell cannot know. The client checks
   that before it repeats a push, a pull request or a merge.
@@ -880,9 +880,7 @@ seat erased so database write guards refuse further writes, deletes every workfl
 related row (including bookmarks, queue items, execution records, logs, and claims) in batches,
 and answers `{"erased": true, "deleted": <instances>}`. If the database guards are unhealthy or a
 step cannot complete within the request deadline, the reply is `503 {"error": "seat_busy"}` and
-the gateway retries. Any prefixed Brain run row (`WorkflowInstances` or `tamma_brain_run_claims`)
-without an owner record blocks every seat erase of that pool (`503 seat_busy`, logged by count
-only) until it is cleared. A repeat call is safe and returns `deleted: 0`.
+the gateway retries. An unresolved run blocks erasure across its pool. A repeat returns zero if no further runs qualify.
 
 Upgrade and rollback both require an empty pool database and a coordinated change of all cells.
 

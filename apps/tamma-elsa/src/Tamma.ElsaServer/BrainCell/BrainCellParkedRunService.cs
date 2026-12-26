@@ -427,7 +427,8 @@ public sealed class BrainCellParkedRunService(
         var finishedQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep - runningQuota);
 
         string? SelectCancelCandidate(WorkflowInstance instance)
-            => instance.WorkflowState is not null
+            => SeatErasureKeys.IsBrainInstanceId(instance.Id)
+               && instance.WorkflowState is not null
                && ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
                && ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) <= BrainFlows.BrainEngine.ApiVersion
                && ElsaBrainCellBridgeService.IsCancelRequested(instance.WorkflowState)
@@ -499,7 +500,8 @@ public sealed class BrainCellParkedRunService(
                 _idleCursor, MaxCandidatesPerSweep, "idle",
                 instance =>
                 {
-                    if (instance.WorkflowState is null
+                    if (!SeatErasureKeys.IsBrainInstanceId(instance.Id)
+                        || instance.WorkflowState is null
                         || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
                         || !IsParkedAtClientStep(instance, idleBefore)
                         || ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion)
