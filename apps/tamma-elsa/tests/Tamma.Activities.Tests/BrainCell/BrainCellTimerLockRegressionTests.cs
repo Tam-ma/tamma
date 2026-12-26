@@ -1,8 +1,12 @@
 using System.Collections.Concurrent;
 using Elsa.Common.DistributedHosting;
+using Elsa.Common.DistributedHosting.DistributedLocks;
 using Elsa.Extensions;
 using Elsa.Scheduling;
 using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.Runtime.Results;
@@ -252,6 +256,203 @@ public class BrainCellTimerLockRegressionTests
         var lockConn = PostgresAdvisoryDistributedLockProvider.BuildLockConnectionString(
             "Host=db;Database=elsa;Username=elsa;Password=secret", maxPoolSize: 64);
         new Npgsql.NpgsqlConnectionStringBuilder(lockConn).MaxPoolSize.Should().Be(64);
+    }
+
+    [Test]
+    public async Task WorkflowInstanceLock_and_RetentionLock_ignore_Elsa_NoopDistributedSynchronizationProvider_and_serialize_via_local_locks()
+    {
+        var noop = new NoopDistributedSynchronizationProvider();
+        var local = new BrainCellInstanceLocks();
+        const string instanceId = "inst-noop-fallback";
+        var key = WorkflowInstanceLock.KeyForInstance(instanceId);
+
+        var enteredFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retentionEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var first = WorkflowInstanceLock.RunAsync(noop, local, key, TimeSpan.FromSeconds(5), CancellationToken.None, async () =>
+        {
+            enteredFirst.SetResult();
+            await releaseFirst.Task;
+        });
+        await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var second = WorkflowInstanceLock.RunAsync(null, local, key, TimeSpan.FromSeconds(5), CancellationToken.None, () =>
+        {
+            secondEntered.TrySetResult();
+            return Task.CompletedTask;
+        });
+
+        var retention = Task.Run(async () =>
+        {
+            await using var _ = await DesktopCellRetentionService.AcquireAsync(
+                noop, local, instanceId, CancellationToken.None, TimeSpan.FromSeconds(5));
+            retentionEntered.TrySetResult();
+        });
+
+        await Task.Delay(120);
+        secondEntered.Task.IsCompleted.Should().BeFalse(
+            "WorkflowInstanceLock must fall back to localLocks when given Elsa's NoopDistributedSynchronizationProvider");
+        retentionEntered.Task.IsCompleted.Should().BeFalse(
+            "DesktopCellRetentionService.AcquireAsync must fall back to localLocks when given Elsa's NoopDistributedSynchronizationProvider");
+
+        releaseFirst.SetResult();
+        await Task.WhenAll(first, second, retention).WaitAsync(TimeSpan.FromSeconds(5));
+        secondEntered.Task.IsCompleted.Should().BeTrue();
+        retentionEntered.Task.IsCompleted.Should().BeTrue();
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    [Category(ElsaRuntimeHarness.Category)]
+    public async Task Bridge_and_DelayFor_retry_timer_share_instance_lock_so_ContinueAsync_never_overwrites_timer_wakeup(
+        bool useNoopDistributedLock)
+    {
+        var flow = SampleSubFlows.File("sample-lock-race", """
+        {
+          "retry_backoff_seconds": [1],
+          "stages": [
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
+              "routes": { "pass": "complete", "failed": "escalate" }
+            }
+          ]
+        }
+        """, contract: null);
+
+        var disk = new OverdueWaitRestartTests.Stores();
+        IServiceCollection services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<ICellCapabilityPolicy>(CellCapabilityPolicy.Desktop);
+        services.AddSingleton<WorkflowSeedReadiness>();
+        services.AddSingleton(disk.Definitions);
+        services.AddSingleton(disk.Instances);
+        services.AddSingleton(disk.Bookmarks);
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.UseScheduling();
+            elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
+            elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
+        });
+        if (useNoopDistributedLock)
+            services.AddSingleton<IDistributedLockProvider>(new NoopDistributedSynchronizationProvider());
+        services.AddSingleFireScheduler();
+
+        var runtimeDesc = services.Last(d => d.ServiceType == typeof(IWorkflowRuntime));
+        services.Remove(runtimeDesc);
+        services.Add(new ServiceDescriptor(
+            typeof(IWorkflowRuntime),
+            sp =>
+            {
+                var inner = (IWorkflowRuntime)(runtimeDesc.ImplementationFactory?.Invoke(sp)
+                    ?? ActivatorUtilities.CreateInstance(sp, runtimeDesc.ImplementationType!));
+                return new DistributedLockingWorkflowRuntime(
+                    inner,
+                    useNoopDistributedLock ? sp.GetService<IDistributedLockProvider>() : null,
+                    sp.GetRequiredService<BrainCellInstanceLocks>(),
+                    TimeSpan.FromSeconds(10),
+                    sp.GetService<IWorkflowScheduler>());
+            },
+            runtimeDesc.Lifetime));
+
+        services.AddSingleton(new BrainCellOptions
+        {
+            Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-race",
+            Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
+        });
+        services.AddSampleFlows();
+        services.AddSingleton<BrainCellInstanceLocks>();
+        services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
+
+        await using var sp = services.BuildServiceProvider();
+        await ElsaRuntimeHarness.StartAsync(sp);
+        await SampleFlowCell.SeedAsync(sp, SampleFlowCell.Flows.Concat([flow]).ToArray());
+
+        var caller = new InternalCaller
+        {
+            TenantId = "tenant-race", SeatId = "seat-race", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop,
+        };
+        var caps = new List<string> { BrainCellCapabilities.CallsAndFill, BrainCellCapabilities.TemporaryErrorRetry };
+
+        InternalCellDirectiveResponse start, paused;
+        using (var scope = sp.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            start = (await bridge.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-lock-race", Caller = caller, WorkflowId = "sample-lock-race",
+                Issue = new IssueContext { Title = "Race" }, ProtocolVersion = "v2",
+                RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "th-1", Origin = RunOrigin.Chat },
+                Capabilities = caps,
+            }, default)).Value!;
+            paused = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-lock-race", Caller = caller, ElsaInstanceId = start.ElsaInstanceId,
+                BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "scan",
+                Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+                Capabilities = caps,
+            }, default)).Value!;
+        }
+        paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+
+        // Hold the exact local instance lock while the 1-second DelayFor timer fires, and ALSO run ContinueAsync
+        // while the lock is held. If ContinueAsync ignores BrainCellInstanceLocks (e.g. via NoopDistributedSynchronizationProvider
+        // or a different lock provider than DistributedLockingWorkflowRuntime), ContinueAsync returns immediately
+        // instead of waiting for the lock — proving the bridge and timer do not share a lock.
+        var localLocks = sp.GetRequiredService<BrainCellInstanceLocks>();
+        var lockKey = WorkflowInstanceLock.KeyForInstance(start.ElsaInstanceId);
+        Task<BrainCellResult<InternalCellDirectiveResponse>> continueTask;
+        using (await localLocks.AcquireAsync(lockKey, CancellationToken.None))
+        {
+            continueTask = Task.Run(async () =>
+            {
+                using var scope = sp.CreateScope();
+                return await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().ContinueAsync(
+                    new InternalCellContinueRequest
+                    {
+                        RunId = "run-lock-race", Caller = caller, ElsaInstanceId = start.ElsaInstanceId, Capabilities = caps,
+                    }, default);
+            });
+
+            await Task.Delay(150);
+            continueTask.IsCompleted.Should().BeFalse(
+                "ContinueAsync must serialize on the same instance lock as DistributedLockingWorkflowRuntime (DelayFor timers)");
+
+            // Keep holding the lock past the 1-second DelayFor timer due time: the timer must also wait
+            // on the same lock and must not advance the run to Execute while we hold it.
+            await Task.Delay(1100);
+            var instWhileLocked = disk.Instances.List().Single(x => x.Id == start.ElsaInstanceId);
+            DesktopStepMailbox.Read(instWhileLocked.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!
+                .Kind.Should().Be(DesktopDirectiveKinds.RetryWait,
+                    "DelayFor retry timer must wait on the same instance lock before advancing the run");
+        }
+
+        var contAfterRelease = await continueTask.WaitAsync(TimeSpan.FromSeconds(5));
+        contAfterRelease.Ok.Should().BeTrue();
+
+        // Now wait for the retry timer to fire and verify the run reaches Execute cleanly.
+        InternalCellDirectiveResponse? ready = null;
+        await ElsaRuntimeHarness.UntilAsync(async () =>
+        {
+            using var scope = sp.CreateScope();
+            var cont = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().ContinueAsync(
+                new InternalCellContinueRequest
+                {
+                    RunId = "run-lock-race", Caller = caller, ElsaInstanceId = start.ElsaInstanceId, Capabilities = caps,
+                }, default)).Value!;
+            if (cont.Decision is InternalCellDecision.Execute)
+            {
+                ready = cont;
+                return true;
+            }
+            return false;
+        }, "retry timer to wake up and emit Execute", TimeSpan.FromSeconds(10));
+        ready.Should().NotBeNull();
     }
 
     // ── test doubles ────────────────────────────────────────────────────

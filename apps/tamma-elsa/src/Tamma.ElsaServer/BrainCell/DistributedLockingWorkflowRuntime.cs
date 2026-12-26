@@ -1,3 +1,4 @@
+using Elsa.Common.DistributedHosting.DistributedLocks;
 using Elsa.Scheduling;
 using Elsa.Workflows;
 using Elsa.Workflows.Runtime;
@@ -68,6 +69,14 @@ public static class WorkflowInstanceLock
         bool createClaimIfMissing = false)
         => RunAsync(distributedLocks, localLocks, lockKey, timeout, ct, _ => action(), claimFence, createClaimIfMissing);
 
+    /// <summary>
+    /// True when <paramref name="provider"/> provides real locking. Elsa's default DI registration
+    /// (<see cref="NoopDistributedSynchronizationProvider"/>) acquires a no-op handle, so treating
+    /// it as present would silently bypass <see cref="BrainCellInstanceLocks"/>.
+    /// </summary>
+    public static bool IsEffectiveDistributedLock(IDistributedLockProvider? provider)
+        => provider is not null and not NoopDistributedSynchronizationProvider;
+
     public static async Task<T> RunAsync<T>(
         IDistributedLockProvider? distributedLocks,
         BrainCellInstanceLocks? localLocks,
@@ -80,9 +89,9 @@ public static class WorkflowInstanceLock
     {
         IAsyncDisposable? handle = null;
         CancellationToken handleLost = CancellationToken.None;
-        if (distributedLocks is not null)
+        if (IsEffectiveDistributedLock(distributedLocks))
         {
-            var distHandle = await distributedLocks.AcquireLockAsync(lockKey, timeout, ct).ConfigureAwait(false);
+            var distHandle = await distributedLocks!.AcquireLockAsync(lockKey, timeout, ct).ConfigureAwait(false);
             handle = distHandle;
             handleLost = distHandle.HandleLostToken;
         }
@@ -232,6 +241,10 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     /// execute against <see cref="Inner"/> so no ambient re-entrancy state is ever needed.
     /// </summary>
     public IWorkflowRuntime Inner => _inner;
+
+    /// <summary>Lock providers this decorator uses; exposed so callers unwrapping <see cref="Inner"/> acquire the exact same lock.</summary>
+    internal IDistributedLockProvider? DistributedLocks => _distributedLocks;
+    internal BrainCellInstanceLocks? LocalLocks => _localLocks;
 
     /// <summary>Configured lock acquisition timeout applied to every decorated runtime call.</summary>
     public TimeSpan LockTimeout => _lockTimeout;
