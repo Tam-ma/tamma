@@ -734,6 +734,10 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                     v_id := NEW."Id";
                 ELSIF TG_TABLE_NAME = '{PostgresRunClaimFence.TableName}' THEN
                     v_id := NEW.instance_id;
+                    -- The start-up write check of the claims table; always rolled back.
+                    IF v_id = '{PostgresRunClaimFence.ProbeInstanceId}' THEN
+                        RETURN NEW;
+                    END IF;
                 ELSIF TG_TABLE_NAME = 'BookmarkQueueItems' THEN
                     v_id := NEW."WorkflowInstanceId";
                     IF (v_id IS NULL OR v_id = '') AND NEW."BookmarkId" IS NOT NULL AND NEW."BookmarkId" <> '' THEN

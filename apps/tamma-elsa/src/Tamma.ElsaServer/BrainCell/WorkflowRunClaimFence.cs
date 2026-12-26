@@ -356,6 +356,9 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
 public sealed class PostgresRunClaimFence : IRunClaimFence
 {
     public const string DefaultSchema = "Elsa";
+    /// <summary>The id of the row the start-up check writes and rolls back. Never a run.</summary>
+    public const string ProbeInstanceId = "__tamma_claim_probe__";
+
     public const string TableName = "tamma_brain_run_claims";
     public const string SchemaLockName = "tamma:brain-cell:claim-schema";
 
@@ -629,13 +632,13 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         {
             await using var cmd = new NpgsqlCommand($"""
                 INSERT INTO {_qualifiedTable} (instance_id, generation, claimed_bookmark_id, claimed_input_json, updated_at)
-                VALUES ('__tamma_claim_probe__', 1, NULL, NULL, NOW())
+                VALUES ('{ProbeInstanceId}', 1, NULL, NULL, NOW())
                 ON CONFLICT (instance_id) DO UPDATE
                 SET generation = {_qualifiedTable}.generation + 1,
                     claimed_bookmark_id = EXCLUDED.claimed_bookmark_id,
                     claimed_input_json = EXCLUDED.claimed_input_json,
                     updated_at = NOW();
-                DELETE FROM {_qualifiedTable} WHERE instance_id = '__tamma_claim_probe__';
+                DELETE FROM {_qualifiedTable} WHERE instance_id = '{ProbeInstanceId}';
                 """, conn, tx);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
