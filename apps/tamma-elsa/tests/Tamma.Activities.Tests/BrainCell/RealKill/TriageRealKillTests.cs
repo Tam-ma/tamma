@@ -64,7 +64,7 @@ public class TriageRealKillTests
         AssertQuestion = wait =>
         {
             wait.ReasonCode.Should().NotBeNullOrWhiteSpace();
-            wait.Options.Select(o => o.Choice).Should().Contain("answer");
+            wait.Options.Select(o => o.Id).Should().Contain("answer");
         },
         FinishAfterQuestionAsync = async (client, runId, atFold) =>
         {

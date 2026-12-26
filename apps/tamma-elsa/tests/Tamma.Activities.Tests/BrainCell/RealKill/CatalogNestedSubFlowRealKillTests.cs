@@ -162,7 +162,7 @@ public class CatalogNestedSubFlowRealKillTests
                 RunId = runId, Caller = NestedCaller, ElsaInstanceId = id,
             });
             evs.Ok.Should().BeTrue(evs.SafeSummary);
-            evs.Value!.HistoryIncomplete.Should().BeFalse();
+            evs.Value!.HistoryIncomplete.Should().NotBe(true);
             evs.Value.Events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.Resumed, "late answer must never apply to a cancelled run");
             evs.Value.Events.Count(e => e.Kind == DesktopRunEventKinds.Cancelled && e.ReasonCode == expectedCancelReason)
                 .Should().Be(1, $"exact cancellation reason '{expectedCancelReason}' must be recorded once");

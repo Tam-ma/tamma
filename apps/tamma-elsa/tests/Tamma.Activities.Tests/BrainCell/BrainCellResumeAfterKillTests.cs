@@ -2656,7 +2656,7 @@ public class BrainCellResumeAfterKillTests
             {
                 RunId = runId, Caller = req.Caller, ElsaInstanceId = atAct.ElsaInstanceId,
                 BookmarkToken = atAct.BookmarkToken, StageId = "act", StepSeq = 2,
-                Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ActionOutcome = ActionOutcome.Failed },
+                Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ActionOutcome = ActionOutcome.Denied },
             }, default));
             (diff.Ok, diff.StatusCode, diff.Error).Should().Be((false, 409, "instance_finished"));
             fence.HasStoredInput(atAct.ElsaInstanceId).Should().BeFalse();

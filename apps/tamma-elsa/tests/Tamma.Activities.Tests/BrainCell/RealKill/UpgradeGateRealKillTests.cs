@@ -700,7 +700,7 @@ public class UpgradeGateRealKillTests
 
             var evs = await client2.EventsAsync(new InternalCellEventsRequest { RunId = runId, Caller = GateCaller, ElsaInstanceId = id });
             evs.Ok.Should().BeTrue(evs.SafeSummary);
-            evs.Value!.HistoryIncomplete.Should().BeFalse();
+            evs.Value!.HistoryIncomplete.Should().NotBe(true);
             evs.Value.Events.Count(e => e.Kind == DesktopRunEventKinds.Cancelled && e.ReasonCode == reason).Should().Be(1);
             evs.Value.Events.Count(e => e.Kind == DesktopRunEventKinds.RunFinished && e.Outcome == "cancelled").Should().Be(1);
         }
@@ -725,7 +725,7 @@ public class UpgradeGateRealKillTests
                 runId, PostgresKillHarness.CatalogTimedGateFlowId, "t-ug-timed")));
             atAsk = await MustOk(client1.NextStepAsync(NextReq(GateCaller, runId, atFirst, "first", WorkReceipt())));
             wait = ExpectAwaitHuman(atAsk, "ask");
-            wait.ExpiresAtMs.Should().NotBeNull("timed gate must carry an explicit expiration timestamp");
+            wait.ExpiresAtMs.Should().BeGreaterThan(0, "timed gate must carry an explicit expiration timestamp");
 
             await using var trap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
                 db.ConnectionString, atAsk.ElsaInstanceId);
@@ -737,7 +737,7 @@ public class UpgradeGateRealKillTests
         }
 
         // Wait until the timed gate's deadline has definitively passed on wall clock before restarting.
-        var targetPastDeadlineMs = wait.ExpiresAtMs!.Value + 1500;
+        var targetPastDeadlineMs = wait.ExpiresAtMs + 1500;
         while (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < targetPastDeadlineMs)
             await Task.Delay(100);
 

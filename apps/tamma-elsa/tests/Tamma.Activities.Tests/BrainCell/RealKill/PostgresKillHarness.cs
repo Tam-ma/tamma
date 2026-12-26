@@ -988,7 +988,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         (string WaitId, string Choice, AnsweredBy By)? expectedResume = null,
         IEnumerable<string>? expectedDoneActions = null)
     {
-        events.HistoryIncomplete.Should().BeFalse("event ledger must be complete");
+        events.HistoryIncomplete.Should().NotBe(true, "event ledger must be complete");
         events.Events.Count(e => e.Kind == DesktopRunEventKinds.RunStarted).Should().Be(1, "run must start once");
         events.Events.Count(e => e.Kind == DesktopRunEventKinds.RunFinished).Should().Be(1, "run must finish once");
         events.Events.Last(e => e.Kind == DesktopRunEventKinds.RunFinished).Outcome.Should().Be(expectedFinishedOutcome);
@@ -997,11 +997,10 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
 
         if (expectedResume is { } exp)
         {
-            var expectedByWire = JsonSerializer.Serialize(exp.By, BrainCellWire.Options).Trim('"');
             resumed.Should().ContainSingle(
                 e => e.WaitId == exp.WaitId
                      && string.Equals(e.Choice, exp.Choice, StringComparison.OrdinalIgnoreCase)
-                     && (e.AnsweredBy is null || string.Equals(e.AnsweredBy, expectedByWire, StringComparison.OrdinalIgnoreCase)),
+                     && (e.AnsweredBy == null || e.AnsweredBy == exp.By),
                 "accepted wait_id, choice, and author must be preserved in the ledger");
         }
 
