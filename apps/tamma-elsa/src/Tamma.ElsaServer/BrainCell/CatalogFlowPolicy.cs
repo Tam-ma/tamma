@@ -1137,7 +1137,7 @@ public static partial class CatalogFlowPolicy
 
     /// <param name="by">Who answered (<see cref="DesktopAuthors"/>). Only <see cref="DesktopLoopSettle.ByPerson"/> is a person.</param>
     public static CatalogFlowState ApplyHumanResponse(CatalogFlowState state, bool timedOut, string? choice, string by)
-        => Settled(ApplyAnswer(state, timedOut, choice, by));
+        => Settled(ApplyAnswer(state with { StageAccepted = false }, timedOut, choice, by));
 
     private static CatalogFlowState ApplyAnswer(CatalogFlowState state, bool timedOut, string? choice, string by)
     {
@@ -1172,9 +1172,12 @@ public static partial class CatalogFlowPolicy
 
     public static CatalogFlowState Advance(
         CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool retryAutoRoundUsed = false)
-        => abortedByPerson
+    {
+        state = state with { StageAccepted = false };
+        return abortedByPerson
             ? Settled(AbortCurrentStage(state))
             : Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson, lastingErrorReason, retryAutoRoundUsed), state.CurrentStage));
+    }
 
     private static CatalogFlowState Budgeted(CatalogFlowState state, CatalogStageSpec? last)
         => state.Spec.UsesRoutes ? RouteBudget(state, last) : WithinBudget(state, last);

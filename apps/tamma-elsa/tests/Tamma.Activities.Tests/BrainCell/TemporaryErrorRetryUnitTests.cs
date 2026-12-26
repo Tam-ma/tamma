@@ -611,4 +611,39 @@ public class TemporaryErrorRetryUnitTests
         md.Should().NotContain("and `/start` replay (including for subtasks)",
             "public /start replays the original StartRunResponse rather than returning the current account_limit wait");
     }
+
+    [Test]
+    public void CatalogFlowPolicy_Advance_resets_stale_StageAccepted_on_rejected_receipt()
+    {
+        const string specJson = """
+        {
+          "stages": [
+            { "stage_id": "stage_a", "title": "Stage A", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 1,
+              "routes": { "pass": "next", "failed": "escalate" }
+            },
+            { "stage_id": "stage_b", "title": "Stage B", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 1,
+              "routes": { "pass": "complete", "failed": "escalate" }
+            }
+          ]
+        }
+        """;
+
+        var start = CatalogFlowPolicy.Initial("sample-stale-accepted", specJson, "v2");
+        var afterA = CatalogFlowPolicy.Advance(
+            start,
+            WaitForDesktopStepActivity.OutcomeSucceeded,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect }));
+        afterA.StageAccepted.Should().BeTrue();
+        afterA.CurrentStageId.Should().Be("stage_b");
+
+        // Feed the in-memory state directly into Advance (no JSON round-trip) with a rejected succeeded receipt (missing executed_role).
+        var rejectedB = CatalogFlowPolicy.Advance(
+            afterA,
+            WaitForDesktopStepActivity.OutcomeSucceeded,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = null }));
+        rejectedB.StageAccepted.Should().BeFalse(
+            "CatalogFlowPolicy.Advance must reset StageAccepted at entry so an in-memory rejected receipt never inherits a stale true");
+    }
 }

@@ -4223,4 +4223,347 @@ public class TemporaryErrorRetryBridgeTests
             .Which.Wait.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue(
                 "recovered truly accepted success on stage_a must restore stage_a's automatic retry");
     }
+
+    [Test]
+    public async Task Coding_rejected_succeeded_receipt_missing_evidence_does_not_restore_auto_retry()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler());
+
+        var cur = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-r15-cod", Caller = Caller, WorkflowId = DesktopCodingPolicy.WorkflowId,
+            Issue = new IssueContext { Title = "CodingRejectedSuccess" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r15-cod"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        var instanceId = cur.ElsaInstanceId;
+        cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopCodingPolicy.Design);
+        uint seq = 0;
+
+        // 1. Reading stage design spends its automatic account_limit retry.
+        var w1Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r15-cod", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = DesktopCodingPolicy.Design,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var w1 = w1Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w1.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue();
+        cur = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r15-cod", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = w1Res.BookmarkToken, WaitId = w1.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.Auto, Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        // 2. design reports succeeded WITHOUT required coding.checks evidence -> EvidenceGaps rejects and stays on design.
+        cur = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r15-cod", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = DesktopCodingPolicy.Design,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopCodingPolicy.Design);
+
+        // 3. Next account_limit MUST be person-only.
+        var w2Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r15-cod", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = DesktopCodingPolicy.Design,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var w2 = w2Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w2.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
+        w2.Options.Should().OnlyContain(o => !o.Orchestrator,
+            "a succeeded receipt rejected by DesktopCodingPolicy EvidenceGaps must not restore the automatic retry");
+    }
+
+    [Test]
+    public async Task Cycle_rejected_succeeded_receipt_unmet_acceptance_does_not_restore_auto_retry()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler());
+
+        var cycleCaps = new List<string>(RetryCaps) { BrainCellCapabilities.Acceptance };
+        var cur = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-r15-cyc", Caller = Caller, WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+            Issue = new IssueContext { Title = "CycleRejectedSuccess" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r15-cyc"), Capabilities = cycleCaps,
+        }, default))).Value!;
+        var instanceId = cur.ElsaInstanceId;
+        uint seq = 0;
+
+        async Task<InternalCellDirectiveResponse> Send(string stage, StepReceipt receipt)
+        {
+            var res = await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-r15-cyc", Caller = Caller, ElsaInstanceId = instanceId,
+                BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = stage,
+                Receipt = receipt, Capabilities = cycleCaps,
+            }, default));
+            res.Ok.Should().BeTrue($"cycle stage '{stage}' failed: {res.StatusCode} {res.Error}");
+            return res.Value!;
+        }
+
+        async Task<InternalCellDirectiveResponse> CompleteCodingChildAndFanIn(InternalCellDirectiveResponse spawnRes)
+        {
+            var spawn = spawnRes.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
+            var child = spawn.Children.Single();
+            var childId = child.ElsaInstanceId;
+            var childToken = child.BookmarkToken;
+            uint cseq = 0;
+
+            CodingReceipt ChecksFor(string st) => new()
+            {
+                Checks = DesktopCodingPolicy.RequiredChecks(st)
+                    .Select(id => new CodingCheck { Id = id, Status = "done", Evidence = "verified in local test run" }).ToList(),
+            };
+            const string sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            var doc = new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = sha, ByteLen = 64 };
+            var planDoc = new DocumentSummary { Kind = DocumentKind.Plan, Sha256 = sha, ByteLen = 64 };
+
+            async Task<InternalCellDirectiveResponse> StepChild(string st, StepReceipt r)
+            {
+                var res = await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = $"child-{childId}", Caller = Caller, ElsaInstanceId = childId,
+                    BookmarkToken = childToken, StepSeq = ++cseq, StageId = st,
+                    Receipt = r, Capabilities = cycleCaps,
+                }, default));
+                res.Ok.Should().BeTrue($"coding child stage '{st}' failed: {res.StatusCode} {res.Error}");
+                childToken = res.Value!.BookmarkToken;
+                return res.Value;
+            }
+
+            await StepChild(DesktopCodingPolicy.Design, new StepReceipt { Status = ReceiptStatus.Succeeded, Documents = new() { planDoc }, Coding = ChecksFor(DesktopCodingPolicy.Design) });
+            var redCoding = ChecksFor(DesktopCodingPolicy.Red);
+            await StepChild(DesktopCodingPolicy.Red, new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, Documents = new() { doc },
+                Coding = new CodingReceipt { Checks = redCoding.Checks, TestsWritten = 1, TestsFailed = 1, FailReason = "assertion", RedTestsSha256 = sha },
+            });
+            var greenCoding = ChecksFor(DesktopCodingPolicy.Green);
+            await StepChild(DesktopCodingPolicy.Green, new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, TestsPassed = true,
+                Coding = new CodingReceipt { Checks = greenCoding.Checks, RedTestsSha256 = sha },
+            });
+            var refCoding = ChecksFor(DesktopCodingPolicy.Refactor);
+            await StepChild(DesktopCodingPolicy.Refactor, new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, TestsPassed = true,
+                Coding = new CodingReceipt { Checks = refCoding.Checks, RedTestsSha256 = sha },
+            });
+            await StepChild(DesktopCodingPolicy.Verify, new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true, Coding = ChecksFor(DesktopCodingPolicy.Verify),
+            });
+            var done = await StepChild(DesktopCodingPolicy.SelfReview, new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded, TestsPassed = true, ReviewApproved = true, Coding = ChecksFor(DesktopCodingPolicy.SelfReview),
+            });
+            done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+            var fanIn = await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-r15-cyc", Caller = Caller, ElsaInstanceId = instanceId,
+                BookmarkToken = spawnRes.BookmarkToken, StepSeq = ++seq, StageId = DesktopCyclePolicy.Implement,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+                Children = new() { new InternalChildResult { ElsaInstanceId = childId, Outcome = ChildOutcome.Completed } },
+                Capabilities = cycleCaps,
+            }, default));
+            fanIn.Ok.Should().BeTrue($"fan-in failed: {fanIn.StatusCode} {fanIn.Error}");
+            return fanIn.Value!;
+        }
+
+        // Advance plan -> implement (coding child) -> verify -> sync -> review -> accept.
+        cur = await Send(DesktopCyclePolicy.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        cur = await CompleteCodingChildAndFanIn(cur);
+        cur = await Send(DesktopCyclePolicy.Verify, new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true });
+        cur = await Send(DesktopCyclePolicy.Sync, new StepReceipt { Status = ReceiptStatus.Succeeded, Changed = false });
+        cur = await Send(DesktopCyclePolicy.Review, new StepReceipt { Status = ReceiptStatus.Succeeded, ReviewApproved = true });
+        cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopCyclePolicy.Accept);
+
+        // 1. Reading stage accept spends its automatic account_limit retry.
+        var w1Res = await Send(DesktopCyclePolicy.Accept, new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" });
+        var w1 = w1Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w1.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue();
+        cur = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r15-cyc", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = w1Res.BookmarkToken, WaitId = w1.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.Auto, Capabilities = cycleCaps,
+        }, default))).Value!;
+
+        // 2. accept reports succeeded WITH unmet criteria -> policy turns it into OutcomeNeedsRevision -> implement (IsRevision = true).
+        cur = await Send(DesktopCyclePolicy.Accept, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Acceptance = new AcceptanceCounts { Criteria = 2, Met = 1, Unmet = 1, Untested = 0 },
+        });
+        cur = await CompleteCodingChildAndFanIn(cur);
+        cur = await Send(DesktopCyclePolicy.Verify, new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true });
+        cur = await Send(DesktopCyclePolicy.Sync, new StepReceipt { Status = ReceiptStatus.Succeeded, Changed = false });
+        cur = await Send(DesktopCyclePolicy.Review, new StepReceipt { Status = ReceiptStatus.Succeeded, ReviewApproved = true });
+        cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopCyclePolicy.Accept);
+
+        var w2Res = await Send(DesktopCyclePolicy.Accept, new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" });
+        var w2 = w2Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w2.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
+        w2.Options.Should().OnlyContain(o => !o.Orchestrator,
+            "a succeeded accept receipt with unmet criteria must not restore accept's automatic retry");
+    }
+
+    [Test]
+    public async Task Requirements_rejected_succeeded_receipt_missing_verdict_does_not_restore_auto_retry()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler());
+
+        var cur = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-r15-req", Caller = Caller, WorkflowId = DesktopRequirementsPolicy.WorkflowId,
+            Issue = new IssueContext { Title = "RequirementsRejectedSuccess" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r15-req"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        var instanceId = cur.ElsaInstanceId;
+        cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopRequirementsPolicy.Assess);
+        uint seq = 0;
+
+        // 1. Reading stage assess spends its automatic account_limit retry.
+        var w1Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r15-req", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = DesktopRequirementsPolicy.Assess,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var w1 = w1Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w1.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue();
+        cur = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r15-req", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = w1Res.BookmarkToken, WaitId = w1.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.Auto, Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        // 2. assess reports succeeded WITHOUT verdict -> verdict_missing retries assess.
+        cur = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r15-req", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = DesktopRequirementsPolicy.Assess,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopRequirementsPolicy.Assess);
+
+        // 3. Next account_limit MUST be person-only.
+        var w2Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r15-req", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = DesktopRequirementsPolicy.Assess,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var w2 = w2Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w2.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
+        w2.Options.Should().OnlyContain(o => !o.Orchestrator,
+            "a succeeded assess receipt rejected as verdict_missing must not restore assess's automatic retry");
+    }
+
+    [Test]
+    public async Task Triage_rejected_succeeded_receipt_missing_clarity_does_not_restore_auto_retry_while_accepted_draft_does()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler());
+
+        var cur = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-r15-tri", Caller = Caller, WorkflowId = DesktopTriagePolicy.WorkflowId,
+            Issue = new IssueContext { Title = "TriageRejectedSuccess" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r15-tri"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        var instanceId = cur.ElsaInstanceId;
+        uint seq = 0;
+
+        async Task<InternalCellDirectiveResponse> Send(string stage, StepReceipt receipt)
+        {
+            var res = await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-r15-tri", Caller = Caller, ElsaInstanceId = instanceId,
+                BookmarkToken = cur.BookmarkToken, StepSeq = ++seq, StageId = stage,
+                Receipt = receipt, Capabilities = RetryCaps,
+            }, default));
+            res.Ok.Should().BeTrue($"triage stage '{stage}' failed: {res.StatusCode} {res.Error}");
+            return res.Value!;
+        }
+
+        // Advance triage.mark -> context.gather -> ambiguity.score.
+        cur = await Send(DesktopTriagePolicy.Mark, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        cur = await Send(DesktopTriagePolicy.Context, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopTriagePolicy.Score);
+
+        // 1. Reading stage ambiguity.score spends its automatic account_limit retry.
+        var w1Res = await Send(DesktopTriagePolicy.Score, new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" });
+        var w1 = w1Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w1.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue();
+        cur = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r15-tri", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = w1Res.BookmarkToken, WaitId = w1.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.Auto, Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        // 2. ambiguity.score reports succeeded WITHOUT triage.clarity -> rejected, stays on ambiguity.score.
+        cur = await Send(DesktopTriagePolicy.Score, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopTriagePolicy.Score);
+
+        // 3. Next account_limit MUST be person-only.
+        var w2Res = await Send(DesktopTriagePolicy.Score, new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" });
+        var w2 = w2Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w2.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
+        w2.Options.Should().OnlyContain(o => !o.Orchestrator,
+            "a succeeded score receipt rejected for missing clarity must not restore its automatic retry");
+
+        // 4. Person retries, advance cleanly to decision.draft, spend draft's auto retry, accept draft,
+        //    have panel reject back to draft -> draft HAS its automatic retry restored!
+        cur = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r15-tri", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = w2Res.BookmarkToken, WaitId = w2.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.User, Capabilities = RetryCaps,
+        }, default))).Value!;
+        cur = await Send(DesktopTriagePolicy.Score, new StepReceipt { Status = ReceiptStatus.Succeeded, Triage = new TriageReceipt { Clarity = "clear" } });
+        cur = await Send(DesktopTriagePolicy.Criteria, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopTriagePolicy.Draft);
+
+        var dw1Res = await Send(DesktopTriagePolicy.Draft, new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" });
+        var dw1 = dw1Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        dw1.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue();
+        cur = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r15-tri", Caller = Caller, ElsaInstanceId = instanceId,
+            BookmarkToken = dw1Res.BookmarkToken, WaitId = dw1.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.Auto, Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        // Accepted decision.draft moves to the review panel; all seats reject -> back to decision.draft.
+        cur = await Send(DesktopTriagePolicy.Draft, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Triage = new TriageReceipt { Kind = "backend-bug", Priority = "p2", Automation = "auto" },
+        });
+        while (cur.Decision is InternalCellDecision.Execute exec && exec.Step.StageId.StartsWith("decision.review.", StringComparison.Ordinal))
+            cur = await Send(exec.Step.StageId, new StepReceipt { Status = ReceiptStatus.Succeeded, ReviewApproved = false });
+        cur.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopTriagePolicy.Draft);
+
+        var dw2Res = await Send(DesktopTriagePolicy.Draft, new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" });
+        dw2Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>()
+            .Which.Wait.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue(
+                "a truly accepted decision.draft receipt must restore draft's automatic retry on the next round");
+    }
 }
