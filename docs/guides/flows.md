@@ -33,7 +33,8 @@ A step is an action, a check, a gate, a call of another flow, or an end. If you 
   agent's one step. Only tools given through Tamma are steps.
 - **Never merge steps to make a map look smaller.** Move them into a sub-flow (below).
 - **Two gates for different reasons are the same gate with another parameter**, not two kinds of gate.
-- Steps are real Elsa activities and routes are real connections. Nothing important hides in a script, a prompt or one large activity.
+- Each step is its own activity in the flow's file, of a general kind such as "check" or "wait". It doesn't need its own class in the code. Routes are real connections.
+  Nothing important hides in a script, a prompt or one large activity.
 - The order is in the connections. Don't rely on the order of the list.
 
 ### What each step needs
@@ -51,19 +52,25 @@ A step is an action, a check, a gate, a call of another flow, or an end. If you 
 
 The server gets ids, codes, counts, hashes, order and times. It never gets what a person or an AI wrote.
 
+A called flow gets only four kinds of value: an **id** in a fixed format, a **code** from the flow's own list, a **count**, or a **hash**.
+
 ### Entry, end and routes
 
 - One start. If a run can continue later, the start decides where, and there is a route to each place.
 - Every end says how it ended: done, stopped by the person, or could not go on.
 - Every outcome leads somewhere. A route label says what happened ("needs changes"), not what it is called in the code.
-- A loop has a budget. When it is used up, the orchestrator decides if it may, otherwise the person. The run is not just ended.
+- A loop that runs by itself has a budget. When it is used up, the orchestrator decides if it may, otherwise the person. The run is not just ended.
+  A loop in which a person asks for changes each time has no limit.
+- One step is open at a time in a run. Work at the same time is several called flows, not parallel branches.
+- A flow's step limit must cover its longest normal path, loops included: each step done on the computer is one trip to the server.
 
 ### Failures
 
 No failure goes straight to the end.
 
-1. A temporary error: wait and try again, 10 s, 30 s, 1, 3 and 5 minutes.
-2. An account that is used up: take the next one at once.
+1. A temporary error: wait and try again, 10 s, 30 s, 1, 3 and 5 minutes. After 20 minutes in all (the default), go to point 5.
+2. An account that is used up: Desktop takes the next one at once. The flow hears of it only when none is left, and then asks.
+   All accounts busy is not a failure: the run waits for a free one.
 3. A missing tool: call the flow for missing tools.
 4. A step that changes something: check first whether it already happened, then repeat it.
 5. Still failing: the orchestrator, then the person. The person can continue or stop.
@@ -72,10 +79,15 @@ Use the shared recovery flow. Don't build your own.
 
 ### Waiting and continuing
 
-- Waiting for a person has no time limit.
-- After a crash or restart the run goes on at the same step. A finished step is not repeated.
+- Waiting for a person has no time limit. Write "no limit" in the file; don't rely on the default.
+- After a crash or restart the run goes on at the same step. A finished step is never repeated. The step that was open can run again,
+  which is why a step that changes something checks first.
 - Cancelling reaches the flow that is open, at any depth.
-- If the server can't continue a run, the app says it expired and offers to run it again. It never goes on locally without saying so.
+- When the run can't go on right away:
+  - **The run is gone on the server:** the app says it expired and offers to run it again.
+  - **The server can't be reached:** keep trying. The run isn't gone.
+  - **The run needs a newer server version:** it waits untouched and goes on after the upgrade.
+- It never goes on locally without saying so.
 
 ### Sub-flows
 
@@ -172,7 +184,7 @@ One step in full:
 | Description | Compares the note's hash with the one the person approved, so an edit made while waiting isn't published unseen. |
 | Done by | Tamma |
 | AI call | No |
-| Inputs | `approvedHash` (text): hash of the approved note |
+| Inputs | `approvedHash` (hash): the approved note |
 | Outputs | `unchanged` (yes or no) |
 | Outcomes | `unchanged` → Publish; `changed` → Show the note to the person |
 | Stays on the computer | The note itself |
@@ -182,14 +194,15 @@ One step in full:
 **The file**
 - [ ] Every step does one thing and has all fields from the table above.
 - [ ] Every outcome has a route; every step can be reached; every path comes to an end.
-- [ ] No failure goes straight to the end. Every loop has a budget.
+- [ ] No failure goes straight to the end. Every loop that runs by itself has a budget.
 - [ ] No circle between flows; the depth fits the engine.
 - [ ] No text of a person or an AI in anything the server stores.
 
 **The engine**
 - [ ] Ran in the flow runner to its normal end, and through every other end.
-- [ ] Killed and restarted in every sub-flow: goes on at the right step and repeats nothing.
-- [ ] Answered, cancelled and continued inside a nested flow.
+- [ ] Passed the kill tests in CI in every sub-flow: goes on at the right step and repeats no finished step. The flow runner keeps everything in
+      memory, so it can't show this.
+- [ ] Answered, cancelled and continued inside a nested flow, in the same tests.
 - [ ] Reviewed by a model that didn't write it.
 
 **The page**
@@ -200,3 +213,20 @@ One step in full:
 - [ ] Looked at on desktop and phone, dark and light.
 
 Something the rules don't cover: if people using the app would notice it, ask the owner. Otherwise decide, and list it in the pull request.
+
+## 5. What the engine can't do yet
+
+This guide describes the target. State on 26 December 2026; whoever closes a gap removes its row.
+
+| Topic | Today | Target |
+|---|---|---|
+| Each step its own activity | Catalog flows keep their steps in one spec that a few general activities work through | One activity per step. Rebuilding such a flow means new files, not only a new page. |
+| Waiting without a limit | An approval without "no limit" ends after 1 hour; a run without news from the computer after 24 hours | No limit |
+| Retry pauses | In review | Built in, for steps that only read first |
+| Check before repeating a change | Draft | Every step that changes something |
+| A kill inside a nested flow | Not proven | Proven at every depth |
+| Depth | 3 levels | Enough for the deepest real path, checked before a flow is published |
+| Values for a called flow | Fixed text | The four kinds above |
+| "Expired, run it again" | Not built | In the app |
+
+Cancelling through all levels, fixed versions of sub-flows, and finishing on the version a run started with work today.
