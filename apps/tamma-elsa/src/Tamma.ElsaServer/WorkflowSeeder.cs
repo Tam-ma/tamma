@@ -25,17 +25,21 @@ public sealed class WorkflowSeedReadiness
 {
     private volatile bool _ready;
     private volatile bool _failed;
+    private volatile string? _failureReason;
     public bool IsReady => _ready;
     public bool HasFailed => _failed;
+    public string? FailureReason => _failureReason;
     public void MarkReady()
     {
         _failed = false;
+        _failureReason = null;
         _ready = true;
     }
-    public void MarkFailed()
+    public void MarkFailed(string? reason = null)
     {
         _ready = false;
         _failed = true;
+        _failureReason = reason;
     }
 }
 
@@ -64,6 +68,7 @@ public class WorkflowSeeder : BackgroundService
     private readonly IDistributedLockProvider? _distributedLocks;
     private readonly BrainFlowStoreReader? _flowStore;
     private readonly TimeProvider _time;
+    private readonly IRunClaimFence? _claimFence;
 
     public WorkflowSeeder(
         IServiceScopeFactory scopeFactory,
@@ -73,10 +78,12 @@ public class WorkflowSeeder : BackgroundService
         WorkflowSeedReadiness? readiness = null,
         IDistributedLockProvider? distributedLocks = null,
         BrainFlowStoreReader? flowStore = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        IRunClaimFence? claimFence = null)
     {
         _flowStore = flowStore;
         _time = time ?? TimeProvider.System;
+        _claimFence = claimFence;
         _scopeFactory = scopeFactory;
         _config = config;
         _logger = logger;
@@ -269,6 +276,13 @@ public class WorkflowSeeder : BackgroundService
             {
                 return;
             }
+            catch (Npgsql.PostgresException ex) when (ex.SqlState == "42501" && _claimFence is { IsReady: false })
+            {
+                _logger.LogError(ex,
+                    "Brain cell claim-fence schema initialization failed in schema \"Elsa\" (permission denied, SQLSTATE 42501); cell will remain unhealthy (503) so rollout stops");
+                _readiness?.MarkFailed("claim_fence_failed");
+                return;
+            }
             catch (Exception ex) when (attempt < maxAttempts)
             {
                 _logger.LogWarning(ex,
@@ -278,8 +292,11 @@ public class WorkflowSeeder : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Workflow seeding failed after {Max} attempts; cell will remain not-ready (503)", maxAttempts);
-                _readiness?.MarkFailed();
+                var reason = _claimFence is { IsReady: false } ? (_claimFence.FailureReason ?? "claim_fence_failed") : null;
+                _logger.LogError(ex,
+                    "Workflow seeding failed after {Max} attempts (reason={Reason}); cell will remain not-ready (503)",
+                    maxAttempts, reason ?? "seeding_failed");
+                _readiness?.MarkFailed(reason);
                 return;
             }
         }
@@ -288,6 +305,9 @@ public class WorkflowSeeder : BackgroundService
     /// <summary>Seeds the cell's first flow set, and the JSON workflows on hosts other than Desktop cells.</summary>
     public async Task SeedAllAsync(bool force = false, CancellationToken ct = default)
     {
+        if (_claimFence is not null)
+            await _claimFence.EnsureSchemaAsync(ct).ConfigureAwait(false);
+
         if (_flowStore is not null)
             await SeedFirstFlowSetAsync(ct).ConfigureAwait(false);
 

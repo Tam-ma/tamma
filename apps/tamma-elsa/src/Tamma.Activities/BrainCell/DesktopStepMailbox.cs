@@ -35,6 +35,13 @@ public static class DesktopStepMailbox
     /// <summary>Workflow-instance property holding the monotonic sequence for stream-only events (e.g. wait/skip/bound).</summary>
     public const string StreamSeqProperty = "Tamma:BrainCell:StreamSeq";
 
+    /// <summary>
+    /// Persisted JSON array of <see cref="PendingBrainEvent"/> records emitted by activities in
+    /// this run and not yet confirmed by the remote event store. Saved atomically with
+    /// <see cref="WorkflowState"/> and flushed AFTER state commit.
+    /// </summary>
+    public const string PendingEventsProperty = "Tamma:BrainCell:PendingEvents";
+
     /// <summary>An event list that could not be read, exactly as it was stored. A second one gets <c>:2</c>, and so on.</summary>
     public const string UnreadableEventsProperty = "Tamma:BrainCell:EventsUnreadable";
 
@@ -649,6 +656,14 @@ public static class DesktopEventLedger
 
     private static void AddToEventStream(ActivityExecutionContext context, TammaEvent tammaEvent)
     {
+        if (EventPersistenceMiddleware.DeferBrainCellEventDrain.Value)
+        {
+            if (context.GetService<ICellCapabilityPolicy>() is { AllowsRemoteEventDrain: false })
+                return;
+            AppendPendingEvent(context.WorkflowExecutionContext.Properties, PendingBrainEvent.From(tammaEvent));
+            return;
+        }
+
         var transient = context.WorkflowExecutionContext.TransientProperties;
         if (!transient.TryGetValue(EventDrain.EventsKey, out var existing) || existing is not List<TammaEvent> events)
         {
@@ -656,6 +671,69 @@ public static class DesktopEventLedger
             transient[EventDrain.EventsKey] = events;
         }
         events.Add(tammaEvent);
+    }
+
+    /// <summary>
+    /// Records an activity-built <see cref="TammaEvent"/> into the persisted post-save outbox
+    /// when running under deferred brain-cell event draining, or falls back to
+    /// <see cref="TammaEventEmitter.Emit"/> for standalone runner execution.
+    /// </summary>
+    public static void EmitOrDefer(ActivityExecutionContext context, TammaEvent tammaEvent)
+    {
+        if (EventPersistenceMiddleware.DeferBrainCellEventDrain.Value)
+        {
+            if (context.GetService<ICellCapabilityPolicy>() is { AllowsRemoteEventDrain: false })
+                return;
+            tammaEvent.ActivityId ??= context.Activity.Id;
+            tammaEvent.ActivityName ??= context.Activity.Name ?? context.Activity.Type;
+            tammaEvent.WorkflowInstanceId ??= context.WorkflowExecutionContext.Id;
+            AppendPendingEvent(context.WorkflowExecutionContext.Properties, PendingBrainEvent.From(tammaEvent));
+            return;
+        }
+
+        TammaEventEmitter.Emit(context, context.Activity, null, tammaEvent);
+    }
+
+    public static void AppendPendingEvent(IDictionary<string, object> props, PendingBrainEvent ev)
+    {
+        var list = ReadPendingEvents(props);
+        if (list.Any(e => e.Id == ev.Id)) return;
+        if (list.Count >= DesktopStepMailbox.MaxEventsPerRun)
+            list.RemoveAt(0);
+        list.Add(ev);
+        props[DesktopStepMailbox.PendingEventsProperty] = JsonSerializer.Serialize(list, WireJson);
+    }
+
+    public static List<PendingBrainEvent> ReadPendingEvents(IDictionary<string, object> props)
+    {
+        if (!props.TryGetValue(DesktopStepMailbox.PendingEventsProperty, out var raw))
+            return new List<PendingBrainEvent>();
+        var json = DesktopStepMailbox.ExtractString(raw);
+        if (string.IsNullOrWhiteSpace(json))
+            return new List<PendingBrainEvent>();
+        try
+        {
+            return JsonSerializer.Deserialize<List<PendingBrainEvent>>(json, WireJson) ?? new List<PendingBrainEvent>();
+        }
+        catch (JsonException)
+        {
+            return new List<PendingBrainEvent>();
+        }
+    }
+
+    public static bool RemovePendingEvents(IDictionary<string, object> props, IReadOnlySet<Guid> confirmedIds)
+    {
+        if (confirmedIds.Count == 0) return false;
+        var list = ReadPendingEvents(props);
+        var before = list.Count;
+        if (before == 0) return false;
+        list.RemoveAll(e => confirmedIds.Contains(e.Id));
+        if (list.Count == before) return false;
+        if (list.Count == 0)
+            props.Remove(DesktopStepMailbox.PendingEventsProperty);
+        else
+            props[DesktopStepMailbox.PendingEventsProperty] = JsonSerializer.Serialize(list, WireJson);
+        return true;
     }
 
     /// <summary>
@@ -726,4 +804,49 @@ public static class DesktopEventLedger
 
     private static ILogger? LoggerOf(ActivityExecutionContext context)
         => context.GetService<ILoggerFactory>()?.CreateLogger(typeof(DesktopEventLedger));
+}
+
+/// <summary>
+/// Persisted outbox entry for a brain-cell SaaS stream event. Saved inside
+/// <see cref="WorkflowState.Properties"/> atomically with the workflow transition, then flushed
+/// to the remote event store AFTER the state save commits so a pre-save crash never emits an
+/// uncommitted decision and a post-save crash resends the exact same saved id on recovery.
+/// </summary>
+public sealed class PendingBrainEvent
+{
+    [JsonPropertyName("id")] public Guid Id { get; init; }
+    [JsonPropertyName("event_type")] public string EventType { get; init; } = string.Empty;
+    [JsonPropertyName("status")] public string Status { get; init; } = "info";
+    [JsonPropertyName("timestamp_ms")] public long TimestampMs { get; init; }
+    [JsonPropertyName("activity_id")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ActivityId { get; init; }
+    [JsonPropertyName("activity_name")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ActivityName { get; init; }
+    [JsonPropertyName("workflow_instance_id")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? WorkflowInstanceId { get; init; }
+    [JsonPropertyName("data")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, object?>? Data { get; init; }
+    [JsonPropertyName("tags")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, object?>? Tags { get; init; }
+
+    public static PendingBrainEvent From(TammaEvent e) => new()
+    {
+        Id = e.Id,
+        EventType = e.EventType,
+        Status = e.Status,
+        TimestampMs = new DateTimeOffset(DateTime.SpecifyKind(e.Timestamp, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
+        ActivityId = e.ActivityId,
+        ActivityName = e.ActivityName,
+        WorkflowInstanceId = e.WorkflowInstanceId,
+        Data = e.Data is { Count: > 0 } ? new Dictionary<string, object?>(e.Data) : null,
+        Tags = e.Tags is { Count: > 0 } ? new Dictionary<string, object?>(e.Tags) : null,
+    };
+
+    public TammaEvent ToTammaEvent() => new()
+    {
+        Id = Id,
+        EventType = EventType,
+        Status = Status,
+        Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(TimestampMs).UtcDateTime,
+        ActivityId = ActivityId,
+        ActivityName = ActivityName,
+        WorkflowInstanceId = WorkflowInstanceId,
+        Data = Data is { Count: > 0 } ? new Dictionary<string, object?>(Data) : new Dictionary<string, object?>(),
+        Tags = Tags is { Count: > 0 } ? new Dictionary<string, object?>(Tags) : null,
+    };
 }

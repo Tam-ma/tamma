@@ -341,6 +341,19 @@ public sealed class DesktopCellRetentionService(
             logger.LogInformation(
                 "Desktop run retention deleted {Count} workflow instance(s); {Busy} expired run(s) were busy and {Failed} failed, left for the next sweep.",
                 deleted, busy, failed);
+
+        try
+        {
+            await using var pruneScope = scopeFactory.CreateAsyncScope();
+            if (pruneScope.ServiceProvider.GetService<IRunClaimFence>() is { } claimFence)
+                await claimFence.PruneExpiredTombstonesAsync(
+                    time.GetUtcNow() - PostgresRunClaimFence.DefaultTombstoneRetention, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Desktop run retention could not prune expired claim tombstones ({ErrorType}).", ex.GetType().Name);
+        }
+
         return deleted;
     }
 
@@ -453,8 +466,9 @@ public sealed class DesktopCellRetentionService(
     }
 
     /// <summary>
-    /// Deletes one run under its instance locks. Returns the number of instances deleted (0 when
-    /// the run is no longer expired or already gone), or <c>null</c> when a lock was busy.
+    /// Deletes one run under its instance locks and durable claims. Returns the number of instances
+    /// deleted (0 when the run is no longer expired or already gone), or <c>null</c> when a lock
+    /// was busy or lost. Claim rows stay behind as tombstones until pruned after the tombstone window.
     /// </summary>
     private async Task<long?> DeleteRunAsync(string rootId, RetentionCutoffs cutoffs, CancellationToken ct)
     {
@@ -463,19 +477,30 @@ public sealed class DesktopCellRetentionService(
         var store = sp.GetRequiredService<IWorkflowInstanceStore>();
         var distributed = sp.GetService<IDistributedLockProvider>();
         var local = sp.GetService<BrainCellInstanceLocks>();
+        var claimFence = sp.GetService<IRunClaimFence>();
 
-        var held = new Stack<IAsyncDisposable>();
+        var held = new Stack<ClaimedLockHandle>();
+        var effectiveCt = ct;
         try
         {
             // Root first, then everything below it in id order.
-            held.Push(await AcquireAsync(distributed, local, rootId, ct).ConfigureAwait(false));
-            var run = await LoadRunsAsync(store, new[] { rootId }, ct).ConfigureAwait(false);
+            var rootHandle = await AcquireAsync(distributed, local, rootId, effectiveCt, claimFence: claimFence)
+                .ConfigureAwait(false);
+            held.Push(rootHandle);
+            effectiveCt = rootHandle.Token;
+
+            var run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
             var locked = run.Select(i => i.Id).Append(rootId).ToHashSet(StringComparer.Ordinal);
             foreach (var childId in locked.Where(id => id != rootId).Order(StringComparer.Ordinal))
-                held.Push(await AcquireAsync(distributed, local, childId, ct).ConfigureAwait(false));
+            {
+                var childHandle = await AcquireAsync(distributed, local, childId, effectiveCt, claimFence: claimFence)
+                    .ConfigureAwait(false);
+                held.Push(childHandle);
+                effectiveCt = childHandle.Token;
+            }
 
-            // Re-read under every lock: nothing in the run can change now.
-            run = await LoadRunsAsync(store, new[] { rootId }, ct).ConfigureAwait(false);
+            // Re-read under every lock and durable claim: nothing in the run can change now.
+            run = await LoadRunsAsync(store, new[] { rootId }, effectiveCt).ConfigureAwait(false);
             // A child started a child of its own before its lock was ours: the next sweep takes the run.
             if (run.Any(i => !locked.Contains(i.Id))) return null;
             if (!DesktopRunRetention.IsExpired(run, cutoffs)) return 0;
@@ -483,9 +508,18 @@ public sealed class DesktopCellRetentionService(
             if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
-            return await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, ct).ConfigureAwait(false);
+            return await manager.BulkDeleteAsync(
+                new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, effectiveCt).ConfigureAwait(false);
         }
         catch (TimeoutException)
+        {
+            return null;
+        }
+        catch (RunClaimLostException)
+        {
+            return null;
+        }
+        catch (OperationCanceledException) when (effectiveCt.IsCancellationRequested && !ct.IsCancellationRequested)
         {
             return null;
         }
@@ -496,28 +530,90 @@ public sealed class DesktopCellRetentionService(
         }
     }
 
-    /// <summary>The bridge's per-instance lock, waiting at most <see cref="LockTimeout"/>.</summary>
-    internal static async Task<IAsyncDisposable> AcquireAsync(
+    internal sealed class ClaimedLockHandle(
+        IAsyncDisposable lockHandle,
+        IDisposable? claimScope,
+        CancellationTokenSource? linkedCts,
+        CancellationToken token) : IAsyncDisposable
+    {
+        public CancellationToken Token { get; } = token;
+
+        public async ValueTask DisposeAsync()
+        {
+            claimScope?.Dispose();
+            linkedCts?.Dispose();
+            await lockHandle.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// The bridge's per-instance lock paired with a durable claim generation and lock-loss
+    /// cancellation token, waiting at most <see cref="LockTimeout"/>. Does not create claim rows
+    /// for unknown instance ids.
+    /// </summary>
+    internal static async Task<ClaimedLockHandle> AcquireAsync(
         IDistributedLockProvider? distributed, BrainCellInstanceLocks? local, string instanceId, CancellationToken ct,
-        TimeSpan? lockTimeout = null)
+        TimeSpan? lockTimeout = null, IRunClaimFence? claimFence = null)
     {
         var wait = lockTimeout ?? LockTimeout;
         var key = WorkflowInstanceLock.KeyForInstance(instanceId);
+        IAsyncDisposable lockHandle;
+        var handleLost = CancellationToken.None;
         if (distributed is not null)
-            return await distributed.AcquireLockAsync(key, wait, ct).ConfigureAwait(false);
-        if (local is null)
-            return NoLock.Instance;
+        {
+            var distHandle = await distributed.AcquireLockAsync(key, wait, ct).ConfigureAwait(false);
+            lockHandle = distHandle;
+            handleLost = distHandle.HandleLostToken;
+        }
+        else if (local is null)
+        {
+            lockHandle = NoLock.Instance;
+        }
+        else
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(wait);
+            try
+            {
+                var handle = await local.AcquireAsync(key, timeout.Token).ConfigureAwait(false);
+                lockHandle = new LocalLock(handle);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Timed out waiting for {key}.");
+            }
+        }
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(wait);
+        CancellationTokenSource? linkedCts = null;
+        IDisposable? claimScope = null;
         try
         {
-            var handle = await local.AcquireAsync(key, timeout.Token).ConfigureAwait(false);
-            return new LocalLock(handle);
+            var effectiveCt = ct;
+            if (handleLost.CanBeCanceled)
+            {
+                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, handleLost);
+                effectiveCt = linkedCts.Token;
+            }
+
+            if (claimFence is not null)
+            {
+                var acq = await claimFence.AcquireAsync(instanceId, createIfMissing: false, effectiveCt)
+                    .ConfigureAwait(false);
+                if (acq is not null)
+                {
+                    claimScope = WorkflowRunClaimContext.Push(new RunClaimLease(
+                        instanceId, acq.Generation, effectiveCt, claimFence, acq.PreviousClaimedBookmarkId));
+                }
+            }
+
+            return new ClaimedLockHandle(lockHandle, claimScope, linkedCts, effectiveCt);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch
         {
-            throw new TimeoutException($"Timed out waiting for {key}.");
+            claimScope?.Dispose();
+            linkedCts?.Dispose();
+            await lockHandle.DisposeAsync().ConfigureAwait(false);
+            throw;
         }
     }
 

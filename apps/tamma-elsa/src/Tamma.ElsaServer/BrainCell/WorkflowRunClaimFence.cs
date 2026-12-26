@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Data;
 using System.Data.Common;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -31,23 +32,38 @@ public sealed class RunClaimLostException : Exception
     }
 }
 
+/// <summary>Result of acquiring a durable claim generation for an instance.</summary>
+/// <param name="Generation">The new monotonic generation owned by this caller.</param>
+/// <param name="PreviousClaimedBookmarkId">
+/// The bookmark id last recorded by a fenced (new) cell before this take-over, or <c>null</c>
+/// when no fenced cell has recorded a bookmark claim on this instance.
+/// </param>
+public sealed record RunClaimAcquisition(long Generation, string? PreviousClaimedBookmarkId);
+
 /// <summary>One active durable claim held by the current async execution flow.</summary>
 public sealed record RunClaimLease(
     string InstanceId,
     long Generation,
     CancellationToken LostToken,
-    IRunClaimFence Fence);
+    IRunClaimFence Fence,
+    string? PreviousClaimedBookmarkId = null);
 
 /// <summary>
 /// Durable monotonic per-instance claim fence. Every lock acquisition for
-/// <c>workflow-instance:{id}</c> increments the instance's generation; every subsequent
-/// state/bookmark/child/event write checks that generation so an older owner whose lock
-/// dropped cannot overwrite or duplicate work after a new owner took over.
+/// <c>workflow-instance:{id}</c> increments an existing instance's generation (without creating
+/// rows for unknown ids); every subsequent state/bookmark/child/delete/event operation checks
+/// that generation so an older owner whose lock dropped cannot overwrite, resurrect, or
+/// duplicate work after a new owner took over.
 /// </summary>
 public interface IRunClaimFence
 {
-    Task<long> AcquireAsync(string instanceId, CancellationToken ct);
+    bool IsReady { get; }
+    string? FailureReason { get; }
+    Task EnsureSchemaAsync(CancellationToken ct = default);
+    Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct);
+    Task RecordBookmarkClaimAsync(string instanceId, long generation, string bookmarkId, CancellationToken ct);
     Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct);
+    Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct);
 }
 
 /// <summary>Ambient stack of active <see cref="RunClaimLease"/>s on the current async flow.</summary>
@@ -57,6 +73,15 @@ public static class WorkflowRunClaimContext
 
     public static IReadOnlyList<RunClaimLease> CurrentLeases
         => Leases.Value is { IsEmpty: false } stack ? stack.ToArray() : Array.Empty<RunClaimLease>();
+
+    public static RunClaimLease? CurrentLeaseFor(string instanceId)
+    {
+        if (Leases.Value is not { IsEmpty: false } stack) return null;
+        foreach (var lease in stack)
+            if (string.Equals(lease.InstanceId, instanceId, StringComparison.Ordinal))
+                return lease;
+        return null;
+    }
 
     public static bool IsAnyLeaseLost
     {
@@ -127,25 +152,98 @@ public static class WorkflowRunClaimContext
 /// <summary>In-memory claim fence for single-process unit tests without PostgreSQL.</summary>
 public sealed class InMemoryRunClaimFence : IRunClaimFence
 {
-    private readonly ConcurrentDictionary<string, long> _generations = new(StringComparer.Ordinal);
+    private sealed record Entry(long Generation, string? ClaimedBookmarkId, DateTimeOffset UpdatedAt);
 
-    public Task<long> AcquireAsync(string instanceId, CancellationToken ct)
+    private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private readonly TimeProvider _time;
+    private readonly Func<string, CancellationToken, Task<bool>>? _instanceExists;
+
+    public InMemoryRunClaimFence(
+        TimeProvider? time = null,
+        Func<string, CancellationToken, Task<bool>>? instanceExists = null)
+    {
+        _time = time ?? TimeProvider.System;
+        _instanceExists = instanceExists;
+    }
+
+    public bool IsReady => true;
+    public string? FailureReason => null;
+    public int Count => _entries.Count;
+    public bool Contains(string instanceId) => _entries.ContainsKey(instanceId);
+
+    public Task EnsureSchemaAsync(CancellationToken ct = default) => Task.CompletedTask;
+
+    public async Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var gen = _generations.AddOrUpdate(instanceId, 1, (_, current) => current + 1);
-        return Task.FromResult(gen);
+        if (!createIfMissing && !_entries.ContainsKey(instanceId) && _instanceExists is not null)
+        {
+            if (!await _instanceExists(instanceId, ct).ConfigureAwait(false))
+                return null;
+        }
+
+        string? prevBookmark = null;
+        var now = _time.GetUtcNow();
+        var updated = _entries.AddOrUpdate(
+            instanceId,
+            _ =>
+            {
+                prevBookmark = null;
+                return new Entry(1, null, now);
+            },
+            (_, current) =>
+            {
+                prevBookmark = current.ClaimedBookmarkId;
+                return current with { Generation = current.Generation + 1, UpdatedAt = now };
+            });
+        return new RunClaimAcquisition(updated.Generation, prevBookmark);
+    }
+
+    public Task RecordBookmarkClaimAsync(string instanceId, long generation, string bookmarkId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var now = _time.GetUtcNow();
+        while (true)
+        {
+            if (!_entries.TryGetValue(instanceId, out var current) || current.Generation != generation)
+                throw new RunClaimLostException(instanceId, generation, current?.Generation);
+            var next = current with { ClaimedBookmarkId = bookmarkId, UpdatedAt = now };
+            if (_entries.TryUpdate(instanceId, next, current))
+                return Task.CompletedTask;
+        }
     }
 
     public Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct)
-        => Task.FromResult(_generations.TryGetValue(instanceId, out var current) && current == generation);
+        => Task.FromResult(_entries.TryGetValue(instanceId, out var current) && current.Generation == generation);
+
+    public async Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct)
+    {
+        var pruned = 0;
+        foreach (var (id, entry) in _entries.ToArray())
+        {
+            if (entry.UpdatedAt >= olderThan) continue;
+            if (_instanceExists is not null && await _instanceExists(id, ct).ConfigureAwait(false)) continue;
+            if (_entries.TryRemove(new KeyValuePair<string, Entry>(id, entry)))
+                pruned++;
+        }
+        return pruned;
+    }
 }
 
 /// <summary>
-/// PostgreSQL durable claim fence stored in <c>public.tamma_brain_run_claims</c> (outside
-/// Elsa's <c>"Elsa"</c> schema so Elsa migrations never touch it and older cells ignore it).
+/// PostgreSQL durable claim fence stored in <c>"Elsa"."tamma_brain_run_claims"</c> — the same
+/// schema and connection role used by Elsa's own EF Core migrations (<c>ConnectionStrings:DefaultConnection</c>),
+/// so no privilege on <c>public</c> is ever needed. Elsa's migrations only manage Elsa's own
+/// PascalCase tables tracked in <c>"Elsa"."__EFMigrationsHistory"</c> and ignore extra tables;
+/// rolling back to an older cell image leaves this table untouched and harmless.
+///
+/// <para>Schema creation runs once at startup under a cross-cell PostgreSQL advisory lock
+/// (<see cref="SchemaLockName"/>) after first checking <c>information_schema.tables</c> (so an
+/// already-created table requires no <c>CREATE</c> privilege at all). If schema initialization
+/// fails, <see cref="IsReady"/> stays <c>false</c> and health checks stay 503.</para>
 ///
 /// <para>Every EF Core save/delete runs <c>SELECT instance_id, generation FROM
-/// public.tamma_brain_run_claims WHERE instance_id = ANY(@ids) ORDER BY instance_id FOR UPDATE</c>
+/// "Elsa"."tamma_brain_run_claims" WHERE instance_id = ANY(@ids) ORDER BY instance_id FOR UPDATE</c>
 /// inside the exact same PostgreSQL transaction: if another cell bumped the generation first,
 /// the write aborts with <see cref="RunClaimLostException"/>; if this write entered its
 /// transaction first, a competing cell's generation bump blocks on the row lock until this
@@ -153,47 +251,120 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
 /// </summary>
 public sealed class PostgresRunClaimFence : IRunClaimFence
 {
-    private const string CreateTableSql = """
-        CREATE TABLE IF NOT EXISTS public.tamma_brain_run_claims (
-            instance_id TEXT PRIMARY KEY,
-            generation  BIGINT NOT NULL DEFAULT 1,
-            updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        );
-        """;
+    public const string DefaultSchema = "Elsa";
+    public const string TableName = "tamma_brain_run_claims";
+    public const string SchemaLockName = "tamma:brain-cell:claim-schema";
 
-    private const string AcquireSql = """
-        INSERT INTO public.tamma_brain_run_claims (instance_id, generation, updated_at)
-        VALUES (@id, 1, NOW())
-        ON CONFLICT (instance_id) DO UPDATE
-        SET generation = public.tamma_brain_run_claims.generation + 1,
-            updated_at = NOW()
-        RETURNING generation;
-        """;
+    /// <summary>
+    /// Minimum age of a tombstone row (whose workflow instance is gone from
+    /// <c>"Elsa"."WorkflowInstances"</c>) before sweeps may prune it. Well beyond any possible
+    /// in-flight request or lock timeout so no late writer can ever resurrect an erased run.
+    /// </summary>
+    public static readonly TimeSpan DefaultTombstoneRetention = TimeSpan.FromHours(1);
 
-    private const string CheckSql = """
-        SELECT generation
-        FROM public.tamma_brain_run_claims
-        WHERE instance_id = @id;
-        """;
-
-    private const string LockCheckSql = """
-        SELECT instance_id, generation
-        FROM public.tamma_brain_run_claims
-        WHERE instance_id = ANY(@ids)
-        ORDER BY instance_id
-        FOR UPDATE;
-        """;
+    private static readonly Regex SafeIdentifier = new("^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.Compiled);
 
     private readonly string _connectionString;
+    private readonly string _schema;
+    private readonly string _qualifiedTable;
+    private readonly string _instancesTable;
+    private readonly string _acquireExistingSql;
+    private readonly string _acquireCreateSql;
+    private readonly string _recordBookmarkClaimSql;
+    private readonly string _checkSql;
+    private readonly string _lockCheckSql;
+    private readonly string _pruneSql;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private volatile bool _initialized;
+    private volatile string? _failureReason;
 
-    public PostgresRunClaimFence(string connectionString)
+    public PostgresRunClaimFence(string connectionString, string schema = DefaultSchema)
     {
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new ArgumentException("Connection string is required.", nameof(connectionString));
+        if (string.IsNullOrWhiteSpace(schema) || !SafeIdentifier.IsMatch(schema))
+            throw new ArgumentException("Schema must be a valid SQL identifier.", nameof(schema));
+
         _connectionString = connectionString;
+        _schema = schema;
+        _qualifiedTable = $"\"{schema}\".\"{TableName}\"";
+        _instancesTable = $"\"{schema}\".\"WorkflowInstances\"";
+
+        // Never create a claim row for an unknown instance id: only upsert when the instance
+        // exists in Elsa's WorkflowInstances table or already has a tombstone row in claims.
+        _acquireExistingSql = $"""
+            WITH prev AS (
+                SELECT claimed_bookmark_id
+                FROM {_qualifiedTable}
+                WHERE instance_id = @id
+            ),
+            upserted AS (
+                INSERT INTO {_qualifiedTable} (instance_id, generation, updated_at)
+                SELECT @id, 1, NOW()
+                WHERE EXISTS (SELECT 1 FROM {_instancesTable} WHERE "Id" = @id)
+                   OR EXISTS (SELECT 1 FROM {_qualifiedTable} WHERE instance_id = @id)
+                ON CONFLICT (instance_id) DO UPDATE
+                SET generation = {_qualifiedTable}.generation + 1,
+                    updated_at = NOW()
+                RETURNING generation
+            )
+            SELECT upserted.generation, (SELECT claimed_bookmark_id FROM prev)
+            FROM upserted;
+            """;
+
+        // Used only when creating a brand-new cell-generated instance id (CreateAndRunInstanceAsync).
+        _acquireCreateSql = $"""
+            WITH prev AS (
+                SELECT claimed_bookmark_id
+                FROM {_qualifiedTable}
+                WHERE instance_id = @id
+            ),
+            upserted AS (
+                INSERT INTO {_qualifiedTable} (instance_id, generation, updated_at)
+                VALUES (@id, 1, NOW())
+                ON CONFLICT (instance_id) DO UPDATE
+                SET generation = {_qualifiedTable}.generation + 1,
+                    updated_at = NOW()
+                RETURNING generation
+            )
+            SELECT upserted.generation, (SELECT claimed_bookmark_id FROM prev)
+            FROM upserted;
+            """;
+
+        _recordBookmarkClaimSql = $"""
+            UPDATE {_qualifiedTable}
+            SET claimed_bookmark_id = @bm,
+                updated_at = NOW()
+            WHERE instance_id = @id
+              AND generation = @gen;
+            """;
+
+        _checkSql = $"""
+            SELECT generation
+            FROM {_qualifiedTable}
+            WHERE instance_id = @id;
+            """;
+
+        _lockCheckSql = $"""
+            SELECT instance_id, generation
+            FROM {_qualifiedTable}
+            WHERE instance_id = ANY(@ids)
+            ORDER BY instance_id
+            FOR UPDATE;
+            """;
+
+        _pruneSql = $"""
+            DELETE FROM {_qualifiedTable} c
+            WHERE c.updated_at < @cutoff
+              AND NOT EXISTS (
+                  SELECT 1 FROM {_instancesTable} w WHERE w."Id" = c.instance_id
+              );
+            """;
     }
+
+    public string Schema => _schema;
+    public bool IsReady => _initialized;
+    public string? FailureReason => _failureReason;
 
     public async Task EnsureSchemaAsync(CancellationToken ct = default)
     {
@@ -202,11 +373,90 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         try
         {
             if (_initialized) return;
+
             await using var conn = new NpgsqlConnection(_connectionString);
             await conn.OpenAsync(ct).ConfigureAwait(false);
-            await using var cmd = new NpgsqlCommand(CreateTableSql, conn);
-            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            _initialized = true;
+
+            // Check first without running DDL so a role with no CREATE privilege succeeds when
+            // the table is already present.
+            if (await TableReadyAsync(conn, ct).ConfigureAwait(false))
+            {
+                _failureReason = null;
+                _initialized = true;
+                return;
+            }
+
+            // Serialize schema creation across all cells booting together against the same DB.
+            var lockKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey($"{SchemaLockName}:{_schema}");
+            await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_lock(@k)", conn))
+            {
+                lockCmd.Parameters.AddWithValue("k", lockKey);
+                await lockCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
+            try
+            {
+                if (await TableReadyAsync(conn, ct).ConfigureAwait(false))
+                {
+                    _failureReason = null;
+                    _initialized = true;
+                    return;
+                }
+
+                var tableExists = await TableExistsAsync(conn, ct).ConfigureAwait(false);
+                if (!tableExists)
+                {
+                    // Avoid running CREATE SCHEMA when the schema already exists (a role with CREATE
+                    // on "Elsa" may not have CREATE on the database).
+                    if (!await SchemaExistsAsync(conn, ct).ConfigureAwait(false))
+                    {
+                        await using var createSchema = new NpgsqlCommand($"CREATE SCHEMA \"{_schema}\";", conn);
+                        await createSchema.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }
+
+                    await using var createTable = new NpgsqlCommand($"""
+                        CREATE TABLE {_qualifiedTable} (
+                            instance_id TEXT PRIMARY KEY,
+                            generation  BIGINT NOT NULL DEFAULT 1,
+                            claimed_bookmark_id TEXT NULL,
+                            updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        );
+                        CREATE INDEX idx_{TableName}_updated_at
+                            ON {_qualifiedTable} (updated_at);
+                        """, conn);
+                    await createTable.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await using var alterTable = new NpgsqlCommand(
+                        $"ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS claimed_bookmark_id TEXT NULL;", conn);
+                    await alterTable.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                _failureReason = null;
+                _initialized = true;
+            }
+            finally
+            {
+                try
+                {
+                    if (conn.State == ConnectionState.Open)
+                    {
+                        await using var unlockCmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", conn);
+                        unlockCmd.Parameters.AddWithValue("k", lockKey);
+                        await unlockCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+                catch
+                {
+                    // Closing the connection drops any remaining session advisory lock.
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _failureReason = "claim_fence_failed";
+            throw;
         }
         finally
         {
@@ -214,15 +464,66 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         }
     }
 
-    public async Task<long> AcquireAsync(string instanceId, CancellationToken ct)
+    private async Task<bool> SchemaExistsAsync(NpgsqlConnection conn, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = @schema);", conn);
+        cmd.Parameters.AddWithValue("schema", _schema);
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+    }
+
+    private async Task<bool> TableExistsAsync(NpgsqlConnection conn, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = @schema AND table_name = @table);", conn);
+        cmd.Parameters.AddWithValue("schema", _schema);
+        cmd.Parameters.AddWithValue("table", TableName);
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+    }
+
+    private async Task<bool> TableReadyAsync(NpgsqlConnection conn, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand("""
+            SELECT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = @schema
+                  AND table_name = @table
+                  AND column_name = 'claimed_bookmark_id'
+            );
+            """, conn);
+        cmd.Parameters.AddWithValue("schema", _schema);
+        cmd.Parameters.AddWithValue("table", TableName);
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+    }
+
+    public async Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
     {
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(AcquireSql, conn);
+        await using var cmd = new NpgsqlCommand(createIfMissing ? _acquireCreateSql : _acquireExistingSql, conn);
         cmd.Parameters.AddWithValue("id", instanceId);
-        var result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
-        return Convert.ToInt64(result);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            return null;
+        var gen = reader.GetInt64(0);
+        var prevBm = reader.IsDBNull(1) ? null : reader.GetString(1);
+        return new RunClaimAcquisition(gen, prevBm);
+    }
+
+    public async Task RecordBookmarkClaimAsync(string instanceId, long generation, string bookmarkId, CancellationToken ct)
+    {
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_recordBookmarkClaimSql, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        cmd.Parameters.AddWithValue("gen", generation);
+        cmd.Parameters.AddWithValue("bm", bookmarkId);
+        var affected = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        if (affected == 0)
+            throw new RunClaimLostException(instanceId, generation);
     }
 
     public async Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct)
@@ -230,10 +531,20 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(CheckSql, conn);
+        await using var cmd = new NpgsqlCommand(_checkSql, conn);
         cmd.Parameters.AddWithValue("id", instanceId);
         var result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
         return result is not null and not DBNull && Convert.ToInt64(result) == generation;
+    }
+
+    public async Task<int> PruneExpiredTombstonesAsync(DateTimeOffset olderThan, CancellationToken ct)
+    {
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_pruneSql, conn);
+        cmd.Parameters.AddWithValue("cutoff", olderThan.UtcDateTime);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     internal static async Task VerifyInTransactionAsync(
@@ -259,8 +570,17 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             return;
         }
 
+        var lockCheckSql = expected.Values.Select(l => l.Fence).OfType<PostgresRunClaimFence>().FirstOrDefault()?._lockCheckSql
+            ?? $"""
+                SELECT instance_id, generation
+                FROM "{DefaultSchema}"."{TableName}"
+                WHERE instance_id = ANY(@ids)
+                ORDER BY instance_id
+                FOR UPDATE;
+                """;
+
         var ids = expected.Keys.OrderBy(id => id, StringComparer.Ordinal).ToArray();
-        await using var cmd = new NpgsqlCommand(LockCheckSql, npgsqlConn, npgsqlTx);
+        await using var cmd = new NpgsqlCommand(lockCheckSql, npgsqlConn, npgsqlTx);
         cmd.Parameters.AddWithValue("ids", ids);
         var actual = new Dictionary<string, long>(StringComparer.Ordinal);
         await using (var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
@@ -286,7 +606,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 /// <summary>
 /// EF Core <see cref="SaveChangesInterceptor"/> attached to Elsa's management and runtime
 /// DbContexts: wraps every fenced <c>SaveChanges</c> in a PostgreSQL transaction and locks
-/// <c>public.tamma_brain_run_claims ... FOR UPDATE</c> inside that same transaction before
+/// <c>"Elsa"."tamma_brain_run_claims" ... FOR UPDATE</c> inside that same transaction before
 /// any row is written.
 /// </summary>
 public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesInterceptor
@@ -365,9 +685,10 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
 
 /// <summary>
 /// EF Core <see cref="DbCommandInterceptor"/> covering direct SQL mutations that bypass
-/// <c>SaveChanges</c> (specifically <c>ExecuteDeleteAsync</c> on <c>"Elsa"."Bookmarks"</c>
-/// and <c>ExecuteUpdateAsync</c> on <c>"Elsa"."WorkflowInstances"</c>): checks
-/// <c>public.tamma_brain_run_claims ... FOR UPDATE</c> inside the same PostgreSQL transaction.
+/// <c>SaveChanges</c> (specifically <c>ExecuteDeleteAsync</c> on <c>"Elsa"."Bookmarks"</c>,
+/// <c>"Elsa"."WorkflowInstances"</c>, and execution log tables, as well as
+/// <c>ExecuteUpdateAsync</c>): checks <c>"Elsa"."tamma_brain_run_claims" ... FOR UPDATE</c>
+/// inside the same PostgreSQL transaction.
 /// </summary>
 public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
 {
@@ -421,6 +742,6 @@ public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
               || span.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
               || span.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)))
             return false;
-        return !sql.Contains("tamma_brain_run_claims", StringComparison.OrdinalIgnoreCase);
+        return !sql.Contains(PostgresRunClaimFence.TableName, StringComparison.OrdinalIgnoreCase);
     }
 }

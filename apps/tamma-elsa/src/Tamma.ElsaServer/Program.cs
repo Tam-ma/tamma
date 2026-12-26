@@ -122,9 +122,11 @@ Medallion.Threading.IDistributedLockProvider distributedLockProvider =
     new Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider(connectionString, lockMaxPoolSize);
 builder.Services.AddSingleton(distributedLockProvider);
 
-// Durable monotonic per-instance claim fence (public.tamma_brain_run_claims, outside Elsa schema)
-// checked inside the exact EF Core save/delete transactions so a cell whose advisory lock dropped
-// cannot write stale state, bookmarks, child instances, or events after another cell took over.
+// Durable monotonic per-instance claim fence ("Elsa"."tamma_brain_run_claims" — same schema
+// and connection role Elsa migrations already use, created once at startup under a cross-cell
+// advisory lock before the cell reports healthy) checked inside the exact EF Core save/delete
+// transactions so a cell whose advisory lock dropped cannot write stale state, bookmarks,
+// child instances, or events after another cell took over.
 var runClaimFence = new Tamma.ElsaServer.BrainCell.PostgresRunClaimFence(connectionString);
 var runClaimSaveInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingSaveChangesInterceptor();
 var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingCommandInterceptor();
@@ -303,7 +305,9 @@ Tamma.ElsaServer.Scheduling.SingleFireSchedulerExtensions.AddSingleFireScheduler
                     lockTimeout,
                     sp.GetService<Elsa.Scheduling.IWorkflowScheduler>(),
                     logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime>>(),
-                    claimFence: sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>());
+                    claimFence: sp.GetService<Tamma.ElsaServer.BrainCell.IRunClaimFence>(),
+                    events: sp.GetService<Tamma.Activities.LlmCall.TammaApiClient>(),
+                    capabilities: sp.GetService<Tamma.Activities.BrainCell.ICellCapabilityPolicy>());
             },
             runtimeDescriptor.Lifetime));
     }
@@ -701,8 +705,14 @@ if (ScriptedProviderPosture.AssertAllowed(builder.Configuration))
 // RecordDiagnostics* and the tenant-lifecycle cleanup path. ProviderAllowlist is
 // KEPT — LlmCallWorkflow still filters the provider chain through it; no key.)
 
-// Health checks
-builder.Services.AddHealthChecks();
+// Health checks: a Brain cell does not report healthy until its claim-fence schema is ready,
+// so a permission or schema failure stops a rolling deploy at the first cell.
+builder.Services.AddHealthChecks()
+    .AddCheck("claim-fence", () =>
+        !brainCell.Enabled || runClaimFence.IsReady
+            ? Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy()
+            : Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(
+                runClaimFence.FailureReason ?? "Claim fence schema is not initialized."));
 
 // Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)
 builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();

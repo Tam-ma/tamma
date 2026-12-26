@@ -123,7 +123,7 @@ public class RepoGitReportActivity : CodeActivity
             DesktopStepMailbox.Serialize(RepoGitPolicy.TerminalDirective(s));
         context.WorkflowExecutionContext.Output[RepoGitPolicy.OutcomeOutput] = s.Outcome!;
         var reportEventType = RepoGitPolicy.EventType(s);
-        TammaEventEmitter.Emit(context, context.Activity, null, new TammaEvent
+        DesktopEventLedger.EmitOrDefer(context, new TammaEvent
         {
             Id = DesktopEventLedger.StreamEventId(context.WorkflowExecutionContext.Id, 0, reportEventType),
             EventType = reportEventType,
