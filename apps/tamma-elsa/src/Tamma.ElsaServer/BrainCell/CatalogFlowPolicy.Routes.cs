@@ -54,8 +54,9 @@ public static partial class CatalogFlowPolicy
     /// <param name="Declined">A person said no to an approval. It stays set through a loop that ran out.</param>
     /// <param name="ChildStopped">Nothing but a person stopped the flow this stage started. It stays set likewise.</param>
     /// <param name="Question">The question that was answered (<see cref="QuestionOf"/>), if one was.</param>
+    /// <param name="CarriedCause">The real underlying cause carried from an earlier wait answered automatically to a follow-up question on the same stage; never alters the displayed reason.</param>
     private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false, bool Stops = false, string? NeverStarted = null,
-        bool Declined = false, bool ChildStopped = false, string? Question = null, bool PersonOnly = false);
+        bool Declined = false, bool ChildStopped = false, string? Question = null, bool PersonOnly = false, string? CarriedCause = null);
 
     private static CatalogFlowState ResultNotDeclared(CatalogFlowState state, CatalogStageSpec stage, bool mayRetry)
         => FailOrRetry(state, stage, ReasonResultNotDeclared, $"Stage '{stage.StageId}' did not report one of its declared results.", mayRetry);
@@ -185,7 +186,7 @@ public static partial class CatalogFlowPolicy
                     {
                         Key = cause.Key,
                         ReasonCode = route.Ask?.Reason ?? cause.Reason ?? cause.NeverStarted ?? ReasonAsked,
-                        CauseReasonCode = cause.Reason,
+                        CauseReasonCode = cause.Reason ?? cause.CarriedCause,
                         Choices = route.Ask?.Choices,
                         CanUndo = cause.CanUndo,
                         NeverStarted = cause.NeverStarted is not null,
@@ -455,7 +456,12 @@ public static partial class CatalogFlowPolicy
             // An answer that was not offered changes nothing: the person is asked again.
             return AskRoutes(ask).TryGetValue(id, out var picked)
                 ? Take(answered with { DeliveryRefused = refusing && picked.Kind != CatalogRouteKind.Retry }, stage,
-                    Picked(ask.CanUndo, picked) with { NeverStarted = ask.NeverStarted ? ask.ReasonCode : null, Question = QuestionOf(stage, ask) }, picked)
+                    Picked(ask.CanUndo, picked) with
+                    {
+                        NeverStarted = ask.NeverStarted ? ask.ReasonCode : null,
+                        Question = QuestionOf(stage, ask),
+                        CarriedCause = byPerson ? null : ask.CauseReasonCode,
+                    }, picked)
                 : state;
         }
 

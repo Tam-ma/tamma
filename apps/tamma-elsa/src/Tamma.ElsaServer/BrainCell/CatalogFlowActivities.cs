@@ -242,7 +242,7 @@ public class AdvanceCatalogFlow : CodeActivity
         if (answered)
             AutomaticAnswers.RecordHumanAnswerForTempRetry(
                 context, current.CurrentStageId, current.PendingAsk?.CauseReasonCode, timedOut, author,
-                resolvedToWork: !next.IsTerminal && next.PendingAsk is null);
+                resolvedToWork: !next.IsTerminal && !CatalogFlowPolicy.IsAwaitingApproval(next));
 
         NextStateJson.Set(context, CatalogFlowPolicy.Serialize(next));
         // Kept apart from the directive, which a cancel or an expiry replaces.
