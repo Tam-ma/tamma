@@ -130,7 +130,7 @@ public class ApprovalChangesBridgeTests
             _clock.To(hours);
             (await SweepAsync()).Should().Be((0, 0L), $"{hours} hours");
             foreach (var run in new[] { asked, root })
-                (await Bridge(b => b.RespondAsync(Resume(run, null, expired: true), default))).StatusCode.Should().Be(409, "a client that gives up ends nothing");
+                (await Bridge(b => b.RespondAsync(Resume(run, Capable, expired: true), default))).StatusCode.Should().Be(409, "a client that gives up ends nothing");
         }
         (await StatusAsync(root)).Should().Be(WorkflowStatus.Running);
         (await OpenAsync()).WaitsForPerson.Should().BeTrue();
@@ -178,7 +178,39 @@ public class ApprovalChangesBridgeTests
         foreach (var stage in new[] { C.Plan, C.Implement, C.Verify, C.Sync, C.Review }) at = await StepAsync(at, stage, capabilities: Older);
         var asked = await StepAsync(at, C.Push, Approval("push"), Older);
         Wait(asked).Options.Select(o => o.Id).Should().Equal("approve", "skip", "deny");
-        (await Bridge(b => b.RespondAsync(Answer(asked, "request_changes", AnsweredBy.User), default))).Error.Should().Be("invalid_choice");
+        (await Bridge(b => b.RespondAsync(Answer(asked, "request_changes", AnsweredBy.User, capabilities: Older), default))).Error.Should().Be("invalid_choice");
+    }
+
+    [Test]
+    public async Task A_missing_approval_changes_flag_is_refused_for_an_opted_in_run_and_allowed_for_older_runs()
+    {
+        // Opted-in run at a step: missing flag (null, e.g. rolled-back gateway) is refused on next-step, respond (resume) and continue.
+        var at = await StartAsync(Capable);
+        async Task RefusedAsync(Task<BrainCellResult<InternalCellDirectiveResponse>> call)
+        {
+            var r = await call;
+            (r.StatusCode, r.Error).Should().Be((422, "client_update_required"));
+        }
+        await RefusedAsync(Bridge(b => b.NextStepAsync(Next(at, C.Plan, Good(C.Plan), null), default)));
+        await RefusedAsync(Bridge(b => b.RespondAsync(Resume(at, null), default)));
+        await RefusedAsync(Bridge(b => b.ContinueAsync(new InternalCellContinueRequest { RunId = "run-1", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, ApprovalChanges = null }, default)));
+
+        // Step stayed open and still works when approval_changes is explicitly true.
+        foreach (var stage in new[] { C.Plan, C.Implement, C.Verify, C.Sync, C.Review }) at = await StepAsync(at, stage);
+        var asked = await StepAsync(at, C.Push, Approval("push"));
+        await RefusedAsync(Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-1", Caller = Caller(), ElsaInstanceId = asked.ElsaInstanceId, BookmarkToken = asked.BookmarkToken,
+            WaitId = Wait(asked).WaitId, Choice = "approve", AnsweredBy = AnsweredBy.User, ApprovalChanges = null,
+        }, default)));
+        // Question stayed open and can still be answered with approval_changes: true.
+        Execute(await AnswerAsync(asked, "approve"), C.Push);
+
+        // Older run that never opted in still accepts missing flag (null).
+        var old = await StartAsync(Older);
+        (await Bridge(b => b.RespondAsync(Resume(old, null), default))).Ok.Should().BeTrue();
+        (await Bridge(b => b.ContinueAsync(new InternalCellContinueRequest { RunId = "run-1", Caller = Caller(), ElsaInstanceId = old.ElsaInstanceId, ApprovalChanges = null }, default))).Ok.Should().BeTrue();
+        (await Bridge(b => b.NextStepAsync(Next(old, C.Plan, Good(C.Plan), null), default))).Ok.Should().BeTrue();
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
@@ -224,9 +256,9 @@ public class ApprovalChangesBridgeTests
     private async Task<InternalCellDirectiveResponse> StepAsync(InternalCellDirectiveResponse at, string stage, StepReceipt? receipt = null, List<string>? capabilities = null)
         => await Saved(await Bridge(b => b.NextStepAsync(Next(at, stage, receipt ?? Good(stage), capabilities ?? Capable), default)));
 
-    private static InternalCellRespondRequest Answer(InternalCellDirectiveResponse at, string choice, AnsweredBy? by, string? answer = null) => new()
+    private static InternalCellRespondRequest Answer(InternalCellDirectiveResponse at, string choice, AnsweredBy? by, string? answer = null, List<string>? capabilities = null) => new()
     {
-        RunId = "run-1", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, WaitId = Wait(at).WaitId, Choice = choice, Answer = answer, AnsweredBy = by,
+        RunId = "run-1", Caller = Caller(), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken, WaitId = Wait(at).WaitId, Choice = choice, Answer = answer, AnsweredBy = by, ApprovalChanges = Said(capabilities ?? Capable),
     };
 
     private async Task<InternalCellDirectiveResponse> AnswerAsync(InternalCellDirectiveResponse at, string choice, string? answer = null)

@@ -803,13 +803,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private enum LostSupport { Nothing, Flows, Disputes }
 
     /// <summary>
-    /// The run was started by a client that can change something at an approval, and this one says it cannot: it would show a
-    /// question with a choice it does not know, or send an old result again for new work. The run stays as it is.
+    /// The run was started by a client that can change something at an approval, and this request did not explicitly declare it:
+    /// an older client (or a rolled-back gateway that omits the flag) would show a question with a choice it does not know, or send
+    /// an old result again for new work. The run stays as it is. Runs that never opted in are unaffected.
     /// </summary>
     /// <param name="state">The run.</param>
-    /// <param name="declared">Null when nobody asked the client.</param>
+    /// <param name="declared">Whether the client declared <c>approval_changes</c>; must be explicitly <c>true</c> for opted-in unfinished runs.</param>
     private static bool LacksApprovalChanges(WorkflowState state, bool? declared)
-        => declared == false && state.Status != WorkflowStatus.Finished && PropString(state, PropApprovalChanges) == "true";
+        => declared != true && state.Status != WorkflowStatus.Finished && PropString(state, PropApprovalChanges) == "true";
 
     /// <summary>True for the coded flows that commit or deliver, and for a flow that has one of them below it.</summary>
     private static bool AsksForApprovals(string flowId, IReadOnlyDictionary<string, PinnedSubflow>? below)
