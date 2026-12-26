@@ -1736,7 +1736,7 @@ public static partial class DesktopCodingPolicy
     private static string LoopStopMessage(DesktopCodingState s, string trigger)
         => trigger == DesktopReviewProgress.RoundCapReason
             ? $"The self-review loop reached its runaway guard ({s.MaxReviewRounds.ToString(CultureInfo.InvariantCulture)} rounds) while still progressing."
-            : "The self-review loop is stuck: " + DesktopReviewProgress.Explain(s.SelfReviewLoop!) + ", also after a different approach.";
+            : "The self-review loop is stuck: " + (s.SelfReviewLoop is { } l ? DesktopReviewProgress.Explain(l) : "no progress") + ", also after a different approach.";
 
     /// <summary>The loop cannot go on by itself: the Orchestrator decides first.</summary>
     private static DesktopCodingState BeginLoopSettle(DesktopCodingState s, IReadOnlyList<SettleIssue>? blocking, string trigger)
@@ -1776,7 +1776,7 @@ public static partial class DesktopCodingPolicy
     /// direction, a known issue or tech debt (backlog or fix next), or cancel.</summary>
     private static DesktopCodingState AfterLoopSettleAnswer(
         DesktopCodingState s, ReviewSettle settle, PendingHumanWait wait, string choice, string? answer, string by)
-        => DesktopLoopSettle.Answer(settle, wait, choice, answer, by) switch
+        => DesktopLoopSettle.Answer(settle, wait, choice, answer, by, requireDirectionDocument: true) switch
         {
             LoopAnswer.Continue c => ContinueWithDirection(s, c),
             LoopAnswer.Defer d => Defer(s, d),
@@ -2179,9 +2179,11 @@ public static partial class DesktopCodingPolicy
     private static DesktopCodingState AfterRootCause(DesktopCodingState s, string? cause, string by)
     {
         var person = by == DesktopLoopSettle.ByPerson;
-        if (!person && (cause is null || cause == s.AutomaticRootCause))
+        if (!person && (cause is null || cause == s.AutomaticRootCause || DesktopLoopSettle.StartsWithDirectionDocumentPrefix(cause)))
             return NeedsDebugWait(s with { EmptyDebugAnswers = s.EmptyDebugAnswers + 1 },
-                cause is null ? "A retry needs the root cause as its answer. " : "That root cause was tried already. ");
+                cause is null ? "A retry needs the root cause as its answer. "
+                : DesktopLoopSettle.IsDirectionDocument(cause) ? "A direction document is not a root cause. "
+                : "That root cause was tried already. ");
         return RetryGreenWithRootCause(
             s with { EmptyDebugAnswers = 0, AutomaticRootCause = person ? null : cause },
             cause is null ? DesktopLoopSettle.PersonsWordsAreLocal : "Root cause: " + cause, cause is null ? null : by);

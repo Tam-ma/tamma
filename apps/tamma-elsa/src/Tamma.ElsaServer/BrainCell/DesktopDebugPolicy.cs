@@ -1233,7 +1233,7 @@ public static partial class DesktopDebugPolicy
     private static DesktopDebugState AfterLoopSettleAnswer(
         DesktopDebugState s, ReviewSettle settle, PendingHumanWait wait, string choice, string? answer, string by)
     {
-        switch (DesktopLoopSettle.Answer(settle, wait, choice, answer, by))
+        switch (DesktopLoopSettle.Answer(settle, wait, choice, answer, by, requireDirectionDocument: true))
         {
             case LoopAnswer.Continue c:
             {
