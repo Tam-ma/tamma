@@ -569,4 +569,64 @@ public class ApprovalChangesTests
             rework.Stage.Should().Be(next, "local-only must not be permanent after rework reaches merge");
         }
     }
+
+    // ── review 3 fixes (points 1 & 2) ───────────────────────────────────
+
+    [Test]
+    public void Nested_rework_and_unchanged_answers_preserve_local_only_delivery()
+    {
+        DesktopCycleState AtLocalMergeRework()
+        {
+            var s = At(P.Plan, on: true, acceptance: true);
+            foreach (var _ in new[] { P.Plan, P.Implement, P.Verify, P.Sync, P.Review, P.Accept }) s = Done(s);
+            s = Say(Ask(s), "skip");
+            s.Stage.Should().Be(P.Merge);
+            s = Say(Ask(s), "request_changes");
+            s.Stage.Should().Be(P.Repair);
+            s.LocalDeliveryOnly.Should().BeTrue();
+            return s;
+        }
+
+        // 1. Nested request_changes at repair's commit keeps LocalDeliveryOnly -> goes to merge, not push.
+        var nested = AtLocalMergeRework();
+        nested = Ask(nested);
+        nested.PendingWait!.ActionKey.Should().Be("commit");
+        nested = Say(nested, "request_changes");
+        nested.Stage.Should().Be(P.Repair);
+        nested.LocalDeliveryOnly.Should().BeTrue("second request_changes at repair must not clear local-only choice");
+        foreach (var next in new[] { P.Verify, P.Sync, P.Review, P.Accept, P.Merge })
+        {
+            nested = Done(nested);
+            nested.Stage.Should().Be(next);
+        }
+
+        // 2. Nested request_changes at repair's commit followed by changed: false (AskUnchanged) -> approve -> merge.
+        var nestedUnchanged = AtLocalMergeRework();
+        nestedUnchanged = Say(Ask(nestedUnchanged), "request_changes");
+        nestedUnchanged = P.Advance(nestedUnchanged, W.OutcomeNeedsApproval, """{"status":"succeeded","action_outcome":"needs_approval","changed":false}""");
+        nestedUnchanged.Stage.Should().Be(P.Repair);
+        nestedUnchanged.PendingWait!.Question.Should().StartWith("The work came back without a change.");
+        nestedUnchanged.LocalDeliveryOnly.Should().BeTrue("AskUnchanged at repair must preserve local-only choice");
+        nestedUnchanged = Say(nestedUnchanged, "approve");
+        foreach (var next in new[] { P.Verify, P.Sync, P.Review, P.Accept, P.Merge })
+        {
+            nestedUnchanged = Done(nestedUnchanged);
+            nestedUnchanged.Stage.Should().Be(next);
+        }
+
+        // 3. Unchanged answer straight back to local merge preserves LocalDeliveryOnly, while a later DeliveryNotVerified still offers push.
+        var mergeUnchanged = AtLocalMergeRework();
+        mergeUnchanged = P.Advance(mergeUnchanged, W.OutcomeSucceeded, """{"status":"succeeded","action_outcome":"done","changed":false}""");
+        mergeUnchanged.Stage.Should().Be(P.Merge);
+        mergeUnchanged.LocalDeliveryOnly.Should().BeTrue("AskUnchanged must not drop local-only choice");
+        var approved = Say(mergeUnchanged, "approve");
+        var unverified = P.Advance(approved, W.OutcomeNeedsRevision, """{"status":"needs_revision","notes":"unverified"}""");
+        unverified.Stage.Should().Be(P.Verify);
+        foreach (var next in new[] { P.Sync, P.Review, P.Accept, P.Push })
+        {
+            unverified = Done(unverified);
+            unverified.Stage.Should().Be(next);
+        }
+    }
+
 }

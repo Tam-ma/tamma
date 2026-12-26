@@ -1570,7 +1570,7 @@ public static class DesktopCyclePolicy
             Rework = new ApprovalRework(wait.WaitId, s.Stage, action, wait.ReasonCode == CommitDenied) { Acceptance = s.Acceptance, DeliveredViaPr = s.DeliveredViaPr },
             Acceptance = null,
             DeliveredViaPr = false,
-            LocalDeliveryOnly = s.ApprovalChanges && s.Stage == Merge && !s.DeliveredViaPr,
+            LocalDeliveryOnly = s.LocalDeliveryOnly || (s.ApprovalChanges && s.Stage == Merge && !s.DeliveredViaPr),
             ApprovedActionKey = null,
             Attempts = new Dictionary<string, int>(),
             ReviewLoop = null,
@@ -1591,7 +1591,7 @@ public static class DesktopCyclePolicy
         var back = s with
         {
             Stage = rework.Stage, Rework = null, IsRevision = false, LastNotes = null, LastNotesBy = null,
-            Acceptance = rework.Acceptance, DeliveredViaPr = rework.DeliveredViaPr, LocalDeliveryOnly = false,
+            Acceptance = rework.Acceptance, DeliveredViaPr = rework.DeliveredViaPr,
         };
         var asked = rework.Denied ? DeniedCommitWait(back) : PauseForApproval(back, rework.ActionKey);
         return asked with { PendingWait = asked.PendingWait! with { Question = ApprovalChanges.UnchangedNote + asked.PendingWait.Question } };
