@@ -817,6 +817,8 @@ public class BrainCellCatalogFlowTests
         });
         services.AddBrainFlowState(new BrainFlowStoreOptions());
         services.AddSingleton<BrainCellInstanceLocks>();
+        Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
+            .TryAddSingleton<ISeatErasureStore, InMemorySeatErasureStore>(services);
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         change?.Invoke(services);
 

@@ -102,15 +102,30 @@ public static class BrainCellEndpoints
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<BrainCellAuthFilter>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
-        services.AddScoped<BrainCellSeatEraser>();
-        if (options.Enabled) services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration));
-        else services.AddBrainFlowState(new BrainFlowStoreOptions());
+        if (options.Enabled)
+        {
+            services.AddScoped<BrainCellSeatEraser>();
+            services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration));
+        }
+        else
+        {
+            services.AddBrainFlowState(new BrainFlowStoreOptions());
+        }
         return options;
     }
 
     /// <summary>Registers what the cell knows of its flows, without a store to read them from.</summary>
     public static IServiceCollection AddBrainFlowState(this IServiceCollection services, BrainFlowStoreOptions flows)
         => services.AddSingleton(flows).AddSingleton<BrainFlowStoreState>().AddSingleton<BrainPrompts>();
+
+    /// <summary>With the Brain cell enabled, a missing seat-erasure store is a startup error.</summary>
+    public static void ValidateSeatErasureStoreConfigured(IServiceProvider services, BrainCellOptions options)
+    {
+        if (!options.Enabled) return;
+        if (services.GetService<ISeatErasureStore>() is null)
+            throw new InvalidOperationException(
+                "Brain cell is enabled but no ISeatErasureStore is registered. Configure PostgreSQL seat erasure before starting the cell.");
+    }
 
     /// <summary>Registers the flow store reader. WorkflowSeeder drives it.</summary>
     public static IServiceCollection AddBrainFlowStore(this IServiceCollection services, BrainFlowStoreOptions flows)
@@ -124,6 +139,7 @@ public static class BrainCellEndpoints
     public static IEndpointRouteBuilder MapBrainCellEndpoints(this IEndpointRouteBuilder app, BrainCellOptions options)
     {
         if (!options.Enabled) return app;
+        ValidateSeatErasureStoreConfigured(app.ServiceProvider, options);
 
         var group = app.MapGroup(BrainCellWire.PathPrefix).AllowAnonymous();
 
@@ -131,7 +147,7 @@ public static class BrainCellEndpoints
         group.MapGet("/manifest", (BrainFlowStoreState flows) => Results.Ok(BrainReleaseManifest.For(options, flows)));
 
         // Readiness probe for the cell orchestrator; carries no secrets.
-        group.MapGet("/health", Health);
+        group.MapGet("/health", HealthAsync);
 
         var signed = group.MapGroup(string.Empty).AddEndpointFilter<BrainCellAuthFilter>();
         signed.MapPost("/workflows/start", Start);
@@ -153,12 +169,40 @@ public static class BrainCellEndpoints
     }
 
     /// <summary>
+    /// Live readiness check used by <c>GET /internal/brain/v1/health</c>: verifies database triggers
+    /// on every probe when seat erasure is configured so health never stays on a stale cached state.
+    /// </summary>
+    public static async Task<IResult> HealthAsync(
+        BrainCellOptions options,
+        BrainFlowStoreState flows,
+        Tamma.ElsaServer.WorkflowSeedReadiness seeding,
+        ISeatErasureStore? seatErasureStore = null,
+        CancellationToken ct = default)
+    {
+        if (options.Enabled && seeding.IsReady && seatErasureStore is { IsReady: true })
+            await seatErasureStore.VerifyTriggersEnabledAsync(ct).ConfigureAwait(false);
+        return Health(options, flows, seeding, seatErasureStore);
+    }
+
+    /// <summary>
     /// 503 with a <c>reason</c> until the definitions are seeded and the cell has a flow set.
     /// <c>flows.seq</c> is the number of the set it runs.
     /// </summary>
-    public static IResult Health(BrainCellOptions options, BrainFlowStoreState flows, Tamma.ElsaServer.WorkflowSeedReadiness seeding)
+    public static IResult Health(
+        BrainCellOptions options,
+        BrainFlowStoreState flows,
+        Tamma.ElsaServer.WorkflowSeedReadiness seeding,
+        ISeatErasureStore? seatErasureStore = null)
     {
-        var reason = seeding.IsReady ? flows.Unavailable : seeding.HasFailed ? (seeding.FailureReason ?? "seeding_failed") : "seeding";
+        var reason = seeding.IsReady
+            ? (options.Enabled && seatErasureStore is { IsReady: false }
+                ? (seatErasureStore.FailureReason ?? "seat_erasure_unready")
+                : options.Enabled && seatErasureStore is { TriggersHealthy: false }
+                    ? (seatErasureStore.FailureReason ?? "seat_erasure_triggers_unhealthy")
+                    : flows.Unavailable)
+            : seeding.HasFailed
+                ? (seeding.FailureReason ?? "seeding_failed")
+                : "seeding";
         var body = new Dictionary<string, object?>
         {
             ["ready"] = reason is null,

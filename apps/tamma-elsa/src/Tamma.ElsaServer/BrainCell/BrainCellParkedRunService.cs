@@ -204,6 +204,10 @@ public sealed class BrainCellParkedRunService(
                 if (await bridge.ExpireParkedRunAsync(rootId, idleBefore, ct).ConfigureAwait(false))
                     closed++;
             }
+            catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+            {
+                // Run was erased concurrently; treat as gone without failing the sweep.
+            }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 failed++;

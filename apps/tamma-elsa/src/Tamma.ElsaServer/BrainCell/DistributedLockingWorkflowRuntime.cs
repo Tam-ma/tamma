@@ -138,7 +138,8 @@ public static class WorkflowInstanceLock
         {
             // Only translate cancellation caused by the distributed lock handle being lost into
             // RunClaimLostException; genuine caller/request cancellation propagates untouched.
-            throw new RunClaimLostException(claimedInstanceId ?? lockKey, claimedGeneration);
+            // Use the instance id only.
+            throw new RunClaimLostException(claimedInstanceId ?? "lock", claimedGeneration);
         }
         finally
         {

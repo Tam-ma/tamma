@@ -1,195 +1,273 @@
-using Elsa.Common.Entities;
-using Elsa.Common.Models;
 using Elsa.Workflows.Management;
-using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
-using Elsa.Workflows.Management.Models;
-using Medallion.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Tamma.Activities.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
+using Tamma.ElsaServer.BrainFlows.Store;
 
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>
-/// Erases one seat's run data from this cell when its Tamma AI account is deleted
-/// (<c>POST /internal/brain/v1/seats/erase</c>, called by the gateway's seat erase).
-///
-/// <para>Deletes every workflow instance, of any definition and status, whose
-/// <c>Tamma:BrainCell:TenantId</c>, <c>SeatId</c> and <c>Pool</c> properties match the caller,
-/// grouped into runs (a root and its fan-out children). A child whose root is already gone is
-/// deleted too. Each run is deleted under the bridge's per-instance locks (root first, then
-/// children), re-checked under the lock, and removed through
-/// <see cref="IWorkflowInstanceManager.BulkDeleteAsync"/> so bookmarks, activity records and
-/// execution logs go too.</para>
-///
-/// <para>The scan pages instance ids and loads state in batches, so it does not hold every
-/// instance in memory. The lock wait is short because this is an HTTP call: when a run is busy
-/// the other runs are still deleted and the call answers 503 <c>seat_busy</c>; the gateway
-/// retries. A repeat call finds nothing and returns 0.</para>
+/// <c>POST /internal/brain/v1/seats/erase</c>: verifies database triggers and absence of unowned
+/// Brain runs, commits the hashed erasure mark, runs an exclusive transaction barrier on the seat,
+/// marks all seat owner rows erased in one transaction (blocking all subsequent writes via the
+/// database trigger), deletes all per-instance tables including claims in batches, verifies
+/// nothing remains by id, clears tenant and seat ids, and answers erased.
 /// </summary>
 public sealed class BrainCellSeatEraser(
     IServiceScopeFactory scopeFactory,
     BrainCellOptions options,
-    ILogger<BrainCellSeatEraser> logger)
+    ILogger<BrainCellSeatEraser> logger,
+    ISeatErasureStore seatStore)
 {
     public const string BusyError = "seat_busy";
-    public const int PageSize = 100;
+    public const int BatchSize = 500;
 
-    /// <summary>How long to wait for one run instance's lock before answering busy.</summary>
-    public TimeSpan LockTimeout { get; init; } = TimeSpan.FromSeconds(2);
+    /// <summary>Lifetime of the hashed erasure mark (65 min, renewed on repeated erase).</summary>
+    public static readonly TimeSpan SeatEraseGrace = TimeSpan.FromMinutes(65);
+
+    /// <summary>Retention of erased owner rows after the last erase of a seat before the second pass removes them (24 h).</summary>
+    public static readonly TimeSpan ErasedOwnerRetention = TimeSpan.FromHours(24);
+
+    /// <summary>Single request deadline covering all lock waits and database work (fits inside the gateway's 15 s).</summary>
+    public static readonly TimeSpan DefaultEraseDeadline = TimeSpan.FromSeconds(12);
+
+    internal TimeSpan EraseDeadline { get; init; } = DefaultEraseDeadline;
 
     public async Task<BrainCellResult<EraseSeatResponse>> EraseAsync(InternalCaller caller, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(caller.TenantId) || string.IsNullOrEmpty(caller.SeatId))
+        if (string.IsNullOrWhiteSpace(caller.TenantId) || string.IsNullOrWhiteSpace(caller.SeatId))
             return BrainCellResult<EraseSeatResponse>.Fail(400, "invalid_caller");
 
-        var runs = await OwnedRunIdsAsync(caller, ct).ConfigureAwait(false);
-        long deleted = 0;
-        var busy = 0;
-        foreach (var rootId in runs)
+        var poolWire = options.Pool.ToWire();
+        var deadlineAt = DateTime.UtcNow + EraseDeadline;
+        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadlineCts.CancelAfter(EraseDeadline);
+        var deadlineCt = deadlineCts.Token;
+
+        TimeSpan Remaining()
         {
-            var result = await DeleteRunAsync(rootId, caller, ct).ConfigureAwait(false);
-            if (result is null) busy++;
-            else deleted += result.Value;
+            var left = deadlineAt - DateTime.UtcNow;
+            return left > TimeSpan.Zero ? left : TimeSpan.Zero;
         }
 
-        logger.LogInformation("Seat erase deleted {Count} workflow instance(s); {Busy} run(s) were busy.", deleted, busy);
-        return busy > 0
-            ? BrainCellResult<EraseSeatResponse>.Fail(503, BusyError)
-            : BrainCellResult<EraseSeatResponse>.Success(new EraseSeatResponse { Deleted = deleted });
-    }
-
-    private bool Owns(WorkflowInstance instance, InternalCaller caller)
-    {
-        var state = instance.WorkflowState;
-        return string.Equals(ElsaBrainCellBridgeService.PropString(state, ElsaBrainCellBridgeService.PropTenant), caller.TenantId, StringComparison.Ordinal)
-            && string.Equals(ElsaBrainCellBridgeService.PropString(state, ElsaBrainCellBridgeService.PropSeat), caller.SeatId, StringComparison.Ordinal)
-            && string.Equals(ElsaBrainCellBridgeService.PropString(state, ElsaBrainCellBridgeService.PropPool), options.Pool.ToWire(), StringComparison.Ordinal);
-    }
-
-    private static string RootOf(WorkflowInstance i)
-        => string.IsNullOrEmpty(i.ParentWorkflowInstanceId) ? i.Id : i.ParentWorkflowInstanceId;
-
-    /// <summary>The root ids of every run that has at least one instance owned by the caller.</summary>
-    private async Task<List<string>> OwnedRunIdsAsync(InternalCaller caller, CancellationToken ct)
-    {
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-        var roots = new SortedSet<string>(StringComparer.Ordinal);
-        var unreadable = 0;
-        for (var offset = 0; ; offset += PageSize)
+        try
         {
-            var page = await store.SummarizeManyAsync(new WorkflowInstanceFilter(), PageArgs.FromRange(offset, PageSize),
-                new WorkflowInstanceOrder<string>(x => x.Id, OrderDirection.Ascending), ct).ConfigureAwait(false);
-            if (page.Items.Count == 0) break;
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
 
-            var ids = page.Items.Select(s => s.Id).ToList();
+            if (!await seatStore.VerifyTriggersEnabledAsync(deadlineCt).ConfigureAwait(false))
+                return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+
+            var brainDefs = await LoadBrainDefinitionIdsAsync(sp, deadlineCt).ConfigureAwait(false);
+            var unownedCount = await seatStore.CountUnownedBrainInstancesAsync(brainDefs, deadlineCt, sp).ConfigureAwait(false);
+            if (unownedCount > 0)
+            {
+                logger.LogWarning("Seat erase deferred: {Count} Brain workflow instance(s) have no owner row.", unownedCount);
+                return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+            }
+
+            // (a) Commit the short-lived hashed erasure mark before the barrier.
+            await seatStore.MarkSeatErasedAsync(
+                poolWire, caller.TenantId, caller.SeatId, SeatEraseGrace, deadlineCt).ConfigureAwait(false);
+
+            // (b) Exclusive transaction barrier: every in-flight owner reservation that missed the mark finishes first.
+            var remaining = Remaining();
+            if (remaining <= TimeSpan.Zero)
+                return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+            await seatStore.AcquireAndReleaseExclusiveSeatBarrierAsync(
+                poolWire, caller.TenantId, caller.SeatId, remaining, deadlineCt).ConfigureAwait(false);
+
+            // (c) Mark all owner rows of this seat erased in one short transaction (ids ordered,
+            // waiting for any in-flight trigger FOR SHARE writers; subsequent writes raise P0410).
+            remaining = Remaining();
+            if (remaining <= TimeSpan.Zero)
+                return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+            var instanceIds = await seatStore.MarkSeatOwnersErasedAndListIdsAsync(
+                poolWire, caller.TenantId, caller.SeatId, remaining, deadlineCt).ConfigureAwait(false);
+
+            // (d) Delete across all per-instance tables (claims included) in fixed batches,
+            // capturing each batch's bookmark ids before deletion so step (e) verifies bookmark-only queue items too.
+            long deleted = 0;
+            var batchBookmarks = new List<(string[] Batch, List<string> BookmarkIds)>();
+            foreach (var batch in instanceIds.Chunk(BatchSize))
+            {
+                var bmIds = new List<string>();
+                deleted += await seatStore.DeleteInstancesByIdsAsync(
+                    batch, deleteClaimRows: true, deleteOwnerRows: false, deadlineCt, sp,
+                    preserveErasedOwners: false, deletedBookmarkIds: bmIds).ConfigureAwait(false);
+                batchBookmarks.Add((batch, bmIds));
+            }
+
+            // (e) Verify by instance id (and bookmark ids) that nothing remains in any table (claims included).
+            foreach (var (batch, bmIds) in batchBookmarks)
+            {
+                if (await seatStore.AnyInstanceRowsExistAsync(batch, deadlineCt, sp, bmIds).ConfigureAwait(false))
+                    return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+            }
+
+            // (f) Clear tenant and seat ids on erased owner rows (keep instance_id, seat_hash, erased_at for 24 h).
+            foreach (var batch in instanceIds.Chunk(BatchSize))
+                await seatStore.ClearErasedOwnerIdentifiersAsync(batch, deadlineCt).ConfigureAwait(false);
+
+            // (g) Answer erased.
+            logger.LogInformation("Seat erase deleted {Count} workflow instance(s).", deleted);
+            return BrainCellResult<EraseSeatResponse>.Success(new EraseSeatResponse { Deleted = deleted });
+        }
+        catch (SeatBusyException)
+        {
+            return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsRetryableDbConflict(ex))
+        {
+            return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadlineCts.IsCancellationRequested)
+        {
+            return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
+        }
+    }
+
+    internal static async Task<HashSet<string>> LoadBrainDefinitionIdsAsync(IServiceProvider sp, CancellationToken ct)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var k in ElsaBrainCellBridgeService.RootWorkflows.Keys) ids.Add(k);
+        foreach (var k in ElsaBrainCellBridgeService.ChildWorkflows.Keys) ids.Add(k);
+
+        if (sp.GetService<BrainFlowStoreState>()?.Active is { } active)
+        {
+            foreach (var id in active.Index.FlowIds) ids.Add(id);
+            foreach (var f in active.Files) ids.Add(f.FlowId);
+        }
+
+        if (sp.GetService<IWorkflowDefinitionStore>() is { } defStore)
+        {
+            var defs = await defStore.FindManyAsync(new WorkflowDefinitionFilter(), ct).ConfigureAwait(false);
+            foreach (var d in defs)
+            {
+                if (d.CustomProperties.ContainsKey(BrainFlowKeys.FlowVersion)
+                    || d.CustomProperties.ContainsKey(BrainFlowKeys.CatalogSpec))
+                    ids.Add(d.DefinitionId);
+            }
+        }
+
+        return ids;
+    }
+}
+
+/// <summary>
+/// Background service for enabled Brain cells: verifies at startup whether any Brain workflow
+/// instances exist without an owner row (logging one line with the count if so), runs the
+/// post-retention second pass for this pool (deleting once more by id and removing owner rows
+/// 24 hours after the last erase), and prunes expired erasure marks.
+/// </summary>
+public sealed class BrainCellSeatErasureMaintenanceService(
+    IServiceScopeFactory scopeFactory,
+    BrainCellOptions options,
+    ISeatErasureStore seatStore,
+    TimeProvider time,
+    ILogger<BrainCellSeatErasureMaintenanceService> logger,
+    WorkflowSeedReadiness? seedReadiness = null) : BackgroundService
+{
+    public const int SecondPassBatchSize = 500;
+    public static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(5);
+
+    public static bool AppliesTo(BrainCellOptions options) => options.Enabled;
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (!AppliesTo(options)) return;
+
+        while (!stoppingToken.IsCancellationRequested
+               && (!seatStore.IsReady || (seedReadiness is not null && !seedReadiness.IsReady)))
+        {
+            try { await Task.Delay(TimeSpan.FromMilliseconds(250), time, stoppingToken).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+        }
+
+        try
+        {
+            await CheckUnownedBrainInstancesAtStartupAsync(stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Brain cell startup owner check failed ({ErrorType}).", ex.GetType().Name);
+        }
+
+        using var timer = new PeriodicTimer(SweepInterval, time);
+        do
+        {
             try
             {
-                foreach (var i in await store.FindManyAsync(new WorkflowInstanceFilter { Ids = ids }, ct).ConfigureAwait(false))
-                    if (Owns(i, caller)) roots.Add(RootOf(i));
+                await RunSecondPassOnceAsync(stoppingToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+            catch (Exception ex)
             {
-                // One bad row must not block every seat's erase: read this page one by one.
-                foreach (var id in ids)
-                {
-                    try
-                    {
-                        var i = await store.FindAsync(new WorkflowInstanceFilter { Id = id }, ct).ConfigureAwait(false);
-                        if (i is not null && Owns(i, caller)) roots.Add(RootOf(i));
-                    }
-                    catch (Exception one) when (one is not OperationCanceledException)
-                    {
-                        unreadable++;
-                    }
-                }
+                logger.LogWarning("Brain cell seat-erasure maintenance sweep failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
             }
-            if (page.Items.Count < PageSize) break;
         }
-        if (unreadable > 0)
-            logger.LogWarning("Seat erase could not read {Count} workflow instance(s); they were skipped.", unreadable);
-        return roots.ToList();
+        while (await WaitNextAsync(timer, stoppingToken).ConfigureAwait(false));
+    }
+
+    private static async Task<bool> WaitNextAsync(PeriodicTimer timer, CancellationToken ct)
+    {
+        try { return await timer.WaitForNextTickAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return false; }
+    }
+
+    /// <summary>Checks once at startup for Brain runs lacking an owner row; logs one line with the count if any exist.</summary>
+    public async Task<long> CheckUnownedBrainInstancesAtStartupAsync(CancellationToken ct)
+    {
+        if (!AppliesTo(options)) return 0;
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var brainDefs = await BrainCellSeatEraser.LoadBrainDefinitionIdsAsync(sp, ct).ConfigureAwait(false);
+        var count = await seatStore.CountUnownedBrainInstancesAsync(brainDefs, ct, sp).ConfigureAwait(false);
+        if (count > 0)
+            logger.LogWarning(
+                "Brain cell found {Count} Brain workflow instance(s) without an owner row; seat erasure will answer 503.",
+                count);
+        return count;
     }
 
     /// <summary>
-    /// Deletes the caller's instances in one run under its locks and durable claims. Returns the
-    /// number deleted, or <c>null</c> when a lock was busy or lost. Claim rows remain behind as
-    /// tombstones so late writers cannot resurrect erased data before tombstone pruning.
+    /// Removes erased owner rows of this pool whose <c>erased_at</c> is at least 24 hours old
+    /// after deleting all per-instance tables by id once more in the same transaction, then prunes
+    /// expired erasure marks.
     /// </summary>
-    private async Task<long?> DeleteRunAsync(string rootId, InternalCaller caller, CancellationToken ct)
+    public async Task<int> RunSecondPassOnceAsync(CancellationToken ct)
     {
+        if (!AppliesTo(options)) return 0;
+        var poolWire = options.Pool.ToWire();
+        var cutoff = time.GetUtcNow() - BrainCellSeatEraser.ErasedOwnerRetention;
+        var removed = 0;
+
         await using var scope = scopeFactory.CreateAsyncScope();
         var sp = scope.ServiceProvider;
-        var store = sp.GetRequiredService<IWorkflowInstanceStore>();
-        var distributed = sp.GetService<IDistributedLockProvider>();
-        var local = sp.GetService<BrainCellInstanceLocks>();
-        var claimFence = sp.GetService<IRunClaimFence>();
 
-        var held = new Stack<DesktopCellRetentionService.ClaimedLockHandle>();
-        var claimScopes = new Stack<IDisposable>();
-        var effectiveCt = ct;
-        try
+        while (true)
         {
-            // Root first (it may already be gone; its lock + claim still guard spawning), then children.
-            // Push each claim lease directly in this method's ExecutionContext (never inside an async
-            // helper) so AsyncLocal flows into BulkDeleteAsync and its EF Core fencing interceptors.
-            var rootHandle = await DesktopCellRetentionService.AcquireAsync(
-                distributed, local, rootId, effectiveCt, LockTimeout, claimFence).ConfigureAwait(false);
-            held.Push(rootHandle);
-            if (rootHandle.Lease is { } rootLease)
-                claimScopes.Push(WorkflowRunClaimContext.Push(rootLease));
-            effectiveCt = rootHandle.Token;
+            var batchCount = await seatStore.RunSecondPassBatchAsync(
+                poolWire, cutoff, SecondPassBatchSize, ct, sp).ConfigureAwait(false);
+            removed += batchCount;
+            if (batchCount < SecondPassBatchSize) break;
+        }
 
-            foreach (var child in await ChildrenAsync(store, rootId, effectiveCt).ConfigureAwait(false))
-            {
-                var childHandle = await DesktopCellRetentionService.AcquireAsync(
-                    distributed, local, child.Id, effectiveCt, LockTimeout, claimFence).ConfigureAwait(false);
-                held.Push(childHandle);
-                if (childHandle.Lease is { } childLease)
-                    claimScopes.Push(WorkflowRunClaimContext.Push(childLease));
-                effectiveCt = childHandle.Token;
-            }
-
-            // Re-read under every lock and durable claim: the run cannot change now.
-            var root = await store.FindAsync(new WorkflowInstanceFilter { Id = rootId }, effectiveCt).ConfigureAwait(false);
-            var children = await ChildrenAsync(store, rootId, effectiveCt).ConfigureAwait(false);
-            var ids = children.Where(c => Owns(c, caller)).Select(c => c.Id).ToList();
-            if (root is not null && Owns(root, caller)) ids.Add(root.Id);
-            if (ids.Count == 0) return 0;
-
-            var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
-            var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = ids }, effectiveCt).ConfigureAwait(false);
-            if (claimFence is InMemoryRunClaimFence)
-            {
-                var deletedIds = ids.ToHashSet(StringComparer.Ordinal);
-                foreach (var h in held)
-                    if (h.Lease is { } l && deletedIds.Contains(l.InstanceId))
-                        await claimFence.ClearBookmarkClaimAsync(l.InstanceId, l.Generation, CancellationToken.None).ConfigureAwait(false);
-            }
-            return deleted;
-        }
-        catch (TimeoutException)
-        {
-            return null;
-        }
-        catch (RunClaimLostException)
-        {
-            return null;
-        }
-        catch (OperationCanceledException) when (effectiveCt.IsCancellationRequested && !ct.IsCancellationRequested)
-        {
-            return null;
-        }
-        finally
-        {
-            while (claimScopes.Count > 0)
-                claimScopes.Pop().Dispose();
-            while (held.Count > 0)
-                await held.Pop().DisposeAsync().ConfigureAwait(false);
-        }
+        await seatStore.PruneExpiredMarksAsync(ct).ConfigureAwait(false);
+        return removed;
     }
+}
 
-    private static async Task<List<WorkflowInstance>> ChildrenAsync(IWorkflowInstanceStore store, string rootId, CancellationToken ct)
-        => (await store.FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceIds = new[] { rootId } }, ct).ConfigureAwait(false))
-            .OrderBy(i => i.Id, StringComparer.Ordinal)
-            .ToList();
+/// <summary>Live health check verifying seat-erasure schema readiness and enabled database triggers.</summary>
+public sealed class SeatErasureHealthCheck(ISeatErasureStore seatStore) : IHealthCheck
+{
+    public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
+        => seatStore.IsReady && await seatStore.VerifyTriggersEnabledAsync(cancellationToken).ConfigureAwait(false)
+            ? HealthCheckResult.Healthy()
+            : HealthCheckResult.Unhealthy(seatStore.FailureReason ?? "Seat erasure schema or triggers are not ready.");
 }

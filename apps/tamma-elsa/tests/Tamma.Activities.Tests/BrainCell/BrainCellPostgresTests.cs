@@ -112,7 +112,8 @@ public class BrainCellPostgresTests
         IInterceptor? extraSaveInterceptor = null,
         BrainFlowFile[]? extraCatalogFlows = null,
         bool resumeUnclaimed = false,
-        bool recordEffects = false)
+        bool recordEffects = false,
+        int? maxLockPoolSize = null)
     {
         IServiceCollection services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
@@ -129,14 +130,17 @@ public class BrainCellPostgresTests
             pool == CellPool.Desktop ? CellCapabilityPolicy.Desktop : CellCapabilityPolicy.Saas);
         services.AddSingleton<WorkflowSeedReadiness>();
 
-        IDistributedLockProvider distLock = new PostgresAdvisoryDistributedLockProvider(connStr, maxPoolSize: 16);
+        IDistributedLockProvider distLock = new PostgresAdvisoryDistributedLockProvider(connStr, maxPoolSize: maxLockPoolSize ?? 16);
         services.AddSingleton(distLock);
 
         var fence = new PostgresRunClaimFence(connStr);
+        var seatStore = new PostgresSeatErasureStore(connStr);
         var saveInterceptor = new RunClaimFencingSaveChangesInterceptor();
         var cmdInterceptor = new RunClaimFencingCommandInterceptor();
         services.AddSingleton<IRunClaimFence>(fence);
         services.AddSingleton(fence);
+        services.AddSingleton<ISeatErasureStore>(seatStore);
+        services.AddSingleton(seatStore);
 
         if (eventHandler is not null)
         {
@@ -237,6 +241,8 @@ public class BrainCellPostgresTests
         foreach (var h in hosted) await h.StartAsync(CancellationToken.None);
 
         await fence.EnsureSchemaAsync(CancellationToken.None);
+        var activeSeatStore = sp.GetRequiredService<ISeatErasureStore>();
+        await activeSeatStore.EnsureSchemaAsync(CancellationToken.None);
         if (extraCatalogFlows is { Length: > 0 })
         {
             var seeder = new WorkflowSeeder(
@@ -246,7 +252,8 @@ public class BrainCellPostgresTests
                 sp.GetRequiredService<BrainCellOptions>(),
                 sp.GetRequiredService<WorkflowSeedReadiness>(),
                 distLock,
-                claimFence: fence);
+                claimFence: fence,
+                seatErasureStore: seatStore);
             await seeder.SeedLocalFlowsAsync(
                 extraCatalogFlows,
                 sp.GetRequiredService<BrainFlowStoreState>(),
@@ -633,30 +640,7 @@ public class BrainCellPostgresTests
         var adminConnStr = RequireConnStr();
         await WithIsolatedDatabaseAsync(adminConnStr, "erase", async connStr =>
         {
-        var bumpNextDelete = false;
-        PostgresRunClaimFence? fenceRef = null;
-        var (sp, hosted, fence) = await BuildPgHostAsync(connStr, CellPool.Desktop, customize: services =>
-        {
-            var mgrDesc = services.Last(d => d.ServiceType == typeof(IWorkflowInstanceManager));
-            services.Remove(mgrDesc);
-            services.Add(new ServiceDescriptor(
-                typeof(IWorkflowInstanceManager),
-                s =>
-                {
-                    var inner = mgrDesc.ImplementationFactory is not null
-                        ? (IWorkflowInstanceManager)mgrDesc.ImplementationFactory(s)
-                        : (IWorkflowInstanceManager)ActivatorUtilities.CreateInstance(s, mgrDesc.ImplementationType!);
-                    return BrainCellResumeAfterKillTests.BulkDeleteProxy.Wrap(inner, async (ids, ct) =>
-                    {
-                        if (!bumpNextDelete) return;
-                        bumpNextDelete = false;
-                        foreach (var id in ids)
-                            await fenceRef!.AcquireAsync(id, createIfMissing: false, ct);
-                    });
-                },
-                mgrDesc.Lifetime));
-        });
-        fenceRef = fence;
+        var (sp, hosted, fence) = await BuildPgHostAsync(connStr, CellPool.Desktop);
         var seatId = "seat-erase-" + Guid.NewGuid().ToString("N")[..8];
         var caller = CallerFor(CellPool.Desktop, seatId);
         try
@@ -698,78 +682,37 @@ public class BrainCellPostgresTests
                     .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId }))!;
             }
 
-            // First erase attempt: another writer takes a newer claim right before BulkDeleteAsync runs ->
-            // RunClaimFencingCommandInterceptor MUST reject the SQL DELETE and leave the run intact!
-            bumpNextDelete = true;
-            BrainCellResult<EraseSeatResponse> blocked;
-            using (var scope = sp.CreateScope())
-            {
-                var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
-                blocked = await eraser.EraseAsync(caller, default);
-            }
-            // Check DB directly after blocked attempt (before checking status/count):
-            long instAfterBlocked, bmAfterBlocked;
-            bool ownerReadableAfterBlocked;
-            await using (var conn = new NpgsqlConnection(connStr))
-            {
-                await conn.OpenAsync();
-                instAfterBlocked = Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", run.ElsaInstanceId)));
-                bmAfterBlocked = Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "WorkflowInstanceId" = @id""", ("id", run.ElsaInstanceId)));
-            }
-            using (var scope = sp.CreateScope())
-            {
-                var found = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
-                    .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId });
-                ownerReadableAfterBlocked = found is not null
-                    && string.Equals(ElsaBrainCellBridgeService.PropString(found.WorkflowState, ElsaBrainCellBridgeService.PropSeat), seatId, StringComparison.Ordinal);
-            }
-            TestContext.Progress.WriteLine($"[erase-diag] attempt1(blocked): ok={blocked.Ok} status={blocked.StatusCode} err={blocked.Error} dbInst={instAfterBlocked} dbBm={bmAfterBlocked} ownerReadable={ownerReadableAfterBlocked}");
-            instAfterBlocked.Should().Be(1, "blocked erase must leave WorkflowInstances row untouched");
-            bmAfterBlocked.Should().BeGreaterThanOrEqualTo(1, "blocked erase must leave Bookmarks rows untouched");
-            ownerReadableAfterBlocked.Should().BeTrue("blocked erase must leave owner properties readable");
-            (blocked.Ok, blocked.StatusCode, blocked.Error).Should().Be((false, 503, "seat_busy"));
-
             var staleAcq = (await fence.AcquireAsync(run.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
 
-            // Second erase attempt succeeds without interference.
+            // Erase marks the owner row erased, deletes all instance rows including claim rows,
+            // and the database trigger refuses any stale writer attempting to resurrect the run.
             BrainCellResult<EraseSeatResponse> erased;
             using (var scope = sp.CreateScope())
             {
                 var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
                 erased = await eraser.EraseAsync(caller, default);
             }
-            // Check DB directly after second attempt BEFORE checking reported Deleted count:
-            long instAfterSecond, bmAfterSecond;
-            bool ownerReadableAfterSecond;
-            object? claimInputAfterSecond;
+            erased.Ok.Should().BeTrue($"{erased.StatusCode} {erased.Error}");
+            erased.Value!.Deleted.Should().Be(1);
+
             await using (var conn = new NpgsqlConnection(connStr))
             {
                 await conn.OpenAsync();
-                instAfterSecond = Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", run.ElsaInstanceId)));
-                bmAfterSecond = Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "WorkflowInstanceId" = @id""", ("id", run.ElsaInstanceId)));
-                claimInputAfterSecond = await ScalarAsync(conn, """SELECT claimed_input_json FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", run.ElsaInstanceId));
+                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", run.ElsaInstanceId)))
+                    .Should().Be(0);
+                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "WorkflowInstanceId" = @id""", ("id", run.ElsaInstanceId)))
+                    .Should().Be(0);
+                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", run.ElsaInstanceId)))
+                    .Should().Be(0, "seat erasure must remove claim rows too");
             }
+
+            // A stale writer trying to resurrect the erased run is refused by the database trigger.
             using (var scope = sp.CreateScope())
             {
-                var found = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
-                    .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId });
-                ownerReadableAfterSecond = found is not null
-                    && string.Equals(ElsaBrainCellBridgeService.PropString(found.WorkflowState, ElsaBrainCellBridgeService.PropSeat), seatId, StringComparison.Ordinal);
-            }
-            TestContext.Progress.WriteLine($"[erase-diag] attempt2(clean): ok={erased.Ok} status={erased.StatusCode} reportedDeleted={erased.Value?.Deleted} dbInst={instAfterSecond} dbBm={bmAfterSecond} ownerReadable={ownerReadableAfterSecond}");
-            erased.Ok.Should().BeTrue($"{erased.StatusCode} {erased.Error}");
-            instAfterSecond.Should().Be(0, $"dbInst={instAfterSecond}, ownerReadable={ownerReadableAfterSecond}, reportedDeleted={erased.Value?.Deleted}");
-            bmAfterSecond.Should().Be(0, "bookmarks must be gone after clean erase");
-            erased.Value!.Deleted.Should().Be(1, $"dbInst={instAfterSecond}, ownerReadable={ownerReadableAfterSecond}, reportedDeleted={erased.Value?.Deleted}");
-            (claimInputAfterSecond is null or DBNull).Should().BeTrue("stored claim input must be cleared on erasure");
-
-            // Tombstone remains with bumped generation and blocks the stale writer from resurrecting the run!
-            using (WorkflowRunClaimContext.Push(new RunClaimLease(run.ElsaInstanceId, staleAcq.Generation, CancellationToken.None, fence)))
-            {
-                using var scope = sp.CreateScope();
                 var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-                await FluentActions.Awaiting(() => instStore.SaveAsync(snapshot, CancellationToken.None).AsTask())
-                    .Should().ThrowAsync<RunClaimLostException>();
+                var ex = await FluentActions.Awaiting(() => instStore.SaveAsync(snapshot, CancellationToken.None).AsTask())
+                    .Should().ThrowAsync<Exception>();
+                SeatErasureErrors.IsInstanceErased(ex.Which).Should().BeTrue();
             }
 
             await using (var conn = new NpgsqlConnection(connStr))
@@ -777,8 +720,55 @@ public class BrainCellPostgresTests
                 await conn.OpenAsync();
                 Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", run.ElsaInstanceId)))
                     .Should().Be(0, "erased run must not be resurrected");
-                Convert.ToInt64(await ScalarAsync(conn, """SELECT generation FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", run.ElsaInstanceId)))
-                    .Should().Be(staleAcq.Generation + 1);
+            }
+
+            // Retention keeps claim tombstones with bumped generation for 7 days and prunes them after.
+            var retCaller = CallerFor(CellPool.Desktop, seatId: "seat-pg-ret-" + Guid.NewGuid().ToString("N")[..6]);
+            InternalCellDirectiveResponse retRun;
+            WorkflowInstance retSnapshot;
+            using (var scope = sp.CreateScope())
+            {
+                retRun = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().StartAsync(new InternalCellStartRequest
+                {
+                    RunId = "run-pg-ret-" + Guid.NewGuid().ToString("N")[..8],
+                    Caller = retCaller,
+                    WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                    Issue = new IssueContext { Title = "Retention tombstone", Summary = string.Empty, Labels = new() { "tamma:chore" }, Language = "csharp" },
+                    ProtocolVersion = "v2",
+                }, default)).Value!;
+                retSnapshot = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                    .FindAsync(new WorkflowInstanceFilter { Id = retRun.ElsaInstanceId }))!;
+            }
+
+            var staleRetAcq = (await fence.AcquireAsync(retRun.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync();
+                await ExecAsync(conn, """UPDATE "Elsa"."WorkflowInstances" SET "UpdatedAt" = @old, "CreatedAt" = @old WHERE "Id" = @id""",
+                    ("old", DateTimeOffset.UtcNow.AddDays(-5)), ("id", retRun.ElsaInstanceId));
+            }
+
+            var retention = new DesktopCellRetentionService(
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                sp.GetRequiredService<BrainCellOptions>(),
+                TimeProvider.System,
+                new DesktopCellRetentionMetrics(),
+                NullLogger<DesktopCellRetentionService>.Instance);
+            (await retention.SweepOnceAsync(CancellationToken.None)).Should().Be(1);
+
+            using (WorkflowRunClaimContext.Push(new RunClaimLease(retRun.ElsaInstanceId, staleRetAcq.Generation, CancellationToken.None, fence)))
+            {
+                using var scope = sp.CreateScope();
+                var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+                await FluentActions.Awaiting(() => instStore.SaveAsync(retSnapshot, CancellationToken.None).AsTask())
+                    .Should().ThrowAsync<RunClaimLostException>();
+            }
+
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync();
+                Convert.ToInt64(await ScalarAsync(conn, """SELECT generation FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", retRun.ElsaInstanceId)))
+                    .Should().Be(staleRetAcq.Generation + 1);
             }
 
             // Fresh tombstone is NOT pruned inside 7-day retention window; once past cutoff it IS pruned!
@@ -787,7 +777,7 @@ public class BrainCellPostgresTests
             await using (var conn = new NpgsqlConnection(connStr))
             {
                 await conn.OpenAsync();
-                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", run.ElsaInstanceId)))
+                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", retRun.ElsaInstanceId)))
                     .Should().Be(1);
             }
 
@@ -796,7 +786,7 @@ public class BrainCellPostgresTests
             await using (var conn = new NpgsqlConnection(connStr))
             {
                 await conn.OpenAsync();
-                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", run.ElsaInstanceId)))
+                Convert.ToInt64(await ScalarAsync(conn, """SELECT COUNT(*) FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", retRun.ElsaInstanceId)))
                     .Should().Be(0);
             }
         }
@@ -1950,7 +1940,7 @@ public class BrainCellPostgresTests
 
     // ── Helpers ─────────────────────────────────────────────────────────
 
-    private static Process StartWorkerProcess(string connStr, string cmd, string args)
+    internal static Process StartWorkerProcess(string connStr, string cmd, string args)
     {
         var dllPath = typeof(BrainCellPostgresTests).Assembly.Location;
         var psi = new ProcessStartInfo("dotnet")
@@ -1968,7 +1958,7 @@ public class BrainCellPostgresTests
         return Process.Start(psi) ?? throw new InvalidOperationException("Failed to start worker process.");
     }
 
-    private static async Task WaitForFileAsync(string path, Process worker, TimeSpan timeout)
+    internal static async Task WaitForFileAsync(string path, Process worker, TimeSpan timeout)
     {
         var deadline = DateTimeOffset.UtcNow + timeout;
         while (DateTimeOffset.UtcNow < deadline)
@@ -2022,20 +2012,21 @@ public class BrainCellPostgresTests
         return killed;
     }
 
-    private static async Task ExecAsync(NpgsqlConnection conn, string sql)
+    internal static async Task ExecAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters)
     {
         await using var cmd = new NpgsqlCommand(sql, conn);
+        foreach (var (name, value) in parameters) cmd.Parameters.AddWithValue(name, value);
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private static async Task<object?> ScalarAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters)
+    internal static async Task<object?> ScalarAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters)
     {
         await using var cmd = new NpgsqlCommand(sql, conn);
         foreach (var (name, value) in parameters) cmd.Parameters.AddWithValue(name, value);
         return await cmd.ExecuteScalarAsync();
     }
 
-    private static async Task WithIsolatedDatabaseAsync(string adminConnStr, string label, Func<string, Task> test)
+    internal static async Task WithIsolatedDatabaseAsync(string adminConnStr, string label, Func<string, Task> test)
     {
         var dbName = $"tamma_r5_{label}_{Guid.NewGuid():N}"[..36];
         var isoConnStr = new NpgsqlConnectionStringBuilder(adminConnStr) { Database = dbName }.ConnectionString;
@@ -2498,8 +2489,85 @@ public class BrainCellKillWorker
                 }
                 break;
             }
+            case "seat-erase-kill-root":
+            {
+                var (tenantId, seatId, runId, marker) = (parts[0], parts[1], parts[2], parts[3]);
+                var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                    connStr, CellPool.Desktop,
+                    extraSaveInterceptor: new PauseBeforeNewInstanceSaveInterceptor(parentIdFilter: null, marker));
+                try
+                {
+                    using var scope = sp.CreateScope();
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    await bridge.StartAsync(new InternalCellStartRequest
+                    {
+                        RunId = runId,
+                        Caller = new InternalCaller { TenantId = tenantId, SeatId = seatId, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop },
+                        WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                        Issue = new IssueContext { Title = "KillRootHalfWrittenPayload", Summary = "s", Labels = new() { "docs" }, Language = "csharp" },
+                        ProtocolVersion = "v2",
+                        RunContext = new RunContext { DeviceId = "dev-kill-root", ThreadId = "th-kill-root", Origin = RunOrigin.Chat },
+                    }, CancellationToken.None);
+                }
+                finally
+                {
+                    await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+                }
+                break;
+            }
+            case "seat-erase-kill-child":
+            {
+                var (tenantId, seatId, runId, parentId, bm, marker) = (parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]);
+                var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                    connStr, CellPool.Desktop,
+                    extraSaveInterceptor: new PauseBeforeNewInstanceSaveInterceptor(parentIdFilter: parentId, marker));
+                try
+                {
+                    using var scope = sp.CreateScope();
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    await bridge.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = runId,
+                        Caller = new InternalCaller { TenantId = tenantId, SeatId = seatId, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop },
+                        ElsaInstanceId = parentId,
+                        BookmarkToken = bm,
+                        StepSeq = 1,
+                        StageId = "plan",
+                        Receipt = BrainCellPostgresTests.ValidReceipt(),
+                    }, CancellationToken.None);
+                }
+                finally
+                {
+                    await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+                }
+                break;
+            }
             default:
                 throw new InvalidOperationException($"Unknown worker command: {cmd}");
+        }
+    }
+
+    private sealed class PauseBeforeNewInstanceSaveInterceptor(string? parentIdFilter, string markerFile) : SaveChangesInterceptor
+    {
+        private int _tripped;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context is { } db)
+            {
+                var match = db.ChangeTracker.Entries<WorkflowInstance>()
+                    .FirstOrDefault(e => e.State == Microsoft.EntityFrameworkCore.EntityState.Added
+                        && (parentIdFilter is null
+                            ? string.IsNullOrEmpty(e.Entity.ParentWorkflowInstanceId)
+                            : string.Equals(e.Entity.ParentWorkflowInstanceId, parentIdFilter, StringComparison.Ordinal)));
+                if (match is not null && Interlocked.Exchange(ref _tripped, 1) == 0)
+                {
+                    await File.WriteAllTextAsync(markerFile, match.Entity.Id, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            return result;
         }
     }
 

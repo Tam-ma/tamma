@@ -529,7 +529,8 @@ public class BrainCellBridgeExecutionTests
         var cell1Bridge = new ElsaBrainCellBridgeService(
             cell1Runtime, bookmarks, instances, scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>(),
             _provider.GetRequiredService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>(), options, new BrainCellInstanceLocks(),
-            NullLogger<ElsaBrainCellBridgeService>.Instance, sharedLockProvider);
+            NullLogger<ElsaBrainCellBridgeService>.Instance, sharedLockProvider,
+            seatErasureStore: new InMemorySeatErasureStore());
 
         for (var i = 0; i < 8; i++)
         {

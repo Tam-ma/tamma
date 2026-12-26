@@ -217,6 +217,11 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
     public bool Contains(string instanceId) => _entries.ContainsKey(instanceId);
     public bool HasStoredInput(string instanceId) => _entries.TryGetValue(instanceId, out var e) && e.ClaimedInputJson is not null;
 
+    internal void RemoveClaimsForTesting(IEnumerable<string> instanceIds)
+    {
+        foreach (var id in instanceIds) _entries.TryRemove(id, out _);
+    }
+
     public Task EnsureSchemaAsync(CancellationToken ct = default) => Task.CompletedTask;
 
     public async Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
@@ -1131,6 +1136,19 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
 
     public override void SaveChangesFailed(DbContextErrorEventData eventData)
         => SaveChangesFailedAsync(eventData, CancellationToken.None).GetAwaiter().GetResult();
+
+    public override async Task SaveChangesCanceledAsync(
+        DbContextEventData eventData, CancellationToken cancellationToken = default)
+    {
+        if (eventData.Context is { } db && _ownedTransactions.TryGetValue(db, out var owned) && _ownedTransactions.Remove(db))
+        {
+            try { await owned.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            await owned.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    public override void SaveChangesCanceled(DbContextEventData eventData)
+        => SaveChangesCanceledAsync(eventData, CancellationToken.None).GetAwaiter().GetResult();
 }
 
 /// <summary>

@@ -1109,6 +1109,8 @@ public static partial class ActionCatalog
             "Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep", reversible: false),
         Automation(BackgroundActor.PublishedPromptRefresher, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Prompt store refresh", "Reads the signed prompt store and keeps its last good set of prompts.",
             "Tamma.Api.Services.PromptStore.Published.PublishedPromptRefresher"),
+        Automation(BackgroundActor.BrainCellSeatErasureMaintenanceService, ActionGroup.PlatformAutomation, ActionRisk.Destructive, "Seat erasure maintenance", "Runs startup owner checks, second-pass cleanup for erased seats after their retention window, and pruning of expired erasure marks.",
+            "Tamma.ElsaServer.BrainCell.BrainCellSeatErasureMaintenanceService", reversible: false),
 
         // ── platform-task (8) — all platform-automation ──────────────────────
 

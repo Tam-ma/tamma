@@ -371,6 +371,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private readonly BrainPrompts? _prompts;
     private readonly IRunClaimFence? _runClaimFence;
     private readonly IWorkflowScheduler? _workflowScheduler;
+    private readonly ISeatErasureStore? _seatErasureStore;
+    private readonly IServiceProvider? _services;
+
+    /// <summary>Existing wire error code returned when a start is refused by an active seat erasure mark.</summary>
+    public const string SeatErasedError = "invalid_caller";
+
+    /// <summary>Maximum time a start or child write waits for the transaction-scoped shared seat lock.</summary>
+    internal TimeSpan SeatLockTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     public ElsaBrainCellBridgeService(
         IWorkflowRuntime runtime,
@@ -388,13 +396,17 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         ICellCapabilityPolicy? capabilities = null,
         BrainPrompts? prompts = null,
         IRunClaimFence? runClaimFence = null,
-        IWorkflowScheduler? workflowScheduler = null)
+        IWorkflowScheduler? workflowScheduler = null,
+        ISeatErasureStore? seatErasureStore = null,
+        IServiceProvider? services = null)
     {
         _events = events;
         _prompts = prompts;
         _capabilities = capabilities;
         _runClaimFence = runClaimFence;
         _workflowScheduler = workflowScheduler;
+        _seatErasureStore = seatErasureStore;
+        _services = services;
         _flowStore = flowStore;
         _time = time ?? TimeProvider.System;
         _definitions = definitions;
@@ -433,7 +445,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// existing retryable <c>503 instance_unavailable</c>.
     /// </summary>
     private async Task<BrainCellResult<T>> WithInstanceLockResultAsync<T>(
-        string instanceId, CancellationToken ct, Func<CancellationToken, Task<BrainCellResult<T>>> action)
+        string instanceId,
+        CancellationToken ct,
+        Func<CancellationToken, Task<BrainCellResult<T>>> action,
+        int erasedStatus = 404,
+        string erasedError = "unknown_instance")
     {
         try
         {
@@ -448,11 +464,41 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 ex.InstanceId, ex.ExpectedGeneration, ex.ActualGeneration);
             return BrainCellResult<T>.Fail(503, "instance_unavailable");
         }
+        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+        {
+            return BrainCellResult<T>.Fail(erasedStatus, erasedError);
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsOwnerConflict(ex))
+        {
+            return BrainCellResult<T>.Fail(409, "run_id_conflict");
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsSeatBusy(ex))
+        {
+            return BrainCellResult<T>.Fail(503, BrainCellSeatEraser.BusyError);
+        }
         catch (TimeoutException)
         {
             _logger.LogWarning("Brain cell timed out waiting for lock on instance {InstanceId}; returning 503", instanceId);
             return BrainCellResult<T>.Fail(503, "instance_unavailable");
         }
+    }
+
+    private async Task ReserveOwnerOrThrowAsync(
+        string instanceId, string rootId, string? tenantId, string? seatId, CancellationToken ct, string? parentId = null)
+    {
+        if (_seatErasureStore is null)
+            throw new InvalidOperationException("Brain cell requires a configured ISeatErasureStore before writing runs.");
+        if (string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(seatId))
+            throw new InvalidOperationException("Owner tenant and seat properties are required.");
+        await _seatErasureStore.ReserveOwnerAsync(
+            instanceId, rootId, _options.Pool.ToWire(), tenantId, seatId, SeatLockTimeout, ct, parentId: parentId).ConfigureAwait(false);
+    }
+
+    private async Task<string> ResolveRootIdForChildAsync(string parentId, CancellationToken ct)
+    {
+        if (_seatErasureStore is null)
+            throw new InvalidOperationException("Brain cell requires a configured ISeatErasureStore before writing runs.");
+        return await _seatErasureStore.TryGetRootIdAsync(parentId, ct).ConfigureAwait(false) ?? parentId;
     }
 
     // ── start ───────────────────────────────────────────────────────────
@@ -489,8 +535,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "no_measured_failure");
         }
 
+        if (string.IsNullOrWhiteSpace(request.Caller.TenantId) || string.IsNullOrWhiteSpace(request.Caller.SeatId))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, SeatErasedError);
+        if (_seatErasureStore is null)
+            throw new InvalidOperationException("Brain cell requires a configured ISeatErasureStore before starting runs.");
+        if (await _seatErasureStore.IsSeatErasedAsync(
+                _options.Pool.ToWire(), request.Caller.TenantId, request.Caller.SeatId, ct).ConfigureAwait(false))
+        {
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, SeatErasedError);
+        }
+
         // Start is idempotent per (pool, tenant, run_id): a replayed or retried start answers
         // the run's current step instead of creating a second instance.
+        try
+        {
         return await WithLockAsync($"tamma:brain-cell:start:{request.Caller.TenantId}:{request.RunId}", ct, async () =>
         {
             var existing = await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false);
@@ -678,7 +736,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // Only here: a child's offer is not for the client.
             if (flow.File is { } offering && BrainFlowSubflows.NextFlowsOf(offering) is { Count: > 0 } next)
                 properties[PropNextFlows] = JsonSerializer.Serialize(next.ToDictionary(n => n.Key, n => n.Value.ToString()));
-            var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
+            var instanceId = Guid.NewGuid().ToString("N");
+            await ReserveOwnerOrThrowAsync(
+                instanceId, instanceId, request.Caller.TenantId, request.Caller.SeatId, ct).ConfigureAwait(false);
+            var client = await _runtime.CreateClientAsync(instanceId, ct).ConfigureAwait(false);
             await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
             {
                 WorkflowDefinitionHandle = handle,
@@ -710,6 +771,19 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }
             return response;
         }).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+        {
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, SeatErasedError);
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsOwnerConflict(ex))
+        {
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsSeatBusy(ex))
+        {
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(503, BrainCellSeatEraser.BusyError);
+        }
     }
 
     /// <summary>
@@ -727,7 +801,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 var fresh = await client.ExportStateAsync(lockCt).ConfigureAwait(false);
                 (fresh, _) = await FinishStoredClaimAsync(client, fresh, lockCt).ConfigureAwait(false);
                 return await RespondAsync(client, fresh, lockCt, tempRetryOn).ConfigureAwait(false);
-            }).ConfigureAwait(false)
+            }, erasedStatus: 400, erasedError: SeatErasedError).ConfigureAwait(false)
             : await RespondAsync(client, state, ct, tempRetryOn).ConfigureAwait(false);
         // Left out for a run from before the cell kept it.
         if (response.Value is { } answer)
@@ -2504,7 +2578,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<bool> ExpireParkedRunAsync(string rootId, DateTimeOffset idleBefore, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(rootId)) return false;
-        return await WorkflowInstanceLock.RunAsync(_distributedLocks, _locks, WorkflowInstanceLock.KeyForInstance(rootId), _lockTimeout, ct, async lockCt =>
+        try
+        {
+            return await WorkflowInstanceLock.RunAsync(_distributedLocks, _locks, WorkflowInstanceLock.KeyForInstance(rootId), _lockTimeout, ct, async lockCt =>
         {
             var root = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = rootId }, lockCt).ConfigureAwait(false))
                 .FirstOrDefault();
@@ -2577,6 +2653,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 rootId, directive!.StageId, children.Count);
             return true;
         }, _runClaimFence).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+        {
+            return false;
+        }
     }
 
     /// <summary>A child that has not moved since <paramref name="idleBefore"/> and is not waiting on a person or for checks.</summary>
@@ -2888,15 +2969,29 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 var existing = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
                 if (existing is not null && DesktopStepMailbox.Read(Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty)) is null)
                 {
-                    // Cut off before its first step was saved, so no client was ever given anything of it.
-                    await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
-                    await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
+                    if (_seatErasureStore is null)
+                        throw new InvalidOperationException("Brain cell requires a configured ISeatErasureStore before cleaning up half-started children.");
+                    var cleanupRootId = await ResolveRootIdForChildAsync(parentState.Id, ct).ConfigureAwait(false);
+                    await _seatErasureStore.CleanupHalfStartedChildAsync(
+                        childId,
+                        parentState.Id,
+                        cleanupRootId,
+                        definitionId,
+                        _options.Pool.ToWire(),
+                        PropString(parentState, PropTenant) ?? string.Empty,
+                        PropString(parentState, PropSeat) ?? string.Empty,
+                        SeatLockTimeout,
+                        ct,
+                        _services).ConfigureAwait(false);
                     existing = null;
                 }
 
                 WorkflowState childState;
                 if (existing is null)
                 {
+                    var rootId = await ResolveRootIdForChildAsync(parentState.Id, ct).ConfigureAwait(false);
+                    await ReserveOwnerOrThrowAsync(
+                        childId, rootId, PropString(parentState, PropTenant), PropString(parentState, PropSeat), ct, parentId: parentState.Id).ConfigureAwait(false);
                     var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
                     await childClient.CreateAndRunInstanceAsync(ChildRequestOf(parentState, child, definitionId), ct).ConfigureAwait(false);
                     childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
@@ -2928,7 +3023,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 [DesktopStepMailbox.InputSpawnedChildIds] = JsonSerializer.Serialize(spawned.Select(c => c.ElsaInstanceId)),
             }, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not RunClaimLostException)
+        catch (Exception ex) when (ex is not OperationCanceledException and not RunClaimLostException
+            && !SeatErasureErrors.IsInstanceErased(ex)
+            && !SeatErasureErrors.IsOwnerConflict(ex)
+            && !SeatErasureErrors.IsSeatBusy(ex))
         {
             // Keep already-started suspended children (matching SpawnSubFlowAsync): their ids are
             // deterministic, so the next retry or continue picks them up instead of failing forever.
@@ -3105,7 +3203,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 [DesktopStepMailbox.InputSpawnedChildIds] = JsonSerializer.Serialize(childIds),
             }, ct, allowUnclaimedWithoutSwitch: true).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not RunClaimLostException)
+        catch (Exception ex) when (ex is not OperationCanceledException and not RunClaimLostException
+            && !SeatErasureErrors.IsInstanceErased(ex)
+            && !SeatErasureErrors.IsOwnerConflict(ex)
+            && !SeatErasureErrors.IsSeatBusy(ex))
         {
             _logger.LogError(ex, "Brain cell could not start the sub-flow of instance {InstanceId}; the next request tries again", parentState.Id);
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(500, "fan_out_failed");
@@ -3123,15 +3224,29 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var existing = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
             if (existing is not null && DesktopStepMailbox.Read(Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty)) is null)
             {
-                // Cut off before its first step was saved, so no client was ever given anything of it.
-                await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
-                await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
+                if (_seatErasureStore is null)
+                    throw new InvalidOperationException("Brain cell requires a configured ISeatErasureStore before cleaning up half-started children.");
+                var cleanupRootId = await ResolveRootIdForChildAsync(parentState.Id, ct).ConfigureAwait(false);
+                await _seatErasureStore.CleanupHalfStartedChildAsync(
+                    childId,
+                    parentState.Id,
+                    cleanupRootId,
+                    child.WorkflowId,
+                    _options.Pool.ToWire(),
+                    PropString(parentState, PropTenant) ?? string.Empty,
+                    PropString(parentState, PropSeat) ?? string.Empty,
+                    SeatLockTimeout,
+                    ct,
+                    _services).ConfigureAwait(false);
                 existing = null;
             }
             if (existing is null)
             {
                 var request = ChildRequestOf(parentState, child, child.WorkflowId);
                 request.Properties![PropDepth] = (DepthOf(parentState.Properties) + 1).ToString(CultureInfo.InvariantCulture);
+                var rootId = await ResolveRootIdForChildAsync(parentState.Id, ct).ConfigureAwait(false);
+                await ReserveOwnerOrThrowAsync(
+                    childId, rootId, PropString(parentState, PropTenant), PropString(parentState, PropSeat), ct, parentId: parentState.Id).ConfigureAwait(false);
                 var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
                 await childClient.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
                 var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
@@ -3741,6 +3856,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                             var fresh = await client.ExportStateAsync(ct).ConfigureAwait(false);
                             return await EnsureDelayBookmarkAsync(fresh, ct).ConfigureAwait(false);
                         }).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (SeatErasureErrors.IsInstanceErased(ex))
+                    {
+                        // Run was erased concurrently; treat as gone without failing repair.
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                     {

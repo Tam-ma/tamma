@@ -133,6 +133,18 @@ var runClaimCommandInterceptor = new Tamma.ElsaServer.BrainCell.RunClaimFencingC
 builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.IRunClaimFence>(runClaimFence);
 builder.Services.AddSingleton(runClaimFence);
 
+// Per-run ownership ("Elsa"."tamma_brain_run_owners") and short-lived hashed erasure marks
+// ("Elsa"."tamma_brain_seat_erasures") — registered only when the Brain cell is enabled.
+if (brainCell.Enabled)
+{
+    builder.Services.AddSingleton(sp => new Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore(
+        connectionString,
+        logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore>>()));
+    builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.ISeatErasureStore>(
+        sp => sp.GetRequiredService<Tamma.ElsaServer.BrainCell.PostgresSeatErasureStore>());
+    builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellSeatErasureMaintenanceService>();
+}
+
 // Add ELSA services
 builder.Services.AddElsa(elsa =>
 {
@@ -703,14 +715,18 @@ if (ScriptedProviderPosture.AssertAllowed(builder.Configuration))
 // RecordDiagnostics* and the tenant-lifecycle cleanup path. ProviderAllowlist is
 // KEPT — LlmCallWorkflow still filters the provider chain through it; no key.)
 
-// Health checks: a Brain cell does not report healthy until its claim-fence schema is ready,
-// so a permission or schema failure stops a rolling deploy at the first cell.
-builder.Services.AddHealthChecks()
+// Health checks: a Brain cell does not report healthy until its claim-fence and seat-erasure
+// schemas are ready, so a permission or schema failure stops a rolling deploy at the first cell.
+var healthChecks = builder.Services.AddHealthChecks()
     .AddCheck("claim-fence", () =>
         !brainCell.Enabled || runClaimFence.IsReady
             ? Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy()
             : Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(
                 runClaimFence.FailureReason ?? "Claim fence schema is not initialized."));
+if (brainCell.Enabled)
+{
+    healthChecks.AddTypeActivatedCheck<Tamma.ElsaServer.BrainCell.SeatErasureHealthCheck>("seat-erasure");
+}
 
 // Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)
 builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();

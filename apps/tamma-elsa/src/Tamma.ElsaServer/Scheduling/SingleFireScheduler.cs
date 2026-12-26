@@ -3,6 +3,7 @@ using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Tasks;
 using Elsa.Workflows.Runtime.Exceptions;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Tamma.ElsaServer.BrainCell;
 using ITask = Elsa.Scheduling.ITask;
 
 namespace Tamma.ElsaServer.Scheduling;
@@ -147,7 +148,7 @@ public sealed class SingleFireScheduler(
             await using var scope = scopes.CreateAsyncScope();
             await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, CancellationToken.None)).ConfigureAwait(false);
         }
-        catch (WorkflowInstanceNotFoundException)
+        catch (Exception ex) when (ex is WorkflowInstanceNotFoundException || SeatErasureErrors.IsInstanceErased(ex))
         {
             gone = true;
             logger.LogInformation("Scheduled task {Name}: its run no longer exists", job.Name);

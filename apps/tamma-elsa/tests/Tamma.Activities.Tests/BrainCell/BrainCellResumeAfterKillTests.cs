@@ -1304,6 +1304,7 @@ public class BrainCellResumeAfterKillTests
         {
             services.AddSingleton<TimeProvider>(clock);
             services.AddSingleton<IRunClaimFence>(fence);
+            services.AddSingleton<ISeatErasureStore>(new InMemorySeatErasureStore(clock));
             services.AddSingleton<DesktopCellRetentionMetrics>();
             services.AddScoped<BrainCellSeatEraser>();
         });
@@ -1324,8 +1325,8 @@ public class BrainCellResumeAfterKillTests
         }
         fence.Contains("does-not-exist-916").Should().BeFalse("unknown ids must never create claim rows");
 
-        // Start a run, take a prior writer generation, then erase the seat: eraser bumps generation
-        // (invalidating the prior writer) and leaves a tombstone behind.
+        // Start a run, take a prior writer generation, then erase the seat: eraser removes the
+        // instance and its claim row immediately (the owner tombstone blocks stale writes).
         InternalCellDirectiveResponse run;
         using (var scope = sp.CreateScope())
         {
@@ -1349,10 +1350,39 @@ public class BrainCellResumeAfterKillTests
             erased.Value!.Deleted.Should().Be(1);
         }
 
-        (await fence.IsCurrentAsync(run.ElsaInstanceId, priorWriter.Generation, default)).Should().BeFalse(
-            "erasing must bump the run's claim generation so a late writer is fenced out");
-        fence.Contains(run.ElsaInstanceId).Should().BeTrue(
-            "erasing must leave a tombstone claim row behind until no late writer is possible");
+        (await fence.IsCurrentAsync(run.ElsaInstanceId, priorWriter.Generation, default)).Should().BeFalse();
+        fence.Contains(run.ElsaInstanceId).Should().BeFalse("seat erasure removes claim rows too");
+
+        // Retention leaves a tombstone claim row behind for 7 days, then prunes it.
+        var retCaller = new InternalCaller { TenantId = "tenant-ret", SeatId = "seat-ret", SeatTier = SeatTier.Pro, Pool = Pool };
+        InternalCellDirectiveResponse retRun;
+        using (var scope = sp.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            retRun = (await bridge.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-ret-fence",
+                Caller = retCaller,
+                WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                Issue = new IssueContext { Title = "Retention fence", Summary = string.Empty, Labels = new() { "tamma:chore" }, Language = "csharp" },
+                ProtocolVersion = "v2",
+            }, default)).Value!;
+        }
+
+        var priorRetWriter = (await fence.AcquireAsync(retRun.ElsaInstanceId, createIfMissing: false, default))!;
+        clock.Advance(TimeSpan.FromHours(BrainCellOptions.DefaultRunRetentionHours + 2));
+        var retention = new DesktopCellRetentionService(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<BrainCellOptions>(),
+            clock,
+            sp.GetRequiredService<DesktopCellRetentionMetrics>(),
+            NullLogger<DesktopCellRetentionService>.Instance);
+        (await retention.SweepOnceAsync(default)).Should().Be(1);
+
+        (await fence.IsCurrentAsync(retRun.ElsaInstanceId, priorRetWriter.Generation, default)).Should().BeFalse(
+            "retention must bump the run's claim generation so a late writer is fenced out");
+        fence.Contains(retRun.ElsaInstanceId).Should().BeTrue(
+            "retention must leave a tombstone claim row behind until no late writer is possible");
 
         // Tombstone retention is 7 days (DefaultTombstoneRetention).
         PostgresRunClaimFence.DefaultTombstoneRetention.Should().Be(TimeSpan.FromDays(7));
@@ -1361,7 +1391,7 @@ public class BrainCellResumeAfterKillTests
         clock.Advance(PostgresRunClaimFence.DefaultTombstoneRetention + TimeSpan.FromMinutes(1));
         (await fence.PruneExpiredTombstonesAsync(clock.GetUtcNow() - PostgresRunClaimFence.DefaultTombstoneRetention, default))
             .Should().Be(1);
-        fence.Contains(run.ElsaInstanceId).Should().BeFalse();
+        fence.Contains(retRun.ElsaInstanceId).Should().BeFalse();
     }
 
     [Test]
@@ -1383,6 +1413,7 @@ public class BrainCellResumeAfterKillTests
         {
             services.AddSingleton<TimeProvider>(clock);
             services.AddSingleton<IRunClaimFence>(fence);
+            services.AddSingleton<ISeatErasureStore>(new InMemorySeatErasureStore(clock));
             services.AddSingleton<DesktopCellRetentionMetrics>();
             services.AddScoped<BrainCellSeatEraser>();
 
@@ -1425,22 +1456,8 @@ public class BrainCellResumeAfterKillTests
             }, default)).Value!;
         }
 
-        // 1. Eraser: another writer takes a newer claim before BulkDeleteAsync -> erase fails (503 seat_busy), run stays!
+        // 1. Retention: advance past retention window; another writer bumps claim before delete -> delete fails, run stays!
         bumpBeforeDelete = true;
-        using (var scope = sp.CreateScope())
-        {
-            var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
-            var erased = await eraser.EraseAsync(caller, default);
-            (erased.Ok, erased.StatusCode, erased.Error).Should().Be((false, 503, "seat_busy"));
-        }
-        observedLeasesInBulkDelete.Should().Be(1, "AsyncLocal claim lease must reach BrainCellSeatEraser's BulkDeleteAsync");
-        using (var scope = sp.CreateScope())
-        {
-            (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
-                .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId })).Should().NotBeNull();
-        }
-
-        // 2. Retention: advance past retention window; another writer bumps claim before BulkDeleteAsync -> delete fails, run stays!
         clock.Advance(TimeSpan.FromHours(BrainCellOptions.DefaultRunRetentionHours + 2));
         var retention = new DesktopCellRetentionService(
             sp.GetRequiredService<IServiceScopeFactory>(),
@@ -1450,11 +1467,29 @@ public class BrainCellResumeAfterKillTests
             NullLogger<DesktopCellRetentionService>.Instance);
         var deleted = await retention.SweepOnceAsync(default);
         deleted.Should().Be(0);
-        observedLeasesInBulkDelete.Should().Be(2, "AsyncLocal claim lease must reach DesktopCellRetentionService's BulkDeleteAsync");
+        observedLeasesInBulkDelete.Should().Be(1, "AsyncLocal claim lease must reach DesktopCellRetentionService's delete");
         using (var scope = sp.CreateScope())
         {
             (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
                 .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId })).Should().NotBeNull();
+        }
+
+        // 2. Eraser: deletes the run and its claim row.
+        bumpBeforeDelete = false;
+        var priorWriter = (await fence.AcquireAsync(run.ElsaInstanceId, createIfMissing: false, default))!;
+        using (var scope = sp.CreateScope())
+        {
+            var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
+            var erased = await eraser.EraseAsync(caller, default);
+            erased.Ok.Should().BeTrue($"{erased.StatusCode} {erased.Error}");
+            erased.Value!.Deleted.Should().Be(1);
+        }
+        (await fence.IsCurrentAsync(run.ElsaInstanceId, priorWriter.Generation, default)).Should().BeFalse();
+        fence.Contains(run.ElsaInstanceId).Should().BeFalse();
+        using (var scope = sp.CreateScope())
+        {
+            (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = run.ElsaInstanceId })).Should().BeNull();
         }
     }
 
