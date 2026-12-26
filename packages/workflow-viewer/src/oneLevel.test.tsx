@@ -224,6 +224,19 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     expect(onOpen.mock.calls.flat()).toEqual(['soup-cook', 'soup-end', 'soup']);
   });
 
+  it('marks what leads out and what opens a flow, and leaves the ways in alone', async () => {
+    const { container } = render(<Page all={kitchen()} first="soup-cook" />);
+    await screen.findByRole('button', { name: /^to: Serve/ });
+    const marked = (attr: string) => [...container.querySelectorAll(`[${attr}="true"]`)].map((n) => n.textContent?.replace(/\d+ steps?i?$|\s/g, '')).sort();
+    expect(marked('data-out')).toEqual(['to:Buythefood', 'to:Serve']);
+    expect(marked('data-opens')).toEqual(['boil']);
+    expect(screen.getByText('Leads out')).toBeTruthy();
+    cleanup();
+    render(<Page all={kitchen()} />);
+    await screen.findByRole('button', { name: /^Cook the soup/ });
+    expect(screen.queryByText('Leads out')).toBeNull();
+  });
+
   it('dims nothing on a map that opens under a resting mouse', async () => {
     const user = userEvent.setup();
     const { container } = render(<Page all={kitchen()} />);
@@ -238,6 +251,19 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     expect(dimmed()).toBeNull();
     await user.hover(taste);
     expect(dimmed()).not.toBeNull();
+  });
+
+  it('forgets what the mouse was on when the reader comes back to a map', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Page all={kitchen()} />);
+    const cook = await screen.findByRole('button', { name: /^Cook the soup/ });
+    await user.hover(cook);
+    expect(container.querySelector('[data-dim="true"]')).not.toBeNull();
+    fireEvent.click(cook);
+    await screen.findByRole('button', { name: /^taste/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Flow soup' }));
+    await screen.findByRole('button', { name: /^Cook the soup/ });
+    expect(container.querySelector('[data-dim="true"]')).toBeNull();
   });
 
   it('keeps the details of a box that opens a flow behind a button of their own', async () => {

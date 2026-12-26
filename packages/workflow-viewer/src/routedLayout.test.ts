@@ -215,6 +215,27 @@ describe('layoutWorkflow', () => {
     expect(all.nodes.find((n) => n.id === 'recover')!.markers).toHaveLength(3);
   });
 
+  it('breaks a long text in a box into lines and makes the box taller, so nothing is cut', async () => {
+    const long = structuredClone(loops);
+    const at = long.edges.find((e) => e.from === 'sort_by_colour' && e.kind === 'stop')!;
+    for (const compact of [false, true]) {
+      const height = async (): Promise<[number, string[]]> => {
+        const n = (await layoutWorkflow(long, engine, { compact, failureRoutes: true })).nodes.find((x) => x.id === 'sort_by_colour')!;
+        for (const m of n.markers) {
+          expect(m.lines.join(' ')).toBe(m.text);
+          for (const l of m.lines) expect(textWidth(l, 11)).toBeLessThanOrEqual(n.width - 16);
+        }
+        return [n.height, n.markers.flatMap((m) => m.lines)];
+      };
+      at.label = 'no';
+      const [low, few] = await height();
+      at.label = 'the input is invalid and the person stopped the work here';
+      const [high, many] = await height();
+      expect(many.length).toBeGreaterThan(few.length);
+      expect(high - low).toBe(15 * (many.length - few.length));
+    }
+  });
+
   it('marks ways back, and only those', async () => {
     const { edges } = await layoutWorkflow(loops, engine);
     expect(edges.filter((e) => e.back).map((e) => `${e.from}>${e.to}`)).toEqual(['replace_a_torn_leaf>read_the_leaves', 'press_and_dry>sort_by_colour', 'label_the_page>read_the_leaves']);

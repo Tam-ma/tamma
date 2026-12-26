@@ -37,6 +37,8 @@ export function useFocusTracking(workflowId: string | undefined): {
   handlers: Pick<React.HTMLAttributes<HTMLDivElement>, 'onPointerMove' | 'onPointerLeave' | 'onFocus' | 'onBlur'>;
 } {
   const [seen, setSeen] = useState<{ workflowId: string | undefined; focus: Focus | undefined }>();
+  // What was pointed at on one map is forgotten there, also when the reader comes back to it.
+  if (seen !== undefined && seen.workflowId !== workflowId) setSeen(undefined);
   const update = useCallback(
     (focus: Focus | undefined) => setSeen((now) => (now?.workflowId === workflowId && same(now?.focus, focus) ? now : { workflowId, focus })),
     [workflowId],

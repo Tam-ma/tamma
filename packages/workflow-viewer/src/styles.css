@@ -84,8 +84,12 @@
 /* Where a part is entered from and where it goes next. Sizes must match PILL in routedLayout.ts. */
 .twv-pill.twv-node, .twv-pill.twv-station-box { padding: 5px 11px; border-radius: 14px; border-color: transparent; background: var(--twv-raised, #27272a); color: var(--twv-text-soft, #d4d4d8); }
 .twv-pill.twv-station-box { padding: 0; }
+/* A box that opens a flow. */
+.twv-node[data-opens='true'], .twv-station-box[data-opens='true'] { border-color: var(--twv-opens, #60a5fa); }
+/* A marker that leads out of a part. The ways in stay muted. */
+.twv-pill[data-out='true'].twv-node, .twv-pill[data-out='true'].twv-station-box { border-color: var(--twv-out, #c084fc); color: var(--twv-out, #c084fc); }
 .twv-pill.twv-station-box::before { content: none; }
-.twv-pill .twv-station { padding: 5px 11px; }
+.twv-pill .twv-station { padding: 5px 11px; color: inherit; }
 .twv-pill .twv-node-head { justify-content: center; }
 .twv-pill-label, .twv-pill .twv-station-label { font-size: 12px; line-height: 16px; font-weight: 500; text-align: center; }
 .twv-pill-label > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -102,22 +106,20 @@
 .twv-markers { display: grid; column-gap: 10px; margin-top: 6px; }
 .twv-marker {
   display: block;
-  height: 18px;
   min-width: 0;
-  padding: 0;
+  /* Sizes must match MARKER in routedLayout.ts. */
+  padding: 0 0 3px;
   border: 0;
   background: transparent;
   color: var(--twv-muted, #a1a1aa);
-  font: 11px/18px inherit;
   font-family: inherit;
   font-size: 11px;
-  line-height: 18px;
-  text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 15px;
+  text-align: start;
+  align-self: start;
   cursor: pointer;
 }
+.twv-marker > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .twv-marker:hover { color: var(--twv-text, #fafafa); text-decoration: underline; }
 .twv-marker:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: -1px; border-radius: 3px; }
 
@@ -199,7 +201,7 @@
   --twv-canvas: #f8fafc; --twv-surface: #ffffff; --twv-card: #ffffff; --twv-raised: #f1f5f9;
   --twv-edge: #e2e8f0; --twv-edge-soft: #e2e8f0; --twv-edge-strong: #cbd5e1; --twv-line: #64748b;
   --twv-text: #0f172a; --twv-text-soft: #334155; --twv-muted: #475569; --twv-faint: #64748b;
-  --twv-link: #1d4ed8; --twv-type: #92400e; --twv-back: #c2410c; --twv-back-text: #9a3412; --twv-focus: #2563eb; --twv-tint: 72%;
+  --twv-link: #1d4ed8; --twv-type: #92400e; --twv-back: #c2410c; --twv-back-text: #9a3412; --twv-out: #7e22ce; --twv-opens: #1d4ed8; --twv-focus: #2563eb; --twv-tint: 72%;
   --twv-veil: rgba(255, 255, 255, 0.9);
 }
 
@@ -218,6 +220,7 @@
   z-index: 5;
 }
 .twv-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.twv-legend-out { width: 14px; height: 9px; box-sizing: border-box; border: 1.5px solid var(--twv-out, #c084fc); border-radius: 5px; }
 .twv-legend-back { width: 14px; height: 2px; background: var(--twv-back, #f59e0b); }
 .twv-hint { color: var(--twv-muted, #a1a1aa); font-size: 11px; }
 .twv-view .twv-hint { margin-inline-end: auto; }

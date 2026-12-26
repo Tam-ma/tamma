@@ -7,3 +7,13 @@ export function BackLegend() {
     </span>
   );
 }
+
+/** What the coloured markers at the end of a part mean. */
+export function OutLegend() {
+  return (
+    <span className="twv-legend-item">
+      <span className="twv-legend-out" aria-hidden="true" />
+      Leads out
+    </span>
+  );
+}

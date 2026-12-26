@@ -5,7 +5,7 @@ import type { WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
 import { arrowTip } from './edges';
 import { hotSteps, routeKey, sameRoute, touchesRoute, useFocusTracking, type Focus, type RouteRef } from './highlight';
 import { entryStep, failureRouteCount, roundedPath, shiftAt, shownRoutes, type RoutedLayout, type RoutedPoint } from './routedLayout';
-import { BackLegend } from './BackLegend';
+import { BackLegend, OutLegend } from './BackLegend';
 import { FlowPath } from './FlowPath';
 import { FailureSwitch } from './FailureSwitch';
 import { isEnd } from './oneLevel';
@@ -390,6 +390,8 @@ export function WorkflowMap({
                 <div
                   key={box.id}
                   className={end ? 'twv-station-box twv-pill' : 'twv-station-box'}
+                  data-out={node.kind === 'exit' ? 'true' : undefined}
+                  data-opens={!end && target !== undefined ? 'true' : undefined}
                   data-hot={hot.has(box.id) ? 'true' : undefined}
                   style={{ left: box.x, top: box.y, width: box.width, height: box.height, '--twv-accent': k.color } as React.CSSProperties}
                 >
@@ -431,6 +433,7 @@ export function WorkflowMap({
           </span>
         ))}
         {map.edges.some((e) => e.back) && <BackLegend />}
+        {map.nodes.some((n) => stepById.get(n.id)?.kind === 'exit') && <OutLegend />}
         {width > 0 && map.width * scale > width + 1 && <span className="twv-hint">Wider than the screen: swipe to see the rest</span>}
       </div>
 

@@ -21,8 +21,8 @@ export interface WorkflowNodeData extends Record<string, unknown> {
 export type WorkflowFlowNode = Node<WorkflowNodeData, 'workflowNode'>;
 
 /**
- * One step on the map. The icon shows its kind; the outline stays neutral, so that
- * colour on the map only means "goes back". Routes to and from the shared recovery
+ * One step on the map. The icon shows its kind; an outline is
+ * blue on a box that opens a flow and purple on a marker that leads out of a part. Routes to and from the shared recovery
  * step stand in the box as text.
  */
 export function WorkflowNodeView({ data, selected }: NodeProps<WorkflowFlowNode>) {
@@ -31,7 +31,7 @@ export function WorkflowNodeView({ data, selected }: NodeProps<WorkflowFlowNode>
   const text = box.lines.map((line, i) => <span key={i}>{line}</span>);
   if (node.kind === 'entry' || node.kind === 'exit') {
     return (
-      <div className="twv-node twv-pill" data-hot={data.hot === true ? 'true' : undefined} style={{ width: box.width, height: box.height }}>
+      <div className="twv-node twv-pill" data-out={node.kind === 'exit' ? 'true' : undefined} data-hot={data.hot === true ? 'true' : undefined} style={{ width: box.width, height: box.height }}>
         <Handle type="target" position={Position.Top} className="twv-handle" isConnectable={false} />
         <button type="button" className="twv-node-head nopan" disabled={data.opens !== true} aria-label={data.opens === true ? `${node.name} (open this part)` : node.name}>
           <span className="twv-pill-label" dir="auto">{text}</span>
@@ -46,6 +46,7 @@ export function WorkflowNodeView({ data, selected }: NodeProps<WorkflowFlowNode>
     <div
       className="twv-node"
       data-kind={node.kind}
+      data-opens={data.opens === true ? 'true' : undefined}
       data-selected={selected ? 'true' : 'false'}
       data-hot={data.hot === true ? 'true' : undefined}
       style={{ '--twv-accent': k.color, width: box.width, height: box.height } as React.CSSProperties}

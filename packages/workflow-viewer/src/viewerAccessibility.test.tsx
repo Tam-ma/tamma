@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CODED_FLOW_DESCRIPTION } from './elsaConverter';
@@ -909,5 +909,55 @@ describe('The map and its data stay together', () => {
     expect(wheel()).toBe(true);
     rerender(<WorkflowViewer metadata={[wf]} fill pageScroll />);
     expect(wheel()).toBe(false);
+  });
+
+  it('zooms with Cmd and the wheel on a Mac, also when the wheel belongs to the page', async () => {
+    const mac = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh)');
+    try {
+      render(<WorkflowViewer metadata={[makeTestWorkflow({ id: 'mac' })]} fill pageScroll />);
+      await screen.findByRole('button', { name: /^Alpha/ });
+      const zoom = (): string => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
+      const wheel = async (metaKey: boolean): Promise<boolean> => {
+        const event = new WheelEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true, metaKey });
+        await act(async () => {
+          document.querySelector('.react-flow__pane')!.dispatchEvent(event);
+          await new Promise((r) => setTimeout(r, 50));
+        });
+        return event.defaultPrevented;
+      };
+      const opened = zoom();
+      expect(await wheel(false)).toBe(false);
+      expect(zoom()).toBe(opened);
+      fireEvent.keyDown(document, { key: 'Meta', code: 'MetaLeft', metaKey: true });
+      expect(await wheel(true)).toBe(true);
+      expect(zoom()).not.toBe(opened);
+      const zoomed = zoom();
+      fireEvent.keyUp(document, { key: 'Meta', code: 'MetaLeft' });
+      expect(await wheel(false)).toBe(false);
+      expect(zoom()).toBe(zoomed);
+    } finally {
+      mac.mockRestore();
+    }
+  });
+
+  it('WorkflowViewer: a reader who has not moved sees the top again when failure routes appear', async () => {
+    const screenSize = resizable();
+    try {
+      const wf = makeTestWorkflow({ id: 'top' });
+      wf.nodes.push({ ...wf.nodes[0]!, id: 'Repair', name: 'Repair', isStart: false, recovery: true });
+      for (const n of ['Alpha', 'Beta', 'Gamma']) wf.edges.push({ from: n, to: 'Repair', label: 'the step failed and nobody knows why' });
+      const view = (): string => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
+      const { rerender } = render(<WorkflowViewer metadata={[wf]} failureRoutes={false} />);
+      await screen.findByRole('button', { name: /^Alpha/ });
+      await waitFor(() => expect(view()).not.toContain('translate(0px'));
+      expect(view()).toContain('translate(307.5px,0px)');
+      rerender(<WorkflowViewer metadata={[wf]} failureRoutes />);
+      await screen.findByRole('button', { name: /^Repair/ });
+      await act(async () => void (await new Promise((r) => setTimeout(r, 50))));
+      // The recovery step makes the map wider; the top stays where it was.
+      expect(view()).toContain('translate(146px,0px)');
+    } finally {
+      screenSize.restore();
+    }
   });
 });

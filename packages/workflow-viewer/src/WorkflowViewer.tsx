@@ -7,6 +7,7 @@ import {
   Controls,
   MiniMap,
   Position,
+  useKeyPress,
   useReactFlow,
   useStore,
   type EdgeMouseHandler,
@@ -24,7 +25,7 @@ import { useRoutedLayout } from './useRoutedLayout';
 import { RoutedEdgeView, type RoutedFlowEdge } from './edges';
 import { hotSteps, routeKey, sameRoute, touchesRoute, useFocusTracking, type Focus, type RouteRef } from './highlight';
 import { WorkflowNodeView, type WorkflowFlowNode } from './nodes';
-import { BackLegend } from './BackLegend';
+import { BackLegend, OutLegend } from './BackLegend';
 import { FlowPath } from './FlowPath';
 import { FailureSwitch } from './FailureSwitch';
 import { isEnd } from './oneLevel';
@@ -120,6 +121,8 @@ function InnerViewer({
   // One level only: what this flow opens is a box on its map, never more.
   const { workflows, workflow, trail: path, go, canOpen, opens } = useFlowPath({ metadata, workflowId, trail, onNavigate, subWorkflowHref });
 
+  // React Flow zooms with Cmd and the wheel on a Mac only while the map holds back the page.
+  const commandHeld = useKeyPress('Meta');
   const [ownFailureRoutes, setOwnFailureRoutes] = useState(false);
   const showFailures = failureRoutes ?? ownFailureRoutes;
   const failureCount = workflow !== undefined ? failureRouteCount(workflow) : 0;
@@ -451,7 +454,7 @@ function InnerViewer({
             maxZoom={2.5}
             nodesDraggable={false}
             zoomOnScroll={!pageScroll}
-            preventScrolling={!pageScroll}
+            preventScrolling={!pageScroll || commandHeld}
             nodesConnectable={false}
             nodesFocusable={false}
             proOptions={{ hideAttribution: true }}
@@ -476,6 +479,7 @@ function InnerViewer({
             </span>
           ))}
           {layout.edges.some((e) => e.back) && <BackLegend />}
+          {layout.nodes.some((n) => workflow.nodes.find((w) => w.id === n.id)?.kind === 'exit') && <OutLegend />}
         </div>
       </div>
 
@@ -552,7 +556,7 @@ function MapView({ layout, workflow, stepId, children }: MapViewProps) {
     } else {
       moved = last.moved || now.x !== last.set.x || now.y !== last.set.y || now.zoom !== last.set.zoom;
       const resized = last.width !== width || last.height !== height;
-      if (resized && !moved && step === undefined) next = opening(readable);
+      if (!moved && step === undefined) next = opening(readable);
       else {
         const { zoom } = now;
         const middle = { x: (last.width / 2 - now.x) / zoom, y: (last.height / 2 - now.y) / zoom };

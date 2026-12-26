@@ -28,6 +28,8 @@ export interface RouteMarker {
   from: string;
   to: string;
   text: string;
+  /** The text broken into the lines that fit the box. */
+  lines: string[];
   /** What leads to it, without the name of the step. */
   label?: string;
   /** Places in `workflow.edges` of the routes it stands for. */
@@ -117,7 +119,8 @@ export function layoutName(options: RoutedLayoutOptions): LayoutName {
 
 const LABEL_FONT = 11;
 const LABEL_HEIGHT = 18;
-const MARKER_LINE = 18;
+/** Must match `.twv-marker` in styles.css. */
+const MARKER = { font: 11, line: 15, pad: 3, gap: 10, top: 6 };
 /** The line with the number of steps, and the small markers of a part. Must match styles.css. */
 const NOTE_LINE = 20;
 const PILL = { font: 12, line: 16, padX: 12, padY: 6 };
@@ -191,7 +194,7 @@ export function layoutKey(workflow: WorkflowMetadata): string {
   ]);
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  return `3-${(h >>> 0).toString(36)}-${workflow.nodes.length}-${workflow.edges.length}`;
+  return `4-${(h >>> 0).toString(36)}-${workflow.nodes.length}-${workflow.edges.length}`;
 }
 
 /** How many routes are left out until the reader asks for them. */
@@ -436,8 +439,8 @@ export function prepareLayout(workflow: WorkflowMetadata, options: RoutedLayoutO
   const routes = shownRoutes(workflow, failures);
   const lines = routes.filter((r) => !r.marker).map(({ marker: _, ...g }) => g);
   const marked = routes.filter((r) => r.marker);
-  const markers = new Map<string, RouteMarker[]>();
-  const put = (id: string, m: RouteMarker): void => void markers.set(id, [...(markers.get(id) ?? []), m]);
+  const markers = new Map<string, Omit<RouteMarker, 'lines'>[]>();
+  const put = (id: string, m: Omit<RouteMarker, 'lines'>): void => void markers.set(id, [...(markers.get(id) ?? []), m]);
   for (const g of marked) {
     const words = g.routes !== undefined ? [...new Set(g.routes.map((r) => r.label ?? ''))].filter((l) => l !== '').join(', ') : (g.label ?? '');
     // The recovery step lists where it goes back to; what leads there is in the details.
@@ -450,18 +453,27 @@ export function prepareLayout(workflow: WorkflowMetadata, options: RoutedLayoutO
   const longest = Math.max(...shown.filter((n) => !isEnd(n)).map((n) => textWidth(n.name, size.font)), 0);
   const room = size.icon + 2 * size.padX;
   const boxWidth = Math.round(Math.min(Math.max(longest + room, size.min), size.max));
+  /** The markers of one box, wrapped to its columns, and the room they need. */
+  const fitMarkers = (id: string, width: number, columns: number): { own: RouteMarker[]; room: number } => {
+    const column = (width - MARKER.gap * (columns - 1)) / columns;
+    const own = (markers.get(id) ?? []).map((m) => ({ ...m, lines: wrapText(m.text, column, MARKER.font) }));
+    let room = own.length > 0 ? MARKER.top : 0;
+    for (let i = 0; i < own.length; i += columns) room += MARKER.pad + MARKER.line * Math.max(...own.slice(i, i + columns).map((m) => m.lines.length));
+    return { own, room };
+  };
   const nodes = order.map((id) => {
     const node = byId.get(id)!;
-    const own = markers.get(id) ?? [];
     if (isEnd(node)) {
+      const { own, room: below } = fitMarkers(id, boxWidth - 2 * PILL.padX, 1);
       const text = wrapText(node.name, boxWidth - 2 * PILL.padX, PILL.font);
       const width = own.length > 0 ? boxWidth : Math.min(boxWidth, Math.ceil(Math.max(...text.map((l) => textWidth(l, PILL.font)))) + 2 * PILL.padX);
-      return { id, width, height: 2 * PILL.padY + text.length * PILL.line + (own.length > 0 ? 6 + own.length * MARKER_LINE : 0), lines: text, markers: own, columns: 1 };
+      return { id, width, height: 2 * PILL.padY + text.length * PILL.line + below, lines: text, markers: own, columns: 1 };
     }
     const nameLines = wrapText(node.name, boxWidth - room, size.font);
     // The recovery step stands below the map and lists the steps it goes back to in columns.
     const columns = node.recovery === true && options.compact !== true ? 3 : 1;
-    const height = 2 * size.padY + nameLines.length * size.line + (node.stepCount !== undefined ? NOTE_LINE : 0) + (own.length > 0 ? 6 + Math.ceil(own.length / columns) * MARKER_LINE : 0);
+    const { own, room: below } = fitMarkers(id, boxWidth * columns - 2 * size.padX, columns);
+    const height = 2 * size.padY + nameLines.length * size.line + (node.stepCount !== undefined ? NOTE_LINE : 0) + below;
     return { id, width: boxWidth * columns, height, lines: nameLines, markers: own, columns };
   });
 
