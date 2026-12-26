@@ -158,7 +158,7 @@ public static class BrainCellEndpoints
     /// </summary>
     public static IResult Health(BrainCellOptions options, BrainFlowStoreState flows, Tamma.ElsaServer.WorkflowSeedReadiness seeding)
     {
-        var reason = seeding.IsReady ? flows.Unavailable : seeding.HasFailed ? "seeding_failed" : "seeding";
+        var reason = seeding.IsReady ? flows.Unavailable : seeding.HasFailed ? (seeding.FailureReason ?? "seeding_failed") : "seeding";
         var body = new Dictionary<string, object?>
         {
             ["ready"] = reason is null,

@@ -236,6 +236,13 @@ public static class EventPersistenceMiddleware
     }
 
     /// <summary>
+    /// Optional ambient fence checked before draining <c>tamma:events</c> to the API plane
+    /// (wired by the brain cell's durable run-claim lease so a cell that lost its lock cannot
+    /// emit events after another owner took over).
+    /// </summary>
+    public static readonly AsyncLocal<Func<CancellationToken, Task<bool>>?> FlushFence = new();
+
+    /// <summary>
     /// Shared drain: flush the new tamma:events via the API client. Never
     /// throws. On failure the cursor stays put (retry next flush / at the
     /// workflow backstop) and the ERROR is throttled — first failure ERROR,
@@ -256,6 +263,14 @@ public static class EventPersistenceMiddleware
             // plane). Leave the events + cursor untouched so a later, wired
             // flush still drains them. Not an error condition.
             return;
+        }
+
+        if (FlushFence.Value is { } fence)
+        {
+            bool stillOwner;
+            try { stillOwner = await fence(ct).ConfigureAwait(false); }
+            catch { stillOwner = false; }
+            if (!stillOwner) return;
         }
 
         var persisted = await EventDrain.FlushAsync(

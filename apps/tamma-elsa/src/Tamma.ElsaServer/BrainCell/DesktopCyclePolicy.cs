@@ -325,7 +325,7 @@ public static class DesktopCyclePolicy
     /// <see cref="SameResultAfterAnswer"/> in the issue cycle is also rejected with 400 for non-user answers.
     /// For new runs, the Orchestrator may answer <see cref="SameResultAfterAnswer"/> once and then the wait is marked
     /// <see cref="PendingHumanWait.PersonOnly"/> (handed over via <see cref="AutomaticAnswers.HandOver"/> on released Desktops).
-    /// In all of them, that a denied commit is made after all.
+    /// In <c>desktop-coding</c> it is the test change that was refused twice. In all of them, that a denied commit is made after all.
     /// </summary>
     public static bool OnlyAPersonAnswers(string workflowId, string? reasonCode, bool keepCountsOnAutoRetry = true)
         => workflowId switch
@@ -390,8 +390,8 @@ public static class DesktopCyclePolicy
         int fanOutDefaultWidth = DefaultFanOutWidth,
         IReadOnlyList<string>? fanOutLabels = null,
         IReadOnlyDictionary<string, int>? stageRetries = null,
-        bool keepCountsOnAutoRetry = true,
-        bool approvalChanges = false)
+        bool approvalChanges = false,
+        bool keepCountsOnAutoRetry = true)
     {
         var issue = ParseIssue(issueJson);
         var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0

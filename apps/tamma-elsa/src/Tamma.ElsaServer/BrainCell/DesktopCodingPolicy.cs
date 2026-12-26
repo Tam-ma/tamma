@@ -546,8 +546,8 @@ public static partial class DesktopCodingPolicy
         bool refusalFlowsSupported = false,
         string? runId = null,
         bool missingToolRulesSupported = false,
-        bool keepCountsOnAutoRetry = true,
-        bool approvalChanges = false)
+        bool approvalChanges = false,
+        bool keepCountsOnAutoRetry = true)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState

@@ -459,8 +459,8 @@ public static partial class DesktopDebugPolicy
         int intakeRoundLimit = MaxIntakeRounds,
         int retryLimit = MaxRetries,
         IReadOnlyList<Assumption>? assumptions = null, string? originalRequest = null, string? measuredFailureJson = null,
-        bool keepCountsOnAutoRetry = true,
-        bool approvalChanges = false)
+        bool approvalChanges = false,
+        bool keepCountsOnAutoRetry = true)
         => new()
         {
             ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2)),

@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using Elsa.Extensions;
 using FluentAssertions;
@@ -45,6 +47,7 @@ public class DesktopCodingDisputeBridgeTests
     }
 
     private MovedTime _time = null!;
+    private InMemoryRunClaimFence _fence = null!;
 
     [SetUp]
     public async Task SetUp()
@@ -70,6 +73,7 @@ public class DesktopCodingDisputeBridgeTests
         });
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
+        services.AddSingleton<IRunClaimFence>(_fence = new InMemoryRunClaimFence());
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         _provider = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(_provider);
@@ -192,6 +196,39 @@ public class DesktopCodingDisputeBridgeTests
     {
         var r = Value(await Bridge(b => b.StartAsync(Start(C.RootWorkflowId, Capable), default)));
         (await SendAsync(r, C.Plan, Dispute("rf-0000000000000001"))).Error.Should().Be("unexpected_dispute");
+    }
+
+    /// <summary>The kill comes after the stop was accepted and before it was saved (#914). Turning disputes off first would make it a retry.</summary>
+    [Test]
+    public async Task An_accepted_stop_the_cell_was_killed_on_ends_the_run_when_a_client_without_disputes_starts_it_again()
+    {
+        const string runId = "run-stop-killed";
+        var r = await AskedAsync(Start(P.WorkflowId, Capable, runId: runId));
+        string before;
+        using (var scope = _provider.CreateScope())
+        {
+            before = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Serialize(await StoredAsync(r.ElsaInstanceId));
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("killed");
+            await FluentActions.Awaiting(() => bridge.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = runId, Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+                WaitId = Wait(r).WaitId, Choice = "abort", AnsweredBy = AnsweredBy.User, Capabilities = Capable,
+            }, default)).Should().ThrowAsync<InvalidOperationException>();
+        }
+        using (var scope = _provider.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var saved = (await store.FindAsync(new WorkflowInstanceFilter { Id = r.ElsaInstanceId }))!;
+            saved.WorkflowState = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Deserialize(before);
+            await store.SaveAsync(saved);
+        }
+        _fence.HasStoredInput(r.ElsaInstanceId).Should().BeTrue();
+
+        var again = Value(await Bridge(b => b.StartAsync(Start(P.WorkflowId, Older, runId: runId), default)));
+        again.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be(P.RefusalDisputed);
+        _fence.HasStoredInput(r.ElsaInstanceId).Should().BeFalse();
+        (await StoredAsync(r.ElsaInstanceId)).Status.Should().Be(Elsa.Workflows.WorkflowStatus.Finished);
     }
 
     // ── older clients and flows ─────────────────────────────────────────
