@@ -189,10 +189,6 @@ public sealed record DesktopDebugState
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
 
-    /// <summary>True when the next visit to the current stage must run <c>check_effect</c> instead of blindly executing the step.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool ForceEffectCheck { get; init; }
-
     [JsonIgnore] public bool IsTerminal => DesktopDebugPolicy.IsTerminalStage(Stage);
 }
 
@@ -914,25 +910,22 @@ public static partial class DesktopDebugPolicy
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
             var tracked = next with
             {
-                ForceEffectCheck = false,
                 LastResultCode = result,
                 AnsweredResultCode = same ? result : null,
                 SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
             };
             if (route.Target == LastingErrorTarget.Stop)
                 return Terminal(tracked, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
-            var isRiskyStop = route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
-            var options = isRiskyStop ? AutomaticAnswers.RiskyUnverifiedOptions() : null;
             if (same)
             {
                 var personOnly = s.SameResultAutoAnswered == result;
                 return AskWait(tracked, s.Stage, SameResultAfterAnswer,
                     AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                    personOnly: personOnly, automaticRound: !personOnly, options: options, originalReason: route.ReasonCode);
+                    personOnly: personOnly, automaticRound: !personOnly, originalReason: route.ReasonCode);
             }
             return AskWait(tracked, s.Stage, route.ReasonCode,
                 AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                options: options, originalReason: route.ReasonCode);
+                originalReason: route.ReasonCode);
         }
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
         {
@@ -1300,33 +1293,6 @@ public static partial class DesktopDebugPolicy
                 _ => s.Said,
             },
         };
-        var isRiskyWait = s.PendingWait.OriginalReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
-            || s.PendingWait.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
-        if (isRiskyWait)
-        {
-            if (c == AutomaticAnswers.ChoiceCheckAgain)
-                return cleared with
-                {
-                    ForceEffectCheck = true,
-                    AnsweredResultCode = s.LastResultCode,
-                    SameResultAutoAnswered = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson ? s.LastResultCode : null,
-                };
-            if (c == AutomaticAnswers.ChoiceConfirmDone && by == DesktopLoopSettle.ByPerson)
-            {
-                var confirmNote = $"Person confirmed external action at '{s.Stage}' already completed without automated verification.";
-                return cleared with
-                {
-                    ForceEffectCheck = false,
-                    IsRevision = true,
-                    Stage = s.Stage == Verify ? Review : Verify,
-                    Said = DesktopAuthors.Add(cleared.Said, confirmNote, by),
-                    AnsweredResultCode = null,
-                    SameResultAutoAnswered = null,
-                };
-            }
-            return Terminal(cleared, Escalate, s.PendingWait.OriginalReasonCode ?? s.PendingWait.ReasonCode ?? "needs_person",
-                "A person needs to look at this bug.");
-        }
         var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
         var remembered = s.PendingWait.ReasonCode is "step_failed" or "evidence_missing" or SameResultAfterAnswer
                          || (s.KeepCountsOnAutoRetry && s.PendingWait.Purpose == WaitPurposes.TechnicalStop)

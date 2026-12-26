@@ -231,10 +231,6 @@ public sealed record DesktopCodingState
 
     [JsonIgnore] public bool DisputesOn => IsAtLeastV2 && RefusalDisputeSupported && RefusalRoutes is not null;
 
-    /// <summary>True when the next visit to the current stage must run <c>check_effect</c> instead of blindly executing the step.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool ForceEffectCheck { get; init; }
-
     [JsonIgnore] public bool IsTerminal => DesktopCodingPolicy.IsTerminalStage(Stage);
     [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
     [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
@@ -920,24 +916,21 @@ public static partial class DesktopCodingPolicy
             {
                 Steps = s.Steps + 1,
                 PendingWait = null,
-                ForceEffectCheck = false,
                 LastResultCode = result,
                 AnsweredResultCode = same ? result : null,
                 SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
             };
             if (route.Target == LastingErrorTarget.Stop || !CanAsk(s))
                 return Terminal(next, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
-            var isRiskyStop = route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
-            var options = isRiskyStop ? AutomaticAnswers.RiskyUnverifiedOptions() : null;
             if (same)
             {
                 var personOnly = s.SameResultAutoAnswered == result;
                 return AskWait(next, s.Stage, SameResultAfterAnswer,
                     AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                    personOnly: personOnly, automaticRound: !personOnly, options: options, originalReason: route.ReasonCode);
+                    personOnly: personOnly, automaticRound: !personOnly, originalReason: route.ReasonCode);
             }
             return AskWait(next, s.Stage, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode),
-                options: options, originalReason: route.ReasonCode);
+                originalReason: route.ReasonCode);
         }
         return AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
     }
@@ -1187,35 +1180,6 @@ public static partial class DesktopCodingPolicy
             return cleared with { IsRevision = true, LastNotes = DesktopCyclePolicy.CommitAfterAll(answer), LastNotesBy = null };
         // What the next brief says when the person said nothing.
         var (oldNotes, oldNotesBy) = commitDenied ? (DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal, null) : (s.LastNotes, s.LastNotesBy);
-        var isRiskyWait = s.PendingWait.OriginalReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
-            || s.PendingWait.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
-        if (isRiskyWait)
-        {
-            if (c == AutomaticAnswers.ChoiceCheckAgain)
-                return cleared with
-                {
-                    ForceEffectCheck = true,
-                    AnsweredResultCode = s.LastResultCode,
-                    SameResultAutoAnswered = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson ? s.LastResultCode : null,
-                };
-            if (c == AutomaticAnswers.ChoiceConfirmDone && by == DesktopLoopSettle.ByPerson)
-            {
-                var confirmNote = $"Person confirmed external action at '{s.Stage}' already completed without automated verification.";
-                return cleared with
-                {
-                    ForceEffectCheck = false,
-                    IsRevision = true,
-                    Stage = s.Stage == Verify ? SelfReview : Verify,
-                    Said = DesktopAuthors.Add(cleared.Said, confirmNote, by),
-                    LastNotes = confirmNote,
-                    LastNotesBy = by,
-                    AnsweredResultCode = null,
-                    SameResultAutoAnswered = null,
-                };
-            }
-            return Terminal(cleared, Escalate, s.PendingWait.OriginalReasonCode ?? s.PendingWait.ReasonCode ?? "needs_debug",
-                $"The {DesktopAuthors.Name(by)} stopped this work.");
-        }
         var keep = keepCounters || (s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson);
         var remembered = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
                          || (s.KeepCountsOnAutoRetry && s.PendingWait.Purpose == WaitPurposes.TechnicalStop)

@@ -1131,14 +1131,7 @@ public sealed record InternalCellNextStepRequest
     [JsonPropertyName("bookmark_token")] public required string BookmarkToken { get; init; }
     [JsonPropertyName("step_seq")] public required uint StepSeq { get; init; }
     [JsonPropertyName("stage_id")] public required string StageId { get; init; }
-    [JsonPropertyName("receipt")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public StepReceipt? Receipt { get; init; }
-
-    /// <summary>Dedicated answer payload when the run is waiting on <c>check_effect</c> (NOT a step receipt).</summary>
-    [JsonPropertyName("effect_check_result")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public EffectCheckResult? EffectCheckResult { get; init; }
+    [JsonPropertyName("receipt")] public required StepReceipt Receipt { get; init; }
 
     /// <summary>Rust: <c>skip_serializing_if = "Vec::is_empty"</c> — keep <c>null</c> for "empty".</summary>
     [JsonPropertyName("children")]
@@ -1553,11 +1546,6 @@ public sealed class RunEventDto
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
-
-    /// <summary><c>step.effect_check_requested</c> only: external check kind (<c>commit</c> | <c>push</c> | <c>pull_request</c> | <c>merge</c> | <c>issue</c> | <c>comment</c> | <c>deploy</c> | <c>external</c>).</summary>
-    [JsonPropertyName("check_kind")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? CheckKind { get; init; }
 
     /// <summary><c>run.context_bound</c> only: <c>chat</c> | <c>issue</c> | <c>connector</c>.</summary>
     [JsonPropertyName("origin")]
@@ -2178,17 +2166,17 @@ public sealed class ChildStateDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Target { get; init; }
 
-    /// <summary>When <c>temporary_error_retry</c> is active and this child waits on <c>retry_wait</c> or <c>check_effect</c>.</summary>
+    /// <summary>When <c>temporary_error_retry</c> is active and this child waits on <c>retry_wait</c>.</summary>
     [JsonPropertyName("waiting_for")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WaitingFor { get; init; }
 
-    /// <summary>Current bookmark token of a child waiting on <c>retry_wait</c> or <c>check_effect</c>.</summary>
+    /// <summary>Current bookmark token of a child waiting on <c>retry_wait</c>.</summary>
     [JsonPropertyName("bookmark_token")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? BookmarkToken { get; init; }
 
-    /// <summary>Current <c>wait_retry</c> or <c>check_effect</c> decision of a waiting child.</summary>
+    /// <summary>Current <c>wait_retry</c> decision of a waiting child.</summary>
     [JsonPropertyName("decision")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public InternalCellDecision? Decision { get; init; }
@@ -2474,7 +2462,6 @@ public abstract record InternalCellDecision
     public const string KindSpawnSubWorkflows = "spawn_sub_workflows";
     public const string KindAwaitHuman = "await_human";
     public const string KindWaitRetry = "wait_retry";
-    public const string KindCheckEffect = "check_effect";
 
     [JsonIgnore] public abstract string Kind { get; }
 
@@ -2519,15 +2506,6 @@ public abstract record InternalCellDecision
     {
         public override string Kind => KindWaitRetry;
     }
-
-    /// <summary>
-    /// Non-terminal read-only check asking Desktop whether a risky external action already happened
-    /// before the cell repeats it (<see cref="BrainCellCapabilities.TemporaryErrorRetry"/>).
-    /// </summary>
-    public sealed record CheckEffect(EffectCheckBody Check) : InternalCellDecision
-    {
-        public override string Kind => KindCheckEffect;
-    }
 }
 
 /// <summary>Body of a <c>wait_retry</c> decision: visible while the cell waits on a durable backoff timer.</summary>
@@ -2538,17 +2516,6 @@ public sealed class RetryWaitBody
     [JsonPropertyName("retry_at_ms")] public required long RetryAtMs { get; init; }
     [JsonPropertyName("attempt")] public required int Attempt { get; init; }
     [JsonPropertyName("max_attempts")] public required int MaxAttempts { get; init; }
-}
-
-/// <summary>
-/// Body of a <c>check_effect</c> decision: asks Desktop to run a read-only external state check for each
-/// ordered action in <see cref="Actions"/> and answer with <see cref="EffectCheckResult"/> (NOT a step receipt).
-/// </summary>
-public sealed class EffectCheckBody
-{
-    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
-    [JsonPropertyName("reason_code")] public required string ReasonCode { get; init; }
-    [JsonPropertyName("actions")] public List<EffectCheckAction> Actions { get; init; } = new();
 }
 
 /// <summary>serde <c>#[serde(tag = "kind", content = "body", rename_all = "snake_case")]</c>.</summary>
@@ -2579,7 +2546,6 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             InternalCellDecision.KindSpawnSubWorkflows => new InternalCellDecision.SpawnSubWorkflows(Body<SpawnSubWorkflowsBody>()),
             InternalCellDecision.KindAwaitHuman => new InternalCellDecision.AwaitHuman(Body<InternalAwaitHuman>()),
             InternalCellDecision.KindWaitRetry => new InternalCellDecision.WaitRetry(Body<RetryWaitBody>()),
-            InternalCellDecision.KindCheckEffect => new InternalCellDecision.CheckEffect(Body<EffectCheckBody>()),
             _ => throw new JsonException("unknown decision kind"),
         };
     }
@@ -2613,10 +2579,6 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             case InternalCellDecision.WaitRetry r:
                 writer.WritePropertyName("body");
                 JsonSerializer.Serialize(writer, r.Retry, options);
-                break;
-            case InternalCellDecision.CheckEffect c:
-                writer.WritePropertyName("body");
-                JsonSerializer.Serialize(writer, c.Check, options);
                 break;
             case InternalCellDecision.Complete { Body: { } completeBody }:
                 writer.WritePropertyName("body");

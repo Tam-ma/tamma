@@ -427,7 +427,8 @@
       "inputs_added": [],
       "spec_fields_added": [
         "retry_backoff_seconds",
-        "retry_time_limit_seconds"
+        "retry_time_limit_seconds",
+        "stages.safe_to_repeat"
       ]
     }
   ],

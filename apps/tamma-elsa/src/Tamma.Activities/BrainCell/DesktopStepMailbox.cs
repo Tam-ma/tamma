@@ -66,17 +66,14 @@ public static class DesktopStepMailbox
     /// <summary>Optional JSON schedule (pauses + time_limit_seconds) overriding <see cref="RetryBackoffSchedule.Default"/>.</summary>
     public const string RetryBackoffSecondsProperty = "Tamma:BrainCell:RetryBackoffSeconds";
 
-    /// <summary>Closed lasting-error reason recorded when a step exhausts temporary retries, hits a <c>Retry-After</c> cutoff, fails a risky-action check, or reports <c>tool_missing</c> / <c>account_limit</c>.</summary>
+    /// <summary>Closed lasting-error reason recorded when a step exhausts temporary retries, hits a <c>Retry-After</c> cutoff, hits a temporary error on a non-safe step, or reports <c>tool_missing</c> / <c>account_limit</c>.</summary>
     public const string LastingErrorReasonProperty = "Tamma:BrainCell:LastingErrorReason";
 
-    /// <summary>Set to <c>"true"</c> when <c>check_again</c> is chosen on <c>risky_action_unverified</c> so the next step visit immediately emits <c>check_effect</c> instead of blindly repeating the mutating step.</summary>
-    public const string ForceEffectCheckProperty = "Tamma:BrainCell:ForceEffectCheck";
+    /// <summary>Optional flow-declared safety override (<c>"true"</c> | <c>"false"</c>) for automatic temporary-error retries on the active stage.</summary>
+    public const string StepSafeToRepeatProperty = "Tamma:BrainCell:StepSafeToRepeat";
 
     /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>
     public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";
-
-    /// <summary>Resume input: dedicated <see cref="EffectCheckResult"/> JSON answering a <c>check_effect</c> decision (NOT a step receipt).</summary>
-    public const string InputEffectCheckResult = "brainCellEffectCheckResult";
 
     /// <summary>Workflow input: the validated wire <c>run_context</c> JSON (absent when the start named none).</summary>
     public const string InputRunContext = "runContextJson";
@@ -181,9 +178,6 @@ public static class DesktopDirectiveKinds
     /// <summary>Suspended on a durable Elsa backoff timer waiting to retry a step after a temporary error.</summary>
     public const string RetryWait = "retry_wait";
 
-    /// <summary>Suspended asking Desktop to verify whether a risky external action already happened before retrying.</summary>
-    public const string CheckEffect = "check_effect";
-
     public const string Complete = "complete";
     public const string NotDelivered = "not_delivered";
     public const string Escalate = "escalate";
@@ -271,10 +265,6 @@ public sealed record DesktopStepDirective
     /// <summary><see cref="DesktopDirectiveKinds.RetryWait"/>: total retry pauses in the schedule.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? RetryMaxAttempts { get; init; }
-
-    /// <summary><see cref="DesktopDirectiveKinds.CheckEffect"/>: ordered external actions ({action_id, action_key, check_kind}) Desktop must inspect.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<EffectCheckAction>? EffectCheckActions { get; init; }
 
     /// <summary><see cref="DesktopDirectiveKinds.AwaitHuman"/> fields.</summary>
     public string? WaitId { get; init; }
@@ -437,11 +427,6 @@ public sealed record DesktopRunEvent
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
 
-    /// <summary><c>step.effect_check_requested</c> only: external check kind (<c>commit</c> | <c>push</c> | <c>pull_request</c> | <c>merge</c> | <c>issue</c> | <c>comment</c> | <c>deploy</c> | <c>external</c>).</summary>
-    [JsonPropertyName("check_kind")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? CheckKind { get; init; }
-
     [JsonPropertyName("origin")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Origin { get; init; }
@@ -524,11 +509,8 @@ public static class DesktopRunEventKinds
     /// <summary>The durable backoff timer fired and the step is ready for the client to retry.</summary>
     public const string RetryReady = "step.retry_ready";
 
-    /// <summary>Automatic retries for a temporary error stopped (exhausted, Retry-After exceeded window, or unverified risky action).</summary>
+    /// <summary>Automatic retries for a temporary error stopped (exhausted or Retry-After exceeded window).</summary>
     public const string RetryExhausted = "step.retry_exhausted";
-
-    /// <summary>Cell asked Desktop to verify whether a risky external action already happened before repeating it.</summary>
-    public const string EffectCheckRequested = "step.effect_check_requested";
 }
 
 /// <summary>
@@ -560,8 +542,7 @@ public static class DesktopEventLedger
         string? reasonCode = null,
         string? origin = null,
         long? waitedMs = null,
-        string? acceptance = null,
-        string? checkKind = null)
+        string? acceptance = null)
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var now = time.GetUtcNow();
@@ -579,7 +560,6 @@ public static class DesktopEventLedger
             AnsweredBy = answeredBy,
             Outcome = outcome,
             ReasonCode = reasonCode,
-            CheckKind = checkKind,
             Origin = origin,
             Acceptance = acceptance,
         }, LoggerOf(context), context.WorkflowExecutionContext.Id);
@@ -596,7 +576,6 @@ public static class DesktopEventLedger
         if (answeredBy is not null) data["answeredBy"] = answeredBy;
         if (outcome is not null) data["outcome"] = outcome;
         if (reasonCode is not null) data["reasonCode"] = reasonCode;
-        if (checkKind is not null) data["checkKind"] = checkKind;
         if (origin is not null) data["origin"] = origin;
         if (acceptance is not null) data["acceptance"] = acceptance;
         if (PropertyText(context.WorkflowExecutionContext.Properties, DesktopStepMailbox.FlowIdProperty) is { } flowId) data["flowId"] = flowId;

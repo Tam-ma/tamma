@@ -241,10 +241,6 @@ public sealed record DesktopCycleState
     [JsonIgnore]
     public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
 
-    /// <summary>True when the next visit to the current stage must run <c>check_effect</c> instead of blindly executing the step.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool ForceEffectCheck { get; init; }
-
     [JsonIgnore]
     public bool IsTerminal => DesktopCyclePolicy.IsTerminalStage(Stage);
 }
@@ -732,7 +728,6 @@ public static class DesktopCyclePolicy
             FannedOut = s.FannedOut || wasFanOut,
             ApprovedActionKey = null,
             PendingWait = null,
-            ForceEffectCheck = false,
         };
 
         if (!s.IsAtLeastV2 && next.Steps > s.StepBudget)
@@ -939,11 +934,9 @@ public static class DesktopCyclePolicy
                     AnsweredResultCode = same ? result : null,
                     SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
                 };
-                // Round-3 Point 9: account_limit never asks a question before Desktop changes account.
                 if (route.Target == LastingErrorTarget.Stop || !s.IsAtLeastV2 || s.IsChild)
                     return Terminal(recorded, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
-                var isRiskyStop = route.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
-                var options = isRiskyStop ? AutomaticAnswers.RiskyUnverifiedOptions() : EscalationOptionsFor(s.Stage);
+                var options = EscalationOptionsFor(s.Stage);
                 if (same)
                 {
                     var personOnly = s.SameResultAutoAnswered == result;
@@ -1456,40 +1449,6 @@ public static class DesktopCyclePolicy
                     AnsweredResultCode = remembered,
                     SameResultAutoAnswered = s.KeepCountsOnAutoRetry && by != DesktopLoopSettle.ByPerson ? remembered : null,
                 };
-                // Round-3 Point 5: risky_action_unverified / action_already_applied NEVER allow blind retry.
-                var isRiskyWait = wait.OriginalReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied
-                    || wait.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
-                if (isRiskyWait)
-                {
-                    if (normalized == AutomaticAnswers.ChoiceCheckAgain)
-                        return answered with { ForceEffectCheck = true };
-                    if (normalized == AutomaticAnswers.ChoiceConfirmDone && by == DesktopLoopSettle.ByPerson)
-                    {
-                        // Round-4 Point 5: record explicitly what the person confirmed, and do NOT skip normal
-                        // verification/acceptance checks on non-delivery stages!
-                        var confirmNote = $"Person confirmed external action at '{s.Stage}' already completed without automated verification.";
-                        var recordedConfirm = cleared with
-                        {
-                            Said = DesktopAuthors.Add(cleared.Said, confirmNote, by),
-                            LastNotes = confirmNote,
-                            LastNotesBy = by,
-                        };
-                        if (s.Stage is Push or OpenPr or Merge)
-                        {
-                            return Passed(recordedConfirm, s.Stage) with
-                            {
-                                IsRevision = false,
-                                DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
-                                Stage = NextStageAfterSuccess(s.Stage, s.IsChild, s.IsAtLeastV2),
-                            };
-                        }
-                        // For stages with normal verification/acceptance conditions (Implement, Verify, Review, Accept, etc.),
-                        // never skip those checks: route to Verify so normal checks still run.
-                        return recordedConfirm with { IsRevision = true, Stage = Verify };
-                    }
-                    return Terminal(cleared, Escalate, wait.OriginalReasonCode ?? wait.ReasonCode ?? "user_aborted",
-                        $"Escalation at stage '{s.Stage}' ended with choice '{normalized}'.");
-                }
                 if (s.Stage == Accept && normalized == "revise")
                     return answered with { Stage = Implement };
                 if (normalized == "retry")

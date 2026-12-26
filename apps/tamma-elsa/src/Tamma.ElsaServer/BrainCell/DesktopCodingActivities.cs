@@ -115,11 +115,6 @@ public class DesktopCodingPrepareStepActivity : Activity
             return;
         }
 
-        if (state.ForceEffectCheck)
-            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.ForceEffectCheckProperty] = "true";
-        else
-            context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.ForceEffectCheckProperty);
-
         if (state.PendingWait is { } wait)
         {
             StepJson.Set(context, (string?)null);

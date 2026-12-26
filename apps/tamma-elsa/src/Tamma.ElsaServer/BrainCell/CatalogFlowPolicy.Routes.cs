@@ -179,34 +179,26 @@ public static partial class CatalogFlowPolicy
                 return End(state, DesktopDirectiveKinds.Halt, ReasonCancelled, $"A person stopped the flow of stage '{stage.StageId}'.");
 
             case CatalogRouteKind.Ask:
-                var isRiskyCause = cause.Reason is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
-                var askReason = isRiskyCause ? cause.Reason! : route.Ask?.Reason ?? cause.Reason ?? cause.NeverStarted ?? ReasonAsked;
+                var askReason = route.Ask?.Reason ?? cause.Reason ?? cause.NeverStarted ?? ReasonAsked;
                 var routed = LastingErrorRouter.Route(askReason, orchestratorAuthorized: route.Ask?.Orchestrator == true && !cause.Declined);
                 if (routed.Target == LastingErrorTarget.Stop)
                     return End(state, DesktopDirectiveKinds.Escalate, routed.ReasonCode, cause.Message);
-                var isRiskyStop = isRiskyCause || routed.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
                 return state with
                 {
                     PendingAsk = new CatalogPendingAsk
                     {
                         Key = cause.Key,
                         ReasonCode = routed.ReasonCode,
-                        // For risky_action_unverified / action_already_applied, NEVER offer blind retry (Point 5):
-                        // only check_again, confirm_done (person-only), or abort.
-                        Choices = isRiskyStop ? null : route.Ask?.Choices,
+                        Choices = route.Ask?.Choices,
                         CanUndo = cause.CanUndo,
                         NeverStarted = cause.NeverStarted is not null,
                         NoTimeout = route.Ask?.NoTimeout == true,
                         Orchestrator = routed.Target == LastingErrorTarget.Orchestrator,
-                        RiskyDoubt = isRiskyStop,
                         QuestionsFrom = route.Ask?.QuestionsFrom,
                     },
                 };
 
             case CatalogRouteKind.Retry:
-                // Never repeat an external action automatically when it was already applied or cannot be verified.
-                if (!cause.ByPerson && cause.Reason is StepErrorClassifier.ActionAlreadyApplied or StepErrorClassifier.RiskyActionUnverified)
-                    return Follow(state, stage, cause, new CatalogRoute { Kind = CatalogRouteKind.Ask, Ask = new CatalogAsk { Reason = cause.Reason, NoTimeout = stage.TimeoutSeconds is not > 0 } });
                 var attempts = new Dictionary<string, int>(state.Attempts, StringComparer.Ordinal);
                 // Only a person starts the attempts over. For the Orchestrator this is one of them.
                 if (cause.ByPerson) attempts.Remove(stage.StageId);
@@ -430,36 +422,6 @@ public static partial class CatalogFlowPolicy
                     ? EnterUndo(answered, stage, undo, expired.Reason!)
                     : End(answered, DesktopDirectiveKinds.Halt, expired.Reason, expired.Message);
             }
-            // Round-4 Point 5: open risky-action doubt (saved independently of the flow's route):
-            // only check_again, confirm_done (person-only), or abort — never blind retry.
-            if (ask.RiskyDoubt || ask.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied)
-            {
-                if (id == AutomaticAnswers.ChoiceCheckAgain)
-                {
-                    if (byPerson)
-                        return answered with { AutomaticRetries = null, ForceEffectCheck = true };
-                    if (byOrchestrator && MayPickItself(state, stage, ask, id))
-                        return answered with
-                        {
-                            AutomaticRetries = (answered.AutomaticRetries ?? new()).Append(QuestionOf(stage, ask)).Distinct(StringComparer.Ordinal).ToList(),
-                            ForceEffectCheck = true,
-                        };
-                    return state;
-                }
-                if (id == AutomaticAnswers.ChoiceConfirmDone && byPerson)
-                {
-                    // Do not silently bypass stages that require structured proof/output/votes/targets that were not reported.
-                    var hasUnverifiedStepOutputs = stage.ProofKind is not null && stage.ProofKind != CatalogProofKinds.ActionDone
-                        || stage.Output is not null || stage.Result is not null || stage.Seats is not null || stage.ForEach is not null;
-                    if (hasUnverifiedStepOutputs)
-                        return End(answered, DesktopDirectiveKinds.Escalate, ask.ReasonCode,
-                            $"Person confirmed external action at stage '{stage.StageId}', but required stage checks/outputs could not be verified.");
-                    return Take(answered with { AutomaticRetries = null }, stage, CatalogRouteKeys.Pass);
-                }
-                if (id == ChoiceAbort && byPerson)
-                    return End(answered, DesktopDirectiveKinds.Escalate, ask.ReasonCode, $"Stage '{stage.StageId}' stopped ({ask.ReasonCode}).");
-                return state;
-            }
             // Also when the wait was marked by an earlier cell. The person is asked, with the options marked as they are now.
             if (!byPerson && !(byOrchestrator && MayPickItself(state, stage, ask, id))) return state;
             if (byPerson) answered = answered with { AutomaticRetries = null };
@@ -501,14 +463,7 @@ public static partial class CatalogFlowPolicy
             new Cause(CatalogRouteKeys.Denied, ReasonDeclined, $"Approval declined at stage '{stage.StageId}'.", CanUndo: stage.IsGate, Declined: true));
 
     private static IReadOnlyDictionary<string, CatalogRoute> AskRoutes(CatalogPendingAsk ask)
-        => (ask.RiskyDoubt || ask.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied)
-            ? new Dictionary<string, CatalogRoute>
-            {
-                [AutomaticAnswers.ChoiceCheckAgain] = CatalogRoute.Of(CatalogRouteKind.Ask),
-                [AutomaticAnswers.ChoiceConfirmDone] = CatalogRoute.Of(CatalogRouteKind.Next),
-                [ChoiceAbort] = CatalogRoute.Of(CatalogRouteKind.Escalate),
-            }
-            : ask.Choices ?? (ask.Approval
+        => ask.Choices ?? (ask.Approval
             ? new Dictionary<string, CatalogRoute>
             {
                 [ChoiceApprove] = CatalogRoute.Of(CatalogRouteKind.Retry),
@@ -523,13 +478,11 @@ public static partial class CatalogFlowPolicy
     private static CatalogApprovalWait AskWaitOf(CatalogFlowState state, CatalogStageSpec stage, CatalogPendingAsk ask, int timeout)
     {
         var approval = ask.Key == CatalogRouteKeys.NeedsApproval;
-        var riskyDoubt = ask.RiskyDoubt || ask.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied;
         return new CatalogApprovalWait(
             $"ask-{stage.StageId}-{state.WaitSeq + 1}",
             stage.StageId,
             approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.Call?.Key ?? stage.StageId : string.Empty,
             approval ? $"'{stage.Title}' needs your approval. Allow it?"
-                : riskyDoubt ? AutomaticAnswers.FormatLastingErrorQuestion(stage.StageId, ask.ReasonCode)
                 : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
             OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf),
                 id => MayPickItself(state, stage, ask, id),
@@ -547,10 +500,8 @@ public static partial class CatalogFlowPolicy
 
     /// <summary>The Orchestrator may pick this choice itself: it keeps the run going and starts no limit over.</summary>
     private static bool MayPickItself(CatalogFlowState state, CatalogStageSpec stage, CatalogPendingAsk ask, string choice)
-        => (ask.RiskyDoubt || ask.ReasonCode is StepErrorClassifier.RiskyActionUnverified or StepErrorClassifier.ActionAlreadyApplied)
-            ? ask.Orchestrator && choice == AutomaticAnswers.ChoiceCheckAgain && HasTryLeft(state, stage, ask)
-            : ask.Orchestrator && ask.Key != CatalogRouteKeys.NeedsApproval && !AutomaticAnswers.IsAbort(choice)
-              && AskRoutes(ask).TryGetValue(choice, out var route) && KeepsGoing(state, stage, route, ask);
+        => ask.Orchestrator && ask.Key != CatalogRouteKeys.NeedsApproval && !AutomaticAnswers.IsAbort(choice)
+           && AskRoutes(ask).TryGetValue(choice, out var route) && KeepsGoing(state, stage, route, ask);
 
     private static string QuestionOf(CatalogStageSpec stage, CatalogPendingAsk ask) => $"{stage.StageId}:{ask.Key}";
 
@@ -590,8 +541,6 @@ public static partial class CatalogFlowPolicy
     {
         ChoiceRetry => "Try again",
         ChoiceAbort => "Stop the run",
-        AutomaticAnswers.ChoiceCheckAgain => "Check again whether the action happened",
-        AutomaticAnswers.ChoiceConfirmDone => "Continue: I confirmed the action already happened",
         _ => char.ToUpperInvariant(choice[0]) + choice[1..].Replace('_', ' ').Replace('-', ' '),
     };
 

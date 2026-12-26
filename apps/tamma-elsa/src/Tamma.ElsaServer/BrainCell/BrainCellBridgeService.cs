@@ -486,6 +486,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (PropString(existingState, PropCallCapabilities)?.Split(' ').Any(c => !BrainCellCapabilities.Has(request.Capabilities, c)) == true)
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                if (LostTempRetryCapability(existingState, request.Capabilities))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 await ResendEndEventsAsync(existingState, ct).ConfigureAwait(false);
                 if (LostBy(existingState, request.Capabilities ?? new()) is var lost and not LostSupport.Nothing)
                     existingState = await WithInstanceLockAsync(existingState.Id, ct, async () => (await EndDisputesAsync(existingState.Id, lost, ct).ConfigureAwait(false)).State).ConfigureAwait(false);
@@ -831,14 +833,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (capabilities is null || (BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.RefusalDispute) && BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.RefusalFlows)))
             return null;
         var (_, below, error) = await LoadOwnedAsync(instanceId, caller.TenantId, caller.SeatId, ct).ConfigureAwait(false);
+        if (error is null && LostTempRetryCapability(below!, capabilities))
+            return (422, "client_update_required");
         while (error is null && PropString(below!, PropParentInstance) is { Length: > 0 } parentId)
         {
             var childId = below!.Id;
             (_, below, error) = await LoadOwnedAsync(parentId, caller.TenantId, caller.SeatId, ct).ConfigureAwait(false);
+            if (error is null && LostTempRetryCapability(below!, capabilities))
+                return (422, "client_update_required");
             if (error is not null || !IsAtFlow(below!, childId)) continue;
             return await WithInstanceLockAsync(parentId, ct, async () =>
             {
                 var (_, parent, gone) = await LoadOwnedAsync(parentId, caller.TenantId, caller.SeatId, ct).ConfigureAwait(false);
+                if (gone is null && LostTempRetryCapability(parent!, capabilities))
+                    return (422, "client_update_required");
                 // It may have moved on before the lock. A run for a newer cell stays as it is.
                 if (gone is null && IsAtFlow(parent!, childId) && NeedsNewerCell(parent!) is null && LostBy(parent!, capabilities) is var lost and not LostSupport.Nothing)
                     await EndDisputesAsync(parentId, lost, ct).ConfigureAwait(false);
@@ -969,100 +977,78 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var tempRetryOn = IsTempRetryEnabled(state, request.Capabilities);
             if (directive.Kind == DesktopDirectiveKinds.RetryWait)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, tempRetryOn ? "retry_waiting" : "no_pending_step");
-            if (directive.Kind == DesktopDirectiveKinds.CheckEffect && !tempRetryOn)
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
             if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
             if (!string.Equals(directive.StageId, request.StageId, StringComparison.Ordinal))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stage_mismatch");
-
-            // Contract: exactly one of `receipt` and `effect_check_result` per call.
-            if (request.Receipt is not null && request.EffectCheckResult is not null)
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, directive.Kind == DesktopDirectiveKinds.CheckEffect ? "unexpected_receipt" : "unexpected_effect_check_result");
 
             var input = new Dictionary<string, object>
             {
                 [DesktopStepMailbox.InputTemporaryErrorRetry] = tempRetryOn ? "true" : "false",
             };
 
-            if (directive.Kind == DesktopDirectiveKinds.CheckEffect)
+            // Every workflow but a catalog flow would keep it as it is, so it must be a closed code, where it means something.
+            if (request.Receipt.ReasonCode is { } reasonCode
+                && !((CatalogFillReasons.IsKnown(reasonCode) || reasonCode == CatalogFlowPolicy.ReasonPromptInvalid) && IsCatalogRun(state))
+                && !(tempRetryOn && StepErrorClassifier.IsKnownReasonCode(reasonCode)))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_reason_code");
+            // Contract: retry_after_ms only on temporary failures, not negative.
+            if (request.Receipt.RetryAfterMs is { } raMs
+                && (!tempRetryOn || raMs < 0 || request.Receipt.Status != ReceiptStatus.Failed || !StepErrorClassifier.IsTemporaryCode(request.Receipt.ReasonCode)))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_receipt");
+            if (UnaskedField(directive, request.Receipt) is { } unasked)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, unasked);
+
+            var workflowId = PropString(state, PropWorkflowId);
+            if (request.Receipt is not { Refusal: null, Dispute: null, Verification: null } && (workflowId != DesktopCodingPolicy.WorkflowId || IsCatalogRun(state)))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "unexpected_dispute");
+
+            // Classify the full wire receipt BEFORE flow policies shorten/strip evidence fields.
+            if (tempRetryOn)
             {
-                if (request.Children is { Count: > 0 })
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "children_only_at_fan_in");
-                if (request.EffectCheckResult is null)
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "effect_check_result_required");
-                input[DesktopStepMailbox.InputEffectCheckResult] = JsonSerializer.Serialize(request.EffectCheckResult, BrainCellWire.Options);
+                var preClassified = StepErrorClassifier.Classify(BrainCellWire.Serialize(request.Receipt));
+                input[DesktopStepMailbox.InputPreClassifiedError] = JsonSerializer.Serialize(preClassified, BrainCellWire.Options);
             }
-            else
+
+            var receiptJson = workflowId switch
             {
-                if (request.EffectCheckResult is not null)
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "unexpected_effect_check_result");
-                if (request.Receipt is null)
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_receipt");
+                // First: the version decides, not the id. A catalog flow may also name any stage "accept".
+                _ when IsCatalogRun(state) => CatalogFlowPolicy.ReceiptJsonFor(request.Receipt),
+                DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.ReceiptJsonFor(request.Receipt),
+                DesktopCodingPolicy.WorkflowId => DesktopCodingPolicy.ReceiptJsonFor(directive.StageId, request.Receipt),
+                DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.ReceiptJsonFor(request.Receipt, directive.StageId),
+                _ when directive.StageId == DesktopCyclePolicy.Accept => DesktopCyclePolicy.AcceptanceReceiptJson(request.Receipt),
+                DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.ReceiptJsonFor(request.Receipt, directive.StageId),
+                var id when RepoGitPolicy.IsRepoWorkflow(id) => RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt),
+                _ => BrainCellWire.Serialize(request.Receipt),
+            };
+            if (receiptJson is null)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_receipt");
+            if (tempRetryOn)
+                receiptJson = AttachRetryReceiptFields(receiptJson, request.Receipt);
+            input[DesktopStepMailbox.InputReceipt] = receiptJson;
 
-                // Every workflow but a catalog flow would keep it as it is, so it must be a closed code, where it means something.
-                if (request.Receipt.ReasonCode is { } reasonCode
-                    && !((CatalogFillReasons.IsKnown(reasonCode) || reasonCode == CatalogFlowPolicy.ReasonPromptInvalid) && IsCatalogRun(state))
-                    && !(tempRetryOn && StepErrorClassifier.IsKnownReasonCode(reasonCode)))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_reason_code");
-                // Contract: retry_after_ms only on temporary failures, not negative.
-                if (request.Receipt.RetryAfterMs is { } raMs
-                    && (!tempRetryOn || raMs < 0 || request.Receipt.Status != ReceiptStatus.Failed || !StepErrorClassifier.IsTemporaryCode(request.Receipt.ReasonCode)))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_receipt");
-                if (UnaskedField(directive, request.Receipt) is { } unasked)
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, unasked);
+            switch (directive.Kind)
+            {
+                case DesktopDirectiveKinds.Execute:
+                    if (request.Children is { Count: > 0 })
+                        return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "children_only_at_fan_in");
+                    break;
 
-                var workflowId = PropString(state, PropWorkflowId);
-                if (request.Receipt is not { Refusal: null, Dispute: null, Verification: null } && (workflowId != DesktopCodingPolicy.WorkflowId || IsCatalogRun(state)))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "unexpected_dispute");
+                case DesktopDirectiveKinds.AwaitChildren:
+                    var fanIn = await VerifyFanInAsync(state, directive, request, ct).ConfigureAwait(false);
+                    if (fanIn.Error is not null)
+                        return BrainCellResult<InternalCellDirectiveResponse>.Fail(fanIn.Error.Value.Status, fanIn.Error.Value.Code);
+                    input[DesktopStepMailbox.InputChildren] = JsonSerializer.Serialize(fanIn.Results, DesktopStepMailbox.Json);
+                    if (directive is { SubFlow: true, ForEachJson: not null })
+                        input[DesktopStepMailbox.InputReceipt] = CatalogFlowPolicy.ChildrenReceiptJson(
+                            request.Receipt, directive.ChildRequests!, directive.ChildInstanceIds!, fanIn.Results);
+                    else if (directive.SubFlow)
+                        input[DesktopStepMailbox.InputReceipt] = CatalogFlowPolicy.ChildReceiptJson(request.Receipt, fanIn.Results.Single());
+                    break;
 
-                // Round-4 Point 9: classify the full wire receipt BEFORE flow policies shorten/strip evidence fields!
-                if (tempRetryOn)
-                {
-                    var preClassified = StepErrorClassifier.Classify(BrainCellWire.Serialize(request.Receipt));
-                    input[DesktopStepMailbox.InputPreClassifiedError] = JsonSerializer.Serialize(preClassified, BrainCellWire.Options);
-                }
-
-                var receiptJson = workflowId switch
-                {
-                    // First: the version decides, not the id. A catalog flow may also name any stage "accept".
-                    _ when IsCatalogRun(state) => CatalogFlowPolicy.ReceiptJsonFor(request.Receipt),
-                    DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.ReceiptJsonFor(request.Receipt),
-                    DesktopCodingPolicy.WorkflowId => DesktopCodingPolicy.ReceiptJsonFor(directive.StageId, request.Receipt),
-                    DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.ReceiptJsonFor(request.Receipt, directive.StageId),
-                    _ when directive.StageId == DesktopCyclePolicy.Accept => DesktopCyclePolicy.AcceptanceReceiptJson(request.Receipt),
-                    DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.ReceiptJsonFor(request.Receipt, directive.StageId),
-                    var id when RepoGitPolicy.IsRepoWorkflow(id) => RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt),
-                    _ => BrainCellWire.Serialize(request.Receipt),
-                };
-                if (receiptJson is null)
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_receipt");
-                if (tempRetryOn)
-                    receiptJson = AttachRetryReceiptFields(receiptJson, request.Receipt);
-                input[DesktopStepMailbox.InputReceipt] = receiptJson;
-
-                switch (directive.Kind)
-                {
-                    case DesktopDirectiveKinds.Execute:
-                        if (request.Children is { Count: > 0 })
-                            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "children_only_at_fan_in");
-                        break;
-
-                    case DesktopDirectiveKinds.AwaitChildren:
-                        var fanIn = await VerifyFanInAsync(state, directive, request, ct).ConfigureAwait(false);
-                        if (fanIn.Error is not null)
-                            return BrainCellResult<InternalCellDirectiveResponse>.Fail(fanIn.Error.Value.Status, fanIn.Error.Value.Code);
-                        input[DesktopStepMailbox.InputChildren] = JsonSerializer.Serialize(fanIn.Results, DesktopStepMailbox.Json);
-                        if (directive is { SubFlow: true, ForEachJson: not null })
-                            input[DesktopStepMailbox.InputReceipt] = CatalogFlowPolicy.ChildrenReceiptJson(
-                                request.Receipt, directive.ChildRequests!, directive.ChildInstanceIds!, fanIn.Results);
-                        else if (directive.SubFlow)
-                            input[DesktopStepMailbox.InputReceipt] = CatalogFlowPolicy.ChildReceiptJson(request.Receipt, fanIn.Results.Single());
-                        break;
-
-                    default:
-                        return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "no_pending_step");
-                }
+                default:
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "no_pending_step");
             }
 
             var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);
@@ -1216,15 +1202,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         ? await RespondAsync(client!, state, ct, resumeTempRetryOn).ConfigureAwait(false)
                         : BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
 
-                // Waiting on a durable retry backoff timer or effect check: only return if eligible AND caller declared capability!
+                // Waiting on a durable retry backoff timer: only return if eligible AND caller declared capability!
                 if (directive is { Kind: DesktopDirectiveKinds.RetryWait, BookmarkId: not null } && request.StepWaitsForPerson is null)
-                    return resumeTempRetryOn
-                        ? Envelope(state, directive.BookmarkId, WaitRetryOf(directive))
-                        : BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_resumable");
-                if (directive is { Kind: DesktopDirectiveKinds.CheckEffect, BookmarkId: not null } && request.StepWaitsForPerson is null)
-                    return resumeTempRetryOn
-                        ? Envelope(state, directive.BookmarkId, CheckEffectOf(directive))
-                        : BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_resumable");
+                {
+                    if (!resumeTempRetryOn)
+                        return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                    if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
+                        return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
+                    return Envelope(state, directive.BookmarkId, WaitRetryOf(directive));
+                }
 
                 if (directive is null || directive.Kind != DesktopDirectiveKinds.Execute
                     || directive.BookmarkId is null || directive.StepJson is null)
@@ -1278,9 +1264,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
             if (!isCatalog && directive.StageId == DesktopCyclePolicy.Accept && choice == "accept" && request.AnsweredBy != AnsweredBy.User)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "accept_requires_user");
-            // Confirming an unverified external action is done is strictly the person's choice (Round-3 Point 5).
-            if (choice == AutomaticAnswers.ChoiceConfirmDone && request.AnsweredBy != AnsweredBy.User)
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
 
             var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
             var keepCounts = PropString(state, PropKeepCountsOnAutoRetry) == "true";
@@ -1371,17 +1354,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
             .ConfigureAwait(false);
         if (error is not null) return BrainCellResult<RunEventsResponse>.Fail(error.Value.Status, error.Value.Code);
-        if (LostTempRetryCapability(state!, request.Capabilities))
-            return BrainCellResult<RunEventsResponse>.Fail(422, "client_update_required");
         // The run may never have another event, so this is an answer and not an error. What is stored stays as it is.
         var stored = DesktopEventLedger.TryReadEvents(state!, request.AfterSeq);
         if (stored is null) _logger.LogError("Brain cell cannot read the stored events of instance {InstanceId}", state!.Id);
         await ResendEndEventsAsync(state!, ct).ConfigureAwait(false);
 
+        // Read-only: never return 422 on /events; omit new retry events for clients without the capability.
         var tempRetryOn = IsTempRetryEnabled(state!, request.Capabilities);
         var events = (stored ?? new())
             .Where(e => tempRetryOn || e.Kind is not (DesktopRunEventKinds.RetryScheduled or DesktopRunEventKinds.RetryReady
-                or DesktopRunEventKinds.RetryExhausted or DesktopRunEventKinds.EffectCheckRequested))
+                or DesktopRunEventKinds.RetryExhausted))
             .Select(e => new RunEventDto
             {
                 Seq = e.Seq,
@@ -1397,7 +1379,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 AnsweredBy = ParseAnsweredBy(e.AnsweredBy),
                 Outcome = e.Outcome,
                 ReasonCode = e.ReasonCode,
-                CheckKind = e.CheckKind,
                 Origin = e.Origin,
                 Acceptance = e.Acceptance,
                 FlowId = e.FlowId,
@@ -1589,7 +1570,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             DesktopDirectiveKinds.AwaitHuman => "human",
             DesktopDirectiveKinds.RetryWait when tempRetryOn => "retry_wait",
-            DesktopDirectiveKinds.CheckEffect when tempRetryOn => "check_effect",
             DesktopDirectiveKinds.AwaitChildren => "children",
             _ when directive is not null && IsSpawningSubFlow(directive) => "children",
             _ => "step",
@@ -1603,12 +1583,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             FlowId = PropString(state, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,
             StageId = stageId,
             StageLabel = waitingFor == "retry_wait" ? "Waiting to retry"
-                : waitingFor == "check_effect" ? "Checking action status"
                 : StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, stageId, waitingFor == "human", directive?.WaitReasonCode),
             WaitingFor = waitingFor,
             WaitsForPerson = question is not null,
             WaitKind = question?.WaitKind,
-            ReasonCode = question?.WaitReasonCode ?? (waitingFor is "retry_wait" or "check_effect" ? directive?.WaitReasonCode : null),
+            ReasonCode = question?.WaitReasonCode ?? (waitingFor == "retry_wait" ? directive?.WaitReasonCode : null),
             ActionKey = question?.ActionKey,
             WaitId = question?.WaitId,
             WaitingSinceMs = since.ToUnixTimeMilliseconds(),
@@ -1623,15 +1602,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
         if (state.SubStatus != WorkflowSubStatus.Suspended || directive?.BookmarkId is null) return null;
 
-        var hideNewDecisions = IsTempRetryEligible(state) && !tempRetryOn;
         var waitingFor = directive.Kind switch
         {
-            DesktopDirectiveKinds.AwaitHuman when directive.WaitId is not null && !hideNewDecisions => "human",
-            DesktopDirectiveKinds.AwaitHuman when directive.WaitId is not null => "step",
+            DesktopDirectiveKinds.AwaitHuman when directive.WaitId is not null => "human",
             DesktopDirectiveKinds.RetryWait when tempRetryOn => "retry_wait",
             DesktopDirectiveKinds.RetryWait => "step",
-            DesktopDirectiveKinds.CheckEffect when tempRetryOn => "check_effect",
-            DesktopDirectiveKinds.CheckEffect => "step",
             DesktopDirectiveKinds.Execute when directive.StepJson is not null => "step",
             DesktopDirectiveKinds.AwaitChildren => "children",
             _ when IsSpawningSubFlow(directive) => "children",
@@ -1644,7 +1619,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // before a rollback, or a corrupt row) leaves out only that run's decision, never the run or the list.
         InternalCellDecision? decision = null;
         UnreadableReason? unreadable = null;
-        if (waitingFor != "children" && !hideNewDecisions)
+        if (waitingFor != "children")
         {
             try
             {
@@ -1652,8 +1627,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 {
                     DesktopDirectiveKinds.AwaitHuman => AwaitHumanOf(state, directive),
                     DesktopDirectiveKinds.RetryWait when tempRetryOn => WaitRetryOf(directive),
-                    DesktopDirectiveKinds.CheckEffect when tempRetryOn => CheckEffectOf(directive),
-                    DesktopDirectiveKinds.RetryWait or DesktopDirectiveKinds.CheckEffect => null,
+                    DesktopDirectiveKinds.RetryWait => null,
                     _ => new InternalCellDecision.Execute(withPrompts ? DecodeStep(state, directive.StepJson!) : StepWithoutPromptOf(state, directive.StepJson!)),
                 };
             }
@@ -1692,7 +1666,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             StageId = directive.StageId,
             // A catalog version has its own stages, so the coded labels of its id do not apply.
             StageLabel = waitingFor == "retry_wait" ? "Waiting to retry"
-                : waitingFor == "check_effect" ? "Checking action status"
                 : StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, directive.StageId, waitingFor == "human", directive.WaitReasonCode),
             WaitingFor = waitingFor,
             StepWaitsSinceMs = StepWaitsSince(state, directive),
@@ -1730,7 +1703,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var childTempRetry = tempRetryOn && IsTempRetryEligible(child.WorkflowState);
             var run = ended ? null : await ActiveRunOfAsync(child, child.WorkflowState, context, withPrompts, ct, childTempRetry).ConfigureAwait(false);
             if (run is not null) waiting.Add(run);
-            var isChildRetryOrCheck = childTempRetry && run?.WaitingFor is "retry_wait" or "check_effect";
+            var isChildRetry = childTempRetry && run?.WaitingFor == "retry_wait";
             states.Add(new ChildStateDto
             {
                 ChildRunId = childId,
@@ -1738,9 +1711,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     ? ChildRunState.WaitingForPerson
                     : ChildRunState.Running,
                 Target = directive.ForEachJson is not null ? TargetIdOf(directive.ChildRequests![i]) : null,
-                WaitingFor = isChildRetryOrCheck ? run!.WaitingFor : null,
-                BookmarkToken = isChildRetryOrCheck ? run!.BookmarkToken : null,
-                Decision = isChildRetryOrCheck ? run!.Decision : null,
+                WaitingFor = isChildRetry ? run!.WaitingFor : null,
+                BookmarkToken = isChildRetry ? run!.BookmarkToken : null,
+                Decision = isChildRetry ? run!.Decision : null,
             });
         }
         return (waiting, states);
@@ -2378,11 +2351,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     ? Envelope(state, directive.BookmarkId, WaitRetryOf(directive))
                     : BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
 
-            case DesktopDirectiveKinds.CheckEffect:
-                return tempRetryOn
-                    ? Envelope(state, directive.BookmarkId, CheckEffectOf(directive))
-                    : BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-
             case DesktopDirectiveKinds.SpawnRequest when directive is { SubFlow: true, ChildRequests.Count: > 0 }:
                 return await SpawnSubFlowAsync(client, state, directive, ct, tempRetryOn).ConfigureAwait(false);
 
@@ -2432,14 +2400,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private static bool IsTempRetryEnabled(WorkflowState state, IReadOnlyList<string>? capabilities)
         => IsTempRetryEligible(state) && BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.TemporaryErrorRetry);
-
-    private static InternalCellDecision.CheckEffect CheckEffectOf(DesktopStepDirective directive)
-        => new(new EffectCheckBody
-        {
-            StageId = directive.StageId,
-            ReasonCode = directive.WaitReasonCode ?? StepErrorClassifier.StepFailed,
-            Actions = directive.EffectCheckActions?.ToList() ?? new List<EffectCheckAction>(),
-        });
 
     /// <summary>
     /// Attaches validated closed retry fields (<c>reason_code</c>, <c>retry_after_ms</c>)
