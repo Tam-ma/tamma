@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
@@ -15,6 +16,10 @@ public sealed class BrainCellSeatEraser(
 {
     public const string BusyError = "seat_busy";
     public const int BatchSize = 500;
+
+    private static readonly Meter SeatErasureMeter = new("Tamma.BrainCell.SeatErasure");
+    private static readonly Counter<long> UnownedBlockedCounter =
+        SeatErasureMeter.CreateCounter<long>("tamma.brain_cell.seat_erase.unowned_blocked");
 
     /// <summary>Start exclusion interval.</summary>
     public static readonly TimeSpan SeatEraseGrace = TimeSpan.FromMinutes(65);
@@ -92,10 +97,14 @@ public sealed class BrainCellSeatEraser(
             }
 
             // Verify no prefixed instance or claim lacks an owner row.
+            // Any unowned prefixed row blocks every erase in this pool until it is cleared.
             var unowned = await seatStore.CountUnownedBrainRowsAsync(BatchSize, deadlineCt, sp).ConfigureAwait(false);
             if (unowned > 0)
             {
-                logger.LogWarning("Seat erase stopped: {Count} prefixed run row(s) lack an owner record.", unowned);
+                UnownedBlockedCounter.Add(unowned);
+                logger.LogError(
+                    "Seat erase blocked across pool: {Count} prefixed run row(s) lack an owner record; pool erases stay blocked until cleared.",
+                    unowned);
                 return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
             }
 
@@ -122,7 +131,7 @@ public sealed class BrainCellSeatEraser(
     }
 }
 
-/// <summary>Complete first-pass cleanup.</summary>
+/// <summary>Run the scheduled second cleanup pass.</summary>
 public sealed class BrainCellSeatErasureMaintenanceService(
     IServiceScopeFactory scopeFactory,
     BrainCellOptions options,

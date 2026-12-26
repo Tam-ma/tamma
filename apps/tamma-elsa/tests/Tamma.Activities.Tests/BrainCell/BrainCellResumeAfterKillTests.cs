@@ -1286,10 +1286,10 @@ public class BrainCellResumeAfterKillTests
         freed.Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
     }
 
-    // ── (11) Round 3 Point 4: eraser & retention claims, tombstones, unknown ids ──
+    // ── (11) Erase and retention delayed-write refusal and unknown ids ──
 
     [Test]
-    public async Task Seat_eraser_and_retention_take_claims_keep_tombstones_and_skip_unknown_ids()
+    public async Task Erase_and_retention_refuse_delayed_writes_and_skip_unknown_instances()
     {
         var clock = new MutableClock(DateTimeOffset.UtcNow);
         ServiceProvider? providerRef = null;
@@ -1385,7 +1385,7 @@ public class BrainCellResumeAfterKillTests
     }
 
     [Test]
-    public async Task Eraser_and_retention_pass_claim_into_BulkDelete_and_fail_when_another_writer_bumps_claim()
+    public async Task Retention_checks_the_current_claim_and_erase_removes_the_run()
     {
         var clock = new MutableClock(DateTimeOffset.UtcNow);
         ServiceProvider? providerRef = null;

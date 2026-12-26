@@ -95,6 +95,9 @@ public interface IRunClaimFence
     bool IsReady { get; }
     string? FailureReason { get; }
     Task EnsureSchemaAsync(CancellationToken ct = default);
+
+    /// <summary>Waits until startup schema initialization has completed.</summary>
+    Task WaitUntilReadyAsync(CancellationToken ct = default);
     Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct);
     Task<BookmarkClaimResult> TryClaimBookmarkAsync(
         string instanceId,
@@ -225,6 +228,7 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
     internal IReadOnlyCollection<string> ClaimIdsForTesting => _entries.Keys.ToList();
 
     public Task EnsureSchemaAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public Task WaitUntilReadyAsync(CancellationToken ct = default) => Task.CompletedTask;
 
     public async Task<RunClaimAcquisition?> AcquireAsync(string instanceId, bool createIfMissing, CancellationToken ct)
     {
@@ -391,6 +395,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _lockCheckSql;
     private readonly string _pruneSql;
     private readonly SemaphoreSlim _initGate = new(1, 1);
+    private readonly TaskCompletionSource _readyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile bool _initialized;
     private volatile string? _failureReason;
 
@@ -521,6 +526,8 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     public string Schema => _schema;
     public bool IsReady => _initialized;
     public string? FailureReason => _failureReason;
+    public Task WaitUntilReadyAsync(CancellationToken ct = default)
+        => _initialized ? Task.CompletedTask : _readyTcs.Task.WaitAsync(ct);
 
     public async Task EnsureSchemaAsync(CancellationToken ct = default)
     {
@@ -541,6 +548,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 await VerifyWriteAccessAsync(conn, ct).ConfigureAwait(false);
                 _failureReason = null;
                 _initialized = true;
+                _readyTcs.TrySetResult();
                 return;
             }
 
@@ -598,6 +606,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 await VerifyWriteAccessAsync(conn, ct).ConfigureAwait(false);
                 _failureReason = null;
                 _initialized = true;
+                _readyTcs.TrySetResult();
             }
             finally
             {

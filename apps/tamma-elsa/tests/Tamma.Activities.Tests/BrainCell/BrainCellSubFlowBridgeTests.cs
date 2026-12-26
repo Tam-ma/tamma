@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
@@ -611,6 +612,19 @@ public class BrainCellSubFlowBridgeTests
             await scope.ServiceProvider.GetRequiredService<IBookmarkStore>().DeleteAsync(new BookmarkFilter { WorkflowInstanceId = root.Id });
         ChildOf(await StartAsync(runId: "run-crash")).Should().NotBeNull();
         (await InstancesAsync()).Should().HaveCount(2);
+    }
+
+    [Test]
+    public async Task Catalog_sub_flow_parent_and_child_ids_carry_tbr_prefix()
+    {
+        await CellAsync(Parent(), Child());
+        var parent = await StartAsync(runId: "run-subflow-prefix");
+        var child = ChildOf(parent);
+
+        Regex.IsMatch(parent.ElsaInstanceId, "^tbr-[0-9a-f]{32}$")
+            .Should().BeTrue($"catalog root id '{parent.ElsaInstanceId}' must carry tbr- prefix");
+        Regex.IsMatch(child.ElsaInstanceId, "^tbr-[0-9a-f]{32}$")
+            .Should().BeTrue($"catalog sub_flow child id '{child.ElsaInstanceId}' must carry tbr- prefix");
     }
 
     // ── versions ────────────────────────────────────────────────────────

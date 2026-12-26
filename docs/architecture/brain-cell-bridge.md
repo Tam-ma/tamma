@@ -872,11 +872,11 @@ seat erased so database write guards refuse further writes, deletes every workfl
 related row (including bookmarks, queue items, execution records, logs, and claims) in batches,
 and answers `{"erased": true, "deleted": <instances>}`. If the database guards are unhealthy or a
 step cannot complete within the request deadline, the reply is `503 {"error": "seat_busy"}` and
-the gateway retries. A repeat call is safe and returns `deleted: 0`.
+the gateway retries. Any prefixed Brain run row (`WorkflowInstances` or `tamma_brain_run_claims`)
+without an owner record blocks every seat erase of that pool (`503 seat_busy`, logged by count
+only) until it is cleared. A repeat call is safe and returns `deleted: 0`.
 
-When moving a pool to this version, start it only with an empty database. Going back to an older
-image also requires an empty database, because the write guards refuse writes that do not create
-owner rows.
+Upgrade and rollback both require an empty pool database and a coordinated change of all cells.
 
 ## Data retention (Desktop pool)
 

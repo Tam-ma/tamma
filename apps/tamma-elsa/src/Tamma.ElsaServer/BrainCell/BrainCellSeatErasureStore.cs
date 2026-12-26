@@ -32,6 +32,9 @@ public static class SeatErasureErrors
     /// <summary>Custom PostgreSQL SQLSTATE raised by <c>tamma_guard_erased_instance()</c>.</summary>
     public const string ErasedSqlState = "P0410";
 
+    /// <summary>Custom PostgreSQL SQLSTATE raised by <c>tamma_guard_owner_delete()</c> when run rows still exist.</summary>
+    public const string OwnerHasRowsSqlState = "P0411";
+
     public static bool IsInstanceErased(Exception ex)
     {
         for (var cur = ex; cur is not null; cur = cur.InnerException)
@@ -40,6 +43,14 @@ public static class SeatErasureErrors
             if (cur is PostgresException pg && string.Equals(pg.SqlState, ErasedSqlState, StringComparison.Ordinal))
                 return true;
         }
+        return false;
+    }
+
+    public static bool IsOwnerHasRows(Exception ex)
+    {
+        for (var cur = ex; cur is not null; cur = cur.InnerException)
+            if (cur is PostgresException pg && string.Equals(pg.SqlState, OwnerHasRowsSqlState, StringComparison.Ordinal))
+                return true;
         return false;
     }
 
@@ -129,6 +140,7 @@ public interface ISeatErasureStore
     string? FailureReason { get; }
 
     Task EnsureSchemaAsync(CancellationToken ct = default);
+    Task WaitUntilReadyAsync(CancellationToken ct = default);
     Task<bool> VerifyTriggersEnabledAsync(CancellationToken ct = default);
 
     Task ReserveOwnerAsync(
@@ -179,7 +191,32 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _seatGates = new(StringComparer.Ordinal);
     private readonly object _ownerLock = new();
 
-    public bool IsReady { get; set; } = true;
+    private readonly object _readyGate = new();
+    private bool _isReady = true;
+    private TaskCompletionSource _readyTcs = CompletedTcs();
+
+    private static TaskCompletionSource CompletedTcs()
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        tcs.SetResult();
+        return tcs;
+    }
+
+    public bool IsReady
+    {
+        get { lock (_readyGate) return _isReady; }
+        set
+        {
+            lock (_readyGate)
+            {
+                if (_isReady == value) return;
+                _isReady = value;
+                if (value) _readyTcs.TrySetResult();
+                else _readyTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+    }
+
     public bool TriggersHealthy { get; set; } = true;
     public string? FailureReason => !IsReady
         ? "seat_erasure_unready"
@@ -191,6 +228,17 @@ public sealed class InMemorySeatErasureStore(TimeProvider? time = null) : ISeatE
     {
         IsReady = true;
         return Task.CompletedTask;
+    }
+
+    public Task WaitUntilReadyAsync(CancellationToken ct = default)
+    {
+        Task wait;
+        lock (_readyGate)
+        {
+            if (_isReady) return Task.CompletedTask;
+            wait = _readyTcs.Task;
+        }
+        return wait.WaitAsync(ct);
     }
 
     public Task<bool> VerifyTriggersEnabledAsync(CancellationToken ct = default) => Task.FromResult(IsReady && TriggersHealthy);
@@ -591,7 +639,9 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     public const string OwnersTableName = "tamma_brain_run_owners";
     public const string GuardFunctionName = "tamma_guard_erased_instance";
     public const string GuardTriggerName = "trg_tamma_guard_erased_instance";
-    public const string GuardFunctionVersionMarker = "tamma_guard_version=4";
+    public const string OwnerDeleteGuardFunctionName = "tamma_guard_owner_delete";
+    public const string OwnerDeleteGuardTriggerName = "trg_tamma_guard_owner_delete";
+    public const string GuardFunctionVersionMarker = "tamma_guard_version=5";
     private static readonly string GuardFunctionVersionRegex =
         $@"(^|\r?\n)[ \t]*--[ \t]*{Regex.Escape(GuardFunctionVersionMarker)}[ \t]*(\r?\n|$)";
     public const string SchemaLockName = "tamma:seat-erasure:schema";
@@ -618,6 +668,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     private readonly TimeProvider _time;
     private readonly ILogger<PostgresSeatErasureStore>? _logger;
     private readonly SemaphoreSlim _initGate = new(1, 1);
+    private readonly TaskCompletionSource _readyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile bool _initialized;
     private volatile bool _triggersHealthy;
     private volatile string? _failureReason;
@@ -653,6 +704,17 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     public bool TriggersHealthy => _triggersHealthy;
     public string? FailureReason => _failureReason;
 
+    public Task WaitUntilReadyAsync(CancellationToken ct = default)
+        => _initialized ? Task.CompletedTask : _readyTcs.Task.WaitAsync(ct);
+
+    internal void MarkInitializedForTesting()
+    {
+        _initialized = true;
+        _triggersHealthy = true;
+        _failureReason = null;
+        _readyTcs.TrySetResult();
+    }
+
     /// <summary>
     /// Startup-only setup: ensures tables, versioned guard function, and all 7 triggers exist and
     /// are enabled (re-enabling a disabled trigger with a warning, under a bounded lock timeout).
@@ -675,6 +737,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                 _triggersHealthy = true;
                 _failureReason = null;
                 _initialized = true;
+                _readyTcs.TrySetResult();
                 return;
             }
 
@@ -724,6 +787,7 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                 _triggersHealthy = true;
                 _failureReason = null;
                 _initialized = true;
+                _readyTcs.TrySetResult();
             }
             finally
             {
@@ -765,8 +829,8 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                         FROM "{_schema}"."Bookmarks" b
                         WHERE b."Id" = NEW."BookmarkId"
                         FOR SHARE;
-                        IF NOT FOUND OR v_id IS NULL OR v_id = '' THEN
-                            RAISE EXCEPTION 'tamma_instance_erased' USING ERRCODE = '{SeatErasureErrors.ErasedSqlState}';
+                        IF NOT FOUND OR v_id IS NULL OR v_id = '' OR LEFT(v_id, {SeatErasureKeys.BrainInstanceIdPrefix.Length}) <> '{SeatErasureKeys.BrainInstanceIdPrefix}' THEN
+                            RETURN NEW;
                         END IF;
                         NEW."WorkflowInstanceId" := v_id;
                     END IF;
@@ -790,6 +854,24 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                 RETURN NEW;
             END;
             $$ LANGUAGE plpgsql;
+
+            CREATE OR REPLACE FUNCTION "{_schema}".{OwnerDeleteGuardFunctionName}()
+            RETURNS trigger AS $$
+            -- {GuardFunctionVersionMarker}
+            BEGIN
+                IF EXISTS (SELECT 1 FROM "{_schema}"."WorkflowInstances" WHERE "Id" = OLD.instance_id)
+                   OR EXISTS (SELECT 1 FROM "{_schema}"."Bookmarks" WHERE "WorkflowInstanceId" = OLD.instance_id)
+                   OR EXISTS (SELECT 1 FROM "{_schema}"."BookmarkQueueItems" WHERE "WorkflowInstanceId" = OLD.instance_id)
+                   OR EXISTS (SELECT 1 FROM "{_schema}"."WorkflowInboxMessages" WHERE "WorkflowInstanceId" = OLD.instance_id)
+                   OR EXISTS (SELECT 1 FROM "{_schema}"."ActivityExecutionRecords" WHERE "WorkflowInstanceId" = OLD.instance_id)
+                   OR EXISTS (SELECT 1 FROM "{_schema}"."WorkflowExecutionLogRecords" WHERE "WorkflowInstanceId" = OLD.instance_id)
+                   OR EXISTS (SELECT 1 FROM "{_schema}"."{PostgresRunClaimFence.TableName}" WHERE instance_id = OLD.instance_id)
+                THEN
+                    RAISE EXCEPTION 'tamma_owner_has_rows' USING ERRCODE = '{SeatErasureErrors.OwnerHasRowsSqlState}';
+                END IF;
+                RETURN OLD;
+            END;
+            $$ LANGUAGE plpgsql;
             """, ct).ConfigureAwait(false);
 
         foreach (var table in GuardedTables)
@@ -801,6 +883,21 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                 );
                 """, ct, ("s", _schema), ("t", table)).ConfigureAwait(false) is true;
             if (!tableExists) continue;
+
+            if (string.Equals(table, "WorkflowInstances", StringComparison.Ordinal))
+            {
+                await ExecAsync(conn, null, $"""
+                    CREATE INDEX IF NOT EXISTS idx_tamma_wi_id_tpo
+                        ON {_instancesTable} ("Id" text_pattern_ops);
+                    """, ct).ConfigureAwait(false);
+            }
+            else if (string.Equals(table, PostgresRunClaimFence.TableName, StringComparison.Ordinal))
+            {
+                await ExecAsync(conn, null, $"""
+                    CREATE INDEX IF NOT EXISTS idx_tamma_claims_id_tpo
+                        ON {_claimsTable} (instance_id text_pattern_ops);
+                    """, ct).ConfigureAwait(false);
+            }
 
             string? enabledState = null;
             var matchesSpec = false;
@@ -857,6 +954,64 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
                     """, ct).ConfigureAwait(false);
             }
         }
+
+        // Install/verify the BEFORE DELETE guard on tamma_brain_run_owners.
+        {
+            string? enabledState = null;
+            var matchesSpec = false;
+            await using (var cmd = BuildCmd(conn, null, """
+                SELECT t.tgenabled::text,
+                       ((t.tgtype & 11) = 11 AND (t.tgtype & 64) = 0
+                        AND t.tgqual IS NULL
+                        AND COALESCE(cardinality(t.tgattr::int2[]), 0) = 0
+                        AND pn.nspname = @s AND p.proname = @fn AND p.pronargs = 0) AS matches_spec
+                FROM pg_trigger t
+                INNER JOIN pg_class c ON c.oid = t.tgrelid
+                INNER JOIN pg_namespace n ON n.oid = c.relnamespace
+                INNER JOIN pg_proc p ON p.oid = t.tgfoid
+                INNER JOIN pg_namespace pn ON pn.oid = p.pronamespace
+                WHERE n.nspname = @s AND c.relname = @t AND t.tgname = @trg AND NOT t.tgisinternal
+                LIMIT 1;
+                """, ("s", _schema), ("t", OwnersTableName), ("trg", OwnerDeleteGuardTriggerName), ("fn", OwnerDeleteGuardFunctionName)))
+            await using (var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
+            {
+                if (await r.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    enabledState = r.GetString(0);
+                    matchesSpec = r.GetBoolean(1);
+                }
+            }
+
+            if (enabledState is null)
+            {
+                await ExecAsync(conn, null, $"""
+                    CREATE TRIGGER {OwnerDeleteGuardTriggerName}
+                    BEFORE DELETE ON {_ownersTable}
+                    FOR EACH ROW EXECUTE FUNCTION "{_schema}".{OwnerDeleteGuardFunctionName}();
+                    """, ct).ConfigureAwait(false);
+            }
+            else if (!matchesSpec)
+            {
+                _logger?.LogWarning(
+                    "Seat erasure trigger on {Table} did not match expected definition; recreating at startup.",
+                    OwnersTableName);
+                await ExecAsync(conn, null, $"""
+                    DROP TRIGGER {OwnerDeleteGuardTriggerName} ON {_ownersTable};
+                    CREATE TRIGGER {OwnerDeleteGuardTriggerName}
+                    BEFORE DELETE ON {_ownersTable}
+                    FOR EACH ROW EXECUTE FUNCTION "{_schema}".{OwnerDeleteGuardFunctionName}();
+                    """, ct).ConfigureAwait(false);
+            }
+            else if (enabledState is not ("O" or "A"))
+            {
+                _logger?.LogWarning(
+                    "Seat erasure trigger on {Table} was disabled (state={State}); re-enabling at startup.",
+                    OwnersTableName, enabledState);
+                await ExecAsync(conn, null, $"""
+                    ALTER TABLE {_ownersTable} ENABLE TRIGGER {OwnerDeleteGuardTriggerName};
+                    """, ct).ConfigureAwait(false);
+            }
+        }
     }
 
     public async Task<bool> VerifyTriggersEnabledAsync(CancellationToken ct = default)
@@ -899,36 +1054,61 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
     /// <summary>
     /// Single readiness predicate used by startup, start reservations, erasure, and health checks:
     /// verifies in one query that every guarded table has an enabled <c>BEFORE INSERT OR UPDATE</c>
-    /// <c>FOR EACH ROW</c> trigger (no <c>WHEN</c> condition, no column list) bound to this schema's
-    /// current versioned guard function.
+    /// <c>FOR EACH ROW</c> write-guard trigger and <c>tamma_brain_run_owners</c> has an enabled
+    /// <c>BEFORE DELETE</c> <c>FOR EACH ROW</c> delete-guard trigger (no <c>WHEN</c> condition, no
+    /// column list), both bound to this schema's current versioned guard functions.
     /// </summary>
     private async Task<bool> CheckGuardsReadyOnConnAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, CancellationToken ct)
         => await ScalarAsync(conn, tx, """
-            SELECT COUNT(DISTINCT c.relname) = @expected
-            FROM pg_trigger t
-            INNER JOIN pg_class c ON c.oid = t.tgrelid
-            INNER JOIN pg_namespace n ON n.oid = c.relnamespace
-            INNER JOIN pg_proc p ON p.oid = t.tgfoid
-            INNER JOIN pg_namespace pn ON pn.oid = p.pronamespace
-            WHERE n.nspname = @s
-              AND c.relname = ANY(@tables)
-              AND t.tgname = @trg
-              AND NOT t.tgisinternal
-              AND t.tgenabled IN ('O', 'A')
-              AND (t.tgtype & 23) = 23
-              AND (t.tgtype & 64) = 0
-              AND t.tgqual IS NULL
-              AND COALESCE(cardinality(t.tgattr::int2[]), 0) = 0
-              AND pn.nspname = @s
-              AND p.proname = @fn
-              AND p.pronargs = 0
-              AND p.prosrc ~ @ver;
+            SELECT
+                (SELECT COUNT(DISTINCT c.relname)
+                 FROM pg_trigger t
+                 INNER JOIN pg_class c ON c.oid = t.tgrelid
+                 INNER JOIN pg_namespace n ON n.oid = c.relnamespace
+                 INNER JOIN pg_proc p ON p.oid = t.tgfoid
+                 INNER JOIN pg_namespace pn ON pn.oid = p.pronamespace
+                 WHERE n.nspname = @s
+                   AND c.relname = ANY(@tables)
+                   AND t.tgname = @trg
+                   AND NOT t.tgisinternal
+                   AND t.tgenabled IN ('O', 'A')
+                   AND (t.tgtype & 23) = 23
+                   AND (t.tgtype & 64) = 0
+                   AND t.tgqual IS NULL
+                   AND COALESCE(cardinality(t.tgattr::int2[]), 0) = 0
+                   AND pn.nspname = @s
+                   AND p.proname = @fn
+                   AND p.pronargs = 0
+                   AND p.prosrc ~ @ver) = @expected
+              AND EXISTS (
+                 SELECT 1
+                 FROM pg_trigger t
+                 INNER JOIN pg_class c ON c.oid = t.tgrelid
+                 INNER JOIN pg_namespace n ON n.oid = c.relnamespace
+                 INNER JOIN pg_proc p ON p.oid = t.tgfoid
+                 INNER JOIN pg_namespace pn ON pn.oid = p.pronamespace
+                 WHERE n.nspname = @s
+                   AND c.relname = @ownerTable
+                   AND t.tgname = @ownerTrg
+                   AND NOT t.tgisinternal
+                   AND t.tgenabled IN ('O', 'A')
+                   AND (t.tgtype & 11) = 11
+                   AND (t.tgtype & 64) = 0
+                   AND t.tgqual IS NULL
+                   AND COALESCE(cardinality(t.tgattr::int2[]), 0) = 0
+                   AND pn.nspname = @s
+                   AND p.proname = @ownerFn
+                   AND p.pronargs = 0
+                   AND p.prosrc ~ @ver);
             """, ct,
             ("expected", GuardedTables.Count),
             ("s", _schema),
             ("tables", GuardedTables.ToArray()),
             ("trg", GuardTriggerName),
             ("fn", GuardFunctionName),
+            ("ownerTable", OwnersTableName),
+            ("ownerTrg", OwnerDeleteGuardTriggerName),
+            ("ownerFn", OwnerDeleteGuardFunctionName),
             ("ver", GuardFunctionVersionRegex)).ConfigureAwait(false) is true;
 
     private async Task<bool> TablesReadyAsync(NpgsqlConnection conn, CancellationToken ct)
@@ -1395,28 +1575,35 @@ public sealed class PostgresSeatErasureStore : ISeatErasureStore
         return deleted;
     }
 
-    public Task<long> CountUnownedBrainRowsAsync(int limit, CancellationToken ct, IServiceProvider? services = null)
+    public async Task<long> CountUnownedBrainRowsAsync(int limit, CancellationToken ct, IServiceProvider? services = null)
     {
-        if (limit <= 0) return Task.FromResult(0L);
+        if (limit <= 0) return 0L;
+        EnsureReadyForRequest();
         var bounded = Math.Clamp(limit, 1, 10_000);
-        var prefixPattern = $"{SeatErasureKeys.BrainInstanceIdPrefix}%";
-        return WithConnAsync(async conn => Convert.ToInt64(await ScalarAsync(conn, null, $"""
-            SELECT
-                (SELECT COUNT(*) FROM (
-                    SELECT 1
-                    FROM {_instancesTable} w
-                    WHERE w."Id" LIKE @prefix
-                      AND NOT EXISTS (SELECT 1 FROM {_ownersTable} o WHERE o.instance_id = w."Id")
-                    LIMIT @lim
-                ) wi)
-              + (SELECT COUNT(*) FROM (
-                    SELECT 1
-                    FROM {_claimsTable} c
-                    WHERE c.instance_id LIKE @prefix
-                      AND NOT EXISTS (SELECT 1 FROM {_ownersTable} o WHERE o.instance_id = c.instance_id)
-                    LIMIT @lim
-                ) ci);
-            """, ct, ("prefix", prefixPattern), ("lim", bounded)).ConfigureAwait(false)), ct);
+        long count = 0;
+        var timeout = TimeSpan.FromSeconds(3);
+        await RunTimedTxAsync(timeout, ct, async (conn, tx, opCt) =>
+        {
+            await ExecAsync(conn, tx, $"SET LOCAL statement_timeout = '{ClampMs(timeout)}ms';", opCt).ConfigureAwait(false);
+            count = Convert.ToInt64(await ScalarAsync(conn, tx, $"""
+                SELECT
+                    (SELECT COUNT(*) FROM (
+                        SELECT 1
+                        FROM {_instancesTable} w
+                        WHERE w."Id" LIKE '{SeatErasureKeys.BrainInstanceIdPrefix}%'
+                          AND NOT EXISTS (SELECT 1 FROM {_ownersTable} o WHERE o.instance_id = w."Id")
+                        LIMIT @lim
+                    ) wi)
+                  + (SELECT COUNT(*) FROM (
+                        SELECT 1
+                        FROM {_claimsTable} c
+                        WHERE c.instance_id LIKE '{SeatErasureKeys.BrainInstanceIdPrefix}%'
+                          AND NOT EXISTS (SELECT 1 FROM {_ownersTable} o WHERE o.instance_id = c.instance_id)
+                        LIMIT @lim
+                    ) ci);
+                """, opCt, ("lim", bounded)).ConfigureAwait(false));
+        }).ConfigureAwait(false);
+        return count;
     }
 
     public Task<bool> AnyInstanceRowsExistAsync(

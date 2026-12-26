@@ -517,10 +517,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_autonomy_dial");
         if (request.RunContext is not null && !RunContextRules.IsValid(request.RunContext))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, RunContextRules.InvalidCode);
-        // A follow-up run starts with the run id its parent handed out, so starting it twice replays it.
-        if (request.FollowUpOf is { } followUpOf
-            && !await IsHandedOutFollowUpAsync(request.Caller.TenantId, request.RunId, followUpOf, ct).ConfigureAwait(false))
-            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_follow_up");
         if (DesktopThreadProblem(request, file: null) is { } codedProblem) return codedProblem;
         if (request.WorkflowId == RepoGitPolicy.GitCommitPushId
             && request.Trigger is not (null or RepoGitPolicy.AgentCommitTrigger or RepoGitPolicy.AgentPushTrigger))
@@ -554,6 +550,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, SeatErasedError);
         }
+        // A follow-up run starts with the run id its parent handed out, so starting it twice replays it.
+        if (request.FollowUpOf is { } followUpOf
+            && !await IsHandedOutFollowUpAsync(request.Caller.TenantId, request.RunId, followUpOf, ct).ConfigureAwait(false))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_follow_up");
 
         return await WithLockAsync($"tamma:brain-cell:start:{request.Caller.TenantId}:{request.RunId}", ct, async () =>
         {
@@ -1860,7 +1860,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }, ct).ConfigureAwait(false)).ToList();
 
             var candidateRoots = instances
-                .Where(instance => string.IsNullOrEmpty(instance.ParentWorkflowInstanceId)
+                .Where(instance => SeatErasureKeys.IsBrainInstanceId(instance.Id)
+                    && string.IsNullOrEmpty(instance.ParentWorkflowInstanceId)
                     && string.Equals(PropString(instance.WorkflowState, PropTenant), request.Caller.TenantId, StringComparison.Ordinal)
                     && string.Equals(PropString(instance.WorkflowState, PropSeat), request.Caller.SeatId, StringComparison.Ordinal)
                     && IsRunOf(instance.WorkflowState, _options.Pool))
@@ -1923,7 +1924,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }
 
             var running = (await _instances.FindManyAsync(new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running }, ct)
-                .ConfigureAwait(false)).Where(i => IsOwnedBy(i.WorkflowState, request.Caller)).ToList();
+                .ConfigureAwait(false)).Where(i => SeatErasureKeys.IsBrainInstanceId(i.Id) && IsOwnedBy(i.WorkflowState, request.Caller)).ToList();
             if (_seatErasureStore is not null && running.Count > 0)
             {
                 var erasedIds = await _seatErasureStore.GetErasedInstanceIdsAsync(running.Select(i => i.Id).ToList(), ct).ConfigureAwait(false);
@@ -2460,7 +2461,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>Every run these runs started, finished ones too.</summary>
     private async Task<List<WorkflowInstance>> ChildrenOfAsync(IEnumerable<string> parentIds, CancellationToken ct)
-        => (await _instances.FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceIds = parentIds.ToList() }, ct).ConfigureAwait(false)).ToList();
+        => (await _instances.FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceIds = parentIds.ToList() }, ct).ConfigureAwait(false))
+            .Where(i => SeatErasureKeys.IsBrainInstanceId(i.Id))
+            .ToList();
 
     /// <summary>Ends one child of <paramref name="parent"/>. The caller holds the child's lock.</summary>
     private async Task EndChildLockedAsync(WorkflowState parent, string childId, Ending ending, CancellationToken ct)
@@ -4263,7 +4266,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private async Task<(IWorkflowClient? Client, WorkflowState? State, (int Status, string Code)? Error)> LoadOwnedAsync(
         string instanceId, string tenantId, string seatId, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(instanceId) || instanceId.Length > 128)
+        if (string.IsNullOrWhiteSpace(instanceId)
+            || instanceId.Length > 128
+            || !SeatErasureKeys.IsBrainInstanceId(instanceId))
             return (null, null, (404, "unknown_instance"));
 
         IWorkflowClient client;
@@ -4435,7 +4440,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         var candidates = (await _instances.FindManyAsync(new WorkflowInstanceFilter { CorrelationId = runId }, ct)
             .ConfigureAwait(false))
-            .Where(i => string.IsNullOrEmpty(i.ParentWorkflowInstanceId)
+            .Where(i => SeatErasureKeys.IsBrainInstanceId(i.Id)
+                && string.IsNullOrEmpty(i.ParentWorkflowInstanceId)
                 && string.Equals(PropString(i.WorkflowState, PropTenant), tenantId, StringComparison.Ordinal)
                 && string.Equals(PropString(i.WorkflowState, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal)
                 && string.Equals(PropString(i.WorkflowState, PropRunId), runId, StringComparison.Ordinal))

@@ -50,7 +50,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 ///     state, bookmarks (save + delete), child runs, and remote events;
 /// (3) Real <c>SIGKILL</c> after coded fan-out child creation before parent save;
 /// (4) <see cref="BrainCellSeatEraser"/> &amp; retention claim fencing (including live claim bump before delete),
-///     direct DB verification after each attempt, 7-day tombstones, pruning, and unknown-id non-creation;
+///   <item>Eraser and retention write refusal and unknown-id non-creation;</item>
 /// (5) Parameterized 6-case real <c>SIGKILL</c> proof (before-claim, after-claim, before-save × step &amp; answer)
 ///     with an unkeyed external PostgreSQL effect table and second worker takeover;
 /// (6) Pre-fix stuck run (switch off = untouched, switch on = freed) for step &amp; answer;
@@ -115,7 +115,8 @@ public class BrainCellPostgresTests
         bool recordEffects = false,
         int? maxLockPoolSize = null,
         bool installSeatSchema = true,
-        Action<Elsa.Features.Services.IModule>? customizeElsa = null)
+        Action<Elsa.Features.Services.IModule>? customizeElsa = null,
+        bool installClaimSchema = true)
     {
         IServiceCollection services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
@@ -195,6 +196,7 @@ public class BrainCellPostgresTests
 
         services.AddSingleFireScheduler();
         services.AddErasedRunSkippingWorkflowResumer();
+        services.AddSchemaGatedBackgroundExecution();
 
         var runtimeDesc = services.Last(d => d.ServiceType == typeof(IWorkflowRuntime));
         services.Remove(runtimeDesc);
@@ -244,7 +246,8 @@ public class BrainCellPostgresTests
         var hosted = sp.GetServices<IHostedService>().ToList();
         foreach (var h in hosted) await h.StartAsync(CancellationToken.None);
 
-        await fence.EnsureSchemaAsync(CancellationToken.None);
+        if (installClaimSchema)
+            await fence.EnsureSchemaAsync(CancellationToken.None);
         var activeSeatStore = sp.GetRequiredService<ISeatErasureStore>();
         if (installSeatSchema)
             await activeSeatStore.EnsureSchemaAsync(CancellationToken.None);
@@ -637,10 +640,10 @@ public class BrainCellPostgresTests
         }
     }
 
-    // ── (5) Eraser/retention claims, live bump fencing, 7-day tombstones, unknown ids ──
+    // ── (5) Erase and retention delayed-write refusal and unknown ids ──
 
     [Test]
-    public async Task Seat_eraser_and_retention_fence_stale_writers_leave_tombstones_prune_old_ones_and_skip_unknown_ids()
+    public async Task Erase_and_retention_refuse_delayed_writes_and_skip_unknown_instances()
     {
         var adminConnStr = RequireConnStr();
         await WithIsolatedDatabaseAsync(adminConnStr, "erase", async connStr =>
@@ -680,7 +683,7 @@ public class BrainCellPostgresTests
                     RunId = "run-pg-erase-" + Guid.NewGuid().ToString("N")[..8],
                     Caller = caller,
                     WorkflowId = DesktopCyclePolicy.RootWorkflowId,
-                    Issue = new IssueContext { Title = "Erase tombstone", Summary = string.Empty, Labels = new() { "tamma:chore" }, Language = "csharp" },
+                    Issue = new IssueContext { Title = "Erase delayed write", Summary = string.Empty, Labels = new() { "tamma:chore" }, Language = "csharp" },
                     ProtocolVersion = "v2",
                 }, default)).Value!;
                 snapshot = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()

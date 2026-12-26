@@ -633,7 +633,7 @@ public class AutomaticRetryLimitsBridgeTests
         using (var scope = _provider.CreateScope())
         {
             var runtime = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
-            var childClient = await runtime.CreateClientAsync();
+            var childClient = await runtime.CreateClientAsync($"{SeatErasureKeys.BrainInstanceIdPrefix}{Guid.NewGuid():N}");
             await childClient.CreateAndRunInstanceAsync(new Elsa.Workflows.Runtime.Messages.CreateAndRunWorkflowInstanceRequest
             {
                 WorkflowDefinitionHandle = Elsa.Workflows.Models.WorkflowDefinitionHandle.ByDefinitionId(D.WorkflowId, Elsa.Common.Models.VersionOptions.Published),

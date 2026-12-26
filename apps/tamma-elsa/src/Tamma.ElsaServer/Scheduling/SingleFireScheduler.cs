@@ -34,6 +34,7 @@ public sealed class SingleFireScheduler(
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _disposeCts = new();
     private bool _disposed;
 
     /// <summary>Wait before the first retry of a failed resume; doubles up to 5 minutes.</summary>
@@ -96,6 +97,8 @@ public sealed class SingleFireScheduler(
             _disposed = true;
             foreach (var name in _jobs.Keys.ToList()) Remove(name);
         }
+        try { _disposeCts.Cancel(); } catch { }
+        _disposeCts.Dispose();
     }
 
     /// <summary>Stops the timer. A task that already started runs to its end.</summary>
@@ -174,6 +177,7 @@ public sealed class SingleFireScheduler(
         try
         {
             await using var scope = scopes.CreateAsyncScope();
+            await StartupSchemaReadiness.WaitAsync(scope.ServiceProvider, _disposeCts.Token).ConfigureAwait(false);
             try
             {
                 await job.Task.ExecuteAsync(new TaskExecutionContext(scope.ServiceProvider, CancellationToken.None)).ConfigureAwait(false);
@@ -190,6 +194,10 @@ public sealed class SingleFireScheduler(
                     throw;
                 }
             }
+        }
+        catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
+        {
+            return;
         }
         catch (WorkflowInstanceNotFoundException)
         {
