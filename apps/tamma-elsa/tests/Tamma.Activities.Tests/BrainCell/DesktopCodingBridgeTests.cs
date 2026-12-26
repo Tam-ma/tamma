@@ -307,7 +307,7 @@ public class DesktopCodingBridgeTests
         var r = await BlockAsync((await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(), marked: marked), default))).Value!);
         r = await BlockAsync((await AnswerAsync(r, "retry", AnsweredBy.Auto)).Value!);
         var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        wait.ReasonCode.Should().Be(P.SameResultAfterAnswer);
+        wait.ReasonCode.Should().Be("blocked");
         wait.Options.Should().NotContain(o => o.Orchestrator);
         if (marked)
         {
