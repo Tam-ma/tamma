@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Text.Json;
 using Elsa.Common.Entities;
 using Elsa.Common.Models;
 using Elsa.Workflows;
@@ -49,9 +50,11 @@ internal static class WorkflowStartLedgerContext
 }
 
 /// <summary>
-/// Permanent record of a brain-cell run start. Stores no request text, prompts, or raw device ids:
-/// only the identity key, hashes/tags, instance id, first directive bookmark id, and lifecycle state.
-/// Never deleted by clean-up, cancel, retention, or seat erasure.
+/// Durable record of a brain-cell run start and its current device ownership. Stores no request
+/// text, prompts, or raw device ids: only the identity key, hashes/tags, instance id, first
+/// directive bookmark id, negotiated capabilities/protocol version, monotonic <see cref="OwnerSince"/>,
+/// and lifecycle state. Seat erasure deletes the seat's rows; ended rows are pruned after the
+/// configured retention window counted from <see cref="EndedAt"/>.
 /// </summary>
 public sealed record StartLedgerRecord(
     string Pool,
@@ -64,7 +67,11 @@ public sealed record StartLedgerRecord(
     string? FirstBookmarkId,
     string State,
     DateTimeOffset CreatedAt,
-    string? DefinitionVersionId = null);
+    string? DefinitionVersionId = null,
+    IReadOnlyList<string>? Capabilities = null,
+    string? ProtocolVersion = null,
+    long OwnerSince = 0,
+    DateTimeOffset? EndedAt = null);
 
 /// <summary>
 /// Pool-wide durable start ledger shared by all cells on the same database.
@@ -78,8 +85,8 @@ public interface IWorkflowStartLedger
     Task<StartLedgerRecord?> FindAsync(string pool, string tenantId, string runId, CancellationToken ct);
 
     /// <summary>
-    /// Inserts a new record in state <see cref="StartLedgerState.Creating"/> when none exists for
-    /// (<paramref name="pool"/>, <paramref name="tenantId"/>, <paramref name="runId"/>).
+    /// Inserts a new record in state <see cref="StartLedgerState.Creating"/> with <c>owner_since = 0</c>
+    /// when none exists for (<paramref name="pool"/>, <paramref name="tenantId"/>, <paramref name="runId"/>).
     /// Returns (<c>Record</c>, <c>Inserted: true</c>) if inserted by this call, or the existing record
     /// with <c>Inserted: false</c> if one already exists. Never alters <c>created_at</c> of an existing row.
     /// </summary>
@@ -92,12 +99,14 @@ public interface IWorkflowStartLedger
         string? startDevice,
         string instanceId,
         string? definitionVersionId,
+        IReadOnlyList<string>? capabilities,
+        string? protocolVersion,
         CancellationToken ct);
 
     /// <summary>
-    /// Updates <paramref name="startDevice"/> and/or <paramref name="definitionVersionId"/> on a record
-    /// that is still in state <see cref="StartLedgerState.Creating"/>. Returns <c>true</c> only if the
-    /// record was still <c>creating</c>.
+    /// Updates <paramref name="startDevice"/>, <paramref name="definitionVersionId"/>,
+    /// <paramref name="capabilities"/>, and/or <paramref name="protocolVersion"/> on a record that
+    /// is still in state <see cref="StartLedgerState.Creating"/>.
     /// </summary>
     Task<bool> TryUpdateCreatingAsync(
         string pool,
@@ -105,12 +114,15 @@ public interface IWorkflowStartLedger
         string runId,
         string? startDevice,
         string? definitionVersionId,
-        CancellationToken ct);
+        CancellationToken ct,
+        IReadOnlyList<string>? capabilities = null,
+        string? protocolVersion = null);
 
     /// <summary>
     /// Transitions a record from <see cref="StartLedgerState.Creating"/> to <see cref="StartLedgerState.Created"/>,
     /// storing <paramref name="instanceId"/>, <paramref name="firstBookmarkId"/>, and optionally updating
-    /// <paramref name="startDevice"/> / <paramref name="definitionVersionId"/> in the same atomic write.
+    /// <paramref name="startDevice"/>, <paramref name="definitionVersionId"/>, <paramref name="capabilities"/>,
+    /// and <paramref name="protocolVersion"/> in the same atomic write.
     /// Returns <c>true</c> only when this call performed the <c>creating -> created</c> transition.
     /// </summary>
     Task<bool> TryMarkCreatedAsync(
@@ -121,11 +133,29 @@ public interface IWorkflowStartLedger
         string? firstBookmarkId,
         CancellationToken ct,
         string? startDevice = null,
-        string? definitionVersionId = null);
+        string? definitionVersionId = null,
+        IReadOnlyList<string>? capabilities = null,
+        string? protocolVersion = null);
 
     /// <summary>
-    /// Adopts a pre-ledger root run into the ledger (with <c>start_hash = NULL</c> and <c>start_device = NULL</c>)
-    /// when no record exists yet, preserving <paramref name="createdAt"/> and returning the current record.
+    /// Atomically updates <c>start_device</c> (when provided) and raises <c>owner_since</c> to
+    /// <c>GREATEST(nowMs, old + 1, gatewayOwnerSince + 1)</c> in one database transaction under
+    /// the run's instance lock. Also transitions <c>creating -> created</c> if needed. Returns the
+    /// updated record, or <c>null</c> when missing or already <c>ended</c>.
+    /// </summary>
+    Task<StartLedgerRecord?> AdvanceOwnershipAsync(
+        string pool,
+        string tenantId,
+        string runId,
+        string? startDevice,
+        long nowMs,
+        long? gatewayOwnerSince,
+        string? firstBookmarkId,
+        CancellationToken ct);
+
+    /// <summary>
+    /// Adopts a pre-ledger root run into the ledger (with <c>start_hash = NULL</c>) when no record
+    /// exists yet, preserving <paramref name="createdAt"/> and returning the current record.
     /// Never overwrites an already-committed record.
     /// </summary>
     Task<StartLedgerRecord> TryAdoptAsync(
@@ -138,31 +168,22 @@ public interface IWorkflowStartLedger
         string state,
         DateTimeOffset createdAt,
         string? definitionVersionId,
-        CancellationToken ct);
+        CancellationToken ct,
+        IReadOnlyList<string>? capabilities = null,
+        string? protocolVersion = null,
+        string? startDevice = null,
+        long ownerSince = 0);
 
     /// <summary>
     /// Atomically adopts a pre-ledger root run directly as <see cref="StartLedgerState.Ended"/> or
-    /// transitions an existing <c>creating</c>/<c>created</c> record to <c>ended</c>, preserving <c>created_at</c>.
+    /// transitions an existing <c>creating</c>/<c>created</c> record to <c>ended</c>, preserving
+    /// <c>created_at</c> and stamping <c>ended_at</c> once.
     /// </summary>
     Task AdoptOrMarkEndedAsync(
         string pool,
         string tenantId,
         string runId,
         string seatId,
-        string instanceId,
-        DateTimeOffset createdAt,
-        string? definitionVersionId,
-        CancellationToken ct);
-
-    /// <summary>
-    /// Seat erasure: atomically adopts a pre-ledger root run or updates an existing record to
-    /// <see cref="StartLedgerState.Ended"/> with <c>seat_id</c> and <c>start_device</c> emptied,
-    /// preserving <c>created_at</c>.
-    /// </summary>
-    Task AdoptOrEraseSeatRecordAsync(
-        string pool,
-        string tenantId,
-        string runId,
         string instanceId,
         DateTimeOffset createdAt,
         string? definitionVersionId,
@@ -177,23 +198,25 @@ public interface IWorkflowStartLedger
     /// <summary>Marks the record for (<paramref name="pool"/>, <paramref name="tenantId"/>, <paramref name="runId"/>) as <see cref="StartLedgerState.Ended"/>.</summary>
     Task MarkEndedAsync(string pool, string tenantId, string runId, CancellationToken ct);
 
-    /// <summary>
-    /// Seat erasure: marks records matching <paramref name="instanceIds"/> as <see cref="StartLedgerState.Ended"/>
-    /// and clears <c>seat_id</c> and <c>start_device</c>, keeping the record permanently.
-    /// </summary>
-    Task EraseSeatRecordsByInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct);
+    /// <summary>Seat erasure: deletes start records matching any id in <paramref name="instanceIds"/>.</summary>
+    Task DeleteSeatRecordsByInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct);
+
+    /// <summary>Seat erasure: deletes all remaining start records owned by (<paramref name="pool"/>, <paramref name="tenantId"/>, <paramref name="seatId"/>).</summary>
+    Task DeleteSeatRecordsAsync(string pool, string tenantId, string seatId, CancellationToken ct);
 
     /// <summary>
-    /// Seat erasure: marks all remaining records owned by (<paramref name="pool"/>, <paramref name="tenantId"/>, <paramref name="seatId"/>)
-    /// as <see cref="StartLedgerState.Ended"/> and clears <c>seat_id</c> and <c>start_device</c>.
+    /// Retention clean-up: deletes up to <paramref name="batchSize"/> start records whose state is
+    /// <see cref="StartLedgerState.Ended"/> and whose <c>ended_at</c> is strictly before
+    /// <paramref name="endedBefore"/>. Open (<c>creating</c>/<c>created</c>) records are never deleted.
+    /// Safe when called concurrently on multiple cells.
     /// </summary>
-    Task EraseSeatRecordsAsync(string pool, string tenantId, string seatId, CancellationToken ct);
+    Task<int> PruneEndedRecordsAsync(DateTimeOffset endedBefore, int batchSize, CancellationToken ct);
 }
 
 /// <summary>
 /// Bounded, repeatable startup adoption of pre-ledger Brain root workflow instances into
 /// <see cref="IWorkflowStartLedger"/>. Runs not reached during startup are also adopted on every
-/// touch (start, cancel, finish, retention, and seat erasure) before any deletion.
+/// touch (start, continue, cancel, finish, retention) before any deletion.
 /// </summary>
 internal static class WorkflowStartLedgerAdoption
 {
@@ -255,11 +278,14 @@ internal static class WorkflowStartLedgerAdoption
 
                 var seatId = ElsaBrainCellBridgeService.PropString(state, ElsaBrainCellBridgeService.PropSeat) ?? string.Empty;
                 var (ledgerState, firstBm) = ClassifyForAdoption(state);
+                var caps = ElsaBrainCellBridgeService.ExtractCapabilitiesFromState(state);
+                var proto = ElsaBrainCellBridgeService.PropString(state, ElsaBrainCellBridgeService.PropProtocolVersion);
                 try
                 {
                     await ledger.TryAdoptAsync(
                         poolWire, tenantId, runId, seatId, inst.Id, firstBm, ledgerState,
-                        inst.CreatedAt, inst.DefinitionVersionId, ct).ConfigureAwait(false);
+                        inst.CreatedAt, inst.DefinitionVersionId, ct,
+                        capabilities: caps, protocolVersion: proto).ConfigureAwait(false);
                     adopted++;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -285,6 +311,28 @@ internal static class WorkflowStartLedgerAdoption
         if (directive is { BookmarkId.Length: > 0 } && directive.Kind != DesktopDirectiveKinds.RetryWait)
             return (StartLedgerState.Created, directive.BookmarkId);
         return (StartLedgerState.Created, null);
+    }
+
+    internal static long ComputeNextOwnerSince(long nowMs, long currentOwnerSince, long? gatewayOwnerSince)
+    {
+        var next = currentOwnerSince == long.MaxValue ? long.MaxValue : currentOwnerSince + 1;
+        if (nowMs > next) next = nowMs;
+        if (gatewayOwnerSince is { } gw)
+        {
+            var gwNext = gw == long.MaxValue ? long.MaxValue : gw + 1;
+            if (gwNext > next) next = gwNext;
+        }
+        return next;
+    }
+
+    internal static string? SerializeCapabilities(IReadOnlyList<string>? capabilities)
+        => capabilities is null ? null : JsonSerializer.Serialize(capabilities);
+
+    internal static IReadOnlyList<string>? DeserializeCapabilities(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<List<string>>(json); }
+        catch (JsonException) { return null; }
     }
 }
 
@@ -318,7 +366,8 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
 
     public Task<(StartLedgerRecord Record, bool Inserted)> TryCreateAsync(
         string pool, string tenantId, string runId, string seatId,
-        string? startHash, string? startDevice, string instanceId, string? definitionVersionId, CancellationToken ct)
+        string? startHash, string? startDevice, string instanceId, string? definitionVersionId,
+        IReadOnlyList<string>? capabilities, string? protocolVersion, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         StartLedgerRecord result;
@@ -331,7 +380,11 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
 
             result = new StartLedgerRecord(
                 pool, tenantId, runId, seatId, startHash, startDevice, instanceId,
-                FirstBookmarkId: null, StartLedgerState.Creating, _time.GetUtcNow(), definitionVersionId);
+                FirstBookmarkId: null, StartLedgerState.Creating, _time.GetUtcNow(), definitionVersionId,
+                Capabilities: capabilities is null ? null : capabilities.ToList(),
+                ProtocolVersion: protocolVersion,
+                OwnerSince: 0,
+                EndedAt: null);
             _records[key] = result;
             inserted = true;
         }
@@ -340,7 +393,8 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
     }
 
     public Task<bool> TryUpdateCreatingAsync(
-        string pool, string tenantId, string runId, string? startDevice, string? definitionVersionId, CancellationToken ct)
+        string pool, string tenantId, string runId, string? startDevice, string? definitionVersionId,
+        CancellationToken ct, IReadOnlyList<string>? capabilities = null, string? protocolVersion = null)
     {
         ct.ThrowIfCancellationRequested();
         lock (_sync)
@@ -352,6 +406,8 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
             {
                 StartDevice = startDevice ?? existing.StartDevice,
                 DefinitionVersionId = definitionVersionId ?? existing.DefinitionVersionId,
+                Capabilities = capabilities is null ? existing.Capabilities : capabilities.ToList(),
+                ProtocolVersion = protocolVersion ?? existing.ProtocolVersion,
             };
             return Task.FromResult(true);
         }
@@ -359,7 +415,8 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
 
     public Task<bool> TryMarkCreatedAsync(
         string pool, string tenantId, string runId, string instanceId, string? firstBookmarkId, CancellationToken ct,
-        string? startDevice = null, string? definitionVersionId = null)
+        string? startDevice = null, string? definitionVersionId = null,
+        IReadOnlyList<string>? capabilities = null, string? protocolVersion = null)
     {
         ct.ThrowIfCancellationRequested();
         StartLedgerRecord? updated = null;
@@ -374,6 +431,8 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
                 FirstBookmarkId = firstBookmarkId,
                 StartDevice = startDevice ?? existing.StartDevice,
                 DefinitionVersionId = definitionVersionId ?? existing.DefinitionVersionId,
+                Capabilities = capabilities is null ? existing.Capabilities : capabilities.ToList(),
+                ProtocolVersion = protocolVersion ?? existing.ProtocolVersion,
                 State = StartLedgerState.Created,
             };
             _records[key] = updated;
@@ -382,9 +441,37 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
         return Task.FromResult(true);
     }
 
+    public Task<StartLedgerRecord?> AdvanceOwnershipAsync(
+        string pool, string tenantId, string runId, string? startDevice,
+        long nowMs, long? gatewayOwnerSince, string? firstBookmarkId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (_sync)
+        {
+            var key = (pool, tenantId, runId);
+            if (!_records.TryGetValue(key, out var existing) || existing.State == StartLedgerState.Ended)
+                return Task.FromResult<StartLedgerRecord?>(null);
+
+            var nextOwnerSince = WorkflowStartLedgerAdoption.ComputeNextOwnerSince(nowMs, existing.OwnerSince, gatewayOwnerSince);
+            var updated = existing with
+            {
+                StartDevice = startDevice ?? existing.StartDevice,
+                OwnerSince = nextOwnerSince,
+                State = existing.State == StartLedgerState.Creating ? StartLedgerState.Created : existing.State,
+                FirstBookmarkId = existing.State == StartLedgerState.Creating
+                    ? (existing.FirstBookmarkId ?? firstBookmarkId)
+                    : existing.FirstBookmarkId,
+            };
+            _records[key] = updated;
+            return Task.FromResult<StartLedgerRecord?>(updated);
+        }
+    }
+
     public Task<StartLedgerRecord> TryAdoptAsync(
         string pool, string tenantId, string runId, string seatId, string instanceId,
-        string? firstBookmarkId, string state, DateTimeOffset createdAt, string? definitionVersionId, CancellationToken ct)
+        string? firstBookmarkId, string state, DateTimeOffset createdAt, string? definitionVersionId, CancellationToken ct,
+        IReadOnlyList<string>? capabilities = null, string? protocolVersion = null,
+        string? startDevice = null, long ownerSince = 0)
     {
         ct.ThrowIfCancellationRequested();
         lock (_sync)
@@ -393,8 +480,12 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
             if (_records.TryGetValue(key, out var existing))
                 return Task.FromResult(existing);
             var adopted = new StartLedgerRecord(
-                pool, tenantId, runId, seatId, StartHash: null, StartDevice: null,
-                instanceId, firstBookmarkId, state, createdAt, definitionVersionId);
+                pool, tenantId, runId, seatId, StartHash: null, StartDevice: startDevice,
+                instanceId, firstBookmarkId, state, createdAt, definitionVersionId,
+                Capabilities: capabilities is null ? null : capabilities.ToList(),
+                ProtocolVersion: protocolVersion,
+                OwnerSince: ownerSince,
+                EndedAt: state == StartLedgerState.Ended ? _time.GetUtcNow() : null);
             _records[key] = adopted;
             return Task.FromResult(adopted);
         }
@@ -408,39 +499,19 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
         BeforeMarkEnded?.Invoke(instanceId);
         lock (_sync)
         {
+            var now = _time.GetUtcNow();
             var key = (pool, tenantId, runId);
             if (_records.TryGetValue(key, out var existing))
             {
                 if (existing.State != StartLedgerState.Ended)
-                    _records[key] = existing with { State = StartLedgerState.Ended };
+                    _records[key] = existing with { State = StartLedgerState.Ended, EndedAt = existing.EndedAt ?? now };
             }
             else
             {
                 _records[key] = new StartLedgerRecord(
                     pool, tenantId, runId, seatId, StartHash: null, StartDevice: null,
-                    instanceId, FirstBookmarkId: null, StartLedgerState.Ended, createdAt, definitionVersionId);
-            }
-        }
-        return Task.CompletedTask;
-    }
-
-    public Task AdoptOrEraseSeatRecordAsync(
-        string pool, string tenantId, string runId, string instanceId,
-        DateTimeOffset createdAt, string? definitionVersionId, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        lock (_sync)
-        {
-            var key = (pool, tenantId, runId);
-            if (_records.TryGetValue(key, out var existing))
-            {
-                _records[key] = existing with { SeatId = string.Empty, StartDevice = null, State = StartLedgerState.Ended };
-            }
-            else
-            {
-                _records[key] = new StartLedgerRecord(
-                    pool, tenantId, runId, SeatId: string.Empty, StartHash: null, StartDevice: null,
-                    instanceId, FirstBookmarkId: null, StartLedgerState.Ended, createdAt, definitionVersionId);
+                    instanceId, FirstBookmarkId: null, StartLedgerState.Ended, createdAt, definitionVersionId,
+                    EndedAt: now);
             }
         }
         return Task.CompletedTask;
@@ -457,10 +528,11 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
         var set = instanceIds.ToHashSet(StringComparer.Ordinal);
         lock (_sync)
         {
+            var now = _time.GetUtcNow();
             foreach (var (key, rec) in _records.ToArray())
             {
                 if (set.Contains(rec.InstanceId) && rec.State != StartLedgerState.Ended)
-                    _records[key] = rec with { State = StartLedgerState.Ended };
+                    _records[key] = rec with { State = StartLedgerState.Ended, EndedAt = rec.EndedAt ?? now };
             }
         }
         return Task.CompletedTask;
@@ -474,12 +546,12 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
         {
             var key = (pool, tenantId, runId);
             if (_records.TryGetValue(key, out var rec) && rec.State != StartLedgerState.Ended)
-                _records[key] = rec with { State = StartLedgerState.Ended };
+                _records[key] = rec with { State = StartLedgerState.Ended, EndedAt = rec.EndedAt ?? _time.GetUtcNow() };
         }
         return Task.CompletedTask;
     }
 
-    public Task EraseSeatRecordsByInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
+    public Task DeleteSeatRecordsByInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (instanceIds.Count == 0) return Task.CompletedTask;
@@ -489,13 +561,13 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
             foreach (var (key, rec) in _records.ToArray())
             {
                 if (set.Contains(rec.InstanceId))
-                    _records[key] = rec with { SeatId = string.Empty, StartDevice = null, State = StartLedgerState.Ended };
+                    _records.TryRemove(key, out _);
             }
         }
         return Task.CompletedTask;
     }
 
-    public Task EraseSeatRecordsAsync(string pool, string tenantId, string seatId, CancellationToken ct)
+    public Task DeleteSeatRecordsAsync(string pool, string tenantId, string seatId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         lock (_sync)
@@ -506,25 +578,54 @@ public sealed class InMemoryWorkflowStartLedger(TimeProvider? time = null) : IWo
                     && string.Equals(rec.TenantId, tenantId, StringComparison.Ordinal)
                     && string.Equals(rec.SeatId, seatId, StringComparison.Ordinal))
                 {
-                    _records[key] = rec with { SeatId = string.Empty, StartDevice = null, State = StartLedgerState.Ended };
+                    _records.TryRemove(key, out _);
                 }
             }
         }
         return Task.CompletedTask;
     }
+
+    public Task<int> PruneEndedRecordsAsync(DateTimeOffset endedBefore, int batchSize, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (batchSize <= 0) return Task.FromResult(0);
+        var removed = 0;
+        lock (_sync)
+        {
+            var expired = _records
+                .Where(kv => kv.Value.State == StartLedgerState.Ended
+                             && kv.Value.EndedAt is { } endedAt
+                             && endedAt < endedBefore)
+                .OrderBy(kv => kv.Value.EndedAt)
+                .Take(batchSize)
+                .ToList();
+            foreach (var kv in expired)
+            {
+                if (_records.TryRemove(kv.Key, out _))
+                    removed++;
+            }
+        }
+        return Task.FromResult(removed);
+    }
 }
 
 /// <summary>
-/// PostgreSQL-backed permanent start ledger (<c>"Elsa"."tamma_brain_start_ledger"</c>).
+/// PostgreSQL-backed durable start ledger (<c>"Elsa"."tamma_brain_start_ledger"</c>).
 /// Created once at startup under a cross-cell PostgreSQL advisory lock (no Elsa EF migration),
-/// requiring only <c>SELECT</c>, <c>INSERT</c>, and <c>UPDATE</c> when the table already exists.
+/// requiring <c>SELECT</c>, <c>INSERT</c>, <c>UPDATE</c>, and <c>DELETE</c> once created.
 /// </summary>
 public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
 {
     public const string DefaultSchema = PostgresRunClaimFence.DefaultSchema;
     public const string TableName = "tamma_brain_start_ledger";
+    public const string EndedAtIndexName = "ix_tamma_brain_start_ledger_ended_at";
     private const string SchemaLockName = "tamma:brain-cell:start-ledger-schema";
     private const string FinishLockTimeout = "200ms";
+
+    private const string SelectColumns =
+        "pool, tenant_id, run_id, seat_id, start_hash, start_device, instance_id, " +
+        "first_bookmark_id, state, created_at, definition_version_id, " +
+        "capabilities_json, protocol_version, owner_since, ended_at";
 
     private readonly string _connectionString;
     private readonly string _schema;
@@ -537,13 +638,14 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
     private readonly string _tryCreateSql;
     private readonly string _tryUpdateCreatingSql;
     private readonly string _tryMarkCreatedSql;
+    private readonly string _advanceOwnershipSql;
     private readonly string _tryAdoptSql;
     private readonly string _adoptOrMarkEndedSql;
-    private readonly string _adoptOrEraseSeatSql;
     private readonly string _markEndedByIdsSql;
     private readonly string _markEndedKeySql;
-    private readonly string _eraseByIdsSql;
-    private readonly string _eraseBySeatSql;
+    private readonly string _deleteByIdsSql;
+    private readonly string _deleteBySeatSql;
+    private readonly string _pruneEndedSql;
 
     public PostgresWorkflowStartLedger(string connectionString, string schema = DefaultSchema)
     {
@@ -557,8 +659,7 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
         _qualifiedTable = $"\"{schema}\".\"{TableName}\"";
 
         _findSql = $"""
-            SELECT pool, tenant_id, run_id, seat_id, start_hash, start_device, instance_id,
-                   first_bookmark_id, state, created_at, definition_version_id
+            SELECT {SelectColumns}
             FROM {_qualifiedTable}
             WHERE pool = @pool AND tenant_id = @tenant AND run_id = @run;
             """;
@@ -566,19 +667,22 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
         _tryCreateSql = $"""
             INSERT INTO {_qualifiedTable}
                 (pool, tenant_id, run_id, seat_id, start_hash, start_device, instance_id,
-                 first_bookmark_id, state, created_at, updated_at, definition_version_id)
+                 first_bookmark_id, state, created_at, updated_at, definition_version_id,
+                 capabilities_json, protocol_version, owner_since, ended_at)
             VALUES
                 (@pool, @tenant, @run, @seat, @hash, @device, @inst,
-                 NULL, '{StartLedgerState.Creating}', NOW(), NOW(), @defVer)
+                 NULL, '{StartLedgerState.Creating}', NOW(), NOW(), @defVer,
+                 @caps, @proto, 0, NULL)
             ON CONFLICT (pool, tenant_id, run_id) DO NOTHING
-            RETURNING pool, tenant_id, run_id, seat_id, start_hash, start_device, instance_id,
-                      first_bookmark_id, state, created_at, definition_version_id;
+            RETURNING {SelectColumns};
             """;
 
         _tryUpdateCreatingSql = $"""
             UPDATE {_qualifiedTable}
             SET start_device = COALESCE(@device, start_device),
                 definition_version_id = COALESCE(@defVer, definition_version_id),
+                capabilities_json = COALESCE(@caps, capabilities_json),
+                protocol_version = COALESCE(@proto, protocol_version),
                 updated_at = NOW()
             WHERE pool = @pool AND tenant_id = @tenant AND run_id = @run
               AND state = '{StartLedgerState.Creating}';
@@ -590,54 +694,59 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
                 first_bookmark_id = @bm,
                 start_device = COALESCE(@device, start_device),
                 definition_version_id = COALESCE(@defVer, definition_version_id),
+                capabilities_json = COALESCE(@caps, capabilities_json),
+                protocol_version = COALESCE(@proto, protocol_version),
                 state = '{StartLedgerState.Created}',
                 updated_at = NOW()
             WHERE pool = @pool AND tenant_id = @tenant AND run_id = @run
               AND state = '{StartLedgerState.Creating}';
             """;
 
+        _advanceOwnershipSql = $"""
+            UPDATE {_qualifiedTable}
+            SET start_device = COALESCE(@device, start_device),
+                owner_since = GREATEST(@nowMs, owner_since + 1, @gwSincePlusOne),
+                state = CASE WHEN state = '{StartLedgerState.Creating}' THEN '{StartLedgerState.Created}' ELSE state END,
+                first_bookmark_id = CASE WHEN state = '{StartLedgerState.Creating}' THEN COALESCE(first_bookmark_id, @firstBm) ELSE first_bookmark_id END,
+                updated_at = NOW()
+            WHERE pool = @pool AND tenant_id = @tenant AND run_id = @run
+              AND state <> '{StartLedgerState.Ended}'
+            RETURNING {SelectColumns};
+            """;
+
         _tryAdoptSql = $"""
             INSERT INTO {_qualifiedTable}
                 (pool, tenant_id, run_id, seat_id, start_hash, start_device, instance_id,
-                 first_bookmark_id, state, created_at, updated_at, definition_version_id)
+                 first_bookmark_id, state, created_at, updated_at, definition_version_id,
+                 capabilities_json, protocol_version, owner_since, ended_at)
             VALUES
-                (@pool, @tenant, @run, @seat, NULL, NULL, @inst,
-                 @bm, @state, @createdAt, NOW(), @defVer)
+                (@pool, @tenant, @run, @seat, NULL, @device, @inst,
+                 @bm, @state, @createdAt, NOW(), @defVer,
+                 @caps, @proto, @ownerSince, CASE WHEN @state = '{StartLedgerState.Ended}' THEN NOW() ELSE NULL END)
             ON CONFLICT (pool, tenant_id, run_id) DO NOTHING
-            RETURNING pool, tenant_id, run_id, seat_id, start_hash, start_device, instance_id,
-                      first_bookmark_id, state, created_at, definition_version_id;
+            RETURNING {SelectColumns};
             """;
 
         _adoptOrMarkEndedSql = $"""
             INSERT INTO {_qualifiedTable}
                 (pool, tenant_id, run_id, seat_id, start_hash, start_device, instance_id,
-                 first_bookmark_id, state, created_at, updated_at, definition_version_id)
+                 first_bookmark_id, state, created_at, updated_at, definition_version_id,
+                 capabilities_json, protocol_version, owner_since, ended_at)
             VALUES
                 (@pool, @tenant, @run, @seat, NULL, NULL, @inst,
-                 NULL, '{StartLedgerState.Ended}', @createdAt, NOW(), @defVer)
+                 NULL, '{StartLedgerState.Ended}', @createdAt, NOW(), @defVer,
+                 NULL, NULL, 0, NOW())
             ON CONFLICT (pool, tenant_id, run_id) DO UPDATE
             SET state = '{StartLedgerState.Ended}',
+                ended_at = COALESCE({_qualifiedTable}.ended_at, NOW()),
                 updated_at = NOW()
             WHERE {_qualifiedTable}.state <> '{StartLedgerState.Ended}';
-            """;
-
-        _adoptOrEraseSeatSql = $"""
-            INSERT INTO {_qualifiedTable}
-                (pool, tenant_id, run_id, seat_id, start_hash, start_device, instance_id,
-                 first_bookmark_id, state, created_at, updated_at, definition_version_id)
-            VALUES
-                (@pool, @tenant, @run, '', NULL, NULL, @inst,
-                 NULL, '{StartLedgerState.Ended}', @createdAt, NOW(), @defVer)
-            ON CONFLICT (pool, tenant_id, run_id) DO UPDATE
-            SET seat_id = '',
-                start_device = NULL,
-                state = '{StartLedgerState.Ended}',
-                updated_at = NOW();
             """;
 
         _markEndedByIdsSql = $"""
             UPDATE {_qualifiedTable}
             SET state = '{StartLedgerState.Ended}',
+                ended_at = COALESCE(ended_at, NOW()),
                 updated_at = NOW()
             WHERE instance_id = ANY(@ids)
               AND state <> '{StartLedgerState.Ended}';
@@ -646,27 +755,34 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
         _markEndedKeySql = $"""
             UPDATE {_qualifiedTable}
             SET state = '{StartLedgerState.Ended}',
+                ended_at = COALESCE(ended_at, NOW()),
                 updated_at = NOW()
             WHERE pool = @pool AND tenant_id = @tenant AND run_id = @run
               AND state <> '{StartLedgerState.Ended}';
             """;
 
-        _eraseByIdsSql = $"""
-            UPDATE {_qualifiedTable}
-            SET seat_id = '',
-                start_device = NULL,
-                state = '{StartLedgerState.Ended}',
-                updated_at = NOW()
+        _deleteByIdsSql = $"""
+            DELETE FROM {_qualifiedTable}
             WHERE instance_id = ANY(@ids);
             """;
 
-        _eraseBySeatSql = $"""
-            UPDATE {_qualifiedTable}
-            SET seat_id = '',
-                start_device = NULL,
-                state = '{StartLedgerState.Ended}',
-                updated_at = NOW()
+        _deleteBySeatSql = $"""
+            DELETE FROM {_qualifiedTable}
             WHERE pool = @pool AND tenant_id = @tenant AND seat_id = @seat;
+            """;
+
+        _pruneEndedSql = $"""
+            DELETE FROM {_qualifiedTable}
+            WHERE ctid IN (
+                SELECT ctid
+                FROM {_qualifiedTable}
+                WHERE state = '{StartLedgerState.Ended}'
+                  AND ended_at IS NOT NULL
+                  AND ended_at < @endedBefore
+                ORDER BY ended_at ASC
+                LIMIT @batchSize
+                FOR UPDATE SKIP LOCKED
+            );
             """;
     }
 
@@ -730,13 +846,24 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
                         created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         definition_version_id TEXT NULL,
+                        capabilities_json     TEXT NULL,
+                        protocol_version      TEXT NULL,
+                        owner_since           BIGINT NOT NULL DEFAULT 0,
+                        ended_at              TIMESTAMPTZ NULL,
                         PRIMARY KEY (pool, tenant_id, run_id)
                     );
+                    ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS capabilities_json TEXT NULL;
+                    ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS protocol_version TEXT NULL;
+                    ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS owner_since BIGINT NOT NULL DEFAULT 0;
+                    ALTER TABLE {_qualifiedTable} ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ NULL;
                     CREATE INDEX IF NOT EXISTS ix_tamma_brain_start_ledger_instance_id
                         ON {_qualifiedTable} (instance_id);
                     CREATE INDEX IF NOT EXISTS ix_tamma_brain_start_ledger_seat
                         ON {_qualifiedTable} (pool, tenant_id, seat_id)
                         WHERE seat_id <> '';
+                    CREATE INDEX IF NOT EXISTS {EndedAtIndexName}
+                        ON {_qualifiedTable} (ended_at)
+                        WHERE state = '{StartLedgerState.Ended}' AND ended_at IS NOT NULL;
                     """, conn))
                 {
                     await createTable.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -775,24 +902,34 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
     private async Task<bool> TableReadyAsync(NpgsqlConnection conn, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("""
-            SELECT COUNT(*) = 12
-            FROM information_schema.columns
-            WHERE table_schema = @schema
-              AND table_name = @table
-              AND column_name IN (
-                  'pool', 'tenant_id', 'run_id', 'seat_id', 'start_hash', 'start_device',
-                  'instance_id', 'first_bookmark_id', 'state', 'created_at', 'updated_at',
-                  'definition_version_id'
-              );
+            SELECT (
+                SELECT COUNT(*) = 16
+                FROM information_schema.columns
+                WHERE table_schema = @schema
+                  AND table_name = @table
+                  AND column_name IN (
+                      'pool', 'tenant_id', 'run_id', 'seat_id', 'start_hash', 'start_device',
+                      'instance_id', 'first_bookmark_id', 'state', 'created_at', 'updated_at',
+                      'definition_version_id', 'capabilities_json', 'protocol_version',
+                      'owner_since', 'ended_at'
+                  )
+            ) AND EXISTS (
+                SELECT 1
+                FROM pg_indexes
+                WHERE schemaname = @schema
+                  AND tablename = @table
+                  AND indexname = @idx
+            );
             """, conn);
         cmd.Parameters.AddWithValue("schema", _schema);
         cmd.Parameters.AddWithValue("table", TableName);
+        cmd.Parameters.AddWithValue("idx", EndedAtIndexName);
         return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
     }
 
     /// <summary>
-    /// Verifies <c>SELECT</c>, <c>INSERT</c>, and <c>UPDATE</c> access inside a rolled-back transaction
-    /// without requiring <c>DELETE</c> privilege (start ledger records are never deleted).
+    /// Verifies <c>SELECT</c>, <c>INSERT</c>, <c>UPDATE</c>, and <c>DELETE</c> access inside a
+    /// rolled-back transaction without requiring <c>CREATE</c> privilege once created.
     /// </summary>
     private async Task VerifyWriteAccessAsync(NpgsqlConnection conn, CancellationToken ct)
     {
@@ -807,6 +944,8 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
                 ON CONFLICT (pool, tenant_id, run_id) DO UPDATE SET updated_at = NOW();
                 UPDATE {_qualifiedTable}
                 SET updated_at = NOW()
+                WHERE pool = '__probe__' AND tenant_id = '__probe__' AND run_id = '__probe__';
+                DELETE FROM {_qualifiedTable}
                 WHERE pool = '__probe__' AND tenant_id = '__probe__' AND run_id = '__probe__';
                 """, conn, tx);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -832,7 +971,8 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
 
     public async Task<(StartLedgerRecord Record, bool Inserted)> TryCreateAsync(
         string pool, string tenantId, string runId, string seatId,
-        string? startHash, string? startDevice, string instanceId, string? definitionVersionId, CancellationToken ct)
+        string? startHash, string? startDevice, string instanceId, string? definitionVersionId,
+        IReadOnlyList<string>? capabilities, string? protocolVersion, CancellationToken ct)
     {
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
@@ -847,6 +987,8 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
             cmd.Parameters.AddWithValue("device", (object?)startDevice ?? DBNull.Value);
             cmd.Parameters.AddWithValue("inst", instanceId);
             cmd.Parameters.AddWithValue("defVer", (object?)definitionVersionId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("caps", (object?)WorkflowStartLedgerAdoption.SerializeCapabilities(capabilities) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("proto", (object?)protocolVersion ?? DBNull.Value);
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             if (await reader.ReadAsync(ct).ConfigureAwait(false))
                 return (ReadRecord(reader), true);
@@ -866,7 +1008,8 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
     }
 
     public async Task<bool> TryUpdateCreatingAsync(
-        string pool, string tenantId, string runId, string? startDevice, string? definitionVersionId, CancellationToken ct)
+        string pool, string tenantId, string runId, string? startDevice, string? definitionVersionId,
+        CancellationToken ct, IReadOnlyList<string>? capabilities = null, string? protocolVersion = null)
     {
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
@@ -877,12 +1020,15 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
         cmd.Parameters.AddWithValue("run", runId);
         cmd.Parameters.AddWithValue("device", (object?)startDevice ?? DBNull.Value);
         cmd.Parameters.AddWithValue("defVer", (object?)definitionVersionId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("caps", (object?)WorkflowStartLedgerAdoption.SerializeCapabilities(capabilities) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("proto", (object?)protocolVersion ?? DBNull.Value);
         return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0;
     }
 
     public async Task<bool> TryMarkCreatedAsync(
         string pool, string tenantId, string runId, string instanceId, string? firstBookmarkId, CancellationToken ct,
-        string? startDevice = null, string? definitionVersionId = null)
+        string? startDevice = null, string? definitionVersionId = null,
+        IReadOnlyList<string>? capabilities = null, string? protocolVersion = null)
     {
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
@@ -895,12 +1041,38 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
         cmd.Parameters.AddWithValue("bm", (object?)firstBookmarkId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("device", (object?)startDevice ?? DBNull.Value);
         cmd.Parameters.AddWithValue("defVer", (object?)definitionVersionId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("caps", (object?)WorkflowStartLedgerAdoption.SerializeCapabilities(capabilities) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("proto", (object?)protocolVersion ?? DBNull.Value);
         return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0;
+    }
+
+    public async Task<StartLedgerRecord?> AdvanceOwnershipAsync(
+        string pool, string tenantId, string runId, string? startDevice,
+        long nowMs, long? gatewayOwnerSince, string? firstBookmarkId, CancellationToken ct)
+    {
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_advanceOwnershipSql, conn);
+        cmd.Parameters.AddWithValue("pool", pool);
+        cmd.Parameters.AddWithValue("tenant", tenantId);
+        cmd.Parameters.AddWithValue("run", runId);
+        cmd.Parameters.AddWithValue("device", (object?)startDevice ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("nowMs", nowMs);
+        var gwPlusOne = gatewayOwnerSince is { } gw
+            ? (gw == long.MaxValue ? long.MaxValue : gw + 1)
+            : 0L;
+        cmd.Parameters.AddWithValue("gwSincePlusOne", gwPlusOne);
+        cmd.Parameters.AddWithValue("firstBm", (object?)firstBookmarkId ?? DBNull.Value);
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadRecord(reader) : null;
     }
 
     public async Task<StartLedgerRecord> TryAdoptAsync(
         string pool, string tenantId, string runId, string seatId, string instanceId,
-        string? firstBookmarkId, string state, DateTimeOffset createdAt, string? definitionVersionId, CancellationToken ct)
+        string? firstBookmarkId, string state, DateTimeOffset createdAt, string? definitionVersionId, CancellationToken ct,
+        IReadOnlyList<string>? capabilities = null, string? protocolVersion = null,
+        string? startDevice = null, long ownerSince = 0)
     {
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
@@ -911,11 +1083,15 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
             cmd.Parameters.AddWithValue("tenant", tenantId);
             cmd.Parameters.AddWithValue("run", runId);
             cmd.Parameters.AddWithValue("seat", seatId);
+            cmd.Parameters.AddWithValue("device", (object?)startDevice ?? DBNull.Value);
             cmd.Parameters.AddWithValue("inst", instanceId);
             cmd.Parameters.AddWithValue("bm", (object?)firstBookmarkId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("state", state);
             cmd.Parameters.AddWithValue("createdAt", createdAt.UtcDateTime);
             cmd.Parameters.AddWithValue("defVer", (object?)definitionVersionId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("caps", (object?)WorkflowStartLedgerAdoption.SerializeCapabilities(capabilities) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("proto", (object?)protocolVersion ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("ownerSince", ownerSince);
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             if (await reader.ReadAsync(ct).ConfigureAwait(false))
                 return ReadRecord(reader);
@@ -952,23 +1128,6 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    public async Task AdoptOrEraseSeatRecordAsync(
-        string pool, string tenantId, string runId, string instanceId,
-        DateTimeOffset createdAt, string? definitionVersionId, CancellationToken ct)
-    {
-        await EnsureSchemaAsync(ct).ConfigureAwait(false);
-        await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_adoptOrEraseSeatSql, conn);
-        cmd.Parameters.AddWithValue("pool", pool);
-        cmd.Parameters.AddWithValue("tenant", tenantId);
-        cmd.Parameters.AddWithValue("run", runId);
-        cmd.Parameters.AddWithValue("inst", instanceId);
-        cmd.Parameters.AddWithValue("createdAt", createdAt.UtcDateTime);
-        cmd.Parameters.AddWithValue("defVer", (object?)definitionVersionId ?? DBNull.Value);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-    }
-
     public Task MarkEndedByInstanceIdAsync(string instanceId, CancellationToken ct)
         => MarkEndedByInstanceIdsAsync(new[] { instanceId }, ct);
 
@@ -995,27 +1154,39 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    public async Task EraseSeatRecordsByInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
+    public async Task DeleteSeatRecordsByInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct)
     {
         if (instanceIds.Count == 0) return;
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_eraseByIdsSql, conn);
+        await using var cmd = new NpgsqlCommand(_deleteByIdsSql, conn);
         cmd.Parameters.AddWithValue("ids", instanceIds.ToArray());
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    public async Task EraseSeatRecordsAsync(string pool, string tenantId, string seatId, CancellationToken ct)
+    public async Task DeleteSeatRecordsAsync(string pool, string tenantId, string seatId, CancellationToken ct)
     {
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var cmd = new NpgsqlCommand(_eraseBySeatSql, conn);
+        await using var cmd = new NpgsqlCommand(_deleteBySeatSql, conn);
         cmd.Parameters.AddWithValue("pool", pool);
         cmd.Parameters.AddWithValue("tenant", tenantId);
         cmd.Parameters.AddWithValue("seat", seatId);
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<int> PruneEndedRecordsAsync(DateTimeOffset endedBefore, int batchSize, CancellationToken ct)
+    {
+        if (batchSize <= 0) return 0;
+        await EnsureSchemaAsync(ct).ConfigureAwait(false);
+        await using var conn = new NpgsqlConnection(_connectionString);
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(_pruneEndedSql, conn);
+        cmd.Parameters.AddWithValue("endedBefore", endedBefore.UtcDateTime);
+        cmd.Parameters.AddWithValue("batchSize", batchSize);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1034,6 +1205,7 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
         var sql = $"""
             UPDATE {_qualifiedTable}
             SET state = '{StartLedgerState.Ended}',
+                ended_at = COALESCE(ended_at, NOW()),
                 updated_at = NOW()
             WHERE instance_id = ANY(@ids)
               AND state <> '{StartLedgerState.Ended}';
@@ -1059,6 +1231,7 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
         var sql = $"""
             UPDATE {_qualifiedTable} s
             SET state = '{StartLedgerState.Ended}',
+                ended_at = COALESCE(s.ended_at, NOW()),
                 updated_at = NOW()
             WHERE s.instance_id = ANY(@ids)
               AND s.state <> '{StartLedgerState.Ended}'
@@ -1133,5 +1306,9 @@ public sealed class PostgresWorkflowStartLedger : IWorkflowStartLedger
         FirstBookmarkId: reader.IsDBNull(7) ? null : reader.GetString(7),
         State: reader.GetString(8),
         CreatedAt: reader.GetFieldValue<DateTimeOffset>(9),
-        DefinitionVersionId: reader.IsDBNull(10) ? null : reader.GetString(10));
+        DefinitionVersionId: reader.IsDBNull(10) ? null : reader.GetString(10),
+        Capabilities: reader.IsDBNull(11) ? null : WorkflowStartLedgerAdoption.DeserializeCapabilities(reader.GetString(11)),
+        ProtocolVersion: reader.IsDBNull(12) ? null : reader.GetString(12),
+        OwnerSince: reader.GetInt64(13),
+        EndedAt: reader.IsDBNull(14) ? null : reader.GetFieldValue<DateTimeOffset>(14));
 }

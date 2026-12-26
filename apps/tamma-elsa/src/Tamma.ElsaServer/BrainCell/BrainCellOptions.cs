@@ -43,6 +43,10 @@ public sealed class BrainCellOptions
     public const int MaxRunRetentionHours = 24 * 365;
     public const int DefaultRetentionSweepMinutes = 30;
 
+    /// <summary>Default retention of ended start-ledger records in days, counted from the run's end.</summary>
+    public const int DefaultStartRecordRetentionDays = 30;
+    public const int MaxStartRecordRetentionDays = 3650;
+
     /// <summary>
     /// A run parked at a client step this long, with nothing in it updated, is closed
     /// <c>run_expired</c>. Generous: a laptop asleep overnight comes back to a live run. Below the
@@ -86,6 +90,12 @@ public sealed class BrainCellOptions
     /// without a deadline. With one, the hours count from that deadline.
     /// </summary>
     public int ParkedRunHours { get; set; } = DefaultParkedRunHours;
+
+    /// <summary>
+    /// Every pool: days to retain start-ledger records of ended runs, counted from when the run
+    /// ended (default 30). Open runs keep their start records for as long as the run stays open.
+    /// </summary>
+    public int StartRecordRetentionDays { get; set; } = DefaultStartRecordRetentionDays;
 
     /// <summary>
     /// Rollout gate for Protocol v3 Brain-driven flows (Story D14-1). Default <c>false</c>:
@@ -209,6 +219,10 @@ public sealed class BrainCellOptions
             Pick("TAMMA_BRAIN_CELL_PARKED_RUN_HOURS", "ParkedRunHours"),
             DefaultParkedRunHours, MaxRunRetentionHours,
             "TAMMA_BRAIN_CELL_PARKED_RUN_HOURS (BrainCell:ParkedRunHours)");
+        options.StartRecordRetentionDays = ParseBoundedInt(
+            Pick("TAMMA_BRAIN_CELL_START_RECORD_RETENTION_DAYS", "StartRecordRetentionDays"),
+            DefaultStartRecordRetentionDays, MaxStartRecordRetentionDays,
+            "TAMMA_BRAIN_CELL_START_RECORD_RETENTION_DAYS (BrainCell:StartRecordRetentionDays)");
 
         var rawEnableFullV3 = Pick("TAMMA_BRAIN_CELL_ENABLE_FULL_V3", "EnableFullV3");
         if (!string.IsNullOrWhiteSpace(rawEnableFullV3))

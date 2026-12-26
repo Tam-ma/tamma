@@ -388,8 +388,7 @@ public class InterruptedStartPostgresTests
                 }
                 (await CountInstancesByCorrelationAsync(connStr, runConcurrent)).Should().Be(0);
 
-                // (e) Seat erase keeps the record as 'ended' with seat_id and start_device emptied;
-                // subsequent START gets 409 run_id_conflict regardless of hash and with no replay metadata.
+                // (e) Seat erase deletes all start records for that tenant and seat (no emptied row stays).
                 using (var scope = spB.CreateScope())
                 {
                     var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
@@ -397,22 +396,8 @@ public class InterruptedStartPostgresTests
                 }
                 var erasedRec = await spB.GetRequiredService<PostgresWorkflowStartLedger>()
                     .FindAsync("desktop", caller.TenantId, runConcurrent, default);
-                erasedRec.Should().NotBeNull();
-                erasedRec!.State.Should().Be(StartLedgerState.Ended);
-                erasedRec.SeatId.Should().BeEmpty();
-                erasedRec.StartDevice.Should().BeNull();
-
-                using (var scope = spB.CreateScope())
-                {
-                    var bridgeB = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-                    foreach (var h in new[] { Hash1, Hash2 })
-                    {
-                        var afterErase = await bridgeB.StartAsync(
-                            StartReq(runConcurrent, caller, workflowId: "sample-pg-start-two", startHash: h), default);
-                        (afterErase.StatusCode, afterErase.Error, afterErase.Repeated, afterErase.StartDevice)
-                            .Should().Be((409, "run_id_conflict", null, null));
-                    }
-                }
+                erasedRec.Should().BeNull("seat erasure must delete the seat's start records");
+                (await CountLedgerRowsForSeatAsync(connStr, "desktop", caller.TenantId, caller.SeatId)).Should().Be(0);
             }
             finally
             {
@@ -423,7 +408,134 @@ public class InterruptedStartPostgresTests
     }
 
     [Test]
-    public async Task Restricted_role_with_select_insert_update_only_initializes_and_uses_start_ledger_on_Postgres()
+    public async Task Ownership_continue_takeover_monotonic_owner_since_and_concurrent_ended_cleanup_on_Postgres()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "ledger_ownership", async connStr =>
+        {
+            var twoStep = TwoStepFlow("sample-pg-own-two");
+            var caller = BrainCellPostgresTests.CallerFor(CellPool.Desktop, seatId: "seat-pg-own");
+
+            var (spA, hostedA, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                connStr, CellPool.Desktop, extraCatalogFlows: [twoStep]);
+            var (spB, hostedB, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                connStr, CellPool.Desktop, extraCatalogFlows: [twoStep]);
+            try
+            {
+                const string runId = "run-pg-own-1";
+                InternalCellDirectiveResponse started;
+                using (var scope = spA.CreateScope())
+                {
+                    var res = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .StartOnceAsync(StartReq(runId, caller, workflowId: "sample-pg-own-two"), default);
+                    res.Ok.Should().BeTrue($"{res.StatusCode} {res.Error}");
+                    started = res.Value!;
+                    started.Repeated.Should().BeFalse();
+                    started.OwnerSince.Should().Be(0);
+                    started.ProtocolVersion.Should().Be("v2");
+                }
+
+                // Concurrent continue on both cells -> later one strictly larger owner_since.
+                var tA = Task.Run(async () =>
+                {
+                    using var s = spA.CreateScope();
+                    return await s.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().ContinueAsync(
+                        new InternalCellContinueRequest
+                        {
+                            RunId = runId, Caller = caller, StartDevice = "dev-takeover-a",
+                        }, default);
+                });
+                var tB = Task.Run(async () =>
+                {
+                    using var s = spB.CreateScope();
+                    return await s.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().ContinueAsync(
+                        new InternalCellContinueRequest
+                        {
+                            RunId = runId, Caller = caller, StartDevice = "dev-takeover-b",
+                        }, default);
+                });
+                var pair = await Task.WhenAll(tA, tB);
+                pair.Should().OnlyContain(r => r.Ok);
+                var sA = pair[0].Value!.OwnerSince!.Value;
+                var sB = pair[1].Value!.OwnerSince!.Value;
+                sA.Should().NotBe(sB, "concurrent continues on two cells must produce strictly monotonic owner_since values");
+                var maxSince = Math.Max(sA, sB);
+                var minSince = Math.Min(sA, sB);
+
+                // First device repeat on START-once gets 409 run_owned_by_other_device with run_id.
+                using (var scope = spA.CreateScope())
+                {
+                    var foreign = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .StartOnceAsync(StartReq(runId, caller, workflowId: "sample-pg-own-two"), default);
+                    (foreign.StatusCode, foreign.Error, foreign.RunId).Should().Be((409, "run_owned_by_other_device", runId));
+                }
+
+                // Stale owner_since on next-step -> 409 run_replaced; current owner_since succeeds.
+                using (var scope = spB.CreateScope())
+                {
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var stale = await bridge.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = runId, Caller = caller, ElsaInstanceId = started.ElsaInstanceId,
+                        BookmarkToken = started.BookmarkToken, StepSeq = 1, StageId = "step_one",
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+                        OwnerSince = minSince - 1,
+                    }, default);
+                    (stale.StatusCode, stale.Error).Should().Be((409, "run_replaced"));
+
+                    var ok = await bridge.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = runId, Caller = caller, ElsaInstanceId = started.ElsaInstanceId,
+                        BookmarkToken = started.BookmarkToken, StepSeq = 1, StageId = "step_one",
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+                        OwnerSince = maxSince,
+                    }, default);
+                    ok.Ok.Should().BeTrue($"{ok.StatusCode} {ok.Error}");
+                }
+
+                // Concurrent pruning of ended records on both cells leaves open runs untouched.
+                var ledgerA = spA.GetRequiredService<PostgresWorkflowStartLedger>();
+                var ledgerB = spB.GetRequiredService<PostgresWorkflowStartLedger>();
+                for (var i = 0; i < 10; i++)
+                {
+                    var rId = $"run-pg-prune-{i}";
+                    await ledgerA.TryCreateAsync("desktop", caller.TenantId, rId, caller.SeatId, Hash1, DeviceTag1, $"inst-p-{i}", null, null, "v2", default);
+                    await ledgerA.MarkEndedAsync("desktop", caller.TenantId, rId, default);
+                }
+                // Backdate ended_at > 30 days on ended rows AND created_at > 90 days on the open run.
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    await using var cmd = new NpgsqlCommand("""
+                        UPDATE "Elsa"."tamma_brain_start_ledger"
+                        SET ended_at = NOW() - INTERVAL '35 days'
+                        WHERE run_id LIKE 'run-pg-prune-%';
+                        UPDATE "Elsa"."tamma_brain_start_ledger"
+                        SET created_at = NOW() - INTERVAL '95 days'
+                        WHERE run_id = @openRun;
+                        """, conn);
+                    cmd.Parameters.AddWithValue("openRun", runId);
+                    await cmd.ExecuteNonQueryAsync();
+                }
+
+                var cutoff = DateTimeOffset.UtcNow - TimeSpan.FromDays(30);
+                var pruned = await Task.WhenAll(
+                    ledgerA.PruneEndedRecordsAsync(cutoff, 50, default),
+                    ledgerB.PruneEndedRecordsAsync(cutoff, 50, default));
+                pruned.Sum().Should().Be(10, "concurrent cleanup across both cells must delete all 10 expired ended records");
+                (await ledgerA.FindAsync("desktop", caller.TenantId, runId, default)).Should().NotBeNull(
+                    "open run older than 90 days must keep its start record");
+            }
+            finally
+            {
+                await BrainCellPostgresTests.StopPgHostAsync(spA, hostedA);
+                await BrainCellPostgresTests.StopPgHostAsync(spB, hostedB);
+            }
+        });
+    }
+
+    [Test]
+    public async Task Restricted_role_with_dml_only_initializes_and_uses_start_ledger_on_Postgres()
     {
         var adminConn = RequireConnStr();
         await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "ledger_role", async connStr =>
@@ -445,7 +557,7 @@ public class InterruptedStartPostgresTests
                         REVOKE ALL ON DATABASE "{dbName}" FROM "{roleName}";
                         GRANT CONNECT ON DATABASE "{dbName}" TO "{roleName}";
                         GRANT USAGE ON SCHEMA "Elsa" TO "{roleName}";
-                        GRANT SELECT, INSERT, UPDATE ON TABLE "Elsa"."tamma_brain_start_ledger" TO "{roleName}";
+                        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "Elsa"."tamma_brain_start_ledger" TO "{roleName}";
                         """, conn);
                     await setup.ExecuteNonQueryAsync();
                 }
@@ -459,10 +571,11 @@ public class InterruptedStartPostgresTests
 
                 var restrictedLedger = new PostgresWorkflowStartLedger(restrictedConn);
                 await restrictedLedger.EnsureSchemaAsync();
-                restrictedLedger.IsReady.Should().BeTrue("startup must only require SELECT, INSERT, and UPDATE (no DELETE or CREATE)");
+                restrictedLedger.IsReady.Should().BeTrue("startup must only require SELECT, INSERT, UPDATE, and DELETE (no CREATE)");
 
                 var (rec, inserted) = await restrictedLedger.TryCreateAsync(
-                    "desktop", "tenant-role", "run-role-1", "seat-role", Hash1, DeviceTag1, "inst-role-1", "def-1", default);
+                    "desktop", "tenant-role", "run-role-1", "seat-role", Hash1, DeviceTag1, "inst-role-1", "def-1",
+                    new[] { "calls_and_fill" }, "v2", default);
                 inserted.Should().BeTrue();
                 rec.State.Should().Be(StartLedgerState.Creating);
 
@@ -472,6 +585,7 @@ public class InterruptedStartPostgresTests
 
                 var finalRec = await restrictedLedger.FindAsync("desktop", "tenant-role", "run-role-1", default);
                 finalRec!.State.Should().Be(StartLedgerState.Ended);
+                finalRec.EndedAt.Should().NotBeNull();
             }
             finally
             {
@@ -673,6 +787,20 @@ public class InterruptedStartPostgresTests
             SELECT COUNT(*) FROM "Elsa"."WorkflowInstances" WHERE "CorrelationId" = @c;
             """, conn);
         cmd.Parameters.AddWithValue("c", correlationId);
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+    }
+
+    private static async Task<long> CountLedgerRowsForSeatAsync(string connStr, string pool, string tenantId, string seatId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("""
+            SELECT COUNT(*) FROM "Elsa"."tamma_brain_start_ledger"
+            WHERE pool = @p AND tenant_id = @t AND seat_id = @s;
+            """, conn);
+        cmd.Parameters.AddWithValue("p", pool);
+        cmd.Parameters.AddWithValue("t", tenantId);
+        cmd.Parameters.AddWithValue("s", seatId);
         return Convert.ToInt64(await cmd.ExecuteScalarAsync());
     }
 

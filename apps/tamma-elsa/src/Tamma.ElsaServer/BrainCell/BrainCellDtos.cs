@@ -1170,6 +1170,11 @@ public sealed record InternalCellNextStepRequest
     [JsonPropertyName("approval_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ApprovalChanges { get; init; }
+
+    /// <summary>Optional ownership epoch from the caller's token; smaller than the run's current <c>owner_since</c> returns 409 <c>run_replaced</c>.</summary>
+    [JsonPropertyName("owner_since")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? OwnerSince { get; init; }
 }
 
 public sealed record InternalCellRespondRequest
@@ -1227,6 +1232,11 @@ public sealed record InternalCellRespondRequest
     [JsonPropertyName("approval_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ApprovalChanges { get; init; }
+
+    /// <summary>Optional ownership epoch from the caller's token; smaller than the run's current <c>owner_since</c> returns 409 <c>run_replaced</c>.</summary>
+    [JsonPropertyName("owner_since")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? OwnerSince { get; init; }
 }
 
 public sealed record InternalCellEventsRequest
@@ -1518,6 +1528,11 @@ public sealed class InternalCellCancelRequest
     [JsonPropertyName("stopped_hygiene_seq")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ulong? StoppedHygieneSeq { get; init; }
+
+    /// <summary>Optional ownership epoch from the caller's token (cancel by token only); smaller than the run's current <c>owner_since</c> returns 409 <c>run_replaced</c>.</summary>
+    [JsonPropertyName("owner_since")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? OwnerSince { get; init; }
 }
 
 /// <summary><c>POST /workflows/continue</c>: the owning seat asks where a run stands, to go on with a new token.</summary>
@@ -1526,8 +1541,10 @@ public sealed record InternalCellContinueRequest
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
 
-    /// <summary>The run's instance, as the gateway keeps it: a root or one of its parts.</summary>
-    [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
+    /// <summary>The run's instance, as the gateway keeps it: a root or one of its parts. Omitted when continuing by <see cref="RunId"/>.</summary>
+    [JsonPropertyName("elsa_instance_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ElsaInstanceId { get; init; }
 
     /// <summary>Per-call client capabilities (also populated from <c>x-tamma-client-capabilities</c>).</summary>
     [JsonPropertyName("capabilities")]
@@ -1539,6 +1556,16 @@ public sealed record InternalCellContinueRequest
     [JsonPropertyName("approval_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ApprovalChanges { get; init; }
+
+    /// <summary>Optional opaque device tag of the caller taking over or continuing the run.</summary>
+    [JsonPropertyName("start_device")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StartDevice { get; init; }
+
+    /// <summary>Optional current ownership epoch known to the gateway; the cell raises <c>owner_since</c> strictly above it.</summary>
+    [JsonPropertyName("owner_since")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? OwnerSince { get; init; }
 }
 
 public sealed class RunEventDto
@@ -2706,10 +2733,25 @@ public sealed class InternalCellDirectiveResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Repeated { get; set; }
 
-    /// <summary>On the answer to a start with <c>start_hash</c>: the opaque device tag stored with the start record.</summary>
+    /// <summary>On the answer to a start-once or continue: the opaque device tag stored with the start record.</summary>
     [JsonPropertyName("start_device")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? StartDevice { get; set; }
+
+    /// <summary>On the answer to a start-once or continue: the run's capability list from its start record.</summary>
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; set; }
+
+    /// <summary>On the answer to a start-once or continue: the run's negotiated protocol version.</summary>
+    [JsonPropertyName("protocol_version")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProtocolVersion { get; set; }
+
+    /// <summary>On the answer to a start-once or continue: the run's current monotonic ownership epoch (ms).</summary>
+    [JsonPropertyName("owner_since")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? OwnerSince { get; set; }
 
     /// <summary>On the answer to a start only: true when the run opted into <c>approval_changes</c>; left out otherwise.</summary>
     [JsonPropertyName("approval_changes")]

@@ -67,7 +67,7 @@ public sealed class BrainCellSeatEraser(
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 if (scope.ServiceProvider.GetService<IWorkflowStartLedger>() is { } startLedger)
-                    await startLedger.EraseSeatRecordsAsync(options.Pool.ToWire(), caller.TenantId, caller.SeatId, ct)
+                    await startLedger.DeleteSeatRecordsAsync(options.Pool.ToWire(), caller.TenantId, caller.SeatId, ct)
                         .ConfigureAwait(false);
             }
 
@@ -186,28 +186,17 @@ public sealed class BrainCellSeatEraser(
             if (root is not null && Owns(root, caller)) ids.Add(root.Id);
             if (ids.Count == 0) return 0;
 
-            // Keep start records permanently as 'ended' with seat and start_device emptied, durably marked
-            // (and adopting pre-ledger roots) BEFORE deletion. If marking fails, do not delete this time.
+            // Delete start records belonging to these instances before removing the workflow rows.
+            // If ledger deletion fails, leave the instances intact and retry on the next call.
             if (sp.GetService<IWorkflowStartLedger>() is { } startLedger)
             {
                 try
                 {
-                    if (root is not null && Owns(root, caller))
-                    {
-                        var rootRunId = ElsaBrainCellBridgeService.PropString(root.WorkflowState, ElsaBrainCellBridgeService.PropRunId)
-                            ?? root.CorrelationId;
-                        if (!string.IsNullOrEmpty(rootRunId))
-                        {
-                            await startLedger.AdoptOrEraseSeatRecordAsync(
-                                options.Pool.ToWire(), caller.TenantId, rootRunId, root.Id,
-                                root.CreatedAt, root.DefinitionVersionId, effectiveCt).ConfigureAwait(false);
-                        }
-                    }
-                    await startLedger.EraseSeatRecordsByInstanceIdsAsync(ids, effectiveCt).ConfigureAwait(false);
+                    await startLedger.DeleteSeatRecordsByInstanceIdsAsync(ids, effectiveCt).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    logger.LogWarning("Seat erase could not mark start ledger ended for run {RootId} ({Error}); skipping delete.",
+                    logger.LogWarning("Seat erase could not delete start records for run {RootId} ({Error}); skipping delete.",
                         rootId, ex.GetType().Name);
                     return null;
                 }

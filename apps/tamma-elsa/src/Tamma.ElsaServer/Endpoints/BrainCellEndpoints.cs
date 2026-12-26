@@ -135,6 +135,7 @@ public static class BrainCellEndpoints
 
         var signed = group.MapGroup(string.Empty).AddEndpointFilter<BrainCellAuthFilter>();
         signed.MapPost("/workflows/start", Start);
+        signed.MapPost("/workflows/start-once", StartOnce);
         signed.MapPost("/workflows/next-step", NextStep);
         signed.MapPost("/workflows/respond", Respond);
         signed.MapPost("/workflows/events", Events);
@@ -175,6 +176,10 @@ public static class BrainCellEndpoints
     public static Task<IResult> Start(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellStartRequest, InternalCellDirectiveResponse>(
             http, options, r => r.Caller, r => bridge.StartAsync(WithHeaderCapabilities(http, r), ct));
+
+    public static Task<IResult> StartOnce(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellStartRequest, InternalCellDirectiveResponse>(
+            http, options, r => r.Caller, r => bridge.StartOnceAsync(WithHeaderCapabilities(http, r), ct));
 
     public static Task<IResult> NextStep(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellNextStepRequest, InternalCellDirectiveResponse>(
@@ -316,6 +321,10 @@ public static class BrainCellEndpoints
                 required_engine = requiredEngine,
                 message = $"needs a cell with engine {requiredEngine} or later",
             }, statusCode: result.StatusCode);
+        if (result.RunId is { Length: > 0 } errRunId)
+        {
+            return Results.Json(new { error = result.Error, run_id = errRunId }, statusCode: result.StatusCode);
+        }
         if (result.Repeated is { } repeated)
         {
             var err = new Dictionary<string, object?> { ["error"] = result.Error, ["repeated"] = repeated };
