@@ -39,8 +39,24 @@ public class BrainCellChecksAbsentTests
         var parsed = BrainCellWire.Deserialize<StepReceipt>(receiptJson);
         var projected = CatalogFlowPolicy.ReceiptJsonFor(parsed);
         var required = W.RequiredFlagsFor(stepJson, state.WorkflowId);
-        var outcome = W.OutcomeForReceipt(projected, required);
-        return Stored(CatalogFlowPolicy.Advance(state, outcome, projected));
+        var issuedAccepts = DesktopChecksAbsent.ReadIssuedFromStep(stepJson);
+        var acceptedAbsent = DesktopChecksAbsent.Evaluate(
+            issuedAccepts, DesktopChecksAbsent.ReadFromReceipt(projected), lintPassed: null).AcceptedAbsent;
+        var outcome = W.OutcomeForReceipt(projected, required, issuedAccepts);
+        return Stored(CatalogFlowPolicy.Advance(state, outcome, projected, acceptedChecksAbsent: acceptedAbsent));
+    }
+
+    private static (string Outcome, DesktopCycleState Next) AdvanceCycle(DesktopCycleState state, string receiptJson)
+    {
+        var workflowId = state.IsChild ? DesktopCyclePolicy.ChildWorkflowId : DesktopCyclePolicy.RootWorkflowId;
+        var stepJson = DesktopCyclePolicy.StepJsonFor(state);
+        var required = W.RequiredFlagsFor(stepJson, workflowId);
+        var issuedAccepts = DesktopChecksAbsent.ReadIssuedFromStep(stepJson);
+        var acceptedAbsent = DesktopChecksAbsent.Evaluate(
+            issuedAccepts, DesktopChecksAbsent.ReadFromReceipt(receiptJson), lintPassed: null).AcceptedAbsent;
+        var outcome = W.OutcomeForReceipt(receiptJson, required, issuedAccepts);
+        var next = DesktopCyclePolicy.Advance(state, outcome, receiptJson, acceptedChecksAbsent: acceptedAbsent);
+        return (outcome, next);
     }
 
     // ── accepts_checks_absent announcement ──────────────────────────────
@@ -103,6 +119,31 @@ public class BrainCellChecksAbsentTests
         DesktopDebugPolicy.StepJsonFor(debug).Should().NotContain("accepts_checks_absent");
     }
 
+    [Test]
+    public void Helper_evaluates_absent_check_verdict_and_accepted_intersection()
+    {
+        // Single pure helper for issued accepts + reported absent + lint_passed.
+        var absent = DesktopChecksAbsent.Evaluate(new[] { "build", "lint" }, new[] { "lint", "lint", "typecheck" }, null);
+        absent.LintVerdict.Should().Be(AbsentLintVerdict.Absent);
+        absent.AcceptedAbsent.Should().Equal("lint");
+
+        var contradiction = DesktopChecksAbsent.Evaluate(new[] { "lint" }, new[] { "lint" }, true);
+        contradiction.LintVerdict.Should().Be(AbsentLintVerdict.Contradiction);
+        contradiction.AcceptedAbsent.Should().Equal("lint");
+
+        var needsRevision = DesktopChecksAbsent.Evaluate(new[] { "lint" }, new[] { "lint" }, false);
+        needsRevision.LintVerdict.Should().Be(AbsentLintVerdict.NeedsRevision);
+
+        // No issued announcement (engine 27 step): no absence recorded, no contradiction.
+        var unannounced = DesktopChecksAbsent.Evaluate(null, new[] { "lint" }, true);
+        unannounced.LintVerdict.Should().Be(AbsentLintVerdict.Passed);
+        unannounced.AcceptedAbsent.Should().BeNull();
+
+        var unannouncedMissing = DesktopChecksAbsent.Evaluate(null, new[] { "lint" }, null);
+        unannouncedMissing.LintVerdict.Should().Be(AbsentLintVerdict.Missing);
+        unannouncedMissing.AcceptedAbsent.Should().BeNull();
+    }
+
     // ── desktop-issue-cycle and desktop-subtask verify rules ────────────
 
     [TestCase(false, DesktopCyclePolicy.RootWorkflowId)]
@@ -110,8 +151,6 @@ public class BrainCellChecksAbsentTests
     public void DesktopCycle_verify_passes_when_lint_is_absent_and_tests_pass(bool isChild, string workflowId)
     {
         var state = CycleAt(DesktopCyclePolicy.Verify, isChild);
-        var stepJson = DesktopCyclePolicy.StepJsonFor(state);
-        var required = W.RequiredFlagsFor(stepJson, workflowId);
 
         foreach (var receipt in new[]
                  {
@@ -121,9 +160,8 @@ public class BrainCellChecksAbsentTests
                      """{"status":"succeeded","tests_passed":true,"checks_absent":["build","lint"]}""",
                  })
         {
-            var outcome = W.OutcomeForReceipt(receipt, required);
+            var (outcome, next) = AdvanceCycle(state, receipt);
             outcome.Should().Be(W.OutcomeSucceeded, receipt);
-            var next = DesktopCyclePolicy.Advance(state, outcome, receipt);
             next.Stage.Should().Be(isChild ? DesktopCyclePolicy.Complete : DesktopCyclePolicy.Sync, receipt);
         }
     }
@@ -133,12 +171,11 @@ public class BrainCellChecksAbsentTests
     public void DesktopCycle_verify_lint_false_with_absent_is_needs_revision(bool isChild, string workflowId)
     {
         var state = CycleAt(DesktopCyclePolicy.Verify, isChild);
-        var required = W.RequiredFlagsFor(DesktopCyclePolicy.StepJsonFor(state), workflowId);
         const string receipt = """{"status":"succeeded","tests_passed":true,"lint_passed":false,"checks_absent":["lint"]}""";
 
-        var outcome = W.OutcomeForReceipt(receipt, required);
+        var (outcome, next) = AdvanceCycle(state, receipt);
         outcome.Should().Be(W.OutcomeNeedsRevision);
-        DesktopCyclePolicy.Advance(state, outcome, receipt).Stage.Should().Be(DesktopCyclePolicy.Repair);
+        next.Stage.Should().Be(DesktopCyclePolicy.Repair);
     }
 
     [TestCase(false, DesktopCyclePolicy.RootWorkflowId)]
@@ -146,12 +183,11 @@ public class BrainCellChecksAbsentTests
     public void DesktopCycle_verify_lint_true_with_absent_contradiction_counts_as_failed(bool isChild, string workflowId)
     {
         var state = CycleAt(DesktopCyclePolicy.Verify, isChild);
-        var required = W.RequiredFlagsFor(DesktopCyclePolicy.StepJsonFor(state), workflowId);
         const string receipt = """{"status":"succeeded","tests_passed":true,"lint_passed":true,"checks_absent":["lint"]}""";
 
-        var outcome = W.OutcomeForReceipt(receipt, required);
+        var (outcome, next) = AdvanceCycle(state, receipt);
         outcome.Should().Be(W.OutcomeFailed);
-        DesktopCyclePolicy.Advance(state, outcome, receipt).Stage.Should().Be(DesktopCyclePolicy.Repair);
+        next.Stage.Should().Be(DesktopCyclePolicy.Repair);
     }
 
     [TestCase(false, DesktopCyclePolicy.RootWorkflowId)]
@@ -159,12 +195,11 @@ public class BrainCellChecksAbsentTests
     public void DesktopCycle_verify_tests_missing_with_everything_else_absent_still_fails(bool isChild, string workflowId)
     {
         var state = CycleAt(DesktopCyclePolicy.Verify, isChild);
-        var required = W.RequiredFlagsFor(DesktopCyclePolicy.StepJsonFor(state), workflowId);
         const string receipt = """{"status":"succeeded","checks_absent":["build","lint","typecheck"]}""";
 
-        var outcome = W.OutcomeForReceipt(receipt, required);
+        var (outcome, next) = AdvanceCycle(state, receipt);
         outcome.Should().Be(W.OutcomeFailed);
-        DesktopCyclePolicy.Advance(state, outcome, receipt).Stage.Should().Be(DesktopCyclePolicy.Repair);
+        next.Stage.Should().Be(DesktopCyclePolicy.Repair);
     }
 
     [Test]
@@ -173,13 +208,13 @@ public class BrainCellChecksAbsentTests
         // Step without accepts_checks_absent (e.g. step that does not accept lint as absent)
         const string stepWithoutAccepts = """{"stage_id":"verify","exact_calls":[{"type":"verify_gate","gate_id":"verify","required_checks":["build","test","lint"]}]}""";
         var required = W.RequiredFlagsFor(stepWithoutAccepts, DesktopCyclePolicy.RootWorkflowId);
-        W.OutcomeForReceipt("""{"status":"succeeded","tests_passed":true,"checks_absent":["lint"]}""", required)
+        W.OutcomeForReceipt("""{"status":"succeeded","tests_passed":true,"checks_absent":["lint"]}""", required, DesktopChecksAbsent.ReadIssuedFromStep(stepWithoutAccepts))
             .Should().Be(W.OutcomeFailed);
 
         // Step that accepts only build, not lint
         const string stepAcceptsBuildOnly = """{"stage_id":"verify","accepts_checks_absent":["build"],"exact_calls":[{"type":"verify_gate","gate_id":"verify","required_checks":["build","test","lint"]}]}""";
         var requiredBuildOnly = W.RequiredFlagsFor(stepAcceptsBuildOnly, DesktopCyclePolicy.RootWorkflowId);
-        W.OutcomeForReceipt("""{"status":"succeeded","tests_passed":true,"checks_absent":["lint"]}""", requiredBuildOnly)
+        W.OutcomeForReceipt("""{"status":"succeeded","tests_passed":true,"checks_absent":["lint"]}""", requiredBuildOnly, DesktopChecksAbsent.ReadIssuedFromStep(stepAcceptsBuildOnly))
             .Should().Be(W.OutcomeFailed);
     }
 
@@ -366,33 +401,31 @@ public class BrainCellChecksAbsentTests
     public void Issue_cycle_review_brief_names_multiple_absent_checks_in_one_sentence()
     {
         var s = CycleAt(DesktopCyclePolicy.Verify);
-        var verifyFlags = W.RequiredFlagsFor(DesktopCyclePolicy.StepJsonFor(s), DesktopCyclePolicy.RootWorkflowId);
         const string verifyReceipt = """{"status":"succeeded","tests_passed":true,"checks_absent":["build","lint","typecheck"]}""";
-        s = DesktopCyclePolicy.Advance(s, W.OutcomeForReceipt(verifyReceipt, verifyFlags), verifyReceipt);
+        (_, s) = AdvanceCycle(s, verifyReceipt);
         // Only build and lint were accepted by desktop-issue-cycle verify.
         s.ChecksAbsent.Should().Equal("build", "lint");
 
         const string syncOk = """{"status":"succeeded","changed":false}""";
-        s = DesktopCyclePolicy.Advance(s, W.OutcomeForReceipt(syncOk), syncOk);
+        (_, s) = AdvanceCycle(s, syncOk);
         s.Stage.Should().Be(DesktopCyclePolicy.Review);
         DesktopCyclePolicy.StepFor(s).Brief.Should().Contain("This project has no build or lint command.");
     }
 
     [Test]
-    public void Issue_cycle_keeps_absent_checks_says_it_in_review_brief_and_replaces_on_second_verify()
+    public void Issue_cycle_review_brief_reflects_the_latest_verification()
     {
         var s = CycleAt(DesktopCyclePolicy.Verify);
-        var verifyFlags = W.RequiredFlagsFor(DesktopCyclePolicy.StepJsonFor(s), DesktopCyclePolicy.RootWorkflowId);
 
         // First verify: lint is absent
         const string firstVerify = """{"status":"succeeded","tests_passed":true,"checks_absent":["lint"]}""";
-        s = DesktopCyclePolicy.Advance(s, W.OutcomeForReceipt(firstVerify, verifyFlags), firstVerify);
+        (_, s) = AdvanceCycle(s, firstVerify);
         s = DesktopCyclePolicy.Deserialize(DesktopCyclePolicy.Serialize(s));
         s.Stage.Should().Be(DesktopCyclePolicy.Sync);
 
         // Sync unchanged -> Review
         const string syncOk = """{"status":"succeeded","changed":false}""";
-        s = DesktopCyclePolicy.Advance(s, W.OutcomeForReceipt(syncOk), syncOk);
+        (_, s) = AdvanceCycle(s, syncOk);
         s.Stage.Should().Be(DesktopCyclePolicy.Review);
 
         var reviewBrief = DesktopCyclePolicy.StepFor(s).Brief;
@@ -401,20 +434,19 @@ public class BrainCellChecksAbsentTests
 
         // Review requests changes -> Implement -> Verify (now with lint_passed: true, no checks_absent)
         const string reviewReject = """{"status":"succeeded","review_approved":false,"notes":"Add a linter."}""";
-        var reviewFlags = W.RequiredFlagsFor(DesktopCyclePolicy.StepJsonFor(s), DesktopCyclePolicy.RootWorkflowId);
-        s = DesktopCyclePolicy.Advance(s, W.OutcomeForReceipt(reviewReject, reviewFlags), reviewReject);
+        (_, s) = AdvanceCycle(s, reviewReject);
         s.Stage.Should().Be(DesktopCyclePolicy.Implement);
 
         const string implOk = """{"status":"succeeded","action_outcome":"done"}""";
-        s = DesktopCyclePolicy.Advance(s, W.OutcomeForReceipt(implOk), implOk);
+        (_, s) = AdvanceCycle(s, implOk);
         s.Stage.Should().Be(DesktopCyclePolicy.Verify);
 
         const string secondVerify = """{"status":"succeeded","tests_passed":true,"lint_passed":true}""";
-        s = DesktopCyclePolicy.Advance(s, W.OutcomeForReceipt(secondVerify, verifyFlags), secondVerify);
+        (_, s) = AdvanceCycle(s, secondVerify);
         s = DesktopCyclePolicy.Deserialize(DesktopCyclePolicy.Serialize(s));
         s.Stage.Should().Be(DesktopCyclePolicy.Sync);
 
-        s = DesktopCyclePolicy.Advance(s, W.OutcomeForReceipt(syncOk), syncOk);
+        (_, s) = AdvanceCycle(s, syncOk);
         s.Stage.Should().Be(DesktopCyclePolicy.Review);
         DesktopCyclePolicy.StepFor(s).Brief.Should().NotContain("This project has no");
     }
@@ -452,6 +484,108 @@ public class BrainCellChecksAbsentTests
         return (http.Response.StatusCode, Encoding.UTF8.GetString(((MemoryStream)http.Response.Body).ToArray()));
     }
 
+    private static async Task<(int Status, string Body)> PostEvaluateRawAsync(TestCell cell, InternalCellDirectiveResponse at, string receiptJson, CellPool pool = CellPool.Desktop)
+    {
+        var caller = Caller(pool);
+        var callerJson = BrainCellWire.Serialize(caller);
+        var payload = $$"""
+            {
+              "run_id": "run",
+              "caller": {{callerJson}},
+              "elsa_instance_id": "{{at.ElsaInstanceId}}",
+              "bookmark_token": "{{at.BookmarkToken}}",
+              "kind": "gate",
+              "autonomy": "guided",
+              "receipt": {{receiptJson}}
+            }
+            """;
+        var http = new DefaultHttpContext { RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider() };
+        http.Response.Body = new MemoryStream();
+        http.Items[BrainCellAuthFilter.BodyItem] = Encoding.UTF8.GetBytes(payload);
+        http.Items[BrainCellAuthFilter.TenantItem] = caller.TenantId;
+        using var scope = cell.Services.CreateScope();
+        var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+        await (await BrainCellEndpoints.Evaluate(http, bridge, new BrainCellOptions { Pool = pool }, default)).ExecuteAsync(http);
+        return (http.Response.StatusCode, Encoding.UTF8.GetString(((MemoryStream)http.Response.Body).ToArray()));
+    }
+
+    [Test, Category(ElsaRuntimeHarness.Category)]
+    public async Task Bookmark_saved_by_engine_28_keeps_plain_engine_27_required_flags()
+    {
+        // RequiredFlagsFor keeps plain engine-27 flags with no synthetic token.
+        var verifyJson = DesktopCyclePolicy.StepJsonFor(CycleAt(DesktopCyclePolicy.Verify));
+        W.RequiredFlagsFor(verifyJson, DesktopCyclePolicy.RootWorkflowId)
+            .Should().Equal(W.FlagTestsPassed, W.FlagLintPassed);
+
+        var flow = SampleSubFlows.File("verify-flags", Flow("", S("v", """ "call": {"type": "verify_gate", "checks": ["build", "tests", "lint"]} """, "bookkeeping"), S("after")));
+        await using var cell = await BuildCellAsync(CellPool.Saas, new[] { flow });
+        var started = await cell.Bridge(b => b.StartAsync(StartRequest("verify-flags", CellPool.Saas), default));
+        started.Ok.Should().BeTrue();
+        var runtime = cell.Services.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>();
+        var client = await runtime.CreateClientAsync(started.Value!.ElsaInstanceId);
+        var state = await client.ExportStateAsync();
+        var stateJson = JsonSerializer.Serialize(state);
+        stateJson.Should().Contain("tests_passed,lint_passed");
+        stateJson.Should().NotContain("lint_passed|absent");
+    }
+
+    [Test, Category(ElsaRuntimeHarness.Category)]
+    public async Task Step_issued_without_announcement_behaves_unchanged_in_cycle_and_catalog()
+    {
+        // A step suspended by engine 27 (no accepts_checks_absent in its directive StepJson)
+        // resumed on engine 28 keeps engine 27 behaviour: no absence recorded, no contradiction, no note.
+        var flow = SampleSubFlows.File("verify-e27", Flow("", S("v", """ "proof_kind": "tests_and_lint", "max_retries": 0 """), S("after")));
+        await using var cell = await BuildCellAsync(CellPool.Saas, new[] { flow });
+        var started = await cell.Bridge(b => b.StartAsync(StartRequest("verify-e27", CellPool.Saas), default));
+        started.Ok.Should().BeTrue();
+        var at = started.Value!;
+
+        // Rewrite the persisted directive's StepJson to strip accepts_checks_absent (as engine 27 wrote it).
+        var runtime = cell.Services.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>();
+        var client = await runtime.CreateClientAsync(at.ElsaInstanceId);
+        var state = await client.ExportStateAsync();
+        var dir = DesktopStepMailbox.Read(state.Properties[DesktopStepMailbox.DirectiveProperty])!;
+        var strippedStep = JsonNode.Parse(dir.StepJson!)!.AsObject();
+        strippedStep.Remove("accepts_checks_absent");
+        state.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(dir with { StepJson = strippedStep.ToJsonString() });
+        await client.ImportStateAsync(state);
+
+        // With lint_passed: true and checks_absent: ["lint"], an engine-27 step sees NO contradiction and passes.
+        var (status, body) = await PostNextStepRawAsync(cell, at, "v",
+            """{"status":"succeeded","executed_role":"developer","tests_passed":true,"lint_passed":true,"checks_absent":["lint"]}""",
+            CellPool.Saas);
+        status.Should().Be(200, body);
+        body.Should().Contain("\"stage_id\":\"after\"", body);
+
+        // Same for desktop-issue-cycle: engine-27 verify step with lint_passed: true + checks_absent: ["lint"]
+        // passes without contradiction, records no absence, and adds no note to the review brief.
+        await using var desktop = await BuildCellAsync(CellPool.Desktop, Array.Empty<BrainFlowFile>());
+        var startReq = StartRequest(DesktopCyclePolicy.RootWorkflowId, CellPool.Desktop);
+        startReq.Issue.Labels.Add("tamma:chore");
+        var dStart = await desktop.Bridge(b => b.StartAsync(startReq, default));
+        dStart.Ok.Should().BeTrue();
+        var atImpl = await desktop.NextAsync(dStart.Value!, DesktopCyclePolicy.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        var atVerify = await desktop.NextAsync(atImpl, DesktopCyclePolicy.Implement, new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done });
+
+        var dRuntime = desktop.Services.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>();
+        var dClient = await dRuntime.CreateClientAsync(atVerify.ElsaInstanceId);
+        var dState = await dClient.ExportStateAsync();
+        var dDir = DesktopStepMailbox.Read(dState.Properties[DesktopStepMailbox.DirectiveProperty])!;
+        var dStripped = JsonNode.Parse(dDir.StepJson!)!.AsObject();
+        dStripped.Remove("accepts_checks_absent");
+        dState.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(dDir with { StepJson = dStripped.ToJsonString() });
+        await dClient.ImportStateAsync(dState);
+
+        var atSync = await desktop.NextAsync(atVerify, DesktopCyclePolicy.Verify,
+            new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true, ChecksAbsent = new List<string> { "lint" } });
+        atSync.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopCyclePolicy.Sync);
+        var atReview = await desktop.NextAsync(atSync, DesktopCyclePolicy.Sync,
+            new StepReceipt { Status = ReceiptStatus.Succeeded, Changed = false });
+        var reviewStep = atReview.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step;
+        reviewStep.StageId.Should().Be(DesktopCyclePolicy.Review);
+        reviewStep.Brief.Should().NotContain("This project has no");
+    }
+
     [Test, Category(ElsaRuntimeHarness.Category)]
     public async Task Invalid_checks_absent_returns_400_with_invalid_checks_absent_and_keeps_step_open()
     {
@@ -462,6 +596,9 @@ public class BrainCellChecksAbsentTests
         var at = started.Value!;
         BrainCellWire.Serialize(at).Should().Contain("\"accepts_checks_absent\":[\"lint\"]");
 
+        var seventeen = "[" + string.Join(",", Enumerable.Repeat("\"lint\"", 17)) + "]";
+        var sixteen = "[" + string.Join(",", Enumerable.Repeat("\"lint\"", 16)) + "]";
+
         foreach (var bad in new[]
                  {
                      """["tests"]""",
@@ -471,15 +608,43 @@ public class BrainCellChecksAbsentTests
                      """[""]""",
                      """["Lint"]""",
                      """[null]""",
+                     """ "lint" """,
+                     """{}""",
+                     """[1]""",
+                     """[{"lint":null}]""",
+                     seventeen,
                  })
         {
-            var (status, body) = await PostNextStepRawAsync(cell, at, "v", $$"""{"status":"succeeded","executed_role":"developer","tests_passed":true,"checks_absent":{{bad}}}""", CellPool.Saas);
-            status.Should().Be(400, bad);
-            body.Should().Contain("invalid_checks_absent", bad);
+            var receipt = $$"""{"status":"succeeded","executed_role":"developer","tests_passed":true,"checks_absent":{{bad}}}""";
+            var (status, body) = await PostNextStepRawAsync(cell, at, "v", receipt, CellPool.Saas);
+            status.Should().Be(400, $"next-step {bad}");
+            body.Should().Contain("invalid_checks_absent", $"next-step {bad}");
+
+            var (evalStatus, evalBody) = await PostEvaluateRawAsync(cell, at, receipt, CellPool.Saas);
+            evalStatus.Should().Be(400, $"evaluate {bad}");
+            evalBody.Should().Contain("invalid_checks_absent", $"evaluate {bad}");
         }
 
-        // Step stayed open and still accepts a valid receipt with lint absent.
-        var (okStatus, okBody) = await PostNextStepRawAsync(cell, at, "v", """{"status":"succeeded","executed_role":"developer","tests_passed":true,"checks_absent":["lint"]}""", CellPool.Saas);
+        // /evaluate scores and verdicts are unchanged by checks_absent.
+        var (baseEvalStatus, baseEvalBody) = await PostEvaluateRawAsync(cell, at,
+            """{"status":"succeeded","executed_role":"developer","tests_passed":true}""", CellPool.Saas);
+        baseEvalStatus.Should().Be(200);
+        var (absentEvalStatus, absentEvalBody) = await PostEvaluateRawAsync(cell, at,
+            """{"status":"succeeded","executed_role":"developer","tests_passed":true,"checks_absent":["lint"]}""", CellPool.Saas);
+        absentEvalStatus.Should().Be(200);
+        absentEvalBody.Should().Be(baseEvalBody);
+
+        // null for the whole field counts as absent; 16 entries pass validation on evaluate too.
+        var (nullEvalStatus, _) = await PostEvaluateRawAsync(cell, at,
+            """{"status":"succeeded","executed_role":"developer","tests_passed":true,"checks_absent":null}""", CellPool.Saas);
+        nullEvalStatus.Should().Be(200);
+        var (sixteenEvalStatus, _) = await PostEvaluateRawAsync(cell, at,
+            $$"""{"status":"succeeded","executed_role":"developer","tests_passed":true,"checks_absent":{{sixteen}}}""", CellPool.Saas);
+        sixteenEvalStatus.Should().Be(200);
+
+        // Step stayed open and accepts 16 duplicate entries.
+        var (okStatus, okBody) = await PostNextStepRawAsync(cell, at, "v",
+            $$"""{"status":"succeeded","executed_role":"developer","tests_passed":true,"checks_absent":{{sixteen}}}""", CellPool.Saas);
         okStatus.Should().Be(200, okBody);
         okBody.Should().Contain("\"stage_id\":\"after\"");
     }

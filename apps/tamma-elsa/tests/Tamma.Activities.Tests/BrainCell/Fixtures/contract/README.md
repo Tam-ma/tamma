@@ -1,8 +1,8 @@
 # Shared brain protocol contract
 
 `brain-protocol-contract.v1.json` is copied from
-[tamma-brain](https://github.com/Tam-ma/tamma-brain/blob/9721c257c8ce0be33792776494a0cc586314fe34/schemas/contract/brain-protocol-contract.v1.json)
-at commit `9721c25`, unchanged. It lists what a cell may send the gateway and the gateway passes to the
+[tamma-brain](https://github.com/Tam-ma/tamma-brain/blob/42b9de36d8a464cc5b31383180c8b4d800621cd6/schemas/contract/brain-protocol-contract.v1.json)
+at commit `42b9de3`, unchanged. It lists what a cell may send the gateway and the gateway passes to the
 client unchanged, and the receipts and answers that come back. The gateway, Elsa and Desktop each check it in their own CI.
 
 A `read_only` step's `allowed_tools` has only `read`, `grep`, `glob`, `bash`, `git_read`, `forge_read` and `tracker_read`.
@@ -51,7 +51,8 @@ The engine 26 examples are about "Change something first": `rework` on a step, t
 say `approval_changes`, which has no example: it never reaches a client. The gateway holds back a step with `rework` and such an
 approval from a client without `approval_changes`.
 
-The engine 28 examples are `accepts_checks_absent` on a step (`["build", "lint", "typecheck"]`) and `checks_absent` on a receipt
-(`["lint"]`) for a check the project does not define. A check that is defined but whose command is missing or cannot run is failed,
-or a missing tool; it is not absent. The gateway passes both on unchanged and refuses any other value in `checks_absent` (`tests`
-included) with `400 invalid_checks_absent`.
+The engine 28 examples are `accepts_checks_absent` on a step (`["build", "lint"]`) and `checks_absent` on receipts
+(`["lint"]`, `["build", "typecheck"]`) for a check the project does not define (`typecheck` stays a legal value of the closed
+set though no engine step asks for it today). A check that is defined but whose command is missing or cannot run is failed,
+or a missing tool; it is not absent. The gateway passes both on unchanged and refuses any other value or shape in `checks_absent`
+(`tests` included) with `400 invalid_checks_absent`.

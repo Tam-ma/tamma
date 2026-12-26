@@ -646,13 +646,15 @@ A version with the route needs `requires.engine` `>=24`. An older cell refuses t
 
 ## Absent project checks (`checks_absent`, `accepts_checks_absent`, engine 28)
 
-A catalog stage with `proof_kind` `lint_passed` or `tests_and_lint`, or a `verify_gate` that asks for `build`, `lint`, or `typecheck`,
-announces those names in `accepts_checks_absent` (left out when empty). A client may report `checks_absent` for a check the project
+A catalog stage with `proof_kind` `lint_passed` or `tests_and_lint`, or a `verify_gate` that asks for `build` or `lint`,
+announces those names in `accepts_checks_absent` (left out when empty; `typecheck` stays a legal value of the closed
+`checks_absent` set, though no engine step asks for it today). A client may report `checks_absent` for a check the project
 does not define. A check that is defined but whose command is missing or cannot run is failed, or a missing tool; it is not absent.
-Only `build`, `lint`, and `typecheck` are allowed (duplicates ignored; any other value, `tests` included, is `400 invalid_checks_absent`).
+Only `build`, `lint`, and `typecheck` are allowed (duplicates ignored, at most 16 entries, `null` treated as empty; any other value
+or shape, `tests` included, is `400 invalid_checks_absent`).
 A stage that requires `lint` passes that requirement when `lint_passed` is `true` (without `lint` in `checks_absent`), or when
-`lint_passed` is missing or `null` and `lint` is in `checks_absent` and accepted by the stage; `lint_passed: false` still needs revision,
-and `lint_passed: true` with `lint` in `checks_absent` fails. Missing or failing tests stay strict.
+`lint_passed` is missing or `null` and `lint` is in `checks_absent` and accepted by the issued step; `lint_passed: false` still needs revision,
+and `lint_passed: true` with `lint` in `checks_absent` fails when the issued step accepted `lint`. Missing or failing tests stay strict.
 
 ## Requirements without a round limit (`untilAnswered`, engine 25)
 

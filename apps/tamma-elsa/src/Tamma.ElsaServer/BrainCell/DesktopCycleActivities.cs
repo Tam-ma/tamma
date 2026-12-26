@@ -206,8 +206,9 @@ public class DesktopCycleAdvanceActivity : CodeActivity
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
         var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
         var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
+        var acceptedChecksAbsent = DesktopChecksAbsent.ConsumeAccepted(context);
 
-        var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
+        var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed, acceptedChecksAbsent);
         AutomaticAnswers.RecordStepResultForTempRetry(
             context, current.Stage, outcome,
             accepted: next.PendingWait is null

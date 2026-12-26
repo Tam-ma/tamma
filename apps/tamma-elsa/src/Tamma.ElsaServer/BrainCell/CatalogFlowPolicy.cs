@@ -407,10 +407,6 @@ public sealed record CatalogFlowState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? RepeatableFlows { get; init; }
 
-    /// <summary>Closed check names (<c>build</c>, <c>lint</c>, <c>typecheck</c>) that the last verify step reported absent on this project. Never stored as passed; replaced by a later verify.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<string>? ChecksAbsent { get; init; }
-
     /// <summary>What this one transition skipped, for the audit trail. Not saved.</summary>
     [JsonIgnore] public IReadOnlyList<string> JustSkipped { get; init; } = Array.Empty<string>();
 
@@ -1177,10 +1173,10 @@ public static partial class CatalogFlowPolicy
     }
 
     public static CatalogFlowState Advance(
-        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool retryAutoRoundUsed = false)
+        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool retryAutoRoundUsed = false, IReadOnlyList<string>? acceptedChecksAbsent = null)
         => abortedByPerson
             ? Settled(AbortCurrentStage(state))
-            : Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson, lastingErrorReason, retryAutoRoundUsed), state.CurrentStage));
+            : Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson, lastingErrorReason, retryAutoRoundUsed, acceptedChecksAbsent), state.CurrentStage));
 
     private static CatalogFlowState Budgeted(CatalogFlowState state, CatalogStageSpec? last)
         => state.Spec.UsesRoutes ? RouteBudget(state, last) : WithinBudget(state, last);
@@ -1203,7 +1199,7 @@ public static partial class CatalogFlowPolicy
     }
 
     private static CatalogFlowState ApplyReceipt(
-        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool retryAutoRoundUsed = false)
+        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool retryAutoRoundUsed = false, IReadOnlyList<string>? acceptedChecksAbsent = null)
     {
         if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
 
@@ -1363,7 +1359,7 @@ public static partial class CatalogFlowPolicy
             return FailOrRetry(progressed, stage, "missing_action_done", $"Undo stage '{stage.StageId}' did not confirm its action.", mayRetry);
 
         // Check review_vote / proof fields.
-        var (proofState, proofReason) = EvaluateProof(stage, receipt);
+        var (proofState, proofReason) = EvaluateProof(stage, receipt, acceptedChecksAbsent);
         if (proofState == ProofOutcome.Failed)
             return FailOrRetry(progressed, stage, proofReason!, $"Stage '{stage.StageId}' failed proof validation ({proofReason}).", mayRetry);
         progressed = progressed with { JustReported = CountsOf(stage, receipt) };
@@ -1377,15 +1373,6 @@ public static partial class CatalogFlowPolicy
             || receipt.Status == ReceiptStatus.NeedsRevision)
         {
             return ReviseOrEscalate(progressed, stage, mayRetry);
-        }
-
-        if (AcceptsChecksAbsentFor(stage) is { Count: > 0 } acceptedAbsent)
-        {
-            progressed = progressed with
-            {
-                ChecksAbsent = DesktopChecksAbsent.Normalize(
-                    receipt.ChecksAbsent?.Where(c => acceptedAbsent.Contains(c, StringComparer.Ordinal))),
-            };
         }
 
         if (routed)
@@ -1409,7 +1396,7 @@ public static partial class CatalogFlowPolicy
 
     private enum ProofOutcome { Passed, NeedsRevision, Failed }
 
-    private static (ProofOutcome Outcome, string? Reason) EvaluateProof(CatalogStageSpec stage, StepReceipt receipt)
+    private static (ProofOutcome Outcome, string? Reason) EvaluateProof(CatalogStageSpec stage, StepReceipt receipt, IReadOnlyList<string>? acceptedChecksAbsent)
     {
         if (stage.Seats is not null)
         {
@@ -1422,7 +1409,7 @@ public static partial class CatalogFlowPolicy
             if (receipt.ReviewApproved == false) return (ProofOutcome.NeedsRevision, null);
         }
 
-        var acceptsLintAbsent = AcceptsChecksAbsentFor(stage)?.Contains(DesktopChecksAbsent.Lint, StringComparer.Ordinal) == true;
+        var lintEval = DesktopChecksAbsent.Evaluate(acceptedChecksAbsent, receipt.ChecksAbsent, receipt.LintPassed);
 
         switch (stage.ProofKind)
         {
@@ -1432,13 +1419,13 @@ public static partial class CatalogFlowPolicy
                 break;
 
             case CatalogProofKinds.LintPassed:
-                var lintOnly = EvaluateLintProof(receipt, acceptsLintAbsent);
+                var lintOnly = LintProofOf(lintEval);
                 if (lintOnly.Outcome != ProofOutcome.Passed) return lintOnly;
                 break;
 
             case CatalogProofKinds.TestsAndLint:
                 if (receipt.TestsPassed is null) return (ProofOutcome.Failed, "missing_tests_passed");
-                var lintResult = EvaluateLintProof(receipt, acceptsLintAbsent);
+                var lintResult = LintProofOf(lintEval);
                 if (lintResult.Outcome == ProofOutcome.Failed) return lintResult;
                 if (receipt.TestsPassed == false || lintResult.Outcome == ProofOutcome.NeedsRevision) return (ProofOutcome.NeedsRevision, null);
                 break;
@@ -1458,7 +1445,7 @@ public static partial class CatalogFlowPolicy
         if (checks.Contains(CatalogCalls.Tests) && receipt.TestsPassed is null) return (ProofOutcome.Failed, "missing_tests_passed");
         if (checks.Contains(CatalogCalls.Lint))
         {
-            var gateLint = EvaluateLintProof(receipt, acceptsLintAbsent);
+            var gateLint = LintProofOf(lintEval);
             if (gateLint.Outcome == ProofOutcome.Failed) return gateLint;
             if (gateLint.Outcome == ProofOutcome.NeedsRevision || (checks.Contains(CatalogCalls.Tests) && receipt.TestsPassed == false))
                 return (ProofOutcome.NeedsRevision, null);
@@ -1471,18 +1458,13 @@ public static partial class CatalogFlowPolicy
         return (ProofOutcome.Passed, null);
     }
 
-    private static (ProofOutcome Outcome, string? Reason) EvaluateLintProof(StepReceipt receipt, bool acceptsLintAbsent)
+    private static (ProofOutcome Outcome, string? Reason) LintProofOf(AbsentCheckEvaluation eval) => eval.LintVerdict switch
     {
-        if (receipt.LintPassed == false) return (ProofOutcome.NeedsRevision, null);
-        var lintAbsent = receipt.ChecksAbsent?.Contains(DesktopChecksAbsent.Lint, StringComparer.Ordinal) == true;
-        if (receipt.LintPassed == true)
-            return lintAbsent && acceptsLintAbsent
-                ? (ProofOutcome.Failed, "contradictory_checks_absent")
-                : (ProofOutcome.Passed, null);
-        return lintAbsent && acceptsLintAbsent
-            ? (ProofOutcome.Passed, null)
-            : (ProofOutcome.Failed, "missing_lint_passed");
-    }
+        AbsentLintVerdict.Passed or AbsentLintVerdict.Absent => (ProofOutcome.Passed, null),
+        AbsentLintVerdict.NeedsRevision => (ProofOutcome.NeedsRevision, null),
+        AbsentLintVerdict.Contradiction => (ProofOutcome.Failed, "contradictory_checks_absent"),
+        _ => (ProofOutcome.Failed, "missing_lint_passed"),
+    };
 
     private static List<string>? AcceptsChecksAbsentFor(CatalogStageSpec stage)
     {

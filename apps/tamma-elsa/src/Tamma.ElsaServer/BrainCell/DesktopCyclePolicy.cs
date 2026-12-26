@@ -244,7 +244,7 @@ public sealed record DesktopCycleState
     /// <summary>Deferrals carried up from finished child runs (the cell's record, read at fan-in).</summary>
     public IReadOnlyList<DeferralResult> ChildDeferrals { get; init; } = Array.Empty<DeferralResult>();
 
-    /// <summary>Closed check names (<c>build</c>, <c>lint</c>, <c>typecheck</c>) that the last verify step reported absent on this project. Never stored as passed; replaced by a later verify.</summary>
+    /// <summary>Checks the project did not define at the latest verification.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? ChecksAbsent { get; init; }
 
@@ -719,10 +719,10 @@ public static class DesktopCyclePolicy
     /// <see cref="WaitForDesktopStepActivity"/> outcome.
     /// </summary>
     public static DesktopCycleState Advance(
-        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null, IReadOnlyList<string>? acceptedChecksAbsent = null)
     {
-        if (s.Rework is not { } rework || s.IsTerminal) return AdvanceResult(s, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
-        var next = AdvanceResult(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
+        if (s.Rework is not { } rework || s.IsTerminal) return AdvanceResult(s, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed, acceptedChecksAbsent);
+        var next = AdvanceResult(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed, acceptedChecksAbsent);
         if (!rework.Answered && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
             && outcome is WaitForDesktopStepActivity.OutcomeSucceeded or WaitForDesktopStepActivity.OutcomeNeedsApproval)
             return AskUnchanged(s with { Steps = next.Steps, IssueJson = next.IssueJson }, rework);
@@ -731,7 +731,7 @@ public static class DesktopCyclePolicy
     }
 
     private static DesktopCycleState AdvanceResult(
-        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null, IReadOnlyList<string>? acceptedChecksAbsent = null)
     {
         if (s.IsTerminal) return s;
         if (abortedByPerson)
@@ -882,7 +882,7 @@ public static class DesktopCyclePolicy
                     LocalDeliveryOnly = nextStage == Merge ? false : s.LocalDeliveryOnly,
                     Stage = nextStage,
                     ChecksAbsent = s.Stage == Verify
-                        ? DesktopChecksAbsent.ReadAcceptedFromReceipt(receiptJson, VerifyAcceptsChecksAbsent)
+                        ? DesktopChecksAbsent.Normalize(acceptedChecksAbsent)
                         : s.ChecksAbsent,
                     // Only the guard above lets a succeeded accept through, so this is a judged pass.
                     Acceptance = s.Stage == Accept ? AcceptanceJudged
