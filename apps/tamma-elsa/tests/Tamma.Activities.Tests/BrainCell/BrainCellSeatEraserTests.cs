@@ -1844,9 +1844,20 @@ public class BrainCellSeatEraserTests
         SeatErasureErrors.IsUnstartedInitialChildData("""{"subStatus":"Pending","activityExecutionContexts":[{"id":"c1"}],"properties":{}}""", allowed).Should().BeFalse();
         SeatErasureErrors.IsUnstartedInitialChildData("""{"subStatus":"Pending","properties":{"Tamma:BrainCell:Directive":"{}"}}""", allowed).Should().BeFalse();
 
-        SeatErasureErrors.IsUnstartedInitialChildData(
-            $$"""{"subStatus":"Pending","executionLogSequence":0,"bookmarks":[],"activityExecutionContexts":[],"incidents":[],"properties":{"{{ElsaBrainCellBridgeService.PropTenant}}":"t1","{{ElsaBrainCellBridgeService.PropPool}}":"desktop"}}""",
-            allowed).Should().BeTrue();
+        var cleanChildJson = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            subStatus = "Pending",
+            executionLogSequence = 0,
+            bookmarks = Array.Empty<object>(),
+            activityExecutionContexts = Array.Empty<object>(),
+            incidents = Array.Empty<object>(),
+            properties = new Dictionary<string, object>
+            {
+                [ElsaBrainCellBridgeService.PropTenant] = "t1",
+                [ElsaBrainCellBridgeService.PropPool] = "desktop",
+            },
+        });
+        SeatErasureErrors.IsUnstartedInitialChildData(cleanChildJson, allowed).Should().BeTrue();
     }
 
     [Test]
