@@ -50,3 +50,12 @@ The engine 26 examples are about "Change something first": `rework` on a step, t
 `action_approval`, and `changed: false` on the receipt of a step that did the work again. A next-step, a respond and a continue
 say `approval_changes`, which has no example: it never reaches a client. The gateway holds back a step with `rework` and such an
 approval from a client without `approval_changes`.
+
+## Shared desktop step contract
+
+`server-steps.v1.json` is copied from
+[tamma-desktop](https://github.com/Tam-ma/tamma-desktop/blob/aa187ce5e5fe703c4b516c16579c8e153e30e526/crates/tamma-brain-client/contracts/server-steps.v1.json)
+at commit `aa187ce5e5fe703c4b516c16579c8e153e30e526`, unchanged. It lists per desktop flow the capabilities the client
+declares, per step the stage, protocol, role, calls, `reads_stages`, a complete receipt (`report`), and JSON pointers
+(`needs`) for the parts required for the step to count as done, and per flow the questions (`stages`, `kind`,
+`reason_code`, `choices` in order). `DesktopStepContractTests` checks the flows against it and pins its SHA-256.
