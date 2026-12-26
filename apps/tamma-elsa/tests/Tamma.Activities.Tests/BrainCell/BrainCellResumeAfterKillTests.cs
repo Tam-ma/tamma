@@ -1508,7 +1508,7 @@ public class BrainCellResumeAfterKillTests
     }
 
     [Test]
-    public async Task Managed_exception_after_claim_restores_bookmark_and_clears_claim_input()
+    public async Task Managed_exception_after_claim_keeps_stored_input_and_finishes_on_retry_without_replacement()
     {
         var fence = new InMemoryRunClaimFence();
         var failNextBookmarkSave = false;
@@ -1533,11 +1533,12 @@ public class BrainCellResumeAfterKillTests
                     bmDesc.Lifetime));
             });
 
+        // Case A: after a transient exception, the stored "approve" stays and a different answer ("decline")
+        // finishes "approve" without replacing it (returning 409 not_awaiting_human).
         var s0 = await StartAsync(cell, "plan", CellPool.Saas);
         var wait = await cell.NextAsync(s0, "first", Done());
         wait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
 
-        // Snapshot committed WorkflowState before the managed exception (MemoryWorkflowInstanceStore mutates in place).
         string preFailStateJson;
         using (var scope = cell.Services.CreateScope())
         {
@@ -1546,19 +1547,18 @@ public class BrainCellResumeAfterKillTests
             preFailStateJson = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Serialize(inst.WorkflowState);
         }
 
-        // Trigger a managed exception after claim while generation is still ours:
-        // bookmark row MUST be restored and claim input MUST be cleared!
         failNextBookmarkSave = true;
         await FluentActions.Awaiting(() => cell.Bridge(b => b.RespondAsync(AnswerReq(wait, "approve", CellPool.Saas), default)))
             .Should().ThrowAsync<InvalidOperationException>();
         failNextBookmarkSave = false;
 
-        (await BookmarksOfAsync(cell, wait.ElsaInstanceId)).Select(b => b.Id).Should().Contain(wait.BookmarkToken,
-            "managed exception while generation is still ours must restore the bookmark row");
-        fence.HasStoredInput(wait.ElsaInstanceId).Should().BeFalse(
-            "managed exception while generation is still ours must clear the stored claim input");
+        (await BookmarksOfAsync(cell, wait.ElsaInstanceId)).Select(b => b.Id).Should().NotContain(wait.BookmarkToken,
+            "claimed bookmark row is never restored after a transient exception");
+        fence.HasStoredInput(wait.ElsaInstanceId).Should().BeTrue(
+            "stored claim input stays until saved state consumes the claimed bookmark");
 
-        // Restore in-memory WorkflowState (modeling DB rollback) and verify a different answer ("decline") now succeeds!
+        // Restore in-memory WorkflowState (modeling DB rollback) and send a differing answer ("decline"):
+        // stored "approve" finishes first -> run advances to "second", "decline" is rejected with 409.
         using (var scope = cell.Services.CreateScope())
         {
             var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
@@ -1567,8 +1567,47 @@ public class BrainCellResumeAfterKillTests
             await instStore.SaveAsync(inst);
         }
         var declined = await cell.Bridge(b => b.RespondAsync(AnswerReq(wait, "decline", CellPool.Saas), default));
-        declined.Ok.Should().BeTrue($"decline after rolled-back managed failure must succeed: {declined.StatusCode} {declined.Error}");
-        declined.Value!.Decision.Should().NotBeOfType<InternalCellDecision.Execute>();
+        (declined.Ok, declined.StatusCode, declined.Error).Should().Be((false, 409, "not_awaiting_human"));
+        fence.HasStoredInput(wait.ElsaInstanceId).Should().BeFalse("stored input cleared once state advanced");
+
+        var contA = await cell.Bridge(b => b.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = "run-914",
+            ElsaInstanceId = wait.ElsaInstanceId,
+            Caller = Caller(CellPool.Saas),
+        }, default));
+        contA.Ok.Should().BeTrue($"{contA.StatusCode} {contA.Error}");
+        contA.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+            .Which.Step.StageId.Should().Be("second");
+
+        // Case B: retrying the SAME answer ("approve") after a transient exception goes through cleanly.
+        var s1 = await StartAsync(cell, "plan", CellPool.Saas);
+        var waitB = await cell.NextAsync(s1, "first", Done());
+        string preFailStateJsonB;
+        using (var scope = cell.Services.CreateScope())
+        {
+            var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = waitB.ElsaInstanceId }))!;
+            preFailStateJsonB = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Serialize(inst.WorkflowState);
+        }
+
+        failNextBookmarkSave = true;
+        await FluentActions.Awaiting(() => cell.Bridge(b => b.RespondAsync(AnswerReq(waitB, "approve", CellPool.Saas), default)))
+            .Should().ThrowAsync<InvalidOperationException>();
+        failNextBookmarkSave = false;
+
+        using (var scope = cell.Services.CreateScope())
+        {
+            var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var inst = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = waitB.ElsaInstanceId }))!;
+            inst.WorkflowState = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Deserialize(preFailStateJsonB);
+            await instStore.SaveAsync(inst);
+        }
+        var retried = await cell.Bridge(b => b.RespondAsync(AnswerReq(waitB, "approve", CellPool.Saas), default));
+        retried.Ok.Should().BeTrue($"retrying the same answer after transient failure must succeed: {retried.StatusCode} {retried.Error}");
+        retried.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+            .Which.Step.StageId.Should().Be("second");
+        fence.HasStoredInput(waitB.ElsaInstanceId).Should().BeFalse();
     }
 
     // ── (12b) Round 5 Point 2: refusal changes nothing (children untouched) ──
@@ -1633,6 +1672,304 @@ public class BrainCellResumeAfterKillTests
                 .FindAsync(new WorkflowInstanceFilter { Id = childB.ElsaInstanceId }))!;
             childInst.Status.Should().Be(WorkflowStatus.Running, "refused child resume must not fall through to CancelAsync");
             childInst.SubStatus.Should().Be(WorkflowSubStatus.Suspended);
+        }
+
+        // Case C (Round 6 Point 6): expiry with TWO children where child #2's bookmark is missing ->
+        // ALL children must be checked before closing child #1, so child #1 stays Running/Suspended!
+        var fenceMulti = new InMemoryRunClaimFence();
+        await using var spMulti = await BuildCodedCellAsync(services => services.AddSingleton<IRunClaimFence>(fenceMulti));
+        var callerMulti = Caller(Pool);
+        InternalCellDirectiveResponse fanOutC;
+        using (var scope = spMulti.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var sC = (await bridge.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-multi-child-expiry",
+                Caller = callerMulti,
+                WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                Issue = new IssueContext
+                {
+                    Title = "Multi child expiry check",
+                    Summary = string.Empty,
+                    Labels = new() { "fanout:2", "tamma:chore" },
+                    Language = "csharp",
+                },
+                ProtocolVersion = "v2",
+            }, default)).Value!;
+            fanOutC = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-multi-child-expiry",
+                Caller = callerMulti,
+                ElsaInstanceId = sC.ElsaInstanceId,
+                BookmarkToken = sC.BookmarkToken,
+                StepSeq = 1,
+                StageId = "plan",
+                Receipt = ValidReceipt(),
+            }, default)).Value!;
+        }
+        var childrenC = fanOutC.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+        childrenC.Should().HaveCount(2);
+        // Delete child #2's bookmark row (no stored claim, switch off).
+        using (var scope = spMulti.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IBookmarkStore>()
+                .DeleteAsync(new BookmarkFilter { BookmarkId = childrenC[1].BookmarkToken });
+        }
+        using (var scope = spMulti.CreateScope())
+        {
+            var refusedMulti = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run-multi-child-expiry",
+                Caller = callerMulti,
+                ElsaInstanceId = fanOutC.ElsaInstanceId,
+                BookmarkToken = fanOutC.BookmarkToken,
+                ResumeState = ResumeState.Interrupted,
+                Expired = true,
+            }, default);
+            (refusedMulti.Ok, refusedMulti.StatusCode, refusedMulti.Error).Should().Be((false, 409, "bookmark_claimed"));
+        }
+        using (var scope = spMulti.CreateScope())
+        {
+            var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var child1 = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = childrenC[0].ElsaInstanceId }))!;
+            var child2 = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = childrenC[1].ElsaInstanceId }))!;
+            child1.Status.Should().Be(WorkflowStatus.Running, "child #1 must NOT be closed when child #2 fails the pre-check");
+            child1.SubStatus.Should().Be(WorkflowSubStatus.Suspended);
+            child2.Status.Should().Be(WorkflowStatus.Running);
+        }
+    }
+
+    // ── (12c) Round 6 Points 4 & 5: timely human answer & deterministic empty waitId ──
+
+    [Test]
+    public async Task Timely_human_answer_stored_with_claim_survives_deadline_passed_before_continue()
+    {
+        var clock = new ManualClockTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var fence = new InMemoryRunClaimFence(clock);
+        await using var sp = await BuildCodedCellAsync(services =>
+        {
+            services.AddSingleton<TimeProvider>(clock);
+            services.AddSingleton<IRunClaimFence>(fence);
+        });
+        var caller = Caller(Pool);
+
+        InternalCellDirectiveResponse wait;
+        using (var scope = sp.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var s0 = (await bridge.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-timely-answer",
+                Caller = caller,
+                WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                Issue = new IssueContext
+                {
+                    Title = "Timely answer",
+                    Summary = string.Empty,
+                    Labels = new() { "plan-approval", "wait-timeout:60", "tamma:chore" },
+                    Language = "csharp",
+                },
+                ProtocolVersion = "v2",
+            }, default)).Value!;
+            wait = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-timely-answer",
+                Caller = caller,
+                ElsaInstanceId = s0.ElsaInstanceId,
+                BookmarkToken = s0.BookmarkToken,
+                StepSeq = 1,
+                StageId = "plan",
+                Receipt = ValidReceipt(),
+            }, default)).Value!;
+        }
+        var humanWait = wait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+        // Snapshot state before claim, then claim "approve" IN TIME (10s before deadline) and abort before save.
+        clock.Advance(TimeSpan.FromSeconds(50));
+        string preFailJson;
+        using (var scope = sp.CreateScope())
+        {
+            var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = wait.ElsaInstanceId }))!;
+            preFailJson = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Serialize(inst.WorkflowState);
+        }
+        using (var scope = sp.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            bridge.AfterBookmarkClaimForTesting = () => throw new InvalidOperationException("simulated kill after claim");
+            await FluentActions.Awaiting(() => bridge.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run-timely-answer",
+                Caller = caller,
+                ElsaInstanceId = wait.ElsaInstanceId,
+                BookmarkToken = wait.BookmarkToken,
+                WaitId = humanWait.WaitId,
+                Choice = "approve",
+                AnsweredBy = AnsweredBy.User,
+            }, default)).Should().ThrowAsync<InvalidOperationException>();
+        }
+        using (var scope = sp.CreateScope())
+        {
+            var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var inst = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = wait.ElsaInstanceId }))!;
+            inst.WorkflowState = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Deserialize(preFailJson);
+            await instStore.SaveAsync(inst);
+        }
+
+        // Advance clock WELL PAST the 60s deadline, then call /continue (nobody sends the answer again).
+        clock.Advance(TimeSpan.FromMinutes(10));
+        using (var scope = sp.CreateScope())
+        {
+            var cont = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = "run-timely-answer",
+                ElsaInstanceId = wait.ElsaInstanceId,
+                Caller = caller,
+            }, default);
+            cont.Ok.Should().BeTrue($"{cont.StatusCode} {cont.Error}");
+            cont.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+                .Which.Step.StageId.Should().Be("implement");
+        }
+
+        var events = await EventsOfSpAsync(sp, wait.ElsaInstanceId);
+        events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.Resumed && e.Choice == "approve");
+        events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
+    }
+
+    [Test]
+    public async Task Git_flow_empty_wait_id_is_deterministic_across_pre_save_retry_and_distinct_between_honest_waits()
+    {
+        var capture = new EventCaptureHandler();
+        await using var sp = await BuildCodedCellAsync(services =>
+        {
+            services.AddSingleton<ICellCapabilityPolicy>(CellCapabilityPolicy.Saas);
+            services.AddSingleton(new BrainCellOptions
+            {
+                Enabled = true, Pool = CellPool.Saas, CellId = "git-waitid-cell",
+                Key = new byte[32], PackVersion = "tamma-elsa@test", EnableFullV3 = true, ResumeUnclaimed = true,
+            });
+            var cfg = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["Tamma:ApiUrl"] = "http://tamma.test" })
+                .Build();
+            services.AddSingleton(_ => new Tamma.Activities.LlmCall.TammaApiClient(
+                new HttpClient(capture) { BaseAddress = new Uri("http://tamma.test") },
+                NullLogger<Tamma.Activities.LlmCall.TammaApiClient>.Instance,
+                cfg));
+        }, enableEventPersistence: true);
+        var caller = Caller(CellPool.Saas);
+
+        InternalCellDirectiveResponse hygieneStep;
+        string preHygieneStateJson;
+        using (var scope = sp.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var s0 = (await bridge.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-git-waitid",
+                Caller = caller,
+                WorkflowId = RepoGitPolicy.GitCommitPushId,
+                Issue = new IssueContext { Title = "Git waitId", Summary = string.Empty, Labels = new(), Language = "csharp" },
+                ProtocolVersion = "v2",
+            }, default)).Value!;
+            hygieneStep = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-git-waitid",
+                Caller = caller,
+                ElsaInstanceId = s0.ElsaInstanceId,
+                BookmarkToken = s0.BookmarkToken,
+                StepSeq = 1,
+                StageId = RepoGitPolicy.Stage,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = "staged" },
+            }, default)).Value!;
+
+            var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = hygieneStep.ElsaInstanceId }))!;
+            preHygieneStateJson = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Serialize(inst.WorkflowState);
+        }
+
+        // First attempt advances hygiene-check -> approve (empty WaitId in git-commit-push flow).
+        InternalCellDirectiveResponse wait1;
+        using (var scope = sp.CreateScope())
+        {
+            wait1 = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-git-waitid",
+                Caller = caller,
+                ElsaInstanceId = hygieneStep.ElsaInstanceId,
+                BookmarkToken = hygieneStep.BookmarkToken,
+                StepSeq = 2,
+                StageId = RepoGitPolicy.HygieneCheck,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = "clean" },
+            }, default)).Value!;
+        }
+        var waitId1 = wait1.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId;
+        waitId1.Should().StartWith("wait-").And.HaveLength(16);
+
+        // Roll back WorkflowState to before hygiene-check save (simulating pre-save kill after sending waiting event) and replay!
+        using (var scope = sp.CreateScope())
+        {
+            var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var inst = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = hygieneStep.ElsaInstanceId }))!;
+            inst.WorkflowState = scope.ServiceProvider.GetRequiredService<IWorkflowStateSerializer>().Deserialize(preHygieneStateJson);
+            await instStore.SaveAsync(inst);
+        }
+        InternalCellDirectiveResponse wait2;
+        using (var scope = sp.CreateScope())
+        {
+            wait2 = (await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-git-waitid",
+                Caller = caller,
+                ElsaInstanceId = hygieneStep.ElsaInstanceId,
+                BookmarkToken = hygieneStep.BookmarkToken,
+                StepSeq = 2,
+                StageId = RepoGitPolicy.HygieneCheck,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = "clean" },
+            }, default)).Value!;
+        }
+        var waitId2 = wait2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId;
+        waitId2.Should().Be(waitId1, "empty waitId must be derived deterministically from run + saved bookmark anchor");
+
+        var waitingEvents = capture.Events.Where(e => e.Type == "BRAIN.RUN.AWAITING_HUMAN").ToList();
+        waitingEvents.Should().HaveCount(2, "both attempts emitted BRAIN.RUN.AWAITING_HUMAN");
+        waitingEvents.Select(e => e.Id).Distinct().Should().ContainSingle(
+            "same deterministic waitId keeps the exact same event id across a pre-save kill");
+
+        // Second distinct run / anchor produces a different waitId.
+        using (var scope = sp.CreateScope())
+        {
+            var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            var other0 = (await bridge.StartAsync(new InternalCellStartRequest
+            {
+                RunId = "run-git-waitid-2",
+                Caller = caller,
+                WorkflowId = RepoGitPolicy.GitCommitPushId,
+                Issue = new IssueContext { Title = "Git waitId 2", Summary = string.Empty, Labels = new(), Language = "csharp" },
+                ProtocolVersion = "v2",
+            }, default)).Value!;
+            var other1 = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-git-waitid-2",
+                Caller = caller,
+                ElsaInstanceId = other0.ElsaInstanceId,
+                BookmarkToken = other0.BookmarkToken,
+                StepSeq = 1,
+                StageId = RepoGitPolicy.Stage,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = "staged" },
+            }, default)).Value!;
+            var otherWait = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-git-waitid-2",
+                Caller = caller,
+                ElsaInstanceId = other1.ElsaInstanceId,
+                BookmarkToken = other1.BookmarkToken,
+                StepSeq = 2,
+                StageId = RepoGitPolicy.HygieneCheck,
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = "clean" },
+            }, default)).Value!;
+            var otherWaitId = otherWait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId;
+            otherWaitId.Should().NotBe(waitId1);
         }
     }
 
@@ -1893,7 +2230,8 @@ public class BrainCellResumeAfterKillTests
         return DesktopEventLedger.ReadEvents(inst.WorkflowState);
     }
 
-    private static async Task<ServiceProvider> BuildCodedCellAsync(Action<IServiceCollection>? customize = null)
+    private static async Task<ServiceProvider> BuildCodedCellAsync(
+        Action<IServiceCollection>? customize = null, bool enableEventPersistence = false)
     {
         IServiceCollection services = new ServiceCollection();
         services.AddLogging();
@@ -1908,6 +2246,7 @@ public class BrainCellResumeAfterKillTests
             elsa.UseScheduling();
             elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
             elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
+            if (enableEventPersistence) elsa.UseWorkflows(w => w.UseTammaEventPersistence());
         });
         services.AddSingleFireScheduler();
         WrapRuntimeWithDistributedLock(services);
@@ -2049,6 +2388,13 @@ public class BrainCellResumeAfterKillTests
                 Data = new Dictionary<string, object?> { ["ok"] = true },
             });
         }
+    }
+
+    private sealed class ManualClockTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _now = start;
+        public void Advance(TimeSpan delta) => _now += delta;
+        public override DateTimeOffset GetUtcNow() => _now;
     }
 
     private sealed class FastTimeProvider : TimeProvider

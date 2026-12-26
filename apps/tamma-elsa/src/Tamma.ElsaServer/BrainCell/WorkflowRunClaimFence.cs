@@ -3,12 +3,19 @@ using System.Collections.Immutable;
 using System.Data;
 using System.Data.Common;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using Elsa.Workflows;
 using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Filters;
+using Elsa.Workflows.Runtime.Requests;
+using Elsa.Workflows.State;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
+using Tamma.Activities.BrainCell;
 using Tamma.Activities.Core;
 
 namespace Tamma.ElsaServer.BrainCell;
@@ -63,8 +70,7 @@ public enum BookmarkClaimOutcome
 /// <summary>Result of <see cref="IRunClaimFence.TryClaimBookmarkAsync"/>.</summary>
 public sealed record BookmarkClaimResult(
     BookmarkClaimOutcome Outcome,
-    string? StoredInputJson = null,
-    string? DeletedBookmarkRowJson = null);
+    string? StoredInputJson = null);
 
 /// <summary>One active durable claim held by the current async execution flow.</summary>
 public sealed record RunClaimLease(
@@ -96,13 +102,6 @@ public interface IRunClaimFence
         string inputJson,
         bool allowUnclaimedRecovery,
         Func<CancellationToken, Task<bool>>? deleteBookmarkFallback,
-        CancellationToken ct);
-    Task<bool> ReleaseBookmarkClaimAsync(
-        string instanceId,
-        long generation,
-        string bookmarkId,
-        string? deletedBookmarkRowJson,
-        Func<CancellationToken, Task>? restoreBookmarkFallback,
         CancellationToken ct);
     Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct);
     Task<bool> IsCurrentAsync(string instanceId, long generation, CancellationToken ct);
@@ -294,29 +293,6 @@ public sealed class InMemoryRunClaimFence : IRunClaimFence
         }
     }
 
-    public async Task<bool> ReleaseBookmarkClaimAsync(
-        string instanceId,
-        long generation,
-        string bookmarkId,
-        string? deletedBookmarkRowJson,
-        Func<CancellationToken, Task>? restoreBookmarkFallback,
-        CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        if (!_entries.TryGetValue(instanceId, out var current) || current.Generation != generation)
-            return false;
-        if (restoreBookmarkFallback is not null)
-            await restoreBookmarkFallback(ct).ConfigureAwait(false);
-        var now = _time.GetUtcNow();
-        while (_entries.TryGetValue(instanceId, out current) && current.Generation == generation)
-        {
-            var next = current with { ClaimedBookmarkId = null, ClaimedInputJson = null, UpdatedAt = now };
-            if (_entries.TryUpdate(instanceId, next, current))
-                return true;
-        }
-        return false;
-    }
-
     public Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -394,11 +370,11 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
     private readonly string _acquireExistingSql;
     private readonly string _acquireCreateSql;
     private readonly string _lockSingleClaimSql;
-    private readonly string _deleteBookmarkReturningSql;
-    private readonly string _restoreBookmarkSql;
+    private readonly string _deleteBookmarkSql;
+    private readonly string _pruneOrphanBookmarksSql;
     private readonly string _storeClaimInputSql;
     private readonly string _clearClaimSql;
-    private readonly string _clearManyClaimsSql;
+    private readonly string _clearConsumedClaimSql;
     private readonly string _checkSql;
     private readonly string _lockCheckSql;
     private readonly string _pruneSql;
@@ -471,16 +447,19 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             FOR UPDATE;
             """;
 
-        _deleteBookmarkReturningSql = $"""
-            DELETE FROM {_bookmarksTable} AS b
-            WHERE b."Id" = @bm AND b."WorkflowInstanceId" = @id
-            RETURNING to_jsonb(b)::text;
+        _deleteBookmarkSql = $"""
+            DELETE FROM {_bookmarksTable}
+            WHERE "Id" = @bm AND "WorkflowInstanceId" = @id;
             """;
 
-        _restoreBookmarkSql = $"""
-            INSERT INTO {_bookmarksTable}
-            SELECT * FROM jsonb_populate_record(NULL::{_bookmarksTable}, @row::jsonb)
-            ON CONFLICT ("Id") DO NOTHING;
+        _pruneOrphanBookmarksSql = $"""
+            WITH locked AS (
+                SELECT generation FROM {_qualifiedTable} WHERE instance_id = @id FOR UPDATE
+            )
+            DELETE FROM {_bookmarksTable}
+            WHERE "WorkflowInstanceId" = @id
+              AND NOT ("Id" = ANY(@liveIds))
+              AND EXISTS (SELECT 1 FROM locked WHERE generation = @gen);
             """;
 
         _storeClaimInputSql = $"""
@@ -501,12 +480,14 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
               AND generation = @gen;
             """;
 
-        _clearManyClaimsSql = $"""
+        _clearConsumedClaimSql = $"""
             UPDATE {_qualifiedTable}
             SET claimed_bookmark_id = NULL,
                 claimed_input_json  = NULL,
                 updated_at          = NOW()
-            WHERE instance_id = ANY(@clearIds);
+            WHERE instance_id = @id
+              AND claimed_bookmark_id IS NOT NULL
+              AND NOT (claimed_bookmark_id = ANY(@liveBms));
             """;
 
         _checkSql = $"""
@@ -742,16 +723,15 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             if (currentGen != generation)
                 throw new RunClaimLostException(instanceId, generation, currentGen);
 
-            string? deletedRowJson;
-            await using (var delCmd = new NpgsqlCommand(_deleteBookmarkReturningSql, conn, tx))
+            int deleted;
+            await using (var delCmd = new NpgsqlCommand(_deleteBookmarkSql, conn, tx))
             {
                 delCmd.Parameters.AddWithValue("bm", bookmarkId);
                 delCmd.Parameters.AddWithValue("id", instanceId);
-                var scalar = await delCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
-                deletedRowJson = scalar is string s ? s : null;
+                deleted = await delCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
-            if (deletedRowJson is not null)
+            if (deleted > 0)
             {
                 await using var updCmd = new NpgsqlCommand(_storeClaimInputSql, conn, tx);
                 updCmd.Parameters.AddWithValue("id", instanceId);
@@ -761,7 +741,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 if (await updCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)
                     throw new RunClaimLostException(instanceId, generation);
                 await tx.CommitAsync(ct).ConfigureAwait(false);
-                return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedFresh, inputJson, deletedRowJson);
+                return new BookmarkClaimResult(BookmarkClaimOutcome.ClaimedFresh, inputJson);
             }
 
             if (string.Equals(existingBm, bookmarkId, StringComparison.Ordinal) && existingInput is not null)
@@ -793,60 +773,17 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
         }
     }
 
-    public async Task<bool> ReleaseBookmarkClaimAsync(
-        string instanceId,
-        long generation,
-        string bookmarkId,
-        string? deletedBookmarkRowJson,
-        Func<CancellationToken, Task>? restoreBookmarkFallback,
-        CancellationToken ct)
+    internal async Task PruneOrphanBookmarksAsync(
+        string instanceId, long generation, string[] liveBookmarkIds, CancellationToken ct)
     {
         await EnsureSchemaAsync(ct).ConfigureAwait(false);
         await using var conn = new NpgsqlConnection(_connectionString);
         await conn.OpenAsync(ct).ConfigureAwait(false);
-        await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
-        try
-        {
-            long currentGen;
-            await using (var lockCmd = new NpgsqlCommand(_lockSingleClaimSql, conn, tx))
-            {
-                lockCmd.Parameters.AddWithValue("id", instanceId);
-                await using var reader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                if (!await reader.ReadAsync(ct).ConfigureAwait(false))
-                {
-                    await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-                    return false;
-                }
-                currentGen = reader.GetInt64(0);
-            }
-            if (currentGen != generation)
-            {
-                await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-                return false;
-            }
-
-            if (!string.IsNullOrEmpty(deletedBookmarkRowJson))
-            {
-                await using var restoreCmd = new NpgsqlCommand(_restoreBookmarkSql, conn, tx);
-                restoreCmd.Parameters.AddWithValue("row", deletedBookmarkRowJson);
-                await restoreCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
-
-            await using (var clearCmd = new NpgsqlCommand(_clearClaimSql, conn, tx))
-            {
-                clearCmd.Parameters.AddWithValue("id", instanceId);
-                clearCmd.Parameters.AddWithValue("gen", generation);
-                await clearCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
-
-            await tx.CommitAsync(ct).ConfigureAwait(false);
-            return true;
-        }
-        catch
-        {
-            try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
-            throw;
-        }
+        await using var cmd = new NpgsqlCommand(_pruneOrphanBookmarksSql, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        cmd.Parameters.AddWithValue("gen", generation);
+        cmd.Parameters.AddWithValue("liveIds", liveBookmarkIds);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     public async Task ClearBookmarkClaimAsync(string instanceId, long generation, CancellationToken ct)
@@ -883,7 +820,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     internal static async Task VerifyInTransactionAsync(
         DbConnection connection, DbTransaction transaction, IReadOnlyList<RunClaimLease> leases, CancellationToken ct,
-        IReadOnlyCollection<string>? clearClaimForIds = null)
+        IReadOnlyDictionary<string, string[]>? liveBookmarksByInstance = null)
     {
         if (leases.Count == 0) return;
         // Caller cancellation stays an OperationCanceledException; only a lost lock handle throws RunClaimLostException.
@@ -935,21 +872,24 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
                 throw new RunClaimLostException(id, lease.Generation, actual.TryGetValue(id, out var g) ? g : null);
         }
 
-        if (clearClaimForIds is { Count: > 0 })
+        if (liveBookmarksByInstance is { Count: > 0 })
         {
-            var clearIds = clearClaimForIds.Where(expected.ContainsKey).Distinct(StringComparer.Ordinal).ToArray();
-            if (clearIds.Length > 0)
+            var clearSql = pgFence?._clearConsumedClaimSql
+                ?? $"""
+                    UPDATE "{DefaultSchema}"."{TableName}"
+                    SET claimed_bookmark_id = NULL,
+                        claimed_input_json  = NULL,
+                        updated_at          = NOW()
+                    WHERE instance_id = @id
+                      AND claimed_bookmark_id IS NOT NULL
+                      AND NOT (claimed_bookmark_id = ANY(@liveBms));
+                    """;
+            foreach (var (id, liveBms) in liveBookmarksByInstance)
             {
-                var clearSql = pgFence?._clearManyClaimsSql
-                    ?? $"""
-                        UPDATE "{DefaultSchema}"."{TableName}"
-                        SET claimed_bookmark_id = NULL,
-                            claimed_input_json  = NULL,
-                            updated_at          = NOW()
-                        WHERE instance_id = ANY(@clearIds);
-                        """;
+                if (!expected.ContainsKey(id)) continue;
                 await using var clearCmd = new NpgsqlCommand(clearSql, npgsqlConn, npgsqlTx);
-                clearCmd.Parameters.AddWithValue("clearIds", clearIds);
+                clearCmd.Parameters.AddWithValue("id", id);
+                clearCmd.Parameters.AddWithValue("liveBms", liveBms);
                 await clearCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
@@ -957,15 +897,124 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
 
     internal static void VerifyInTransactionSync(
         DbConnection connection, DbTransaction transaction, IReadOnlyList<RunClaimLease> leases,
-        IReadOnlyCollection<string>? clearClaimForIds = null)
-        => VerifyInTransactionAsync(connection, transaction, leases, CancellationToken.None, clearClaimForIds).GetAwaiter().GetResult();
+        IReadOnlyDictionary<string, string[]>? liveBookmarksByInstance = null)
+        => VerifyInTransactionAsync(connection, transaction, leases, CancellationToken.None, liveBookmarksByInstance).GetAwaiter().GetResult();
+}
+
+/// <summary>Canonical JSON codec for accepted bookmark claim inputs.</summary>
+internal static class ClaimInputCodec
+{
+    public static string Serialize(IDictionary<string, object> input)
+    {
+        var canonical = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, value) in input)
+            canonical[key] = value?.ToString() ?? string.Empty;
+        return JsonSerializer.Serialize(canonical);
+    }
+
+    public static IDictionary<string, object> Deserialize(string json)
+    {
+        var raw = JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? new();
+        var dict = new Dictionary<string, object>(raw.Count, StringComparer.Ordinal);
+        foreach (var (key, value) in raw)
+            dict[key] = value;
+        return dict;
+    }
+
+    /// <summary>
+    /// Compares a stored claim input against a new incoming request's input, ignoring acceptance
+    /// timestamps (<see cref="DesktopStepMailbox.InputHumanAcceptedAtMs"/>) so retrying the same
+    /// answer after a kill matches while any differing choice/receipt/actor does not.
+    /// </summary>
+    public static bool InputsMatch(string storedJson, IDictionary<string, object> incoming)
+    {
+        var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(storedJson) ?? new();
+        stored.Remove(DesktopStepMailbox.InputHumanAcceptedAtMs);
+        var normalized = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, value) in incoming)
+        {
+            if (string.Equals(key, DesktopStepMailbox.InputHumanAcceptedAtMs, StringComparison.Ordinal))
+                continue;
+            normalized[key] = value?.ToString() ?? string.Empty;
+        }
+        if (stored.Count != normalized.Count) return false;
+        foreach (var (key, value) in stored)
+            if (!normalized.TryGetValue(key, out var other) || !string.Equals(value, other, StringComparison.Ordinal))
+                return false;
+        return true;
+    }
+}
+
+/// <summary>Result of finishing an accepted stored claim input before proceeding.</summary>
+internal sealed record FinishedStoredClaim(WorkflowState State, string BookmarkId, string StoredInputJson);
+
+/// <summary>
+/// Single entry point called under the run's lock at the start of every path that advances a run
+/// (<c>next-step</c>, <c>respond</c>, <c>continue</c>, start replay, expiry, and the timer):
+/// finishes any previously accepted input stored with a claim before the caller acts on the run.
+/// </summary>
+internal static class StoredClaimFinisher
+{
+    public static bool HasPending(string instanceId)
+        => WorkflowRunClaimContext.CurrentLeaseFor(instanceId)
+            is { PreviousClaimedBookmarkId.Length: > 0, PreviousClaimedInputJson.Length: > 0 };
+
+    public static async Task<(WorkflowState State, FinishedStoredClaim? Finished)> FinishIfPendingAsync(
+        IWorkflowClient client, WorkflowState state, IBookmarkStore? bookmarks, CancellationToken ct)
+    {
+        var lease = WorkflowRunClaimContext.CurrentLeaseFor(state.Id);
+        if (lease is not { PreviousClaimedBookmarkId: { Length: > 0 } claimedBm, PreviousClaimedInputJson: { Length: > 0 } storedJson })
+            return (state, null);
+
+        if (state.Status == WorkflowStatus.Finished
+            || !state.Bookmarks.Any(b => string.Equals(b.Id, claimedBm, StringComparison.Ordinal)))
+        {
+            if (lease.Fence is InMemoryRunClaimFence)
+                await lease.Fence.ClearBookmarkClaimAsync(state.Id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
+            return (state, null);
+        }
+
+        // Prune orphan bookmark rows left behind by an earlier crash before replaying the stored input.
+        var liveIds = state.Bookmarks.Select(b => b.Id).ToArray();
+        if (bookmarks is not null)
+        {
+            var liveSet = liveIds.ToHashSet(StringComparer.Ordinal);
+            var orphanIds = (await bookmarks.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = state.Id }, ct).ConfigureAwait(false))
+                .Where(b => !liveSet.Contains(b.Id))
+                .Select(b => b.Id)
+                .ToList();
+            if (orphanIds.Count > 0)
+                await bookmarks.DeleteAsync(new BookmarkFilter { BookmarkIds = orphanIds }, ct).ConfigureAwait(false);
+        }
+        else if (lease.Fence is PostgresRunClaimFence pgFence)
+        {
+            await pgFence.PruneOrphanBookmarksAsync(state.Id, lease.Generation, liveIds, ct).ConfigureAwait(false);
+        }
+
+        await client.RunInstanceAsync(new RunWorkflowInstanceRequest
+        {
+            BookmarkId = claimedBm,
+            Input = ClaimInputCodec.Deserialize(storedJson),
+        }, ct).ConfigureAwait(false);
+
+        var updated = await client.ExportStateAsync(ct).ConfigureAwait(false);
+        if (lease.Fence is InMemoryRunClaimFence
+            && (updated.Status == WorkflowStatus.Finished
+                || !updated.Bookmarks.Any(b => string.Equals(b.Id, claimedBm, StringComparison.Ordinal))))
+        {
+            await lease.Fence.ClearBookmarkClaimAsync(state.Id, lease.Generation, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        return (updated, new FinishedStoredClaim(updated, claimedBm, storedJson));
+    }
 }
 
 /// <summary>
 /// EF Core <see cref="SaveChangesInterceptor"/> attached to Elsa's management and runtime
 /// DbContexts: wraps every fenced <c>SaveChanges</c> in a PostgreSQL transaction, locks
 /// <c>"Elsa"."tamma_brain_run_claims" ... FOR UPDATE</c> inside that same transaction, and
-/// atomically clears stored claim input once a <see cref="WorkflowInstance"/> is committed.
+/// atomically clears stored claim input ONLY once the saved <see cref="WorkflowInstance"/>
+/// no longer contains the claimed bookmark (or is finished/deleted).
 /// </summary>
 public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesInterceptor
 {
@@ -974,14 +1023,22 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
     public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
         DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
     {
+        if (result.HasResult || eventData.Context is not { } db) return result;
+        if (_ownedTransactions.TryGetValue(db, out _)) return result;
         var leases = WorkflowRunClaimContext.CurrentLeases;
-        if (leases.Count == 0 || eventData.Context is not { } db) return result;
-        if (!db.ChangeTracker.HasChanges()) return result;
+        if (leases.Count == 0 || !db.ChangeTracker.HasChanges()) return result;
 
-        var savedInstanceIds = db.ChangeTracker.Entries<WorkflowInstance>()
-            .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
-            .Select(e => e.Entity.Id)
-            .ToArray();
+        Dictionary<string, string[]>? liveBookmarksByInstance = null;
+        foreach (var entry in db.ChangeTracker.Entries<WorkflowInstance>())
+        {
+            if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted))
+                continue;
+            liveBookmarksByInstance ??= new Dictionary<string, string[]>(StringComparer.Ordinal);
+            var live = entry.State == EntityState.Deleted || entry.Entity.Status == WorkflowStatus.Finished
+                ? Array.Empty<string>()
+                : entry.Entity.WorkflowState.Bookmarks.Select(b => b.Id).ToArray();
+            liveBookmarksByInstance[entry.Entity.Id] = live;
+        }
 
         IDbContextTransaction? owned = null;
         if (db.Database.CurrentTransaction is null)
@@ -993,7 +1050,7 @@ public sealed class RunClaimFencingSaveChangesInterceptor : SaveChangesIntercept
         try
         {
             var tx = (db.Database.CurrentTransaction ?? owned)!.GetDbTransaction();
-            await PostgresRunClaimFence.VerifyInTransactionAsync(tx.Connection!, tx, leases, cancellationToken, savedInstanceIds)
+            await PostgresRunClaimFence.VerifyInTransactionAsync(tx.Connection!, tx, leases, cancellationToken, liveBookmarksByInstance)
                 .ConfigureAwait(false);
         }
         catch
@@ -1058,6 +1115,10 @@ public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
     public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
         DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
     {
+        // Elsa registers multiple persistence features on the same DbContext (e.g. definitions and
+        // instances share ManagementElsaDbContext), which can attach this interceptor more than once.
+        // Never re-execute an already-suppressed command or its second run overwrites rows-affected with 0.
+        if (result.HasResult) return result;
         var leases = WorkflowRunClaimContext.CurrentLeases;
         if (leases.Count == 0 || !IsFencedMutation(command.CommandText)) return result;
 
@@ -1065,13 +1126,14 @@ public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
         if (conn.State != ConnectionState.Open)
             await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-        var clearIds = IsWorkflowInstanceDelete(command.CommandText)
-            ? leases.Select(l => l.InstanceId).Distinct(StringComparer.Ordinal).ToArray()
+        Dictionary<string, string[]>? clearClaims = IsWorkflowInstanceDelete(command.CommandText)
+            ? leases.Select(l => l.InstanceId).Distinct(StringComparer.Ordinal)
+                .ToDictionary(id => id, _ => Array.Empty<string>(), StringComparer.Ordinal)
             : null;
 
         if (command.Transaction is not null)
         {
-            await PostgresRunClaimFence.VerifyInTransactionAsync(conn, command.Transaction, leases, cancellationToken, clearIds)
+            await PostgresRunClaimFence.VerifyInTransactionAsync(conn, command.Transaction, leases, cancellationToken, clearClaims)
                 .ConfigureAwait(false);
             return result;
         }
@@ -1079,7 +1141,7 @@ public sealed class RunClaimFencingCommandInterceptor : DbCommandInterceptor
         await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await PostgresRunClaimFence.VerifyInTransactionAsync(conn, tx, leases, cancellationToken, clearIds)
+            await PostgresRunClaimFence.VerifyInTransactionAsync(conn, tx, leases, cancellationToken, clearClaims)
                 .ConfigureAwait(false);
             command.Transaction = tx;
             var rows = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

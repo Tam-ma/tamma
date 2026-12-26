@@ -110,6 +110,9 @@ public static class DesktopStepMailbox
     /// <summary>Resume input for human wait: audit-only attribution ("auto" | "user").</summary>
     public const string InputHumanAnsweredBy = "brainCellHumanAnsweredBy";
 
+    /// <summary>Resume input for human wait: Unix ms when the cell first accepted the answer (judges deadline on replay).</summary>
+    public const string InputHumanAcceptedAtMs = "brainCellHumanAcceptedAtMs";
+
     /// <summary>Workflow output on a finished instance: <c>completed</c> | <c>escalated</c> | <c>halted</c>.</summary>
     public const string OutcomeOutput = "brainOutcome";
 
@@ -572,8 +575,8 @@ public static class DesktopEventLedger
     /// Because the anchor comes from the saved state before this turn, neither wall-clock time nor
     /// <c>run.continued</c> sequence increments affect event ids across retries.
     /// </summary>
-    public static void AnchorTurn(ActivityExecutionContext context)
-        => _ = TurnAnchor(context);
+    public static string AnchorTurn(ActivityExecutionContext context)
+        => TurnAnchor(context);
 
     private static string TurnAnchor(ActivityExecutionContext context)
     {

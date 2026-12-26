@@ -1003,7 +1003,11 @@ public class BrainCellPostgresTests
                     // a non-idempotent unkeyed external write in the burst therefore runs twice across a pre-save SIGKILL,
                     // while all BrainCell-owned effects (bookmarks, ledger, deterministic event IDs) deduplicate to 1.
                     effectsDelta.Should().Be(2, "unkeyed autocommit write inside activity executes once before pre-save SIGKILL and once on replay");
-                    var distinctEventIds = eventServer.EventsFor(target.ElsaInstanceId, kind == "step" ? "BRAIN.AWAITING_HUMAN" : "BRAIN.RUN.RESUMED")
+                    var distinctEventIds = eventServer.EventsFor(
+                            target.ElsaInstanceId,
+                            kind == "step"
+                                ? $"BRAIN.{DesktopRunEventKinds.AwaitingHuman.ToUpperInvariant()}"
+                                : $"BRAIN.{DesktopRunEventKinds.Resumed.ToUpperInvariant()}")
                         .Select(e => e.Id).Distinct().Count();
                     distinctEventIds.Should().Be(1, "BrainCell event IDs deduplicate to 1 even across pre-save SIGKILL");
                 }
@@ -1352,6 +1356,371 @@ public class BrainCellPostgresTests
             {
                 foreach (var f in new[] { ready1, ready2, goFile, res1, res2 })
                     if (File.Exists(f)) File.Delete(f);
+            }
+        });
+    }
+
+    // ── (11) Round 6 Proof: approve -> SIGKILL after claim -> /continue (nobody sends answer again) ──
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Real_SIGKILL_approve_after_claim_then_continue_advances_with_approve(bool resumeUnclaimed)
+    {
+        var adminConnStr = RequireConnStr();
+        const string gateFlowId = "pg-gate-916";
+        var caller = CallerFor(CellPool.Saas);
+        using var eventServer = new LocalEventCaptureServer();
+
+        await WithIsolatedDatabaseAsync(adminConnStr, $"cont_{resumeUnclaimed.ToString().ToLowerInvariant()}", async isoConnStr =>
+        {
+            await CreateEffectLogTableAsync(isoConnStr);
+            InternalCellDirectiveResponse waitA;
+            long effectsBefore;
+            var (sp1, hosted1, _) = await BuildPgHostAsync(
+                isoConnStr, CellPool.Saas, eventApiUrl: eventServer.BaseUrl,
+                extraCatalogFlows: new[] { MakeGateCatalogFlow(gateFlowId) },
+                resumeUnclaimed: resumeUnclaimed, recordEffects: true);
+            try
+            {
+                using var scope = sp1.CreateScope();
+                var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                var s0 = (await bridge.StartAsync(new InternalCellStartRequest
+                {
+                    RunId = "run-pg-cont",
+                    Caller = caller,
+                    WorkflowId = gateFlowId,
+                    Issue = new IssueContext { Title = "Approve then continue", Summary = string.Empty, Labels = new(), Language = "csharp" },
+                    ProtocolVersion = "v3",
+                    RunContext = new RunContext { DeviceId = "d1", ThreadId = "t1", ProjectId = "p1", Origin = RunOrigin.Chat },
+                    Capabilities = new() { BrainCellCapabilities.FullV3 },
+                }, default)).Value!;
+                waitA = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = "run-pg-cont",
+                    Caller = caller,
+                    ElsaInstanceId = s0.ElsaInstanceId,
+                    BookmarkToken = s0.BookmarkToken,
+                    StepSeq = 1,
+                    StageId = "first",
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
+                }, default)).Value!;
+                effectsBefore = await EffectCountAsync(isoConnStr, waitA.ElsaInstanceId);
+            }
+            finally
+            {
+                await StopPgHostAsync(sp1, hosted1);
+            }
+
+            var waitIdA = ((InternalCellDecision.AwaitHuman)waitA.Decision).Wait.WaitId;
+            var marker = Path.Combine(Path.GetTempPath(), $"tamma-cont-{Guid.NewGuid():N}.txt");
+            var worker1 = StartWorkerProcess(
+                isoConnStr, "kill-transition",
+                $"answer|after-claim|{waitA.ElsaInstanceId}|{waitA.BookmarkToken}|{waitIdA}|{marker}|{eventServer.BaseUrl}|{gateFlowId}");
+            try
+            {
+                await WaitForFileAsync(marker, worker1, TimeSpan.FromSeconds(45));
+                worker1.Kill(entireProcessTree: true);
+                await worker1.WaitForExitAsync();
+            }
+            finally
+            {
+                if (File.Exists(marker)) File.Delete(marker);
+            }
+
+            // Nobody sends the answer again: /continue finishes the stored "approve" and returns the step AFTER it.
+            var (sp2, hosted2, _) = await BuildPgHostAsync(
+                isoConnStr, CellPool.Saas, eventApiUrl: eventServer.BaseUrl,
+                extraCatalogFlows: new[] { MakeGateCatalogFlow(gateFlowId) },
+                resumeUnclaimed: resumeUnclaimed, recordEffects: true);
+            try
+            {
+                using (var scope = sp2.CreateScope())
+                {
+                    var cont = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().ContinueAsync(new InternalCellContinueRequest
+                    {
+                        RunId = "run-pg-cont",
+                        ElsaInstanceId = waitA.ElsaInstanceId,
+                        Caller = caller,
+                    }, default);
+                    cont.Ok.Should().BeTrue($"{cont.StatusCode} {cont.Error}");
+                    cont.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+                        .Which.Step.StageId.Should().Be("last");
+                }
+
+                (await EffectCountAsync(isoConnStr, waitA.ElsaInstanceId) - effectsBefore).Should().Be(1);
+                await using var conn = new NpgsqlConnection(isoConnStr);
+                await conn.OpenAsync();
+                var storedInput = await ScalarAsync(conn,
+                    """SELECT claimed_input_json FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""",
+                    ("id", waitA.ElsaInstanceId));
+                (storedInput is null or DBNull).Should().BeTrue("stored claim input must be cleared once /continue advances the state");
+                Convert.ToInt64(await ScalarAsync(conn,
+                    """SELECT COUNT(*) FROM "Elsa"."Bookmarks" WHERE "WorkflowInstanceId" = @id""",
+                    ("id", waitA.ElsaInstanceId))).Should().Be(1);
+            }
+            finally
+            {
+                await StopPgHostAsync(sp2, hosted2);
+            }
+        });
+    }
+
+    // ── (12) Round 6 Proof: timely approve -> SIGKILL -> deadline passes -> continue or timer = approved ──
+
+    [TestCase("continue", true)]
+    [TestCase("timer", true)]
+    public async Task Real_SIGKILL_timely_approve_after_claim_survives_deadline_via_continue_or_timer(string mode, bool resumeUnclaimed)
+    {
+        var adminConnStr = RequireConnStr();
+        var caller = CallerFor(CellPool.Desktop);
+
+        await WithIsolatedDatabaseAsync(adminConnStr, $"t_{mode}", async isoConnStr =>
+        {
+            InternalCellDirectiveResponse wait;
+            var (sp1, hosted1, _) = await BuildPgHostAsync(isoConnStr, CellPool.Desktop, resumeUnclaimed: resumeUnclaimed);
+            try
+            {
+                using var scope = sp1.CreateScope();
+                var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                var s0 = (await bridge.StartAsync(new InternalCellStartRequest
+                {
+                    RunId = $"run-pg-timely-{mode}",
+                    Caller = caller,
+                    WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+                    Issue = new IssueContext
+                    {
+                        Title = "Timely approve before SIGKILL",
+                        Summary = string.Empty,
+                        Labels = new() { "plan-approval", "wait-timeout:25", "tamma:chore" },
+                        Language = "csharp",
+                    },
+                    ProtocolVersion = "v2",
+                }, default)).Value!;
+                wait = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = $"run-pg-timely-{mode}",
+                    Caller = caller,
+                    ElsaInstanceId = s0.ElsaInstanceId,
+                    BookmarkToken = s0.BookmarkToken,
+                    StepSeq = 1,
+                    StageId = "plan",
+                    Receipt = ValidReceipt(),
+                }, default)).Value!;
+            }
+            finally
+            {
+                await StopPgHostAsync(sp1, hosted1);
+            }
+
+            var humanWait = wait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+            humanWait.ExpiresAtMs.Should().BeGreaterThan(0);
+
+            // Worker 1 accepts "approve" IN TIME (before the 15s deadline) and is SIGKILLed right after claim.
+            var marker = Path.Combine(Path.GetTempPath(), $"tamma-timely-{Guid.NewGuid():N}.txt");
+            var worker1 = StartWorkerProcess(
+                isoConnStr, "kill-timed-approve",
+                $"{wait.ElsaInstanceId}|{wait.BookmarkToken}|{humanWait.WaitId}|{marker}");
+            try
+            {
+                await WaitForFileAsync(marker, worker1, TimeSpan.FromSeconds(22));
+                worker1.Kill(entireProcessTree: true);
+                await worker1.WaitForExitAsync();
+            }
+            finally
+            {
+                if (File.Exists(marker)) File.Delete(marker);
+            }
+
+            // Verify acceptance timestamp stored in claim is strictly before expiresAtMs.
+            await using (var conn = new NpgsqlConnection(isoConnStr))
+            {
+                await conn.OpenAsync();
+                var storedJson = (string?)await ScalarAsync(conn,
+                    """SELECT claimed_input_json FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""",
+                    ("id", wait.ElsaInstanceId));
+                storedJson.Should().NotBeNullOrWhiteSpace();
+                var storedDict = JsonSerializer.Deserialize<Dictionary<string, string>>(storedJson!)!;
+                storedDict.Should().ContainKey(DesktopStepMailbox.InputHumanAcceptedAtMs);
+                long.Parse(storedDict[DesktopStepMailbox.InputHumanAcceptedAtMs], System.Globalization.CultureInfo.InvariantCulture)
+                    .Should().BeLessThan(humanWait.ExpiresAtMs, "worker 1 must have accepted the answer before the deadline");
+            }
+
+            // Wait until the deadline has genuinely passed.
+            var remainingMs = humanWait.ExpiresAtMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 600;
+            if (remainingMs > 0)
+                await Task.Delay((int)remainingMs);
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().Should().BeGreaterThan(humanWait.ExpiresAtMs);
+
+            if (mode == "continue")
+            {
+                // Remove Elsa.Delay row so startup scheduling cannot race ContinueAsync; proves ContinueAsync itself finishes the approval.
+                await using var conn = new NpgsqlConnection(isoConnStr);
+                await conn.OpenAsync();
+                await using var cmd = new NpgsqlCommand(
+                    """DELETE FROM "Elsa"."Bookmarks" WHERE "WorkflowInstanceId" = @id AND "Name" = 'Elsa.Delay'""", conn);
+                cmd.Parameters.AddWithValue("id", wait.ElsaInstanceId);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            var (sp2, hosted2, _) = await BuildPgHostAsync(isoConnStr, CellPool.Desktop, resumeUnclaimed: resumeUnclaimed);
+            try
+            {
+                if (mode == "continue")
+                {
+                    using var scope = sp2.CreateScope();
+                    var cont = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().ContinueAsync(new InternalCellContinueRequest
+                    {
+                        RunId = $"run-pg-timely-{mode}",
+                        ElsaInstanceId = wait.ElsaInstanceId,
+                        Caller = caller,
+                    }, default);
+                    cont.Ok.Should().BeTrue($"{cont.StatusCode} {cont.Error}");
+                    cont.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+                        .Which.Step.StageId.Should().Be("implement");
+                }
+                else
+                {
+                    // Timer mode: do NOT call ContinueAsync or RespondAsync — let the overdue DelayFor timer fire!
+                    var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+                    object? storedInput = "pending";
+                    while (DateTimeOffset.UtcNow < deadline)
+                    {
+                        await using var conn = new NpgsqlConnection(isoConnStr);
+                        await conn.OpenAsync();
+                        storedInput = await ScalarAsync(conn,
+                            """SELECT claimed_input_json FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""",
+                            ("id", wait.ElsaInstanceId));
+                        if (storedInput is null or DBNull) break;
+                        await Task.Delay(150);
+                    }
+                    (storedInput is null or DBNull).Should().BeTrue("overdue DelayFor timer must finish the stored timely approval");
+                }
+
+                using (var scope = sp2.CreateScope())
+                {
+                    var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                        .FindAsync(new WorkflowInstanceFilter { Id = wait.ElsaInstanceId }))!;
+                    inst.Status.Should().Be(WorkflowStatus.Running, "timely approval must not be expired");
+                    var dir = DesktopStepMailbox.Read(inst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty]);
+                    dir!.Kind.Should().Be(DesktopDirectiveKinds.Execute);
+                    dir.StageId.Should().Be("implement");
+
+                    var events = DesktopEventLedger.ReadEvents(inst.WorkflowState);
+                    events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.Resumed && e.Choice == "approve");
+                    events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
+                }
+            }
+            finally
+            {
+                await StopPgHostAsync(sp2, hosted2);
+            }
+        });
+    }
+
+    // ── (13) Round 6 Proof: kill after sending Git flow waiting event -> 1 event (stable waitId) ──
+
+    [Test]
+    public async Task Real_SIGKILL_git_flow_before_save_emits_one_waiting_event_with_stable_wait_id()
+    {
+        var adminConnStr = RequireConnStr();
+        var caller = CallerFor(CellPool.Saas);
+        using var eventServer = new LocalEventCaptureServer();
+        var awaitingEventType = $"BRAIN.{DesktopRunEventKinds.AwaitingHuman.ToUpperInvariant()}";
+
+        await WithIsolatedDatabaseAsync(adminConnStr, "gitwait", async isoConnStr =>
+        {
+            InternalCellDirectiveResponse hygiene;
+            var (sp1, hosted1, _) = await BuildPgHostAsync(isoConnStr, CellPool.Saas, eventApiUrl: eventServer.BaseUrl);
+            try
+            {
+                using var scope = sp1.CreateScope();
+                var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                var s0 = (await bridge.StartAsync(new InternalCellStartRequest
+                {
+                    RunId = "run-pg-gitwait",
+                    Caller = caller,
+                    WorkflowId = RepoGitPolicy.GitCommitPushId,
+                    Issue = new IssueContext { Title = "Git kill waiting event", Summary = string.Empty, Labels = new(), Language = "csharp" },
+                    ProtocolVersion = "v2",
+                }, default)).Value!;
+                hygiene = (await bridge.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = "run-pg-gitwait",
+                    Caller = caller,
+                    ElsaInstanceId = s0.ElsaInstanceId,
+                    BookmarkToken = s0.BookmarkToken,
+                    StepSeq = 1,
+                    StageId = RepoGitPolicy.Stage,
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = "staged" },
+                }, default)).Value!;
+            }
+            finally
+            {
+                await StopPgHostAsync(sp1, hosted1);
+            }
+
+            // Worker 1 advances hygiene-check -> approve (empty WaitId in git-commit-push), sends
+            // BRAIN.RUN.AWAITING_HUMAN to eventServer, then pauses before WorkflowInstances save and is SIGKILLed!
+            var marker = Path.Combine(Path.GetTempPath(), $"tamma-gitwait-{Guid.NewGuid():N}.txt");
+            var worker1 = StartWorkerProcess(
+                isoConnStr, "kill-git-before-save",
+                $"{hygiene.ElsaInstanceId}|{hygiene.BookmarkToken}|{marker}|{eventServer.BaseUrl}");
+            try
+            {
+                await WaitForFileAsync(marker, worker1, TimeSpan.FromSeconds(45));
+                eventServer.EventsFor(hygiene.ElsaInstanceId, awaitingEventType)
+                    .Should().ContainSingle("worker 1 must have already sent the Git flow waiting event before SIGKILL");
+                worker1.Kill(entireProcessTree: true);
+                await worker1.WaitForExitAsync();
+            }
+            finally
+            {
+                if (File.Exists(marker)) File.Delete(marker);
+            }
+
+            // Host 2 replays the hygiene-check step -> derives the exact same waitId and event id!
+            var (sp2, hosted2, _) = await BuildPgHostAsync(isoConnStr, CellPool.Saas, eventApiUrl: eventServer.BaseUrl);
+            try
+            {
+                InternalCellDirectiveResponse wait;
+                using (var scope = sp2.CreateScope())
+                {
+                    var res = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = "run-pg-gitwait",
+                        Caller = caller,
+                        ElsaInstanceId = hygiene.ElsaInstanceId,
+                        BookmarkToken = hygiene.BookmarkToken,
+                        StepSeq = 2,
+                        StageId = RepoGitPolicy.HygieneCheck,
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = "clean" },
+                    }, default);
+                    res.Ok.Should().BeTrue($"{res.StatusCode} {res.Error}");
+                    wait = res.Value!;
+                }
+
+                var humanWait = wait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+                humanWait.StageId.Should().Be(RepoGitPolicy.Approve);
+                humanWait.WaitId.Should().StartWith("wait-").And.HaveLength(16);
+
+                var delivered = eventServer.EventsFor(hygiene.ElsaInstanceId, awaitingEventType);
+                delivered.Should().HaveCount(2, "event was delivered once before SIGKILL and once on replay");
+                delivered.Select(e => e.Id).Distinct().Should().ContainSingle(
+                    "Git flow waiting event must keep the exact same deterministic event id across pre-save SIGKILL");
+                delivered.Should().OnlyContain(e => e.RawJson.Contains(humanWait.WaitId),
+                    "both deliveries must carry the same deterministic waitId");
+
+                using (var scope = sp2.CreateScope())
+                {
+                    var inst = (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                        .FindAsync(new WorkflowInstanceFilter { Id = hygiene.ElsaInstanceId }))!;
+                    DesktopEventLedger.ReadEvents(inst.WorkflowState)
+                        .Count(e => e.Kind == DesktopRunEventKinds.AwaitingHuman).Should().Be(1);
+                }
+            }
+            finally
+            {
+                await StopPgHostAsync(sp2, hosted2);
             }
         });
     }
@@ -1842,6 +2211,63 @@ public class BrainCellKillWorker
                         ? $"{res.StatusCode}:{res.Error}"
                         : res.Value!.Decision is InternalCellDecision.AwaitHuman ? "ok:await_human" : "ok:other";
                     await File.WriteAllTextAsync(resultFile, summary);
+                }
+                finally
+                {
+                    await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+                }
+                break;
+            }
+            case "kill-timed-approve":
+            {
+                var (instId, bm, waitId, marker) = (parts[0], parts[1], parts[2], parts[3]);
+                var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(connStr, CellPool.Desktop);
+                try
+                {
+                    using var scope = sp.CreateScope();
+                    var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    bridge.AfterBookmarkClaimForTesting = async () =>
+                    {
+                        await File.WriteAllTextAsync(marker, $"pid:{Environment.ProcessId}");
+                        await Task.Delay(Timeout.Infinite);
+                    };
+                    await bridge.RespondAsync(new InternalCellRespondRequest
+                    {
+                        RunId = "run-pg-timely",
+                        Caller = BrainCellPostgresTests.CallerFor(CellPool.Desktop),
+                        ElsaInstanceId = instId,
+                        BookmarkToken = bm,
+                        WaitId = waitId,
+                        Choice = "approve",
+                        AnsweredBy = AnsweredBy.User,
+                    }, CancellationToken.None);
+                }
+                finally
+                {
+                    await BrainCellPostgresTests.StopPgHostAsync(sp, hosted);
+                }
+                break;
+            }
+            case "kill-git-before-save":
+            {
+                var (instId, bm, marker, eventUrl) = (parts[0], parts[1], parts[2], parts[3]);
+                var (sp, hosted, _) = await BrainCellPostgresTests.BuildPgHostAsync(
+                    connStr, CellPool.Saas, eventApiUrl: eventUrl,
+                    extraSaveInterceptor: new PauseBeforeInstanceSaveInterceptor(instId, marker));
+                try
+                {
+                    using var scope = sp.CreateScope();
+                    var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    await bridge.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = "run-pg-gitwait",
+                        Caller = BrainCellPostgresTests.CallerFor(CellPool.Saas),
+                        ElsaInstanceId = instId,
+                        BookmarkToken = bm,
+                        StepSeq = 2,
+                        StageId = RepoGitPolicy.HygieneCheck,
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, Outcome = "clean" },
+                    }, CancellationToken.None);
                 }
                 finally
                 {

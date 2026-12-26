@@ -517,7 +517,7 @@ public sealed class DesktopCellRetentionService(
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
             var deleted = await manager.BulkDeleteAsync(
                 new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, effectiveCt).ConfigureAwait(false);
-            if (claimFence is not null)
+            if (claimFence is InMemoryRunClaimFence)
             {
                 foreach (var h in held)
                     if (h.Lease is { } l)

@@ -366,6 +366,10 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                             fresh = null;
                         }
 
+                        if (fresh is not null)
+                            (fresh, _) = await StoredClaimFinisher.FinishIfPendingAsync(_inner, fresh, bookmarks: null, lockCt)
+                                .ConfigureAwait(false);
+
                         if (fresh is not null
                             && (fresh.Status == WorkflowStatus.Finished
                                 || !fresh.Bookmarks.Any(b => string.Equals(b.Id, request.BookmarkId, StringComparison.Ordinal))))

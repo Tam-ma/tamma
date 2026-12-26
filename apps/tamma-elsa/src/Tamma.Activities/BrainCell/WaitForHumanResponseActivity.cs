@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Extensions;
@@ -98,9 +100,14 @@ public class WaitForHumanResponseActivity : Activity
         if (string.IsNullOrWhiteSpace(stage))
             throw new InvalidOperationException("WaitForHumanResponseActivity requires a StageId.");
 
+        // Capture the pre-turn saved bookmark anchor before writing the new directive so an
+        // empty waitId (e.g. git-commit-push / repo-hygiene) and every event id in this turn
+        // stay identical across a pre-save kill/replay while differing between two honest waits.
+        var turnAnchor = DesktopEventLedger.AnchorTurn(context);
+
         var waitId = WaitId.GetOrDefault(context);
         if (string.IsNullOrWhiteSpace(waitId))
-            waitId = $"wait-{Guid.NewGuid():N}"[..16];
+            waitId = DeterministicWaitId(context.WorkflowExecutionContext.Id, turnAnchor, stage);
 
         var waitKind = WaitKind.GetOrDefault(context);
         if (string.IsNullOrWhiteSpace(waitKind))
@@ -168,7 +175,6 @@ public class WaitForHumanResponseActivity : Activity
             ExpiresAtMs = noTimeout ? null : expiresAtMs,
             Questions = questions.Count > 0 ? questions : null,
         };
-        DesktopEventLedger.AnchorTurn(context);
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
             DesktopStepMailbox.Serialize(directive);
 
@@ -198,8 +204,13 @@ public class WaitForHumanResponseActivity : Activity
         var expiresAtMs = context.GetProperty<long>(ExpiresAtMsProperty);
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
+        var acceptedAtMs = long.TryParse(
+            ReadString(context.WorkflowInput, DesktopStepMailbox.InputHumanAcceptedAtMs),
+            NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedAcceptedAt)
+            ? parsedAcceptedAt
+            : nowMs;
 
-        if (expiresAtMs > 0 && nowMs >= expiresAtMs)
+        if (expiresAtMs > 0 && acceptedAtMs >= expiresAtMs)
         {
             await CompleteExpiredCoreAsync(context, stage, waitId).ConfigureAwait(false);
             return;
@@ -334,6 +345,12 @@ public class WaitForHumanResponseActivity : Activity
         {
             return new();
         }
+    }
+
+    private static string DeterministicWaitId(string instanceId, string turnAnchor, string stage)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"wait|{instanceId}|{turnAnchor}|{stage}"));
+        return $"wait-{Convert.ToHexString(hash)[..11].ToLowerInvariant()}";
     }
 
     private static string? ReadString(IDictionary<string, object>? input, string key)
