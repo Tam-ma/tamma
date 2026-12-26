@@ -22,6 +22,7 @@ using Tamma.Activities.BrainCell;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
+using Tamma.ElsaServer.Workflows.Helpers;
 using static Tamma.Activities.Tests.BrainCell.BrainCellCatalogFlowTests;
 using static Tamma.Activities.Tests.BrainCell.BrainCellRoutesTests;
 using static Tamma.Activities.Tests.BrainCell.SampleSubFlows;
@@ -450,7 +451,7 @@ public class BrainCellStartRecoveryTests
         using (var scope = cell.Services.CreateScope())
         {
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-            var child = (await store.FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceId = first.Value!.ElsaInstanceId })).Single();
+            var child = (await store.FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceIds = new[] { first.Value!.ElsaInstanceId } })).Single();
             childId = child.Id;
             child.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty] = "{corrupt-json";
             await store.SaveAsync(child);
@@ -566,7 +567,7 @@ public class BrainCellStartRecoveryTests
         // on the first dispatch of NonBrainChildWorkflow, while forwarding restarter dispatches normally.
         var dispDesc = services.Last(d => d.ServiceType == typeof(IWorkflowDispatcher));
         services.Remove(dispDesc);
-        services.Add(new ServiceDescriptor(
+        ((IServiceCollection)services).Add(new ServiceDescriptor(
             typeof(IWorkflowDispatcher),
             sp =>
             {
