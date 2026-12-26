@@ -68,9 +68,9 @@ public class DesktopCodingRefusalTests
         wait.Options.Select(o => o.Id).Should().Equal("restore_red_tests", "approve_red_edit", "abort");
         wait.Question.Should().Contain("The tests pass").And.Contain("no reason was given").And.NotContain("refused again");
 
-        // Only the person, whose question stays open.
+        // Only the person, and asked again in the same words.
         var again = P.ApplyHumanResponse(asked, false, "approve_red_edit", null, DesktopLoopSettle.ByOrchestrator);
-        again.PendingWait.Should().BeEquivalentTo(wait with { PersonOnly = true, HandedOver = true });
+        again.PendingWait!.Question.Should().Be(wait.Question);
         again.RedTestsSha256.Should().Be(RedSha);
 
         var approved = P.ApplyHumanResponse(again, false, "approve_red_edit", null);

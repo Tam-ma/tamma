@@ -136,8 +136,8 @@ public class AutomaticAnswersTests
     }
 
     /// <summary>
-    /// For every client: a choice to be done with open findings, and any about changed red tests, that does not name the person leaves the
-    /// same question open for the person. The person's own answer is taken, and other automatic choices count as before.
+    /// For every client: a choice to be done with open findings leaves the same question open unless it names the person.
+    /// The person's own answer is taken, and other choices count as before.
     /// </summary>
     [Test]
     public void Being_done_with_open_findings_is_the_persons_choice()
@@ -151,7 +151,7 @@ public class AutomaticAnswersTests
                 || (wait.ReasonCode, option) == (DesktopReviewSettle.ReasonPerson, "accept")
                 || ((wait.ReasonCode, option) == (DesktopReviewSettle.ReasonApproval, "approve") && wait.ActionKey != DesktopReviewSettle.ActionRevise);
             var over = AutomaticAnswers.HandOver(wait, false, $" {option.ToUpperInvariant()} ", DesktopLoopSettle.ByOrchestrator);
-            if (doneWithFindings || wait.ReasonCode == DesktopCodingPolicy.RedTestsEdited)
+            if (doneWithFindings)
             {
                 over.Should().BeEquivalentTo(wait with { PersonOnly = true, HandedOver = true }, because);
                 AutomaticAnswers.HandOver(wait, false, option, DesktopLoopSettle.ByUnknown).Should().BeEquivalentTo(over, because);
@@ -163,8 +163,11 @@ public class AutomaticAnswersTests
             AutomaticAnswers.HandOver(wait, false, option, DesktopLoopSettle.ByPerson).Should().BeNull(because);
             AutomaticAnswers.HandOver(wait, true, option, DesktopLoopSettle.ByOrchestrator).Should().BeNull("it expired");
         }
-        // stuck, the round cap and the approval: four each, and approve; the plain settle: accept and approve; red tests: three.
-        handed.Should().HaveCount(17);
+        var deferrals = new[] { "known_issue", "known_issue_fix_next", "tech_debt", "tech_debt_fix_next" };
+        handed.Should().BeEquivalentTo(
+            new[] { DesktopReviewProgress.StuckReason, DesktopReviewProgress.RoundCapReason, DesktopReviewSettle.ReasonApproval }
+                .SelectMany(r => deferrals.Select(o => ((string?)r, o)))
+                .Append((DesktopReviewSettle.ReasonPerson, "accept")).Append((DesktopReviewSettle.ReasonApproval, "approve")));
     }
 
     /// <summary>A new place that builds a wait has to be added to <see cref="RealWaits"/>.</summary>

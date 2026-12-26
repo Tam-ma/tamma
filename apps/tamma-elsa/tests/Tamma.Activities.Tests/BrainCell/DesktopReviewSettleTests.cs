@@ -580,7 +580,7 @@ public class DesktopReviewSettleTests
         {
             var s = C.ApplyHumanResponse(asked, false, choice, null, by);
             s.PendingWait!.ReasonCode.Should().Be("red_tests_edited");
-            (s.PendingWait.HandedOver, s.PendingWait.WaitId).Should().Be((true, asked.PendingWait!.WaitId));
+            s.PendingWait.WaitId.Should().NotBe(asked.PendingWait!.WaitId);
             (s.RedTestsSha256, s.ProposedRedTestsSha256).Should().Be((RedSha, OtherSha));
         }
     }
