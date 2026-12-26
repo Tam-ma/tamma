@@ -285,12 +285,12 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             },
         });
 
-        // Timed human gate catalog flow (2s deadline) for accepted-answer-across-deadline proof.
+        // Timed human gate catalog flow (60s deadline so the claim commits well before timeout; tests then advance the stored deadline under their own control).
         const string timedGateSpec = """
         {
           "stages": [
             { "stage_id": "first", "title": "First", "role": "developer", "kind": "work", "max_retries": 0 },
-            { "stage_id": "ask", "title": "Ask", "role": "developer", "kind": "gate", "max_retries": 0, "timeout_seconds": 2 },
+            { "stage_id": "ask", "title": "Ask", "role": "developer", "kind": "gate", "max_retries": 0, "timeout_seconds": 60 },
             { "stage_id": "last", "title": "Last", "role": "developer", "kind": "work", "max_retries": 0 }
           ]
         }
@@ -890,6 +890,278 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         return (r.GetInt64(0), r.IsDBNull(1) ? null : r.GetString(1), r.GetBoolean(2));
     }
 
+    public static async Task<long?> GetClaimAcceptedAtMsAsync(string connStr, string instanceId)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand("""
+            SELECT claimed_input_json
+            FROM "Elsa"."tamma_brain_run_claims"
+            WHERE instance_id = @id;
+            """, conn);
+        cmd.Parameters.AddWithValue("id", instanceId);
+        var raw = await cmd.ExecuteScalarAsync().ConfigureAwait(false) as string;
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        using var doc = JsonDocument.Parse(raw);
+        if (!doc.RootElement.TryGetProperty(DesktopStepMailbox.InputHumanAcceptedAtMs, out var prop))
+            return null;
+        return prop.ValueKind == JsonValueKind.String
+            && long.TryParse(prop.GetString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out var n)
+                ? n
+                : null;
+    }
+
+    /// <summary>
+    /// Rewrites every stored deadline copy for a parked human wait (activity property
+    /// <c>Tamma:BrainCell:WaitExpiresAtMs</c>, directive <c>expires_at_ms</c>, and any
+    /// <c>Elsa.Delay</c> bookmark <c>resumeAt</c>) to <paramref name="newExpiresAtMs"/> so a test
+    /// can make the claim durable well ahead of a long timeout and then move the deadline under
+    /// deterministic test control.
+    /// </summary>
+    internal static (string UpdatedStateJson, string? UpdatedDelayPayloadJson) RewriteTimedWaitDeadlineJson(
+        string stateJson, string? delayPayloadJson, long newExpiresAtMs)
+    {
+        var newResumeAt = DateTimeOffset.FromUnixTimeMilliseconds(newExpiresAtMs).ToString("O");
+        var root = JsonNode.Parse(stateJson)!.AsObject();
+
+        // 1. Update WorkflowState.Properties["Tamma:BrainCell:Directive"].ExpiresAtMs using the exact mailbox codec
+        if (TryGetPropertyIgnoreCase(root, "properties", out var propsNode) && propsNode is JsonObject propsObj
+            && propsObj.TryGetPropertyValue(DesktopStepMailbox.DirectiveProperty, out var dirNode) && dirNode is not null)
+        {
+            var dirJson = dirNode is JsonValue dv && dv.TryGetValue<string>(out var rawStr)
+                ? rawStr
+                : dirNode.ToJsonString();
+            var parsed = DesktopStepMailbox.Read(dirJson)
+                ?? throw new InvalidOperationException("Directive could not be parsed while rewriting timed wait deadline.");
+            propsObj[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(parsed with { ExpiresAtMs = newExpiresAtMs });
+        }
+
+        // 2. Recursively rewrite every "Tamma:BrainCell:WaitExpiresAtMs" property (e.g. inside ActivityExecutionContexts)
+        var rewroteWaitExpires = RewriteWaitExpiresAtMsRecursive(root, newExpiresAtMs);
+        if (!rewroteWaitExpires)
+            throw new InvalidOperationException("Tamma:BrainCell:WaitExpiresAtMs property was not found in WorkflowState JSON.");
+
+        // 3. Recursively rewrite every "resumeAt" field inside Elsa.Delay bookmarks in WorkflowState
+        var rewroteStateDelay = RewriteDelayBookmarkResumeAtRecursive(root, newResumeAt);
+        if (!rewroteStateDelay)
+            throw new InvalidOperationException("Elsa.Delay bookmark resumeAt was not found in WorkflowState JSON.");
+
+        string? updatedDelay = null;
+        if (!string.IsNullOrWhiteSpace(delayPayloadJson))
+        {
+            var delayObj = JsonNode.Parse(delayPayloadJson)!;
+            if (!RewriteResumeAtRecursive(delayObj, newResumeAt))
+                throw new InvalidOperationException("resumeAt was not found in Elsa.Delay SerializedPayload JSON.");
+            updatedDelay = delayObj.ToJsonString();
+        }
+
+        return (root.ToJsonString(), updatedDelay);
+
+        static bool TryGetPropertyIgnoreCase(JsonObject obj, string name, out JsonNode? value)
+        {
+            foreach (var kv in obj)
+            {
+                if (string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = kv.Value;
+                    return true;
+                }
+            }
+            value = null;
+            return false;
+        }
+
+        static void SetExistingOrCamelCase(JsonObject obj, string camelName, string newValue)
+        {
+            foreach (var kv in obj.ToList())
+            {
+                if (string.Equals(kv.Key, camelName, StringComparison.OrdinalIgnoreCase))
+                {
+                    obj[kv.Key] = newValue;
+                    return;
+                }
+            }
+            obj[camelName] = newValue;
+        }
+
+        static bool RewriteDelayBookmarkResumeAtRecursive(JsonNode? node, string newResumeAtValue)
+        {
+            var found = false;
+            if (node is JsonObject obj)
+            {
+                if (TryGetPropertyIgnoreCase(obj, "name", out var nameNode)
+                    && nameNode is JsonValue nv
+                    && nv.TryGetValue<string>(out var nameStr)
+                    && string.Equals(nameStr, "Elsa.Delay", StringComparison.Ordinal))
+                {
+                    if (RewriteResumeAtRecursive(obj, newResumeAtValue))
+                        found = true;
+                }
+                else
+                {
+                    foreach (var kv in obj.ToList())
+                    {
+                        if (RewriteDelayBookmarkResumeAtRecursive(kv.Value, newResumeAtValue))
+                            found = true;
+                    }
+                }
+            }
+            else if (node is JsonArray arr)
+            {
+                foreach (var item in arr)
+                {
+                    if (RewriteDelayBookmarkResumeAtRecursive(item, newResumeAtValue))
+                        found = true;
+                }
+            }
+            return found;
+        }
+
+        static bool RewriteResumeAtRecursive(JsonNode? node, string newResumeAtValue)
+        {
+            var found = false;
+            if (node is JsonObject obj)
+            {
+                foreach (var kv in obj.ToList())
+                {
+                    if (string.Equals(kv.Key, "resumeAt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        obj[kv.Key] = newResumeAtValue;
+                        found = true;
+                    }
+                    else if (RewriteResumeAtRecursive(kv.Value, newResumeAtValue))
+                    {
+                        found = true;
+                    }
+                }
+            }
+            else if (node is JsonArray arr)
+            {
+                foreach (var item in arr)
+                {
+                    if (RewriteResumeAtRecursive(item, newResumeAtValue))
+                        found = true;
+                }
+            }
+            return found;
+        }
+
+        static bool RewriteWaitExpiresAtMsRecursive(JsonNode? node, long value)
+        {
+            var found = false;
+            if (node is JsonObject obj)
+            {
+                foreach (var kv in obj.ToList())
+                {
+                    if (string.Equals(kv.Key, "Tamma:BrainCell:WaitExpiresAtMs", StringComparison.Ordinal))
+                    {
+                        if (kv.Value is JsonObject wrapped)
+                        {
+                            var updatedInner = false;
+                            foreach (var inner in wrapped.ToList())
+                            {
+                                if (string.Equals(inner.Key, "value", StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(inner.Key, "_value", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    wrapped[inner.Key] = value;
+                                    updatedInner = true;
+                                }
+                            }
+                            if (!updatedInner) obj[kv.Key] = value;
+                        }
+                        else if (kv.Value is JsonValue jv && jv.TryGetValue<string>(out _))
+                        {
+                            obj[kv.Key] = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        }
+                        else
+                        {
+                            obj[kv.Key] = value;
+                        }
+                        found = true;
+                    }
+                    else
+                    {
+                        if (RewriteWaitExpiresAtMsRecursive(kv.Value, value))
+                            found = true;
+                    }
+                }
+            }
+            else if (node is JsonArray arr)
+            {
+                foreach (var item in arr)
+                {
+                    if (RewriteWaitExpiresAtMsRecursive(item, value))
+                        found = true;
+                }
+            }
+            return found;
+        }
+    }
+
+    public static async Task ShortenTimedWaitDeadlineAfterClaimAsync(string connStr, string instanceId, long newExpiresAtMs)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        await using var tx = await conn.BeginTransactionAsync().ConfigureAwait(false);
+
+        string data;
+        await using (var sel = new NpgsqlCommand("""
+            SELECT "Data" FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id;
+            """, conn, tx))
+        {
+            sel.Parameters.AddWithValue("id", instanceId);
+            data = (await sel.ExecuteScalarAsync().ConfigureAwait(false) as string)
+                ?? throw new InvalidOperationException($"Instance '{instanceId}' has no Data.");
+        }
+
+        string? delayBmId = null;
+        string? delayPayload = null;
+        await using (var selBm = new NpgsqlCommand("""
+            SELECT "Id", "SerializedPayload" FROM "Elsa"."Bookmarks"
+            WHERE "WorkflowInstanceId" = @id AND "Name" = 'Elsa.Delay'
+            LIMIT 1;
+            """, conn, tx))
+        {
+            selBm.Parameters.AddWithValue("id", instanceId);
+            await using var r = await selBm.ExecuteReaderAsync().ConfigureAwait(false);
+            if (await r.ReadAsync().ConfigureAwait(false))
+            {
+                delayBmId = r.GetString(0);
+                delayPayload = r.IsDBNull(1) ? null : r.GetString(1);
+            }
+        }
+
+        var (updatedData, updatedDelayPayload) = RewriteTimedWaitDeadlineJson(data, delayPayload, newExpiresAtMs);
+
+        await using (var upd = new NpgsqlCommand("""
+            UPDATE "Elsa"."WorkflowInstances"
+            SET "Data" = @data, "DataCompressionAlgorithm" = NULL
+            WHERE "Id" = @id;
+            """, conn, tx))
+        {
+            upd.Parameters.AddWithValue("id", instanceId);
+            upd.Parameters.AddWithValue("data", updatedData);
+            await upd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        }
+
+        if (delayBmId is not null && updatedDelayPayload is not null)
+        {
+            await using var updBm = new NpgsqlCommand("""
+                UPDATE "Elsa"."Bookmarks"
+                SET "SerializedPayload" = @payload
+                WHERE "Id" = @bmId;
+                """, conn, tx);
+            updBm.Parameters.AddWithValue("bmId", delayBmId);
+            updBm.Parameters.AddWithValue("payload", updatedDelayPayload);
+            await updBm.ExecuteNonQueryAsync().ConfigureAwait(false);
+        }
+
+        await tx.CommitAsync().ConfigureAwait(false);
+    }
+
     public static async Task<List<string>> GetBookmarkIdsAsync(string connStr, string instanceId)
     {
         var ids = new List<string>();
@@ -1023,6 +1295,8 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     /// Clones <paramref name="templateInstanceId"/> into <paramref name="count"/> running filler rows
     /// with IDs <c>{idPrefix}000</c> .. <c>{idPrefix}{count-1:D3}</c> belonging to an unrelated tenant
     /// so <c>ReadRunningSnapshotAsync</c> (batch size 200) must read across multiple batches.
+    /// Copies every column (including <c>IncidentCount</c>) from the template row via
+    /// <c>jsonb_populate_record</c>.
     /// </summary>
     public static async Task InsertRunningFillerInstancesAsync(
         string connStr, string templateInstanceId, string idPrefix, int count)
@@ -1030,25 +1304,16 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         await using var conn = new NpgsqlConnection(connStr);
         await conn.OpenAsync().ConfigureAwait(false);
 
-        string defId, defVerId, data;
-        int version;
-        DateTimeOffset createdAt, updatedAt;
+        string data;
         await using (var sel = new NpgsqlCommand("""
-            SELECT "DefinitionId", "DefinitionVersionId", "Version", "CreatedAt", "UpdatedAt", "Data"
+            SELECT "Data"
             FROM "Elsa"."WorkflowInstances"
             WHERE "Id" = @id;
             """, conn))
         {
             sel.Parameters.AddWithValue("id", templateInstanceId);
-            await using var r = await sel.ExecuteReaderAsync().ConfigureAwait(false);
-            if (!await r.ReadAsync().ConfigureAwait(false))
-                throw new InvalidOperationException($"Template instance '{templateInstanceId}' not found.");
-            defId = r.GetString(0);
-            defVerId = r.GetString(1);
-            version = r.GetInt32(2);
-            createdAt = r.GetFieldValue<DateTimeOffset>(3);
-            updatedAt = r.GetFieldValue<DateTimeOffset>(4);
-            data = r.GetString(5);
+            data = (await sel.ExecuteScalarAsync().ConfigureAwait(false) as string)
+                ?? throw new InvalidOperationException($"Template instance '{templateInstanceId}' not found.");
         }
 
         var baseJson = JsonNode.Parse(data)!.AsObject();
@@ -1059,19 +1324,23 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         await using var tx = await conn.BeginTransactionAsync().ConfigureAwait(false);
         await using var ins = new NpgsqlCommand("""
             INSERT INTO "Elsa"."WorkflowInstances"
-                ("Id", "DefinitionId", "DefinitionVersionId", "Version", "Status", "SubStatus",
-                 "CorrelationId", "CreatedAt", "UpdatedAt", "Data", "DataCompressionAlgorithm")
-            VALUES
-                (@id, @defId, @defVerId, @ver, 'Running', 'Suspended',
-                 @corr, @created, @updated, @data, NULL);
+            SELECT * FROM jsonb_populate_record(
+                NULL::"Elsa"."WorkflowInstances",
+                (SELECT to_jsonb(t) || jsonb_build_object(
+                    'Id', @id::text,
+                    'Status', 'Running'::text,
+                    'SubStatus', 'Suspended'::text,
+                    'CorrelationId', @corr::text,
+                    'Data', @data::text,
+                    'DataCompressionAlgorithm', NULL::text)
+                 FROM "Elsa"."WorkflowInstances" AS t
+                 WHERE t."Id" = @templateId
+                 LIMIT 1)
+            );
             """, conn, tx);
+        ins.Parameters.AddWithValue("templateId", templateInstanceId);
         var pId = ins.Parameters.Add("id", NpgsqlTypes.NpgsqlDbType.Text);
-        ins.Parameters.AddWithValue("defId", defId);
-        ins.Parameters.AddWithValue("defVerId", defVerId);
-        ins.Parameters.AddWithValue("ver", version);
         var pCorr = ins.Parameters.Add("corr", NpgsqlTypes.NpgsqlDbType.Text);
-        ins.Parameters.AddWithValue("created", createdAt);
-        ins.Parameters.AddWithValue("updated", updatedAt);
         var pData = ins.Parameters.Add("data", NpgsqlTypes.NpgsqlDbType.Text);
 
         for (var i = 0; i < count; i++)

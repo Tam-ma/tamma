@@ -879,10 +879,22 @@ public class UpgradeGateRealKillTests
             await trap.ReleaseAndDropAsync();
         }
 
-        // Wait until the timed gate's deadline has definitively passed on wall clock before restarting.
-        var targetPastDeadlineMs = wait.ExpiresAtMs + 1500;
+        // Verify the accepted answer became durable well before the 60s deadline, then move the
+        // deadline under deterministic test control to just after acceptedAtMs and let it pass.
+        var (_, claimedBm, hasInput) = await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, atAsk.ElsaInstanceId);
+        claimedBm.Should().Be(atAsk.BookmarkToken);
+        hasInput.Should().BeTrue();
+        var acceptedAtMs = await PostgresKillHarness.GetClaimAcceptedAtMsAsync(db.ConnectionString, atAsk.ElsaInstanceId);
+        acceptedAtMs.Should().NotBeNull("durable claim must record the acceptance timestamp");
+        acceptedAtMs!.Value.Should().BeLessThan(wait.ExpiresAtMs, "the claim must commit well before the timed wait expires");
+
+        var controlledDeadlineMs = acceptedAtMs.Value + 500;
+        await PostgresKillHarness.ShortenTimedWaitDeadlineAfterClaimAsync(
+            db.ConnectionString, atAsk.ElsaInstanceId, controlledDeadlineMs);
+
+        var targetPastDeadlineMs = controlledDeadlineMs + 1000;
         while (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < targetPastDeadlineMs)
-            await Task.Delay(100);
+            await Task.Delay(50);
 
         await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
         await server2.WaitReadyAsync();
@@ -1052,10 +1064,11 @@ public class UpgradeGateRealKillTests
         await PostgresKillHarness.InsertRunningFillerInstancesAsync(
             db.ConnectionString, firstAtPush.ElsaInstanceId, firstAtPush.ElsaInstanceId, 205);
 
-        // Pause serverB's READ ONLY REPEATABLE READ snapshot strictly in batch 2 (on secondAtPush),
-        // AFTER batch 1 has already read firstAtPush; commit BOTH runs on serverA while serverB is paused!
+        // Pause serverB's READ ONLY REPEATABLE READ snapshot on the first row of batch 1 (firstAtPush),
+        // then commit BOTH runs on serverA before releasing so batch 2 starts a fresh SELECT strictly
+        // after both commits and must still observe the exact same snapshot.
         await using (var batchBarrier = await PostgresKillHarness.InstallReadOnlySnapshotRowBarrierAsync(
-            db.ConnectionString, readerRole.RoleName, secondAtPush.ElsaInstanceId))
+            db.ConnectionString, readerRole.RoleName, firstAtPush.ElsaInstanceId))
         {
             var activeAcrossBatchesTask = clientB.ActiveAsync(new InternalCellActiveRequest
             {

@@ -89,6 +89,76 @@ public class RealKillFlowValidationTests
     }
 
     [Test]
+    public void RealCellServerProcess_TryParseBoundPort_reads_ephemeral_port_from_Kestrel_lifetime_line()
+    {
+        RealCellServerProcess.TryParseBoundPort("[09:12:34 INF] Now listening on: http://127.0.0.1:43219", out var p1).Should().BeTrue();
+        p1.Should().Be(43219);
+        RealCellServerProcess.TryParseBoundPort("Now listening on: http://127.0.0.1:5000", out var p2).Should().BeTrue();
+        p2.Should().Be(5000);
+        RealCellServerProcess.TryParseBoundPort("[09:12:34 WRN] unrelated line", out _).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task RewriteTimedWaitDeadlineJson_updates_directive_activity_context_and_delay_bookmark()
+    {
+        await using var sp = await BuildInMemoryCellAsync();
+        var client = new InProcessBridgeClient(sp);
+        var caller = new InternalCaller
+        {
+            TenantId = "7d1f6a52-3a51-4a5e-9a52-0b8d1d1a7c01",
+            SeatId = "seat-local-timed",
+            SeatTier = SeatTier.Pro,
+            Pool = CellPool.Desktop,
+        };
+        var runId = $"local-timed-{Guid.NewGuid():N}";
+        var atFirst = await MustOk(client.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId,
+            Caller = caller,
+            WorkflowId = PostgresKillHarness.CatalogTimedGateFlowId,
+            Issue = new IssueContext { Title = "Timed gate rewrite check", Summary = string.Empty, Labels = new(), Language = "csharp" },
+            ProtocolVersion = "v3",
+            RunContext = new RunContext { DeviceId = "dev-rk-1", ThreadId = "t-local-timed", ProjectId = "proj-rk-1", Origin = RunOrigin.Chat },
+            Capabilities = new() { BrainCellCapabilities.FullV3 },
+        }));
+        var atAsk = await MustOk(client.NextStepAsync(NextReq(caller, runId, atFirst, "first",
+            new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer })));
+        var wait = atAsk.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+        using var scope = sp.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceStore>();
+        var serializer = scope.ServiceProvider.GetRequiredService<Elsa.Workflows.IWorkflowStateSerializer>();
+        var payloadSerializer = scope.ServiceProvider.GetRequiredService<Elsa.Workflows.IPayloadSerializer>();
+        var bmStore = scope.ServiceProvider.GetRequiredService<Elsa.Workflows.Runtime.IBookmarkStore>();
+
+        var inst = (await store.FindManyAsync(new Elsa.Workflows.Management.Filters.WorkflowInstanceFilter { Id = atAsk.ElsaInstanceId })).Single();
+        var stateJson = serializer.Serialize(inst.WorkflowState);
+        var delayBm = (await bmStore.FindManyAsync(new Elsa.Workflows.Runtime.Filters.BookmarkFilter
+        {
+            WorkflowInstanceId = atAsk.ElsaInstanceId,
+            Name = "Elsa.Delay",
+        })).Single();
+        var delayJson = payloadSerializer.Serialize(delayBm.Payload!);
+
+        var newDeadlineMs = wait.ExpiresAtMs - 55_000;
+        var (updatedStateJson, updatedDelayJson) = PostgresKillHarness.RewriteTimedWaitDeadlineJson(stateJson, delayJson, newDeadlineMs);
+
+        var roundTripped = serializer.Deserialize(updatedStateJson);
+        DesktopStepMailbox.Read(roundTripped.Properties[DesktopStepMailbox.DirectiveProperty])!.ExpiresAtMs.Should().Be(newDeadlineMs);
+        roundTripped.ActivityExecutionContexts
+            .SelectMany(c => c.Properties)
+            .Where(kv => kv.Key == "Tamma:BrainCell:WaitExpiresAtMs")
+            .Select(kv => Convert.ToInt64(kv.Value))
+            .Should().ContainSingle().Which.Should().Be(newDeadlineMs);
+        roundTripped.Bookmarks
+            .Where(b => b.Name == "Elsa.Delay")
+            .Select(b => ((Elsa.Scheduling.Bookmarks.DelayPayload)b.Payload!).ResumeAt.ToUnixTimeMilliseconds())
+            .Should().ContainSingle().Which.Should().Be(newDeadlineMs);
+        payloadSerializer.Deserialize<Elsa.Scheduling.Bookmarks.DelayPayload>(updatedDelayJson!).ResumeAt.ToUnixTimeMilliseconds()
+            .Should().Be(newDeadlineMs);
+    }
+
+    [Test]
     public async Task Kept_fanout_flow_completes_in_memory_with_exact_zero_based_target_index_pairs()
     {
         await using var sp = await BuildInMemoryCellAsync();

@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
@@ -76,13 +75,21 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         @"^\[(?:\d{2}:\d{2}:\d{2})\s+(?:WRN|ERR|FTL)\]|^\s*(?:warn|fail|crit|error|Unhandled exception)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex ListeningPortPattern = new(
+        @"Now listening on:\s*http://127\.0\.0\.1:(?<port>\d+)\b",
+        RegexOptions.Compiled);
+
     private readonly Process _process;
     private readonly string _workDir;
     private readonly List<string> _sanitizedLogs = new();
     private readonly object _logLock = new();
+    private readonly TaskCompletionSource<int> _boundPortTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _port;
     private bool _disposed;
 
-    public int Port { get; }
+    public int Port => Volatile.Read(ref _port) is > 0 and var p
+        ? p
+        : throw new InvalidOperationException("Cell server has not reported its bound port yet; call WaitReadyAsync or WaitBasicHealthAsync first.");
     public string BaseUrl => $"http://127.0.0.1:{Port}";
     public string CellId { get; }
     public string ApplicationName { get; }
@@ -92,11 +99,10 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
     public int Pid => _process.Id;
     public bool HasExited => _process.HasExited;
 
-    private RealCellServerProcess(Process process, string workDir, int port, string cellId, string applicationName, CellPool pool, byte[] cellKey)
+    private RealCellServerProcess(Process process, string workDir, string cellId, string applicationName, CellPool pool, byte[] cellKey)
     {
         _process = process;
         _workDir = workDir;
-        Port = port;
         CellId = cellId;
         ApplicationName = applicationName;
         Pool = pool;
@@ -145,7 +151,6 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         bool enableFullV3 = true)
     {
         var serverDll = ResolveServerDllPath();
-        var port = AllocateFreeLoopbackPort();
         var workDir = Path.Combine(Path.GetTempPath(), $"tamma-cell-proc-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workDir);
 
@@ -161,6 +166,7 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
             UseShellExecute = false,
         };
         psi.ArgumentList.Add(serverDll);
+        psi.ArgumentList.Add("--Serilog:MinimumLevel:Override:Microsoft.Hosting.Lifetime=Information");
 
         var safeId = Regex.Replace(cellId, "[^A-Za-z0-9_-]", "");
         if (safeId.Length > 24) safeId = safeId[..24];
@@ -170,12 +176,12 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
             ApplicationName = appName,
         };
 
-        var url = $"http://127.0.0.1:{port}";
-        psi.Environment["ASPNETCORE_URLS"] = url;
+        // Bind ephemeral port 0 so the OS assigns an unused loopback port directly with no TOCTOU window.
+        psi.Environment["ASPNETCORE_URLS"] = "http://127.0.0.1:0";
         psi.Environment["ASPNETCORE_ENVIRONMENT"] = "Production";
         psi.Environment["ConnectionStrings__DefaultConnection"] = connBuilder.ConnectionString;
         psi.Environment["OpenSearch__Enabled"] = "false";
-        psi.Environment["Elsa__Server__BaseUrl"] = url;
+        psi.Environment["Elsa__Server__BaseUrl"] = "http://127.0.0.1";
         psi.Environment["Elsa__Identity__SigningKey"] = signingKey;
         psi.Environment["Elsa__Identity__AdminPassword"] = adminPass;
         psi.Environment["Elsa__Identity__AdminApiKey"] = adminApiKey;
@@ -187,14 +193,15 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         psi.Environment["TAMMA_BRAIN_CELL_RESUME_UNCLAIMED"] = resumeUnclaimed ? "true" : "false";
         psi.Environment["TAMMA_BRAIN_PACK_VERSION"] = "tamma-elsa@real-kill";
         psi.Environment["TAMMA_LOCK_QUERY_COMMENTS"] = "true";
-        // Warning and above only; never prints request/run bodies.
+        // Warning and above only (plus Kestrel lifetime banner to learn the bound port); never prints request/run bodies.
         psi.Environment["Serilog__MinimumLevel__Default"] = "Warning";
         psi.Environment["Serilog__MinimumLevel__Override__Microsoft"] = "Warning";
+        psi.Environment["Serilog__MinimumLevel__Override__Microsoft.Hosting.Lifetime"] = "Information";
         psi.Environment["Serilog__MinimumLevel__Override__Elsa"] = "Warning";
         psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
 
         var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch Tamma.ElsaServer process.");
-        var instance = new RealCellServerProcess(process, workDir, port, cellId, appName, pool, cellKey);
+        var instance = new RealCellServerProcess(process, workDir, cellId, appName, pool, cellKey);
 
         process.OutputDataReceived += (_, e) => instance.CaptureLine(e.Data, fromStderr: false);
         process.ErrorDataReceived += (_, e) => instance.CaptureLine(e.Data, fromStderr: true);
@@ -204,9 +211,24 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         return instance;
     }
 
+    internal static bool TryParseBoundPort(string line, out int port)
+    {
+        var match = ListeningPortPattern.Match(line);
+        if (match.Success && int.TryParse(match.Groups["port"].Value, out port) && port is > 0 and <= 65535)
+            return true;
+        port = 0;
+        return false;
+    }
+
     private void CaptureLine(string? data, bool fromStderr)
     {
         if (string.IsNullOrWhiteSpace(data)) return;
+        if (!fromStderr && TryParseBoundPort(data, out var parsedPort))
+        {
+            Interlocked.CompareExchange(ref _port, parsedPort, 0);
+            _boundPortTcs.TrySetResult(parsedPort);
+            return;
+        }
         if (!fromStderr && !WarningOrAbovePattern.IsMatch(data)) return;
         var safe = FormatAllowedFields(data, fromStderr);
         if (safe is null) return;
@@ -228,8 +250,24 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
 
     private async Task WaitForEndpointAsync(string path, TimeSpan timeout)
     {
-        using var http = new HttpClient { BaseAddress = new Uri(BaseUrl), Timeout = TimeSpan.FromSeconds(2) };
         var deadline = DateTimeOffset.UtcNow + timeout;
+        while (Volatile.Read(ref _port) == 0)
+        {
+            if (_process.HasExited)
+                throw new InvalidOperationException(
+                    $"Cell server exited early with code {_process.ExitCode} before reporting its bound port. Diagnostics: {GetSafeDiagnostics()}");
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+                throw new TimeoutException(
+                    $"Cell server did not report its bound port within {timeout.TotalSeconds:F0}s. Diagnostics: {GetSafeDiagnostics()}");
+
+            var waitStep = remaining < TimeSpan.FromMilliseconds(100) ? remaining : TimeSpan.FromMilliseconds(100);
+            var completed = await Task.WhenAny(_boundPortTcs.Task, Task.Delay(waitStep)).ConfigureAwait(false);
+            if (completed == _boundPortTcs.Task)
+                break;
+        }
+
+        using var http = new HttpClient { BaseAddress = new Uri(BaseUrl), Timeout = TimeSpan.FromSeconds(2) };
         int? lastStatus = null;
 
         while (DateTimeOffset.UtcNow < deadline)
@@ -322,13 +360,6 @@ internal sealed class RealCellServerProcess : IAsyncDisposable
         if (status is not null) parts.Add($"status={status}");
         if (code is not null) parts.Add($"code={code}");
         return string.Join(' ', parts);
-    }
-
-    private static int AllocateFreeLoopbackPort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     public async ValueTask DisposeAsync()
