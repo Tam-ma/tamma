@@ -490,7 +490,7 @@ public class BrainCellPostgresTests
 
                 var loaded = (await instStore.FindAsync(new WorkflowInstanceFilter { Id = start.ElsaInstanceId }))!;
                 loaded.WorkflowState.Properties["Tamma:StaleWrite"] = "bad";
-                await FluentActions.Awaiting(() => instStore.SaveAsync(loaded, CancellationToken.None))
+                await FluentActions.Awaiting(() => instStore.SaveAsync(loaded, CancellationToken.None).AsTask())
                     .Should().ThrowAsync<RunClaimLostException>();
 
                 await FluentActions.Awaiting(() => bmStore.SaveAsync(new StoredBookmark
@@ -500,10 +500,10 @@ public class BrainCellPostgresTests
                     WorkflowInstanceId = start.ElsaInstanceId,
                     Hash = "stale",
                     CreatedAt = DateTimeOffset.UtcNow,
-                }, CancellationToken.None)).Should().ThrowAsync<RunClaimLostException>();
+                }, CancellationToken.None).AsTask()).Should().ThrowAsync<RunClaimLostException>();
 
                 await FluentActions.Awaiting(() => bmStore.DeleteAsync(
-                    new BookmarkFilter { WorkflowInstanceId = start.ElsaInstanceId }, CancellationToken.None))
+                    new BookmarkFilter { WorkflowInstanceId = start.ElsaInstanceId }, CancellationToken.None).AsTask())
                     .Should().ThrowAsync<RunClaimLostException>();
 
                 await FluentActions.Awaiting(() => instStore.SaveAsync(new WorkflowInstance
@@ -516,7 +516,7 @@ public class BrainCellPostgresTests
                     SubStatus = WorkflowSubStatus.Suspended,
                     CreatedAt = DateTimeOffset.UtcNow,
                     UpdatedAt = DateTimeOffset.UtcNow,
-                }, CancellationToken.None)).Should().ThrowAsync<RunClaimLostException>();
+                }, CancellationToken.None).AsTask()).Should().ThrowAsync<RunClaimLostException>();
 
                 (await EventPersistenceMiddleware.FlushFence.Value!(CancellationToken.None)).Should().BeFalse();
             }
@@ -668,7 +668,7 @@ public class BrainCellPostgresTests
             {
                 using var scope = sp.CreateScope();
                 var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-                await FluentActions.Awaiting(() => instStore.SaveAsync(snapshot, CancellationToken.None))
+                await FluentActions.Awaiting(() => instStore.SaveAsync(snapshot, CancellationToken.None).AsTask())
                     .Should().ThrowAsync<RunClaimLostException>();
             }
 
