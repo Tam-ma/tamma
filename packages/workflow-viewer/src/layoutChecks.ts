@@ -12,6 +12,8 @@ export interface LayoutReport {
   labelLines: string[];
   /** Boxes over each other. */
   boxHits: string[];
+  /** Boxes, lines and labels that lie outside the map, so that parts could not be reached. */
+  outside: string[];
   /** Points where two lines cross. */
   crossings: number;
   /** Lines in other directions than down, up, left, right. */
@@ -19,6 +21,8 @@ export interface LayoutReport {
 }
 
 const MAX_OVERLAP = 4;
+/** Closer than this, two lines look like one: a line is up to 2 px wide. */
+const MIN_GAP = 3;
 const EPS = 0.6;
 
 interface Segment {
@@ -56,9 +60,9 @@ function enters(s: Segment, box: RoutedBox): boolean {
   return t1 - t0 > 1e-6;
 }
 
-export function checkLayout(layout: Pick<RoutedLayout, 'nodes' | 'edges'>): LayoutReport {
+export function checkLayout(layout: Pick<RoutedLayout, 'nodes' | 'edges'> & Partial<RoutedLayout>): LayoutReport {
   const { nodes, edges } = layout;
-  const report: LayoutReport = { throughBox: [], onTop: [], labelHits: [], labelLines: [], boxHits: [], crossings: 0, slanted: 0 };
+  const report: LayoutReport = { throughBox: [], onTop: [], labelHits: [], labelLines: [], boxHits: [], outside: [], crossings: 0, slanted: 0 };
   const segments: Segment[] = edges.flatMap((e, edge) => e.points.slice(1).map((b, i) => ({ edge, a: e.points[i]!, b })));
   const name = (i: number): string => `${edges[i]!.from} -> ${edges[i]!.to}`;
 
@@ -78,9 +82,9 @@ export function checkLayout(layout: Pick<RoutedLayout, 'nodes' | 'edges'>): Layo
       const [sv, tv] = [p.width < EPS, q.width < EPS];
       const [sh, th] = [p.height < EPS, q.height < EPS];
       const key = `${name(s.edge)} | ${name(t.edge)}`;
-      if (sv && tv && Math.abs(p.x - q.x) < 1.5) {
+      if (sv && tv && Math.abs(p.x - q.x) < MIN_GAP) {
         shared.set(key, (shared.get(key) ?? 0) + Math.max(0, Math.min(p.y + p.height, q.y + q.height) - Math.max(p.y, q.y)));
-      } else if (sh && th && Math.abs(p.y - q.y) < 1.5) {
+      } else if (sh && th && Math.abs(p.y - q.y) < MIN_GAP) {
         shared.set(key, (shared.get(key) ?? 0) + Math.max(0, Math.min(p.x + p.width, q.x + q.width) - Math.max(p.x, q.x)));
       } else if ((sv && th) || (sh && tv)) {
         const [v, h] = sv ? [p, q] : [q, p];
@@ -100,5 +104,12 @@ export function checkLayout(layout: Pick<RoutedLayout, 'nodes' | 'edges'>): Layo
   nodes.forEach((n, i) => {
     for (const m of nodes.slice(i + 1)) if (hits(n, m)) report.boxHits.push(`${n.id} | ${m.id}`);
   });
+  const { width = Infinity, height = Infinity } = layout;
+  const out = (b: RoutedBox): boolean => layout.width !== undefined && (b.x < -EPS || b.y < -EPS || b.x + b.width > width + EPS || b.y + b.height > height + EPS);
+  report.outside = [
+    ...nodes.filter(out).map((n) => `box ${n.id}`),
+    ...edges.flatMap((e, i) => (e.points.some((p) => out({ ...p, width: 0, height: 0 })) ? [`line ${name(i)}`] : [])),
+    ...labels.filter((l) => out(l.box)).map((l) => `label ${name(l.edge)}`),
+  ];
   return report;
 }

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { describe, expect, it } from 'vitest';
 import { checkLayout } from './layoutChecks';
-import { hasFailureRoutes, layoutKey, layoutWorkflow, readingOrder, roundedPath, textWidth, wrapText, type LayoutEngine } from './routedLayout';
+import { entryStep, hasFailureRoutes, layoutKey, layoutWorkflow, readingOrder, roundedPath, shiftAt, shownRoutes, textWidth, wrapText, type LayoutEngine, type RoutedLayout } from './routedLayout';
 import type { WorkflowDataset, WorkflowEdge, WorkflowMetadata, WorkflowNode } from './types';
 
 const engine = new ELK() as unknown as LayoutEngine;
@@ -57,9 +57,24 @@ const loops = flow(
   { stages: [{ id: 'a', name: 'Read' }, { id: 'b', name: 'Press', groups: [{ id: 'torn', name: 'If a leaf is torn' }] }, { id: 'c', name: 'Label' }] },
 );
 
+/** What a map must show, worked out from the flow alone: its steps, and each single route once, as a line or as text. */
+function wanted(wf: WorkflowMetadata, failureRoutes: boolean): { steps: string[]; lines: number[]; texts: number[] } {
+  const recovery = new Set(wf.nodes.filter((n) => n.recovery === true).map((n) => n.id));
+  const known = new Set(wf.nodes.map((n) => n.id));
+  const special = (e: WorkflowEdge): boolean => e.kind === 'stop' || recovery.has(e.from) || recovery.has(e.to);
+  const places = (keep: (e: WorkflowEdge) => boolean): number[] => wf.edges.flatMap((e, i) => (known.has(e.from) && known.has(e.to) && keep(e) ? [i] : []));
+  return {
+    steps: wf.nodes.map((n) => n.id).filter((id) => failureRoutes || !recovery.has(id)).sort(),
+    lines: places((e) => !special(e)),
+    texts: failureRoutes ? places(special) : [],
+  };
+}
+
+/** Room for a name in its box: the box without its padding and icon (styles.css). */
+const ROOM = { normal: 48, compact: 16 };
+
 /** Everything the map must never do, and every route it must show. */
-async function faults(wf: WorkflowMetadata, options: { failureRoutes?: boolean; compact?: boolean }): Promise<string[]> {
-  const layout = await layoutWorkflow(wf, engine, options);
+function faultsOf(wf: WorkflowMetadata, options: { failureRoutes?: boolean; compact?: boolean }, layout: RoutedLayout): string[] {
   const report = checkLayout(layout);
   const found = [
     ...report.throughBox.map((x) => `line through a box: ${x}`),
@@ -67,21 +82,30 @@ async function faults(wf: WorkflowMetadata, options: { failureRoutes?: boolean; 
     ...report.labelHits.map((x) => `label over something: ${x}`),
     ...report.labelLines.map((x) => `line over a label: ${x}`),
     ...report.boxHits.map((x) => `box over a box: ${x}`),
+    ...report.outside.map((x) => `outside the map: ${x}`),
   ];
   if (report.slanted > 0) found.push(`${report.slanted} slanted lines`);
-  const drawn = new Set([...layout.edges.map((e) => `${e.from}>${e.to}`), ...layout.nodes.flatMap((n) => n.markers.map((m) => `${m.from}>${m.to}`))]);
-  const shown = new Set(layout.nodes.map((n) => n.id));
-  for (const e of wf.edges) {
-    const hidden = options.failureRoutes !== true && (e.kind === 'stop' || !shown.has(e.from) || !shown.has(e.to));
-    if (!hidden && wf.nodes.some((n) => n.id === e.from) && wf.nodes.some((n) => n.id === e.to) && !drawn.has(`${e.from}>${e.to}`)) found.push(`missing route: ${e.from} -> ${e.to}`);
+  const want = wanted(wf, options.failureRoutes === true);
+  const same = (what: string, a: readonly unknown[], b: readonly unknown[]): void => {
+    if (JSON.stringify(a) !== JSON.stringify(b)) found.push(`${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
+  };
+  const sorted = (n: number[]): number[] => [...n].sort((a, b) => a - b);
+  same('steps', layout.nodes.map((n) => n.id).sort(), want.steps);
+  same('routes as lines', sorted(layout.edges.flatMap((e) => e.edges)), want.lines);
+  same('routes as text', sorted(layout.nodes.flatMap((n) => n.markers.flatMap((m) => m.edges))), want.texts);
+  for (const e of [...layout.edges, ...layout.nodes.flatMap((n) => n.markers)]) {
+    if (e.edges.some((i) => wf.edges[i]!.from !== e.from || wf.edges[i]!.to !== e.to)) found.push(`route between the wrong steps: ${e.from} -> ${e.to}`);
   }
   for (const e of layout.edges) {
-    const [a, b] = [layout.nodes.find((n) => n.id === e.from)!, layout.nodes.find((n) => n.id === e.to)!];
-    const touches = (p: { x: number; y: number }, n: typeof a): boolean =>
-      p.x >= n.x - 1 && p.x <= n.x + n.width + 1 && p.y >= n.y - 1 && p.y <= n.y + n.height + 1;
-    if (!touches(e.points[0]!, a) || !touches(e.points[e.points.length - 1]!, b)) found.push(`line does not reach its steps: ${e.from} -> ${e.to}`);
+    if (e.label !== undefined && e.label !== '' && e.labelBox === undefined) found.push(`no label: ${e.from} -> ${e.to}`);
+    const [a, b] = [layout.nodes.find((n) => n.id === e.from), layout.nodes.find((n) => n.id === e.to)];
+    const [first, last] = [e.points[0], e.points[e.points.length - 1]];
+    const at = (p: typeof first, n: typeof a): boolean =>
+      p !== undefined && n !== undefined && p.x >= n.x - 1 && p.x <= n.x + n.width + 1 && p.y >= n.y - 1 && p.y <= n.y + n.height + 1;
+    if (!at(first, a) || !at(last, b)) found.push(`line does not reach its steps: ${e.from} -> ${e.to}`);
   }
-  for (const n of layout.nodes) for (const l of n.lines) if (textWidth(l, options.compact === true ? 12 : 13) > n.width) found.push(`name wider than its box: ${n.id}`);
+  const [font, room] = options.compact === true ? [12, ROOM.compact] : [13, ROOM.normal];
+  for (const n of layout.nodes) for (const l of n.lines) if (textWidth(l, font) > n.width - room) found.push(`name wider than its box: ${n.id}`);
   return found.map((f) => `${wf.id}: ${f}`);
 }
 
@@ -90,7 +114,7 @@ async function faultsOfAll(workflows: WorkflowMetadata[]): Promise<string[]> {
   for (const wf of workflows) {
     if (wf.nodes.length === 0) continue;
     for (const failureRoutes of hasFailureRoutes(wf) ? [false, true] : [false]) {
-      for (const compact of [false, true]) found.push(...(await faults(wf, { failureRoutes, compact })));
+      for (const compact of [false, true]) found.push(...faultsOf(wf, { failureRoutes, compact }, await layoutWorkflow(wf, engine, { failureRoutes, compact })));
     }
   }
   return found;
@@ -124,7 +148,52 @@ describe('checkLayout finds what makes a map unreadable', () => {
   });
 });
 
+describe('the checks for a whole map find', () => {
+  it.each<[string, (l: RoutedLayout) => void]>([
+    ['routes as lines', (l) => void l.edges.pop()],
+    ['routes as lines', (l) => void l.edges[0]!.edges.push(l.edges[0]!.edges[0]!)],
+    ['steps', (l) => void l.nodes.pop()],
+    ['routes as text', (l) => void l.nodes.find((n) => n.markers.length > 0)!.markers.pop()],
+    ['outside the map', (l) => void (l.width -= 60)],
+    ['no label', (l) => void delete l.edges[0]!.labelBox],
+    ['line does not reach its steps', (l) => void l.edges[0]!.points.pop()],
+    ['name wider than its box', (l) => void (l.nodes[0]!.lines[0] += ' and much more than that')],
+  ])('%s', async (what, spoil) => {
+    const layout = await layoutWorkflow(loops, engine, { failureRoutes: true });
+    expect(faultsOf(loops, { failureRoutes: true }, layout)).toEqual([]);
+    spoil(layout);
+    expect(faultsOf(loops, { failureRoutes: true }, layout).join('\n')).toContain(what);
+  });
+});
+
 describe('layoutWorkflow', () => {
+  it('keeps a stop apart from a normal route between the same two steps', async () => {
+    const both = flow('both', [step('a'), step('b')], [['a', 'b', 'done'], ['a', 'b', 'cancel', 'stop'], ['a', 'b', 'also done']]);
+    expect(shownRoutes(both, false).map((r) => [r.marker, r.label, r.edges])).toEqual([[false, 'done, also done', [0, 2]]]);
+    expect(shownRoutes(both, true).map((r) => [r.marker, r.label, r.edges])).toEqual([[false, 'done, also done', [0, 2]], [true, 'cancel', [1]]]);
+    expect(await faultsOfAll([both])).toEqual([]);
+  });
+
+  it('draws steps that all lead to each other, and long labels, inside the map', async () => {
+    const ids = ['a', 'b', 'c', 'd', 'e'];
+    const all = ids.flatMap((a) => ids.map((b): [string, string, string] => [a, b, `from ${a} on to ${b}`]));
+    expect(await faultsOfAll([flow('all', ids.map((i) => step(i)), all), flow('four', ids.slice(0, 4).map((i) => step(i)), all.filter(([a, b]) => a !== 'e' && b !== 'e' && a !== b)), flow('itself', [step('a')], [['a', 'a', 'once more from the start']])])).toEqual([]);
+  });
+
+  it('begins at the start step, or where most of the flow can be reached', async () => {
+    const lost = flow('lost', [step('alone'), step('x'), step('y'), step('first'), step('second'), step('third')], [['x', 'y'], ['first', 'second'], ['second', 'third'], ['third', 'second'], ['second', 'y']]);
+    const layout = await layoutWorkflow(lost, engine);
+    expect(entryStep(lost, layout)?.id).toBe('first');
+    lost.nodes[1]!.isStart = true;
+    expect(entryStep(lost, layout)?.id).toBe('x');
+  });
+
+  it('knows how far a step moved when failure routes appear', async () => {
+    const [before, after] = [await layoutWorkflow(loops, engine), await layoutWorkflow(loops, engine, { failureRoutes: true })];
+    const [a, b] = [before, after].map((l) => l.nodes.find((n) => n.id === 'end')!);
+    expect(shiftAt({ x: a!.x + a!.width / 2, y: a!.y + a!.height / 2 }, before, after)).toEqual({ x: b!.x - a!.x, y: b!.y - a!.y });
+  });
+
   it('draws loops without faults, with failure routes hidden and shown', async () => {
     expect(await faultsOfAll([loops])).toEqual([]);
   });
@@ -161,6 +230,11 @@ describe('layoutWorkflow', () => {
     other.edges[0]!.label = 'fine';
     expect(layoutKey(other)).not.toBe(layoutKey(loops));
     expect(layoutKey(structuredClone(loops))).toBe(layoutKey(loops));
+    const [turned, moved] = [structuredClone(loops), structuredClone(loops)];
+    delete turned.nodes[0]!.isStart;
+    turned.nodes[1]!.isStart = true;
+    moved.stages!.reverse();
+    expect(new Set([loops, turned, moved].map(layoutKey)).size).toBe(3);
   });
 });
 

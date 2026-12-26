@@ -19,7 +19,8 @@ const cache = new WeakMap<WorkflowMetadata, Map<string, RoutedLayout>>();
 /** Stored positions at once, otherwise computed off the page's main thread. */
 export function useRoutedLayout(workflow: WorkflowMetadata | undefined, { failureRoutes = false, compact = false }: RoutedLayoutOptions): RoutedLayoutState {
   const name = layoutName({ failureRoutes, compact });
-  const ready = stored(workflow, { failureRoutes, compact }) ?? (workflow && cache.get(workflow)?.get(name));
+  const known = workflow && cache.get(workflow)?.get(name);
+  const ready = stored(workflow, { failureRoutes, compact }) ?? (known !== undefined && known.key === layoutKey(workflow!) ? known : undefined);
   const [computed, setComputed] = useState<{ id: string; layout?: RoutedLayout; failed: boolean }>();
 
   useEffect(() => {
@@ -29,8 +30,8 @@ export function useRoutedLayout(workflow: WorkflowMetadata | undefined, { failur
       .then((engine) => layoutWorkflow(workflow, engine, { failureRoutes, compact }))
       .then(
         (layout) => {
-          const known = cache.get(workflow) ?? new Map<string, RoutedLayout>();
-          cache.set(workflow, known.set(name, layout));
+          const all = cache.get(workflow) ?? new Map<string, RoutedLayout>();
+          cache.set(workflow, all.set(name, layout));
           if (current) setComputed({ id: workflow.id, layout, failed: false });
         },
         () => {

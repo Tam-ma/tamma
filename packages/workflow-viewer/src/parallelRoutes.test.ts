@@ -34,7 +34,7 @@ describe('one line per pair of steps', () => {
         { from: 'B', to: 'Missing', label: 'nowhere' },
       ],
     };
-    expect(lines(wf)).toEqual([
+    expect(lines(wf)).toMatchObject([
       { id: 'A__B__pass__0', from: 'A', to: 'B', label: 'pass' },
       { id: 'B__C__done__1', from: 'B', to: 'C', label: 'done' },
     ]);

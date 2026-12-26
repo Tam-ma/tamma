@@ -699,3 +699,54 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
   });
 });
 import * as React from 'react';
+
+describe('Steps and routes in both viewers', () => {
+  it('WorkflowViewer: a step opens with Enter and Space, and closing the panel returns the focus to it', async () => {
+    const user = userEvent.setup();
+    const onStepChange = vi.fn();
+    const view = (stepId?: string) => <WorkflowViewer metadata={[makeTestWorkflow()]} {...(stepId !== undefined ? { stepId } : {})} onStepChange={onStepChange} />;
+    const { rerender } = render(view());
+    const button = await screen.findByRole('button', { name: 'Alpha (Activity)' });
+    for (const key of ['{Enter}', ' ']) {
+      button.focus();
+      await user.keyboard(key);
+      expect(onStepChange).toHaveBeenLastCalledWith('Alpha');
+      rerender(view('Alpha'));
+      expect(document.activeElement).not.toBe(button);
+      expect(document.activeElement).not.toBe(document.body);
+      rerender(view());
+      expect(document.activeElement).toBe(button);
+    }
+  });
+
+  it.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]] as const)('%s: a stop between the same steps as a route has details of its own, only when shown', async (_, Viewer) => {
+    const user = userEvent.setup();
+    const wf = makeTestWorkflow({
+      edges: [
+        { from: 'Alpha', to: 'Beta', label: 'Proceed' },
+        { from: 'Alpha', to: 'Beta', label: 'Cancelled', kind: 'stop' },
+        { from: 'Beta', to: 'Gamma', label: 'Done' },
+      ],
+    });
+    render(<Viewer metadata={[wf]} />);
+    const open = async (name: string): Promise<string> => {
+      const el = await screen.findByRole('button', { name });
+      (el as unknown as HTMLElement).focus();
+      await user.keyboard('{Enter}');
+      const text = screen.getByRole('dialog').textContent ?? '';
+      await user.keyboard('{Escape}');
+      expect(document.activeElement).toBe(el);
+      return text;
+    };
+    const line = await open('Route from Alpha to Beta: Proceed');
+    expect(line).toContain('Proceed');
+    expect(line).not.toContain('Cancelled');
+    expect(screen.queryByRole('button', { name: /Cancelled/ })).toBeNull();
+
+    await user.click(screen.getByRole('checkbox', { name: 'Show failure and stop routes' }));
+    const text = await open('Route from Alpha to Beta: Cancelled');
+    expect(text).toContain('Cancelled');
+    expect(text).not.toContain('Proceed');
+    expect(await open('Route from Alpha to Beta: Proceed')).not.toContain('Cancelled');
+  });
+});

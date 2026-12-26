@@ -1,9 +1,10 @@
+import { routeKey, type RouteRef } from './highlight';
 import type { RoutedNode } from './routedLayout';
 
 export interface RouteMarkersProps {
   box: RoutedNode;
   names: ReadonlyMap<string, string>;
-  onOpen: (from: string, to: string, trigger: Element) => void;
+  onOpen: (route: RouteRef, trigger: Element) => void;
 }
 
 /** Routes shown as text in the box, because a line for each would cover the whole map. */
@@ -16,13 +17,13 @@ export function RouteMarkers({ box, names, onOpen }: RouteMarkersProps) {
           key={`${m.from}\u0000${m.to}`}
           type="button"
           className="twv-marker nodrag nopan"
-          data-route={`${m.from}\u0000${m.to}`}
+          data-route={routeKey({ ...m, marker: true })}
           aria-haspopup="dialog"
-          aria-label={`Route from ${names.get(m.from) ?? m.from} to ${names.get(m.to) ?? m.to}`}
+          aria-label={`Route from ${names.get(m.from) ?? m.from} to ${names.get(m.to) ?? m.to}${m.label !== undefined ? `: ${m.label}` : ''}`}
           title={m.text}
           onClick={(e) => {
             e.stopPropagation();
-            onOpen(m.from, m.to, e.currentTarget);
+            onOpen({ from: m.from, to: m.to, marker: true }, e.currentTarget);
           }}
           onKeyDown={(e) => {
             // The box around it opens its own details on the same keys.

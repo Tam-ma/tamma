@@ -1,10 +1,11 @@
 import { EdgeLabelRenderer, type Edge, type EdgeProps } from '@xyflow/react';
+import { routeKey, type RouteRef } from './highlight';
 import { roundedPath, type RoutedEdge, type RoutedPoint } from './routedLayout';
 
 export interface RoutedEdgeData extends Record<string, unknown> {
   route: RoutedEdge;
   hot?: boolean;
-  onOpenRoute: (from: string, to: string, trigger: Element | null) => void;
+  onOpenRoute: (route: RouteRef, trigger: Element | null) => void;
 }
 
 export type RoutedFlowEdge = Edge<RoutedEdgeData, 'routed'>;
@@ -36,7 +37,7 @@ export function RoutedEdgeView({ data }: EdgeProps<RoutedFlowEdge>) {
         <EdgeLabelRenderer>
           <div
             className="twv-line-label nodrag nopan"
-            data-route={`${route.from}\u0000${route.to}`}
+            data-route={routeKey(route)}
             {...state}
             aria-hidden="true"
             title={route.label}
@@ -45,7 +46,7 @@ export function RoutedEdgeView({ data }: EdgeProps<RoutedFlowEdge>) {
               width: route.labelBox.width,
               height: route.labelBox.height,
             }}
-            onClick={() => data.onOpenRoute(route.from, route.to, null)}
+            onClick={() => data.onOpenRoute({ from: route.from, to: route.to }, null)}
           >
             <span dir="auto">{route.labelText}</span>
           </div>

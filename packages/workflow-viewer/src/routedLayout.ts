@@ -28,6 +28,10 @@ export interface RouteMarker {
   from: string;
   to: string;
   text: string;
+  /** What leads to it, without the name of the step. */
+  label?: string;
+  /** Places in `workflow.edges` of the routes it stands for. */
+  edges: number[];
 }
 
 export interface RoutedNode extends RoutedBox {
@@ -48,6 +52,8 @@ export interface RoutedEdge {
   labelText?: string;
   labelBox?: RoutedBox;
   routes?: GroupedRoute[];
+  /** Places in `workflow.edges` of the routes it stands for. */
+  edges: number[];
   /** True when the line goes back to an earlier step. */
   back: boolean;
   /** True for the normal way through the flow. */
@@ -123,9 +129,11 @@ export function textWidth(text: string, fontSize: number): number {
   for (const ch of text) {
     if ('iljI.,:;|!\'` '.includes(ch)) units += 0.32;
     else if ('ftr()[]{}-/"'.includes(ch)) units += 0.42;
-    else if ('mwMW@%'.includes(ch)) units += 0.92;
-    else if (ch >= 'A' && ch <= 'Z') units += 0.7;
-    else if (ch.charCodeAt(0) > 0x2e80) units += 1.05;
+    else if ('mwMW@%&'.includes(ch)) units += 0.92;
+    else if ('+<>=~'.includes(ch)) units += 0.68;
+    else if (ch >= 'A' && ch <= 'Z') units += 0.75;
+    else if (ch.codePointAt(0)! >= 0x2190 && (ch.codePointAt(0)! < 0x2e80 || ch.codePointAt(0)! >= 0x1f000)) units += 1.4; // arrows and emoji
+    else if (ch.codePointAt(0)! > 0x2e80 || '—…–'.includes(ch)) units += 1.05;
     else units += 0.59;
   }
   return units * fontSize;
@@ -170,12 +178,13 @@ function cut(text: string, max: number): string {
 /** A small, stable fingerprint, so that stored positions are only used for the flow they were made for. */
 export function layoutKey(workflow: WorkflowMetadata): string {
   const text = JSON.stringify([
-    workflow.nodes.map((n) => [n.id, n.name, n.stage ?? '', n.group ?? '', n.recovery === true]),
+    workflow.nodes.map((n) => [n.id, n.name, n.stage ?? '', n.group ?? '', n.recovery === true, n.isStart === true]),
     workflow.edges.map((e) => [e.from, e.to, e.label ?? '', e.kind ?? '']),
+    workflow.stages?.map((s) => s.id) ?? [],
   ]);
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  return `1-${(h >>> 0).toString(36)}-${workflow.nodes.length}-${workflow.edges.length}`;
+  return `2-${(h >>> 0).toString(36)}-${workflow.nodes.length}-${workflow.edges.length}`;
 }
 
 /** Whether a flow has routes that are left out until the reader asks for them. */
@@ -189,23 +198,25 @@ export interface RouteGroup {
   to: string;
   label?: string;
   routes?: GroupedRoute[];
+  /** Places in the list of edges of the routes in this group. */
+  edges: number[];
 }
 
 /** One line per (from, to) pair; every single route stays in `routes`. */
-export function groupRoutes(edges: WorkflowEdge[], ids: Set<string>): RouteGroup[] {
+export function groupRoutes(edges: WorkflowEdge[], ids: ReadonlySet<string>, wanted: (e: WorkflowEdge) => boolean = () => true): RouteGroup[] {
   const groups = new Map<string, { from: string; to: string; items: { label?: string; index: number }[] }>();
-  edges
-    .filter((e) => ids.has(e.from) && ids.has(e.to))
-    .forEach((e, index) => {
-      const key = `${e.from}\u0000${e.to}`;
-      const group = groups.get(key) ?? { from: e.from, to: e.to, items: [] };
-      group.items.push(e.label !== undefined ? { label: e.label, index } : { index });
-      groups.set(key, group);
-    });
+  edges.forEach((e, index) => {
+    if (!ids.has(e.from) || !ids.has(e.to) || !wanted(e)) return;
+    const key = `${e.from}\u0000${e.to}`;
+    const group = groups.get(key) ?? { from: e.from, to: e.to, items: [] };
+    group.items.push(e.label !== undefined ? { label: e.label, index } : { index });
+    groups.set(key, group);
+  });
   return [...groups.values()].map(({ from, to, items }) => {
     const first = items[0]!;
+    const places = items.map((i) => i.index);
     if (items.length === 1) {
-      return { id: `${from}__${to}__${first.label ?? ''}__${first.index}`, from, to, ...(first.label !== undefined ? { label: first.label } : {}) };
+      return { id: `${from}__${to}__${first.label ?? ''}__${first.index}`, from, to, edges: places, ...(first.label !== undefined ? { label: first.label } : {}) };
     }
     const distinct = [...new Set(items.map((i) => i.label).filter((l): l is string => l !== undefined && l !== ''))];
     const joined = distinct.join(', ');
@@ -213,10 +224,58 @@ export function groupRoutes(edges: WorkflowEdge[], ids: Set<string>): RouteGroup
       id: `${from}__${to}__multi__${first.index}`,
       from,
       to,
+      edges: places,
       label: items.length <= 3 && distinct.length > 0 && joined.length <= 36 ? joined : `${items.length} routes`,
       routes: items.map((i) => (i.label !== undefined ? { index: i.index, label: i.label } : { index: i.index })),
     };
   });
+}
+
+/** A route on the map: a line, or (`marker`) text in the box of the step it leaves. */
+export type ShownRoute = RouteGroup & { marker: boolean };
+
+/**
+ * The routes on the map. Routes to and from the shared recovery step, and stops, are text in
+ * the box and only there on request: dozens of lines to one step would hide everything else.
+ * A pair of steps can have both, and then each keeps to its own routes.
+ */
+export function shownRoutes(workflow: WorkflowMetadata, failureRoutes: boolean): ShownRoute[] {
+  const recovery = new Set(workflow.nodes.filter((n) => n.recovery === true).map((n) => n.id));
+  const ids = new Set(workflow.nodes.map((n) => n.id));
+  const marker = (e: WorkflowEdge): boolean => e.kind === 'stop' || recovery.has(e.from) || recovery.has(e.to);
+  return [
+    ...groupRoutes(workflow.edges, ids, (e) => !marker(e)).map((g) => ({ ...g, marker: false })),
+    ...(failureRoutes ? groupRoutes(workflow.edges, ids, marker).map((g) => ({ ...g, marker: true })) : []),
+  ];
+}
+
+/** Where a reader begins: the start step, else the step from which most of the flow can be reached. */
+export function entryStep(workflow: WorkflowMetadata, layout: Pick<RoutedLayout, 'nodes' | 'edges'>): RoutedNode | undefined {
+  const next = new Map<string, string[]>(layout.nodes.map((n) => [n.id, []]));
+  const entered = new Set<string>();
+  for (const e of layout.edges) {
+    next.get(e.from)!.push(e.to);
+    if (!e.back) entered.add(e.to);
+  }
+  let best: { size: number; id?: string } = { size: -1 };
+  for (const { id, isStart } of workflow.nodes) {
+    if (!next.has(id) || entered.has(id)) continue;
+    const seen = new Set([id]);
+    for (const at of seen) for (const to of next.get(at)!) seen.add(to);
+    if (isStart === true && seen.size > 1) return layout.nodes.find((n) => n.id === id);
+    if (seen.size > best.size) best = { size: seen.size, id };
+  }
+  return layout.nodes.find((n) => n.id === best.id);
+}
+
+/** How far the map moved under the reader: the step nearest to a point, in both layouts. */
+export function shiftAt(point: RoutedPoint, before: RoutedLayout, after: RoutedLayout): RoutedPoint {
+  const now = new Map(after.nodes.map((n) => [n.id, n]));
+  const far = (n: RoutedNode): number => Math.hypot(n.x + n.width / 2 - point.x, n.y + n.height / 2 - point.y);
+  const near = before.nodes.filter((n) => now.has(n.id)).sort((a, b) => far(a) - far(b))[0];
+  if (near === undefined) return { x: 0, y: 0 };
+  const there = now.get(near.id)!;
+  return { x: there.x - near.x, y: there.y - near.y };
 }
 
 /**
@@ -349,21 +408,16 @@ export function prepareLayout(workflow: WorkflowMetadata, options: RoutedLayoutO
   const at = new Map(order.map((id, i) => [id, i]));
   const byId = new Map(shown.map((n) => [n.id, n]));
 
-  // Routes to and from the shared recovery step, and stops, are lines of text in the box:
-  // dozens of lines to one step would hide everything else.
-  const isMarker = (e: WorkflowEdge): boolean => e.kind === 'stop' || byId.get(e.from)?.recovery === true || byId.get(e.to)?.recovery === true;
-  const lines = groupRoutes(workflow.edges.filter((e) => !isMarker(e)), ids);
-  const marked = failures ? groupRoutes(workflow.edges.filter(isMarker), ids) : [];
+  const routes = shownRoutes(workflow, failures);
+  const lines = routes.filter((r) => !r.marker).map(({ marker: _, ...g }) => g);
+  const marked = routes.filter((r) => r.marker);
   const markers = new Map<string, RouteMarker[]>();
   const put = (id: string, m: RouteMarker): void => void markers.set(id, [...(markers.get(id) ?? []), m]);
   for (const g of marked) {
     const words = g.routes !== undefined ? [...new Set(g.routes.map((r) => r.label ?? ''))].filter((l) => l !== '').join(', ') : (g.label ?? '');
-    if (byId.get(g.from)!.recovery !== true) put(g.from, { from: g.from, to: g.to, text: `${words !== '' ? `${words} ` : ''}→ ${byId.get(g.to)!.name}` });
-  }
-  for (const n of shown) {
-    if (n.recovery !== true) continue;
-    const back = marked.filter((g) => g.from === n.id);
-    for (const g of back) put(n.id, { from: g.from, to: g.to, text: `→ ${byId.get(g.to)!.name}` });
+    // The recovery step lists where it goes back to; what leads there is in the details.
+    const lead = words !== '' && byId.get(g.from)!.recovery !== true ? `${words} ` : '';
+    put(g.from, { from: g.from, to: g.to, text: `${lead}→ ${byId.get(g.to)!.name}`, edges: g.edges, ...(words !== '' ? { label: words } : {}) });
   }
 
   const way = normalWay(workflow, order, lines);
@@ -483,7 +537,7 @@ function placeLabels(nodes: RoutedNode[], edges: RoutedEdge[]): string[] {
 
 export async function layoutWorkflow(workflow: WorkflowMetadata, engine: LayoutEngine, options: RoutedLayoutOptions = {}): Promise<RoutedLayout> {
   const key = layoutKey(workflow);
-  let best: { layout: RoutedLayout; left: number } | undefined;
+  let best: { layout: RoutedLayout; left: string[] } | undefined;
   // Labels at the start of their line keep the map narrow. Where one finds no free place,
   // ELK is asked again and keeps a place of its own for that label, and at last for all.
   const ownPlace = new Set<string>();
@@ -492,11 +546,33 @@ export async function layoutWorkflow(workflow: WorkflowMetadata, engine: LayoutE
     if (prepared.nodes.length === 0) return { key, width: 0, height: 0, nodes: [], edges: [] };
     const layout = fromElk(key, prepared, await run(workflow.id, prepared.graph, engine));
     const left = placeLabels(layout.nodes, layout.edges);
-    if (left.length === 0) return layout;
-    if (best === undefined || left.length < best.left) best = { layout, left: left.length };
+    if (left.length === 0) return bounded(layout);
+    if (best === undefined || left.length < best.left.length) best = { layout, left };
     for (const id of round < 3 ? left : layout.edges.map((e) => e.id)) ownPlace.add(id);
   }
-  return best!.layout;
+  // No place at all: the line stays and names its route when it is pointed at or opened.
+  const stuck = new Set(best!.left);
+  for (const e of best!.layout.edges) if (stuck.has(e.id)) delete e.labelBox;
+  return bounded(best!.layout);
+}
+
+/** Move and size the map so that boxes, lines, arrow tips and labels all lie inside it. */
+function bounded(layout: RoutedLayout): RoutedLayout {
+  const tip = 5;
+  const boxes: RoutedBox[] = [
+    ...layout.nodes,
+    ...layout.edges.flatMap((e) => (e.labelBox !== undefined ? [e.labelBox] : [])),
+    ...layout.edges.flatMap((e) => e.points.map((p) => ({ x: p.x - tip, y: p.y - tip, width: 2 * tip, height: 2 * tip }))),
+  ];
+  const [left, top] = [Math.min(0, ...boxes.map((b) => b.x)), Math.min(0, ...boxes.map((b) => b.y))];
+  const move = <P extends RoutedPoint>(p: P): P => ({ ...p, x: round(p.x - left), y: round(p.y - top) });
+  return {
+    ...layout,
+    width: round(Math.max(layout.width, ...boxes.map((b) => b.x + b.width)) - left),
+    height: round(Math.max(layout.height, ...boxes.map((b) => b.y + b.height)) - top),
+    nodes: layout.nodes.map(move),
+    edges: layout.edges.map((e) => ({ ...e, points: e.points.map(move), ...(e.labelBox !== undefined ? { labelBox: move(e.labelBox) } : {}) })),
+  };
 }
 
 async function run(id: string, graph: ElkGraph, engine: LayoutEngine): Promise<ElkGraph> {

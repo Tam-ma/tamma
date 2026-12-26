@@ -1,15 +1,26 @@
 import { useCallback, useState } from 'react';
 
-/** What the reader points at: a step, or the line between two steps. */
-export type Focus = { step: string } | { from: string; to: string };
+/** A route on the map: the line between two steps, or the text for it in a box. */
+export interface RouteRef {
+  from: string;
+  to: string;
+  marker?: boolean | undefined;
+}
+
+/** What the reader points at: a step or a route. */
+export type Focus = { step: string } | RouteRef;
+
+/** Value of `data-route`. */
+export const routeKey = ({ from, to, marker }: RouteRef): string => `${marker === true ? 'text' : 'line'}\u0000${from}\u0000${to}`;
+export const sameRoute = (a: RouteRef, b: RouteRef): boolean => routeKey(a) === routeKey(b);
 
 function readFocus(target: EventTarget | null): Focus | undefined {
-  const el = target instanceof Element ? target.closest('[data-route],[data-route-key],.react-flow__node,[data-step-key]') : null;
+  const el = target instanceof Element ? target.closest('[data-route],.react-flow__node,[data-step-key]') : null;
   if (el === null) return undefined;
-  const route = el.getAttribute('data-route') ?? el.getAttribute('data-route-key');
+  const route = el.getAttribute('data-route');
   if (route !== null) {
     const parts = route.split('\u0000');
-    return { from: parts[parts.length - 2]!, to: parts[parts.length - 1]! };
+    return { from: parts[1]!, to: parts[2]!, marker: parts[0] === 'text' };
   }
   const step = el.getAttribute('data-id') ?? el.getAttribute('data-step-key')?.split('\u0000').pop();
   return step !== undefined && step !== null ? { step } : undefined;
@@ -39,12 +50,12 @@ export function useFocusTracking(): {
   };
 }
 
-export const touchesRoute = (focus: Focus, from: string, to: string): boolean =>
-  'step' in focus ? focus.step === from || focus.step === to : focus.from === from && focus.to === to;
+export const touchesRoute = (focus: Focus, route: RouteRef): boolean =>
+  'step' in focus ? focus.step === route.from || focus.step === route.to : sameRoute(focus, route);
 
 /** Steps that stay bright: the one pointed at and those its lines lead to. */
-export function hotSteps(focus: Focus, routes: readonly { from: string; to: string }[]): Set<string> {
+export function hotSteps(focus: Focus, routes: readonly RouteRef[]): Set<string> {
   const hot = new Set('step' in focus ? [focus.step] : [focus.from, focus.to]);
-  if ('step' in focus) for (const r of routes) if (touchesRoute(focus, r.from, r.to)) hot.add(r.from).add(r.to);
+  if ('step' in focus) for (const r of routes) if (touchesRoute(focus, r)) hot.add(r.from).add(r.to);
   return hot;
 }

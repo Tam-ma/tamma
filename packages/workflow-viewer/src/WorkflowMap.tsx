@@ -1,10 +1,11 @@
-import { useCallback, useMemo, useRef, useState, useEffect } from 'react';
+import { useCallback, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react';
 import './styles.css';
 
 import type { WorkflowDataset, WorkflowMetadata, WorkflowNode } from './types';
 import { arrowTip } from './edges';
-import { hotSteps, touchesRoute, useFocusTracking, type Focus } from './highlight';
-import { groupRoutes, hasFailureRoutes, roundedPath, type RoutedLayout } from './routedLayout';
+import { hotSteps, routeKey, sameRoute, touchesRoute, useFocusTracking, type Focus, type RouteRef } from './highlight';
+import { entryStep, hasFailureRoutes, roundedPath, shiftAt, shownRoutes, type RoutedLayout } from './routedLayout';
+import { BackLegend } from './BackLegend';
 import { RouteMarkers } from './RouteMarkers';
 import { useRoutedLayout } from './useRoutedLayout';
 import { StationDetailPopup } from './StationDetailPopup';
@@ -33,23 +34,15 @@ export interface WorkflowMapProps {
   theme?: 'dark' | 'light';
 }
 
-function routeIdentityKey(workflowId: string, from: string, to: string): string {
-  return `${workflowId}\u0000${from}\u0000${to}`;
-}
-
 function stepIdentityKey(workflowId: string, stepId: string): string {
   return `${workflowId}\u0000${stepId}`;
 }
 
 type FocusOrigin =
-  | { kind: 'route'; workflowId: string; from: string; to: string; element: Element | null }
+  | { kind: 'route'; workflowId: string; route: RouteRef; element: Element | null }
   | { kind: 'step'; workflowId: string; stepId: string; element: Element | null };
 
-interface SelectedRoutePair {
-  workflowId: string;
-  from: string;
-  to: string;
-}
+type SelectedRoute = RouteRef & { workflowId: string };
 
 function findByAttr(root: Element | null, attr: string, expected: string): Element | null {
   if (!root) return null;
@@ -102,10 +95,8 @@ export function WorkflowMap({
   const [showFailures, setShowFailures] = useState(false);
   const canHide = workflow !== undefined && hasFailureRoutes(workflow);
   const { layout, failed } = useRoutedLayout(workflow, { failureRoutes: showFailures && canHide, compact: true });
-  const routes = useMemo(
-    () => (workflow ? groupRoutes(workflow.edges, new Set(workflow.nodes.map((n) => n.id))) : []),
-    [workflow],
-  );
+  // The routes the reader can see: details and highlights never speak of a hidden one.
+  const routes = useMemo(() => (workflow ? shownRoutes(workflow, showFailures && canHide) : []), [workflow, showFailures, canHide]);
   const routesRef = useRef(routes);
   routesRef.current = routes;
   const names = useMemo(() => new Map(workflow?.nodes.map((n) => [n.id, n.name]) ?? []), [workflow]);
@@ -127,6 +118,27 @@ export function WorkflowMap({
     return () => ro.disconnect();
   }, []);
 
+  // As wide as the screen, but never so small that names cannot be read: then the map scrolls sideways.
+  const scale = layout !== undefined && layout.width > 0 && width > 0 ? Math.min(MAX_SCALE, Math.max(width / layout.width, MIN_SCALE)) : 1;
+  // Open at the first step; when failure routes come or go, the step in the middle of the screen stays there.
+  const shown = useRef<{ workflow: WorkflowMetadata; layout: RoutedLayout }>(undefined);
+  useLayoutEffect(() => {
+    const el = wrapRef.current;
+    const last = shown.current;
+    if (el === null || workflow === undefined || layout === undefined || width === 0 || last?.layout === layout) return;
+    shown.current = { workflow, layout };
+    if (last?.workflow === workflow) {
+      const shift = shiftAt({ x: (el.scrollLeft + el.clientWidth / 2) / scale, y: (el.scrollTop + el.clientHeight / 2) / scale }, last.layout, layout);
+      el.scrollLeft += shift.x * scale;
+      el.scrollTop += shift.y * scale;
+      return;
+    }
+    const entry = entryStep(workflow, layout);
+    if (entry === undefined) return;
+    el.scrollLeft = (entry.x + entry.width / 2) * scale - width / 2;
+    el.scrollTop = Math.max(0, entry.y - 60) * scale;
+  }, [workflow, layout, width, scale]);
+
   const selectedNode = useMemo<WorkflowNode | undefined>(() => {
     if (!stepId || !workflow) return undefined;
     return workflow.nodes.find((n) => n.id === stepId);
@@ -134,7 +146,7 @@ export function WorkflowMap({
 
   // Key the open transition popup by stable (workflowId, from, to) identity so
   // reordering edges never drops the popup or loses focus restoration.
-  const [selectedRoute, setSelectedRoute] = useState<SelectedRoutePair | null>(null);
+  const [selectedRoute, setSelectedRoute] = useState<SelectedRoute | null>(null);
   const originFocusRef = useRef<FocusOrigin | null>(null);
   const activeWorkflowId = workflow?.id;
 
@@ -153,7 +165,7 @@ export function WorkflowMap({
     if (
       selectedRoute !== null &&
       selectedRoute.workflowId === activeWorkflowId &&
-      !routes.some((r) => r.from === selectedRoute.from && r.to === selectedRoute.to)
+      !routes.some((r) => sameRoute(r, selectedRoute))
     ) {
       setSelectedRoute(null);
     }
@@ -167,17 +179,10 @@ export function WorkflowMap({
     }
     if (origin.kind === 'route') {
       // A route that is gone may still be on the screen until the new map is ready.
-      if (!routesRef.current.some((r) => r.from === origin.from && r.to === origin.to)) return region;
-      const key = routeIdentityKey(origin.workflowId, origin.from, origin.to);
-      if (
-        origin.element !== null &&
-        origin.element.isConnected &&
-        (origin.element.getAttribute('data-route-key') === key ||
-          origin.element.getAttribute('data-route') === `${origin.from}\u0000${origin.to}`)
-      ) {
-        return origin.element;
-      }
-      return findByAttr(region, 'data-route-key', key) ?? findByAttr(region, 'data-route', `${origin.from}\u0000${origin.to}`) ?? region;
+      if (!routesRef.current.some((r) => sameRoute(r, origin.route))) return region;
+      const key = routeKey(origin.route);
+      if (origin.element !== null && origin.element.isConnected && origin.element.getAttribute('data-route') === key) return origin.element;
+      return findByAttr(region, 'data-route', key) ?? region;
     }
     const key = stepIdentityKey(origin.workflowId, origin.stepId);
     if (
@@ -207,20 +212,19 @@ export function WorkflowMap({
   );
   const handleClose = useCallback(() => onStepChange?.(null), [onStepChange]);
   const handleRailOpen = useCallback(
-    (from: string, to: string, triggerEl?: Element | null) => {
+    ({ from, to, marker }: RouteRef, triggerEl?: Element | null) => {
       if (activeWorkflowId === undefined) return;
       onStepChange?.(null); // close any open step panel
       originFocusRef.current = {
         kind: 'route',
         workflowId: activeWorkflowId,
-        from,
-        to,
+        route: { from, to, marker },
         element: triggerEl ?? null,
       };
       setSelectedRoute((cur) =>
-        cur !== null && cur.workflowId === activeWorkflowId && cur.from === from && cur.to === to
+        cur !== null && cur.workflowId === activeWorkflowId && sameRoute(cur, { from, to, marker })
           ? null
-          : { workflowId: activeWorkflowId, from, to },
+          : { workflowId: activeWorkflowId, from, to, marker },
       );
     },
     [activeWorkflowId, onStepChange],
@@ -253,18 +257,16 @@ export function WorkflowMap({
   }
 
   const map: RoutedLayout = layout ?? { key: '', width: 0, height: 0, nodes: [], edges: [] };
-  // As wide as the screen, but never so small that names cannot be read: then the map scrolls sideways.
-  const scale = map.width > 0 && width > 0 ? Math.min(MAX_SCALE, Math.max(width / map.width, MIN_SCALE)) : 1;
   const left = Math.max(0, (width - map.width * scale) / 2);
   const stepById = new Map(workflow.nodes.map((n) => [n.id, n]));
   const kindsPresent = new Set(workflow.nodes.map((n) => n.kind));
   const selected =
     selectedRoute !== null && selectedRoute.workflowId === workflow.id
-      ? routes.find((r) => r.from === selectedRoute.from && r.to === selectedRoute.to)
+      ? routes.find((r) => sameRoute(r, selectedRoute))
       : undefined;
   const focus: Focus | undefined =
     pointed ??
-    (selected !== undefined ? { from: selected.from, to: selected.to } : map.nodes.some((n) => n.id === stepId) ? { step: stepId! } : undefined);
+    (selected !== undefined ? { from: selected.from, to: selected.to, marker: selected.marker } : map.nodes.some((n) => n.id === stepId) ? { step: stepId! } : undefined);
   const hot = focus !== undefined ? hotSteps(focus, routes) : new Set<string>();
   const describe = (from: string, to: string, label: string | undefined, count: number): string => {
     const way = `from ${names.get(from) ?? from} to ${names.get(to) ?? to}`;
@@ -303,7 +305,7 @@ export function WorkflowMap({
             <svg className="twv-map-rails" width={map.width} height={map.height} viewBox={`0 0 ${map.width} ${map.height}`} role="group" aria-label="Workflow routes">
               {map.edges.map((route) => {
                 const d = roundedPath(route.points, 6);
-                const isHot = focus !== undefined && touchesRoute(focus, route.from, route.to);
+                const isHot = focus !== undefined && touchesRoute(focus, { from: route.from, to: route.to });
                 const state = { 'data-back': route.back ? 'true' : undefined, 'data-main': route.main ? 'true' : undefined, 'data-hot': isHot ? 'true' : undefined };
                 const name = describe(route.from, route.to, route.label, route.routes?.length ?? 1);
                 return (
@@ -319,12 +321,12 @@ export function WorkflowMap({
                       tabIndex={0}
                       aria-haspopup="dialog"
                       aria-label={name}
-                      data-route-key={routeIdentityKey(workflow.id, route.from, route.to)}
-                      onClick={(e) => handleRailOpen(route.from, route.to, e.currentTarget)}
+                      data-route={routeKey({ from: route.from, to: route.to })}
+                      onClick={(e) => handleRailOpen({ from: route.from, to: route.to }, e.currentTarget)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          handleRailOpen(route.from, route.to, e.currentTarget);
+                          handleRailOpen({ from: route.from, to: route.to }, e.currentTarget);
                         }
                       }}
                     >
@@ -341,9 +343,9 @@ export function WorkflowMap({
                 <span
                   key={route.id}
                   className="twv-line-label"
-                  data-route={`${route.from}\u0000${route.to}`}
+                  data-route={routeKey({ from: route.from, to: route.to })}
                   data-back={route.back ? 'true' : undefined}
-                  data-hot={focus !== undefined && touchesRoute(focus, route.from, route.to) ? 'true' : undefined}
+                  data-hot={focus !== undefined && touchesRoute(focus, { from: route.from, to: route.to }) ? 'true' : undefined}
                   style={{
                     transform: `translate(${route.labelBox.x}px, ${route.labelBox.y}px)`,
                     width: route.labelBox.width,
@@ -351,7 +353,7 @@ export function WorkflowMap({
                   }}
                   aria-hidden="true"
                   title={route.label}
-                  onClick={() => handleRailOpen(route.from, route.to)}
+                  onClick={() => handleRailOpen({ from: route.from, to: route.to })}
                 >
                   <span dir="auto">{route.labelText}</span>
                 </span>
@@ -382,8 +384,8 @@ export function WorkflowMap({
                   >
                     <span className="twv-station-label" dir="auto">
                       {box.lines.map((line, i) => (
-            <span key={i}>{line}</span>
-          ))}
+                        <span key={i}>{line}</span>
+                      ))}
                     </span>
                   </button>
                   <RouteMarkers box={box} names={names} onOpen={handleRailOpen} />
@@ -407,6 +409,8 @@ export function WorkflowMap({
             {KIND_DESCRIPTORS[k].label}
           </span>
         ))}
+        {map.edges.some((e) => e.back) && <BackLegend />}
+        {width > 0 && map.width * scale > width + 1 && <span className="twv-hint">Wider than the screen: swipe to see the rest</span>}
       </div>
 
       {selectedNode && (
@@ -438,7 +442,7 @@ export function WorkflowMap({
 }
 
 /** Below this, names in the boxes cannot be read on a phone. */
-const MIN_SCALE = 0.72;
+const MIN_SCALE = 0.85;
 const MAX_SCALE = 1.35;
 
 export default WorkflowMap;

@@ -5,6 +5,7 @@ import type { ElkGraph, LayoutEngine } from './routedLayout';
  * were not computed at build time, and it works in a worker so that the page
  * stays responsive. Where no worker can run, it falls back to the page itself.
  */
+const START_LIMIT = 20_000;
 let engine: Promise<LayoutEngine> | undefined;
 
 export function loadLayoutEngine(): Promise<LayoutEngine> {
@@ -34,7 +35,13 @@ async function inWorker(): Promise<LayoutEngine> {
         worker.addEventListener('error', () => broken(new Error('The layout worker could not start')));
         return worker;
       },
-    }) as unknown as LayoutEngine;
+    });
+    // A first small question: a worker that never answers would leave the map waiting for ever.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('The layout worker did not answer')), START_LIMIT);
+    });
+    await Promise.race([elk.knownLayoutAlgorithms(), failure, late]).finally(() => clearTimeout(timer));
     let page: Promise<LayoutEngine> | undefined;
     return {
       async layout(graph: ElkGraph): Promise<ElkGraph> {
@@ -44,7 +51,7 @@ async function inWorker(): Promise<LayoutEngine> {
             stopped = true;
           });
           try {
-            return await Promise.race([elk.layout(graph), failure]);
+            return await Promise.race([(elk as unknown as LayoutEngine).layout(graph), failure]);
           } catch (error) {
             await Promise.resolve();
             if (!stopped) throw error; // ELK itself refused this graph

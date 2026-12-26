@@ -62,10 +62,12 @@
 .twv-node[data-kind='terminal'] { border-radius: 24px; }
 .twv-node:hover, .twv-node[data-hot='true'] { border-color: var(--twv-muted, #a1a1aa); }
 .twv-node[data-selected='true'] { border-color: var(--twv-focus, #60a5fa); box-shadow: 0 0 0 2px color-mix(in srgb, var(--twv-focus, #60a5fa) 45%, transparent); }
-.twv-node-head { display: flex; align-items: center; gap: 8px; }
+.twv-node-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.twv-node-head:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: 6px; border-radius: 4px; }
 .twv-node-icon { width: 16px; height: 16px; flex: 0 0 auto; color: color-mix(in srgb, var(--twv-accent, #a1a1aa) var(--twv-tint, 100%), black); }
 .twv-node-label { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 17px; font-weight: 500; }
-.twv-node-label > span, .twv-station-label > span { display: block; white-space: nowrap; }
+/* Lines are broken for common system fonts; a much wider font is cut, never drawn outside the box. */
+.twv-node-label > span, .twv-station-label > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .twv-node-sub { position: absolute; right: 6px; bottom: 2px; font-size: 11px; color: var(--twv-link, #93c5fd); }
 
 .twv-markers { display: grid; column-gap: 10px; margin-top: 6px; }
@@ -87,7 +89,7 @@
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.twv-marker:hover { color: var(--twv-text, #fafafa); }
+.twv-marker:hover { color: var(--twv-text, #fafafa); text-decoration: underline; }
 .twv-marker:focus-visible { outline: 2px solid var(--twv-focus, #60a5fa); outline-offset: -1px; border-radius: 3px; }
 
 /* --- Lines: neutral forward, orange back, nothing else has colour --- */
@@ -187,6 +189,9 @@
   z-index: 5;
 }
 .twv-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.twv-legend-back { width: 14px; height: 2px; background: var(--twv-back, #f59e0b); }
+.twv-hint { color: var(--twv-muted, #a1a1aa); font-size: 11px; }
+.twv-view .twv-hint { margin-inline-end: auto; }
 .twv-legend-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 
 /* --- React Flow control/minimap theming --- */
