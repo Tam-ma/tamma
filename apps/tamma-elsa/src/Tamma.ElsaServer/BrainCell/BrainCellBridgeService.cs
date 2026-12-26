@@ -4053,6 +4053,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         DesktopStepMailbox.FlowIdProperty,
         DesktopStepMailbox.FlowVersionProperty,
         PropMarkedAnswers,
+        PropSettleChoices,
         PropKeepCountsOnAutoRetry,
         PropTemporaryErrorRetryEligible,
         PropApprovalChanges,
