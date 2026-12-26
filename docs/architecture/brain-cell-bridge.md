@@ -607,6 +607,28 @@ own reason, with the same name, is in the `action.outcome` event. Where the run 
 
 A value the cell does not know is `400 invalid_body`. Nothing is recorded and the step stays open, so the client can send the receipt again without it.
 
+### Absent project checks (`checks_absent`, `accepts_checks_absent`, engine 28)
+
+A step whose checks ask for `build` or `lint` lists those names in `accepts_checks_absent`, left out when empty (`typecheck` stays a
+legal value of the closed `checks_absent` set, though no engine step asks for it today). This applies to `desktop-issue-cycle` and
+`desktop-subtask` `verify` (`["build", "lint"]`) and to catalog stages whose `proof_kind` is `lint_passed` or `tests_and_lint` or
+whose `verify_gate` asks for `build` or `lint`. `desktop-coding` (checks with status `n/a`) and `desktop-debug` (lint may be missing)
+keep their behaviour unchanged.
+
+A receipt may carry `checks_absent`, a list of names from `build`, `lint`, `typecheck` (duplicates ignored, at most 16 entries, `null`
+treated as empty) — each a check the project does not define. A check that is defined but whose command is missing or cannot run is
+failed, or a missing tool; it is not absent. Any other value or shape, `tests` included, is refused with `400 invalid_checks_absent`
+and the step stays open. `/evaluate` checks `checks_absent` the same way without changing scores or verdicts.
+
+- A step that requires `lint` passes that requirement when `lint_passed` is `true` (and `lint` is not in `checks_absent`), or when
+  `lint_passed` is missing or `null` and `lint` is in `checks_absent` and the issued step accepted it.
+- `build` has no pass flag of its own: with `status: succeeded` the client states that the build passed, or that it is absent
+  when `checks_absent` names it.
+- `lint_passed: false` with `lint` in `checks_absent` still routes `needs_revision`. `lint_passed: true` with `lint` in `checks_absent`
+  on a step that accepted `lint` is a contradiction and counts as `failed`.
+- A name the issued step did not accept changes nothing: the check stays missing. Missing or failing tests stay strict.
+- The next issue-cycle review brief names absent checks in one sentence. A later verify replaces that result.
+
 ### The `debug` receipt (`desktop-debug`)
 
 Every `desktop-debug` step receipt may carry a `debug` object. The cell keeps only these closed
