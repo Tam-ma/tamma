@@ -892,8 +892,9 @@ public static partial class DesktopDebugPolicy
         if (DesktopAssumptions.Of(receiptJson) is { Count: > 0 } assumed)
             next = next with { Assumptions = DesktopAssumptions.Merge(s.Assumptions, assumed) };
 
-        // The file_issue step decides only whether the deferral was filed: the fix is done either way.
-        if (s.Stage == FileIssue && s.Filing is { } filing)
+        // The file_issue step decides only whether the deferral was filed: the fix is done either way (except account_limit, which waits with retry).
+        if (s.Stage == FileIssue && s.Filing is { } filing
+            && !(outcome == WaitForDesktopStepActivity.OutcomeFailed && lastingErrorReason == StepErrorClassifier.AccountLimit))
         {
             var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, Read(receiptJson));
             if (!needsApproval) return FinishFiling(next with { Filing = f });
@@ -914,8 +915,6 @@ public static partial class DesktopDebugPolicy
                 AnsweredResultCode = same ? result : null,
                 SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
             };
-            if (route.Target == LastingErrorTarget.Stop)
-                return Terminal(tracked, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
             if (same)
             {
                 var personOnly = s.SameResultAutoAnswered == result;

@@ -8,9 +8,6 @@ public enum LastingErrorTarget
 
     /// <summary>Only the person may decide (explicit policy denial, or same result repeated after Orchestrator already answered).</summary>
     Person,
-
-    /// <summary>Stop/escalate immediately without asking anyone.</summary>
-    Stop,
 }
 
 /// <param name="ReasonCode">Closed lasting error reason code to carry on the wait or escalation.</param>
@@ -43,12 +40,12 @@ public sealed record ToolAvailabilityRoute(
     string? StepNote = null);
 
 /// <summary>
-/// Routes lasting step errors per <c>POINT2.md</c> and Round-3 rules:
+/// Routes lasting step errors per <c>POINT2.md</c> and Round-4/6 rules:
 /// <list type="bullet">
-///   <item><c>account_limit</c>: never leads to a check or a question before Desktop changes the account (<see cref="LastingErrorTarget.Stop"/>).</item>
+///   <item><c>account_limit</c>: all usable accounts are exhausted (Desktop switches locally first); waits with <c>retry</c> as a choice (Orchestrator if authorized for one round, else person) and never ends the run.</item>
 ///   <item>Every other stop: Orchestrator tries first when authorized, then the person.</item>
 ///   <item>Same result again: Orchestrator may answer once; if it comes back again, the person decides.</item>
-///   <item>Missing tool: carries <c>tool_missing</c>; accepts all 6 outcomes of <c>brain/tool-availability/1.0.1.json</c> and repeats the step where allowed.</item>
+///   <item>Missing tool: accepts all 6 outcomes of <c>brain/tool-availability/1.0.1.json</c> and repeats the step where allowed.</item>
 /// </list>
 /// </summary>
 public static class LastingErrorRouter

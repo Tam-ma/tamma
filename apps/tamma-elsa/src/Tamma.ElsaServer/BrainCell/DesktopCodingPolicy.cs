@@ -906,7 +906,8 @@ public static partial class DesktopCodingPolicy
     public static DesktopCodingState Advance(
         DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null)
     {
-        if (!s.IsTerminal && !IsDebugFanOut(s) && s.Stage != FileIssue
+        if (!s.IsTerminal && !IsDebugFanOut(s)
+            && (s.Stage != FileIssue || lastingErrorReason == StepErrorClassifier.AccountLimit)
             && outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
             var route = LastingErrorRouter.Route(lastingErrorReason, orchestratorAuthorized: false);
@@ -920,7 +921,9 @@ public static partial class DesktopCodingPolicy
                 AnsweredResultCode = same ? result : null,
                 SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
             };
-            if (route.Target == LastingErrorTarget.Stop || !CanAsk(s))
+            // account_limit never ends a run, including in subtasks (desktop-coding already has WaitForHumanResponse) and file_issue.
+            var canAskHere = route.ReasonCode == StepErrorClassifier.AccountLimit ? s.IsAtLeastV2 : CanAsk(s);
+            if (!canAskHere)
                 return Terminal(next, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
             if (same)
             {

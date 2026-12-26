@@ -218,19 +218,18 @@ public class WaitForDesktopStepActivity : Activity
             return;
         }
 
-        // Per-call capability check + durable backoff retry for safe-to-repeat steps on temporary errors (#912 Part 1).
+        // Per-call capability check + durable backoff retry for reading-only steps on temporary errors (#912 Part 1).
         if (tempRetryOn && outcome is OutcomeFailed or OutcomeNeedsRevision or OutcomeBlocked)
         {
             if (TryScheduleTemporaryRetry(context, stage, receipt))
                 return;
-            // If classification recorded a lasting error (account_limit, tool_missing, temporary_error,
-            // retry_after_exceeds_window, or a temporary error on a non-safe step), route as OutcomeFailed
-            // so the flow stops or asks with that reason without automatic repeat.
+            // Only account_limit and exhausted/exceeded backoff retries set LastingErrorReasonProperty.
             if (context.WorkflowExecutionContext.Properties.ContainsKey(DesktopStepMailbox.LastingErrorReasonProperty))
                 outcome = OutcomeFailed;
         }
 
-        DesktopStepRetryState.ClearWorkflowMarkers(context.WorkflowExecutionContext.Properties);
+        // Clear retry counters/deadlines while preserving LastingErrorReasonProperty for the Advance activity.
+        DesktopStepRetryState.ClearStepRetryCounters(context.WorkflowExecutionContext.Properties);
         await CompleteStepAsync(context, stage, receipt, outcome);
     }
 
@@ -264,18 +263,15 @@ public class WaitForDesktopStepActivity : Activity
     }
 
     /// <summary>
-    /// Schedules a durable backoff timer for temporary errors ONLY on steps proven safe to repeat
-    /// (declared <c>safe_to_repeat: true</c> or read-only/local catalog calls). Non-safe steps
-    /// pass through with their <c>reason_code</c> and <c>retry_after_ms</c> intact and no automatic repeat.
+    /// Schedules a durable backoff timer for temporary errors ONLY on steps proven reading-only.
+    /// All other steps and lasting errors follow the policy's exact normal route (no automatic repeat,
+    /// no route change from <c>reason_code</c> / <c>retry_after_ms</c>); the only exception is <c>account_limit</c>.
     /// </summary>
     private bool TryScheduleTemporaryRetry(
         ActivityExecutionContext context,
         string stage,
         string? receiptJson)
     {
-        if (SafeStepRetryPolicy.HasReportedDone(receiptJson))
-            return false;
-
         var stepJson = context.GetProperty<string>(DesktopStepRetryState.RetryStepJsonProperty) ?? StepJson.GetOrDefault(context);
         // Prefer pre-shortening classification computed by the bridge from the full wire receipt.
         StepErrorClassification classification;
@@ -291,16 +287,10 @@ public class WaitForDesktopStepActivity : Activity
         }
 
         // account_limit means ALL usable accounts are exhausted (Desktop already switched locally):
-        // never pause with backoff; pass through as a lasting error that waits with "retry" as a choice.
+        // never pause with backoff and never end the run; wait with "retry" as a choice.
         if (classification.Kind == StepErrorKind.AccountLimit)
         {
             context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.AccountLimit;
-            return false;
-        }
-
-        if (classification.Kind == StepErrorKind.MissingTool)
-        {
-            context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.ToolMissing;
             return false;
         }
 
@@ -315,14 +305,10 @@ public class WaitForDesktopStepActivity : Activity
             else if (string.Equals(s, "false", StringComparison.OrdinalIgnoreCase)) declaredSafe = false;
         }
 
-        // Part 1 (#912): ONLY steps explicitly declared safe or proven read-only/local are retried automatically.
-        // Every other step behaves on a temporary error as it does today (question or stop), carrying reason_code & retry_after_ms.
+        // Part 1 (#912): ONLY reading-only steps are retried automatically.
+        // Every other step follows the policy's exact normal route without setting LastingErrorReasonProperty.
         if (!SafeStepRetryPolicy.IsSafeToRepeat(stepJson, declaredSafe, CallChangesLookup))
-        {
-            if (!string.IsNullOrWhiteSpace(classification.ReasonCode))
-                context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = classification.ReasonCode;
             return false;
-        }
 
         var scheduleJson = context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.RetryBackoffSecondsProperty, out var rawSched)
             ? DesktopStepMailbox.ExtractString(rawSched)
@@ -405,10 +391,11 @@ public class WaitForDesktopStepActivity : Activity
         var deadlineMs = DesktopStepRetryState.GetRetryDeadlineMs(context);
         if (deadlineMs > 0 && nowMs > deadlineMs)
         {
+            var lastReceipt = DesktopStepRetryState.GetLastReceipt(context);
+            DesktopStepRetryState.ClearStepRetryCounters(context.WorkflowExecutionContext.Properties);
             context.WorkflowExecutionContext.Properties[DesktopStepMailbox.LastingErrorReasonProperty] = StepErrorClassifier.TemporaryErrorExhausted;
             DesktopEventLedger.Append(context, DesktopRunEventKinds.RetryExhausted, stageId: stage, reasonCode: StepErrorClassifier.TemporaryErrorExhausted);
             _logger?.LogInformation("Brain step {Stage}: retry time limit passed before timer woke ({NowMs} > {DeadlineMs}); stopping retries", stage, nowMs, deadlineMs);
-            var lastReceipt = DesktopStepRetryState.GetLastReceipt(context) ?? DesktopStepRetryState.GetFirstReceipt(context);
             await CompleteStepAsync(context, stage, string.IsNullOrEmpty(lastReceipt) ? null : lastReceipt, OutcomeFailed);
             return;
         }

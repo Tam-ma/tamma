@@ -33,4 +33,42 @@ public static partial class CatalogFlowPolicy
             if (stage.ActionKey is not null) Error("read_only cannot be used with action_key");
         }
     }
+
+    /// <summary>
+    /// <c>safe_to_repeat</c> in flow data can only forbid (<c>false</c>), never allow a non-reading step:
+    /// <c>safe_to_repeat: true</c> on a stage that is not reading-only is refused when the flow is loaded.
+    /// </summary>
+    private static void ValidateSafeToRepeat(List<CatalogStageSpec> stages, List<string> errors)
+    {
+        foreach (var stage in stages)
+        {
+            if (stage.SafeToRepeat != true) continue;
+            if (!IsReadingOnlyStage(stage))
+                errors.Add($"stage '{stage.StageId}': safe_to_repeat cannot be true on a stage that is not reading-only");
+        }
+    }
+
+    private static bool IsReadingOnlyStage(CatalogStageSpec stage)
+    {
+        if (stage.SubFlow is not null || stage.ForEach is not null
+            || stage.ActionKey is not null || stage.HumanApprovalAction is not null
+            || stage.ProofKind == CatalogProofKinds.ActionDone
+            || stage.Kind == CatalogStageKinds.HumanGate)
+            return false;
+
+        if (stage.Call is { } call)
+            return !call.Changes;
+
+        if (!stage.IsAiStage)
+            return false;
+
+        var tools = stage.AllowedTools ?? s_defaultAiTools;
+        if (tools.Count == 0 || tools.Any(t => !Tamma.Activities.BrainCell.SafeStepRetryPolicy.IsReadingTool(t)))
+            return false;
+
+        if (stage.After is { Count: > 0 } after && after.Any(c => c.Changes))
+            return false;
+
+        return true;
+    }
 }

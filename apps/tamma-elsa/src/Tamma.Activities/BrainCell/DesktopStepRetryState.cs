@@ -13,7 +13,6 @@ public static class DesktopStepRetryState
     public const string RetryStageIdProperty = "Tamma:BrainCell:TempRetryStageId";
     public const string RetryCountProperty = "Tamma:BrainCell:TempRetryCount";
     public const string RetryDeadlineMsProperty = "Tamma:BrainCell:TempRetryDeadlineMs";
-    public const string RetryFirstReceiptProperty = "Tamma:BrainCell:TempRetryFirstReceipt";
     public const string RetryLastReceiptProperty = "Tamma:BrainCell:TempRetryLastReceipt";
 
     // Activity-scoped timer markers
@@ -34,7 +33,6 @@ public static class DesktopStepRetryState
         RetryStageIdProperty,
         RetryCountProperty,
         RetryDeadlineMsProperty,
-        RetryFirstReceiptProperty,
         RetryLastReceiptProperty,
     };
 
@@ -45,6 +43,16 @@ public static class DesktopStepRetryState
         WaitPersonOnlyProperty,
         WaitHandedOverProperty,
     };
+
+    /// <summary>Clears only the per-step retry counters/deadlines/receipt markers, keeping <see cref="DesktopStepMailbox.LastingErrorReasonProperty"/> intact for the Advance activity.</summary>
+    public static void ClearStepRetryCounters(IDictionary<string, object> properties)
+    {
+        properties.Remove(DesktopStepMailbox.StepSafeToRepeatProperty);
+        properties.Remove(RetryStageIdProperty);
+        properties.Remove(RetryCountProperty);
+        properties.Remove(RetryDeadlineMsProperty);
+        properties.Remove(RetryLastReceiptProperty);
+    }
 
     /// <summary>Clears all workflow-level retry markers and counters (e.g. when PR #909 resets the run).</summary>
     public static void ClearWorkflowMarkers(IDictionary<string, object> properties)
@@ -72,7 +80,6 @@ public static class DesktopStepRetryState
         props.Remove(RetryStageIdProperty);
         props.Remove(RetryCountProperty);
         props.Remove(RetryDeadlineMsProperty);
-        props.Remove(RetryFirstReceiptProperty);
         props.Remove(RetryLastReceiptProperty);
 
         context.SetProperty(RetryStepJsonProperty, stepJson ?? string.Empty);
@@ -109,7 +116,6 @@ public static class DesktopStepRetryState
             props[RetryStageIdProperty] = stageId;
             props.Remove(RetryCountProperty);
             props.Remove(RetryDeadlineMsProperty);
-            props.Remove(RetryFirstReceiptProperty);
             props.Remove(RetryLastReceiptProperty);
         }
 
@@ -117,16 +123,8 @@ public static class DesktopStepRetryState
             props[RetryDeadlineMsProperty] = (nowMs + timeLimitMs).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
         if (!string.IsNullOrWhiteSpace(receiptJson))
-        {
-            if (!props.ContainsKey(RetryFirstReceiptProperty))
-                props[RetryFirstReceiptProperty] = receiptJson;
             props[RetryLastReceiptProperty] = receiptJson;
-        }
     }
-
-    public static string? GetFirstReceipt(ActivityExecutionContext context)
-        => context.WorkflowExecutionContext.Properties.TryGetValue(RetryFirstReceiptProperty, out var raw)
-            ? DesktopStepMailbox.ExtractString(raw) : null;
 
     public static string? GetLastReceipt(ActivityExecutionContext context)
         => context.WorkflowExecutionContext.Properties.TryGetValue(RetryLastReceiptProperty, out var raw)

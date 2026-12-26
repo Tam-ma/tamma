@@ -493,7 +493,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     existingState = await WithInstanceLockAsync(existingState.Id, ct, async () => (await EndDisputesAsync(existingState.Id, lost, ct).ConfigureAwait(false)).State).ConfigureAwait(false);
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
-                return await RespondToStartAsync(existingClient, existingState, ct).ConfigureAwait(false);
+                return await RespondToStartAsync(existingClient, existingState, ct, IsTempRetryEnabled(existingState, request.Capabilities)).ConfigureAwait(false);
             }
 
             // The version this run keeps (D14-1 AC5): v3 only when the cell's EnableFullV3 gate is
@@ -583,7 +583,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 properties[PropClientDeclaredCapabilities] = "true";
             if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.MarkedAnswers))
                 properties[PropMarkedAnswers] = "true";
-            var tempRetryEligible = BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.TemporaryErrorRetry);
+            var tempRetryEligible = BrainCellProtocolVersion.IsAtLeastV2(protocolVersion)
+                && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.TemporaryErrorRetry);
             if (tempRetryEligible)
                 properties[PropTemporaryErrorRetryEligible] = "true";
             properties[PropKeepCountsOnAutoRetry] = "true";
@@ -639,7 +640,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 "Brain cell started {WorkflowId} instance {InstanceId} for run {RunId}",
                 request.WorkflowId, state.Id, request.RunId);
 
-            var response = await RespondToStartAsync(client, state, ct).ConfigureAwait(false);
+            var response = await RespondToStartAsync(client, state, ct, IsTempRetryEnabled(state, request.Capabilities)).ConfigureAwait(false);
             var startDecisionAllowed = !response.Ok
                 || response.Value!.Decision is InternalCellDecision.Execute
                 || (request.WorkflowId == DesktopTriagePolicy.WorkflowId
@@ -663,12 +664,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// A start holds the run's start lock only. Starting a child needs the instance's lock too, so that
     /// a client asking for the same run meanwhile does not start it as well.
     /// </summary>
-    private async Task<BrainCellResult<InternalCellDirectiveResponse>> RespondToStartAsync(IWorkflowClient client, WorkflowState state, CancellationToken ct)
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> RespondToStartAsync(
+        IWorkflowClient client, WorkflowState state, CancellationToken ct, bool tempRetryOn = false)
     {
         var response = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is { SubFlow: true }
             ? await WithInstanceLockAsync(state.Id, ct, async () =>
-                await RespondAsync(client, await client.ExportStateAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false)).ConfigureAwait(false)
-            : await RespondAsync(client, state, ct).ConfigureAwait(false);
+                await RespondAsync(client, await client.ExportStateAsync(ct).ConfigureAwait(false), ct, tempRetryOn).ConfigureAwait(false)).ConfigureAwait(false)
+            : await RespondAsync(client, state, ct, tempRetryOn).ConfigureAwait(false);
         // Left out for a run from before the cell kept it.
         if (response.Value is { } answer && PropString(state, PropDeliversChanges) is { } delivers) answer.DeliversChanges = delivers == "true";
         return response;
@@ -966,7 +968,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 var (updated, moved) = await EndDisputesAsync(state.Id, lost, ct).ConfigureAwait(false);
                 // Its step was about the dispute, which is over: the client gets what the run asks now.
-                if (moved) return await RespondAsync(client!, updated, ct).ConfigureAwait(false);
+                if (moved) return await RespondAsync(client!, updated, ct, IsTempRetryEnabled(updated, request.Capabilities)).ConfigureAwait(false);
                 state = updated;
             }
             var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));

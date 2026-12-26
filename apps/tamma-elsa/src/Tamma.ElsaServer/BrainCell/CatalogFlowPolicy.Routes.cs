@@ -181,8 +181,6 @@ public static partial class CatalogFlowPolicy
             case CatalogRouteKind.Ask:
                 var askReason = route.Ask?.Reason ?? cause.Reason ?? cause.NeverStarted ?? ReasonAsked;
                 var routed = LastingErrorRouter.Route(askReason, orchestratorAuthorized: route.Ask?.Orchestrator == true && !cause.Declined);
-                if (routed.Target == LastingErrorTarget.Stop)
-                    return End(state, DesktopDirectiveKinds.Escalate, routed.ReasonCode, cause.Message);
                 return state with
                 {
                     PendingAsk = new CatalogPendingAsk

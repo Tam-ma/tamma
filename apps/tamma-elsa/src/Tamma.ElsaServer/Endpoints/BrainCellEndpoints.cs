@@ -96,7 +96,7 @@ public static class BrainCellEndpoints
     /// <summary>Registers the cell services. Throws when enabled but misconfigured (fail closed).</summary>
     public static BrainCellOptions AddBrainCell(this IServiceCollection services, IConfiguration configuration)
     {
-        WaitForDesktopStepActivity.CallChangesLookup = (type, key) => CatalogCalls.Find(type, key)?.Changes;
+        WaitForDesktopStepActivity.CallChangesLookup = CatalogCalls.ChangesOf;
         var options = BrainCellOptions.FromConfiguration(configuration);
         services.AddSingleton(options);
         services.TryAddSingleton(TimeProvider.System);

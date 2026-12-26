@@ -619,6 +619,7 @@ public static partial class CatalogFlowPolicy
         ValidateSeats(spec.Stages, errors);
         ValidatePrompts(spec.Stages, errors);
         ValidateReadOnly(spec.Stages, specJson, errors);
+        ValidateSafeToRepeat(spec.Stages, errors);
         if (spec.UsesRoutes)
         {
             ValidateRoutes(spec, specJson, errors);
@@ -1223,8 +1224,8 @@ public static partial class CatalogFlowPolicy
         var progressed = NewAttempt(state, stage.StageId) with { Steps = nextSteps, StagesWithResult = routed ? WithResult(state, stage) : state.StagesWithResult };
 
         // account_limit means ALL usable accounts are exhausted: ALWAYS wait with "retry" as a choice,
-        // even when the flow's own failure route would end the run!
-        if (lastingErrorReason == StepErrorClassifier.AccountLimit && state.PendingEnd is null)
+        // even when the flow's own failure route would end the run (including cleanup/finally stages and sub-flows).
+        if (lastingErrorReason == StepErrorClassifier.AccountLimit)
         {
             var failedRoute = routed ? RouteFor(stage, CatalogRouteKeys.Failed) : null;
             var orchestratorOk = failedRoute?.Kind == CatalogRouteKind.Ask && failedRoute.Ask?.Orchestrator == true;

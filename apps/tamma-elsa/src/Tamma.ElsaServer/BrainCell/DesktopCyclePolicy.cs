@@ -692,7 +692,8 @@ public static class DesktopCyclePolicy
         DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null)
     {
         if (s.IsTerminal) return s;
-        if (s.Stage == FileIssue && s.Filing is { } filing)
+        if (s.Stage == FileIssue && s.Filing is { } filing
+            && !(outcome == WaitForDesktopStepActivity.OutcomeFailed && lastingErrorReason == StepErrorClassifier.AccountLimit))
             return AfterFiling(s with { Steps = s.Steps + 1, PendingWait = null, LastNotes = null, LastNotesBy = null }, filing, outcome, receiptJson);
         var wasFanOut = IsFanOutStage(s);
         if (s.Stage == Accept && outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
@@ -737,7 +738,8 @@ public static class DesktopCyclePolicy
             return Terminal(next, Halt, s.IsAtLeastV2 ? "wait_expired" : "run_expired",
                 "Client suspension window expired before resume.");
 
-        if (s.Stage == SettleOrchestrator)
+        if (s.Stage == SettleOrchestrator
+            && !(outcome == WaitForDesktopStepActivity.OutcomeFailed && lastingErrorReason == StepErrorClassifier.AccountLimit))
         {
             if (s.Settle is null)
                 return Terminal(next, Escalate, "unknown_stage", "No settle is open.");
@@ -934,9 +936,17 @@ public static class DesktopCyclePolicy
                     AnsweredResultCode = same ? result : null,
                     SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
                 };
-                if (route.Target == LastingErrorTarget.Stop || !s.IsAtLeastV2 || s.IsChild)
+                // account_limit never ends a run, including desktop-subtask (which already has WaitForHumanResponse).
+                var canAskHere = route.ReasonCode == StepErrorClassifier.AccountLimit ? s.IsAtLeastV2 : s.IsAtLeastV2 && !s.IsChild;
+                if (!canAskHere)
                     return Terminal(recorded, Escalate, route.ReasonCode, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, route.ReasonCode));
-                var options = EscalationOptionsFor(s.Stage);
+                var options = route.ReasonCode == StepErrorClassifier.AccountLimit
+                    ? new[]
+                    {
+                        new DesktopWaitOption("retry", "Continue with my answer"),
+                        new DesktopWaitOption("abort", "Stop this work"),
+                    }
+                    : EscalationOptionsFor(s.Stage);
                 if (same)
                 {
                     var personOnly = s.SameResultAutoAnswered == result;
@@ -1454,14 +1464,16 @@ public static class DesktopCyclePolicy
                 if (normalized == "retry")
                     return answered with
                     {
-                        Stage = s.Stage switch
-                        {
-                            Verify => Repair,
-                            // The base moved since the last verify: verify before sync and review.
-                            Sync => Verify,
-                            _ when wait.OriginalReasonCode == UnverifiedChange => Verify,
-                            _ => s.Stage,
-                        },
+                        Stage = wait.OriginalReasonCode == StepErrorClassifier.AccountLimit || wait.ReasonCode == StepErrorClassifier.AccountLimit
+                            ? s.Stage
+                            : s.Stage switch
+                            {
+                                Verify => Repair,
+                                // The base moved since the last verify: verify before sync and review.
+                                Sync => Verify,
+                                _ when wait.OriginalReasonCode == UnverifiedChange => Verify,
+                                _ => s.Stage,
+                            },
                     };
                 return Terminal(cleared, Escalate, wait.OriginalReasonCode ?? "user_aborted",
                     $"Escalation at stage '{s.Stage}' ended with choice '{normalized}'.");

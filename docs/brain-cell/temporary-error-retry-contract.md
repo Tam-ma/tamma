@@ -1,88 +1,185 @@
-# Brain Cell Wire Contract: Temporary-Error Retry with Backoff (Part 1 — Engine 27)
+# Temporary-Error Retry with Backoff — Wire Contract (Part 1, Engine 27)
 
-This document is the single source of truth for **Part 1** of temporary-error retry with durable backoff timers (`Tam-ma/tamma#912`, engine `27`). Part 1 covers **automatic retries only for steps that certainly have no effect outside the computer's working copy**. Checking external effects before repeating mutating steps (`check_effect`) is split into Part 2 under its own capability.
+This document is the single source of truth for **Part 1** of temporary-error retry with durable backoff timers (`Tam-ma/tamma#912`, engine `27`). Part 1 automatically retries **reading-only steps only**. Steps that write, edit, run `bash`, push, or have empty/unknown calls are never repeated automatically in Part 1 (external-effect checks live in Part 2 under a separate capability).
 
-Every internal JSON example below is parsed and validated directly by `TemporaryErrorRetryUnitTests.Contract_doc_json_examples_deserialize_and_validate_against_wire_dtos`.
+Every JSON example in this file (both public gateway examples and internal cell examples) is parsed and validated by `TemporaryErrorRetryUnitTests.Contract_doc_json_examples_deserialize_and_validate_against_wire_dtos`.
 
 ---
 
-## 1. Public Desktop <-> Gateway vs. Internal Gateway <-> Cell
+## 1. What Desktop Sees at the Gateway (`/v1/workflows/*`)
 
-Desktop **never** talks to the cell directly and **never** sees `elsa_instance_id` or `bookmark_token`.
+Desktop talks **only** to the `tamma-brain` gateway under `/v1/workflows` and never sees `elsa_instance_id` or `bookmark_token`.
 
-| Concern | Public (`Desktop <-> tamma-brain` gateway) | Internal (`tamma-brain` gateway `<->` Elsa cell) |
+### Endpoints & Where Capabilities Go
+
+| Route | Request body | Capabilities |
 |---|---|---|
-| Endpoints | `/v1/brain/workflows/{start,next-step,respond,continue,events,active,open,cancel}` | `/internal/brain/v1/workflows/{start,next-step,respond,continue,events,active,open,cancel}` |
-| Run handle | Opaque signed `run_token` (encodes cell id, `elsa_instance_id`, and current `bookmark_token`) | `elsa_instance_id` + `bookmark_token` |
-| Capabilities | Sent on every call via `capabilities[]` and/or `X-Tamma-Client-Capabilities` header | Forwarded on every call in body `capabilities[]` and/or `X-Tamma-Client-Capabilities` header |
-| Waiting child tokens | Gateway translates each `child_states[].bookmark_token` into a public child `run_token` before returning to Desktop | Cell returns `spawn_sub_workflows.child_states[]` with `child_run_id`, `waiting_for: "retry_wait"`, `bookmark_token`, and `decision: wait_retry` |
+| `POST /v1/workflows/start` | `workflow_id`, `issue`, optional `client_request_id` (1–128 chars), `protocol_version`, `run_context`, `capabilities[]`, `inputs`, `measured_failure` | Body `capabilities[]` and/or `X-Tamma-Client-Capabilities` header(s) (merged by gateway `negotiate`) |
+| `POST /v1/workflows/next-step` | `run_token`, `step_seq`, `stage_id`, `receipt` (no `capabilities` field in body) | `X-Tamma-Client-Capabilities` header(s) only |
+| `POST /v1/workflows/respond` | `run_token`, `wait_id` / `choice` / `resume_state`, optional `client_request_id` (no `capabilities` field in body) | `X-Tamma-Client-Capabilities` header(s) only |
+| `POST /v1/workflows/continue` | `{"run_id": "<uuid>"}` (root or subtask `run_id`) | `X-Tamma-Client-Capabilities` header(s) only |
+| `POST /v1/workflows/active` | `device_id`, `thread_id`, `project_id` | `X-Tamma-Client-Capabilities` header(s) only |
+| `POST /v1/workflows/open` | optional `after` | Read-only; never fails with `422` without `temporary_error_retry` |
+| `POST /v1/workflows/events` | `run_token`, optional `after_seq` | Read-only; never fails with `422` without `temporary_error_retry` |
+| `POST /v1/workflows/cancel` | `run_token` | Always allowed even without `temporary_error_retry` |
 
-### How Tokens Advance, How Desktop Waits/Polls, and What Repeated Requests Get
+- **Capability name:** `"temporary_error_retry"` (v2+ runs only; covers Part 1 only).
+- **Fixed at start:** A run is eligible **only** if `"temporary_error_retry"` is declared on `POST /v1/workflows/start` (on an engine `>= 27` cell). Eligibility and `requires_engine >= 27` propagate to every child run in the tree. Runs started without it never opt in later.
+- **Sealed on every subsequent call:** The gateway seals declared capabilities into `run_token` and checks `X-Tamma-Client-Capabilities` on every `/next-step`, `/respond`, and `/continue`. Calling without `"temporary_error_retry"` on an eligible run returns HTTP `422` (`client_update_required`) **before any state change**.
+- **Idempotent start (`client_request_id`):** Sending `POST /v1/workflows/start` again with the same `client_request_id` and identical request within 15 minutes returns the cached `StartRunResponse` with header `X-Tamma-Idempotent-Replay: true`; reusing the key with a different request returns `409 Conflict`.
 
-1. **Step handed out (`execute`):** Cell emits `decision.kind = "execute"` with bookmark token `B1`. Gateway wraps `B1` into public `run_token` `T1`.
-2. **Temporary failure on a safe step (`wait_retry`):** Desktop posts `next-step` with `T1` and `receipt: { status: "failed", reason_code: "rate_limit", ... }`. Cell burns `B1`, creates a durable timer bookmark `B2`, and returns `decision.kind = "wait_retry"` with `retry_at_ms`, `attempt`, `max_attempts`, and `bookmark_token = B2`. Gateway wraps `B2` into `T2`.
-3. **How Desktop waits/polls:** Desktop sleeps until `retry_at_ms` (or polls at a bounded interval) and calls `/continue` (or `/active` for a thread view):
-   - **Before the timer fires:** `/continue` returns `decision.kind = "wait_retry"` with the **same** `retry_at_ms` and `bookmark_token = B2` (never restarts the timer).
-   - **After the timer fires:** Cell wakes, creates a **new** step bookmark `B3`, emits `step.retry_ready`, and `/continue` returns `decision.kind = "execute"` with the **new** `bookmark_token = B3` (gateway wraps `B3` into `T3`). Desktop executes the step and posts `next-step` with `T3`.
-   - **If the wall-clock time limit passed while offline/restarting:** The timer wakes, sees `now_ms > deadline_ms`, emits `step.retry_exhausted`, and moves the run to its failure/question/escalation state (never hands out work).
-4. **What repeated requests get:**
-   - Replaying `/start` with the same `run_id` returns the current state (`wait_retry` / `execute` / etc.) without creating a second instance — or `422 client_update_required` if the capability was dropped.
-   - Posting `/next-step` while parked in `retry_wait` returns HTTP **`409` `{"error":"retry_waiting"}`** (with no state change).
-   - Posting `/next-step` with an old token (`B1` after `B3` was issued) returns HTTP **`409` `{"error":"stale_bookmark"}`**.
-   - Posting `/respond` with `resume_state` while parked in `retry_wait` returns `wait_retry` if `bookmark_token` matches `B2` and capability is present (`409 stale_bookmark` on wrong token, `422 client_update_required` if capability was dropped).
-   - Once a step reports `status: "succeeded"` or `action_outcome: "done"` (or `calls[].status == "done"`), its bookmark is burned and retry markers are cleared — **a later `done` or success is never lost and the step is never handed out again**.
+### Token & `step_seq` Lifecycle, Polling, and 15-Minute Replay
+
+1. **Initial step (`execute`):** Desktop holds `run_token` `T1` at `step_seq = N` and runs the reading-only step.
+2. **Temporary failure (`wait_retry`):** Desktop posts `POST /v1/workflows/next-step` with `run_token = T1`, `step_seq = N`, and `receipt: { "status": "failed", "reason_code": "rate_limit", "retry_after_ms": 15000 }`.
+   - The gateway returns `200 OK` with a new `run_token = T2` (at `step_seq = N + 1`, sealed to the timer bookmark) and `decision`:
+     `{ "kind": "wait_retry", "body": { "stage_id", "reason_code", "retry_at_ms", "attempt", "max_attempts" } }`.
+3. **Polling with `POST /v1/workflows/continue`:** Desktop sleeps until `retry_at_ms` (or polls at a bounded interval) and calls `POST /v1/workflows/continue` with `{"run_id": "<uuid>"}` and header `X-Tamma-Client-Capabilities`:
+   - **Before the timer fires:** Returns `outcome: "continued"` with `next.decision.kind = "wait_retry"` (same `retry_at_ms`, never restarts the timer) and renewed `next.run_token` at `step_seq = N + 1`.
+   - **After the timer fires:** The cell has created a new step bookmark (`execute`) and emitted `step.retry_ready`. The gateway sees the bookmark changed, advances `step_seq` to `N + 2`, seals `next.run_token = T3` with `step_seq = N + 2`, and returns `outcome: "continued"` with `next.decision.kind = "execute"` (`next.decision.body.step_seq == N + 2`). Desktop executes the step and posts `POST /v1/workflows/next-step` using `run_token = T3` and `step_seq = N + 2`.
+   - **If the wall-clock time limit passed while offline/restarting:** The timer stops retrying on wake, emits `step.retry_exhausted`, and `/v1/workflows/continue` returns `outcome: "continued"` with the resulting `await_human` (or `outcome: "already_ended"` if the flow escalated) — never `execute`.
+4. **Gateway 15-minute idempotency replay & late results:**
+   - The gateway caches each `POST /v1/workflows/next-step` answer by `(run_id, step_seq, Op::NextStep)` and request fingerprint for **15 minutes** (`15 * 60_000` ms).
+   - **During AND after the backoff wait (within 15 minutes):** Replaying the exact same `POST /v1/workflows/next-step` (same `run_token`, `step_seq = N`, and identical receipt) returns the cached `wait_retry` response with header `X-Tamma-Idempotent-Replay: true` — even after the timer has already fired or `T1` expired. Reusing `step_seq = N` with a **different** receipt returns `409 Conflict`.
+   - **First report of an attempt counts:** Once an attempt is reported, no later report for that same attempt is reconciled:
+     - If the first report was `succeeded` or `done`, the step is never handed out again (`409` on any later report).
+     - If the first report was a temporary error, a later report for that same attempt (once past the 15-minute gateway cache or with a different receipt) receives **`409 retry_waiting`** before the timer wakes up and **`409 stale_bookmark`** (or gateway `409` stale step) after wake-up, changing nothing.
+5. **Getting a subtask's (child's) token again:**
+   - **Directly by child `run_id`:** Call `POST /v1/workflows/continue` with `{"run_id": "<child_run_id>"}` and header `X-Tamma-Client-Capabilities`. The gateway keeps a `head` for every child run and returns `outcome: "continued"` with the child's fresh `next.run_token` and `next.decision` (`wait_retry`, `execute`, or `await_human`).
+   - **Via the parent `run_id`:** Call `POST /v1/workflows/continue` with `{"run_id": "<parent_run_id>"}`. `next.decision` is `spawn_sub_workflows`, carrying `children[]` (with fresh `child_run_token` for every child currently at `execute`) and `child_states[]` (listing unfinished children; Desktop can then call `POST /v1/workflows/continue` with any waiting child's `child_run_id` to obtain its current `next.run_token` and `next.decision`, or use the child token translated by the gateway).
+
+### Going Back to an Older Desktop (Downgrade / Second Computer)
+
+If a seat switches to an older Desktop that does not declare `temporary_error_retry`, mutating and drive calls (`/v1/workflows/start` replay, `/next-step`, `/respond`, `/continue`) return `422` (`client_update_required`) before changing anything, while `/v1/workflows/cancel` still works. Read-only views never return `422`: `/v1/workflows/active` and `/v1/workflows/open` report a `retry_wait` run as `waiting_for: "step"` (omitting `decision` and retry reason codes), and `/v1/workflows/events` omits `step.retry_scheduled`, `step.retry_ready`, and `step.retry_exhausted`. Because Part 1 automatically retries only reading-only steps, even if an older or resumed Desktop ends up running a reading step once more after wake-up, doing so is harmless and the first accepted report counts.
+
+### Public Gateway JSON Examples (Validated by Unit Tests)
+
+#### `POST /v1/workflows/start` (request)
+
+<!-- example:public_start_request -->
+```json
+{
+  "workflow_id": "sample-temp-retry",
+  "issue": { "title": "Inspect cache key", "summary": "", "labels": [] },
+  "client_request_id": "req-start-001",
+  "protocol_version": "v2",
+  "run_context": { "device_id": "dev-1", "thread_id": "thread-1", "origin": "chat" },
+  "capabilities": ["calls_and_fill", "temporary_error_retry"]
+}
+```
+
+#### `POST /v1/workflows/next-step` (request — capabilities sent via `X-Tamma-Client-Capabilities` header)
+
+<!-- example:public_next_step_request -->
+```json
+{
+  "run_token": "tok_step_1_opaque",
+  "step_seq": 1,
+  "stage_id": "scan",
+  "receipt": {
+    "status": "failed",
+    "reason_code": "rate_limit",
+    "retry_after_ms": 15000,
+    "executed_role": "architect"
+  }
+}
+```
+
+#### `POST /v1/workflows/next-step` (response — `wait_retry`)
+
+<!-- example:public_next_step_wait_retry_response -->
+```json
+{
+  "protocol_version": "v2",
+  "run_token": "tok_retry_wait_2_opaque",
+  "decision": {
+    "kind": "wait_retry",
+    "body": {
+      "stage_id": "scan",
+      "reason_code": "rate_limit",
+      "retry_at_ms": 1766718000000,
+      "attempt": 1,
+      "max_attempts": 5
+    }
+  }
+}
+```
+
+#### `POST /v1/workflows/continue` (request & response — `outcome: "continued"` with `next.decision` and `next.run_token`)
+
+<!-- example:public_continue_request -->
+```json
+{
+  "run_id": "11111111-2222-3333-4444-555555555555"
+}
+```
+
+<!-- example:public_continue_wait_retry_response -->
+```json
+{
+  "protocol_version": "v2",
+  "run_id": "11111111-2222-3333-4444-555555555555",
+  "outcome": "continued",
+  "next": {
+    "protocol_version": "v2",
+    "run_token": "tok_retry_wait_2_renewed",
+    "decision": {
+      "kind": "wait_retry",
+      "body": {
+        "stage_id": "scan",
+        "reason_code": "rate_limit",
+        "retry_at_ms": 1766718000000,
+        "attempt": 1,
+        "max_attempts": 5
+      }
+    }
+  }
+}
+```
 
 ---
 
-## 2. Capability & Eligibility Rules
+## 2. Reading-Only Retry Rules, Schedule Limits, and Error Codes
 
-- **Capability name:** `"temporary_error_retry"` (covers Part 1 only).
-- **Fixed at start:** A run becomes eligible **only** when `"temporary_error_retry"` is declared at `/workflows/start` on an engine `>= 27` cell. Eligibility and `requires_engine >= 27` propagate to all child runs in the tree. Runs started without it never opt in later.
-- **Mutating & drive calls without the capability (`422 client_update_required`):** On an eligible run, `/workflows/start` (replay), `/workflows/next-step`, `/workflows/respond` (including `resume_state`), and `/workflows/continue` **without** `"temporary_error_retry"` fail closed with HTTP `422` `{"error":"client_update_required"}` **before any state change** (including before cancelling a disputed-refusal child flow or accepting a resume bookmark).
-- **Read-only calls stay readable (no `422`):** `/workflows/events`, `/workflows/active`, and `/workflows/open` **never** return `422` when `"temporary_error_retry"` is absent so a second computer or older Desktop can still inspect the run:
-  - `/workflows/events` returns `200 OK` and omits `step.retry_scheduled`, `step.retry_ready`, and `step.retry_exhausted`.
-  - `/workflows/active` and `/workflows/open` return `200 OK`, mapping `retry_wait` to `waiting_for: "step"` with `decision: null` (and omitting retry reason codes).
-- **Cancel always stays allowed:** `/workflows/cancel` always succeeds even without `"temporary_error_retry"`.
+### Which Steps Retry Automatically (Reading-Only Only)
 
----
+- A step is automatically retried on a temporary error **only** when:
+  1. `stages[].safe_to_repeat` is not `false`, AND
+  2. The step has no top-level `action_key`, `exact_calls` is **non-empty**, and **every** call in `exact_calls` / `after_calls` is proven reading-only:
+     - `provider_turn`: explicit non-empty `allowed_tools` containing only reading tools (`read`, `grep`, `glob`, `git_read`, `forge_read`, `tracker_read`) — checked always, even when `read_only` is set (`edit`, `write`, `bash` are **never** allowed).
+     - Catalog calls (`verify_gate`, `project_probe`, `git_action`, `forge_action`, `tracker_action`, `hygiene_action`, etc.): explicitly marked `Changes == false` in the activity catalog.
+- **`stages[].safe_to_repeat` can only forbid (`false`), never allow:** Declaring `safe_to_repeat: true` on any stage that is not reading-only is rejected when the flow is loaded.
+- **All other steps behave identically to today:** `reason_code` and `retry_after_ms` are informational on the receipt and never alter the policy's route or counters on non-reading steps — **the only exception is `account_limit`**.
 
-## 3. Safe-to-Repeat Rules & Limits
+### Schedule & Time Limits (Engine 27)
 
-### Which Steps Retry Automatically
-
-The flow data and catalog decide — never a heuristic guess:
-- A stage is **safe to repeat** ONLY when:
-  1. The flow explicitly declares `stages[].safe_to_repeat: true` (engine `27`), **or**
-  2. `stages[].safe_to_repeat` is omitted (`null`), the step has no top-level `action_key`, `exact_calls` is **non-empty**, and **every** call in `exact_calls` / `after_calls` is proven local/read-only:
-     - `verify_gate` (`Changes == false`),
-     - `provider_turn` with `read_only: true` OR non-empty `allowed_tools` containing **only** `read`, `grep`, `glob`, `edit`, `write` (**never** `bash`),
-     - Any catalog call type (`git_action`, `tracker_action`, `forge_action`, `hygiene_action`, `project_probe`, etc.) explicitly marked `Changes == false` in the activity catalog.
-- **Never safe by default:** empty `exact_calls` (e.g. `desktop-triage` `create_children` / `write_labels` / `unmark`), `bash` tool access (e.g. `desktop-issue-cycle` `implement` / `repair` / `sync`), `stages[].safe_to_repeat: false`, or any call with `Changes == true` / unknown key.
-- **Non-safe step on a temporary error:** Behaves as it does today (question or stop per the flow's rules), carrying `reason_code` and `retry_after_ms` on the receipt, with **no automatic repeat**.
-
-### Backoff Schedule & Wall-Clock Time Limit
-
-| Spec Field (engine `27`, flow-level or per-stage override) | Default | Limits |
+| Spec Field (flow-level or per-stage override) | Default | Bounds |
 |---|---|---|
-| `retry_backoff_seconds` (`int[]`) | `[10, 30, 60, 180, 300]` (`580 s` sum) | `0..10` entries; each `1..3600 s`; **sum of pauses `<= 3600 s` total** (`[]` disables automatic retries) |
+| `retry_backoff_seconds` (`int[]`) | `[10, 30, 60, 180, 300]` (`580 s` sum) | `0..10` entries; each `1..3600 s`; **total pause sum `<= 3600 s`** (`[]` disables backoff retries) |
 | `retry_time_limit_seconds` (`int`) | `max(1200, sum(retry_backoff_seconds))` | `1..7200 s`; when both set, must be `>= sum(retry_backoff_seconds)` |
-| `stages[].safe_to_repeat` (`bool`) | omitted (derived from catalog/calls) | Per-stage explicit override (`true` or `false`) |
+| `stages[].safe_to_repeat` (`bool`) | omitted | `false` forbids automatic retry; `true` rejected on non-reading stages |
 
-The wall-clock deadline (`first_failure_at_ms + retry_time_limit_seconds * 1000`) starts at the **first** failure and counts work, pauses, and downtime; checked before scheduling each pause and again on every timer wake.
+The wall-clock deadline (`first_failure_at_ms + retry_time_limit_seconds * 1000`) starts on the first failure, counts work, pauses, and downtime, and is enforced before every pause and on every timer wake.
+
+### Closed `receipt.reason_code` Set, `retry_after_ms`, and `account_limit`
+
+- **Temporary (5 codes, ONLY when `status == "failed"`, not `done`, and no failed check/refusal/denied call):** `network`, `timeout`, `server_error`, `busy`, `rate_limit`.
+- **Lasting (7 codes):** `account_limit`, `tool_missing`, `step_failed`, `action_denied`, `approval_missing`, `check_failed`, `wrong_result`. (No synonyms; Desktop translates locally. Existing catalog fill/prompt codes stay unchanged on catalog flows.)
+- **`receipt.retry_after_ms`:** Non-negative integer ms, allowed **only** on temporary failures (`status: "failed"` + one of the 5 temporary codes); rejected with `400 invalid_receipt` otherwise.
+- **Cell-only wait reasons** (rejected on receipts with `400 invalid_reason_code`): `temporary_error`, `retry_after_exceeds_window`.
+- **`account_limit`:** Means **all** usable accounts are exhausted (Desktop switches accounts and retries locally before reporting it). Never pauses with backoff and **never ends a run** (including in subtasks and `file_issue` stages): pauses in `await_human` (`reason_code: "account_limit"`) with `"retry"` ("try again") and `"abort"` as choices (Orchestrator if authorized for 1 round, else person); `"retry"` re-runs the same step without repeating finished steps.
+
+### Run Events
+
+- `step.retry_scheduled` (`stage_id`, `reason_code`)
+- `step.retry_ready` (`stage_id`)
+- `step.retry_exhausted` (`stage_id`, `reason_code`)
 
 ---
 
-## 4. Closed Receipt Error Codes, `retry_after_ms`, and `account_limit`
+## 3. Internal Gateway `<->` Cell Messages (`/internal/brain/v1/workflows/*`)
 
-- **`receipt.reason_code` (closed 12-code set, no synonyms; Desktop translates locally):**
-  - **Temporary (ONLY when `receipt.status == "failed"`, not `done`, and no failed check/refusal/denied call):** `network`, `timeout`, `server_error`, `busy`, `rate_limit`.
-  - **Lasting:** `account_limit`, `tool_missing`, `step_failed`, `action_denied`, `approval_missing`, `check_failed`, `wrong_result`.
-  - Existing catalog fill/prompt codes stay unchanged on catalog flows.
-- **`receipt.retry_after_ms`:** Non-negative integer milliseconds; allowed **only** on temporary failures (`status: "failed"` + one of the 5 temporary codes). Negative values or use on non-temporary receipts return `400 invalid_receipt`.
-- **Cell-only wait reasons** (rejected with `400 invalid_reason_code` if sent on a receipt): `temporary_error`, `retry_after_exceeds_window`.
-- **`account_limit` semantics:** Means **all** usable accounts for the step are exhausted (Desktop switches accounts and retries locally first before reporting `account_limit`). The cell never pauses with backoff and **never ends the run** — even if the flow's own `failed` route would end the run, it pauses in `await_human` (`reason_code: "account_limit"`) with `"retry"` ("try again") and `"abort"` as choices (going to the Orchestrator if authorized for 1 round, otherwise to the person).
-
-### Internal JSON Examples (Validated by Unit Tests)
+Between `tamma-brain` and the Elsa cell, the gateway forwards `elsa_instance_id`, `bookmark_token`, `caller`, and `capabilities[]` (and/or `X-Tamma-Client-Capabilities`). The cell returns raw `bookmark_token` values (including `child_states[].bookmark_token` for waiting children), which the gateway seals into public `run_token` values before replying to Desktop.
 
 <!-- example:next_step_temporary_failure -->
 ```json
@@ -156,14 +253,6 @@ The wall-clock deadline (`first_failure_at_ms + retry_time_limit_seconds * 1000`
   }
 }
 ```
-
----
-
-## 5. Run Events
-
-- `step.retry_scheduled` (`stage_id`, `reason_code`)
-- `step.retry_ready` (`stage_id`)
-- `step.retry_exhausted` (`stage_id`, `reason_code`)
 
 <!-- example:event_retry_scheduled -->
 ```json

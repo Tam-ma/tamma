@@ -61,7 +61,7 @@ public class TemporaryErrorRetryBridgeTests
         Action<IServiceCollection> scheduler,
         params BrainFlowFile[] extraFlows)
     {
-        WaitForDesktopStepActivity.CallChangesLookup = (type, key) => CatalogCalls.Find(type, key)?.Changes;
+        WaitForDesktopStepActivity.CallChangesLookup = CatalogCalls.ChangesOf;
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -547,11 +547,94 @@ public class TemporaryErrorRetryBridgeTests
         var afterFail = BrainCellWire.Deserialize<InternalCellDirectiveResponse>(
             Encoding.UTF8.GetString(((MemoryStream)http.Response.Body).ToArray()));
 
-        // Must NOT schedule wait_retry; goes directly to question/stop with reason_code: rate_limit!
+        // Must NOT schedule wait_retry and must follow today's exact failure route (reason_code is info only, not a route change)!
         var wait = afterFail.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>(
             "non-safe push step must never auto-repeat on temporary error in Part 1").Subject.Wait;
-        wait.ReasonCode.Should().Be("rate_limit");
+        wait.ReasonCode.Should().Be("stage_failed");
         wait.Options.Select(o => o.Id).Should().Contain("retry").And.Contain("abort");
+    }
+
+    [Test]
+    public async Task Late_result_for_already_reported_attempt_gets_409_retry_waiting_before_wakeup_and_409_stale_bookmark_after_wakeup()
+    {
+        var flow = CatalogFlow("sample-late-result", """
+        {
+          "retry_backoff_seconds": [1],
+          "stages": [
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
+              "routes": { "pass": "complete", "failed": "escalate" }
+            }
+          ]
+        }
+        """);
+
+        var disk = new OverdueWaitRestartTests.Stores();
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
+
+        var start = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-late-result", Caller = Caller, WorkflowId = "sample-late-result",
+            Issue = new IssueContext { Title = "Late result" }, ProtocolVersion = "v2",
+            RunContext = Context(), Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        // 1. First report of attempt 1 is a temporary error -> enters wait_retry.
+        var paused = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-late-result", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var retryAtMs = paused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>().Subject.Retry.RetryAtMs;
+
+        // 2. Late report for the SAME attempt BEFORE wake-up -> 409 retry_waiting, changes nothing!
+        var beforeWake = await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-late-result", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default));
+        beforeWake.StatusCode.Should().Be(409);
+        beforeWake.Error.Should().Be("retry_waiting");
+
+        // 3. Wait for timer wake-up -> Execute with a NEW bookmark.
+        InternalCellDirectiveResponse? ready = null;
+        for (var i = 0; i < 60; i++)
+        {
+            var cont = (await Bridge(cell, b => b.ContinueAsync(new InternalCellContinueRequest
+            {
+                RunId = "run-late-result", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId, Capabilities = RetryCaps,
+            }, default))).Value!;
+            if (cont.Decision is InternalCellDecision.Execute) { ready = cont; break; }
+            await Task.Delay(50);
+        }
+        ready.Should().NotBeNull();
+        ready!.BookmarkToken.Should().NotBe(start.BookmarkToken);
+
+        // 4. Late report for the SAME old attempt AFTER wake-up -> 409 stale_bookmark, changes nothing!
+        var afterWake = await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-late-result", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default));
+        afterWake.StatusCode.Should().Be(409);
+        afterWake.Error.Should().Be("stale_bookmark");
+
+        // 5. Reporting the new attempt completes the run cleanly (retryAtMs was preserved throughout).
+        retryAtMs.Should().BeGreaterThan(0);
+        var done = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-late-result", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = ready.BookmarkToken, StepSeq = 2, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        done.Decision.Should().BeOfType<InternalCellDecision.Complete>();
     }
 
     [Test]
@@ -628,10 +711,10 @@ public class TemporaryErrorRetryBridgeTests
             "tests_passed: false must be classified BEFORE DesktopRequirementsPolicy.ReceiptJsonFor strips it");
     }
 
-    // ── Goal D: Missing tool carries reason without inventing install flow ─
+    // ── Round-6 Point 4: tool_missing and triage follow today's exact route ─
 
     [Test]
-    public async Task Missing_tool_carries_tool_missing_reason_to_lasting_error_route()
+    public async Task Tool_missing_and_non_reading_reason_codes_follow_todays_exact_route_and_counters()
     {
         var flow = CatalogFlow("sample-missing-tool", """
         {
@@ -667,7 +750,41 @@ public class TemporaryErrorRetryBridgeTests
         }, default))).Value!;
 
         var wait = asked.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        wait.ReasonCode.Should().Be(StepErrorClassifier.ToolMissing);
+        wait.ReasonCode.Should().Be("stage_failed", "tool_missing does not alter the flow's normal failure route");
+
+        // Triage (empty exact_calls): same receipt with reason_code: rate_limit follows its normal retry counter (Execute),
+        // identical to a failed receipt without reason_code!
+        var triageWith = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-triage-with-rc", Caller = Caller, WorkflowId = DesktopTriagePolicy.WorkflowId,
+            Issue = new IssueContext { Title = "Bug" }, ProtocolVersion = "v2",
+            RunContext = Context("t-with"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        var triageWithout = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-triage-no-rc", Caller = Caller, WorkflowId = DesktopTriagePolicy.WorkflowId,
+            Issue = new IssueContext { Title = "Bug" }, ProtocolVersion = "v2",
+            RunContext = Context("t-no"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        var stageId = triageWith.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.StageId;
+
+        var resWith = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-triage-with-rc", Caller = Caller, ElsaInstanceId = triageWith.ElsaInstanceId,
+            BookmarkToken = triageWith.BookmarkToken, StepSeq = 1, StageId = stageId,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "rate_limit", RetryAfterMs = 5000 },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var resWithout = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-triage-no-rc", Caller = Caller, ElsaInstanceId = triageWithout.ElsaInstanceId,
+            BookmarkToken = triageWithout.BookmarkToken, StepSeq = 1, StageId = stageId,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+
+        resWith.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId
+            .Should().Be(resWithout.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.StageId);
     }
 
     // ── Flow data validation & engine version ───────────────────────────
@@ -932,6 +1049,41 @@ public class TemporaryErrorRetryBridgeTests
         childState.WaitingFor.Should().Be("retry_wait");
         childState.BookmarkToken.Should().Be(childPaused.BookmarkToken);
         childState.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+
+        // Round-6 Point 3: StartAsync replay WITH capability preserves retry details on BOTH a parent with a waiting child
+        // and a root run parked in retry_wait!
+        var parentStartReplay = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-parent-retry", Caller = Caller, WorkflowId = "retry-parent",
+            Issue = new IssueContext { Title = "Parent" }, ProtocolVersion = "v2",
+            RunContext = Context(), Capabilities = RetryCaps,
+        }, default))).Value!;
+        var replayChild = parentStartReplay.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.ChildStates!.Single();
+        replayChild.WaitingFor.Should().Be("retry_wait");
+        replayChild.BookmarkToken.Should().Be(childPaused.BookmarkToken);
+        replayChild.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
+
+        var rootWaitStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-root-start-replay", Caller = Caller, WorkflowId = "sample-legacy-fixed",
+            Issue = new IssueContext { Title = "Root replay" }, ProtocolVersion = "v2",
+            RunContext = Context("t-root-replay"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        var rootPaused = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-root-start-replay", Caller = Caller, ElsaInstanceId = rootWaitStart.ElsaInstanceId,
+            BookmarkToken = rootWaitStart.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        var rootRetryAt = rootPaused.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>().Subject.Retry.RetryAtMs;
+        var rootReplayed = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-root-start-replay", Caller = Caller, WorkflowId = "sample-legacy-fixed",
+            Issue = new IssueContext { Title = "Root replay" }, ProtocolVersion = "v2",
+            RunContext = Context("t-root-replay"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        rootReplayed.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>().Which.Retry.RetryAtMs.Should().Be(rootRetryAt);
     }
 
     [Test]

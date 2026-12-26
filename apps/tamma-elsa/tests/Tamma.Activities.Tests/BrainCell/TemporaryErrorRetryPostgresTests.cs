@@ -119,7 +119,7 @@ public class TemporaryErrorRetryPostgresTests
         Action<IServiceCollection>? customizeScheduler = null,
         params BrainFlowFile[] extraFlows)
     {
-        WaitForDesktopStepActivity.CallChangesLookup = (type, key) => CatalogCalls.Find(type, key)?.Changes;
+        WaitForDesktopStepActivity.CallChangesLookup = CatalogCalls.ChangesOf;
 
         var lockProvider = new PostgresAdvisoryDistributedLockProvider(connectionString, maxPoolSize: 8);
         var services = new ServiceCollection();
@@ -406,13 +406,15 @@ public class TemporaryErrorRetryPostgresTests
     }
 
     [Test]
-    public async Task Postgres_two_workers_rendezvous_barrier_races_timer_against_valid_continue_receipt_and_cancel()
+    public async Task Postgres_two_workers_rendezvous_barrier_races_timer_against_late_receipt_and_cancel()
     {
         var cs = RequireConnectionString();
         var flow = RetryFlow("sample-pg-barrier", "[1]", timeLimitSeconds: 60);
 
-        // Race A: Two-party rendezvous barrier opens ONLY after BOTH worker1's timer execution AND worker2's valid
-        // ContinueAsync task have actually started — then both collide under PostgreSQL advisory lock, followed by a valid receipt!
+        // Race A: Two-party rendezvous barrier opens ONLY after BOTH worker1's timer execution AND worker2's late
+        // NextStepAsync (carrying the OLD attempt's bookmark startA.BookmarkToken) have actually started —
+        // testing the exact late-result rule under PostgreSQL advisory locks: 409 retry_waiting before wake-up,
+        // or 409 stale_bookmark after wake-up, NEVER 200 and never mutating state!
         var timerStartedA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var callerStartedA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseBothA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -451,28 +453,33 @@ public class TemporaryErrorRetryPostgresTests
             }, default))).Value!;
             pausedA.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>();
 
-            // Start worker2's valid ContinueAsync participant; it signals callerStartedA and waits on releaseBothA.
-            var contTask = Task.Run(async () =>
+            // Start worker2's late receipt for the ALREADY-REPORTED attempt (old startA.BookmarkToken);
+            // it signals callerStartedA and waits on releaseBothA so it collides head-on with worker1's timer!
+            var lateReceiptTask = Task.Run(async () =>
             {
                 callerStartedA.TrySetResult(true);
                 await releaseBothA.Task;
-                return await Bridge(worker2, b => b.ContinueAsync(new InternalCellContinueRequest
+                return await Bridge(worker2, b => b.NextStepAsync(new InternalCellNextStepRequest
                 {
-                    RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId, Capabilities = RetryCaps,
+                    RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId,
+                    BookmarkToken = startA.BookmarkToken, StepSeq = 1, StageId = "scan",
+                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+                    Capabilities = RetryCaps,
                 }, default));
             });
 
-            // Open the barrier ONLY once BOTH the timer AND the valid ContinueAsync caller have actually started!
+            // Open the barrier ONLY once BOTH the timer AND the competing late NextStepAsync have actually started!
             await Task.WhenAll(timerStartedA.Task, callerStartedA.Task).WaitAsync(TimeSpan.FromSeconds(10));
             releaseBothA.TrySetResult(true);
 
-            var contRes = await contTask;
-            contRes.Ok.Should().BeTrue();
-            (contRes.Value!.Decision is InternalCellDecision.WaitRetry or InternalCellDecision.Execute).Should().BeTrue();
+            var lateRes = await lateReceiptTask;
+            lateRes.Ok.Should().BeFalse("a late receipt for an already-reported attempt must never succeed");
+            lateRes.StatusCode.Should().Be(409);
+            (lateRes.Error == "retry_waiting" || lateRes.Error == "stale_bookmark")
+                .Should().BeTrue($"expected 409 retry_waiting or stale_bookmark, got {lateRes.Error}");
 
-            // Once Execute is visible, submit TWO concurrent valid receipts on worker1 and worker2 (valid receipt race):
-            // exactly one succeeds (Complete) and the loser gets 409 (instance_finished or stale_bookmark)!
-            InternalCellDirectiveResponse? readyA = contRes.Value.Decision is InternalCellDecision.Execute ? contRes.Value : null;
+            // Once the timer completes, ContinueAsync hands out the NEW attempt bookmark and StepSeq = 2 completes cleanly.
+            InternalCellDirectiveResponse? readyA = null;
             var until = DateTime.UtcNow.AddSeconds(10);
             while (readyA is null && DateTime.UtcNow < until)
             {
@@ -484,41 +491,16 @@ public class TemporaryErrorRetryPostgresTests
                 else await Task.Delay(30);
             }
             readyA.Should().NotBeNull();
+            readyA!.BookmarkToken.Should().NotBe(startA.BookmarkToken);
 
-            var receipt1Started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var receipt2Started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var releaseReceipts = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            var r1Task = Task.Run(async () =>
+            var doneA = (await Bridge(worker1, b => b.NextStepAsync(new InternalCellNextStepRequest
             {
-                receipt1Started.TrySetResult(true);
-                await releaseReceipts.Task;
-                return await Bridge(worker1, b => b.NextStepAsync(new InternalCellNextStepRequest
-                {
-                    RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId,
-                    BookmarkToken = readyA!.BookmarkToken, StepSeq = 2, StageId = "scan",
-                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
-                    Capabilities = RetryCaps,
-                }, default));
-            });
-            var r2Task = Task.Run(async () =>
-            {
-                receipt2Started.TrySetResult(true);
-                await releaseReceipts.Task;
-                return await Bridge(worker2, b => b.NextStepAsync(new InternalCellNextStepRequest
-                {
-                    RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId,
-                    BookmarkToken = readyA!.BookmarkToken, StepSeq = 2, StageId = "scan",
-                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
-                    Capabilities = RetryCaps,
-                }, default));
-            });
-            await Task.WhenAll(receipt1Started.Task, receipt2Started.Task).WaitAsync(TimeSpan.FromSeconds(5));
-            releaseReceipts.TrySetResult(true);
-
-            var (res1, res2) = (await r1Task, await r2Task);
-            new[] { res1, res2 }.Count(r => r.Ok && r.Value!.Decision is InternalCellDecision.Complete).Should().Be(1);
-            new[] { res1, res2 }.Count(r => !r.Ok && r.StatusCode == 409).Should().Be(1);
+                RunId = runA, Caller = Caller, ElsaInstanceId = startA.ElsaInstanceId,
+                BookmarkToken = readyA.BookmarkToken, StepSeq = 2, StageId = "scan",
+                Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+                Capabilities = RetryCaps,
+            }, default))).Value!;
+            doneA.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
             var eventsA = (await Bridge(worker1, b => b.EventsAsync(new InternalCellEventsRequest
             {
