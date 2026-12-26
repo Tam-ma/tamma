@@ -20,6 +20,9 @@ public static class AutomaticAnswers
     /// <summary>Set to <c>true</c> while the open wait was handed to the person (<see cref="PendingHumanWait.HandedOver"/>): only an explicit person answers it, for every client.</summary>
     public const string HandedOverProperty = "Tamma:BrainCell:WaitHandedOver";
 
+    /// <summary>Shared result-code suffix for temporary-retry lasting errors so changing reasons share one automatic retry budget per step.</summary>
+    public const string TempRetryErrorKey = "temp_retry_error";
+
     /// <summary>Stopping the work is always the person's.</summary>
     public const string Abort = "abort";
 
@@ -81,7 +84,7 @@ public static class AutomaticAnswers
 
     private static bool MayPick(string? workflowId, DesktopStepDirective wait, string option, IReadOnlyList<Assumption>? assumptions, bool roundLeft)
         => (roundLeft && wait.WaitReasonCode == DesktopCyclePolicy.SameResultAfterAnswer && option == DesktopLoopSettle.ChoiceRetry)
-        || (IsRetryableLastingErrorReason(wait.WaitReasonCode) && option == DesktopLoopSettle.ChoiceRetry)
+        || (roundLeft && IsRetryableLastingErrorReason(wait.WaitReasonCode) && option == DesktopLoopSettle.ChoiceRetry)
         || workflowId switch
         {
             DesktopRequirementsPolicy.WorkflowId => (wait.WaitReasonCode, option) switch
@@ -149,19 +152,6 @@ public static class AutomaticAnswers
         if (!context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.StepAbortedByPersonProperty, out var raw))
             return false;
         context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepAbortedByPersonProperty);
-        return string.Equals(DesktopStepMailbox.ExtractString(raw), "true", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// Reads once and clears the marker indicating that an earlier (e.g. held <c>account_limit</c>) or current attempt
-    /// of the completing step reported a completed action/call (<c>done</c>), so the policy records that the stage's
-    /// effect may have run and never retries it automatically.
-    /// </summary>
-    public static bool ConsumeStepReportedDoneCall(ActivityExecutionContext context)
-    {
-        if (!context.WorkflowExecutionContext.Properties.TryGetValue(DesktopStepMailbox.StepReportedDoneCallProperty, out var raw))
-            return false;
-        context.WorkflowExecutionContext.Properties.Remove(DesktopStepMailbox.StepReportedDoneCallProperty);
         return string.Equals(DesktopStepMailbox.ExtractString(raw), "true", StringComparison.OrdinalIgnoreCase);
     }
 

@@ -1141,6 +1141,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (tempRetryOn)
         {
             input[DesktopStepMailbox.InputTemporaryErrorRetry] = "true";
+            input[DesktopStepMailbox.InputReceiptAcceptedAtMs] = _time.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
             var preClassified = StepErrorClassifier.Classify(BrainCellWire.Serialize(request.Receipt));
             input[DesktopStepMailbox.InputPreClassifiedError] = JsonSerializer.Serialize(preClassified, BrainCellWire.Options);
         }
@@ -2408,14 +2409,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         IEnumerable<string> open = Array.Empty<string>();
         // A step this engine cannot read does not stop the run from being ended.
-        try
-        {
-            var directive = DirectiveOf(state);
-            if (directive?.OpenActions is { } explicitOpen)
-                open = explicitOpen;
-            else if (directive is { Kind: DesktopDirectiveKinds.Execute or DesktopDirectiveKinds.AwaitHuman, StepJson: { } step })
-                open = WaitForDesktopStepActivity.ActionKeysOf(step);
-        }
+        try { if (DirectiveOf(state) is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } step }) open = WaitForDesktopStepActivity.ActionKeysOf(step); }
         catch (JsonException) { }
         // Not of one that was ended before, on its own: the run went on after that, and may have done the action since.
         var below = (await ChildrenOfAsync(new[] { state.Id }, ct).ConfigureAwait(false))

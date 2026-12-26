@@ -251,7 +251,7 @@ public class TemporaryErrorRetryPostgresTests
         var readyFile = Environment.GetEnvironmentVariable("TAMMA_PG_KILL_READY_FILE");
         var runId = Environment.GetEnvironmentVariable("TAMMA_PG_KILL_RUN_ID");
         if (string.IsNullOrWhiteSpace(readyFile) || string.IsNullOrWhiteSpace(runId))
-            Assert.Ignore("Internal helper invoked only as a child process by Postgres_sigkill_during_backoff_wait_recovers_on_two_workers.");
+            return; // Internal helper invoked only as a child process by Postgres_sigkill_during_backoff_wait_recovers_on_two_workers.
 
         var cs = RequireConnectionString();
         var flow = RetryFlow("sample-pg-kill", "[1]", timeLimitSeconds: 120);

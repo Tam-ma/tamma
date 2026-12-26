@@ -929,7 +929,7 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>A receipt, or the debug child's outcome. What is about a disputed refusal is in <c>DesktopCodingPolicy.Refusals.cs</c>.</summary>
     public static DesktopCodingState Advance(
-        DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false)
+        DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
         if (s.IsTerminal) return s;
         if (abortedByPerson)
@@ -938,27 +938,22 @@ public static partial class DesktopCodingPolicy
         if (!IsDebugFanOut(s) && s.Stage != FileIssue
             && outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
-            var result = $"{s.Stage}|{lastingErrorReason}";
+            var result = $"{s.Stage}|{AutomaticAnswers.TempRetryErrorKey}";
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+            var autoUsed = retryAutoRoundUsed ?? (s.SameResultAutoAnswered == result);
             var next = s with
             {
                 Steps = s.Steps + 1,
                 PendingWait = null,
                 LastResultCode = result,
                 AnsweredResultCode = same ? result : null,
-                SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
+                SameResultAutoAnswered = autoUsed ? result : null,
             };
             if (!CanAsk(s))
                 return Terminal(next, Escalate, lastingErrorReason, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason));
-            if (same)
-            {
-                var personOnly = s.SameResultAutoAnswered == result;
-                return AskWait(next, s.Stage, SameResultAfterAnswer,
-                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
-                    personOnly: personOnly, automaticRound: !personOnly, originalReason: lastingErrorReason);
-            }
-            return AskWait(next, s.Stage, lastingErrorReason, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
-                originalReason: lastingErrorReason);
+            return AskWait(next, s.Stage, same ? SameResultAfterAnswer : lastingErrorReason,
+                AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                personOnly: autoUsed, automaticRound: !autoUsed, originalReason: lastingErrorReason);
         }
         if (s.Rework is not { } rework) return AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
         var advanced = AdvanceWithDisputes(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson);

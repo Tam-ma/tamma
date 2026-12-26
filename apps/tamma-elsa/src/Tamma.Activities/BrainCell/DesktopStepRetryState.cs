@@ -14,6 +14,8 @@ public static class DesktopStepRetryState
     public const string RetryCountProperty = "Tamma:BrainCell:TempRetryCount";
     public const string RetryDeadlineMsProperty = "Tamma:BrainCell:TempRetryDeadlineMs";
     public const string RetryLastReceiptProperty = "Tamma:BrainCell:TempRetryLastReceipt";
+    /// <summary>Stage id that has already used its single automatic retry across temporary-retry/account-limit waits; cleared only by a person's answer or a succeeded step.</summary>
+    public const string RetryAutoRoundStageProperty = "Tamma:BrainCell:TempRetryAutoRoundStage";
 
     // Activity-scoped timer markers
     public const string RetryStepJsonProperty = "Tamma:BrainCell:TempRetryStepJson";
@@ -31,12 +33,11 @@ public static class DesktopStepRetryState
         DesktopStepMailbox.LastingErrorReasonProperty,
         DesktopStepMailbox.StepSafeToRepeatProperty,
         DesktopStepMailbox.StepAbortedByPersonProperty,
-        DesktopStepMailbox.AbortingCleanupProperty,
-        DesktopStepMailbox.StepReportedDoneCallProperty,
         RetryStageIdProperty,
         RetryCountProperty,
         RetryDeadlineMsProperty,
         RetryLastReceiptProperty,
+        RetryAutoRoundStageProperty,
     };
 
     /// <summary>All workflow-level wait answer markers.</summary>
@@ -80,7 +81,6 @@ public static class DesktopStepRetryState
     {
         var props = context.WorkflowExecutionContext.Properties;
         props.Remove(DesktopStepMailbox.LastingErrorReasonProperty);
-        props.Remove(DesktopStepMailbox.StepReportedDoneCallProperty);
         props.Remove(RetryStageIdProperty);
         props.Remove(RetryCountProperty);
         props.Remove(RetryDeadlineMsProperty);
@@ -133,4 +133,28 @@ public static class DesktopStepRetryState
     public static string? GetLastReceipt(ActivityExecutionContext context)
         => context.WorkflowExecutionContext.Properties.TryGetValue(RetryLastReceiptProperty, out var raw)
             ? DesktopStepMailbox.ExtractString(raw) : null;
+
+    /// <summary>True when <paramref name="stageId"/> already used its single automatic retry across temporary-retry/account-limit failures.</summary>
+    public static bool HasUsedTempRetryAutoRound(ActivityExecutionContext context, string? stageId)
+        => !string.IsNullOrWhiteSpace(stageId)
+           && context.WorkflowExecutionContext.Properties.TryGetValue(RetryAutoRoundStageProperty, out var raw)
+           && string.Equals(DesktopStepMailbox.ExtractString(raw), stageId, StringComparison.Ordinal);
+
+    /// <summary>Marks <paramref name="stageId"/> as having used its single automatic retry across temporary-retry/account-limit failures.</summary>
+    public static void MarkTempRetryAutoRoundUsed(IDictionary<string, object> properties, string stageId)
+    {
+        if (!string.IsNullOrWhiteSpace(stageId))
+            properties[RetryAutoRoundStageProperty] = stageId;
+    }
+
+    /// <summary>Resets the per-step automatic retry budget (called only on a person's answer or a succeeded step).</summary>
+    public static void ClearTempRetryAutoRound(IDictionary<string, object> properties)
+        => properties.Remove(RetryAutoRoundStageProperty);
+
+    /// <summary>True for wait reasons that share the single automatic retry budget per unresolved step.</summary>
+    public static bool IsTempRetryWaitReason(string? reasonCode)
+        => reasonCode is StepErrorClassifier.TemporaryErrorExhausted
+            or StepErrorClassifier.RetryAfterExceedsWindow
+            or StepErrorClassifier.AccountLimit
+            or "same_result_after_answer";
 }

@@ -224,6 +224,15 @@ public class WaitForHumanResponseActivity : Activity
         var answer = ReadString(context.WorkflowInput, DesktopStepMailbox.InputHumanAnswer);
         var answeredBy = ReadString(context.WorkflowInput, DesktopStepMailbox.InputHumanAnsweredBy);
 
+        if (string.Equals(answeredBy, "user", StringComparison.OrdinalIgnoreCase))
+            DesktopStepRetryState.ClearTempRetryAutoRound(context.WorkflowExecutionContext.Properties);
+        else if (!string.IsNullOrWhiteSpace(choice)
+                 && !string.Equals(choice.Trim(), "abort", StringComparison.OrdinalIgnoreCase)
+                 && !string.Equals(choice.Trim(), "escalate", StringComparison.OrdinalIgnoreCase)
+                 && (DesktopStepRetryState.IsTempRetryWaitReason(ReasonCode.GetOrDefault(context))
+                     || string.Equals(ReasonCode.GetOrDefault(context), "same_result_after_answer", StringComparison.Ordinal)))
+            DesktopStepRetryState.MarkTempRetryAutoRoundUsed(context.WorkflowExecutionContext.Properties, stage);
+
         Choice.Set(context, choice);
         Answer.Set(context, answer);
         TimedOut.Set(context, false);

@@ -904,11 +904,11 @@ public static partial class DesktopDebugPolicy
     // ── Where a receipt leads ───────────────────────────────────────────
 
     public static DesktopDebugState Advance(
-        DesktopDebugState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false)
+        DesktopDebugState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
-        if (s.IsTerminal || !s.ApprovalChanges || s.Stage != Fix) return AdvanceResult(s, outcome, receiptJson, lastingErrorReason, abortedByPerson);
+        if (s.IsTerminal || !s.ApprovalChanges || s.Stage != Fix) return AdvanceResult(s, outcome, receiptJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
         var rework = s.Rework is { Answered: false } open ? open : null;
-        var next = AdvanceResult(s with { Rework = s.Rework is { } r ? r with { Answered = true } : null, CommitApproved = false }, outcome, receiptJson, lastingErrorReason, abortedByPerson);
+        var next = AdvanceResult(s with { Rework = s.Rework is { } r ? r with { Answered = true } : null, CommitApproved = false }, outcome, receiptJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
         if (rework is not null && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
             && outcome is WaitForDesktopStepActivity.OutcomeSucceeded or WaitForDesktopStepActivity.OutcomeNeedsApproval)
         {
@@ -948,7 +948,7 @@ public static partial class DesktopDebugPolicy
     }
 
     private static DesktopDebugState AdvanceResult(
-        DesktopDebugState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false)
+        DesktopDebugState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
         if (s.IsTerminal) return s;
         var next = s with
@@ -974,24 +974,18 @@ public static partial class DesktopDebugPolicy
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
-            var result = $"{s.Stage}|{lastingErrorReason}";
+            var result = $"{s.Stage}|{AutomaticAnswers.TempRetryErrorKey}";
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+            var autoUsed = retryAutoRoundUsed ?? (s.SameResultAutoAnswered == result);
             var tracked = next with
             {
                 LastResultCode = result,
                 AnsweredResultCode = same ? result : null,
-                SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
+                SameResultAutoAnswered = autoUsed ? result : null,
             };
-            if (same)
-            {
-                var personOnly = s.SameResultAutoAnswered == result;
-                return AskWait(tracked, s.Stage, SameResultAfterAnswer,
-                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
-                    personOnly: personOnly, automaticRound: !personOnly, originalReason: lastingErrorReason);
-            }
-            return AskWait(tracked, s.Stage, lastingErrorReason,
+            return AskWait(tracked, s.Stage, same ? SameResultAfterAnswer : lastingErrorReason,
                 AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
-                originalReason: lastingErrorReason);
+                personOnly: autoUsed, automaticRound: !autoUsed, originalReason: lastingErrorReason);
         }
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
         {

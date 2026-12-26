@@ -454,7 +454,7 @@ public static class DesktopTriagePolicy
     // ── Where a receipt leads ───────────────────────────────────────────
 
     public static DesktopTriageState Advance(
-        DesktopTriageState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false)
+        DesktopTriageState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null };
@@ -472,26 +472,19 @@ public static class DesktopTriagePolicy
 
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
-            var result = $"{s.Stage}|{lastingErrorReason}";
+            var result = $"{s.Stage}|{AutomaticAnswers.TempRetryErrorKey}";
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+            var autoUsed = retryAutoRoundUsed ?? (s.SameResultAutoAnswered == result);
             var tracked = next with
             {
                 LastResultCode = s.KeepCountsOnAutoRetry ? result : s.LastResultCode,
                 AnsweredResultCode = same ? result : null,
-                SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
+                SameResultAutoAnswered = autoUsed ? result : null,
             };
             if (s.IsAtLeastV2)
-            {
-                if (same)
-                {
-                    var personOnly = s.SameResultAutoAnswered == result;
-                    return AskStepWait(tracked, SameResultAfterAnswer,
-                        AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
-                        personOnly: personOnly, automaticRound: !personOnly, originalReason: lastingErrorReason);
-                }
-                return AskStepWait(tracked, lastingErrorReason, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
-                    originalReason: lastingErrorReason);
-            }
+                return AskStepWait(tracked, same ? SameResultAfterAnswer : lastingErrorReason,
+                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
+                    personOnly: autoUsed, automaticRound: !autoUsed, originalReason: lastingErrorReason);
             return s.Stage switch
             {
                 Unmark => Terminal(tracked, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),

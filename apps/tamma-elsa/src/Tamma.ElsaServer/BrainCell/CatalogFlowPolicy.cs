@@ -1168,10 +1168,10 @@ public static partial class CatalogFlowPolicy
     }
 
     public static CatalogFlowState Advance(
-        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool stepReportedDoneCall = false)
+        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool retryAutoRoundUsed = false)
         => abortedByPerson
             ? Settled(AbortCurrentStage(state))
-            : Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson, lastingErrorReason, stepReportedDoneCall), state.CurrentStage));
+            : Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson, lastingErrorReason, retryAutoRoundUsed), state.CurrentStage));
 
     private static CatalogFlowState Budgeted(CatalogFlowState state, CatalogStageSpec? last)
         => state.Spec.UsesRoutes ? RouteBudget(state, last) : WithinBudget(state, last);
@@ -1194,7 +1194,7 @@ public static partial class CatalogFlowPolicy
     }
 
     private static CatalogFlowState ApplyReceipt(
-        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool stepReportedDoneCall = false)
+        CatalogFlowState state, string outcome, string? receiptJson, string? lastingErrorReason = null, bool retryAutoRoundUsed = false)
     {
         if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
 
@@ -1226,9 +1226,6 @@ public static partial class CatalogFlowPolicy
         var nextSteps = state.Steps + 1;
         // What the stage reported last time no longer holds, whatever this receipt says.
         var progressed = NewAttempt(state, stage.StageId) with { Steps = nextSteps, StagesWithResult = routed ? WithResult(state, stage) : state.StagesWithResult };
-        // If an earlier held attempt of this step already reported a completed action/call, record it before any
-        // further retry can be considered so max_retries can never run the effect twice.
-        if (stepReportedDoneCall) progressed = WithCalled(progressed, stage);
 
         var refused = receipt is not null && UnfinishedKey(outcome, receipt) is CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval;
         if (!refused) progressed = WithCount(WithNewList(progressed, stage), stage, receipt?.Targets);
@@ -1239,9 +1236,9 @@ public static partial class CatalogFlowPolicy
         if (receipt is null)
         {
             if (!string.IsNullOrWhiteSpace(lastingErrorReason))
-                return Fail(progressed, stage, lastingErrorReason, $"Stage '{stage.StageId}' failed ({lastingErrorReason}).");
+                return Fail(progressed, stage, lastingErrorReason, $"Stage '{stage.StageId}' failed ({lastingErrorReason}).", personOnly: retryAutoRoundUsed);
             return FailOrRetry(stage.ForEach is not null ? WithTargets(progressed, stage, items: null) : CallsChange(stage) ? WithCalled(progressed, stage) : progressed,
-                stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.", mayRetry: !stepReportedDoneCall && stage.ForEach is null && !CallsChange(stage));
+                stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.", mayRetry: stage.ForEach is null && !CallsChange(stage));
         }
 
         // The client fills every text before it starts the step, and filling it again gives the same.
@@ -1309,7 +1306,7 @@ public static partial class CatalogFlowPolicy
         if (!string.IsNullOrWhiteSpace(lastingErrorReason)
             && (outcome == WaitForDesktopStepActivity.OutcomeFailed || receipt.Status == ReceiptStatus.Failed))
         {
-            return Fail(progressed, stage, lastingErrorReason, $"Stage '{stage.StageId}' failed ({lastingErrorReason}).");
+            return Fail(progressed, stage, lastingErrorReason, $"Stage '{stage.StageId}' failed ({lastingErrorReason}).", personOnly: retryAutoRoundUsed);
         }
 
         // Validate executed_role integrity (CT-2).
@@ -1346,14 +1343,7 @@ public static partial class CatalogFlowPolicy
         if (receipt.ActionOutcome == ActionOutcome.NothingToDo && TakesNothingToDo(stage)) return NothingToCommit(progressed, stage, mayRetry);
 
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed || receipt.Status == ReceiptStatus.Failed)
-        {
-            if (!string.IsNullOrWhiteSpace(lastingErrorReason))
-            {
-                // Reading-only step exhausted backoff retries or Retry-After exceeded window: fail immediately carrying the reason.
-                return Fail(progressed, stage, lastingErrorReason, $"Stage '{stage.StageId}' failed ({lastingErrorReason}).");
-            }
             return FailOrRetry(progressed, stage, "stage_failed", $"Stage '{stage.StageId}' failed.", mayRetry);
-        }
 
         // On a panel the votes decide what the result may be.
         if (routed && stage.Seats is null && receipt.Result is not null && stage.Result?.Contains(receipt.Result, StringComparer.Ordinal) != true)
@@ -1484,10 +1474,10 @@ public static partial class CatalogFlowPolicy
     /// undoing always stops, and says which stage failed first and which undo stage failed.
     /// </summary>
     private static CatalogFlowState Fail(
-        CatalogFlowState state, CatalogStageSpec stage, string reasonCode, string message, bool canUndo = true)
+        CatalogFlowState state, CatalogStageSpec stage, string reasonCode, string message, bool canUndo = true, bool personOnly = false)
     {
         if (state.Spec.UsesRoutes)
-            return Take(state, stage, new Cause(CatalogRouteKeys.Failed, reasonCode, message, canUndo, NeverStarted: canUndo ? null : reasonCode));
+            return Take(state, stage, new Cause(CatalogRouteKeys.Failed, reasonCode, message, canUndo, NeverStarted: canUndo ? null : reasonCode, PersonOnly: personOnly));
 
         if (state.FailedStageId is not null)
         {

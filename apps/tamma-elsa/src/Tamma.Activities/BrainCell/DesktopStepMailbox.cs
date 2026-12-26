@@ -78,14 +78,11 @@ public static class DesktopStepMailbox
     /// <summary>One-shot marker set when a person chooses <c>abort</c> on a step-level <c>account_limit</c> wait; read and cleared once by each flow's Advance activity.</summary>
     public const string StepAbortedByPersonProperty = "Tamma:BrainCell:StepAbortedByPerson";
 
-    /// <summary>Set once a run enters abort cleanup after a person stop on <c>account_limit</c>, so cleanup steps that also hit <c>account_limit</c> fail directly instead of asking again.</summary>
-    public const string AbortingCleanupProperty = "Tamma:BrainCell:AbortingCleanup";
-
-    /// <summary>One-shot marker set when any attempt of the completing step reported a completed action/call (<c>done</c>), so downstream policies mark the stage as having run an effect and never auto-retry it.</summary>
-    public const string StepReportedDoneCallProperty = "Tamma:BrainCell:StepReportedDoneCall";
-
     /// <summary>Per-call resume input: <c>"true"</c> when the current request declared <c>temporary_error_retry</c> AND the run is eligible.</summary>
     public const string InputTemporaryErrorRetry = "brainCellTemporaryErrorRetry";
+
+    /// <summary>Resume input for step receipts (when temporary_error_retry is active): Unix ms when the cell first accepted the receipt (anchors the retry window on kill recovery).</summary>
+    public const string InputReceiptAcceptedAtMs = "brainCellReceiptAcceptedAtMs";
 
     /// <summary>Workflow input: the validated wire <c>run_context</c> JSON (absent when the start named none).</summary>
     public const string InputRunContext = "runContextJson";

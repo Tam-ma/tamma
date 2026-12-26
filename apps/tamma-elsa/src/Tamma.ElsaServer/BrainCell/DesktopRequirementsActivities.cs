@@ -137,7 +137,8 @@ public class DesktopRequirementsAdvanceActivity : CodeActivity
         var current = DesktopRequirementsPolicy.Deserialize(RequirementsStateJson.Get(context));
         var lastingError = AutomaticAnswers.ConsumeLastingErrorReason(context);
         var abortedByPerson = AutomaticAnswers.ConsumeStepAbortedByPerson(context);
-        var next = DesktopRequirementsPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingError, abortedByPerson);
+        var retryAutoRoundUsed = DesktopStepRetryState.HasUsedTempRetryAutoRound(context, current.Stage);
+        var next = DesktopRequirementsPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context), lastingError, abortedByPerson, retryAutoRoundUsed);
         NextRequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(next));
         StageChanged(context, current.Stage, next);
     }

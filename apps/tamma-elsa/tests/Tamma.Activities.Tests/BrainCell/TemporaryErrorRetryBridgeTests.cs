@@ -113,6 +113,13 @@ public class TemporaryErrorRetryBridgeTests
         public ValueTask ClearScheduleAsync(IEnumerable<string> keys, CancellationToken cancellationToken = default) => default;
     }
 
+    private sealed class MutableClock(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _now = start;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan delta) => _now += delta;
+    }
+
     private static async Task<T> Bridge<T>(IServiceProvider cell, Func<IBrainCellBridgeService, Task<T>> run)
     {
         using var scope = cell.CreateScope();
@@ -553,7 +560,7 @@ public class TemporaryErrorRetryBridgeTests
     }
 
     [Test]
-    public async Task Account_limit_non_reading_step_asks_person_at_once_with_warning_and_remembers_done_calls_across_attempts()
+    public async Task Account_limit_on_non_reading_steps_follows_todays_ordinary_failure_path()
     {
         var pushFlow = CatalogFlow("sample-acct-push", """
         {
@@ -568,11 +575,10 @@ public class TemporaryErrorRetryBridgeTests
         """);
         var editFlow = CatalogFlow("sample-acct-edit", """
         {
-          "max_steps": 1,
+          "max_steps": 2,
           "stages": [
             { "stage_id": "work", "title": "Work", "role": "developer", "kind": "work",
-              "allowed_tools": ["read", "edit"], "max_retries": 0,
-              "after": [{ "type": "git_action", "key": "push" }],
+              "allowed_tools": ["read", "edit"], "max_retries": 1,
               "routes": { "pass": "complete", "failed": "escalate" }
             }
           ]
@@ -582,98 +588,67 @@ public class TemporaryErrorRetryBridgeTests
         var disk = new OverdueWaitRestartTests.Stores();
         await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), pushFlow, editFlow);
 
-        // 1. Non-reading push step: asks person AT ONCE (orchestrator: false) and warns the last action may already have happened.
+        // 1. Non-reading push step -> ordinary catalog failure (Escalate stage_failed), never account_limit wait.
         var pushStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-acct-push", Caller = Caller, WorkflowId = "sample-acct-push",
             Issue = new IssueContext { Title = "Push" }, ProtocolVersion = "v2",
             RunContext = Context("t-acct-push"), Capabilities = RetryCaps,
         }, default))).Value!;
-
-        var pushWaitRes = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        var pushRes = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run-acct-push", Caller = Caller, ElsaInstanceId = pushStart.ElsaInstanceId,
             BookmarkToken = pushStart.BookmarkToken, StepSeq = 1, StageId = "push_it",
             Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
             Capabilities = RetryCaps,
         }, default))).Value!;
-        var pushWait = pushWaitRes.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        pushWait.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
-        pushWait.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeFalse("non-reading push step must ask person at once");
-        pushWait.Question.Should().Contain("may already have happened");
+        pushRes.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
+            .Which.Directive.ReasonCode.Should().Be("stage_failed");
 
-        var autoRefused = await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
-        {
-            RunId = "run-acct-push", Caller = Caller, ElsaInstanceId = pushStart.ElsaInstanceId,
-            BookmarkToken = pushWaitRes.BookmarkToken, WaitId = pushWait.WaitId,
-            Choice = "retry", AnsweredBy = AnsweredBy.Auto, Capabilities = RetryCaps,
-        }, default));
-        autoRefused.StatusCode.Should().Be(400);
-        autoRefused.Error.Should().Be("approval_requires_user");
-
-        // 2. Done calls remembered across attempts of the same step.
+        // 2. Non-reading edit step with max_retries=1 -> ordinary max_retries Execute, then Escalate stage_failed.
         var editStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
-            RunId = "run-acct-done-mem", Caller = Caller, WorkflowId = "sample-acct-edit",
+            RunId = "run-acct-edit", Caller = Caller, WorkflowId = "sample-acct-edit",
             Issue = new IssueContext { Title = "Edit" }, ProtocolVersion = "v2",
-            RunContext = Context("t-acct-done-mem"), Capabilities = RetryCaps,
+            RunContext = Context("t-acct-edit"), Capabilities = RetryCaps,
         }, default))).Value!;
-
-        var attempt1Wait = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        var editRes = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
         {
-            RunId = "run-acct-done-mem", Caller = Caller, ElsaInstanceId = editStart.ElsaInstanceId,
+            RunId = "run-acct-edit", Caller = Caller, ElsaInstanceId = editStart.ElsaInstanceId,
             BookmarkToken = editStart.BookmarkToken, StepSeq = 1, StageId = "work",
-            Receipt = new StepReceipt
-            {
-                Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer,
-                Calls = new List<StepReceiptCall> { new() { Id = "call-0", Status = "done" } },
-            },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        var w1 = attempt1Wait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        w1.Question.Should().Contain("already reported completed calls");
-        w1.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeFalse();
-
-        var personRetried = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
-        {
-            RunId = "run-acct-done-mem", Caller = Caller, ElsaInstanceId = editStart.ElsaInstanceId,
-            BookmarkToken = attempt1Wait.BookmarkToken, WaitId = w1.WaitId,
-            Choice = "retry", AnsweredBy = AnsweredBy.User, Capabilities = RetryCaps,
-        }, default))).Value!;
-        personRetried.Decision.Should().BeOfType<InternalCellDecision.Execute>();
-
-        // Attempt 2 hits account_limit WITHOUT Calls in receipt -> still remembers the earlier done call!
-        var attempt2Wait = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-acct-done-mem", Caller = Caller, ElsaInstanceId = editStart.ElsaInstanceId,
-            BookmarkToken = personRetried.BookmarkToken, StepSeq = 2, StageId = "work",
             Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer },
             Capabilities = RetryCaps,
         }, default))).Value!;
-        var w2 = attempt2Wait.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        w2.Question.Should().Contain("already reported completed calls", "done calls must be remembered across all attempts of the step");
-        w2.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeFalse();
+        editRes.Decision.Should().BeOfType<InternalCellDecision.Execute>()
+            .Which.Step.StageId.Should().Be("work");
+
+        // 3. Repo.git stage -> ordinary failure (never account_limit wait).
+        var repoStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-acct-repo", Caller = Caller, WorkflowId = RepoGitPolicy.GitCommitPushId,
+            Issue = new IssueContext { Title = "Repo" }, ProtocolVersion = "v2",
+            RunContext = Context("t-acct-repo"), Capabilities = RetryCaps,
+        }, default))).Value!;
+        var repoRes = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-acct-repo", Caller = Caller, ElsaInstanceId = repoStart.ElsaInstanceId,
+            BookmarkToken = repoStart.BookmarkToken, StepSeq = 1, StageId = "stage",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        repoRes.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
+            .Which.Directive.ReasonCode.Should().Be("failed");
     }
 
     [Test]
-    public async Task Account_limit_held_done_action_is_recorded_once_and_visible_on_cancel_and_unconfirmed_action_is_open_action()
+    public async Task Account_limit_on_reading_subtask_step_is_visible_and_abort_ends_subtask_cleanly()
     {
-        var pushFlow = CatalogFlow("sample-acct-actions", """
-        {
-          "stages": [
-            { "stage_id": "push_it", "title": "Push", "role": "developer", "kind": "bookkeeping",
-              "call": { "type": "git_action", "key": "push" }, "max_retries": 0,
-              "routes": { "pass": "complete", "failed": "escalate" }
-            }
-          ]
-        }
-        """);
         var childFlow = SampleSubFlows.File("sample-acct-child", """
         {
           "max_steps": 1,
           "stages": [
-            { "stage_id": "push_child", "title": "Push child", "role": "developer", "kind": "bookkeeping",
-              "call": { "type": "git_action", "key": "push" }, "max_retries": 0,
+            { "stage_id": "scan_child", "title": "Scan child", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
               "routes": { "pass": "complete", "failed": "escalate" }
             }
           ]
@@ -696,84 +671,10 @@ public class TemporaryErrorRetryBridgeTests
         var treeFlows = SampleSubFlows.WithEngines(new[] { childFlow, parentFlow });
 
         var disk = new OverdueWaitRestartTests.Stores();
-        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), treeFlows.Append(pushFlow).ToArray());
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), treeFlows.ToArray());
 
-        // 1. Held receipt with action_outcome: done -> cancel sees DoneActions ("push") and no OpenActions.
-        var s1 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
-        {
-            RunId = "run-acct-done-cancel", Caller = Caller, WorkflowId = "sample-acct-actions",
-            Issue = new IssueContext { Title = "DoneCancel" }, ProtocolVersion = "v2",
-            RunContext = Context("t-done-cancel"), Capabilities = RetryCaps,
-        }, default))).Value!;
-        var w1 = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-acct-done-cancel", Caller = Caller, ElsaInstanceId = s1.ElsaInstanceId,
-            BookmarkToken = s1.BookmarkToken, StepSeq = 1, StageId = "push_it",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ActionOutcome = ActionOutcome.Done, ActionKey = "push" },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        w1.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
-
-        var cancelDone = (await Bridge(cell, b => b.CancelAsync(new InternalCellCancelRequest
-        {
-            RunId = "run-acct-done-cancel", Caller = Caller,
-        }, default))).Value!;
-        cancelDone.DoneActions.Should().Contain("push");
-        cancelDone.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.OpenActions.Should().BeNullOrEmpty();
-
-        // 2. Held receipt with action_outcome: done followed by person abort -> recorded in events EXACTLY ONCE.
-        var s2 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
-        {
-            RunId = "run-acct-done-once", Caller = Caller, WorkflowId = "sample-acct-actions",
-            Issue = new IssueContext { Title = "DoneOnce" }, ProtocolVersion = "v2",
-            RunContext = Context("t-done-once"), Capabilities = RetryCaps,
-        }, default))).Value!;
-        var w2Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-acct-done-once", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
-            BookmarkToken = s2.BookmarkToken, StepSeq = 1, StageId = "push_it",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ActionOutcome = ActionOutcome.Done, ActionKey = "push" },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        var w2 = w2Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
-        {
-            RunId = "run-acct-done-once", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
-            BookmarkToken = w2Res.BookmarkToken, WaitId = w2.WaitId,
-            Choice = "abort", AnsweredBy = AnsweredBy.User, Capabilities = RetryCaps,
-        }, default))).Ok.Should().BeTrue();
-        var evs = (await Bridge(cell, b => b.EventsAsync(new InternalCellEventsRequest
-        {
-            RunId = "run-acct-done-once", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId, Capabilities = RetryCaps,
-        }, default))).Value!.Events;
-        evs.Count(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionKey == "push" && e.ActionOutcome == "done")
-            .Should().Be(1, "held done action must be recorded once when held and never again on stop");
-
-        // 3. Unconfirmed push held on account_limit -> cancel reports OpenActions ("push").
-        var s3 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
-        {
-            RunId = "run-acct-open-cancel", Caller = Caller, WorkflowId = "sample-acct-actions",
-            Issue = new IssueContext { Title = "OpenCancel" }, ProtocolVersion = "v2",
-            RunContext = Context("t-open-cancel"), Capabilities = RetryCaps,
-        }, default))).Value!;
-        (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-acct-open-cancel", Caller = Caller, ElsaInstanceId = s3.ElsaInstanceId,
-            BookmarkToken = s3.BookmarkToken, StepSeq = 1, StageId = "push_it",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
-            Capabilities = RetryCaps,
-        }, default))).Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
-
-        var cancelOpen = (await Bridge(cell, b => b.CancelAsync(new InternalCellCancelRequest
-        {
-            RunId = "run-acct-open-cancel", Caller = Caller,
-        }, default))).Value!;
-        cancelOpen.DoneActions.Should().BeNullOrEmpty();
-        cancelOpen.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-            .Which.Reason.OpenActions.Should().Contain("push");
-
-        // 4. Subtask: parent runs its own prep step, spawns child, child holds done action on account_limit ->
-        //    visible on parent /active, /open, child /continue, AND root cancel sees child's DoneActions ("push")!
+        // Subtask reading step hits account_limit -> visible on parent /active, /open, child /continue;
+        // person abort ends child Escalate (aborted_by_person) without retrying or asking again.
         var pStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-acct-sub", Caller = Caller, WorkflowId = "sample-acct-parent",
@@ -792,14 +693,13 @@ public class TemporaryErrorRetryBridgeTests
         var childWaitRes = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run-acct-sub", Caller = Caller, ElsaInstanceId = child.ElsaInstanceId,
-            BookmarkToken = child.BookmarkToken, StepSeq = 1, StageId = "push_child",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ActionOutcome = ActionOutcome.Done, ActionKey = "push" },
+            BookmarkToken = child.BookmarkToken, StepSeq = 1, StageId = "scan_child",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Architect },
             Capabilities = RetryCaps,
         }, default))).Value!;
         var childWait = childWaitRes.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         childWait.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
-        childWait.Question.Should().Contain("already reported completed calls");
-        childWait.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeFalse();
+        childWait.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue();
 
         var subActive = (await Bridge(cell, b => b.ActiveAsync(new InternalCellActiveRequest
         {
@@ -819,43 +719,13 @@ public class TemporaryErrorRetryBridgeTests
         }, default))).Value!;
         subCont.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Which.Wait.WaitId.Should().Be(childWait.WaitId);
 
-        var rootCancel = (await Bridge(cell, b => b.CancelAsync(new InternalCellCancelRequest
+        var childStopped = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
         {
-            RunId = "run-acct-sub", Caller = Caller,
-        }, default))).Value!;
-        rootCancel.DoneActions.Should().Contain("push", "cancelling root must report held done actions from subtasks");
-
-        // 5. Subtask stop on account_limit -> child ends Escalate (aborted_by_person) without retrying or asking again.
-        var p2Start = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
-        {
-            RunId = "run-acct-sub-stop", Caller = Caller, WorkflowId = "sample-acct-parent",
-            Issue = new IssueContext { Title = "ParentStop" }, ProtocolVersion = "v2",
-            RunContext = Context("t-acct-sub-stop"), Capabilities = RetryCaps,
-        }, default))).Value!;
-        var p2Spawn = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-acct-sub-stop", Caller = Caller, ElsaInstanceId = p2Start.ElsaInstanceId,
-            BookmarkToken = p2Start.BookmarkToken, StepSeq = 1, StageId = "prep",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        var child2 = p2Spawn.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
-
-        var child2WaitRes = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-acct-sub-stop", Caller = Caller, ElsaInstanceId = child2.ElsaInstanceId,
-            BookmarkToken = child2.BookmarkToken, StepSeq = 1, StageId = "push_child",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        var child2Stopped = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
-        {
-            RunId = "run-acct-sub-stop", Caller = Caller, ElsaInstanceId = child2.ElsaInstanceId,
-            BookmarkToken = child2WaitRes.BookmarkToken,
-            WaitId = child2WaitRes.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId,
+            RunId = "run-acct-sub", Caller = Caller, ElsaInstanceId = child.ElsaInstanceId,
+            BookmarkToken = childWaitRes.BookmarkToken, WaitId = childWait.WaitId,
             Choice = "abort", AnsweredBy = AnsweredBy.User, Capabilities = RetryCaps,
         }, default))).Value!;
-        child2Stopped.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
+        childStopped.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
             .Which.Directive.ReasonCode.Should().Be(CatalogFlowPolicy.ReasonAborted);
     }
 
@@ -865,8 +735,7 @@ public class TemporaryErrorRetryBridgeTests
     [TestCase(DesktopCodingPolicy.WorkflowId, "design", "user_aborted")]
     [TestCase(DesktopDebugPolicy.WorkflowId, "intake", "needs_person")]
     [TestCase(DesktopRequirementsPolicy.WorkflowId, "assess", "needs_person")]
-    [TestCase(RepoGitPolicy.GitCommitPushId, "stage", "failed")]
-    public async Task Account_limit_stop_never_repeats_step_or_asks_second_question_across_coded_and_repo_flows(
+    public async Task Account_limit_stop_never_repeats_step_or_asks_second_question_across_coded_flows(
         string workflowId, string expectedStage, string expectedReason)
     {
         var disk = new OverdueWaitRestartTests.Stores();
@@ -903,26 +772,36 @@ public class TemporaryErrorRetryBridgeTests
     }
 
     [Test]
-    public async Task Account_limit_stop_runs_triage_cleanup_and_cleanup_account_limit_does_not_ask_again()
+    public async Task Account_limit_stop_runs_triage_cleanup_and_non_reading_cleanup_takes_ordinary_failure_path()
     {
         var disk = new OverdueWaitRestartTests.Stores();
         await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler());
 
-        // 1. Stop at triage.mark -> runs labels.write -> triage.unmark -> complete (never re-runs triage.mark).
+        // 1. Stop at reading stage `context` -> runs labels.write -> triage.unmark (never re-runs context).
         var s1 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-triage-stop", Caller = Caller, WorkflowId = DesktopTriagePolicy.WorkflowId,
             Issue = new IssueContext { Title = "Triage stop" }, ProtocolVersion = "v2",
             RunContext = Context("t-triage-stop"), Capabilities = RetryCaps,
         }, default))).Value!;
-        var w1Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        var ctx1 = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run-triage-stop", Caller = Caller, ElsaInstanceId = s1.ElsaInstanceId,
             BookmarkToken = s1.BookmarkToken, StepSeq = 1, StageId = DesktopTriagePolicy.Mark,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+            Capabilities = RetryCaps,
+        }, default))).Value!;
+        ctx1.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopTriagePolicy.Context);
+
+        var w1Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-triage-stop", Caller = Caller, ElsaInstanceId = s1.ElsaInstanceId,
+            BookmarkToken = ctx1.BookmarkToken, StepSeq = 2, StageId = DesktopTriagePolicy.Context,
             Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
             Capabilities = RetryCaps,
         }, default))).Value!;
         var w1 = w1Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        w1.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
 
         var afterStop = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
         {
@@ -936,72 +815,41 @@ public class TemporaryErrorRetryBridgeTests
         var afterLabels = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run-triage-stop", Caller = Caller, ElsaInstanceId = s1.ElsaInstanceId,
-            BookmarkToken = afterStop.BookmarkToken, StepSeq = 2, StageId = DesktopTriagePolicy.WriteLabels,
+            BookmarkToken = afterStop.BookmarkToken, StepSeq = 3, StageId = DesktopTriagePolicy.WriteLabels,
             Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
             Capabilities = RetryCaps,
         }, default))).Value!;
         afterLabels.Decision.Should().BeOfType<InternalCellDecision.Execute>()
             .Which.Step.StageId.Should().Be(DesktopTriagePolicy.Unmark);
 
-        // 2. If cleanup step labels.write ALSO hits account_limit -> must NOT ask an account_limit question again!
-        var s2 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        // 2. Non-reading cleanup stage labels.write hitting account_limit follows ordinary Triage failure path (never account_limit wait).
+        var labelsFail = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
         {
-            RunId = "run-triage-stop-cleanup-fail", Caller = Caller, WorkflowId = DesktopTriagePolicy.WorkflowId,
-            Issue = new IssueContext { Title = "Triage cleanup fail" }, ProtocolVersion = "v2",
-            RunContext = Context("t-triage-stop-2"), Capabilities = RetryCaps,
-        }, default))).Value!;
-        var w2Res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-triage-stop-cleanup-fail", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
-            BookmarkToken = s2.BookmarkToken, StepSeq = 1, StageId = DesktopTriagePolicy.Mark,
+            RunId = "run-triage-stop", Caller = Caller, ElsaInstanceId = s1.ElsaInstanceId,
+            BookmarkToken = afterLabels.BookmarkToken, StepSeq = 4, StageId = DesktopTriagePolicy.Unmark,
             Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
             Capabilities = RetryCaps,
         }, default))).Value!;
-        var labelsStep = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
-        {
-            RunId = "run-triage-stop-cleanup-fail", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
-            BookmarkToken = w2Res.BookmarkToken, WaitId = w2Res.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId,
-            Choice = "abort", AnsweredBy = AnsweredBy.User, Capabilities = RetryCaps,
-        }, default))).Value!;
-
-        var cleanupFail = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-triage-stop-cleanup-fail", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
-            BookmarkToken = labelsStep.BookmarkToken, StepSeq = 2, StageId = DesktopTriagePolicy.WriteLabels,
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        cleanupFail.Decision.Should().BeOfType<InternalCellDecision.Execute>(
-            "account_limit during labels.write cleanup must go straight to Unmark without retrying labels.write or asking again")
+        labelsFail.Decision.Should().BeOfType<InternalCellDecision.Execute>(
+            "non-reading triage.unmark on account_limit follows today's ordinary retry path, never an account_limit wait")
             .Which.Step.StageId.Should().Be(DesktopTriagePolicy.Unmark);
-
-        // And if Unmark ALSO hits account_limit -> must escalate marker_not_removed immediately, never ask step_failed!
-        var unmarkFail = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-triage-stop-cleanup-fail", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
-            BookmarkToken = cleanupFail.BookmarkToken, StepSeq = 3, StageId = DesktopTriagePolicy.Unmark,
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        unmarkFail.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
-            .Which.Directive.ReasonCode.Should().Be("marker_not_removed");
     }
 
     [Test]
-    public async Task Account_limit_stop_runs_catalog_undo_and_finally_and_cleanup_account_limit_does_not_ask_again()
+    public async Task Account_limit_stop_runs_catalog_undo_and_finally_and_non_reading_cleanup_takes_ordinary_failure_path()
     {
         var flow = CatalogFlow("sample-acct-undo-finally", """
         {
           "stages": [
-            { "stage_id": "work", "title": "Work", "role": "developer", "kind": "work",
-              "allowed_tools": ["read", "edit"], "max_retries": 2,
+            { "stage_id": "work", "title": "Work", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 2,
               "routes": { "pass": "complete", "failed": { "goto": "undo_work" } }
             },
             { "stage_id": "undo_work", "title": "Undo", "role": "developer", "kind": "work",
               "allowed_tools": ["read", "edit"], "only_on_fail": true, "max_retries": 0
             },
-            { "stage_id": "finish_up", "title": "Finally", "role": "architect", "kind": "work",
-              "allowed_tools": ["read"], "finally": true, "max_retries": 0
+            { "stage_id": "finish_up", "title": "Finally", "role": "developer", "kind": "work",
+              "allowed_tools": ["read", "edit"], "finally": true, "max_retries": 0
             }
           ]
         }
@@ -1010,7 +858,7 @@ public class TemporaryErrorRetryBridgeTests
         var disk = new OverdueWaitRestartTests.Stores();
         await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
 
-        // 1. Stop at work (max_retries: 2) -> work is NOT repeated; undo_work runs -> finish_up runs -> Escalate (failed_and_undone).
+        // 1. Stop at reading stage work (max_retries: 2) -> work is NOT repeated; undo_work runs -> finish_up runs -> Escalate (failed_and_undone).
         var s1 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-cat-stop-ok", Caller = Caller, WorkflowId = "sample-acct-undo-finally",
@@ -1021,7 +869,7 @@ public class TemporaryErrorRetryBridgeTests
         {
             RunId = "run-cat-stop-ok", Caller = Caller, ElsaInstanceId = s1.ElsaInstanceId,
             BookmarkToken = s1.BookmarkToken, StepSeq = 1, StageId = "work",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer },
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Architect },
             Capabilities = RetryCaps,
         }, default))).Value!;
         var undoStep = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
@@ -1045,13 +893,13 @@ public class TemporaryErrorRetryBridgeTests
         {
             RunId = "run-cat-stop-ok", Caller = Caller, ElsaInstanceId = s1.ElsaInstanceId,
             BookmarkToken = finallyStep.BookmarkToken, StepSeq = 3, StageId = "finish_up",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
             Capabilities = RetryCaps,
         }, default))).Value!;
         ended1.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
             .Which.Directive.ReasonCode.Should().Be(CatalogFlowPolicy.ReasonFailedAndUndone);
 
-        // 2. If undo_work and finish_up ALSO hit account_limit -> never ask again; ends Escalate (undo_failed).
+        // 2. Non-reading undo_work and finish_up hitting account_limit take ordinary failure path -> Escalate (undo_failed).
         var s2 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = "run-cat-stop-undo-fail", Caller = Caller, WorkflowId = "sample-acct-undo-finally",
@@ -1062,7 +910,7 @@ public class TemporaryErrorRetryBridgeTests
         {
             RunId = "run-cat-stop-undo-fail", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
             BookmarkToken = s2.BookmarkToken, StepSeq = 1, StageId = "work",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer },
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Architect },
             Capabilities = RetryCaps,
         }, default))).Value!;
         var undo2 = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
@@ -1086,7 +934,7 @@ public class TemporaryErrorRetryBridgeTests
         {
             RunId = "run-cat-stop-undo-fail", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
             BookmarkToken = finally2.BookmarkToken, StepSeq = 3, StageId = "finish_up",
-            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Architect },
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer },
             Capabilities = RetryCaps,
         }, default))).Value!;
         ended2.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
@@ -1840,239 +1688,6 @@ public class TemporaryErrorRetryBridgeTests
             && e.ReasonCode == StepErrorClassifier.TemporaryErrorExhausted);
     }
 
-    // ── Round-9 Point 1: Completed after push on held account_limit never auto-retries after person retry ─
-
-    [Test]
-    public async Task Account_limit_completed_after_push_is_not_retried_automatically_after_person_retry_fails_with_skipped_calls()
-    {
-        var flow = CatalogFlow("sample-r9-after-done", """
-        {
-          "stages": [
-            { "stage_id": "deliver", "title": "Deliver", "role": "developer", "kind": "work",
-              "allowed_tools": ["read", "edit"], "max_retries": 2,
-              "after": [{ "type": "git_action", "key": "push" }],
-              "routes": { "pass": "complete", "failed": "escalate" }
-            }
-          ]
-        }
-        """);
-
-        var disk = new OverdueWaitRestartTests.Stores();
-        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
-
-        var start = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
-        {
-            RunId = "run-r9-after-done", Caller = Caller, WorkflowId = "sample-r9-after-done",
-            Issue = new IssueContext { Title = "Deliver" }, ProtocolVersion = "v2",
-            RunContext = Context("t-r9-p1"), Capabilities = RetryCaps,
-        }, default))).Value!;
-
-        // Attempt 1: after push completed (call-0: done), then hit account_limit.
-        var held = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-r9-after-done", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
-            BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "deliver",
-            Receipt = new StepReceipt
-            {
-                Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer,
-                Calls = new List<StepReceiptCall> { new() { Id = "call-0", Status = "done" } },
-            },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        var wait = held.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-
-        // Person retries the step.
-        var retried = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
-        {
-            RunId = "run-r9-after-done", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
-            BookmarkToken = held.BookmarkToken, WaitId = wait.WaitId,
-            Choice = "retry", AnsweredBy = AnsweredBy.User, Capabilities = RetryCaps,
-        }, default))).Value!;
-        retried.Decision.Should().BeOfType<InternalCellDecision.Execute>();
-
-        // Attempt 2: fails with all calls skipped (no account_limit). Ordinary max_retries=2 MUST NOT auto-retry!
-        var afterRetryFail = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-r9-after-done", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
-            BookmarkToken = retried.BookmarkToken, StepSeq = 2, StageId = "deliver",
-            Receipt = new StepReceipt
-            {
-                Status = ReceiptStatus.Failed, ExecutedRole = BrainRole.Developer,
-                Calls = new List<StepReceiptCall> { new() { Id = "call-0", Status = "skipped" } },
-            },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        afterRetryFail.Decision.Should().BeOfType<InternalCellDecision.Escalate>(
-            "earlier completed after push must enter CalledStages so max_retries cannot re-run the push automatically");
-    }
-
-    // ── Round-9 Point 3: Multi-call step tracks confirmed-done and still-open actions separately across attempts ─
-
-    [Test]
-    public async Task Account_limit_multi_call_tracks_confirmed_done_and_still_open_actions_separately_across_attempts()
-    {
-        var flow = CatalogFlow("sample-r9-multi-call", """
-        {
-          "stages": [
-            { "stage_id": "deliver", "title": "Deliver", "role": "developer", "kind": "work",
-              "allowed_tools": ["read", "edit"], "max_retries": 0,
-              "after": [
-                { "type": "git_action", "key": "push" },
-                { "type": "git_action", "key": "open_pull_request" }
-              ],
-              "routes": { "pass": "complete", "failed": "escalate" }
-            }
-          ]
-        }
-        """);
-
-        var disk = new OverdueWaitRestartTests.Stores();
-        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
-
-        // Run A: call-0 (push) done, call-1 (open_pull_request) unknown -> cancel sees push in DoneActions AND open_pull_request in OpenActions.
-        var sA = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
-        {
-            RunId = "run-r9-multi-a", Caller = Caller, WorkflowId = "sample-r9-multi-call",
-            Issue = new IssueContext { Title = "MultiA" }, ProtocolVersion = "v2",
-            RunContext = Context("t-r9-p3-a"), Capabilities = RetryCaps,
-        }, default))).Value!;
-        (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-r9-multi-a", Caller = Caller, ElsaInstanceId = sA.ElsaInstanceId,
-            BookmarkToken = sA.BookmarkToken, StepSeq = 1, StageId = "deliver",
-            Receipt = new StepReceipt
-            {
-                Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer,
-                Calls = new List<StepReceiptCall>
-                {
-                    new() { Id = "call-0", Status = "done" },
-                    new() { Id = "call-1", Status = "unknown" },
-                },
-            },
-            Capabilities = RetryCaps,
-        }, default))).Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
-
-        var cancelA = (await Bridge(cell, b => b.CancelAsync(new InternalCellCancelRequest
-        {
-            RunId = "run-r9-multi-a", Caller = Caller,
-        }, default))).Value!;
-        cancelA.DoneActions.Should().Equal("push");
-        cancelA.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-            .Which.Reason.OpenActions.Should().Equal("open_pull_request");
-
-        // Run B: Attempt 1 (push=done, pr=unknown), person retries, Attempt 2 (both skipped + account_limit) ->
-        //        push stays in DoneActions (recorded once) and open_pull_request stays in OpenActions across attempts!
-        var sB = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
-        {
-            RunId = "run-r9-multi-b", Caller = Caller, WorkflowId = "sample-r9-multi-call",
-            Issue = new IssueContext { Title = "MultiB" }, ProtocolVersion = "v2",
-            RunContext = Context("t-r9-p3-b"), Capabilities = RetryCaps,
-        }, default))).Value!;
-        var wB1 = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-r9-multi-b", Caller = Caller, ElsaInstanceId = sB.ElsaInstanceId,
-            BookmarkToken = sB.BookmarkToken, StepSeq = 1, StageId = "deliver",
-            Receipt = new StepReceipt
-            {
-                Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer,
-                Calls = new List<StepReceiptCall>
-                {
-                    new() { Id = "call-0", Status = "done" },
-                    new() { Id = "call-1", Status = "unknown" },
-                },
-            },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        var retB = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
-        {
-            RunId = "run-r9-multi-b", Caller = Caller, ElsaInstanceId = sB.ElsaInstanceId,
-            BookmarkToken = wB1.BookmarkToken, WaitId = wB1.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId,
-            Choice = "retry", AnsweredBy = AnsweredBy.User, Capabilities = RetryCaps,
-        }, default))).Value!;
-        (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-r9-multi-b", Caller = Caller, ElsaInstanceId = sB.ElsaInstanceId,
-            BookmarkToken = retB.BookmarkToken, StepSeq = 2, StageId = "deliver",
-            Receipt = new StepReceipt
-            {
-                Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer,
-                Calls = new List<StepReceiptCall>
-                {
-                    new() { Id = "call-0", Status = "skipped" },
-                    new() { Id = "call-1", Status = "skipped" },
-                },
-            },
-            Capabilities = RetryCaps,
-        }, default))).Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
-
-        var cancelB = (await Bridge(cell, b => b.CancelAsync(new InternalCellCancelRequest
-        {
-            RunId = "run-r9-multi-b", Caller = Caller,
-        }, default))).Value!;
-        cancelB.DoneActions.Should().Equal("push");
-        cancelB.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-            .Which.Reason.OpenActions.Should().Equal("open_pull_request");
-        var evsB = (await Bridge(cell, b => b.EventsAsync(new InternalCellEventsRequest
-        {
-            RunId = "run-r9-multi-b", Caller = Caller, ElsaInstanceId = sB.ElsaInstanceId, Capabilities = RetryCaps,
-        }, default))).Value!.Events;
-        evsB.Count(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionKey == "push" && e.ActionOutcome == "done")
-            .Should().Be(1);
-
-        // Run C: Attempt 1 (push=done, pr=unknown), person retries, Attempt 2 confirms pr=done ->
-        //        DoneActions has both push & open_pull_request, and OpenActions is empty!
-        var sC = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
-        {
-            RunId = "run-r9-multi-c", Caller = Caller, WorkflowId = "sample-r9-multi-call",
-            Issue = new IssueContext { Title = "MultiC" }, ProtocolVersion = "v2",
-            RunContext = Context("t-r9-p3-c"), Capabilities = RetryCaps,
-        }, default))).Value!;
-        var wC1 = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-r9-multi-c", Caller = Caller, ElsaInstanceId = sC.ElsaInstanceId,
-            BookmarkToken = sC.BookmarkToken, StepSeq = 1, StageId = "deliver",
-            Receipt = new StepReceipt
-            {
-                Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer,
-                Calls = new List<StepReceiptCall>
-                {
-                    new() { Id = "call-0", Status = "done" },
-                    new() { Id = "call-1", Status = "unknown" },
-                },
-            },
-            Capabilities = RetryCaps,
-        }, default))).Value!;
-        var retC = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
-        {
-            RunId = "run-r9-multi-c", Caller = Caller, ElsaInstanceId = sC.ElsaInstanceId,
-            BookmarkToken = wC1.BookmarkToken, WaitId = wC1.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId,
-            Choice = "retry", AnsweredBy = AnsweredBy.User, Capabilities = RetryCaps,
-        }, default))).Value!;
-        (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
-        {
-            RunId = "run-r9-multi-c", Caller = Caller, ElsaInstanceId = sC.ElsaInstanceId,
-            BookmarkToken = retC.BookmarkToken, StepSeq = 2, StageId = "deliver",
-            Receipt = new StepReceipt
-            {
-                Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer,
-                Calls = new List<StepReceiptCall>
-                {
-                    new() { Id = "call-0", Status = "skipped" },
-                    new() { Id = "call-1", Status = "done" },
-                },
-            },
-            Capabilities = RetryCaps,
-        }, default))).Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
-
-        var cancelC = (await Bridge(cell, b => b.CancelAsync(new InternalCellCancelRequest
-        {
-            RunId = "run-r9-multi-c", Caller = Caller,
-        }, default))).Value!;
-        cancelC.DoneActions.Should().Equal("open_pull_request", "push");
-        cancelC.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-            .Which.Reason.OpenActions.Should().BeNullOrEmpty();
-    }
-
     // ── Round-9 Point 4: Retry-After exceeding window without executed_role cannot bypass via role_mismatch ─
 
     [Test]
@@ -2156,151 +1771,302 @@ public class TemporaryErrorRetryBridgeTests
             .Which.Directive.ReasonCode.Should().Be("stage_failed");
     }
 
-    // ── Round-9 #916 kill-recovery: completed/open action evidence & CalledStages survive mid-resume kill ─
+    // ── Round-10 Point 2: Without capability, reading stage with missing executed_role keeps ordinary retry ─
 
     [Test]
-    public async Task Account_limit_completed_and_open_action_evidence_and_called_stages_survive_mid_resume_kill_recovery()
+    public async Task Reading_stage_without_capability_and_missing_executed_role_keeps_ordinary_retry()
     {
-        var flow = CatalogFlow("sample-r9-kill-rec", """
+        var flow = CatalogFlow("sample-r10-no-cap-role", """
         {
           "stages": [
-            { "stage_id": "deliver", "title": "Deliver", "role": "developer", "kind": "work",
-              "allowed_tools": ["read", "edit"], "max_retries": 2,
-              "after": [
-                { "type": "git_action", "key": "push" },
-                { "type": "git_action", "key": "open_pull_request" }
-              ],
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep"], "max_retries": 2,
               "routes": { "pass": "complete", "failed": "escalate" }
             }
           ]
         }
         """);
 
+        var disk = new OverdueWaitRestartTests.Stores();
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
+
+        var legacyCaps = new List<string> { BrainCellCapabilities.CallsAndFill };
+        var start = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-r10-no-cap-role", Caller = Caller, WorkflowId = "sample-r10-no-cap-role",
+            Issue = new IssueContext { Title = "NoCapRole" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r10-p2"), Capabilities = legacyCaps,
+        }, default))).Value!;
+
+        // Succeeded receipt with omitted ExecutedRole without temporary_error_retry must follow main's ordinary role_mismatch retry.
+        var res = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r10-no-cap-role", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+            Capabilities = legacyCaps,
+        }, default))).Value!;
+        res.Decision.Should().BeOfType<InternalCellDecision.Execute>(
+            "without temporary_error_retry, a succeeded receipt with missing executed_role must keep main's ordinary role_mismatch retry")
+            .Which.Step.StageId.Should().Be("scan");
+    }
+
+    // ── Round-10 Point 4: Kill recovery preserves original receipt acceptance time for retry window ─
+
+    [Test]
+    public async Task Kill_after_first_temporary_failure_claim_preserves_original_retry_window_and_matches_replay()
+    {
+        var flow = CatalogFlow("sample-r10-kill-window", """
+        {
+          "retry_backoff_seconds": [10],
+          "retry_time_limit_seconds": 12,
+          "stages": [
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
+              "routes": { "pass": "complete", "failed": "escalate" }
+            }
+          ]
+        }
+        """);
+
+        var t0 = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var clock = new MutableClock(t0);
         var fence = new InMemoryRunClaimFence();
         var disk = new OverdueWaitRestartTests.Stores();
         await using var cell = await StartCellAsync(disk, s =>
         {
-            s.AddSingleFireScheduler();
+            s.Replace(ServiceDescriptor.Singleton<IScheduler, NeverFires>());
+            s.Replace(ServiceDescriptor.Singleton<TimeProvider>(clock));
             s.AddSingleton<IRunClaimFence>(fence);
         }, flow);
 
-        var acctReceipt = new StepReceipt
+        var start = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
-            Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Developer,
-            Calls = new List<StepReceiptCall>
-            {
-                new() { Id = "call-0", Status = "done" },
-                new() { Id = "call-1", Status = "unknown" },
-            },
-        };
-
-        // Run 1: kill right after bookmark claim -> capability drop returns 422 BEFORE finishing claim ->
-        //        same-request replay finishes claim -> cancel sees DoneActions=["push"] (once) and OpenActions=["open_pull_request"].
-        var s1 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
-        {
-            RunId = "run-r9-kill-1", Caller = Caller, WorkflowId = "sample-r9-kill-rec",
-            Issue = new IssueContext { Title = "Kill1" }, ProtocolVersion = "v2",
-            RunContext = Context("t-r9-kill-1"), Capabilities = RetryCaps,
+            RunId = "run-r10-kill-win", Caller = Caller, WorkflowId = "sample-r10-kill-window",
+            Issue = new IssueContext { Title = "KillWin" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r10-p4"), Capabilities = RetryCaps,
         }, default))).Value!;
 
-        var nextReq1 = new InternalCellNextStepRequest
+        var failReq = new InternalCellNextStepRequest
         {
-            RunId = "run-r9-kill-1", Caller = Caller, ElsaInstanceId = s1.ElsaInstanceId,
-            BookmarkToken = s1.BookmarkToken, StepSeq = 1, StageId = "deliver",
-            Receipt = acctReceipt, Capabilities = RetryCaps,
+            RunId = "run-r10-kill-win", Caller = Caller, ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
         };
+
+        // First failure accepted at t0, then cell dies before saving retry_wait.
         using (var scope = cell.CreateScope())
         {
             var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
             bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("simulated kill right after claim");
-            await FluentActions.Awaiting(() => bridge.NextStepAsync(nextReq1, default))
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(failReq, default))
                 .Should().ThrowAsync<OperationCanceledException>();
         }
-        fence.HasStoredInput(s1.ElsaInstanceId).Should().BeTrue("kill right after claim leaves stored input pending");
+        fence.HasStoredInput(start.ElsaInstanceId).Should().BeTrue();
 
         // A call lacking temporary_error_retry MUST be rejected with 422 BEFORE finishing the stored claim!
-        var dropCap = await Bridge(cell, b => b.NextStepAsync(nextReq1 with
+        var dropCap = await Bridge(cell, b => b.NextStepAsync(failReq with
         {
             Capabilities = new List<string> { BrainCellCapabilities.CallsAndFill },
         }, default));
         (dropCap.Ok, dropCap.StatusCode, dropCap.Error).Should().Be((false, 422, "client_update_required"));
-        fence.HasStoredInput(s1.ElsaInstanceId).Should().BeTrue("422 capability check must happen before finishing stored claim");
+        fence.HasStoredInput(start.ElsaInstanceId).Should().BeTrue("422 capability check must happen before finishing stored claim");
 
-        // Replaying the exact same request with temporary_error_retry finishes the stored claim and returns the account_limit wait.
-        var recovered1 = await Bridge(cell, b => b.NextStepAsync(nextReq1, default));
-        recovered1.Ok.Should().BeTrue($"{recovered1.StatusCode} {recovered1.Error}");
-        fence.HasStoredInput(s1.ElsaInstanceId).Should().BeFalse();
-        var wait1 = recovered1.Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        wait1.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
-        wait1.Options.Should().OnlyContain(o => !o.Orchestrator);
+        // Advance clock by 5s (still inside the 12s window from t0): retry_at_ms must stay anchored to t0 + 10s, NOT restarted to t0 + 15s!
+        clock.Advance(TimeSpan.FromSeconds(5));
+        var replayed = await Bridge(cell, b => b.NextStepAsync(failReq, default));
+        replayed.Ok.Should().BeTrue($"replay of identical request after kill must match stored claim (got {replayed.StatusCode} {replayed.Error})");
+        replayed.Value!.Decision.Should().BeOfType<InternalCellDecision.WaitRetry>(
+            "5s outage inside 12s window still schedules the retry anchored to t0")
+            .Which.Retry.RetryAtMs.Should().Be(t0.ToUnixTimeMilliseconds() + 10_000,
+                "backoff timer must be anchored to original acceptance time t0, not recovery time t0+5s");
 
-        var cancel1 = (await Bridge(cell, b => b.CancelAsync(new InternalCellCancelRequest
+        // Second run: kill at t1, then advance clock past the entire 12s retry window (13s outage) -> MUST stop immediately, never restart a 12s window!
+        var t1 = clock.GetUtcNow();
+        var start2 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
         {
-            RunId = "run-r9-kill-1", Caller = Caller,
-        }, default))).Value!;
-        cancel1.DoneActions.Should().Equal("push");
-        cancel1.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-            .Which.Reason.OpenActions.Should().Equal("open_pull_request");
-        var evs1 = (await Bridge(cell, b => b.EventsAsync(new InternalCellEventsRequest
-        {
-            RunId = "run-r9-kill-1", Caller = Caller, ElsaInstanceId = s1.ElsaInstanceId, Capabilities = RetryCaps,
-        }, default))).Value!.Events;
-        evs1.Count(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionKey == "push" && e.ActionOutcome == "done")
-            .Should().Be(1);
-
-        // Run 2: kill right after claim -> recover via /continue -> person retries -> Attempt 2 fails with skipped calls ->
-        //        CalledStages preserved across kill recovery prevents max_retries=2 from re-running push automatically!
-        var s2 = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
-        {
-            RunId = "run-r9-kill-2", Caller = Caller, WorkflowId = "sample-r9-kill-rec",
-            Issue = new IssueContext { Title = "Kill2" }, ProtocolVersion = "v2",
-            RunContext = Context("t-r9-kill-2"), Capabilities = RetryCaps,
+            RunId = "run-r10-kill-win-expired", Caller = Caller, WorkflowId = "sample-r10-kill-window",
+            Issue = new IssueContext { Title = "KillWinExpired" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r10-p4-exp"), Capabilities = RetryCaps,
         }, default))).Value!;
 
+        var failReq2 = new InternalCellNextStepRequest
+        {
+            RunId = "run-r10-kill-win-expired", Caller = Caller, ElsaInstanceId = start2.ElsaInstanceId,
+            BookmarkToken = start2.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "timeout", ExecutedRole = BrainRole.Architect },
+            Capabilities = RetryCaps,
+        };
         using (var scope = cell.CreateScope())
         {
             var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
             bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("simulated kill right after claim");
-            await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
-            {
-                RunId = "run-r9-kill-2", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
-                BookmarkToken = s2.BookmarkToken, StepSeq = 1, StageId = "deliver",
-                Receipt = acctReceipt, Capabilities = RetryCaps,
-            }, default)).Should().ThrowAsync<OperationCanceledException>();
+            await FluentActions.Awaiting(() => bridge.NextStepAsync(failReq2, default))
+                .Should().ThrowAsync<OperationCanceledException>();
         }
-        fence.HasStoredInput(s2.ElsaInstanceId).Should().BeTrue();
+        fence.HasStoredInput(start2.ElsaInstanceId).Should().BeTrue();
 
-        var cont2 = (await Bridge(cell, b => b.ContinueAsync(new InternalCellContinueRequest
-        {
-            RunId = "run-r9-kill-2", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId, Capabilities = RetryCaps,
-        }, default))).Value!;
-        var wait2 = cont2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        wait2.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
+        clock.Advance(TimeSpan.FromSeconds(13));
+        var replayedExpired = await Bridge(cell, b => b.NextStepAsync(failReq2, default));
+        replayedExpired.Ok.Should().BeTrue($"replay after 13s outage must match stored claim (got {replayedExpired.StatusCode} {replayedExpired.Error})");
+        replayedExpired.Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>(
+            "outage past retry_time_limit_seconds from t1 must exhaust immediately instead of restarting the retry window")
+            .Which.Directive.ReasonCode.Should().Be(StepErrorClassifier.TemporaryErrorExhausted);
+    }
 
-        var retried2 = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
-        {
-            RunId = "run-r9-kill-2", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
-            BookmarkToken = cont2.BookmarkToken, WaitId = wait2.WaitId,
-            Choice = "retry", AnsweredBy = AnsweredBy.User, Capabilities = RetryCaps,
-        }, default))).Value!;
-        retried2.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+    // ── Round-10 Point 5: Changing failure reasons allow at most one automatic retry per unresolved step ─
 
-        var afterRetryFail2 = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+    [Test]
+    public async Task Changing_temporary_retry_failure_reasons_allow_at_most_one_automatic_retry_until_person_or_success()
+    {
+        var flow = CatalogFlow("sample-r10-auto-cap", """
         {
-            RunId = "run-r9-kill-2", Caller = Caller, ElsaInstanceId = s2.ElsaInstanceId,
-            BookmarkToken = retried2.BookmarkToken, StepSeq = 2, StageId = "deliver",
-            Receipt = new StepReceipt
-            {
-                Status = ReceiptStatus.Failed, ExecutedRole = BrainRole.Developer,
-                Calls = new List<StepReceiptCall>
-                {
-                    new() { Id = "call-0", Status = "skipped" },
-                    new() { Id = "call-1", Status = "skipped" },
-                },
-            },
-            Capabilities = RetryCaps,
+          "retry_backoff_seconds": [1],
+          "retry_time_limit_seconds": 60,
+          "stages": [
+            { "stage_id": "scan", "title": "Scan", "role": "architect", "kind": "work",
+              "allowed_tools": ["read", "grep", "glob"], "max_retries": 0,
+              "routes": {
+                "pass": "complete",
+                "failed": { "ask": { "answers": "orchestrator", "timeout": "none", "choices": { "retry": "retry", "abort": "escalate" } } }
+              }
+            }
+          ]
+        }
+        """);
+
+        var disk = new OverdueWaitRestartTests.Stores();
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), flow);
+
+        var markedRetryCaps = new List<string>
+        {
+            BrainCellCapabilities.CallsAndFill,
+            BrainCellCapabilities.MarkedAnswers,
+            BrainCellCapabilities.TemporaryErrorRetry,
+        };
+
+        // 1. Triage (coded flow): retry_after_exceeds_window -> auto retry -> account_limit -> MUST be person-only;
+        //    person retry resets -> next failure allows 1 auto retry again.
+        var tStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-r10-triage-cap", Caller = Caller, WorkflowId = DesktopTriagePolicy.WorkflowId,
+            Issue = new IssueContext { Title = "TriageCap" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r10-p5-triage"), Capabilities = markedRetryCaps,
         }, default))).Value!;
-        afterRetryFail2.Decision.Should().BeOfType<InternalCellDecision.Escalate>(
-            "completed-action evidence recovered after mid-resume kill must populate CalledStages and prevent automatic max_retries re-execution");
+        var tMarkStage = tStart.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.StageId;
+        var tCtx = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r10-triage-cap", Caller = Caller, ElsaInstanceId = tStart.ElsaInstanceId,
+            BookmarkToken = tStart.BookmarkToken, StepSeq = 1, StageId = tMarkStage,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+            Capabilities = markedRetryCaps,
+        }, default))).Value!;
+        tCtx.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(DesktopTriagePolicy.Context);
+
+        // First failure: retry_after_exceeds_window -> 1 automatic retry allowed.
+        var tWait1 = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r10-triage-cap", Caller = Caller, ElsaInstanceId = tStart.ElsaInstanceId,
+            BookmarkToken = tCtx.BookmarkToken, StepSeq = 2, StageId = DesktopTriagePolicy.Context,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "rate_limit", RetryAfterMs = 999_999_999 },
+            Capabilities = markedRetryCaps,
+        }, default))).Value!;
+        var tw1 = tWait1.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        tw1.ReasonCode.Should().Be(StepErrorClassifier.RetryAfterExceedsWindow);
+        tw1.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue();
+
+        var tRetry1 = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r10-triage-cap", Caller = Caller, ElsaInstanceId = tStart.ElsaInstanceId,
+            BookmarkToken = tWait1.BookmarkToken, WaitId = tw1.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.Auto, Capabilities = markedRetryCaps,
+        }, default))).Value!;
+        tRetry1.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+
+        // Second failure with DIFFERENT reason (account_limit): automatic retry budget is ALREADY used -> person-only!
+        var tWait2 = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r10-triage-cap", Caller = Caller, ElsaInstanceId = tStart.ElsaInstanceId,
+            BookmarkToken = tRetry1.BookmarkToken, StepSeq = 3, StageId = DesktopTriagePolicy.Context,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit" },
+            Capabilities = markedRetryCaps,
+        }, default))).Value!;
+        var tw2 = tWait2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        tw2.ReasonCode.Should().Be(StepErrorClassifier.AccountLimit);
+        tw2.Options.Should().OnlyContain(o => !o.Orchestrator,
+            "automatic retry already used on retry_after_exceeds_window must prevent another automatic retry on account_limit");
+
+        var autoRefused = await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r10-triage-cap", Caller = Caller, ElsaInstanceId = tStart.ElsaInstanceId,
+            BookmarkToken = tWait2.BookmarkToken, WaitId = tw2.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.Auto, Capabilities = markedRetryCaps,
+        }, default));
+        (autoRefused.Ok, autoRefused.StatusCode, autoRefused.Error).Should().Be((false, 400, "approval_requires_user"));
+
+        // Person's answer resets the automatic retry budget.
+        var tPersonRetry = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r10-triage-cap", Caller = Caller, ElsaInstanceId = tStart.ElsaInstanceId,
+            BookmarkToken = tWait2.BookmarkToken, WaitId = tw2.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.User, Capabilities = markedRetryCaps,
+        }, default))).Value!;
+        var tWait3 = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r10-triage-cap", Caller = Caller, ElsaInstanceId = tStart.ElsaInstanceId,
+            BookmarkToken = tPersonRetry.BookmarkToken, StepSeq = 4, StageId = DesktopTriagePolicy.Context,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "rate_limit", RetryAfterMs = 999_999_999 },
+            Capabilities = markedRetryCaps,
+        }, default))).Value!;
+        tWait3.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait
+            .Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue("person answer must reset the automatic retry budget");
+
+        // 2. Catalog flow: account_limit -> auto retry -> retry_after_exceeds_window -> MUST be person-only!
+        var cStart = (await Bridge(cell, b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-r10-cat-cap", Caller = Caller, WorkflowId = "sample-r10-auto-cap",
+            Issue = new IssueContext { Title = "CatCap" }, ProtocolVersion = "v2",
+            RunContext = Context("t-r10-p5-cat"), Capabilities = markedRetryCaps,
+        }, default))).Value!;
+        var cWait1 = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r10-cat-cap", Caller = Caller, ElsaInstanceId = cStart.ElsaInstanceId,
+            BookmarkToken = cStart.BookmarkToken, StepSeq = 1, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "account_limit", ExecutedRole = BrainRole.Architect },
+            Capabilities = markedRetryCaps,
+        }, default))).Value!;
+        var cw1 = cWait1.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        cw1.Options.Single(o => o.Id == "retry").Orchestrator.Should().BeTrue();
+        var cRetry1 = (await Bridge(cell, b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-r10-cat-cap", Caller = Caller, ElsaInstanceId = cStart.ElsaInstanceId,
+            BookmarkToken = cWait1.BookmarkToken, WaitId = cw1.WaitId,
+            Choice = "retry", AnsweredBy = AnsweredBy.Auto, Capabilities = markedRetryCaps,
+        }, default))).Value!;
+        var cWait2 = (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-r10-cat-cap", Caller = Caller, ElsaInstanceId = cStart.ElsaInstanceId,
+            BookmarkToken = cRetry1.BookmarkToken, StepSeq = 2, StageId = "scan",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "rate_limit", RetryAfterMs = 999_999_999, ExecutedRole = BrainRole.Architect },
+            Capabilities = markedRetryCaps,
+        }, default))).Value!;
+        var cw2 = cWait2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        cw2.Options.Should().OnlyContain(o => !o.Orchestrator,
+            "automatic retry already used on account_limit must prevent another automatic retry on retry_after_exceeds_window");
+
+        // 3. Coded flow pure policy alternation: temporary_error -> auto retry -> retry_after_exceeds_window -> MUST be PersonOnly!
+        var t0State = DesktopTriagePolicy.Initial(DesktopTriagePolicy.SafeIssueJson(new IssueContext { Title = "Alt" }), "v2") with
+        {
+            Stage = DesktopTriagePolicy.Context,
+            KeepCountsOnAutoRetry = true,
+        };
+        var p1 = DesktopTriagePolicy.Advance(t0State, WaitForDesktopStepActivity.OutcomeFailed, null, StepErrorClassifier.TemporaryErrorExhausted);
+        p1.PendingWait!.PersonOnly.Should().BeFalse();
+        p1.PendingWait.AutomaticRound.Should().BeTrue();
+        var p1Auto = DesktopTriagePolicy.ApplyHumanResponse(p1, timedOut: false, choice: "retry", by: DesktopLoopSettle.ByOrchestrator);
+        var p2 = DesktopTriagePolicy.Advance(p1Auto, WaitForDesktopStepActivity.OutcomeFailed, null, StepErrorClassifier.RetryAfterExceedsWindow);
+        p2.PendingWait!.PersonOnly.Should().BeTrue("changing lasting reason after an automatic retry must become PersonOnly");
+        p2.PendingWait.AutomaticRound.Should().BeFalse();
     }
 }

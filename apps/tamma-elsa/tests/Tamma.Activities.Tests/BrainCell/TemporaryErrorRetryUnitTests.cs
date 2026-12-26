@@ -125,14 +125,6 @@ public class TemporaryErrorRetryUnitTests
         cls.ReasonCode.Should().Be(StepErrorClassifier.CheckFailed);
     }
 
-    [Test]
-    public void Account_limit_with_done_call_and_no_failed_check_stays_account_limit_with_done_flag()
-    {
-        var cls = StepErrorClassifier.Classify("""{"status":"failed","reason_code":"account_limit","calls":[{"id":"call-0","status":"done"}]}""");
-        cls.Kind.Should().Be(StepErrorKind.AccountLimit);
-        cls.HasDoneCalls.Should().BeTrue();
-    }
-
     [TestCase("""{"status":"succeeded"}""")]
     [TestCase("""{"status":"failed","action_outcome":"done","reason_code":"network"}""")]
     [TestCase("""{"status":"failed","calls":[{"id":"call-0","status":"done"}],"reason_code":"timeout"}""")]
@@ -579,9 +571,10 @@ public class TemporaryErrorRetryUnitTests
         ev.StageId.Should().Be("scan");
         ev.ReasonCode.Should().Be("rate_limit");
 
-        // Round-9 Point 6: contract doc accuracy assertions
+        // Round-9/10 contract doc accuracy assertions
         md.Should().Contain("`answered_by`");
-        md.Should().Contain("/v1/workflows/open/cancel");
+        md.Should().Contain("ONLY on pure reading AI steps");
+        md.Should().Contain("`done_actions` and `open_actions`");
         md.Should().NotContain("and `/start` replay (including for subtasks)",
             "public /start replays the original StartRunResponse rather than returning the current account_limit wait");
     }

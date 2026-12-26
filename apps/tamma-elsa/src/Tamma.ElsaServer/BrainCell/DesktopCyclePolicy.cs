@@ -710,10 +710,10 @@ public static class DesktopCyclePolicy
     /// <see cref="WaitForDesktopStepActivity"/> outcome.
     /// </summary>
     public static DesktopCycleState Advance(
-        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false, bool stepReportedDoneCall = false)
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
-        if (s.Rework is not { } rework || s.IsTerminal) return AdvanceResult(s, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, stepReportedDoneCall);
-        var next = AdvanceResult(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, stepReportedDoneCall);
+        if (s.Rework is not { } rework || s.IsTerminal) return AdvanceResult(s, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
+        var next = AdvanceResult(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson, lastingErrorReason, abortedByPerson, retryAutoRoundUsed);
         if (!rework.Answered && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
             && outcome is WaitForDesktopStepActivity.OutcomeSucceeded or WaitForDesktopStepActivity.OutcomeNeedsApproval)
             return AskUnchanged(s with { Steps = next.Steps, IssueJson = next.IssueJson }, rework);
@@ -722,7 +722,7 @@ public static class DesktopCyclePolicy
     }
 
     private static DesktopCycleState AdvanceResult(
-        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool stepReportedDoneCall = false)
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
         if (s.IsTerminal) return s;
         if (abortedByPerson)
@@ -956,44 +956,31 @@ public static class DesktopCyclePolicy
 
             case WaitForDesktopStepActivity.OutcomeFailed when !string.IsNullOrWhiteSpace(lastingErrorReason):
             {
-                var result = $"{s.Stage}|{lastingErrorReason}";
+                var result = $"{s.Stage}|{AutomaticAnswers.TempRetryErrorKey}";
                 var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+                var autoUsed = retryAutoRoundUsed ?? (s.SameResultAutoAnswered == result);
                 var recorded = next with
                 {
                     LastResultCode = result,
                     AnsweredResultCode = same ? result : null,
-                    SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
+                    SameResultAutoAnswered = autoUsed ? result : null,
                 };
                 if (!s.IsAtLeastV2 || s.IsChild)
                     return Terminal(recorded, Escalate, lastingErrorReason, AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason));
                 var options = EscalationOptionsFor(s.Stage);
-                if (same)
-                {
-                    var personOnly = s.SameResultAutoAnswered == result;
-                    return PauseForDecision(
-                        recorded,
-                        kind: "escalation",
-                        reasonCode: SameResultAfterAnswer,
-                        actionKey: ActionKeyForStage(s.Stage),
-                        question: AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
-                        options: options,
-                        originalReason: lastingErrorReason,
-                        personOnly: personOnly,
-                        automaticRound: !personOnly);
-                }
                 return PauseForDecision(
                     recorded,
                     kind: "escalation",
-                    reasonCode: lastingErrorReason,
+                    reasonCode: same ? SameResultAfterAnswer : lastingErrorReason,
                     actionKey: ActionKeyForStage(s.Stage),
                     question: AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
                     options: options,
-                    originalReason: lastingErrorReason);
+                    originalReason: lastingErrorReason,
+                    personOnly: autoUsed,
+                    automaticRound: !autoUsed);
             }
 
             default: // NeedsRevision, Failed (and anything unknown, fail-closed)
-                if (stepReportedDoneCall)
-                    return OutOfAttempts(s, next, "step_failed", MaxRetriesFor(s, s.Stage) + 1);
                 return NotDone(s, next,
                     outcome == WaitForDesktopStepActivity.OutcomeFailed ? "step_failed" : "retries_exhausted",
                     acceptGaps: outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision);

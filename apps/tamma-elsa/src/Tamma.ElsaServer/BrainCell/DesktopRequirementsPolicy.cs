@@ -396,7 +396,7 @@ public static partial class DesktopRequirementsPolicy
     // ── Where a receipt leads ───────────────────────────────────────────
 
     public static DesktopRequirementsState Advance(
-        DesktopRequirementsState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false)
+        DesktopRequirementsState s, string outcome, string? receiptJson, string? lastingErrorReason = null, bool abortedByPerson = false, bool? retryAutoRoundUsed = null)
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null, IsRevision = false };
@@ -408,24 +408,18 @@ public static partial class DesktopRequirementsPolicy
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed && !string.IsNullOrWhiteSpace(lastingErrorReason))
         {
-            var result = $"{s.Stage}|{lastingErrorReason}";
+            var result = $"{s.Stage}|{AutomaticAnswers.TempRetryErrorKey}";
             var same = s.KeepCountsOnAutoRetry && s.AnsweredResultCode == result;
+            var autoUsed = retryAutoRoundUsed ?? (s.SameResultAutoAnswered == result);
             var tracked = next with
             {
                 LastResultCode = s.KeepCountsOnAutoRetry ? result : s.LastResultCode,
                 AnsweredResultCode = same ? result : null,
-                SameResultAutoAnswered = s.SameResultAutoAnswered == result ? result : null,
+                SameResultAutoAnswered = autoUsed ? result : null,
             };
-            if (same)
-            {
-                var personOnly = s.SameResultAutoAnswered == result;
-                return AskWait(tracked, s.Stage, SameResultAfterAnswer,
-                    AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
-                    personOnly: personOnly, automaticRound: !personOnly, originalReason: lastingErrorReason);
-            }
-            return AskWait(tracked, s.Stage, lastingErrorReason,
+            return AskWait(tracked, s.Stage, same ? SameResultAfterAnswer : lastingErrorReason,
                 AutomaticAnswers.FormatLastingErrorQuestion(s.Stage, lastingErrorReason),
-                originalReason: lastingErrorReason);
+                personOnly: autoUsed, automaticRound: !autoUsed, originalReason: lastingErrorReason);
         }
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
         {

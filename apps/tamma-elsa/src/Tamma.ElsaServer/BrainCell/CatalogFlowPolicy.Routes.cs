@@ -55,7 +55,7 @@ public static partial class CatalogFlowPolicy
     /// <param name="ChildStopped">Nothing but a person stopped the flow this stage started. It stays set likewise.</param>
     /// <param name="Question">The question that was answered (<see cref="QuestionOf"/>), if one was.</param>
     private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false, bool Stops = false, string? NeverStarted = null,
-        bool Declined = false, bool ChildStopped = false, string? Question = null);
+        bool Declined = false, bool ChildStopped = false, string? Question = null, bool PersonOnly = false);
 
     private static CatalogFlowState ResultNotDeclared(CatalogFlowState state, CatalogStageSpec stage, bool mayRetry)
         => FailOrRetry(state, stage, ReasonResultNotDeclared, $"Stage '{stage.StageId}' did not report one of its declared results.", mayRetry);
@@ -189,8 +189,8 @@ public static partial class CatalogFlowPolicy
                         CanUndo = cause.CanUndo,
                         NeverStarted = cause.NeverStarted is not null,
                         NoTimeout = route.Ask?.NoTimeout == true,
-                        // What comes after a person's "no" is the person's to say.
-                        Orchestrator = route.Ask?.Orchestrator == true && !cause.Declined,
+                        // What comes after a person's "no" is the person's to say; an already-spent temporary-retry automatic round is too.
+                        Orchestrator = route.Ask?.Orchestrator == true && !cause.Declined && !cause.PersonOnly,
                         QuestionsFrom = route.Ask?.QuestionsFrom,
                     },
                 };
