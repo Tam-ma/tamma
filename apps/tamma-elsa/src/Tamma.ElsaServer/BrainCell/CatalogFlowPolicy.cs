@@ -578,11 +578,6 @@ public static partial class CatalogFlowPolicy
         }
         if (spec.Stages.Count > MaxStages)
             errors.Add($"catalog spec exceeds maximum stage count ({MaxStages})");
-        if (spec.Stages.Any(s => s is null))
-        {
-            errors.Add("catalog spec stages must all be objects");
-            return errors;
-        }
 
         errors.AddRange(RetryBackoffSchedule.Validate(spec.RetryBackoffSeconds, "retry_backoff_seconds", spec.RetryTimeLimitSeconds, "retry_time_limit_seconds"));
 
@@ -906,7 +901,7 @@ public static partial class CatalogFlowPolicy
                     && type == CatalogFlowActivities.InitTypeName
                     && o["specJson"] is JsonObject input
                     && input["expression"] is JsonObject expr
-                    && expr["type"] is JsonValue et && et.TryGetValue<string>(out var exprType) && exprType == "Literal"
+                    && expr["type"]?.GetValue<string>() == "Literal"
                     && expr["value"] is JsonValue val && val.TryGetValue<string>(out var s)
                     && !string.IsNullOrWhiteSpace(s))
                 {

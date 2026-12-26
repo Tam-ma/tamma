@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using NUnit.Framework;
 using Tamma.Activities.Tests.BrainCell.BrainFlows;
@@ -10,10 +11,10 @@ namespace Tamma.Activities.Tests.BrainCell;
 
 /// <summary>
 /// Unit tests for <see cref="BrainFlowDelivery"/>: verifies that <c>delivers_changes</c> means
-/// landing code in the repository, that every <see cref="CatalogCalls"/> key is classified in
-/// exactly one list, that unknown names default to true and are reported, that child flows
-/// propagate across multiple depths while <c>next_flow</c> does not, and that missing children
-/// fail loudly.
+/// landing code in the repository, that registered <see cref="CatalogCalls"/> pairs, local flows,
+/// client contract names and <see cref="WaitActions"/> constants are classified in disjoint sets,
+/// that unknown names default to true and are reported, and that malformed definitions are refused
+/// by the server reader while <see cref="BrainFlowDelivery.InspectOwn"/> keeps its careful fallback.
 /// </summary>
 [TestFixture]
 public class BrainFlowDeliveryTests
@@ -27,9 +28,6 @@ public class BrainFlowDeliveryTests
             .Should().BeEmpty("every known (type, key) call must appear on exactly one list");
         BrainFlowDelivery.LandingLocalFlows.Intersect(BrainFlowDelivery.NonLandingLocalFlows, StringComparer.Ordinal)
             .Should().BeEmpty("every known local-flow id must appear on exactly one list");
-        BrainFlowDelivery.FileChangingTools
-            .Except(BrainFlowDelivery.LandingNames.Union(BrainFlowDelivery.NonLandingNames, StringComparer.Ordinal), StringComparer.Ordinal)
-            .Should().BeEmpty("every file-changing tool must also be classified in the landing or non-landing list");
 
         var unclassifiedCalls = CatalogCalls.AllKeys()
             .Where(k => !BrainFlowDelivery.LandingCalls.Contains(k) && !BrainFlowDelivery.NonLandingCalls.Contains(k))
@@ -51,16 +49,16 @@ public class BrainFlowDeliveryTests
         var contractDir = Path.Combine(TestContext.CurrentContext.TestDirectory, "BrainCell", "Fixtures", "contract");
         foreach (var fileName in new[] { "brain-protocol-contract.v1.json", "server-steps.v1.json" })
         {
-            var root = System.Text.Json.Nodes.JsonNode.Parse(System.IO.File.ReadAllText(Path.Combine(contractDir, fileName)))!;
+            var root = JsonNode.Parse(System.IO.File.ReadAllText(Path.Combine(contractDir, fileName)))!;
             CheckContractNode(root, fileName);
         }
 
-        static void CheckContractNode(System.Text.Json.Nodes.JsonNode? node, string source)
+        static void CheckContractNode(JsonNode? node, string source)
         {
-            if (node is System.Text.Json.Nodes.JsonObject obj)
+            if (node is JsonObject obj)
             {
-                var type = obj["type"] is System.Text.Json.Nodes.JsonValue tv && tv.TryGetValue<string>(out var t) ? t : null;
-                if (type == "provider_turn" && obj["allowed_tools"] is System.Text.Json.Nodes.JsonArray tools)
+                var type = obj["type"] is JsonValue tv && tv.TryGetValue<string>(out var t) ? t : null;
+                if (type == "provider_turn" && obj["allowed_tools"] is JsonArray tools)
                 {
                     foreach (var item in tools.Select(x => x?.GetValue<string>()).OfType<string>())
                         (BrainFlowDelivery.LandingNames.Contains(item) || BrainFlowDelivery.NonLandingNames.Contains(item))
@@ -77,7 +75,7 @@ public class BrainFlowDeliveryTests
                     (BrainFlowDelivery.LandingCalls.Contains((type, actKey)) || BrainFlowDelivery.NonLandingCalls.Contains((type, actKey)))
                         .Should().BeTrue($"{source}: ({type}, {actKey}) must be classified");
                 }
-                else if (type == CatalogCalls.ProjectProbe && obj["probes"] is System.Text.Json.Nodes.JsonArray probes)
+                else if (type == CatalogCalls.ProjectProbe && obj["probes"] is JsonArray probes)
                 {
                     foreach (var p in probes.Select(x => x?.GetValue<string>()).OfType<string>())
                         (BrainFlowDelivery.LandingCalls.Contains((type, p)) || BrainFlowDelivery.NonLandingCalls.Contains((type, p)))
@@ -85,11 +83,106 @@ public class BrainFlowDeliveryTests
                 }
                 foreach (var (_, child) in obj) CheckContractNode(child, source);
             }
-            else if (node is System.Text.Json.Nodes.JsonArray arr)
+            else if (node is JsonArray arr)
             {
                 foreach (var child in arr) CheckContractNode(child, source);
             }
         }
+    }
+
+    [Test]
+    public void Wait_action_constants_are_classified_accurately()
+    {
+        foreach (var nonLanding in new[]
+                 {
+                     WaitActions.AcceptPlan,
+                     WaitActions.AcceptReview,
+                     WaitActions.AcceptDiagnosis,
+                     DesktopRequirementsPolicy.ApproveActionKey,
+                 })
+        {
+            var file = SampleSubFlows.File("sample", Flow("", S("first"), S("step", $$""" "human_approval_action": "{{nonLanding}}" """, "work")));
+            var res = BrainFlowDelivery.InspectOwn(file);
+            res.DeliversChanges.Should().BeFalse($"'{nonLanding}' accepts a document and does not land code");
+            res.Unknown.Should().BeEmpty();
+        }
+
+        foreach (var landing in new[]
+                 {
+                     WaitActions.Commit,
+                     WaitActions.Push,
+                     WaitActions.MergeLocal,
+                     WaitActions.OpenPullRequest,
+                     WaitActions.Merge,
+                     WaitActions.RepoCommit,
+                     WaitActions.RepoHygiene,
+                 })
+        {
+            var file = SampleSubFlows.File("sample", Flow("", S("first"), S("step", $$""" "human_approval_action": "{{landing}}" """, "work")));
+            var res = BrainFlowDelivery.InspectOwn(file);
+            res.DeliversChanges.Should().BeTrue($"'{landing}' lands code in the repository");
+            res.Unknown.Should().BeEmpty();
+            res.Reasons.Should().ContainSingle(r => r.Stage == "step" && r.Tool == landing && r.Via.Count == 0);
+        }
+    }
+
+    [Test]
+    public void Server_reader_refuses_malformed_definitions_and_InspectOwn_falls_back_to_true()
+    {
+        var services = BrainFlowLoader.PrivateServices();
+        var baseJson = CatalogFlowPolicy.BuildFlowDefinitionJson(
+            "sample-bad", "sample-bad", new[] { "desktop", "saas" },
+            new CatalogFlowSpec { Stages = new() { new() { StageId = "a", Title = "A", Role = "developer", Kind = CatalogStageKinds.Work } } },
+            "1.0.0");
+
+        // 1. An init-shaped object under root.customProperties with a numeric expression type.
+        var numericObj = JsonNode.Parse(baseJson)!.AsObject();
+        numericObj["root"]!["customProperties"] = new JsonObject
+        {
+            ["extra"] = new JsonObject
+            {
+                ["type"] = CatalogFlowActivities.InitTypeName,
+                ["id"] = "bad-init",
+                ["specJson"] = new JsonObject
+                {
+                    ["expression"] = new JsonObject
+                    {
+                        ["type"] = 123,
+                        ["value"] = "{}",
+                    },
+                },
+            },
+        };
+        var numericText = numericObj.ToJsonString();
+        var (_, numericProblems) = BrainFlowValidator.Read(numericText, "sample-bad/1.0.0.json", services);
+        numericProblems.Should().NotBeEmpty("the server reader must refuse a numeric expression type in an init-shaped object");
+
+        var numericParsed = BrainFlowCatalog.Parse(numericText);
+        var numericFallback = BrainFlowDelivery.InspectOwn(numericParsed);
+        numericFallback.DeliversChanges.Should().BeTrue("InspectOwn must fall back carefully to true");
+        numericFallback.Reasons.Should().ContainSingle(r => r.Stage == "" && r.Tool == "unreadable");
+
+        // 2. An embedded literal with stages: [null].
+        var nullStageObj = JsonNode.Parse(baseJson)!.AsObject();
+        var init = nullStageObj["root"]!["activities"]!.AsArray()
+            .OfType<JsonObject>()
+            .First(a => a["type"]?.GetValue<string>() == CatalogFlowActivities.InitTypeName);
+        init["specJson"] = new JsonObject
+        {
+            ["expression"] = new JsonObject
+            {
+                ["type"] = "Literal",
+                ["value"] = """{"stages":[null]}""",
+            },
+        };
+        var nullStageText = nullStageObj.ToJsonString();
+        var (_, nullStageProblems) = BrainFlowValidator.Read(nullStageText, "sample-bad/1.0.0.json", services);
+        nullStageProblems.Should().NotBeEmpty("the server reader must refuse an embedded literal with stages:[null]");
+
+        var nullStageParsed = BrainFlowCatalog.Parse(nullStageText);
+        var nullStageFallback = BrainFlowDelivery.InspectOwn(nullStageParsed);
+        nullStageFallback.DeliversChanges.Should().BeTrue("InspectOwn must fall back carefully to true");
+        nullStageFallback.Reasons.Should().ContainSingle(r => r.Stage == "" && r.Tool == "unreadable");
     }
 
     [Test]
@@ -166,24 +259,6 @@ public class BrainFlowDeliveryTests
         mcpRes.DeliversChanges.Should().BeTrue();
         mcpRes.Unknown.Should().ContainSingle(u => u.Stage == "diff" && u.Tool == "custom_mcp_write");
         mcpRes.Reasons.Should().ContainSingle(r => r.Stage == "diff" && r.Tool == "custom_mcp_write");
-    }
-
-    [Test]
-    public void Changes_files_tracks_editors_shells_read_only_stages_and_unknowns_while_ignoring_gates_and_next_flow()
-    {
-        var readOnlyShell = SampleSubFlows.File("ro-shell", Flow("", S("scan", """ "read_only": true, "allowed_tools": ["read", "bash"] """)));
-        var roRes = BrainFlowDelivery.InspectOwn(readOnlyShell);
-        roRes.DeliversChanges.Should().BeFalse();
-        roRes.ChangesFiles.Should().ContainSingle(c => c.Stage == "scan" && c.Tool == "bash");
-
-        var gateWithTools = SampleSubFlows.File("gate-tools", Flow("", S("a"), S("g", """ "allowed_tools": ["edit", "bash"], "human_approval_action": "doc.accept.plan" """, "gate")));
-        var gateRes = BrainFlowDelivery.InspectOwn(gateWithTools);
-        gateRes.ChangesFiles.Should().BeEmpty();
-
-        var duplicateA = SampleSubFlows.File("dup", Flow("", S("a")));
-        var duplicateB = SampleSubFlows.File("dup", Flow("", S("b")));
-        FluentActions.Invoking(() => BrainFlowDelivery.InspectAll(new[] { duplicateA, duplicateB }))
-            .Should().Throw<FormatException>().WithMessage("*duplicate*");
     }
 
     [TestCase(""" "call": {"type": "git_action", "key": "commit"} """, "bookkeeping", "commit", TestName = "Call_commit_lands")]
@@ -285,85 +360,9 @@ public class BrainFlowDeliveryTests
     }
 
     [Test]
-    public void Child_flows_propagate_through_two_levels_while_next_flow_does_not()
-    {
-        var leaf = SampleSubFlows.File("sample-leaf", Flow("", S("deliver", """ "call": {"type": "git_action", "key": "push"} """, "bookkeeping")));
-        var mid = SampleSubFlows.File("sample-mid", Flow("", S("prep"), S("run_leaf", SubFields("sample-leaf"))));
-        var top = SampleSubFlows.File("top", Flow("", S("prep"), S("run_mid", SubFields("sample-mid"))));
-        var offerer = BrainCellNextFlowTests.Offering(
-            "offerer",
-            Flow("", S("a", $"\"routes\": {{\"pass\": {BrainCellNextFlowTests.Offer.Replace("sample-next", "sample-leaf")}}}")),
-            next: "sample-leaf");
-
-        var files = SampleSubFlows.WithEngines(new[] { top, mid, leaf, offerer });
-        BrainFlowSubflows.Check(files).Refused.Should().BeEmpty("test graph must be accepted by the server");
-
-        var results = BrainFlowDelivery.InspectAll(files)
-            .ToDictionary(r => r.FlowId, StringComparer.Ordinal);
-
-        results["sample-leaf"].DeliversChanges.Should().BeTrue();
-        var leafReason = results["sample-leaf"].Reasons.Should().ContainSingle().Subject;
-        (leafReason.Stage, leafReason.Tool).Should().Be(("deliver", "push"));
-        leafReason.Via.Should().BeEmpty();
-
-        results["sample-mid"].DeliversChanges.Should().BeTrue();
-        var midReason = results["sample-mid"].Reasons.Should().ContainSingle().Subject;
-        (midReason.Stage, midReason.Tool).Should().Be(("deliver", "push"));
-        midReason.Via.Should().Equal("sample-leaf@1.0.0");
-
-        results["top"].DeliversChanges.Should().BeTrue();
-        var topReason = results["top"].Reasons.Should().ContainSingle().Subject;
-        (topReason.Stage, topReason.Tool).Should().Be(("deliver", "push"));
-        topReason.Via.Should().Equal("sample-mid@1.0.0", "sample-leaf@1.0.0");
-
-        results["offerer"].DeliversChanges.Should().BeFalse("next_flow is only offered and does not count");
-        results["offerer"].Reasons.Should().BeEmpty();
-    }
-
-    [Test]
-    public void Subflow_pin_rules_match_BrainFlowSubflows_Check()
-    {
-        var reader = SampleSubFlows.File("sample-child", Flow("", S("look", """ "allowed_tools": ["read"] """)), version: "1.0.0");
-        var committer = SampleSubFlows.File("sample-child", Flow("", S("commit_it", """ "call": {"type": "git_action", "key": "commit"} """, "bookkeeping")), version: "1.1.0");
-
-        // 1. Unlocked ^1.0.0 -> both server check and delivery inspection refuse.
-        var unlockedParent = SampleSubFlows.File("parent", Flow("", S("first"), Sub("run", "sample-child", Plain, version: "^1.0.0")));
-        var unlockedSet = SampleSubFlows.WithEngines(new[] { unlockedParent, reader, committer });
-        BrainFlowSubflows.Check(unlockedSet).Refused.Should().NotBeEmpty();
-        FluentActions.Invoking(() => BrainFlowDelivery.InspectAll(unlockedSet))
-            .Should().Throw<BrainFlowDelivery.MissingChildFlowException>();
-
-        // 2. Exact 1.0.0 locked to 1.1.0 -> inconsistent lock, both refuse.
-        var mismatchedParent = SampleSubFlows.File("parent", Flow("", S("first"), Sub("run", "sample-child", Plain, version: "1.0.0")))
-            with { Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal) { ["sample-child"] = FlowSemVer.Parse("1.1.0") } };
-        var mismatchedSet = SampleSubFlows.WithEngines(new[] { mismatchedParent, reader, committer });
-        BrainFlowSubflows.Check(mismatchedSet).Refused.Should().NotBeEmpty();
-        FluentActions.Invoking(() => BrainFlowDelivery.InspectAll(mismatchedSet))
-            .Should().Throw<BrainFlowDelivery.MissingChildFlowException>();
-
-        // 3. ^1.0.0 validly locked to 1.0.0 -> both accept and parent evaluates to false (does not pick 1.1.0).
-        var lockedParent = SampleSubFlows.File("parent", Flow("", S("first"), Sub("run", "sample-child", Plain, version: "^1.0.0")))
-            with { Calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal) { ["sample-child"] = FlowSemVer.Parse("1.0.0") } };
-        var lockedSet = SampleSubFlows.WithEngines(new[] { lockedParent, reader, committer });
-        BrainFlowSubflows.Check(lockedSet).Refused.Should().BeEmpty();
-        var results = BrainFlowDelivery.InspectAll(lockedSet).ToDictionary(r => $"{r.FlowId}@{r.Version}", StringComparer.Ordinal);
-        results["parent@1.0.0"].DeliversChanges.Should().BeFalse("locked to reading child 1.0.0, not committing 1.1.0");
-    }
-
-    [Test]
-    public void Missing_child_flow_throws_instead_of_returning_false()
-    {
-        var parent = SampleSubFlows.File("parent", Flow("", S("first"), S("run_missing", SubFields("sample-missing"))));
-
-        FluentActions.Invoking(() => BrainFlowDelivery.InspectAll(new[] { parent }))
-            .Should().Throw<BrainFlowDelivery.MissingChildFlowException>()
-            .WithMessage("*sample-missing*");
-    }
-
-    [Test]
     public void Coded_flows_and_unreadable_flows_match_the_rule()
     {
-        var results = BrainFlowDelivery.InspectAll(SampleFlowCell.Flows.ToList())
+        var results = SampleFlowCell.Flows.Select(BrainFlowDelivery.InspectOwn)
             .ToDictionary(r => r.FlowId, StringComparer.Ordinal);
 
         results[DesktopCodingPolicy.WorkflowId].DeliversChanges.Should().BeTrue();
@@ -388,7 +387,4 @@ public class BrainFlowDeliveryTests
         unreadableResult.DeliversChanges.Should().BeTrue();
         unreadableResult.Reasons.Should().ContainSingle(r => r.Stage == "" && r.Tool == "unreadable");
     }
-
-    private static string SubFields(string childId)
-        => $"\"sub_flow\": {{\"workflow_id\": \"{childId}\", \"version\": \"1.0.0\"}}, \"routes\": {{\"completed\": \"next\", \"escalated\": \"escalate\", \"halted\": \"halt\"}}";
 }

@@ -4,24 +4,14 @@ using Tamma.ElsaServer.BrainFlows;
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>
-/// Decides whether a flow version (or a flow it starts at any depth) lands code in the repository:
-/// commits, pushes, opens or merges a pull request, publishes a release from the repository,
-/// rewrites its history, pulls or syncs a branch, creates a repository with initial commits, or
-/// applies repository git-hygiene changes.
+/// Decides whether a flow version lands code in the repository: commits, pushes, opens or merges
+/// a pull request, publishes a release from the repository, rewrites its history, pulls or syncs
+/// a branch, creates a repository with initial commits, or applies repository git-hygiene changes.
 ///
 /// <para>Registered catalog call <c>(type, key)</c> pairs, client local-flow ids, and supported
 /// Desktop tool and action names each belong to exactly one of a landing or non-landing list.
-/// Any unclassified name counts as landing (<c>true</c>), as able to change files, and is reported
-/// in <see cref="FlowResult.Unknown"/>.</para>
-///
-/// <para>Also reports <see cref="FlowResult.ChangesFiles"/> for non-gate stages (own or of started
-/// child flows at any depth, excluding <c>next_flow</c>) that declare an editing tool, a shell, or
-/// an unclassified name. Stages marked <c>read_only</c> are currently counted too; future declared,
-/// client-enforced properties (a step that shows the person the files, an enforced read-only step,
-/// or an enforced throwaway copy) will provide explicit ways for a flow to pass once implemented.</para>
-///
-/// <para>Shared by <see cref="BrainFlowFacts"/> (runtime catalog and start responses) and the
-/// <c>Tamma.FlowRunner delivers-changes</c> command.</para>
+/// Any unclassified name counts as landing (<c>true</c>) and is reported in
+/// <see cref="FlowResult.Unknown"/>.</para>
 /// </summary>
 public static class BrainFlowDelivery
 {
@@ -34,14 +24,7 @@ public static class BrainFlowDelivery
         FlowSemVer Version,
         bool DeliversChanges,
         IReadOnlyList<Reason> Reasons,
-        IReadOnlyList<Reason> ChangesFiles,
         IReadOnlyList<UnknownName> Unknown);
-
-    /// <summary>
-    /// Thrown when child-flow graph validation fails (cycle, excess depth, uncallable child,
-    /// missing child, or unlocked/inconsistent child pin).
-    /// </summary>
-    public sealed class MissingChildFlowException(string message) : Exception(message);
 
     private sealed class CallPairComparer : IEqualityComparer<(string Type, string Key)>
     {
@@ -57,9 +40,7 @@ public static class BrainFlowDelivery
                 StringComparer.Ordinal.GetHashCode(obj.Key));
     }
 
-    /// <summary>
-    /// Catalog and wire <c>(type, key)</c> calls that land code in the repository.
-    /// </summary>
+    /// <summary>Catalog and wire <c>(type, key)</c> calls that land code in the repository.</summary>
     private static readonly HashSet<(string Type, string Key)> s_landingCalls = new(CallPairComparer.Ordinal)
     {
         (CatalogCalls.GitAction, "commit"),
@@ -77,9 +58,7 @@ public static class BrainFlowDelivery
         (CatalogCalls.ForgeAction, CatalogCalls.ReleasePublish),
     };
 
-    /// <summary>
-    /// Catalog and wire <c>(type, key)</c> calls that do not land code in the repository.
-    /// </summary>
+    /// <summary>Catalog and wire <c>(type, key)</c> calls that do not land code in the repository.</summary>
     private static readonly HashSet<(string Type, string Key)> s_nonLandingCalls = new(CallPairComparer.Ordinal)
     {
         (CatalogCalls.GitAction, RepoGitPolicy.Stage),
@@ -130,7 +109,7 @@ public static class BrainFlowDelivery
     /// <summary>
     /// Action keys, approval actions and tool names that land code in the repository (commit, push,
     /// pull/sync, open or merge a pull request, create a repository with initial commits, publish a
-    /// repository release, rewrite repository history, or generic git write).
+    /// repository release, rewrite repository history, apply repository hygiene, or generic git write).
     /// </summary>
     private static readonly HashSet<string> s_landsCode = new(StringComparer.Ordinal)
     {
@@ -140,6 +119,7 @@ public static class BrainFlowDelivery
         "git-commit-push.commit",
         "git.commit",
         "git_commit",
+        WaitActions.RepoCommit,
 
         // Pushes
         "push",
@@ -178,6 +158,7 @@ public static class BrainFlowDelivery
 
         // Repository hygiene apply (.gitignore / untrack in git index) and generic git write tool
         "apply",
+        WaitActions.RepoHygiene,
         "tool:git_operations.write",
         "tool:git_operations_write",
     };
@@ -439,14 +420,17 @@ public static class BrainFlowDelivery
         "secret_rotate",
         "slo.approve_policy",
 
-        // Gate approval keys (never count on gate stages; classified here too if referenced elsewhere)
+        // Document & gate approval keys
         "charter.accept",
         "coverage.approve_threshold",
         "design_principles.confirm",
+        DesktopRequirementsPolicy.ApproveActionKey,
         "doc.accept.backlog_ordering",
         "doc.accept.design",
-        "doc.accept.plan",
+        WaitActions.AcceptDiagnosis,
+        WaitActions.AcceptPlan,
         "doc.accept.prose",
+        WaitActions.AcceptReview,
         "doc.accept.sprint_plan",
         "doc.accept.test_plan",
         "doc.accept.threat_model",
@@ -500,69 +484,30 @@ public static class BrainFlowDelivery
         "tool:watch_list",
     };
 
-    /// <summary>
-    /// Closed list of editing tools and shells (both dot/snake and harness spellings) that can change
-    /// files in the checkout. Any name unknown to the classification lists also counts as able to
-    /// change files.
-    /// </summary>
-    private static readonly HashSet<string> s_changesFilesTools = new(StringComparer.Ordinal)
-    {
-        // Harness and direct file editors
-        "Edit",
-        "Write",
-        "MultiEdit",
-        "edit",
-        "write",
-        "edit_file",
-        "multi_edit",
-        "tool:file_write",
-
-        // Filesystem writes, deletes and working-tree file modifications
-        "fs.write",
-        "fs_write",
-        "fs.write.agent_instructions",
-        "fs_write_agent_instructions",
-        "fs.write.ci",
-        "fs_write_ci",
-        "fs.write.env",
-        "fs_write_env",
-        "fs.write.git_hooks",
-        "fs_write_git_hooks",
-        "fs.write.infra",
-        "fs_write_infra",
-        "fs.write.lockfile",
-        "fs_write_lockfile",
-        "fs.delete",
-        "fs_delete",
-        "fs.delete.untracked",
-        "fs_delete_untracked",
-        "xcode.signing.change",
-        "xcode_signing_change",
-        "git.restore.file",
-        "git_restore_file",
-
-        // Shells
-        "Bash",
-        "bash",
-        "shell.run.local",
-        "shell_run_local",
-        "env.shell",
-        "env_shell",
-    };
-
     public static IReadOnlySet<(string Type, string Key)> LandingCalls => s_landingCalls;
     public static IReadOnlySet<(string Type, string Key)> NonLandingCalls => s_nonLandingCalls;
     public static IReadOnlySet<string> LandingLocalFlows => s_landingLocalFlows;
     public static IReadOnlySet<string> NonLandingLocalFlows => s_nonLandingLocalFlows;
     public static IReadOnlySet<string> LandingNames => s_landsCode;
     public static IReadOnlySet<string> NonLandingNames => s_doesNotLandCode;
-    public static IReadOnlySet<string> FileChangingTools => s_changesFilesTools;
 
     /// <summary>
-    /// Classifies one flow version on its own (without walking child flows). Used by both
-    /// <see cref="BrainFlowFacts"/> and <see cref="InspectAll"/>.
+    /// Classifies one flow version on its own (without walking child flows). Returns the careful
+    /// fallback (<c>true</c>, <c>unreadable</c>) when the flow's spec cannot be read.
     /// </summary>
-    public static FlowResult InspectOwn(BrainFlowFile file) => InspectOwn(file, CatalogFlowPolicy.EffectiveSpecOf(file));
+    public static FlowResult InspectOwn(BrainFlowFile file)
+    {
+        CatalogFlowSpec? spec;
+        try
+        {
+            spec = CatalogFlowPolicy.EffectiveSpecOf(file);
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidOperationException or NullReferenceException or JsonException)
+        {
+            return Unreadable(file.FlowId, file.Version);
+        }
+        return InspectOwn(file, spec);
+    }
 
     /// <param name="spec">The flow's catalog spec when already parsed; null for coded or unreadable flows.</param>
     internal static FlowResult InspectOwn(BrainFlowFile file, CatalogFlowSpec? spec)
@@ -572,31 +517,26 @@ public static class BrainFlowDelivery
     internal static FlowResult InspectSteps(string flowId, IReadOnlyList<InternalStep> codedSteps)
         => InspectOwnCore(flowId, FlowSemVer.Parse("1.0.0"), spec: null, codedSteps);
 
+    private static FlowResult Unreadable(string flowId, FlowSemVer version)
+        => new(flowId, version, true,
+            new[] { new Reason(string.Empty, "unreadable", Array.Empty<string>()) },
+            Array.Empty<UnknownName>());
+
     private static FlowResult InspectOwnCore(string flowId, FlowSemVer version, CatalogFlowSpec? spec, IReadOnlyList<InternalStep>? codedSteps)
     {
         var reasons = new List<Reason>();
-        var changesFiles = new List<Reason>();
         var unknowns = new List<UnknownName>();
 
-        void ClassifyName(string stage, string name, bool checkFileChanges = true)
+        void ClassifyName(string stage, string name)
         {
             if (s_landsCode.Contains(name))
             {
                 reasons.Add(new Reason(stage, name, Array.Empty<string>()));
-                if (checkFileChanges && s_changesFilesTools.Contains(name))
-                    changesFiles.Add(new Reason(stage, name, Array.Empty<string>()));
             }
-            else if (s_doesNotLandCode.Contains(name))
-            {
-                if (checkFileChanges && s_changesFilesTools.Contains(name))
-                    changesFiles.Add(new Reason(stage, name, Array.Empty<string>()));
-            }
-            else
+            else if (!s_doesNotLandCode.Contains(name))
             {
                 reasons.Add(new Reason(stage, name, Array.Empty<string>()));
                 unknowns.Add(new UnknownName(stage, name));
-                if (checkFileChanges)
-                    changesFiles.Add(new Reason(stage, name, Array.Empty<string>()));
             }
         }
 
@@ -658,9 +598,11 @@ public static class BrainFlowDelivery
 
         if (spec is not null)
         {
+            if (spec.Stages is null || spec.Stages.Count == 0 || spec.Stages.Any(s => s is null))
+                return Unreadable(flowId, version);
+
             foreach (var stage in spec.Stages)
             {
-                if (stage is null) continue;
                 var stageId = stage.StageId ?? string.Empty;
 
                 if (stage.Call is { } call)
@@ -750,138 +692,8 @@ public static class BrainFlowDelivery
         }
 
         var sortedReasons = SortAndDeduplicate(reasons);
-        var sortedChangesFiles = SortAndDeduplicate(changesFiles);
         var sortedUnknowns = SortAndDeduplicate(unknowns);
-        return new FlowResult(flowId, version, sortedReasons.Count > 0, sortedReasons, sortedChangesFiles, sortedUnknowns);
-    }
-
-    /// <summary>
-    /// Classifies every flow version in <paramref name="files"/>, including child flows at any depth
-    /// (excluding <c>next_flow</c> offers). Validates the child graph with <see cref="BrainFlowSubflows.Check"/>
-    /// and resolves children using the server's own pinning, pool, engine and refusal rules.
-    /// Throws <see cref="FormatException"/> on duplicate flow keys and <see cref="MissingChildFlowException"/>
-    /// when child-graph validation fails or a required child version cannot be resolved.
-    /// </summary>
-    public static IReadOnlyList<FlowResult> InspectAll(IReadOnlyList<BrainFlowFile> files)
-    {
-        var ordered = files
-            .OrderBy(f => f.FlowId, StringComparer.Ordinal)
-            .ThenBy(f => f.Version)
-            .ToList();
-
-        var byKey = new Dictionary<string, BrainFlowFile>(StringComparer.Ordinal);
-        foreach (var file in ordered)
-            if (!byKey.TryAdd(file.Key, file))
-                throw new FormatException($"duplicate flow definition '{file.Key}'");
-
-        var (_, refused) = BrainFlowSubflows.Check(ordered);
-        if (refused.Count > 0)
-        {
-            var details = string.Join("; ", refused.SelectMany(r => r.Problems.Select(p => $"{r.File.Key}: {p.Detail}")));
-            throw new MissingChildFlowException($"invalid child-flow graph: {details}");
-        }
-
-        var byId = ordered.ToLookup(f => f.FlowId, StringComparer.Ordinal);
-        var specs = ordered.ToDictionary(f => f.Key, CatalogFlowPolicy.EffectiveSpecOf, StringComparer.Ordinal);
-        var refusalFlowsByKey = ordered.ToDictionary(f => f.Key, BrainFlowValidator.RefusalFlowsOf, StringComparer.Ordinal);
-        var ownByKey = ordered.ToDictionary(f => f.Key, f => InspectOwn(f, specs[f.Key]), StringComparer.Ordinal);
-
-        var results = new List<FlowResult>(ordered.Count);
-        foreach (var file in ordered)
-        {
-            var own = ownByKey[file.Key];
-            var allReasons = new List<Reason>(own.Reasons);
-            var allChangesFiles = new List<Reason>(own.ChangesFiles);
-            var visited = new HashSet<string>(StringComparer.Ordinal) { file.Key };
-            CollectChildFacts(file, Array.Empty<string>(), depth: 1, refusalFlowsOnly: false, visited, allReasons, allChangesFiles);
-            var sortedReasons = SortAndDeduplicate(allReasons);
-            var sortedChangesFiles = SortAndDeduplicate(allChangesFiles);
-            results.Add(new FlowResult(file.FlowId, file.Version, sortedReasons.Count > 0, sortedReasons, sortedChangesFiles, own.Unknown));
-        }
-        return results;
-
-        void CollectChildFacts(
-            BrainFlowFile parent,
-            IReadOnlyList<string> viaPrefix,
-            int depth,
-            bool refusalFlowsOnly,
-            HashSet<string> visited,
-            List<Reason> intoReasons,
-            List<Reason> intoChangesFiles)
-        {
-            var parentSpec = specs[parent.Key];
-            var refusalFlows = refusalFlowsByKey[parent.Key];
-            foreach (var (child, childRefusalFlowsOnly) in ResolveStartedChildren(parent, parentSpec, refusalFlows, depth, refusalFlowsOnly))
-            {
-                if (!visited.Add(child.Key)) continue;
-                try
-                {
-                    var nextVia = viaPrefix.Concat(new[] { child.Key }).ToArray();
-                    var childOwn = ownByKey[child.Key];
-                    foreach (var reason in childOwn.Reasons)
-                        intoReasons.Add(new Reason(reason.Stage, reason.Tool, nextVia));
-                    foreach (var cf in childOwn.ChangesFiles)
-                        intoChangesFiles.Add(new Reason(cf.Stage, cf.Tool, nextVia));
-                    CollectChildFacts(child, nextVia, depth + 1, childRefusalFlowsOnly, visited, intoReasons, intoChangesFiles);
-                }
-                finally
-                {
-                    visited.Remove(child.Key);
-                }
-            }
-        }
-
-        IEnumerable<(BrainFlowFile Child, bool ChildRefusalFlowsOnly)> ResolveStartedChildren(
-            BrainFlowFile parent,
-            CatalogFlowSpec? parentSpec,
-            IReadOnlySet<string> refusalFlows,
-            int depth,
-            bool refusalFlowsOnly)
-        {
-            var subFlowIds = parentSpec?.Stages.Select(s => s.SubFlow?.WorkflowId).OfType<string>().ToHashSet(StringComparer.Ordinal);
-            if (subFlowIds is not null)
-            {
-                foreach (var undeclared in subFlowIds.Where(id => !parent.Subflows.ContainsKey(id)).OrderBy(id => id, StringComparer.Ordinal))
-                    throw new MissingChildFlowException($"{parent.Key}: sub_flow '{undeclared}' is not declared in requires.flows");
-            }
-            foreach (var (subId, declaredRange) in parent.Subflows.OrderBy(kv => kv.Key, StringComparer.Ordinal))
-            {
-                if (BrainFlowSubflows.IsOnlyOffered(parent, parentSpec, subId)) continue;
-                var ofRefusal = refusalFlows.Contains(subId);
-                if (ofRefusal ? depth >= BrainFlowSubflows.MaxDepth : refusalFlowsOnly) continue;
-
-                var hasDeclaredSubFlow = subFlowIds?.Contains(subId) == true;
-                if (hasDeclaredSubFlow)
-                {
-                    if (BrainFlowSubflows.PinOf(parent, parentSpec, subId) is not { } pin)
-                        throw new MissingChildFlowException($"{parent.Key}: no pinned version of '{subId}' for '{declaredRange}'");
-                    var key = $"{subId}@{pin}";
-                    if (!byKey.TryGetValue(key, out var pinned))
-                        throw new MissingChildFlowException($"{parent.Key}: missing child flow '{key}'");
-                    yield return (pinned, false);
-                }
-                else
-                {
-                    // Range resolution is used only where the bridge itself resolves by range (coded children and refusal routes),
-                    // matching the bridge's pool, engine and refusal rules.
-                    var resolved = new Dictionary<string, BrainFlowFile>(StringComparer.Ordinal);
-                    foreach (var pool in Enum.GetValues<CellPool>().Where(parent.RunsIn))
-                    {
-                        var match = byId[subId]
-                            .Where(f => declaredRange.Matches(f.Version)
-                                        && f.RunsIn(pool)
-                                        && f.RequiresEngine <= BrainEngine.ApiVersion
-                                        && f.RequiresEngine <= parent.RequiresEngine)
-                            .MaxBy(f => f.Version);
-                        if (match is null)
-                            throw new MissingChildFlowException($"{parent.Key}: missing child flow '{subId}' matching '{declaredRange}' for pool '{pool.ToWire()}'");
-                        resolved[match.Key] = match;
-                    }
-                    foreach (var child in resolved.Values.OrderBy(c => c.Key, StringComparer.Ordinal))
-                        yield return (child, !ofRefusal);
-                }
-            }
-        }
+        return new FlowResult(flowId, version, sortedReasons.Count > 0, sortedReasons, sortedUnknowns);
     }
 
     private static IReadOnlyList<Reason> SortAndDeduplicate(List<Reason> reasons)
