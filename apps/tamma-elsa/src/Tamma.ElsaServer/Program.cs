@@ -117,7 +117,7 @@ builder.Services.AddSingleton(adminAuthConfig);
 // S2 — Cross-process PostgreSQL advisory lock provider shared by Elsa's runtime,
 // WorkflowSeeder, and BrainCellBridgeService so multiple cells per pool DB never race.
 var lockMaxPoolSize = Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider
-    .ResolveMaxPoolSize(builder.Configuration);
+    .ResolveMaxPoolSize(builder.Configuration, warning => Log.Warning("{Message}", warning));
 var includeLockKeyComment = Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider
     .ResolveIncludeKeyComment(builder.Configuration);
 Medallion.Threading.IDistributedLockProvider distributedLockProvider =

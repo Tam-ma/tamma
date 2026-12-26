@@ -393,7 +393,8 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                                 Incidents = fresh.Incidents,
                             };
                         }
-                        if (ancestry.Outcome == ElsaBrainCellBridgeService.AncestryOutcome.Unresolved)
+                        if (ancestry.Outcome is ElsaBrainCellBridgeService.AncestryOutcome.Unresolved
+                            or ElsaBrainCellBridgeService.AncestryOutcome.MissingParent)
                             throw new InvalidOperationException("Workflow ancestry could not be verified; the resume must be tried again.");
                         try
                         {

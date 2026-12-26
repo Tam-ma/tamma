@@ -56,10 +56,12 @@ public sealed class BrainCellParkedRunService(
     /// <summary>Most idle instances read per sweep, eligible or not.</summary>
     public int MaxScannedPerSweep { get; init; } = DefaultMaxScannedPerSweep;
 
-    // Where each sweep starts reading: runs that wait for a person stay in front for as long as it takes.
+    private sealed record ScanCursor(DateTimeOffset UpdatedAt, HashSet<string> SeenAtTimestamp);
+
+    // Keyset cursors so waiting or busy runs at the front never starve later candidates.
     private int _scanFrom;
-    private int _cancelRunningFrom;
-    private int _cancelFinishedFrom;
+    private ScanCursor? _cancelRunningCursor;
+    private ScanCursor? _cancelFinishedCursor;
     private bool _delayRepairPending = true;
 
     /// <summary>Every enabled cell, whatever its pool.</summary>
@@ -182,38 +184,156 @@ public sealed class BrainCellParkedRunService(
         }
     }
 
-    private async Task ScanPendingCancelsAsync(
+    private static bool IsAtOrBeforeCursor(DateTimeOffset updatedAt, string id, ScanCursor cursor)
+        => updatedAt < cursor.UpdatedAt
+           || (updatedAt == cursor.UpdatedAt && cursor.SeenAtTimestamp.Contains(id));
+
+    private static ScanCursor AdvanceCursor(ScanCursor? current, DateTimeOffset updatedAt, string id)
+    {
+        if (current is null || updatedAt > current.UpdatedAt)
+            return new ScanCursor(updatedAt, new HashSet<string>(StringComparer.Ordinal) { id });
+        if (updatedAt == current.UpdatedAt)
+        {
+            var seen = new HashSet<string>(current.SeenAtTimestamp, StringComparer.Ordinal) { id };
+            return new ScanCursor(updatedAt, seen);
+        }
+        return current;
+    }
+
+    private static DateTimeOffset OffMidnightFloor(DateTimeOffset t)
+        => t.TimeOfDay == TimeSpan.Zero ? t.AddTicks(-1) : t;
+
+    private async Task<List<string>> ScanPendingCancelsAsync(
         IWorkflowInstanceStore store,
-        WorkflowInstanceFilter cancelFilter,
-        WorkflowInstanceOrder<DateTimeOffset> order,
-        int startFrom,
-        Action<int> setCursor,
+        WorkflowStatus status,
+        WorkflowSubStatus? subStatus,
+        ScanCursor? cursor,
+        Action<ScanCursor?> setCursor,
+        int quota,
         HashSet<string> cancelSeen,
-        List<string> cancelIds,
         CancellationToken ct)
     {
-        int offset = startFrom, end = startFrom + MaxScannedPerSweep;
-        setCursor(0);
-        for (; offset < end && cancelIds.Count < MaxCandidatesPerSweep; offset += PageSize)
+        var selected = new List<string>();
+        var filter = new WorkflowInstanceFilter
         {
-            var page = (await store.SummarizeManyAsync(cancelFilter, PageArgs.FromRange(offset, Math.Min(PageSize, end - offset)), order, ct)
-                .ConfigureAwait(false)).Items.Select(s => s.Id).ToList();
-            if (page.Count == 0) break;
-
-            var found = await FindPageResilientAsync(store, page, ct).ConfigureAwait(false);
-            foreach (var instance in found.OrderBy(i => i.UpdatedAt))
+            WorkflowStatus = status,
+            WorkflowSubStatus = subStatus,
+        };
+        if (cursor is { } from)
+        {
+            filter.TimestampFilters = new List<TimestampFilter>
             {
-                if (instance.WorkflowState is null
-                    || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
-                    || ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion
-                    || !ElsaBrainCellBridgeService.IsCancelRequested(instance.WorkflowState))
-                    continue;
-                if (cancelSeen.Add(instance.Id) && cancelIds.Count < MaxCandidatesPerSweep)
-                    cancelIds.Add(instance.Id);
-            }
-            if (page.Count < PageSize) break;
+                new()
+                {
+                    Column = nameof(WorkflowInstance.UpdatedAt),
+                    Operator = TimestampFilterOperator.GreaterThanOrEqual,
+                    Timestamp = OffMidnightFloor(from.UpdatedAt),
+                },
+            };
         }
-        if (offset >= end && cancelIds.Count < MaxCandidatesPerSweep) setCursor(end);
+
+        var order = new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending);
+        var scanned = 0;
+        var rawOffset = 0;
+        var maxRawOffset = Math.Max(MaxScannedPerSweep * 4, PageSize * 4);
+        var lastAdvanced = cursor;
+        var exhausted = false;
+
+        while (scanned < MaxScannedPerSweep && selected.Count < quota && rawOffset < maxRawOffset)
+        {
+            var take = PageSize;
+            var page = (await store.SummarizeManyAsync(filter, PageArgs.FromRange(rawOffset, take), order, ct)
+                .ConfigureAwait(false)).Items.ToList();
+            if (page.Count == 0)
+            {
+                exhausted = true;
+                break;
+            }
+
+            rawOffset += page.Count;
+
+            var orderedSummaries = page
+                .Select(s => (s.Id, At: s.UpdatedAt ?? s.CreatedAt))
+                .OrderBy(s => s.At)
+                .ThenBy(s => s.Id, StringComparer.Ordinal)
+                .ToList();
+
+            var newSummaries = new List<(string Id, DateTimeOffset At)>(orderedSummaries.Count);
+            foreach (var item in orderedSummaries)
+            {
+                if (lastAdvanced is { } c && IsAtOrBeforeCursor(item.At, item.Id, c))
+                    continue;
+                newSummaries.Add(item);
+            }
+
+            var remaining = MaxScannedPerSweep - scanned;
+            var truncatedToScanBudget = newSummaries.Count > remaining;
+            var batch = truncatedToScanBudget ? newSummaries.GetRange(0, remaining) : newSummaries;
+
+            if (batch.Count > 0)
+            {
+                scanned += batch.Count;
+                var found = await FindPageResilientAsync(store, batch.Select(b => b.Id).ToList(), ct).ConfigureAwait(false);
+                var foundById = new Dictionary<string, WorkflowInstance>(found.Count, StringComparer.Ordinal);
+                foreach (var inst in found)
+                    foundById[inst.Id] = inst;
+
+                var reachedEndOfBatch = true;
+                for (var idx = 0; idx < batch.Count; idx++)
+                {
+                    var summary = batch[idx];
+                    lastAdvanced = AdvanceCursor(lastAdvanced, summary.At, summary.Id);
+                    if (!foundById.TryGetValue(summary.Id, out var instance))
+                        continue;
+
+                    try
+                    {
+                        if (instance.WorkflowState is null
+                            || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
+                            || ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion
+                            || !ElsaBrainCellBridgeService.IsCancelRequested(instance.WorkflowState))
+                        {
+                            continue;
+                        }
+
+                        if (cancelSeen.Add(instance.Id))
+                        {
+                            selected.Add(instance.Id);
+                            if (selected.Count >= quota)
+                            {
+                                reachedEndOfBatch = idx == batch.Count - 1;
+                                break;
+                            }
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        logger.LogWarning("Brain cell parked-run sweep skipped unparseable cancel candidate ({ErrorType}).", ex.GetType().Name);
+                    }
+                }
+
+                if (selected.Count >= quota)
+                {
+                    if (reachedEndOfBatch && !truncatedToScanBudget && page.Count < take)
+                        exhausted = true;
+                    break;
+                }
+            }
+
+            if (!truncatedToScanBudget && page.Count < take)
+            {
+                exhausted = true;
+                break;
+            }
+        }
+
+        if (rawOffset >= maxRawOffset && scanned == 0)
+            exhausted = true;
+
+        // Advance past every candidate tried even when the per-sweep quota was reached;
+        // wrap to the start only once the scan reaches the end of the store.
+        setCursor(exhausted ? null : lastAdvanced);
+        return selected;
     }
 
     /// <summary>Runs one bounded sweep and returns how many runs were closed (0 when off).</summary>
@@ -222,25 +342,76 @@ public sealed class BrainCellParkedRunService(
         if (!AppliesTo(options)) return 0;
         var idleBefore = IdleBefore(time.GetUtcNow(), options.ParkedRunHours);
 
+        var cancelSeen = new HashSet<string>(StringComparer.Ordinal);
         var cancelIds = new List<string>();
-        var roots = new List<string>();
-        await using (var scope = scopeFactory.CreateAsyncScope())
+        int closed = 0, failed = 0;
+
+        // 1. Cancel recovery runs independently of idle selection, with separate per-status shares
+        //    and keyset (UpdatedAt, Id) cursors so running marks and finished half-cancellations
+        //    never starve each other or get stuck behind busy candidates.
+        var runningQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep / 2);
+        var finishedQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep - runningQuota);
+
+        try
         {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            try
+            {
+                cancelIds.AddRange(await ScanPendingCancelsAsync(
+                    store, WorkflowStatus.Running, subStatus: null,
+                    _cancelRunningCursor, c => _cancelRunningCursor = c,
+                    runningQuota, cancelSeen, ct).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                failed++;
+                logger.LogWarning("Brain cell parked-run sweep could not scan running cancels ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+            }
+
+            try
+            {
+                cancelIds.AddRange(await ScanPendingCancelsAsync(
+                    store, WorkflowStatus.Finished, WorkflowSubStatus.Cancelled,
+                    _cancelFinishedCursor, c => _cancelFinishedCursor = c,
+                    finishedQuota, cancelSeen, ct).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                failed++;
+                logger.LogWarning("Brain cell parked-run sweep could not scan finished half-cancellations ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            failed++;
+            logger.LogWarning("Brain cell parked-run cancel scan failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+        }
+
+        foreach (var instanceId in cancelIds)
+        {
+            try
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is not ElsaBrainCellBridgeService bridge)
+                    return closed;
+                if (await bridge.FinishInterruptedCancelAsync(instanceId, ct).ConfigureAwait(false))
+                    closed++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                failed++;
+                logger.LogWarning("Brain cell parked-run sweep could not finish a cancel ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+            }
+        }
+
+        // 2. Idle selection and expiry run independently so a failure here never stops cancel recovery.
+        var roots = new List<string>();
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
             var order = new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending);
-            var cancelSeen = new HashSet<string>(StringComparer.Ordinal);
-
-            // 1. Select any run (root or directly-marked child) in this pool whose cancel was requested
-            //    or half-cancelled, regardless of age, using a rotating cursor per status so older waiting
-            //    runs never starve newer cancels.
-            await ScanPendingCancelsAsync(
-                store, new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running },
-                order, _cancelRunningFrom, v => _cancelRunningFrom = v, cancelSeen, cancelIds, ct).ConfigureAwait(false);
-            await ScanPendingCancelsAsync(
-                store, new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Finished, WorkflowSubStatus = WorkflowSubStatus.Cancelled },
-                order, _cancelFinishedFrom, v => _cancelFinishedFrom = v, cancelSeen, cancelIds, ct).ConfigureAwait(false);
-
-            // 2. Select idle runs parked at a client step past the parked-run deadline.
             var filter = new WorkflowInstanceFilter
             {
                 WorkflowStatus = WorkflowStatus.Running,
@@ -258,40 +429,34 @@ public sealed class BrainCellParkedRunService(
                 // Only an instance parked at a client step can make its run closeable; a child
                 // groups under its root, which decides for the whole run.
                 var found = await FindPageResilientAsync(store, page, ct).ConfigureAwait(false);
-                foreach (var instance in found.OrderBy(i => i.UpdatedAt))
+                foreach (var instance in found.OrderBy(i => i.UpdatedAt).ThenBy(i => i.Id, StringComparer.Ordinal))
                 {
-                    if (instance.WorkflowState is null
-                        || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
-                        || !IsParkedAtClientStep(instance, idleBefore))
-                        continue;
-                    // A run pinned to a flow version this cell cannot run waits for a newer cell, untouched.
-                    if (ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion) continue;
-                    var rootId = string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
-                    if (seen.Add(rootId) && roots.Count < MaxCandidatesPerSweep) roots.Add(rootId);
+                    try
+                    {
+                        if (instance.WorkflowState is null
+                            || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
+                            || !IsParkedAtClientStep(instance, idleBefore))
+                            continue;
+                        // A run pinned to a flow version this cell cannot run waits for a newer cell, untouched.
+                        if (ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion) continue;
+                        var rootId = string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
+                        if (seen.Add(rootId) && roots.Count < MaxCandidatesPerSweep) roots.Add(rootId);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        logger.LogWarning("Brain cell parked-run sweep skipped unparseable idle candidate ({ErrorType}).", ex.GetType().Name);
+                    }
                 }
                 if (page.Count < PageSize) break;
             }
             if (idleOffset >= end && roots.Count < MaxCandidatesPerSweep) _scanFrom = end;
-            if (cancelIds.Count == 0 && roots.Count == 0) return 0;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            failed++;
+            logger.LogWarning("Brain cell parked-run idle selection failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
         }
 
-        int closed = 0, failed = 0;
-        foreach (var instanceId in cancelIds)
-        {
-            try
-            {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is not ElsaBrainCellBridgeService bridge)
-                    return closed;
-                if (await bridge.FinishInterruptedCancelAsync(instanceId, ct).ConfigureAwait(false))
-                    closed++;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                failed++;
-                logger.LogWarning("Brain cell parked-run sweep could not finish a cancel ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-            }
-        }
         foreach (var rootId in roots)
         {
             try

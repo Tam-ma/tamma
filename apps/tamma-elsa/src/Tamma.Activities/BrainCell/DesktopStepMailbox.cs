@@ -784,16 +784,16 @@ public static class DesktopEventLedger
 
     public static uint AppendTo(IDictionary<string, object> props, DesktopRunEvent ev, ILogger? logger = null, string? instanceId = null)
     {
-        var raw = props.TryGetValue(DesktopStepMailbox.EventsProperty, out var value) ? value : null;
-        var list = TryRead(raw);
+        var hasEvents = props.TryGetValue(DesktopStepMailbox.EventsProperty, out var value);
+        var list = hasEvents ? TryReadPresent(value) : new List<DesktopRunEvent>();
         if (list is null)
         {
             // Never overwritten: that would lose the run's history.
             var kept = DesktopStepMailbox.UnreadableEventsProperty;
             for (var n = 2; props.ContainsKey(kept); n++) kept = $"{DesktopStepMailbox.UnreadableEventsProperty}:{n}";
-            props[kept] = raw!;
+            props[kept] = value ?? string.Empty;
             logger?.LogError("The stored events of instance {InstanceId} cannot be read. They are kept in {Property}; a new list starts", instanceId, kept);
-            list = new() { new() { Seq = LastSeqIn(raw) + 1u, AtMs = ev.AtMs, Kind = DesktopRunEventKinds.HistoryIncomplete } };
+            list = new() { new() { Seq = LastSeqIn(value) + 1u, AtMs = ev.AtMs, Kind = DesktopRunEventKinds.HistoryIncomplete } };
         }
         var nextSeq = list.Count == 0 ? 1u : list[^1].Seq + 1u;
         UpdateDoneActionsSummary(props, list, ev);
@@ -863,10 +863,12 @@ public static class DesktopEventLedger
         return afterSeq == 0 ? all : all.Where(e => e.Seq > afterSeq).ToList();
     }
 
-    /// <summary>The same, or null when what is stored cannot be read.</summary>
+    /// <summary>The same, or null when the property is present but blank or cannot be read.</summary>
     public static List<DesktopRunEvent>? TryReadEvents(WorkflowState state, uint afterSeq = 0)
     {
-        var all = TryRead(state.Properties.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null);
+        var all = state.Properties.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw)
+            ? TryReadPresent(raw)
+            : new List<DesktopRunEvent>();
         return afterSeq == 0 ? all : all?.Where(e => e.Seq > afterSeq).ToList();
     }
 
@@ -874,13 +876,13 @@ public static class DesktopEventLedger
     public static bool IsHistoryIncomplete(WorkflowState state) => state.Properties.ContainsKey(DesktopStepMailbox.UnreadableEventsProperty);
 
     internal static List<DesktopRunEvent> ReadEvents(IDictionary<string, object> props)
-        => TryRead(props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null) ?? new();
+        => (props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? TryReadPresent(raw) : new List<DesktopRunEvent>()) ?? new();
 
-    /// <summary>The stored list; empty when there is none, null when it cannot be read.</summary>
-    private static List<DesktopRunEvent>? TryRead(object? value)
+    /// <summary>Reads a stored events property value; null when blank or unreadable.</summary>
+    private static List<DesktopRunEvent>? TryReadPresent(object? value)
     {
         var json = DesktopStepMailbox.ExtractString(value);
-        if (string.IsNullOrWhiteSpace(json)) return new();
+        if (string.IsNullOrWhiteSpace(json)) return null;
         try { return JsonSerializer.Deserialize<List<DesktopRunEvent>>(json, WireJson) is { } all && all.All(e => e is not null) ? all : null; }
         catch (JsonException) { return null; }
     }

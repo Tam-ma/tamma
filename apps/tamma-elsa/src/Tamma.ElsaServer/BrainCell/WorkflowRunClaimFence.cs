@@ -246,6 +246,7 @@ public interface IRunClaimFence
         HashSet<string>? unreadableIds = null)
     {
         if (inst.WorkflowState is null
+            || inst.WorkflowState.Properties is null
             || (!string.IsNullOrEmpty(inst.WorkflowState.Id) && !string.Equals(inst.WorkflowState.Id, inst.Id, StringComparison.Ordinal)))
         {
             // Ownership is only trusted from metadata separate from the unreadable payload (e.g. a dedicated owner index).
@@ -1127,6 +1128,7 @@ public sealed class PostgresRunClaimFence : IRunClaimFence
             }
 
             if (state is null
+                || state.Properties is null
                 || (!string.IsNullOrEmpty(state.Id) && !string.Equals(state.Id, rowId, StringComparison.Ordinal)))
             {
                 // Ownership is only trusted from metadata separate from the unreadable payload (e.g. a dedicated owner index).
@@ -1667,7 +1669,8 @@ internal static class StoredClaimFinisher
 
         var ancestry = await ElsaBrainCellBridgeService.InspectAncestryAsync(instances, state, ct).ConfigureAwait(false);
         if (ancestry.Outcome != ElsaBrainCellBridgeService.AncestryOutcome.Clear)
-            throw new StoredClaimBlockedByCancelException(ancestry.HighestMarkedId);
+            throw new StoredClaimBlockedByCancelException(
+                ancestry.Outcome == ElsaBrainCellBridgeService.AncestryOutcome.CancelRequested ? ancestry.HighestMarkedId : null);
 
         // Prune orphan bookmark rows left behind by an earlier crash before replaying the stored input.
         var liveIds = state.Bookmarks.Select(b => b.Id).ToArray();
