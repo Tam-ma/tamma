@@ -135,6 +135,41 @@ public class AutomaticAnswersTests
         AutomaticAnswers.HandOver(without, false, "escalate", DesktopLoopSettle.ByOrchestrator).Should().BeNull("the wait does not offer it");
     }
 
+    /// <summary>
+    /// For every client: a choice to be done with open findings leaves the same question open unless it names the person.
+    /// The person's own answer is taken, and other choices count as before.
+    /// </summary>
+    [Test]
+    public void Being_done_with_open_findings_is_the_persons_choice()
+    {
+        var handed = new HashSet<(string?, string)>();
+        foreach (var (flow, wait, answer) in RealWaits().Where(w => !w.Wait.PersonOnly))
+        foreach (var option in wait.Options.Select(o => o.Id).Where(o => o != AutomaticAnswers.Escalate))
+        {
+            var because = $"{flow} {wait.ReasonCode} {option}";
+            var doneWithFindings = option.StartsWith("known_issue") || option.StartsWith("tech_debt")
+                || (wait.ReasonCode, option) == (DesktopReviewSettle.ReasonPerson, "accept")
+                || ((wait.ReasonCode, option) == (DesktopReviewSettle.ReasonApproval, "approve") && wait.ActionKey != DesktopReviewSettle.ActionRevise);
+            var over = AutomaticAnswers.HandOver(wait, false, $" {option.ToUpperInvariant()} ", DesktopLoopSettle.ByOrchestrator);
+            if (doneWithFindings)
+            {
+                over.Should().BeEquivalentTo(wait with { PersonOnly = true, HandedOver = true }, because);
+                AutomaticAnswers.HandOver(wait, false, option, DesktopLoopSettle.ByUnknown).Should().BeEquivalentTo(over, because);
+                answer(option).Should().BeNull(because);
+                handed.Add((wait.ReasonCode, option));
+            }
+            else over.Should().BeNull(because);
+
+            AutomaticAnswers.HandOver(wait, false, option, DesktopLoopSettle.ByPerson).Should().BeNull(because);
+            AutomaticAnswers.HandOver(wait, true, option, DesktopLoopSettle.ByOrchestrator).Should().BeNull("it expired");
+        }
+        var deferrals = new[] { "known_issue", "known_issue_fix_next", "tech_debt", "tech_debt_fix_next" };
+        handed.Should().BeEquivalentTo(
+            new[] { DesktopReviewProgress.StuckReason, DesktopReviewProgress.RoundCapReason, DesktopReviewSettle.ReasonApproval }
+                .SelectMany(r => deferrals.Select(o => ((string?)r, o)))
+                .Append((DesktopReviewSettle.ReasonPerson, "accept")).Append((DesktopReviewSettle.ReasonApproval, "approve")));
+    }
+
     /// <summary>A new place that builds a wait has to be added to <see cref="RealWaits"/>.</summary>
     [Test]
     public void The_walk_knows_every_place_that_builds_a_wait()
