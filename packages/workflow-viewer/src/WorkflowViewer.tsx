@@ -129,11 +129,21 @@ function InnerViewer({
   const originFocusRef = useRef<FocusOrigin | null>(null);
   const suppressPanelReturnFocusRef = useRef(false);
 
-  // Only a change of workflow may close the open route popup.
+  // Only a change of workflow (or disappearance of the selected route pair) may close the open route popup.
   useEffect(() => {
     setSelectedRoute(null);
     setPanelOpenedFromRoute(false);
   }, [activeWorkflowId]);
+
+  useEffect(() => {
+    if (
+      selectedRoute !== null &&
+      selectedRoute.workflowId === activeWorkflowId &&
+      !graph.edges.some((e) => e.source === selectedRoute.from && e.target === selectedRoute.to)
+    ) {
+      setSelectedRoute(null);
+    }
+  }, [selectedRoute, activeWorkflowId, graph.edges]);
 
   const resolveOriginFocus = useCallback((): Element | null => {
     const origin = originFocusRef.current;

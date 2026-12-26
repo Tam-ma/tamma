@@ -136,6 +136,18 @@ export function WorkflowMap({
     if (stepId) setSelectedRoute(null);
   }, [stepId]);
 
+  // Clear route selection if the selected pair disappears so the popup never
+  // spontaneously re-opens if that pair later returns.
+  useEffect(() => {
+    if (
+      selectedRoute !== null &&
+      selectedRoute.workflowId === activeWorkflowId &&
+      !layout.rails.some((r) => r.from === selectedRoute.from && r.to === selectedRoute.to)
+    ) {
+      setSelectedRoute(null);
+    }
+  }, [selectedRoute, activeWorkflowId, layout.rails]);
+
   const resolveOriginFocus = useCallback((): Element | null => {
     const origin = originFocusRef.current;
     const region = regionRef.current;

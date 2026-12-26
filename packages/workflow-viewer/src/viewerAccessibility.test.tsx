@@ -631,5 +631,71 @@ describe('Re-review Fix 6 (jsdom): Focus preservation across popup transitions, 
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement?.getAttribute('role')).toBe('region');
   });
+
+  it('clears route selection when the selected pair disappears so the popup does not reopen when the route returns', async () => {
+    const user = userEvent.setup();
+    const initialWf = makeTestWorkflow();
+    const removedWf = makeTestWorkflow({
+      edges: [{ from: 'Beta', to: 'Gamma', label: 'Done' }],
+    });
+
+    // 1. WorkflowMap
+    function MapDisappearHarness() {
+      const [wf, setWf] = React.useState(initialWf);
+      return (
+        <div>
+          <button type="button" onClick={() => setWf(removedWf)}>
+            RemoveRoute
+          </button>
+          <button type="button" onClick={() => setWf(initialWf)}>
+            RestoreRoute
+          </button>
+          <WorkflowMap metadata={{ workflows: [wf] }} workflowId={wf.id} />
+        </div>
+      );
+    }
+
+    const { unmount } = render(<MapDisappearHarness />);
+    const mapRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    mapRoute.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'RemoveRoute' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // Route returns -> popup must NOT spontaneously reopen!
+    fireEvent.click(screen.getByRole('button', { name: 'RestoreRoute' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    unmount();
+
+    // 2. WorkflowViewer
+    function ViewerDisappearHarness() {
+      const [wf, setWf] = React.useState(initialWf);
+      return (
+        <div>
+          <button type="button" onClick={() => setWf(removedWf)}>
+            RemoveRoute
+          </button>
+          <button type="button" onClick={() => setWf(initialWf)}>
+            RestoreRoute
+          </button>
+          <WorkflowViewer metadata={{ workflows: [wf] }} workflowId={wf.id} />
+        </div>
+      );
+    }
+
+    render(<ViewerDisappearHarness />);
+    const viewerRoute = screen.getByRole('button', { name: 'Routes from Alpha to Beta: 3' });
+    viewerRoute.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'RemoveRoute' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'RestoreRoute' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 });
 import * as React from 'react';

@@ -46,6 +46,7 @@ export const CODED_FLOW_DESCRIPTION =
 export type ElsaConversionErrorCode =
   | 'INVALID_JSON'
   | 'INVALID_WORKFLOW'
+  | 'EMPTY_FLOWCHART'
   | 'UNSUPPORTED_ROOT'
   | 'UNSUPPORTED_NESTED_CONTAINER'
   | 'UNKNOWN_NODE_TYPE'
@@ -57,11 +58,12 @@ export type ElsaConversionErrorCode =
 const MAX_ERROR_FIELD_LENGTH = 120;
 const VALID_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 const SEMVER_RE = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
-const POSITIVE_INT_RE = /^[1-9]\d{0,8}$/;
+const ACTIVITY_TYPE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 
 /**
- * Escape all control characters and Unicode line separators so an error field
- * is strictly single-line, and cap the result at 120 characters.
+ * Escape all control characters (C0, DEL, C1 U+0080-U+009F) and Unicode line
+ * separators (U+2028, U+2029) so an error field is strictly single-line, and
+ * cap the result at 120 characters.
  */
 export function sanitizeErrorField(value: string, maxLength = MAX_ERROR_FIELD_LENGTH): string {
   let out = '';
@@ -74,7 +76,7 @@ export function sanitizeErrorField(value: string, maxLength = MAX_ERROR_FIELD_LE
       piece = '\\r';
     } else if (code === 0x09) {
       piece = '\\t';
-    } else if (code < 0x20 || code === 0x7f) {
+    } else if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
       piece = `\\x${code.toString(16).padStart(2, '0')}`;
     } else if (code === 0x2028 || code === 0x2029) {
       piece = `\\u${code.toString(16).padStart(4, '0')}`;
@@ -584,50 +586,86 @@ function parseJsonObject(input: unknown, sourceFile?: string): JsonRecord {
   return parsed;
 }
 
-/**
- * Returns true if `value` looks like an embedded Elsa activity object (as
- * opposed to an Elsa input wrapper with `expression`/`memoryReference`).
- */
-function isNestedActivityObject(value: unknown): boolean {
-  if (!isRecord(value)) {
-    return false;
-  }
-  if (isRecord(value.expression) || isRecord(value.memoryReference)) {
-    return false;
-  }
-  return (
-    typeof value.type === 'string' ||
-    typeof value.id === 'string' ||
-    Array.isArray(value.activities)
-  );
+const SKIP_ACTIVITY_WALK_PROPS = new Set<string>([
+  'id',
+  'nodeId',
+  'name',
+  'type',
+  'version',
+  'customProperties',
+  'metadata',
+  'variables',
+  'runAsynchronously',
+  'canStartWorkflow',
+  'source',
+  'line',
+]);
+
+function isInputWrapper(value: JsonRecord): boolean {
+  return isRecord(value.expression) || isRecord(value.memoryReference);
 }
 
-const ARRAY_CONTAINER_PROPS = ['activities', 'branches', 'children'] as const;
-const OBJECT_CONTAINER_PROPS = ['body', 'then', 'else', 'default', 'child', 'root'] as const;
+/**
+ * Returns true when `value` is shaped like an embedded Elsa activity: an object
+ * (not an input wrapper) with a string `type` that looks like an activity type
+ * name and either `id` or `nodeId`.
+ */
+function isActivityShapedObject(
+  value: JsonRecord,
+  registry: Readonly<Record<string, ElsaActivityTypeInfo>>,
+): boolean {
+  if (isInputWrapper(value)) {
+    return false;
+  }
+  const type = value.type;
+  if (typeof type !== 'string') {
+    return false;
+  }
+  if (registry[type] === undefined && !ACTIVITY_TYPE_NAME_RE.test(type)) {
+    return false;
+  }
+  return asNonEmptyString(value.id) !== undefined || asNonEmptyString(value.nodeId) !== undefined;
+}
+
+function containsNestedActivity(
+  value: unknown,
+  registry: Readonly<Record<string, ElsaActivityTypeInfo>>,
+): boolean {
+  if (Array.isArray(value)) {
+    return value.some((item) => containsNestedActivity(item, registry));
+  }
+  if (!isRecord(value) || isInputWrapper(value)) {
+    return false;
+  }
+  if (isActivityShapedObject(value, registry)) {
+    return true;
+  }
+  for (const child of Object.values(value)) {
+    if (containsNestedActivity(child, registry)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
- * Detects whether an activity inside a Flowchart carries nested child activities
- * (nested Flowchart/Sequence/Parallel/Fork, FlowNode/ForEach/ParallelForEach/While/For
- * `body`, `If` `then`/`else`, `Switch` `cases[].activity` or `default`, etc.).
- * `FlowSwitch` condition-only `cases` (no embedded `activity`) are NOT containers.
+ * General deep-walk check: detects any nested activity-shaped value on a step
+ * regardless of property name (e.g. `activities`, `body`, `then`, `else`,
+ * `branches`, `cases[].activity`, `SendHttpRequest.timeout`, `failedToConnect`,
+ * `unmatchedStatusCode`, `expectedStatusCodes[].activity`, or any unlisted
+ * future property), while ignoring input wrappers, `variables`, `metadata`,
+ * and `customProperties`.
  */
-function hasNestedContainer(act: JsonRecord): boolean {
-  for (const key of ARRAY_CONTAINER_PROPS) {
-    const val = act[key];
-    if (Array.isArray(val) && val.some((item) => isNestedActivityObject(item))) {
-      return true;
+function hasNestedContainer(
+  act: JsonRecord,
+  registry: Readonly<Record<string, ElsaActivityTypeInfo>>,
+): boolean {
+  for (const [key, val] of Object.entries(act)) {
+    if (SKIP_ACTIVITY_WALK_PROPS.has(key)) {
+      continue;
     }
-  }
-  for (const key of OBJECT_CONTAINER_PROPS) {
-    if (isNestedActivityObject(act[key])) {
+    if (containsNestedActivity(val, registry)) {
       return true;
-    }
-  }
-  if (Array.isArray(act.cases)) {
-    for (const c of act.cases) {
-      if (isRecord(c) && isNestedActivityObject(c.activity)) {
-        return true;
-      }
     }
   }
   return false;
@@ -637,10 +675,16 @@ interface NormalizedConnection {
   readonly from: string;
   readonly to: string;
   readonly port: string | undefined;
+  readonly targetPort: string | undefined;
+}
+
+function connectionDedupKey(conn: NormalizedConnection): string {
+  return `${conn.from}\u0000${conn.to}\u0000${conn.port ?? ''}\u0000${conn.targetPort ?? ''}`;
 }
 
 /**
- * Normalise `root.connections` matching Elsa 3.11.3 `FlowchartJsonConverter.cs`:
+ * Normalise `root.connections` (and `root.customProperties.notFoundConnections`)
+ * matching Elsa 3.11.3 `FlowchartJsonConverter.cs`:
  *  - undefined / null -> empty
  *  - `{ "$values": [...] }` OData wrapper -> unwrap
  *  - `{ "source": ... }` single-object form -> wrap as 1-element array
@@ -651,6 +695,7 @@ interface NormalizedConnection {
 function normalizeRawConnections(
   rawConnections: unknown,
   errCtx: (nodeId?: string) => ElsaConversionErrorContext,
+  allowIncomplete = false,
 ): NormalizedConnection[] {
   if (rawConnections === undefined || rawConnections === null) {
     return [];
@@ -668,12 +713,18 @@ function normalizeRawConnections(
   ) {
     items = [rawConnections];
   } else {
+    if (allowIncomplete) {
+      return [];
+    }
     throw new ElsaConversionError('INVALID_WORKFLOW', errCtx());
   }
 
   const out: NormalizedConnection[] = [];
   for (const conn of items) {
     if (!isRecord(conn)) {
+      if (allowIncomplete) {
+        continue;
+      }
       throw new ElsaConversionError('INVALID_WORKFLOW', errCtx());
     }
     const rawSource = conn.source ?? conn.Source;
@@ -683,19 +734,30 @@ function normalizeRawConnections(
       const from = asNonEmptyString(rawSource);
       const to = asNonEmptyString(rawTarget);
       if (from === undefined || to === undefined) {
+        if (allowIncomplete) {
+          continue;
+        }
         throw new ElsaConversionError('DANGLING_CONNECTION', errCtx());
       }
       const port = asNonEmptyString(conn.sourcePort ?? conn.SourcePort);
-      out.push({ from, to, port });
+      const targetPort = asNonEmptyString(conn.targetPort ?? conn.TargetPort);
+      out.push({ from, to, port, targetPort });
     } else if (isRecord(rawSource) && isRecord(rawTarget)) {
       const from = asNonEmptyString(rawSource.activity ?? rawSource.Activity);
       const to = asNonEmptyString(rawTarget.activity ?? rawTarget.Activity);
       if (from === undefined || to === undefined) {
+        if (allowIncomplete) {
+          continue;
+        }
         throw new ElsaConversionError('DANGLING_CONNECTION', errCtx());
       }
       const port = asNonEmptyString(rawSource.port ?? rawSource.Port);
-      out.push({ from, to, port });
+      const targetPort = asNonEmptyString(rawTarget.port ?? rawTarget.Port);
+      out.push({ from, to, port, targetPort });
     } else {
+      if (allowIncomplete) {
+        continue;
+      }
       throw new ElsaConversionError('INVALID_WORKFLOW', errCtx());
     }
   }
@@ -708,9 +770,7 @@ function normalizeRawConnections(
 
 interface ParsedWorkflowMeta {
   readonly workflow: WorkflowMetadata;
-  readonly elsaVersion: number | undefined;
   readonly isPublished: boolean | undefined;
-  readonly isLatest: boolean | undefined;
 }
 
 /**
@@ -727,26 +787,8 @@ export function convertElsaWorkflow(
 
 interface LoadedVersionEntry {
   readonly version: string | undefined;
-  readonly elsaVersion: number | undefined;
   readonly isPublished: boolean | undefined;
-  readonly isLatest: boolean | undefined;
   readonly datasetId: string;
-}
-
-function pickHighest(entries: readonly LoadedVersionEntry[]): LoadedVersionEntry | undefined {
-  return entries.length > 0 ? entries[entries.length - 1] : undefined;
-}
-
-function resolveLatestEntry(entries: readonly LoadedVersionEntry[]): LoadedVersionEntry | undefined {
-  const explicitLatest = entries.filter((e) => e.isLatest === true);
-  if (explicitLatest.length > 0) {
-    return pickHighest(explicitLatest);
-  }
-  // If every loaded version explicitly declares isLatest: false, do not guess.
-  if (entries.every((e) => e.isLatest === false)) {
-    return undefined;
-  }
-  return pickHighest(entries);
 }
 
 function resolveVersionSelector(
@@ -757,31 +799,10 @@ function resolveVersionSelector(
   if (trimmed.length === 0) {
     return undefined;
   }
-  const lower = trimmed.toLowerCase();
 
-  if (lower === 'published') {
+  if (trimmed.toLowerCase() === 'published') {
     const published = entries.filter((e) => e.isPublished === true);
-    return pickHighest(published);
-  }
-  if (lower === 'latest') {
-    return resolveLatestEntry(entries);
-  }
-  if (lower === 'latestorpublished') {
-    const published = entries.filter((e) => e.isPublished === true);
-    return published.length > 0 ? pickHighest(published) : resolveLatestEntry(entries);
-  }
-  if (lower === 'latestandpublished') {
-    const both = entries.filter((e) => e.isLatest === true && e.isPublished === true);
-    return pickHighest(both);
-  }
-  if (lower === 'draft') {
-    const drafts = entries.filter((e) => e.isPublished === false);
-    return pickHighest(drafts);
-  }
-  if (POSITIVE_INT_RE.test(trimmed)) {
-    const targetInt = Number.parseInt(trimmed, 10);
-    const matching = entries.filter((e) => e.elsaVersion === targetInt);
-    return pickHighest(matching);
+    return published.length > 0 ? published[published.length - 1] : undefined;
   }
 
   // Semver exact or ^/~ range: iterate highest to lowest.
@@ -887,9 +908,7 @@ export function convertElsaDataset(
       wf.id = datasetId;
       entries.push({
         version: wf.version,
-        elsaVersion: item.elsaVersion,
         isPublished: item.isPublished,
-        isLatest: item.isLatest,
         datasetId,
       });
       workflows.push(wf);
@@ -993,12 +1012,7 @@ function convertElsaFlowchartInternal(
   const sourceFile = options.sourceFile;
   const customProps = isRecord(doc.customProperties) ? doc.customProperties : undefined;
   const flowVersion = asNonEmptyString(customProps?.['tamma:flowVersion']);
-  const elsaVersion =
-    typeof doc.version === 'number' && Number.isInteger(doc.version) && doc.version > 0
-      ? doc.version
-      : undefined;
   const isPublished = typeof doc.isPublished === 'boolean' ? doc.isPublished : undefined;
-  const isLatest = typeof doc.isLatest === 'boolean' ? doc.isLatest : undefined;
 
   const definitionId = asNonEmptyString(doc.definitionId);
   if (definitionId === undefined) {
@@ -1035,8 +1049,14 @@ function convertElsaFlowchartInternal(
     throw new ElsaConversionError('UNSUPPORTED_ROOT', errCtx());
   }
 
-  if (!Array.isArray(root.activities) || root.activities.length === 0) {
+  if (root.activities === undefined || root.activities === null) {
+    throw new ElsaConversionError('EMPTY_FLOWCHART', errCtx());
+  }
+  if (!Array.isArray(root.activities)) {
     throw new ElsaConversionError('INVALID_WORKFLOW', errCtx());
+  }
+  if (root.activities.length === 0) {
+    throw new ElsaConversionError('EMPTY_FLOWCHART', errCtx());
   }
 
   const rawActivities: JsonRecord[] = [];
@@ -1067,7 +1087,7 @@ function convertElsaFlowchartInternal(
     if (type === undefined) {
       throw new ElsaConversionError('INVALID_WORKFLOW', errCtx(id));
     }
-    if (hasNestedContainer(raw)) {
+    if (hasNestedContainer(raw, registry)) {
       throw new ElsaConversionError('UNSUPPORTED_NESTED_CONTAINER', errCtx(id));
     }
     if (registry[type] === undefined) {
@@ -1077,9 +1097,8 @@ function convertElsaFlowchartInternal(
   }
 
   const normalizedConnections = normalizeRawConnections(root.connections, errCtx);
-  const edges: WorkflowEdge[] = [];
-  const outgoingPorts = new Map<string, string[]>();
-  const incomingCount = new Map<string, number>();
+  const seenConnKeys = new Set<string>();
+  const allConnections: NormalizedConnection[] = [];
 
   for (const conn of normalizedConnections) {
     if (!activityIds.has(conn.from)) {
@@ -1088,7 +1107,34 @@ function convertElsaFlowchartInternal(
     if (!activityIds.has(conn.to)) {
       throw new ElsaConversionError('DANGLING_CONNECTION', errCtx(conn.from));
     }
+    seenConnKeys.add(connectionDedupKey(conn));
+    allConnections.push(conn);
+  }
 
+  // Restore connections kept in root.customProperties.notFoundConnections when
+  // both endpoints exist, deduplicated by (from, to, sourcePort, targetPort)
+  // matching FlowchartJsonConverter.cs:40-44 & ConnectionComparer.cs.
+  const rootCustomProps = isRecord(root.customProperties) ? root.customProperties : undefined;
+  if (rootCustomProps?.notFoundConnections !== undefined && rootCustomProps.notFoundConnections !== null) {
+    const restorable = normalizeRawConnections(rootCustomProps.notFoundConnections, errCtx, true);
+    for (const conn of restorable) {
+      if (!activityIds.has(conn.from) || !activityIds.has(conn.to)) {
+        continue;
+      }
+      const key = connectionDedupKey(conn);
+      if (seenConnKeys.has(key)) {
+        continue;
+      }
+      seenConnKeys.add(key);
+      allConnections.push(conn);
+    }
+  }
+
+  const edges: WorkflowEdge[] = [];
+  const outgoingPorts = new Map<string, string[]>();
+  const incomingCount = new Map<string, number>();
+
+  for (const conn of allConnections) {
     edges.push(
       conn.port !== undefined
         ? { from: conn.from, to: conn.to, label: conn.port }
@@ -1105,10 +1151,10 @@ function convertElsaFlowchartInternal(
     }
   }
 
-  // Start step selection matching Elsa Flowchart.Counters.cs:
+  // Start step selection matching Elsa Flowchart.Counters.cs & ActivityPropertyExtensions.cs:
   // 1. Explicit root.start
   // 2. First Elsa.Start activity
-  // 3. First activity with canStartWorkflow
+  // 3. First activity with customProperties.canStartWorkflow or customProperties.CanStartWorkflow === true
   // 4. First activity with no inbound connections
   // 5. First activity in root.activities
   let startId: string | undefined;
@@ -1125,11 +1171,7 @@ function convertElsaFlowchartInternal(
     } else {
       for (const act of rawActivities) {
         const actCustom = isRecord(act.customProperties) ? act.customProperties : undefined;
-        if (
-          act.canStartWorkflow === true ||
-          actCustom?.canStartWorkflow === true ||
-          actCustom?.isStart === true
-        ) {
+        if (actCustom?.canStartWorkflow === true || actCustom?.CanStartWorkflow === true) {
           startId = act.id as string;
           break;
         }
@@ -1210,14 +1252,12 @@ function convertElsaFlowchartInternal(
     if (subWorkflowId !== undefined) {
       node.subWorkflowId = subWorkflowId;
       node.kind = 'dispatch-subworkflow';
-      const explicitSelector =
-        asNonEmptyString(actCustom?.['tamma:subWorkflowVersion']) ??
-        extractLiteralStringInput(act.versionOptions) ??
-        extractLiteralStringInput(act.workflowDefinitionVersion);
+      // Use Tamma's own explicit version field when present; otherwise Elsa's
+      // DispatchWorkflow/ExecuteWorkflow always ask for VersionOptions.Published.
+      const explicitSelector = asNonEmptyString(actCustom?.['tamma:subWorkflowVersion']);
       if (explicitSelector !== undefined) {
         node.subWorkflowVersion = explicitSelector;
       } else if (meta.isSubWorkflowDispatch === true) {
-        // Elsa's DispatchWorkflow and ExecuteWorkflow query VersionOptions.Published when no selector is set.
         node.subWorkflowVersion = 'published';
       }
       if (!node.interactions.includes('Dispatches another workflow')) {
@@ -1247,5 +1287,5 @@ function convertElsaFlowchartInternal(
     workflow.sourceFile = sourceFile;
   }
 
-  return { workflow, elsaVersion, isPublished, isLatest };
+  return { workflow, isPublished };
 }
