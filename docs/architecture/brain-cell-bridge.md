@@ -622,6 +622,8 @@ and the step stays open. `/evaluate` checks `checks_absent` the same way without
 
 - A step that requires `lint` passes that requirement when `lint_passed` is `true` (and `lint` is not in `checks_absent`), or when
   `lint_passed` is missing or `null` and `lint` is in `checks_absent` and the issued step accepted it.
+- `build` has no pass flag of its own: with `status: succeeded` the client states that the build passed, or that it is absent
+  when `checks_absent` names it.
 - `lint_passed: false` with `lint` in `checks_absent` still routes `needs_revision`. `lint_passed: true` with `lint` in `checks_absent`
   on a step that accepted `lint` is a contradiction and counts as `failed`.
 - A name the issued step did not accept changes nothing: the check stays missing. Missing or failing tests stay strict.

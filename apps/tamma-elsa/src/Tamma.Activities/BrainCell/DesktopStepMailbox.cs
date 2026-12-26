@@ -79,9 +79,8 @@ public static class DesktopStepMailbox
     public const string StepAbortedByPersonProperty = "Tamma:BrainCell:StepAbortedByPerson";
 
     /// <summary>
-    /// Closed absent-check names accepted on the step that just completed (intersection of the issued step's
-    /// <c>accepts_checks_absent</c> and the receipt's <c>checks_absent</c>), set by <see cref="WaitForDesktopStepActivity"/>
-    /// and consumed immediately by the advance activity so it is never left on a suspended bookmark.
+    /// Accepted absent checks for the immediately following advance activity: the names in both the issued
+    /// step's <c>accepts_checks_absent</c> and the receipt's <c>checks_absent</c>.
     /// </summary>
     public const string AcceptedChecksAbsentProperty = "Tamma:BrainCell:AcceptedChecksAbsent";
 

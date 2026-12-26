@@ -178,12 +178,14 @@ public class BrainCellChecksAbsentTests
         next.Stage.Should().Be(DesktopCyclePolicy.Repair);
     }
 
-    [TestCase(false, DesktopCyclePolicy.RootWorkflowId)]
-    [TestCase(true, DesktopCyclePolicy.ChildWorkflowId)]
-    public void DesktopCycle_verify_lint_true_with_absent_contradiction_counts_as_failed(bool isChild, string workflowId)
+    [TestCase(false, "true")]
+    [TestCase(true, "true")]
+    [TestCase(false, "false")]
+    [TestCase(true, "false")]
+    public void DesktopCycle_verify_lint_true_with_absent_contradiction_counts_as_failed(bool isChild, string testsPassed)
     {
         var state = CycleAt(DesktopCyclePolicy.Verify, isChild);
-        const string receipt = """{"status":"succeeded","tests_passed":true,"lint_passed":true,"checks_absent":["lint"]}""";
+        var receipt = $$"""{"status":"succeeded","tests_passed":{{testsPassed}},"lint_passed":true,"checks_absent":["lint"]}""";
 
         var (outcome, next) = AdvanceCycle(state, receipt);
         outcome.Should().Be(W.OutcomeFailed);
@@ -510,7 +512,7 @@ public class BrainCellChecksAbsentTests
     }
 
     [Test, Category(ElsaRuntimeHarness.Category)]
-    public async Task Bookmark_saved_by_engine_28_keeps_plain_engine_27_required_flags()
+    public async Task Engine_28_preserves_engine_27_required_flags()
     {
         // RequiredFlagsFor keeps plain engine-27 flags with no synthetic token.
         var verifyJson = DesktopCyclePolicy.StepJsonFor(CycleAt(DesktopCyclePolicy.Verify));
@@ -534,8 +536,7 @@ public class BrainCellChecksAbsentTests
     [Test, Category(ElsaRuntimeHarness.Category)]
     public async Task Step_issued_without_announcement_behaves_unchanged_in_cycle_and_catalog()
     {
-        // A step suspended by engine 27 (no accepts_checks_absent in its directive StepJson)
-        // resumed on engine 28 keeps engine 27 behaviour: no absence recorded, no contradiction, no note.
+        // Simulate a step issued without an absent-check announcement.
         var flow = SampleSubFlows.File("verify-e27", Flow("", S("v", """ "proof_kind": "tests_and_lint", "max_retries": 0 """), S("after")));
         await using var cell = await BuildCellAsync(CellPool.Saas, new[] { flow });
         var started = await cell.Bridge(b => b.StartAsync(StartRequest("verify-e27", CellPool.Saas), default));

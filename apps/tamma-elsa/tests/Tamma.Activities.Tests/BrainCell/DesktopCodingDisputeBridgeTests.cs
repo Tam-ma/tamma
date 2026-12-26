@@ -295,7 +295,7 @@ public class DesktopCodingDisputeBridgeTests
     }
 
     [Test]
-    public async Task Invalid_checks_absent_on_capability_loss_returns_400_and_leaves_open_dispute_untouched()
+    public async Task Invalid_checks_absent_returns_400_and_preserves_the_current_step()
     {
         var start = Start(P.WorkflowId, Capable);
         var r = await DisputedAsync(start);
@@ -309,7 +309,7 @@ public class DesktopCodingDisputeBridgeTests
         bad.StatusCode.Should().Be(400);
         bad.Error.Should().Be(DesktopChecksAbsent.InvalidErrorCode);
 
-        // The run still stands at verify_refusal with its open dispute untouched.
+        // The current step is unchanged.
         var active = (await ActiveAsync()).Runs.Single();
         active.BookmarkToken.Should().Be(r.BookmarkToken);
         active.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be(P.VerifyRefusal);

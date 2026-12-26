@@ -868,6 +868,8 @@ public class WaitForDesktopStepActivity : Activity
 
             return status.GetString() switch
             {
+                // Reported both passed and absent: the report proves nothing, whatever else it says.
+                "succeeded" when absentEval.LintVerdict == AbsentLintVerdict.Contradiction => OutcomeFailed,
                 "succeeded" when FlagIsFalse(root, FlagTestsPassed)
                                  || FlagIsFalse(root, FlagLintPassed)
                                  || FlagIsFalse(root, FlagReviewApproved) => OutcomeNeedsRevision,
