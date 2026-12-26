@@ -2749,7 +2749,7 @@ public sealed class InternalCellDirectiveResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? DoneActionsIncomplete { get; set; }
 
-    /// <summary>On the answer to a start only: whether the run can change something outside its own worktree (<see cref="BrainFlowFacts"/>).</summary>
+    /// <summary>On the answer to a start only: whether this flow or a flow it starts lands code in the repository (<see cref="BrainFlowFacts"/>).</summary>
     [JsonPropertyName("delivers_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? DeliversChanges { get; set; }
