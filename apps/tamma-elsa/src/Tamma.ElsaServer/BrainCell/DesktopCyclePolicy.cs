@@ -833,15 +833,17 @@ public static class DesktopCyclePolicy
                 }
 
                 var skipsAccept = s.Stage == Review && !s.AcceptanceSupported;
+                var nextStage = skipsAccept
+                    ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly)
+                    : NextStageAfterSuccess(s.Stage, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly);
                 return (s.Stage == Sync ? Passed(next, Sync, BaseMoved)
                     // A repair is judged by the verification after it.
                     : s.Stage == Repair ? next : Passed(next, s.Stage)) with
                 {
                     IsRevision = false,
                     DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
-                    Stage = skipsAccept
-                        ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly)
-                        : NextStageAfterSuccess(s.Stage, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly),
+                    LocalDeliveryOnly = nextStage == Merge ? false : s.LocalDeliveryOnly,
+                    Stage = nextStage,
                     // Only the guard above lets a succeeded accept through, so this is a judged pass.
                     Acceptance = s.Stage == Accept ? AcceptanceJudged
                         : skipsAccept && !s.IsChild ? AcceptanceNotJudged
@@ -974,6 +976,7 @@ public static class DesktopCyclePolicy
             LastResultCode = result,
             AnsweredResultCode = sameAgain ? result : null,
             DeliveredViaPr = false,
+            LocalDeliveryOnly = false,
             Acceptance = null,
         };
         if (!sameAgain && used <= MaxRetriesFor(s, Verify))
@@ -1124,6 +1127,7 @@ public static class DesktopCyclePolicy
     private static DesktopCycleState DeferFindings(DesktopCycleState s, LoopAnswer.Defer d)
     {
         var skipsAccept = !s.AcceptanceSupported;
+        var nextStage = skipsAccept ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly) : Accept;
         var deferred = s with
         {
             Settle = DesktopLoopSettle.Resolved(d),
@@ -1133,7 +1137,7 @@ public static class DesktopCyclePolicy
             IsRevision = false,
             LastNotes = null,
             LastNotesBy = null,
-            Stage = skipsAccept ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly) : Accept,
+            Stage = nextStage,
             Acceptance = skipsAccept && !s.IsChild ? AcceptanceNotJudged : s.Acceptance,
         };
         var tried = s.ReviewLoop is { } l
@@ -1144,7 +1148,7 @@ public static class DesktopCyclePolicy
         // The client files the issue first, then the cycle goes on as if the review passed.
         return s.IsAtLeastV2 && s.FileIssueSupported
             ? deferred with { Filing = filing, AfterFilingStage = deferred.Stage, Stage = FileIssue }
-            : deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported) };
+            : deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported), LocalDeliveryOnly = nextStage == Merge ? false : s.LocalDeliveryOnly };
     }
 
     /// <summary>The <c>file_issue</c> receipt: filed or not, the cycle goes on; a client that asks first asks the person.</summary>
@@ -1162,7 +1166,10 @@ public static class DesktopCyclePolicy
 
     /// <summary>The deferral is recorded (filed, or loudly not filed): on to accept or delivery.</summary>
     private static DesktopCycleState FinishFiling(DesktopCycleState s)
-        => s with { Stage = s.AfterFilingStage ?? Accept, AfterFilingStage = null, IsRevision = false };
+    {
+        var nextStage = s.AfterFilingStage ?? Accept;
+        return s with { Stage = nextStage, AfterFilingStage = null, IsRevision = false, LocalDeliveryOnly = nextStage == Merge ? false : s.LocalDeliveryOnly };
+    }
 
     private static bool? TestsPassedOf(string? receiptJson)
     {
@@ -1377,6 +1384,7 @@ public static class DesktopCyclePolicy
                     return cleared with
                     {
                         IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2, s.LocalDeliveryOnly),
+                        LocalDeliveryOnly = false,
                         Acceptance = AcceptanceAcceptedByPerson,
                     };
                 // The person answered: the counters start over and the cycle carries on from the answer.
@@ -1482,7 +1490,6 @@ public static class DesktopCyclePolicy
             {
                 IsRevision = false,
                 ApprovedActionKey = null,
-                LocalDeliveryOnly = true,
                 Stage = Merge,
             },
             Merge => s.DeliveredViaPr
@@ -1563,6 +1570,7 @@ public static class DesktopCyclePolicy
             Rework = new ApprovalRework(wait.WaitId, s.Stage, action, wait.ReasonCode == CommitDenied) { Acceptance = s.Acceptance, DeliveredViaPr = s.DeliveredViaPr },
             Acceptance = null,
             DeliveredViaPr = false,
+            LocalDeliveryOnly = s.ApprovalChanges && s.Stage == Merge && !s.DeliveredViaPr,
             ApprovedActionKey = null,
             Attempts = new Dictionary<string, int>(),
             ReviewLoop = null,
@@ -1583,7 +1591,7 @@ public static class DesktopCyclePolicy
         var back = s with
         {
             Stage = rework.Stage, Rework = null, IsRevision = false, LastNotes = null, LastNotesBy = null,
-            Acceptance = rework.Acceptance, DeliveredViaPr = rework.DeliveredViaPr,
+            Acceptance = rework.Acceptance, DeliveredViaPr = rework.DeliveredViaPr, LocalDeliveryOnly = false,
         };
         var asked = rework.Denied ? DeniedCommitWait(back) : PauseForApproval(back, rework.ActionKey);
         return asked with { PendingWait = asked.PendingWait! with { Question = ApprovalChanges.UnchangedNote + asked.PendingWait.Question } };

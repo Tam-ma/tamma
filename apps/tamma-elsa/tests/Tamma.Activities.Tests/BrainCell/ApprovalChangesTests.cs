@@ -519,4 +519,54 @@ public class ApprovalChangesTests
         P.StepFor(subReworkFailed).Brief.Should().NotContain("The person wants a change before the commit");
     }
 
+    [Test]
+    public void Local_only_delivery_applies_only_to_person_rework_in_an_opted_in_run()
+    {
+        // 1. Run without approval_changes: skip push -> unverified merge -> verify -> sync -> review -> accept
+        //    must still offer push, exactly as on origin/main.
+        var old = At(P.Plan, on: false, acceptance: true);
+        foreach (var _ in new[] { P.Plan, P.Implement, P.Verify, P.Sync, P.Review, P.Accept }) old = Done(old);
+        old = Say(Ask(old), "skip");
+        old.Stage.Should().Be(P.Merge);
+        old = P.Advance(old, W.OutcomeNeedsRevision, """{"status":"needs_revision","notes":"unverified"}""");
+        old.Stage.Should().Be(P.Verify);
+        foreach (var next in new[] { P.Sync, P.Review, P.Accept, P.Push })
+        {
+            old = Done(old);
+            old.Stage.Should().Be(next, "non-opted-in runs must stay identical to origin/main");
+        }
+
+        // 2. Opted-in run: skip push -> unverified merge (not person rework) still offers push again.
+        var unverified = At(P.Plan, on: true, acceptance: true);
+        foreach (var _ in new[] { P.Plan, P.Implement, P.Verify, P.Sync, P.Review, P.Accept }) unverified = Done(unverified);
+        unverified = Say(Ask(unverified), "skip");
+        unverified.Stage.Should().Be(P.Merge);
+        unverified = P.Advance(unverified, W.OutcomeNeedsRevision, """{"status":"needs_revision","notes":"unverified"}""");
+        unverified.Stage.Should().Be(P.Verify);
+        foreach (var next in new[] { P.Sync, P.Review, P.Accept, P.Push })
+        {
+            unverified = Done(unverified);
+            unverified.Stage.Should().Be(next, "unverified merge is not person rework");
+        }
+
+        // 3. Opted-in run: skip push -> merge -> request_changes -> repair -> ... -> merge (local-only for that rework),
+        //    then if that merge later gets unverified (not person rework), push is offered again (not permanent).
+        var rework = At(P.Plan, on: true, acceptance: true);
+        foreach (var _ in new[] { P.Plan, P.Implement, P.Verify, P.Sync, P.Review, P.Accept }) rework = Done(rework);
+        rework = Say(Ask(rework), "skip");
+        rework.Stage.Should().Be(P.Merge);
+        rework = Say(Ask(rework), "request_changes");
+        foreach (var next in new[] { P.Verify, P.Sync, P.Review, P.Accept, P.Merge })
+        {
+            rework = Done(rework);
+            rework.Stage.Should().Be(next);
+        }
+        rework = P.Advance(rework, W.OutcomeNeedsRevision, """{"status":"needs_revision","notes":"unverified"}""");
+        rework.Stage.Should().Be(P.Verify);
+        foreach (var next in new[] { P.Sync, P.Review, P.Accept, P.Push })
+        {
+            rework = Done(rework);
+            rework.Stage.Should().Be(next, "local-only must not be permanent after rework reaches merge");
+        }
+    }
 }
