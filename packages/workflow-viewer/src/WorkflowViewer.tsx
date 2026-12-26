@@ -63,12 +63,17 @@ export interface WorkflowViewerProps {
    * it gives `null` when it has none, so that no older way is shown.
    */
   trail?: readonly string[] | null | undefined;
-  /** Diagram height (CSS value). Defaults to 600px. */
   /** Address of a flow's own page; undefined for a flow without one, whose box then opens the details. */
   subWorkflowHref?: (workflowId: string) => string | undefined;
+  /** Diagram height (CSS value). Defaults to 600px. */
   height?: string | number;
   /** Render full-bleed (fills its container) instead of a fixed height. */
   fill?: boolean;
+  /**
+   * For a map in the middle of a page: the wheel scrolls the page. A pinch, or the wheel with
+   * Ctrl or Cmd, still zooms, and so do the buttons.
+   */
+  pageScroll?: boolean;
   /**
    * Show the routes that only matter on failure or stop. Without this prop the
    * viewer keeps the choice itself; its switch appears when a flow has such routes.
@@ -107,6 +112,7 @@ function InnerViewer({
   subWorkflowHref,
   height = 600,
   fill = false,
+  pageScroll = false,
   failureRoutes,
   onFailureRoutesChange,
   theme = 'dark',
@@ -227,7 +233,7 @@ function InnerViewer({
   );
   const openDetails = useCallback((id: string, trigger: Element) => showStep(id, trigger, true), [showStep]);
 
-  const { pointed, handlers } = useFocusTracking();
+  const { pointed, handlers } = useFocusTracking(activeWorkflowId);
   // Pointing wins over what is selected, so a reader can look around with a step open.
   const focus = useMemo<Focus | undefined>(() => {
     if (pointed !== undefined) return pointed;
@@ -444,6 +450,8 @@ function InnerViewer({
             minZoom={minZoom}
             maxZoom={2.5}
             nodesDraggable={false}
+            zoomOnScroll={!pageScroll}
+            preventScrolling={!pageScroll}
             nodesConnectable={false}
             nodesFocusable={false}
             proOptions={{ hideAttribution: true }}

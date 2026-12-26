@@ -97,7 +97,7 @@ export function WorkflowMap({
   const routesRef = useRef(routes);
   routesRef.current = routes;
   const names = useMemo(() => new Map(workflow?.nodes.map((n) => [n.id, n.name]) ?? []), [workflow]);
-  const { pointed, handlers } = useFocusTracking();
+  const { pointed, handlers } = useFocusTracking(workflow?.id);
 
   // Measure the container, so that the map is as wide as the screen.
   const regionRef = useRef<HTMLDivElement>(null);

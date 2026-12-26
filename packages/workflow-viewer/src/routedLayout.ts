@@ -123,7 +123,7 @@ const NOTE_LINE = 20;
 const PILL = { font: 12, line: 16, padX: 12, padY: 6 };
 /** Must match `.twv-node` in styles.css. */
 const NORMAL = { font: 13, line: 17, icon: 24, padX: 12, padY: 13, min: 168, max: 236, margin: 24, labelMax: 30 };
-const COMPACT = { font: 12, line: 15, icon: 0, padX: 8, padY: 10, min: 96, max: 118, margin: 10, labelMax: 18 };
+const COMPACT = { font: 12, line: 15, icon: 0, padX: 8, padY: 10, min: 96, max: 118, margin: 10, labelMax: 26 };
 const LARGE = 90;
 
 /** A way in or out of a part; the same rule as in oneLevel.ts, which this file cannot import. */

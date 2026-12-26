@@ -146,6 +146,7 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
           trail={flowTrailOf(state) ?? null}
           subWorkflowHref={subWorkflowHref}
           fill
+          pageScroll
         />
       </div>
     </section>

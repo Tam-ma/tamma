@@ -160,6 +160,11 @@ describe('one level per map', () => {
     expect(failureRouteCount(shop)).toBe(1);
   });
 
+  it('shows the words of a route in full on the phone map too', async () => {
+    const wf = flow('words', [step('a'), step('b')], [{ from: 'a', to: 'b', label: 'continue at the questions' }]);
+    expect((await layoutWorkflow(wf, engine, { compact: true })).edges[0]?.labelText).toBe('continue at the questions');
+  });
+
   it('names the parts of the larger flow the reader came from, and of none when that is not known', () => {
     const all = kitchen();
     all.push(flow('stew', [box('hunt', 'Hunt', 'tea'), box('pot', 'Fill the pot', 'soup-cook')], [{ from: 'hunt', to: 'pot', label: 'game', enterAt: 'begin' }]));
@@ -217,6 +222,22 @@ describe.each([['WorkflowViewer', WorkflowViewer], ['WorkflowMap', WorkflowMap]]
     expect(screen.queryByRole('navigation')).toBeNull();
     expect(document.activeElement?.getAttribute('role')).toBe('region');
     expect(onOpen.mock.calls.flat()).toEqual(['soup-cook', 'soup-end', 'soup']);
+  });
+
+  it('dims nothing on a map that opens under a resting mouse', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Page all={kitchen()} />);
+    const dimmed = () => container.querySelector('[data-dim="true"]');
+    const cook = await screen.findByRole('button', { name: /^Cook the soup/ });
+    await user.hover(cook);
+    expect(dimmed()).not.toBeNull();
+    await user.click(cook);
+    const taste = await screen.findByRole('button', { name: /^taste/ });
+    expect(dimmed()).toBeNull();
+    fireEvent.pointerOver(taste);
+    expect(dimmed()).toBeNull();
+    await user.hover(taste);
+    expect(dimmed()).not.toBeNull();
   });
 
   it('keeps the details of a box that opens a flow behind a button of their own', async () => {

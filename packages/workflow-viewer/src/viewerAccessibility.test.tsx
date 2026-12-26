@@ -896,4 +896,18 @@ describe('The map and its data stay together', () => {
     rerender(<WorkflowViewer metadata={[wf]} stepId="Alpha" />);
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('leaves the wheel to the page when the map stands in the middle of one', async () => {
+    const wheel = (): boolean => {
+      const event = new WheelEvent('wheel', { deltaY: 40, bubbles: true, cancelable: true });
+      document.querySelector('.react-flow__pane')!.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const wf = makeTestWorkflow({ id: 'wheel' });
+    const { rerender } = render(<WorkflowViewer metadata={[wf]} fill />);
+    await screen.findByRole('button', { name: /^Alpha/ });
+    expect(wheel()).toBe(true);
+    rerender(<WorkflowViewer metadata={[wf]} fill pageScroll />);
+    expect(wheel()).toBe(false);
+  });
 });
