@@ -387,9 +387,9 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                         if (fresh.Status == WorkflowStatus.Finished
                             || !fresh.Bookmarks.Any(b => string.Equals(b.Id, request.BookmarkId, StringComparison.Ordinal)))
                         {
-                            if (fresh.Status == WorkflowStatus.Finished)
-                                await ElsaBrainCellBridgeService.TryMarkEndedBestEffortAsync(
-                                    _startLedger, new[] { WorkflowInstanceId }, _logger, lockCt).ConfigureAwait(false);
+                            if (fresh.Status == WorkflowStatus.Finished && ElsaBrainCellBridgeService.IsBrainCellRoot(fresh))
+                                await ElsaBrainCellBridgeService.TryAdoptOrMarkEndedBestEffortAsync(
+                                    _startLedger, fresh, _logger, lockCt).ConfigureAwait(false);
                             return new RunWorkflowInstanceResponse
                             {
                                 WorkflowInstanceId = WorkflowInstanceId,
@@ -427,9 +427,9 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                             || (ElsaBrainCellBridgeService.IsHalfMade(fresh)
                                 && ElsaBrainCellBridgeService.PropString(fresh, ElsaBrainCellBridgeService.PropRunId) is not null))
                         {
-                            if (fresh is { Status: WorkflowStatus.Finished })
-                                await ElsaBrainCellBridgeService.TryMarkEndedBestEffortAsync(
-                                    _startLedger, new[] { WorkflowInstanceId }, _logger, lockCt).ConfigureAwait(false);
+                            if (fresh is { Status: WorkflowStatus.Finished } && ElsaBrainCellBridgeService.IsBrainCellRoot(fresh))
+                                await ElsaBrainCellBridgeService.TryAdoptOrMarkEndedBestEffortAsync(
+                                    _startLedger, fresh, _logger, lockCt).ConfigureAwait(false);
                             return new RunWorkflowInstanceResponse
                             {
                                 WorkflowInstanceId = WorkflowInstanceId,
@@ -441,9 +441,21 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
                     }
 
                     var response = await _inner.RunInstanceAsync(request!, lockCt).ConfigureAwait(false);
-                    if (response.Status == WorkflowStatus.Finished)
-                        await ElsaBrainCellBridgeService.TryMarkEndedBestEffortAsync(
-                            _startLedger, new[] { WorkflowInstanceId }, _logger, lockCt).ConfigureAwait(false);
+                    if (response.Status == WorkflowStatus.Finished && _startLedger is not null)
+                    {
+                        try
+                        {
+                            var done = await _inner.ExportStateAsync(lockCt).ConfigureAwait(false);
+                            if (done is not null && ElsaBrainCellBridgeService.IsBrainCellRoot(done))
+                                await ElsaBrainCellBridgeService.TryAdoptOrMarkEndedBestEffortAsync(
+                                    _startLedger, done, _logger, lockCt).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            _logger?.LogWarning("Brain cell start ledger could not inspect finished instance {InstanceId} ({Error})",
+                                WorkflowInstanceId, ex.GetType().Name);
+                        }
+                    }
                     return response;
                 }, _claimFence).ConfigureAwait(false);
         }

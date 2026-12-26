@@ -143,18 +143,20 @@ public class InterruptedStartPostgresTests
                         .StartAsync(StartReq(runLateFirst, caller), default);
                 });
 
-                // Wait until A's INSERT is blocked inside the PostgreSQL trigger on gateKey.
+                // Wait until A's INSERT is blocked inside the one-shot PostgreSQL trigger on gateKey.
                 await WaitForAdvisoryLockWaiterAsync(connStr, gateKey, TimeSpan.FromSeconds(15));
 
                 // Terminate A's advisory lock backends (start lock + instance lock) while leaving A's
                 // EF Core INSERT transaction alive and blocked on the trigger.
                 var startLockKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(
-                    ElsaBrainCellBridgeService.StartLockKey(CellPool.Desktop, caller.TenantId, runLateFirst));
+                    ElsaBrainCellBridgeService.StartLockKey(caller.TenantId, runLateFirst));
                 var instLockKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(
                     WorkflowInstanceLock.KeyForInstance(rootLateFirst));
                 await TerminateAdvisoryLockHoldersAsync(connStr, [startLockKey, instLockKey]);
 
                 // Now start B on the same START while A's INSERT is still held in PostgreSQL.
+                // Because the trigger only holds the first INSERT, B proceeds to INSERT the same primary
+                // key and blocks on PostgreSQL's transactionid lock held by A's uncommitted INSERT.
                 var startBTask = Task.Run(async () =>
                 {
                     using var scope = spB1.CreateScope();
@@ -162,8 +164,9 @@ public class InterruptedStartPostgresTests
                         .StartAsync(StartReq(runLateFirst, caller), default);
                 });
 
-                // Wait until B has actually acquired the start lock and is racing A's held INSERT.
-                await WaitForAdvisoryLockHolderAsync(connStr, startLockKey, TimeSpan.FromSeconds(15));
+                // Prove REAL database-level transaction overlap: A is still blocked on gateKey AND B is
+                // actively blocked on A's uncommitted INSERT (or B's INSERT hit the PK/claim row lock).
+                await WaitForConcurrentWorkflowInsertOverlapAsync(connStr, gateKey, TimeSpan.FromSeconds(15));
 
                 // Release the trigger gate so A's late INSERT finishes and commits first.
                 await using (var rel = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", gateConn))
@@ -173,13 +176,33 @@ public class InterruptedStartPostgresTests
                 }
 
                 var resB = await startBTask.WaitAsync(TimeSpan.FromSeconds(20));
-                try { await startATask.WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+                var resA = await startATask.WaitAsync(TimeSpan.FromSeconds(20));
 
                 resB.Ok.Should().BeTrue($"peer cell B must finish cleanly when late INSERT commits first, got {resB.StatusCode} {resB.Error}");
                 resB.Value!.ElsaInstanceId.Should().Be(rootLateFirst);
                 resB.Value.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+                // A's outcome must be explicit (never a timeout or unhandled error): either fenced (503) or clean replay/success.
+                (resA.Ok || resA.StatusCode == 503).Should().BeTrue(
+                    $"cell A must finish with an explicit outcome, got {resA.StatusCode} {resA.Error}");
+                if (resA.Ok)
+                    resA.Value!.ElsaInstanceId.Should().Be(rootLateFirst);
                 (await CountInstancesByCorrelationAsync(connStr, runLateFirst)).Should().Be(1);
                 (await ReadLedgerStateAsync(connStr, "desktop", caller.TenantId, runLateFirst)).Should().Be(StartLedgerState.Created);
+
+                // Use the winning bookmark on cell B to advance the run and verify it is playable.
+                using (var scope = spB1.CreateScope())
+                {
+                    var next = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
+                        .NextStepAsync(new InternalCellNextStepRequest
+                        {
+                            RunId = runLateFirst, Caller = caller,
+                            ElsaInstanceId = resB.Value.ElsaInstanceId,
+                            BookmarkToken = resB.Value.BookmarkToken,
+                            StepSeq = 1, StageId = DesktopCyclePolicy.Plan,
+                            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+                        }, default);
+                    next.Ok.Should().BeTrue($"winning bookmark must advance cleanly, got {next.StatusCode} {next.Error}");
+                }
             }
             finally
             {
@@ -215,7 +238,7 @@ public class InterruptedStartPostgresTests
 
                 // Drop A's advisory locks so B can take over and commit first.
                 var startLockKey2 = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(
-                    ElsaBrainCellBridgeService.StartLockKey(CellPool.Desktop, caller.TenantId, runSecondFirst));
+                    ElsaBrainCellBridgeService.StartLockKey(caller.TenantId, runSecondFirst));
                 var instLockKey2 = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(
                     WorkflowInstanceLock.KeyForInstance(rootSecondFirst));
                 await TerminateAdvisoryLockHoldersAsync(connStr, [startLockKey2, instLockKey2]);
@@ -232,21 +255,32 @@ public class InterruptedStartPostgresTests
                 resB2.Value.Repeated.Should().BeFalse();
                 resB2.Value.Decision.Should().BeOfType<InternalCellDecision.Execute>();
 
-                // Release A's late INSERT; claim generation / PK refuses it cleanly.
+                // Release A's late INSERT; claim generation fence MUST reject it cleanly (explicit 503, no swallowing).
                 releaseA.TrySetResult(true);
-                try { await startA2.WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+                var resA2 = await startA2.WaitAsync(TimeSpan.FromSeconds(20));
+                (resA2.Ok, resA2.StatusCode, resA2.Error).Should().Be((false, 503, "instance_unavailable"));
 
                 (await CountInstancesByCorrelationAsync(connStr, runSecondFirst)).Should().Be(1);
                 (await ReadLedgerStateAsync(connStr, "desktop", caller.TenantId, runSecondFirst)).Should().Be(StartLedgerState.Created);
 
-                // B's first step bookmark is still intact and playable.
+                // B's first step bookmark is intact and advances cleanly when played.
                 using (var scope = spB2.CreateScope())
                 {
-                    var replayB = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
-                        .StartAsync(StartReq(runSecondFirst, caller), default);
+                    var bridgeB = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    var replayB = await bridgeB.StartAsync(StartReq(runSecondFirst, caller), default);
                     replayB.Ok.Should().BeTrue();
                     replayB.Value!.Repeated.Should().BeTrue();
                     replayB.Value.BookmarkToken.Should().Be(resB2.Value.BookmarkToken);
+
+                    var next2 = await bridgeB.NextStepAsync(new InternalCellNextStepRequest
+                    {
+                        RunId = runSecondFirst, Caller = caller,
+                        ElsaInstanceId = resB2.Value.ElsaInstanceId,
+                        BookmarkToken = resB2.Value.BookmarkToken,
+                        StepSeq = 1, StageId = DesktopCyclePolicy.Plan,
+                        Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+                    }, default);
+                    next2.Ok.Should().BeTrue($"winning bookmark must advance cleanly, got {next2.StatusCode} {next2.Error}");
                 }
             }
             finally
@@ -307,12 +341,13 @@ public class InterruptedStartPostgresTests
                 pair.Select(r => r.Value!.Repeated).Should().BeEquivalentTo(new bool?[] { false, true });
                 (await CountInstancesByCorrelationAsync(connStr, runConcurrent)).Should().Be(1);
 
-                // (b) Different hash -> 409 start_request_mismatch.
+                // (b) Different hash -> 409 start_request_mismatch WITH replay metadata.
                 using (var scope = spB.CreateScope())
                 {
                     var mm = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
                         .StartAsync(StartReq(runConcurrent, caller, workflowId: "sample-pg-start-two", startHash: Hash2), default);
-                    (mm.StatusCode, mm.Error).Should().Be((409, "start_request_mismatch"));
+                    (mm.StatusCode, mm.Error, mm.Repeated, mm.StartDevice)
+                        .Should().Be((409, "start_request_mismatch", true, DeviceTag1));
                 }
 
                 // (c) First step receipt accepted, killed before save -> peer START finishes stored claim -> 409 run_already_advanced.
@@ -348,11 +383,13 @@ public class InterruptedStartPostgresTests
                 {
                     var fin = await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()
                         .StartAsync(StartReq(runConcurrent, caller, workflowId: "sample-pg-start-two"), default);
-                    (fin.StatusCode, fin.Error).Should().Be((409, "instance_finished"));
+                    (fin.StatusCode, fin.Error, fin.Repeated, fin.StartDevice)
+                        .Should().Be((409, "instance_finished", true, DeviceTag1));
                 }
                 (await CountInstancesByCorrelationAsync(connStr, runConcurrent)).Should().Be(0);
 
-                // (e) Seat erase keeps the record as 'ended' with seat_id and start_device emptied.
+                // (e) Seat erase keeps the record as 'ended' with seat_id and start_device emptied;
+                // subsequent START gets 409 run_id_conflict regardless of hash and with no replay metadata.
                 using (var scope = spB.CreateScope())
                 {
                     var eraser = scope.ServiceProvider.GetRequiredService<BrainCellSeatEraser>();
@@ -364,11 +401,93 @@ public class InterruptedStartPostgresTests
                 erasedRec!.State.Should().Be(StartLedgerState.Ended);
                 erasedRec.SeatId.Should().BeEmpty();
                 erasedRec.StartDevice.Should().BeNull();
+
+                using (var scope = spB.CreateScope())
+                {
+                    var bridgeB = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+                    foreach (var h in new[] { Hash1, Hash2 })
+                    {
+                        var afterErase = await bridgeB.StartAsync(
+                            StartReq(runConcurrent, caller, workflowId: "sample-pg-start-two", startHash: h), default);
+                        (afterErase.StatusCode, afterErase.Error, afterErase.Repeated, afterErase.StartDevice)
+                            .Should().Be((409, "run_id_conflict", null, null));
+                    }
+                }
             }
             finally
             {
                 await BrainCellPostgresTests.StopPgHostAsync(spA, hostedA);
                 await BrainCellPostgresTests.StopPgHostAsync(spB, hostedB);
+            }
+        });
+    }
+
+    [Test]
+    public async Task Restricted_role_with_select_insert_update_only_initializes_and_uses_start_ledger_on_Postgres()
+    {
+        var adminConn = RequireConnStr();
+        await BrainCellPostgresTests.WithIsolatedDatabaseAsync(adminConn, "ledger_role", async connStr =>
+        {
+            // Bootstrap table as admin first.
+            var adminLedger = new PostgresWorkflowStartLedger(connStr);
+            await adminLedger.EnsureSchemaAsync();
+
+            var roleName = "tamma_ledger_ro_" + Guid.NewGuid().ToString("N")[..10];
+            const string rolePass = "TammaLedgerRole123!";
+            try
+            {
+                await using (var conn = new NpgsqlConnection(connStr))
+                {
+                    await conn.OpenAsync();
+                    var dbName = new NpgsqlConnectionStringBuilder(connStr).Database!;
+                    await using var setup = new NpgsqlCommand($"""
+                        CREATE ROLE "{roleName}" LOGIN PASSWORD '{rolePass}';
+                        REVOKE ALL ON DATABASE "{dbName}" FROM "{roleName}";
+                        GRANT CONNECT ON DATABASE "{dbName}" TO "{roleName}";
+                        GRANT USAGE ON SCHEMA "Elsa" TO "{roleName}";
+                        GRANT SELECT, INSERT, UPDATE ON TABLE "Elsa"."tamma_brain_start_ledger" TO "{roleName}";
+                        """, conn);
+                    await setup.ExecuteNonQueryAsync();
+                }
+
+                var restrictedConn = new NpgsqlConnectionStringBuilder(connStr)
+                {
+                    Username = roleName,
+                    Password = rolePass,
+                    Pooling = false,
+                }.ConnectionString;
+
+                var restrictedLedger = new PostgresWorkflowStartLedger(restrictedConn);
+                await restrictedLedger.EnsureSchemaAsync();
+                restrictedLedger.IsReady.Should().BeTrue("startup must only require SELECT, INSERT, and UPDATE (no DELETE or CREATE)");
+
+                var (rec, inserted) = await restrictedLedger.TryCreateAsync(
+                    "desktop", "tenant-role", "run-role-1", "seat-role", Hash1, DeviceTag1, "inst-role-1", "def-1", default);
+                inserted.Should().BeTrue();
+                rec.State.Should().Be(StartLedgerState.Creating);
+
+                (await restrictedLedger.TryMarkCreatedAsync(
+                    "desktop", "tenant-role", "run-role-1", "inst-role-1", "bm-1", default)).Should().BeTrue();
+                await restrictedLedger.MarkEndedAsync("desktop", "tenant-role", "run-role-1", default);
+
+                var finalRec = await restrictedLedger.FindAsync("desktop", "tenant-role", "run-role-1", default);
+                finalRec!.State.Should().Be(StartLedgerState.Ended);
+            }
+            finally
+            {
+                try
+                {
+                    await using var conn = new NpgsqlConnection(connStr);
+                    await conn.OpenAsync();
+                    await using var drop = new NpgsqlCommand($"""
+                        REVOKE ALL ON TABLE "Elsa"."tamma_brain_start_ledger" FROM "{roleName}";
+                        REVOKE ALL ON SCHEMA "Elsa" FROM "{roleName}";
+                        DROP OWNED BY "{roleName}";
+                        DROP ROLE IF EXISTS "{roleName}";
+                        """, conn);
+                    await drop.ExecuteNonQueryAsync();
+                }
+                catch { }
             }
         });
     }
@@ -380,11 +499,21 @@ public class InterruptedStartPostgresTests
         await using var conn = new NpgsqlConnection(connStr);
         await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand($"""
+            CREATE TABLE IF NOT EXISTS "Elsa".tamma_test_hold_seq (id INT PRIMARY KEY, held BOOLEAN NOT NULL);
+            INSERT INTO "Elsa".tamma_test_hold_seq (id, held) VALUES (1, FALSE)
+            ON CONFLICT (id) DO UPDATE SET held = FALSE;
+
             CREATE OR REPLACE FUNCTION "Elsa".tamma_test_hold_insert_fn()
             RETURNS trigger AS $$
+            DECLARE
+                should_hold BOOLEAN;
             BEGIN
                 IF NEW."Id" = '{targetId.Replace("'", "''")}' THEN
-                    PERFORM pg_advisory_xact_lock({gateKey});
+                    -- Hold only the first INSERT attempt so the second attempt proceeds and blocks on
+                    -- PostgreSQL's row/PK lock while both transactions are simultaneously active.
+                    IF pg_try_advisory_lock({gateKey + 1}) THEN
+                        PERFORM pg_advisory_xact_lock({gateKey});
+                    END IF;
                 END IF;
                 RETURN NEW;
             END;
@@ -407,10 +536,38 @@ public class InterruptedStartPostgresTests
             await using var cmd = new NpgsqlCommand("""
                 DROP TRIGGER IF EXISTS tamma_test_hold_insert ON "Elsa"."WorkflowInstances";
                 DROP FUNCTION IF EXISTS "Elsa".tamma_test_hold_insert_fn();
+                DROP TABLE IF EXISTS "Elsa".tamma_test_hold_seq;
                 """, conn);
             await cmd.ExecuteNonQueryAsync();
         }
         catch { }
+    }
+
+    private static async Task WaitForConcurrentWorkflowInsertOverlapAsync(string connStr, long gateKey, TimeSpan timeout)
+    {
+        var deadline = DateTimeOffset.UtcNow + timeout;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            await using var conn = new NpgsqlConnection(connStr);
+            await conn.OpenAsync();
+            await using var cmd = new NpgsqlCommand("""
+                SELECT
+                    (SELECT COUNT(*) FROM pg_locks
+                     WHERE locktype = 'advisory' AND granted = FALSE
+                       AND ((classid::bigint << 32) | (objid::bigint & 4294967295)) = @k) AS gate_waiters,
+                    (SELECT COUNT(*) FROM pg_stat_activity
+                     WHERE datname = current_database()
+                       AND pid <> pg_backend_pid()
+                       AND wait_event_type = 'Lock'
+                       AND wait_event IN ('transactionid', 'tuple', 'speculative token')) AS row_waiters;
+                """, conn);
+            cmd.Parameters.AddWithValue("k", gateKey);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            if (await reader.ReadAsync() && reader.GetInt64(0) >= 1 && reader.GetInt64(1) >= 1)
+                return;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException("Timed out waiting for concurrent PostgreSQL INSERT transactions to overlap on the primary key / row lock.");
     }
 
     private static async Task WaitForAdvisoryLockWaiterAsync(string connStr, long gateKey, TimeSpan timeout)

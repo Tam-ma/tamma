@@ -41,28 +41,50 @@ public sealed class BrainCellSeatEraser(
         if (string.IsNullOrEmpty(caller.TenantId) || string.IsNullOrEmpty(caller.SeatId))
             return BrainCellResult<EraseSeatResponse>.Fail(400, "invalid_caller");
 
-        var runs = await OwnedRunIdsAsync(caller, ct).ConfigureAwait(false);
-        long deleted = 0;
-        var busy = 0;
-        foreach (var rootId in runs)
+        IAsyncDisposable? seatHandle = null;
+        try
         {
-            var result = await DeleteRunAsync(rootId, caller, ct).ConfigureAwait(false);
-            if (result is null) busy++;
-            else deleted += result.Value;
-        }
+            await using (var lockScope = scopeFactory.CreateAsyncScope())
+            {
+                if (lockScope.ServiceProvider.GetService<IBrainCellSeatLock>() is { } seatLock)
+                {
+                    seatHandle = await seatLock.AcquireExclusiveAsync(
+                        options.Pool, caller.TenantId, caller.SeatId, LockTimeout, ct).ConfigureAwait(false);
+                }
+            }
 
-        if (busy == 0)
+            var runs = await OwnedRunIdsAsync(caller, ct).ConfigureAwait(false);
+            long deleted = 0;
+            var busy = 0;
+            foreach (var rootId in runs)
+            {
+                var result = await DeleteRunAsync(rootId, caller, ct).ConfigureAwait(false);
+                if (result is null) busy++;
+                else deleted += result.Value;
+            }
+
+            if (busy == 0)
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                if (scope.ServiceProvider.GetService<IWorkflowStartLedger>() is { } startLedger)
+                    await startLedger.EraseSeatRecordsAsync(options.Pool.ToWire(), caller.TenantId, caller.SeatId, ct)
+                        .ConfigureAwait(false);
+            }
+
+            logger.LogInformation("Seat erase deleted {Count} workflow instance(s); {Busy} run(s) were busy.", deleted, busy);
+            return busy > 0
+                ? BrainCellResult<EraseSeatResponse>.Fail(503, BusyError)
+                : BrainCellResult<EraseSeatResponse>.Success(new EraseSeatResponse { Deleted = deleted });
+        }
+        catch (TimeoutException)
         {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            if (scope.ServiceProvider.GetService<IWorkflowStartLedger>() is { } startLedger)
-                await startLedger.EraseSeatRecordsAsync(options.Pool.ToWire(), caller.TenantId, caller.SeatId, ct)
-                    .ConfigureAwait(false);
+            return BrainCellResult<EraseSeatResponse>.Fail(503, BusyError);
         }
-
-        logger.LogInformation("Seat erase deleted {Count} workflow instance(s); {Busy} run(s) were busy.", deleted, busy);
-        return busy > 0
-            ? BrainCellResult<EraseSeatResponse>.Fail(503, BusyError)
-            : BrainCellResult<EraseSeatResponse>.Success(new EraseSeatResponse { Deleted = deleted });
+        finally
+        {
+            if (seatHandle is not null)
+                await seatHandle.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private bool Owns(WorkflowInstance instance, InternalCaller caller)
@@ -164,9 +186,32 @@ public sealed class BrainCellSeatEraser(
             if (root is not null && Owns(root, caller)) ids.Add(root.Id);
             if (ids.Count == 0) return 0;
 
-            // Keep start records permanently as 'ended' with seat and start_device emptied, marked before deletion.
+            // Keep start records permanently as 'ended' with seat and start_device emptied, durably marked
+            // (and adopting pre-ledger roots) BEFORE deletion. If marking fails, do not delete this time.
             if (sp.GetService<IWorkflowStartLedger>() is { } startLedger)
-                await startLedger.EraseSeatRecordsByInstanceIdsAsync(ids, effectiveCt).ConfigureAwait(false);
+            {
+                try
+                {
+                    if (root is not null && Owns(root, caller))
+                    {
+                        var rootRunId = ElsaBrainCellBridgeService.PropString(root.WorkflowState, ElsaBrainCellBridgeService.PropRunId)
+                            ?? root.CorrelationId;
+                        if (!string.IsNullOrEmpty(rootRunId))
+                        {
+                            await startLedger.AdoptOrEraseSeatRecordAsync(
+                                options.Pool.ToWire(), caller.TenantId, rootRunId, root.Id,
+                                root.CreatedAt, root.DefinitionVersionId, effectiveCt).ConfigureAwait(false);
+                        }
+                    }
+                    await startLedger.EraseSeatRecordsByInstanceIdsAsync(ids, effectiveCt).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning("Seat erase could not mark start ledger ended for run {RootId} ({Error}); skipping delete.",
+                        rootId, ex.GetType().Name);
+                    return null;
+                }
+            }
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
             var deleted = await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = ids }, effectiveCt).ConfigureAwait(false);

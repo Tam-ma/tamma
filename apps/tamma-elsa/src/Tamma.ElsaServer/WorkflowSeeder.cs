@@ -334,8 +334,18 @@ public class WorkflowSeeder : BackgroundService
     {
         if (_claimFence is not null)
             await _claimFence.EnsureSchemaAsync(ct).ConfigureAwait(false);
-        if (_startLedger is not null)
+        if (_brainCell is { Enabled: true } && _startLedger is not null)
+        {
             await _startLedger.EnsureSchemaAsync(ct).ConfigureAwait(false);
+            using var adoptScope = _scopeFactory.CreateScope();
+            if (adoptScope.ServiceProvider.GetService<IWorkflowInstanceStore>() is { } instStore)
+            {
+                var adopted = await WorkflowStartLedgerAdoption.AdoptExistingRootsAsync(
+                    instStore, _startLedger, _brainCell.Pool, _logger, ct).ConfigureAwait(false);
+                if (adopted > 0)
+                    _logger.LogInformation("Adopted {Count} pre-existing brain root(s) into the start ledger.", adopted);
+            }
+        }
 
         if (_flowStore is not null)
             await SeedFirstFlowSetAsync(ct).ConfigureAwait(false);

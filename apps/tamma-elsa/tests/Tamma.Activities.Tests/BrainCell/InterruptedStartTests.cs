@@ -281,11 +281,13 @@ public class InterruptedStartTests
             await scope.ServiceProvider.GetRequiredService<IBookmarkStore>().DeleteAsync(new BookmarkFilter { WorkflowInstanceId = inst.Id });
         }
 
-        // Hidden from /active and /open, and untargeted restart does not fault it.
+        // Reported as unreadable (never silently hidden) in /active and visible in /open,
+        // and untargeted restart does not fault it.
         var active = (await Bridge(cellB, b => b.ActiveAsync(new InternalCellActiveRequest { Caller = CallerA }, default))).Value!;
-        active.Runs.Should().BeEmpty();
-        active.More.Should().BeFalse();
-        (await Bridge(cellB, b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = CallerA }, default))).Value!.Runs.Should().BeEmpty();
+        (active.More || active.Runs.Any(r => r.RunId == "run-half-row" && r.DecisionUnreadable == true && r.Decision is null))
+            .Should().BeTrue("a run without a readable directive must be reported unreadable, never hidden silently");
+        (await Bridge(cellB, b => b.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = CallerA }, default))).Value!.Runs
+            .Should().Contain(r => r.RunId == "run-half-row");
         using (var scope = cellB.CreateScope())
         {
             var cl = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(inst.Id);
@@ -798,7 +800,7 @@ public class InterruptedStartTests
         erasedRec!.State.Should().Be(StartLedgerState.Ended);
         erasedRec.SeatId.Should().BeEmpty();
         erasedRec.StartDevice.Should().BeNull();
-        (await Bridge(cellB, b => b.StartAsync(StartReq("run-cancel-win"), default))).Error.Should().Be("instance_finished");
+        (await Bridge(cellB, b => b.StartAsync(StartReq("run-cancel-win"), default))).Error.Should().Be("run_id_conflict");
     }
 
     [Test]
@@ -892,13 +894,38 @@ public class InterruptedStartTests
         await using var deskCell = await StartCellAsync(disk, locks, fence, ledger, "desk-a", pool: CellPool.Desktop);
         await using var saasCell = await StartCellAsync(disk, locks, fence, ledger, "saas-a", pool: CellPool.Saas);
 
-        // Pre-existing run with NO ledger record and random id (from before this change).
-        await using var legacyLedgerCell = await StartCellAsync(disk, locks, fence, new InMemoryWorkflowStartLedger(), "legacy-cell", pool: CellPool.Desktop);
-        var legacy = (await Bridge(legacyLedgerCell, b => b.StartAsync(StartReq("run-pre-ledger", startHash: null, startDevice: null), default))).Value!;
+        // Pre-existing run with NO ledger record and a random instance id (different from RootInstanceId).
+        var randomId = "legacy-rand-" + Guid.NewGuid().ToString("N")[..12];
+        randomId.Should().NotBe(ElsaBrainCellBridgeService.RootInstanceId(CellPool.Desktop, CallerA.TenantId, "run-pre-ledger"));
+        var seed = (await Bridge(deskCell, b => b.StartAsync(StartReq("run-seed-template", startHash: null, startDevice: null), default))).Value!;
+        var templateInst = disk.Instances.List().Single(i => i.Id == seed.ElsaInstanceId);
+        var legacyInst = JsonSerializer.Deserialize<WorkflowInstance>(JsonSerializer.Serialize(templateInst))!;
+        legacyInst.Id = randomId;
+        legacyInst.CorrelationId = "run-pre-ledger";
+        legacyInst.WorkflowState.Id = randomId;
+        legacyInst.WorkflowState.CorrelationId = "run-pre-ledger";
+        legacyInst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropRunId] = "run-pre-ledger";
+        disk.Instances.Add(legacyInst, i => i.Id);
+        foreach (var bm in disk.Bookmarks.List().Where(b => b.WorkflowInstanceId == seed.ElsaInstanceId).ToList())
+        {
+            disk.Bookmarks.Add(new Elsa.Workflows.Runtime.Entities.StoredBookmark
+            {
+                Id = bm.Id + "-legacy",
+                Name = bm.Name,
+                Hash = bm.Hash,
+                WorkflowInstanceId = randomId,
+                ActivityInstanceId = bm.ActivityInstanceId,
+                CorrelationId = "run-pre-ledger",
+                Payload = bm.Payload,
+                Metadata = bm.Metadata,
+                CreatedAt = bm.CreatedAt,
+            }, b => b.Id);
+        }
+        (await ledger.FindAsync("desktop", CallerA.TenantId, "run-pre-ledger", default)).Should().BeNull();
 
         var foundLegacy = await Bridge(deskCell, b => b.StartAsync(StartReq("run-pre-ledger", startHash: null, startDevice: null), default));
         foundLegacy.Ok.Should().BeTrue();
-        foundLegacy.Value!.ElsaInstanceId.Should().Be(legacy.ElsaInstanceId);
+        foundLegacy.Value!.ElsaInstanceId.Should().Be(randomId);
 
         // Same run_id across another tenant and another pool are completely independent.
         const string sharedId = "shared-run-iso";
@@ -967,6 +994,523 @@ public class InterruptedStartTests
         res[0].Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
             .Which.Body.Children.Should().HaveCount(2);
         disk.Instances.List().Where(i => i.ParentWorkflowInstanceId == start.ElsaInstanceId).Should().HaveCount(2);
+    }
+
+    // ── Start-ledger edge cases & concurrency guards ────────────────────
+
+    [Test]
+    public async Task Start_uses_canonical_start_lock_key()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var ledger = new InMemoryWorkflowStartLedger();
+
+        await using var cell = await StartCellAsync(disk, locks, fence, ledger, "cell-a");
+        var res = await Bridge(cell, b => b.StartAsync(StartReq("run-lock-key"), default));
+        res.Ok.Should().BeTrue($"{res.StatusCode} {res.Error}");
+
+        locks.AcquiredLockNames.Should().Contain($"tamma:brain-cell:start:{CallerA.TenantId}:run-lock-key");
+    }
+
+    [Test]
+    public async Task Start_replay_finishes_pending_child_claim_before_classifying()
+    {
+        var childFlow = TwoStepCatalogFlow("sample-sub-two-step");
+        var parentFlow = SubFlowFirstParent("sample-parent-sub-first", "sample-sub-two-step");
+        var disk = new OverdueWaitRestartTests.Stores();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var ledger = new InMemoryWorkflowStartLedger();
+
+        await using var cellA = await StartCellAsync(disk, locks, fence, ledger, "cell-a", extraFlows: [childFlow]);
+        await using var cellB = await StartCellAsync(disk, locks, fence, ledger, "cell-b", extraFlows: [childFlow]);
+        await SeedDirectFlowAsync(cellA, parentFlow);
+        await SeedDirectFlowAsync(cellB, parentFlow);
+
+        var start = (await Bridge(cellA, b => b.StartAsync(
+            StartReq("run-child-claim-first", workflowId: "sample-parent-sub-first"), default))).Value!;
+        var child = start.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+
+        // Accept child step 1 receipt into durable claim, then kill cell A before child state is saved.
+        await KillAfterBookmarkClaimAsync(cellA, new InternalCellNextStepRequest
+        {
+            RunId = "run-child-claim-first", Caller = CallerA, ElsaInstanceId = child.ElsaInstanceId,
+            BookmarkToken = child.BookmarkToken, StepSeq = 1, StageId = "step_one",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+        });
+        fence.HasStoredInput(child.ElsaInstanceId).Should().BeTrue();
+
+        // Repeat START on cell B: child's accepted receipt must be finished first -> 409 run_already_advanced.
+        var repeat = await Bridge(cellB, b => b.StartAsync(
+            StartReq("run-child-claim-first", workflowId: "sample-parent-sub-first"), default));
+        (repeat.Ok, repeat.StatusCode, repeat.Error).Should().Be((false, 409, "run_already_advanced"));
+        repeat.Repeated.Should().BeTrue();
+        repeat.StartDevice.Should().Be(DeviceTag1);
+
+        // Child state must have moved on to step_two and cleared its stored claim.
+        fence.HasStoredInput(child.ElsaInstanceId).Should().BeFalse();
+        var childInst = disk.Instances.List().Single(i => i.Id == child.ElsaInstanceId);
+        DesktopStepMailbox.Read(childInst.WorkflowState.Properties[DesktopStepMailbox.DirectiveProperty])!
+            .StageId.Should().Be("step_two");
+    }
+
+    [Test]
+    public async Task Start_does_not_return_200_when_creating_to_created_fails_after_seat_erasure()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var ledger = new InMemoryWorkflowStartLedger();
+
+        var pausedAfterCreating = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeStart = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ledger.AfterCreating = _ =>
+        {
+            pausedAfterCreating.TrySetResult(true);
+            resumeStart.Task.GetAwaiter().GetResult();
+        };
+
+        await using var cellA = await StartCellAsync(disk, locks, fence, ledger, "cell-a");
+        var startTask = Task.Run(() => Bridge(cellA, b => b.StartAsync(StartReq("run-erase-race"), default)));
+        await pausedAfterCreating.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Simulate seat erasure marking the creating record ended (with seat_id cleared) before cell A finishes.
+        await ledger.EraseSeatRecordsAsync("desktop", CallerA.TenantId, CallerA.SeatId, default);
+        resumeStart.TrySetResult(true);
+
+        var res = await startTask.WaitAsync(TimeSpan.FromSeconds(5));
+        res.Ok.Should().BeFalse("a failed creating -> created transition must never answer 200");
+        (res.StatusCode, res.Error).Should().Be((409, "run_id_conflict"));
+        res.Repeated.Should().BeNull();
+        res.StartDevice.Should().BeNull();
+        disk.Instances.List().Where(i => i.CorrelationId == "run-erase-race").Should().BeEmpty(
+            "an instance created after the record was marked ended must be removed");
+    }
+
+    [Test]
+    public async Task Start_retry_re_reads_ledger_after_instance_lock_and_does_not_recreate_retained_run()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var ledger = new InMemoryWorkflowStartLedger();
+
+        await using var cellA = await StartCellAsync(disk, locks, fence, ledger, "cell-a");
+        var rootId = ElsaBrainCellBridgeService.RootInstanceId(CellPool.Desktop, CallerA.TenantId, "run-reread-lock");
+        var instLockKey = WorkflowInstanceLock.KeyForInstance(rootId);
+
+        // Seed a creating record with no instance yet.
+        await ledger.TryCreateAsync("desktop", CallerA.TenantId, "run-reread-lock", CallerA.SeatId, Hash1, DeviceTag1, rootId, null, default);
+
+        // While the retry is about to acquire the instance lock (after reading 'creating' under start lock),
+        // retention ends the record.
+        locks.BeforeAcquire = key =>
+        {
+            if (key == instLockKey)
+                ledger.MarkEndedAsync("desktop", CallerA.TenantId, "run-reread-lock", default).GetAwaiter().GetResult();
+        };
+
+        var retry = await Bridge(cellA, b => b.StartAsync(StartReq("run-reread-lock"), default));
+        (retry.Ok, retry.StatusCode, retry.Error).Should().Be((false, 409, "instance_finished"));
+        retry.Repeated.Should().BeTrue();
+        retry.StartDevice.Should().Be(DeviceTag1);
+        disk.Instances.List().Where(i => i.Id == rootId).Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Created_run_without_directive_is_kept_returns_503_and_shows_as_unreadable_in_lists()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var ledger = new InMemoryWorkflowStartLedger();
+
+        await using var cell = await StartCellAsync(disk, locks, fence, ledger, "cell-a");
+        var started = (await Bridge(cell, b => b.StartAsync(StartReq("run-damaged-created"), default))).Value!;
+
+        // Remove the directive from an already-created run (must NOT be replaced).
+        var inst = disk.Instances.List().Single(i => i.Id == started.ElsaInstanceId);
+        inst.WorkflowState.Properties.Remove(DesktopStepMailbox.DirectiveProperty);
+
+        var replay = await Bridge(cell, b => b.StartAsync(StartReq("run-damaged-created"), default));
+        (replay.Ok, replay.StatusCode, replay.Error).Should().Be((false, 503, "instance_unavailable"));
+        disk.Instances.List().Should().ContainSingle(i => i.Id == started.ElsaInstanceId,
+            "a created run without a readable directive must be kept, never deleted or replaced");
+
+        var active = (await Bridge(cell, b => b.ActiveAsync(new InternalCellActiveRequest
+        {
+            Caller = CallerA,
+        }, default))).Value!;
+        var listed = active.Runs.FirstOrDefault(r => r.RunId == "run-damaged-created");
+        (active.More || listed?.DecisionUnreadable == true).Should().BeTrue(
+            "a run without a readable directive must never disappear silently from /active");
+
+        var open = (await Bridge(cell, b => b.OpenRunsAsync(new InternalCellOpenRunsRequest
+        {
+            Caller = CallerA,
+        }, default))).Value!;
+        open.Runs.Should().Contain(r => r.RunId == "run-damaged-created",
+            "a run without a readable directive must remain visible in /open");
+    }
+
+    [Test]
+    public async Task Pre_ledger_random_id_run_is_adopted_on_touch_and_hashed_replay_answers_with_repeated()
+    {
+        var twoStep = TwoStepCatalogFlow("sample-adopt-two");
+        var disk = new OverdueWaitRestartTests.Stores();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var ledger = new InMemoryWorkflowStartLedger();
+
+        await using var cell = await StartCellAsync(disk, locks, fence, ledger, "cell-a", extraFlows: [twoStep]);
+
+        // Create a real pre-ledger run with a random instance id at step_two (advanced), with NO ledger record.
+        var seed = (await Bridge(cell, b => b.StartAsync(
+            StartReq("run-adopt-seed", workflowId: "sample-adopt-two", startHash: null, startDevice: null), default))).Value!;
+        (await Bridge(cell, b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-adopt-seed", Caller = CallerA, ElsaInstanceId = seed.ElsaInstanceId,
+            BookmarkToken = seed.BookmarkToken, StepSeq = 1, StageId = "step_one",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Architect },
+        }, default))).Ok.Should().BeTrue();
+
+        var randomId = "legacy-adv-" + Guid.NewGuid().ToString("N")[..12];
+        var templateInst = disk.Instances.List().Single(i => i.Id == seed.ElsaInstanceId);
+        var legacyInst = JsonSerializer.Deserialize<WorkflowInstance>(JsonSerializer.Serialize(templateInst))!;
+        legacyInst.Id = randomId;
+        legacyInst.CorrelationId = "run-legacy-adv";
+        legacyInst.WorkflowState.Id = randomId;
+        legacyInst.WorkflowState.CorrelationId = "run-legacy-adv";
+        legacyInst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropRunId] = "run-legacy-adv";
+        disk.Instances.Add(legacyInst, i => i.Id);
+        foreach (var bm in disk.Bookmarks.List().Where(b => b.WorkflowInstanceId == seed.ElsaInstanceId).ToList())
+        {
+            disk.Bookmarks.Add(new Elsa.Workflows.Runtime.Entities.StoredBookmark
+            {
+                Id = bm.Id + "-leg",
+                Name = bm.Name,
+                Hash = bm.Hash,
+                WorkflowInstanceId = randomId,
+                ActivityInstanceId = bm.ActivityInstanceId,
+                CorrelationId = "run-legacy-adv",
+                Payload = bm.Payload,
+                Metadata = bm.Metadata,
+                CreatedAt = bm.CreatedAt,
+            }, b => b.Id);
+        }
+
+        // Hashed replay of the pre-ledger advanced run must adopt it (null hash = do not fail mismatch)
+        // and answer 409 run_already_advanced WITH repeated=true.
+        var replay = await Bridge(cell, b => b.StartAsync(
+            StartReq("run-legacy-adv", workflowId: "sample-adopt-two", startHash: Hash1, startDevice: DeviceTag1), default));
+        (replay.Ok, replay.StatusCode, replay.Error).Should().Be((false, 409, "run_already_advanced"));
+        replay.Repeated.Should().BeTrue();
+
+        var adopted = await ledger.FindAsync("desktop", CallerA.TenantId, "run-legacy-adv", default);
+        adopted.Should().NotBeNull("pre-ledger run must be adopted into the start ledger");
+        adopted!.InstanceId.Should().Be(randomId);
+        adopted.StartHash.Should().BeNull();
+    }
+
+    [Test]
+    public async Task Same_seat_finishing_creating_from_another_device_updates_record_and_context_together()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var ledger = new InMemoryWorkflowStartLedger();
+
+        var hooksA = new StoreHooks
+        {
+            BeforeSave = (_, _) => throw new SimulatedCellKillException("device A died before instance save"),
+        };
+        await using var cellA = await StartCellAsync(disk, locks, fence, ledger, "cell-a", hooks: hooksA);
+        await using var cellB = await StartCellAsync(disk, locks, fence, ledger, "cell-b");
+
+        var reqA = StartReq("run-other-dev", startHash: Hash1, startDevice: DeviceTag1) with
+        {
+            RunContext = new RunContext { DeviceId = "dev-a", ThreadId = "th-dev", Origin = RunOrigin.Chat },
+        };
+        await FluentActions.Awaiting(() => Bridge(cellA, b => b.StartAsync(reqA, default)))
+            .Should().ThrowAsync<SimulatedCellKillException>();
+
+        var creating = (await ledger.FindAsync("desktop", CallerA.TenantId, "run-other-dev", default))!;
+        creating.State.Should().Be(StartLedgerState.Creating);
+        creating.StartDevice.Should().Be(DeviceTag1);
+
+        var reqB = StartReq("run-other-dev", startHash: Hash1, startDevice: DeviceTag2) with
+        {
+            RunContext = new RunContext { DeviceId = "dev-b", ThreadId = "th-dev", Origin = RunOrigin.Chat },
+        };
+        var resB = await Bridge(cellB, b => b.StartAsync(reqB, default));
+        resB.Ok.Should().BeTrue($"{resB.StatusCode} {resB.Error}");
+        resB.Value!.Repeated.Should().BeFalse();
+        resB.Value.StartDevice.Should().Be(DeviceTag2, "finishing a creating record from device B must record device B");
+
+        var created = (await ledger.FindAsync("desktop", CallerA.TenantId, "run-other-dev", default))!;
+        created.State.Should().Be(StartLedgerState.Created);
+        created.StartDevice.Should().Be(DeviceTag2);
+
+        var inst = disk.Instances.List().Single(i => i.Id == resB.Value.ElsaInstanceId);
+        var ctx = RunContextRules.Read(inst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropRunContext]);
+        ctx!.DeviceId.Should().Be("dev-b");
+    }
+
+    [Test]
+    public async Task Admitted_catalog_version_removed_from_active_set_re_admits_with_all_checks()
+    {
+        var flowV1 = SampleSubFlows.File("sample-re-admit", """
+        {
+          "stages": [
+            { "stage_id": "inspect", "title": "Inspect v1", "role": "architect", "kind": "work",
+              "allowed_tools": ["read"], "max_retries": 0,
+              "routes": { "pass": "complete", "failed": "escalate" }
+            }
+          ]
+        }
+        """, version: "1.0.0", contract: null);
+        var flowV2 = SampleSubFlows.File("sample-re-admit", """
+        {
+          "stages": [
+            { "stage_id": "inspect_v2", "title": "Inspect v2", "role": "architect", "kind": "work",
+              "allowed_tools": ["read"], "max_retries": 0,
+              "routes": { "pass": "complete", "failed": "escalate" }
+            }
+          ]
+        }
+        """, version: "2.0.0", contract: null);
+
+        var disk = new OverdueWaitRestartTests.Stores();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var ledger = new InMemoryWorkflowStartLedger();
+
+        var hooksA = new StoreHooks { BeforeSave = (_, _) => throw new SimulatedCellKillException("killed after creating") };
+        await using var cellA = await StartCellAsync(disk, locks, fence, ledger, "cell-a", hooks: hooksA, extraFlows: [flowV1]);
+        await FluentActions.Awaiting(() => Bridge(cellA, b => b.StartAsync(
+            StartReq("run-readmit", workflowId: "sample-re-admit"), default)))
+            .Should().ThrowAsync<SimulatedCellKillException>();
+
+        var recBefore = (await ledger.FindAsync("desktop", CallerA.TenantId, "run-readmit", default))!;
+        recBefore.State.Should().Be(StartLedgerState.Creating);
+        var v1DefId = recBefore.DefinitionVersionId;
+        v1DefId.Should().NotBeNullOrEmpty();
+
+        // Cell B only has v2.0.0 in the active flow set (v1.0.0 is gone from active set) AND the flow is switched off:
+        // must re-admit via normal admission and refuse WORKFLOW.NOT_AVAILABLE rather than running v1 without flowFile.
+        await using var cellBDisabled = await StartCellAsync(
+            disk, locks, fence, ledger, "cell-b-off", extraFlows: [flowV2], disabledFlows: ["sample-re-admit"]);
+        var refused = await Bridge(cellBDisabled, b => b.StartAsync(
+            StartReq("run-readmit", workflowId: "sample-re-admit"), default));
+        (refused.Ok, refused.StatusCode, refused.Error).Should().Be((false, 409, "WORKFLOW.NOT_AVAILABLE"));
+
+        // Cell C has v2.0.0 active and enabled: re-admits v2.0.0 cleanly and writes the new DefinitionVersionId to the ledger.
+        await using var cellC = await StartCellAsync(disk, locks, fence, ledger, "cell-c", extraFlows: [flowV2]);
+        var ok = await Bridge(cellC, b => b.StartAsync(
+            StartReq("run-readmit", workflowId: "sample-re-admit"), default));
+        ok.Ok.Should().BeTrue($"{ok.StatusCode} {ok.Error}");
+        ok.Value!.Repeated.Should().BeFalse();
+        ok.Value.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("inspect_v2");
+
+        var recAfter = (await ledger.FindAsync("desktop", CallerA.TenantId, "run-readmit", default))!;
+        recAfter.State.Should().Be(StartLedgerState.Created);
+        recAfter.DefinitionVersionId.Should().NotBe(v1DefId);
+    }
+
+    [Test]
+    public async Task Retention_does_not_delete_when_ledger_end_mark_fails_and_marks_creating_ended()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var ledger = new InMemoryWorkflowStartLedger();
+
+        await using var cell = await StartCellAsync(disk, locks, fence, ledger, "cell-a");
+        var started = (await Bridge(cell, b => b.StartAsync(StartReq("run-ret-fail-mark"), default))).Value!;
+
+        // Age the instance past retention cutoff.
+        var inst = disk.Instances.List().Single(i => i.Id == started.ElsaInstanceId);
+        inst.Status = WorkflowStatus.Finished;
+        inst.SubStatus = WorkflowSubStatus.Finished;
+        inst.UpdatedAt = DateTimeOffset.UtcNow.AddDays(-60);
+        inst.FinishedAt = DateTimeOffset.UtcNow.AddDays(-60);
+
+        // Failing ledger end-mark MUST prevent deletion so the run stays for the next sweep.
+        ledger.BeforeMarkEnded = _ => throw new InvalidOperationException("transient ledger failure");
+        var retention = new DesktopCellRetentionService(
+            cell.GetRequiredService<IServiceScopeFactory>(),
+            cell.GetRequiredService<BrainCellOptions>(),
+            TimeProvider.System,
+            new DesktopCellRetentionMetrics(),
+            NullLogger<DesktopCellRetentionService>.Instance);
+        await retention.SweepOnceAsync(default);
+
+        disk.Instances.List().Should().ContainSingle(i => i.Id == started.ElsaInstanceId,
+            "retention must not delete an instance if the durable ended mark failed");
+
+        // Also verify retention marks an expired 'creating' record ended before deleting.
+        ledger.BeforeMarkEnded = null;
+        var creatingId = ElsaBrainCellBridgeService.RootInstanceId(CellPool.Desktop, CallerA.TenantId, "run-ret-creating");
+        await ledger.TryCreateAsync("desktop", CallerA.TenantId, "run-ret-creating", CallerA.SeatId, Hash1, DeviceTag1, creatingId, null, default);
+        var clone = JsonSerializer.Deserialize<WorkflowInstance>(JsonSerializer.Serialize(inst))!;
+        clone.Id = creatingId;
+        clone.CorrelationId = "run-ret-creating";
+        clone.WorkflowState.Id = creatingId;
+        clone.WorkflowState.CorrelationId = "run-ret-creating";
+        clone.WorkflowState.Properties[ElsaBrainCellBridgeService.PropRunId] = "run-ret-creating";
+        clone.UpdatedAt = DateTimeOffset.UtcNow.AddDays(-60);
+        clone.FinishedAt = DateTimeOffset.UtcNow.AddDays(-60);
+        disk.Instances.Add(clone, i => i.Id);
+
+        await retention.SweepOnceAsync(default);
+        (await ledger.FindAsync("desktop", CallerA.TenantId, "run-ret-creating", default))!
+            .State.Should().Be(StartLedgerState.Ended, "retention must mark creating records ended too");
+        disk.Instances.List().Where(i => i.Id == creatingId).Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Seat_erasure_and_start_exclude_each_other_including_creating_records_without_instance()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var ledger = new InMemoryWorkflowStartLedger();
+        var seatLock = new InMemoryBrainCellSeatLock();
+
+        var pausedAfterCreating = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeStart = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ledger.AfterCreating = _ =>
+        {
+            pausedAfterCreating.TrySetResult(true);
+            resumeStart.Task.GetAwaiter().GetResult();
+        };
+
+        await using var cell = await StartCellAsync(disk, locks, fence, ledger, "cell-a", seatLock: seatLock);
+        var startTask = Task.Run(() => Bridge(cell, b => b.StartAsync(StartReq("run-seat-excl"), default)));
+        await pausedAfterCreating.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // While START holds the shared seat lock (record is 'creating', no instance saved yet),
+        // seat erasure with a short lock timeout must see 503 seat_busy and wait/retry rather than racing.
+        var eraser = new BrainCellSeatEraser(
+            cell.GetRequiredService<IServiceScopeFactory>(),
+            cell.GetRequiredService<BrainCellOptions>(),
+            NullLogger<BrainCellSeatEraser>.Instance)
+        {
+            LockTimeout = TimeSpan.FromMilliseconds(150),
+        };
+        var busyErase = await eraser.EraseAsync(CallerA, default);
+        (busyErase.Ok, busyErase.StatusCode, busyErase.Error).Should().Be((false, 503, BrainCellSeatEraser.BusyError));
+
+        // Release START -> completes cleanly; then erasure runs cleanly and clears seat_id on the record.
+        resumeStart.TrySetResult(true);
+        var started = await startTask.WaitAsync(TimeSpan.FromSeconds(5));
+        started.Ok.Should().BeTrue();
+
+        var doneErase = await eraser.EraseAsync(CallerA, default);
+        doneErase.Ok.Should().BeTrue();
+        var rec = (await ledger.FindAsync("desktop", CallerA.TenantId, "run-seat-excl", default))!;
+        rec.State.Should().Be(StartLedgerState.Ended);
+        rec.SeatId.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Workflow_seeder_does_not_initialize_start_ledger_when_brain_cell_disabled()
+    {
+        var throwingLedger = new ThrowingStartLedger();
+        IServiceCollection services = new ServiceCollection();
+        services.AddLogging();
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+        });
+        await using var sp = services.BuildServiceProvider();
+        var seeder = new WorkflowSeeder(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            new ConfigurationBuilder().Build(),
+            NullLogger<WorkflowSeeder>.Instance,
+            brainCell: new BrainCellOptions { Enabled = false },
+            startLedger: throwingLedger);
+
+        await FluentActions.Awaiting(() => seeder.SeedAllAsync(ct: default)).Should().NotThrowAsync();
+        throwingLedger.EnsureCalls.Should().Be(0);
+    }
+
+    [Test]
+    public async Task Hashed_start_replay_metadata_and_erased_seat_conflict_through_http()
+    {
+        var disk = new OverdueWaitRestartTests.Stores();
+        var locks = new SharedInMemoryDistributedLockProvider();
+        var fence = new InMemoryRunClaimFence();
+        var ledger = new InMemoryWorkflowStartLedger();
+
+        await using var cell = await StartCellAsync(disk, locks, fence, ledger, "cell-a");
+        var started = (await Bridge(cell, b => b.StartAsync(StartReq("run-http-meta"), default))).Value!;
+        started.Repeated.Should().BeFalse();
+
+        // (a) Mismatched hash from same seat -> 409 start_request_mismatch WITH repeated=true & start_device.
+        var (mismatchStatus, mismatchText) = await HttpStartAsync(cell, StartReq("run-http-meta", startHash: Hash2));
+        mismatchStatus.Should().Be(409);
+        using (var doc = JsonDocument.Parse(mismatchText))
+        {
+            doc.RootElement.GetProperty("error").GetString().Should().Be("start_request_mismatch");
+            doc.RootElement.GetProperty("repeated").GetBoolean().Should().BeTrue();
+            doc.RootElement.GetProperty("start_device").GetString().Should().Be(DeviceTag1);
+        }
+
+        // (b) Finished/cancelled run from same seat -> 409 instance_finished WITH repeated=true & start_device.
+        (await Bridge(cell, b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run-http-meta", Caller = CallerA }, default)))
+            .Ok.Should().BeTrue();
+        var (finStatus, finText) = await HttpStartAsync(cell, StartReq("run-http-meta", startHash: Hash1));
+        finStatus.Should().Be(409);
+        using (var doc = JsonDocument.Parse(finText))
+        {
+            doc.RootElement.GetProperty("error").GetString().Should().Be("instance_finished");
+            doc.RootElement.GetProperty("repeated").GetBoolean().Should().BeTrue();
+            doc.RootElement.GetProperty("start_device").GetString().Should().Be(DeviceTag1);
+        }
+
+        // (c) After seat erasure: BOTH same hash AND different hash return 409 run_id_conflict with NO replay metadata.
+        var eraser = new BrainCellSeatEraser(
+            cell.GetRequiredService<IServiceScopeFactory>(),
+            cell.GetRequiredService<BrainCellOptions>(),
+            NullLogger<BrainCellSeatEraser>.Instance);
+        (await eraser.EraseAsync(CallerA, default)).Ok.Should().BeTrue();
+
+        foreach (var h in new[] { Hash1, Hash2 })
+        {
+            var (status, text) = await HttpStartAsync(cell, StartReq("run-http-meta", startHash: h));
+            status.Should().Be(409);
+            using var doc = JsonDocument.Parse(text);
+            doc.RootElement.GetProperty("error").GetString().Should().Be("run_id_conflict");
+            doc.RootElement.TryGetProperty("repeated", out _).Should().BeFalse();
+            doc.RootElement.TryGetProperty("start_device", out _).Should().BeFalse();
+        }
+    }
+
+    private sealed class ThrowingStartLedger : IWorkflowStartLedger
+    {
+        public int EnsureCalls;
+        public bool IsReady => false;
+        public string? FailureReason => "disabled";
+        public Task EnsureSchemaAsync(CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref EnsureCalls);
+            throw new InvalidOperationException("Start ledger must not initialize when Brain cell is disabled.");
+        }
+        public Task<StartLedgerRecord?> FindAsync(string pool, string tenantId, string runId, CancellationToken ct) => throw new NotImplementedException();
+        public Task<(StartLedgerRecord Record, bool Inserted)> TryCreateAsync(string pool, string tenantId, string runId, string seatId, string? startHash, string? startDevice, string instanceId, string? definitionVersionId, CancellationToken ct) => throw new NotImplementedException();
+        public Task<bool> TryUpdateCreatingAsync(string pool, string tenantId, string runId, string? startDevice, string? definitionVersionId, CancellationToken ct) => throw new NotImplementedException();
+        public Task<bool> TryMarkCreatedAsync(string pool, string tenantId, string runId, string instanceId, string? firstBookmarkId, CancellationToken ct, string? startDevice = null, string? definitionVersionId = null) => throw new NotImplementedException();
+        public Task<StartLedgerRecord> TryAdoptAsync(string pool, string tenantId, string runId, string seatId, string instanceId, string? firstBookmarkId, string state, DateTimeOffset createdAt, string? definitionVersionId, CancellationToken ct) => throw new NotImplementedException();
+        public Task AdoptOrMarkEndedAsync(string pool, string tenantId, string runId, string seatId, string instanceId, DateTimeOffset createdAt, string? definitionVersionId, CancellationToken ct) => throw new NotImplementedException();
+        public Task AdoptOrEraseSeatRecordAsync(string pool, string tenantId, string runId, string instanceId, DateTimeOffset createdAt, string? definitionVersionId, CancellationToken ct) => throw new NotImplementedException();
+        public Task MarkEndedByInstanceIdAsync(string instanceId, CancellationToken ct) => throw new NotImplementedException();
+        public Task MarkEndedByInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => throw new NotImplementedException();
+        public Task MarkEndedAsync(string pool, string tenantId, string runId, CancellationToken ct) => throw new NotImplementedException();
+        public Task EraseSeatRecordsByInstanceIdsAsync(IReadOnlyCollection<string> instanceIds, CancellationToken ct) => throw new NotImplementedException();
+        public Task EraseSeatRecordsAsync(string pool, string tenantId, string seatId, CancellationToken ct) => throw new NotImplementedException();
     }
 
     // ── Multi-cell test harness ─────────────────────────────────────────
@@ -1090,7 +1634,8 @@ public class InterruptedStartTests
         CellPool pool = CellPool.Desktop,
         StoreHooks? hooks = null,
         BrainFlowFile[]? extraFlows = null,
-        string[]? disabledFlows = null)
+        string[]? disabledFlows = null,
+        IBrainCellSeatLock? seatLock = null)
     {
         IServiceCollection services = new ServiceCollection();
         services.AddLogging();
@@ -1101,6 +1646,7 @@ public class InterruptedStartTests
         services.AddSingleton(sharedLocks);
         services.AddSingleton(claimFence);
         services.AddSingleton(startLedger);
+        if (seatLock is not null) services.AddSingleton(seatLock);
         services.AddSingleton(disk.Definitions);
         services.AddSingleton(disk.Instances);
         services.AddSingleton(disk.Bookmarks);
@@ -1168,6 +1714,8 @@ public class InterruptedStartTests
     {
         private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
         private readonly ConcurrentBag<Handle> _activeHandles = new();
+        public ConcurrentQueue<string> AcquiredLockNames { get; } = new();
+        public Action<string>? BeforeAcquire { get; set; }
 
         public IDistributedLock CreateLock(string name)
             => new SharedLock(_gates.GetOrAdd(name, _ => new SemaphoreSlim(1, 1)), name, this);
@@ -1184,8 +1732,10 @@ public class InterruptedStartTests
 
             public IDistributedSynchronizationHandle Acquire(TimeSpan? timeout = null, CancellationToken ct = default)
             {
+                owner.BeforeAcquire?.Invoke(name);
                 if (!gate.Wait(timeout ?? Timeout.InfiniteTimeSpan, ct))
                     throw new TimeoutException($"Timed out waiting for lock {name}.");
+                owner.AcquiredLockNames.Enqueue(name);
                 var h = new Handle(gate);
                 owner._activeHandles.Add(h);
                 return h;
@@ -1193,8 +1743,10 @@ public class InterruptedStartTests
 
             public async ValueTask<IDistributedSynchronizationHandle> AcquireAsync(TimeSpan? timeout = null, CancellationToken ct = default)
             {
+                owner.BeforeAcquire?.Invoke(name);
                 if (!await gate.WaitAsync(timeout ?? Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false))
                     throw new TimeoutException($"Timed out waiting for lock {name}.");
+                owner.AcquiredLockNames.Enqueue(name);
                 var h = new Handle(gate);
                 owner._activeHandles.Add(h);
                 return h;
@@ -1202,7 +1754,9 @@ public class InterruptedStartTests
 
             public IDistributedSynchronizationHandle? TryAcquire(TimeSpan timeout = default, CancellationToken ct = default)
             {
+                owner.BeforeAcquire?.Invoke(name);
                 if (!gate.Wait(timeout, ct)) return null;
+                owner.AcquiredLockNames.Enqueue(name);
                 var h = new Handle(gate);
                 owner._activeHandles.Add(h);
                 return h;
@@ -1210,7 +1764,9 @@ public class InterruptedStartTests
 
             public async ValueTask<IDistributedSynchronizationHandle?> TryAcquireAsync(TimeSpan timeout = default, CancellationToken ct = default)
             {
+                owner.BeforeAcquire?.Invoke(name);
                 if (!await gate.WaitAsync(timeout, ct).ConfigureAwait(false)) return null;
+                owner.AcquiredLockNames.Enqueue(name);
                 var h = new Handle(gate);
                 owner._activeHandles.Add(h);
                 return h;

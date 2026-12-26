@@ -1060,7 +1060,10 @@ public sealed class RunClaimFencingSaveChangesInterceptor(PostgresWorkflowStartL
             {
                 liveBookmarksByInstance ??= new Dictionary<string, string[]>(StringComparer.Ordinal);
                 liveBookmarksByInstance[entry.Entity.Id] = Array.Empty<string>();
-                if (string.IsNullOrEmpty(entry.Entity.ParentWorkflowInstanceId))
+                if (string.IsNullOrEmpty(entry.Entity.ParentWorkflowInstanceId)
+                    && (entry.Entity.WorkflowState is { } ws
+                        ? ElsaBrainCellBridgeService.IsBrainCellRun(ws)
+                        : leases.Any(l => string.Equals(l.InstanceId, entry.Entity.Id, StringComparison.Ordinal))))
                 {
                     endedInstanceIds ??= new List<string>();
                     endedInstanceIds.Add(entry.Entity.Id);

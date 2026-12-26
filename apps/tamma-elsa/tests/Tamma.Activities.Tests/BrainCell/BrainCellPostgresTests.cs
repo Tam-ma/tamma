@@ -238,6 +238,7 @@ public class BrainCellPostgresTests
         }
         services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
+        services.AddSingleton<IBrainCellSeatLock>(new PostgresBrainCellSeatLock(connStr));
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddScoped<BrainCellSeatEraser>();
         customize?.Invoke(services);
@@ -473,6 +474,14 @@ public class BrainCellPostgresTests
                 start = r.Value!;
             }
 
+            long genAfterStart;
+            await using (var startConn = new NpgsqlConnection(connStr))
+            {
+                await startConn.OpenAsync();
+                var rawGen = await ScalarAsync(startConn, """SELECT generation FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", start.ElsaInstanceId));
+                genAfterStart = rawGen is null or DBNull ? 0 : Convert.ToInt64(rawGen);
+            }
+
             var req = new InternalCellNextStepRequest
             {
                 RunId = "run-pg-term",
@@ -514,7 +523,7 @@ public class BrainCellPostgresTests
             (resA.Ok, resA.StatusCode, resA.Error).Should().Be((false, 503, "instance_unavailable"));
 
             // Prove transactional FOR UPDATE fencing even when CancellationToken is NOT cancelled!
-            using (WorkflowRunClaimContext.Push(new RunClaimLease(start.ElsaInstanceId, 1, CancellationToken.None, fenceA)))
+            using (WorkflowRunClaimContext.Push(new RunClaimLease(start.ElsaInstanceId, genAfterStart + 1, CancellationToken.None, fenceA)))
             {
                 using var scope = spA.CreateScope();
                 var instStore = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
@@ -560,7 +569,7 @@ public class BrainCellPostgresTests
             var claimGen = Convert.ToInt64(await ScalarAsync(conn, """SELECT generation FROM "Elsa"."tamma_brain_run_claims" WHERE instance_id = @id""", ("id", start.ElsaInstanceId)));
             var data = (string)(await ScalarAsync(conn, """SELECT "Data" FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id""", ("id", start.ElsaInstanceId)))!;
 
-            claimGen.Should().Be(2);
+            claimGen.Should().Be(genAfterStart + 2);
             children.Should().Be(2);
             parentBms.Should().Be(1);
             data.Should().NotContain("Tamma:StaleWrite");
@@ -1762,9 +1771,9 @@ public class BrainCellPostgresTests
                     }, default)).Value!;
                 }
 
-                // Seed gen=1 with no claimed input yet.
+                // Acquire a fresh generation with no claimed input yet.
                 var gen1 = (await fence.AcquireAsync(s0.ElsaInstanceId, createIfMissing: false, CancellationToken.None))!;
-                gen1.Generation.Should().Be(1);
+                gen1.Generation.Should().BeGreaterThanOrEqualTo(1);
                 gen1.PreviousClaimedBookmarkId.Should().BeNull();
 
                 const string expectedBm = "bm-approve-r7";
@@ -1779,12 +1788,13 @@ public class BrainCellPostgresTests
                     SET claimed_bookmark_id = @bm,
                         claimed_input_json  = @input,
                         updated_at          = NOW()
-                    WHERE instance_id = @id AND generation = 1;
+                    WHERE instance_id = @id AND generation = @gen;
                     """, connA, txA))
                 {
                     updA.Parameters.AddWithValue("bm", expectedBm);
                     updA.Parameters.AddWithValue("input", expectedInput);
                     updA.Parameters.AddWithValue("id", s0.ElsaInstanceId);
+                    updA.Parameters.AddWithValue("gen", gen1.Generation);
                     (await updA.ExecuteNonQueryAsync()).Should().Be(1);
                 }
 
@@ -1816,7 +1826,7 @@ public class BrainCellPostgresTests
                 await txA.CommitAsync();
 
                 var acqB = (await acqBTask.WaitAsync(TimeSpan.FromSeconds(10)))!;
-                acqB.Generation.Should().Be(2);
+                acqB.Generation.Should().Be(gen1.Generation + 1);
                 acqB.PreviousClaimedBookmarkId.Should().Be(expectedBm, "RETURNING must reflect A's newly committed claim, not an older CTE snapshot");
                 acqB.PreviousClaimedInputJson.Should().Be(expectedInput);
             }
