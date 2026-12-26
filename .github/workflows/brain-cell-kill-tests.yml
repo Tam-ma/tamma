@@ -92,7 +92,7 @@ jobs:
             expected_count: 7
           - suite: upgrade-gate
             filter: TestCategory=RealKillUpgradeGate
-            expected_count: 11
+            expected_count: 14
     services:
       postgres:
         image: postgres:16-alpine
@@ -210,7 +210,7 @@ jobs:
             "catalog-basic=7"
             "catalog-fanout=9"
             "nested-subflow=7"
-            "upgrade-gate=11"
+            "upgrade-gate=14"
           )
           missing=0
           for entry in "${required[@]}"; do

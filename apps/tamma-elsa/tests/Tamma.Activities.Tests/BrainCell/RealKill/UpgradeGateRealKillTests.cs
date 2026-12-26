@@ -925,12 +925,16 @@ public class UpgradeGateRealKillTests
         await using var db = await _harness.CreateTestDbAsync("ug_can_mid2");
         var key = RealCellServerProcess.CreateTestCellKey();
         const string runId = "rk-gate-cancel-between-saves";
+        const string canaryRunId = "rk-gate-cancel-obs-canary";
 
         InternalCellDirectiveResponse atPush;
+        InternalCellDirectiveResponse canary;
         await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
         {
             await server1.WaitReadyAsync();
             using var client1 = new SignedBridgeHttpClient(server1);
+            canary = await MustOk(client1.StartAsync(StartCatalogRequest(
+                canaryRunId, PostgresKillHarness.CatalogBasicFlowId, "t-ug-can-canary")));
             var atPrep = await MustOk(client1.StartAsync(StartCatalogRequest(
                 runId, PostgresKillHarness.CatalogDeliverPushThenPrFlowId, "t-ug-can-m2", "calls_and_fill")));
             atPush = await MustOk(client1.NextStepAsync(NextReq(GateCaller, runId, atPrep, "prep", WorkReceipt())));
@@ -944,8 +948,17 @@ public class UpgradeGateRealKillTests
             await trap.ReleaseAndDropAsync();
         }
 
+        // Plant the canary marked run and boot the observer cell BEFORE the interrupted cancel,
+        // waiting deterministically until the observer's startup sweep finishes the canary run
+        // so the observer's next periodic sweep is a full interval away.
+        await PostgresKillHarness.SetCancelRequestedMarkAsync(db.ConnectionString, canary.ElsaInstanceId, "cancelled");
+        await using var serverObs = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-can-obs");
+        await serverObs.WaitReadyAsync();
+        await PostgresKillHarness.WaitUntilInstanceStatusAsync(db.ConnectionString, canary.ElsaInstanceId, "Finished", "Cancelled");
+        using var clientObs = new SignedBridgeHttpClient(serverObs);
+
         // Real SIGKILL during /cancel AFTER the action record + cancel-in-progress mark commit, BEFORE Finished commits.
-        await using (var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
+        await using (var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-can-w"))
         {
             await server2.WaitReadyAsync();
             using var client2 = new SignedBridgeHttpClient(server2);
@@ -965,12 +978,8 @@ public class UpgradeGateRealKillTests
         (await PostgresKillHarness.GetInstanceStatusAsync(db.ConnectionString, atPush.ElsaInstanceId)).Should().Be("Running");
         (await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, atPush.ElsaInstanceId)).HasClaimedInput.Should().BeFalse();
 
-        await using var server3 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false);
-        await server3.WaitReadyAsync();
-        using var client3 = new SignedBridgeHttpClient(server3);
-
-        // BEFORE repeating /cancel: /active must keep the finished push step hidden (Decision == null, DecisionUnreadable == true).
-        var active = await client3.ActiveAsync(new InternalCellActiveRequest
+        // BEFORE repeating /cancel: /active on the observer cell keeps the finished push step hidden.
+        var active = await clientObs.ActiveAsync(new InternalCellActiveRequest
         {
             Caller = GateCaller, DeviceId = "dev-rk-1", ThreadId = "t-ug-can-m2",
         });
@@ -981,7 +990,7 @@ public class UpgradeGateRealKillTests
         listed.DecisionUnreadableReason.Should().Be(UnreadableReason.NotReadable);
 
         // BEFORE repeating /cancel: /continue finishes the interrupted cancel cleanly (never instance_faulted or Execute).
-        var cont = await MustOk(client3.ContinueAsync(new InternalCellContinueRequest
+        var cont = await MustOk(clientObs.ContinueAsync(new InternalCellContinueRequest
         {
             RunId = runId, Caller = GateCaller, ElsaInstanceId = atPush.ElsaInstanceId,
         }));
@@ -995,7 +1004,7 @@ public class UpgradeGateRealKillTests
         snap.SubStatus.Should().Be("Cancelled");
         (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, atPush.ElsaInstanceId)).Should().BeEmpty();
 
-        var evs = await client3.EventsAsync(new InternalCellEventsRequest
+        var evs = await clientObs.EventsAsync(new InternalCellEventsRequest
         {
             RunId = runId, Caller = GateCaller, ElsaInstanceId = atPush.ElsaInstanceId,
         });
@@ -1012,64 +1021,115 @@ public class UpgradeGateRealKillTests
     {
         await using var db = await _harness.CreateTestDbAsync("ug_2cell_ls");
         var key = RealCellServerProcess.CreateTestCellKey();
-        const string runId = "rk-gate-two-cells-list";
+        const string runIdA = "rk-gate-two-cells-list-a";
+        const string runIdB = "rk-gate-two-cells-list-b";
         const string otherRunId = "rk-gate-two-cells-other";
 
+        await using var readerRole = await PostgresKillHarness.CreateReaderRoleAsync(db.ConnectionString, db.Name);
         await using var serverA = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-list-a");
-        await using var serverB = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-list-b");
+        await using var serverB = RealCellServerProcess.Start(readerRole.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-list-b");
         await serverA.WaitReadyAsync();
         await serverB.WaitReadyAsync();
 
         using var clientA = new SignedBridgeHttpClient(serverA);
         using var clientB = new SignedBridgeHttpClient(serverB);
 
-        // Cell A starts a run and reaches its delivery step ("first_act": push).
-        var atPrep = await MustOk(clientA.StartAsync(StartCatalogRequest(
-            runId, PostgresKillHarness.CatalogDeliverPushThenPrFlowId, "t-ug-2ls", "calls_and_fill")));
-        var atPush = await MustOk(clientA.NextStepAsync(NextReq(GateCaller, runId, atPrep, "prep", WorkReceipt())));
+        // Cell A starts two runs and advances both to "first_act" (push).
+        var atPrep1 = await MustOk(clientA.StartAsync(StartCatalogRequest(
+            runIdA, PostgresKillHarness.CatalogDeliverPushThenPrFlowId, "t-ug-2ls", "calls_and_fill")));
+        var run1AtPush = await MustOk(clientA.NextStepAsync(NextReq(GateCaller, runIdA, atPrep1, "prep", WorkReceipt())));
 
-        // Hold Cell A's state save AFTER the durable bookmark claim commits in PostgreSQL.
-        await using (var trap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
-            db.ConnectionString, atPush.ElsaInstanceId))
+        var atPrep2 = await MustOk(clientA.StartAsync(StartCatalogRequest(
+            runIdB, PostgresKillHarness.CatalogDeliverPushThenPrFlowId, "t-ug-2ls", "calls_and_fill")));
+        var run2AtPush = await MustOk(clientA.NextStepAsync(NextReq(GateCaller, runIdB, atPrep2, "prep", WorkReceipt())));
+
+        // Order the two runs by instance id and insert 205 running filler rows strictly between them
+        // so serverB's SnapshotBatchSize=200 reads firstRun in batch 1 and secondRun in batch 2.
+        var (firstRunId, firstAtPush, secondRunId, secondAtPush) =
+            string.CompareOrdinal(run1AtPush.ElsaInstanceId, run2AtPush.ElsaInstanceId) < 0
+                ? (runIdA, run1AtPush, runIdB, run2AtPush)
+                : (runIdB, run2AtPush, runIdA, run1AtPush);
+        await PostgresKillHarness.InsertRunningFillerInstancesAsync(
+            db.ConnectionString, firstAtPush.ElsaInstanceId, firstAtPush.ElsaInstanceId, 205);
+
+        // Pause serverB's READ ONLY REPEATABLE READ snapshot strictly in batch 2 (on secondAtPush),
+        // AFTER batch 1 has already read firstAtPush; commit BOTH runs on serverA while serverB is paused!
+        await using (var batchBarrier = await PostgresKillHarness.InstallReadOnlySnapshotRowBarrierAsync(
+            db.ConnectionString, readerRole.RoleName, secondAtPush.ElsaInstanceId))
         {
-            var inflight = clientA.NextStepAsync(NextReq(GateCaller, runId, atPush, "first_act", ActionDoneReceipt()));
+            var activeAcrossBatchesTask = clientB.ActiveAsync(new InternalCellActiveRequest
+            {
+                Caller = GateCaller, DeviceId = "dev-rk-1", ThreadId = "t-ug-2ls",
+            });
+            await batchBarrier.WaitUntilBlockedAsync(serverB);
+
+            // Writer (serverA, superuser bypassing RLS) commits BOTH runs to "second_act" between serverB's batches!
+            var adv1 = await MustOk(clientA.NextStepAsync(NextReq(GateCaller, firstRunId, firstAtPush, "first_act", ActionDoneReceipt())));
+            var adv2 = await MustOk(clientA.NextStepAsync(NextReq(GateCaller, secondRunId, secondAtPush, "first_act", ActionDoneReceipt())));
+            ExpectExecute(adv1, "second_act");
+            ExpectExecute(adv2, "second_act");
+
+            await batchBarrier.ReleaseAndDropAsync();
+            var activeAcrossBatches = await activeAcrossBatchesTask;
+            activeAcrossBatches.Ok.Should().BeTrue(activeAcrossBatches.SafeSummary);
+            activeAcrossBatches.Value!.More.Should().BeFalse();
+
+            var snapFirst = activeAcrossBatches.Value.Runs.Should().ContainSingle(r => r.RunId == firstRunId).Subject;
+            var snapSecond = activeAcrossBatches.Value.Runs.Should().ContainSingle(r => r.RunId == secondRunId).Subject;
+            snapFirst.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId
+                .Should().Be("first_act", "batch 1 must reflect the snapshot start before writer committed");
+            snapSecond.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId
+                .Should().Be("first_act", "batch 2 must reflect the exact same pre-commit snapshot (no torn read)");
+        }
+
+        // After the batch-boundary snapshot finishes, a fresh /active on Cell B sees both runs at "second_act".
+        var activeAfter = await clientB.ActiveAsync(new InternalCellActiveRequest
+        {
+            Caller = GateCaller, DeviceId = "dev-rk-1", ThreadId = "t-ug-2ls",
+        });
+        activeAfter.Ok.Should().BeTrue(activeAfter.SafeSummary);
+        activeAfter.Value!.More.Should().BeFalse();
+        foreach (var rid in new[] { firstRunId, secondRunId })
+        {
+            var listed = activeAfter.Value.Runs.Should().ContainSingle(r => r.RunId == rid).Subject;
+            listed.DecisionUnreadable.Should().BeNull();
+            listed.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("second_act");
+        }
+
+        // Also prove a pending claim on Cell A hides the step on Cell B across both /active and /open.
+        var atSecond1 = activeAfter.Value.Runs.Single(r => r.RunId == firstRunId);
+        await using (var trap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
+            db.ConnectionString, firstAtPush.ElsaInstanceId))
+        {
+            var inflight = clientA.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = firstRunId, Caller = GateCaller, ElsaInstanceId = firstAtPush.ElsaInstanceId,
+                BookmarkToken = atSecond1.BookmarkToken!, StageId = "second_act", StepSeq = 3,
+                Receipt = ActionDoneReceipt(), Capabilities = new[] { BrainCellCapabilities.FullV3, "calls_and_fill" }.ToList(),
+            });
             await trap.WaitUntilBlockedAsync(serverA);
 
-            // Cell B (a second OS process) lists /active and /open against the same PostgreSQL DB:
-            // the REPEATABLE READ READ ONLY snapshot observes the pending claim and hides first_act.
             var activeDuring = await clientB.ActiveAsync(new InternalCellActiveRequest
             {
                 Caller = GateCaller, DeviceId = "dev-rk-1", ThreadId = "t-ug-2ls",
             });
             activeDuring.Ok.Should().BeTrue(activeDuring.SafeSummary);
-            var listedDuring = activeDuring.Value!.Runs.Should().ContainSingle(r => r.RunId == runId).Subject;
+            var listedDuring = activeDuring.Value!.Runs.Should().ContainSingle(r => r.RunId == firstRunId).Subject;
             listedDuring.Decision.Should().BeNull("second cell must hide a step with a committed claim");
             listedDuring.DecisionUnreadable.Should().BeTrue();
             listedDuring.DecisionUnreadableReason.Should().Be(UnreadableReason.NotReadable);
 
             var openDuring = await clientB.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = GateCaller });
             openDuring.Ok.Should().BeTrue(openDuring.SafeSummary);
-            var openListed = openDuring.Value!.Runs.Should().ContainSingle(r => r.RunId == runId).Subject;
+            var openListed = openDuring.Value!.Runs.Should().ContainSingle(r => r.RunId == firstRunId).Subject;
             openListed.WaitsForPerson.Should().BeFalse();
 
             await trap.ReleaseAndDropAsync();
-            var advanced = await MustOk(inflight);
-            ExpectExecute(advanced, "second_act");
+            var advAfter = await MustOk(inflight);
+            ExpectExecute(advAfter, "after");
         }
 
-        // After Cell A commits, Cell B observes the next stage cleanly with no unreadable marker.
-        var activeAfter = await clientB.ActiveAsync(new InternalCellActiveRequest
-        {
-            Caller = GateCaller, DeviceId = "dev-rk-1", ThreadId = "t-ug-2ls",
-        });
-        activeAfter.Ok.Should().BeTrue(activeAfter.SafeSummary);
-        var listedAfter = activeAfter.Value!.Runs.Should().ContainSingle(r => r.RunId == runId).Subject;
-        listedAfter.DecisionUnreadable.Should().BeNull();
-        listedAfter.Decision.Should().BeOfType<InternalCellDecision.Execute>()
-            .Which.Step.StageId.Should().Be("second_act");
-        activeAfter.Value.More.Should().BeFalse();
-
-        // Corrupt a row belonging to another tenant: ignored by GateCaller's /active and /open (more=false).
+        // Corrupt a row belonging to another tenant: without independent owner metadata, both /active and /open set more=true.
         var otherCaller = new InternalCaller
         {
             TenantId = "7d1f6a52-3a51-4a5e-9a52-0b8d1d1a7c99",
@@ -1097,19 +1157,288 @@ public class UpgradeGateRealKillTests
             Caller = GateCaller, DeviceId = "dev-rk-1", ThreadId = "t-ug-2ls",
         });
         activeWithOtherCorrupt.Ok.Should().BeTrue(activeWithOtherCorrupt.SafeSummary);
-        activeWithOtherCorrupt.Value!.More.Should().BeFalse("unreadable row of another tenant must not set more=true");
+        activeWithOtherCorrupt.Value!.More.Should().BeTrue("unreadable row without independent owner metadata must set more=true on /active");
 
-        // Corrupt GateCaller's own row: both /active and /open from Cell B set more=true.
-        await PostgresKillHarness.CorruptInstanceDataAsync(
-            db.ConnectionString, atPush.ElsaInstanceId,
-            $"{{\"Tamma:BrainCell:TenantId\":\"{GateCaller.TenantId}\", truncated");
+        var openWithOtherCorrupt = await clientB.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = GateCaller });
+        openWithOtherCorrupt.Ok.Should().BeTrue(openWithOtherCorrupt.SafeSummary);
+        openWithOtherCorrupt.Value!.More.Should().BeTrue("unreadable row without independent owner metadata must set more=true on /open");
+    }
 
-        var activeWithOwnCorrupt = await clientB.ActiveAsync(new InternalCellActiveRequest { Caller = GateCaller });
-        activeWithOwnCorrupt.Ok.Should().BeTrue(activeWithOwnCorrupt.SafeSummary);
-        activeWithOwnCorrupt.Value!.More.Should().BeTrue("unreadable row of caller's tenant must set more=true on /active");
+    // ── 12. Real SIGKILL right after root cancel mark -> startup recovery with zero requests ──
 
-        var openWithOwnCorrupt = await clientB.OpenRunsAsync(new InternalCellOpenRunsRequest { Caller = GateCaller });
-        openWithOwnCorrupt.Ok.Should().BeTrue(openWithOwnCorrupt.SafeSummary);
-        openWithOwnCorrupt.Value!.More.Should().BeTrue("unreadable row of caller's tenant must set more=true on /open");
+    [Test]
+    public async Task Cancel_SigKillRightAfterRootMark_StartupRecoveryFinishesWithoutAnyRequest()
+    {
+        await using var db = await _harness.CreateTestDbAsync("ug_can_mark");
+        var key = RealCellServerProcess.CreateTestCellKey();
+        const string runId = "rk-gate-cancel-root-mark";
+
+        string rootId;
+        InternalCellDirectiveResponse childAtPush;
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
+        {
+            await server1.WaitReadyAsync();
+            using var client1 = new SignedBridgeHttpClient(server1);
+            var r0 = await MustOk(client1.StartAsync(StartCatalogRequest(
+                runId, PostgresKillHarness.CatalogDeliverParentPushThenPrFlowId, "t-ug-can-mark", "calls_and_fill")));
+            rootId = r0.ElsaInstanceId;
+            var atOk = await MustOk(client1.NextStepAsync(NextReq(GateCaller, runId, r0, "start", WorkReceipt())));
+            var wait = atOk.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+            var spawned = await MustOk(client1.RespondAsync(RespondReq(GateCaller, runId, atOk, wait.WaitId, "approve")));
+            var child = spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+            var childRef = new InternalCellDirectiveResponse
+            {
+                ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken,
+                WorkflowVersion = spawned.WorkflowVersion, PackVersion = spawned.PackVersion,
+                Decision = new InternalCellDecision.Execute(child.Step),
+            };
+            childAtPush = await MustOk(client1.NextStepAsync(NextReq(GateCaller, runId, childRef, "prep", WorkReceipt())));
+
+            // Accept child's push receipt into claim fence, then SIGKILL before child's state save.
+            await using var claimTrap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
+                db.ConnectionString, childAtPush.ElsaInstanceId);
+            var inflight = client1.NextStepAsync(NextReq(GateCaller, runId, childAtPush, "first_act", ActionDoneReceipt()));
+            await claimTrap.WaitUntilBlockedAsync(server1);
+            await server1.SigKillAsync();
+            await ExpectInterruptedAsync(inflight);
+            await claimTrap.ReleaseAndDropAsync();
+        }
+
+        // Start server2 and issue /cancel on root: root's cancel mark commits FIRST, then child's
+        // update hits the trap -> SIGKILL server2 right after the root mark commits.
+        await using (var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
+        {
+            await server2.WaitReadyAsync();
+            using var client2 = new SignedBridgeHttpClient(server2);
+            await using var childTrap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
+                db.ConnectionString, childAtPush.ElsaInstanceId);
+            var cancelTask = client2.CancelAsync(new InternalCellCancelRequest
+            {
+                RunId = runId, Caller = GateCaller, ElsaInstanceId = null,
+            });
+            await childTrap.WaitUntilBlockedAsync(server2);
+            await server2.SigKillAsync();
+            await ExpectInterruptedAsync(cancelTask);
+            await childTrap.ReleaseAndDropAsync();
+        }
+
+        (await PostgresKillHarness.GetInstanceStatusAsync(db.ConnectionString, rootId)).Should().Be("Running");
+        (await PostgresKillHarness.GetInstanceStatusAsync(db.ConnectionString, childAtPush.ElsaInstanceId)).Should().Be("Running");
+        (await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, childAtPush.ElsaInstanceId)).HasClaimedInput.Should().BeTrue();
+
+        // Start server3 and send ZERO bridge requests: its startup sweep must finish cancelling both root and child!
+        await using var server3 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-can-boot");
+        await server3.WaitReadyAsync();
+
+        await PostgresKillHarness.WaitUntilInstanceStatusAsync(db.ConnectionString, rootId, "Finished", "Cancelled");
+        await PostgresKillHarness.WaitUntilInstanceStatusAsync(db.ConnectionString, childAtPush.ElsaInstanceId, "Finished", "Cancelled");
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, rootId)).Should().BeEmpty();
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, childAtPush.ElsaInstanceId)).Should().BeEmpty();
+        (await PostgresKillHarness.GetClaimRowAsync(db.ConnectionString, childAtPush.ElsaInstanceId)).HasClaimedInput.Should().BeFalse();
+
+        using var client3 = new SignedBridgeHttpClient(server3);
+        var childEvs = await client3.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = runId, Caller = GateCaller, ElsaInstanceId = childAtPush.ElsaInstanceId,
+        });
+        childEvs.Ok.Should().BeTrue(childEvs.SafeSummary);
+        childEvs.Value!.Events.Where(e => e.Kind == DesktopRunEventKinds.ActionOutcome)
+            .Select(e => (e.ActionKey, e.ActionOutcome))
+            .Should().Equal(new[] { ((string?)"push", (string?)"done") });
+        childEvs.Value.Events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.Cancelled && e.ReasonCode == "parent_cancelled");
+
+        var rootCancel = await MustOk(client3.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = GateCaller, ElsaInstanceId = null,
+        }));
+        rootCancel.DoneActions.Should().Equal(new[] { "push" });
+        rootCancel.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.OpenActions.Should().BeNullOrEmpty();
+    }
+
+    // ── 13. Real SIGKILL between Elsa's child cancel and bridge's end -> direct child call recovers through root ──
+
+    [Test]
+    public async Task Cancel_SigKillBetweenElsaChildCancelAndBridgeEnd_DirectChildCallRecoversThroughRoot()
+    {
+        await using var db = await _harness.CreateTestDbAsync("ug_can_half");
+        var key = RealCellServerProcess.CreateTestCellKey();
+        const string runId = "rk-gate-cancel-half-child";
+        const string canaryRunId = "rk-gate-cancel-half-canary";
+
+        string rootId;
+        InternalCellDirectiveResponse childAtPush;
+        InternalCellDirectiveResponse canary;
+        await using (var server1 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false))
+        {
+            await server1.WaitReadyAsync();
+            using var client1 = new SignedBridgeHttpClient(server1);
+            canary = await MustOk(client1.StartAsync(StartCatalogRequest(
+                canaryRunId, PostgresKillHarness.CatalogBasicFlowId, "t-ug-half-canary")));
+
+            var r0 = await MustOk(client1.StartAsync(StartCatalogRequest(
+                runId, PostgresKillHarness.CatalogDeliverParentPushThenPrFlowId, "t-ug-can-half", "calls_and_fill")));
+            rootId = r0.ElsaInstanceId;
+            var atOk = await MustOk(client1.NextStepAsync(NextReq(GateCaller, runId, r0, "start", WorkReceipt())));
+            var wait = atOk.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+            var spawned = await MustOk(client1.RespondAsync(RespondReq(GateCaller, runId, atOk, wait.WaitId, "approve")));
+            var child = spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+            var childRef = new InternalCellDirectiveResponse
+            {
+                ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken,
+                WorkflowVersion = spawned.WorkflowVersion, PackVersion = spawned.PackVersion,
+                Decision = new InternalCellDecision.Execute(child.Step),
+            };
+            childAtPush = await MustOk(client1.NextStepAsync(NextReq(GateCaller, runId, childRef, "prep", WorkReceipt())));
+        }
+
+        // Boot observer server2 BEFORE the trapped cancel and wait for its startup sweep to finish the canary.
+        await PostgresKillHarness.SetCancelRequestedMarkAsync(db.ConnectionString, canary.ElsaInstanceId, "cancelled");
+        await using var server2 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-half-obs");
+        await server2.WaitReadyAsync();
+        await PostgresKillHarness.WaitUntilInstanceStatusAsync(db.ConnectionString, canary.ElsaInstanceId, "Finished", "Cancelled");
+        using var client2 = new SignedBridgeHttpClient(server2);
+
+        // Cancel on server3, letting root's mark and Elsa's child.CancelAsync commit while trapping
+        // EndAndMarkAsync's bridge ending update on child -> SIGKILL server3.
+        await using (var server3 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-half-w"))
+        {
+            await server3.WaitReadyAsync();
+            using var client3 = new SignedBridgeHttpClient(server3);
+            await using var bridgeEndTrap = await PostgresKillHarness.InstallBeforeBridgeCancelEndUpdateTrapAsync(
+                db.ConnectionString, childAtPush.ElsaInstanceId);
+            var cancelTask = client3.CancelAsync(new InternalCellCancelRequest
+            {
+                RunId = runId, Caller = GateCaller, ElsaInstanceId = null,
+            });
+            await bridgeEndTrap.WaitUntilBlockedAsync(server3);
+            await server3.SigKillAsync();
+            await ExpectInterruptedAsync(cancelTask);
+            await bridgeEndTrap.ReleaseAndDropAsync();
+        }
+
+        // Verify half-cancelled child under marked running root in DB.
+        (await PostgresKillHarness.GetInstanceStatusAsync(db.ConnectionString, rootId)).Should().Be("Running");
+        var halfSnap = (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, childAtPush.ElsaInstanceId))!;
+        halfSnap.Status.Should().Be("Finished");
+        halfSnap.SubStatus.Should().Be("Cancelled");
+        halfSnap.Directive?.Kind.Should().Be(DesktopDirectiveKinds.Execute, "bridge end save was interrupted before halt directive committed");
+
+        // Direct /continue on the half-cancelled child must release child lock and finish through the marked root!
+        var contChild = await MustOk(client2.ContinueAsync(new InternalCellContinueRequest
+        {
+            RunId = runId, Caller = GateCaller, ElsaInstanceId = childAtPush.ElsaInstanceId,
+        }));
+        contChild.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.Code.Should().Be(HaltCode.Cancelled);
+
+        var rootSnap = (await PostgresKillHarness.GetInstanceSnapshotAsync(db.ConnectionString, rootId))!;
+        rootSnap.Status.Should().Be("Finished");
+        rootSnap.SubStatus.Should().Be("Cancelled");
+
+        var childEvs = await client2.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = runId, Caller = GateCaller, ElsaInstanceId = childAtPush.ElsaInstanceId,
+        });
+        childEvs.Ok.Should().BeTrue(childEvs.SafeSummary);
+        childEvs.Value!.Events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.Cancelled && e.ReasonCode == "parent_cancelled");
+
+        var rootCancel = await MustOk(client2.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = GateCaller, ElsaInstanceId = null,
+        }));
+        rootCancel.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.OpenActions
+            .Should().Equal(new[] { "push" }, "open push action from the half-cancelled child must appear in root's cancel answer");
+    }
+
+    // ── 14. Two cells cancelling the same run at once with real lock overlap ──
+
+    [Test]
+    public async Task Cancel_TwoCellsAtOnce_BothSucceedIdempotentlyWithSingleEvents()
+    {
+        await using var db = await _harness.CreateTestDbAsync("ug_can_2cell");
+        var key = RealCellServerProcess.CreateTestCellKey();
+        const string runId = "rk-gate-cancel-two-cells";
+
+        string rootId;
+        InternalCellDirectiveResponse childAtPush;
+        await using (var server0 = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-c2-prep"))
+        {
+            await server0.WaitReadyAsync();
+            using var client0 = new SignedBridgeHttpClient(server0);
+            var r0 = await MustOk(client0.StartAsync(StartCatalogRequest(
+                runId, PostgresKillHarness.CatalogDeliverParentPushThenPrFlowId, "t-ug-can-2c", "calls_and_fill")));
+            rootId = r0.ElsaInstanceId;
+            var atOk = await MustOk(client0.NextStepAsync(NextReq(GateCaller, runId, r0, "start", WorkReceipt())));
+            var wait = atOk.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+            var spawned = await MustOk(client0.RespondAsync(RespondReq(GateCaller, runId, atOk, wait.WaitId, "approve")));
+            var child = spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+            var childRef = new InternalCellDirectiveResponse
+            {
+                ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken,
+                WorkflowVersion = spawned.WorkflowVersion, PackVersion = spawned.PackVersion,
+                Decision = new InternalCellDecision.Execute(child.Step),
+            };
+            childAtPush = await MustOk(client0.NextStepAsync(NextReq(GateCaller, runId, childRef, "prep", WorkReceipt())));
+
+            await using var claimTrap = await PostgresKillHarness.InstallBeforeInstanceUpdateTrapAsync(
+                db.ConnectionString, childAtPush.ElsaInstanceId);
+            var inflight = client0.NextStepAsync(NextReq(GateCaller, runId, childAtPush, "first_act", ActionDoneReceipt()));
+            await claimTrap.WaitUntilBlockedAsync(server0);
+            await server0.SigKillAsync();
+            await ExpectInterruptedAsync(inflight);
+            await claimTrap.ReleaseAndDropAsync();
+        }
+
+        await using var serverA = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-c2-a");
+        await using var serverB = RealCellServerProcess.Start(db.ConnectionString, key, resumeUnclaimed: false, cellId: "rk-c2-b");
+        await serverA.WaitReadyAsync();
+        await serverB.WaitReadyAsync();
+        using var clientA = new SignedBridgeHttpClient(serverA);
+        using var clientB = new SignedBridgeHttpClient(serverB);
+
+        var sinceUtc = await PostgresKillHarness.GetServerNowAsync(db.ConnectionString);
+        await using var finTrap = await PostgresKillHarness.InstallBeforeInstanceFinishedUpdateTrapAsync(
+            db.ConnectionString, childAtPush.ElsaInstanceId);
+
+        var cancelA = clientA.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = GateCaller, ElsaInstanceId = null,
+        });
+        await finTrap.WaitUntilBlockedAsync(serverA);
+
+        var cancelB = clientB.CancelAsync(new InternalCellCancelRequest
+        {
+            RunId = runId, Caller = GateCaller, ElsaInstanceId = null,
+        });
+        await PostgresKillHarness.WaitUntilCompetingLockAttemptObservedAsync(
+            db.ConnectionString, serverA, serverB, rootId, sinceUtc);
+
+        await finTrap.ReleaseAndDropAsync();
+
+        var resA = await MustOk(cancelA);
+        var resB = await MustOk(cancelB);
+        foreach (var res in new[] { resA, resB })
+        {
+            var halt = res.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject;
+            halt.Reason.Code.Should().Be(HaltCode.Cancelled);
+            halt.Reason.OpenActions.Should().BeNullOrEmpty();
+            res.DoneActions.Should().Equal(new[] { "push" });
+            res.DoneActionsIncomplete.Should().BeNull();
+        }
+
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, rootId)).Should().BeEmpty();
+        (await PostgresKillHarness.GetBookmarkIdsAsync(db.ConnectionString, childAtPush.ElsaInstanceId)).Should().BeEmpty();
+
+        var rootEvs = await clientA.EventsAsync(new InternalCellEventsRequest { RunId = runId, Caller = GateCaller, ElsaInstanceId = rootId });
+        rootEvs.Ok.Should().BeTrue(rootEvs.SafeSummary);
+        rootEvs.Value!.Events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.Cancelled && e.ReasonCode == "cancelled");
+        rootEvs.Value.Events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.RunFinished);
+
+        var childEvs = await clientA.EventsAsync(new InternalCellEventsRequest { RunId = runId, Caller = GateCaller, ElsaInstanceId = childAtPush.ElsaInstanceId });
+        childEvs.Ok.Should().BeTrue(childEvs.SafeSummary);
+        childEvs.Value!.Events.Where(e => e.Kind == DesktopRunEventKinds.ActionOutcome)
+            .Select(e => (e.ActionKey, e.ActionOutcome))
+            .Should().Equal(new[] { ((string?)"push", (string?)"done") });
+        childEvs.Value.Events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.Cancelled && e.ReasonCode == "parent_cancelled");
+        childEvs.Value.Events.Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.RunFinished);
     }
 }

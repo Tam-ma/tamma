@@ -944,6 +944,218 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     }
 
     /// <summary>
+    /// Installs a <c>BEFORE UPDATE</c> trigger on <c>"Elsa"."WorkflowInstances"</c> that lets Elsa's
+    /// <c>client.CancelAsync</c> commit (<c>Status = 'Finished'</c>, no <c>run.cancelled</c> event yet)
+    /// and blocks the bridge's subsequent <c>EndAndMarkAsync</c> update containing <c>run.cancelled</c>.
+    /// </summary>
+    public static Task<TriggerTrap> InstallBeforeBridgeCancelEndUpdateTrapAsync(string connStr, string instanceId)
+    {
+        var objId = Interlocked.Increment(ref s_nextTrapObjId);
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var fn = $"tamma_rk_br_can_{suffix}";
+        var trig = $"trg_rk_br_can_{suffix}";
+        var escaped = EscapeLiteral(instanceId);
+        var createSql = $"""
+            CREATE FUNCTION "Elsa"."{fn}"() RETURNS trigger AS $$
+            BEGIN
+                IF NEW."Id" = '{escaped}'
+                   AND NEW."Status" = 'Finished'
+                   AND position('run.cancelled' in COALESCE(NEW."Data", '')) > 0 THEN
+                    PERFORM pg_advisory_xact_lock({TriggerAdvisoryClassId}, {objId});
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER "{trig}"
+                BEFORE UPDATE ON "Elsa"."WorkflowInstances"
+                FOR EACH ROW EXECUTE FUNCTION "Elsa"."{fn}"();
+            """;
+        var dropSql = $"""
+            DROP TRIGGER IF EXISTS "{trig}" ON "Elsa"."WorkflowInstances";
+            DROP FUNCTION IF EXISTS "Elsa"."{fn}"();
+            """;
+        return TriggerTrap.InstallAsync(connStr, TriggerAdvisoryClassId, objId, createSql, dropSql);
+    }
+
+    /// <summary>
+    /// Writes <see cref="ElsaBrainCellBridgeService.PropCancelRequested"/> directly onto a stored
+    /// workflow instance's JSON properties (used to plant a canary cancel run before booting an observer cell).
+    /// </summary>
+    public static async Task SetCancelRequestedMarkAsync(string connStr, string instanceId, string reason = "cancelled")
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+        string? data;
+        await using (var sel = new NpgsqlCommand("""SELECT "Data" FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id;""", conn))
+        {
+            sel.Parameters.AddWithValue("id", instanceId);
+            data = (await sel.ExecuteScalarAsync().ConfigureAwait(false)) as string;
+        }
+        var root = JsonNode.Parse(data ?? throw new InvalidOperationException($"Missing Data for {instanceId}"))!.AsObject();
+        var props = root["properties"]?.AsObject() ?? new JsonObject();
+        root["properties"] = props;
+        props[ElsaBrainCellBridgeService.PropCancelRequested] = reason;
+        await using var upd = new NpgsqlCommand("""UPDATE "Elsa"."WorkflowInstances" SET "Data" = @data, "DataCompressionAlgorithm" = NULL WHERE "Id" = @id;""", conn);
+        upd.Parameters.AddWithValue("id", instanceId);
+        upd.Parameters.AddWithValue("data", root.ToJsonString());
+        await upd.ExecuteNonQueryAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Waits deterministically until <paramref name="instanceId"/> reaches the expected Status/SubStatus in PostgreSQL.</summary>
+    public static async Task WaitUntilInstanceStatusAsync(
+        string connStr, string instanceId, string expectedStatus, string? expectedSubStatus = null, TimeSpan? timeout = null)
+    {
+        var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            var snap = await GetInstanceSnapshotAsync(connStr, instanceId).ConfigureAwait(false);
+            if (snap is not null
+                && string.Equals(snap.Status, expectedStatus, StringComparison.Ordinal)
+                && (expectedSubStatus is null || string.Equals(snap.SubStatus, expectedSubStatus, StringComparison.Ordinal)))
+                return;
+            await Task.Delay(25).ConfigureAwait(false);
+        }
+        throw new TimeoutException(
+            $"Timed out waiting for instance '{instanceId}' to reach Status='{expectedStatus}', SubStatus='{expectedSubStatus ?? "*"}'.");
+    }
+
+    /// <summary>
+    /// Clones <paramref name="templateInstanceId"/> into <paramref name="count"/> running filler rows
+    /// with IDs <c>{idPrefix}000</c> .. <c>{idPrefix}{count-1:D3}</c> belonging to an unrelated tenant
+    /// so <c>ReadRunningSnapshotAsync</c> (batch size 200) must read across multiple batches.
+    /// </summary>
+    public static async Task InsertRunningFillerInstancesAsync(
+        string connStr, string templateInstanceId, string idPrefix, int count)
+    {
+        await using var conn = new NpgsqlConnection(connStr);
+        await conn.OpenAsync().ConfigureAwait(false);
+
+        string defId, defVerId, data;
+        int version;
+        DateTimeOffset createdAt, updatedAt;
+        await using (var sel = new NpgsqlCommand("""
+            SELECT "DefinitionId", "DefinitionVersionId", "Version", "CreatedAt", "UpdatedAt", "Data"
+            FROM "Elsa"."WorkflowInstances"
+            WHERE "Id" = @id;
+            """, conn))
+        {
+            sel.Parameters.AddWithValue("id", templateInstanceId);
+            await using var r = await sel.ExecuteReaderAsync().ConfigureAwait(false);
+            if (!await r.ReadAsync().ConfigureAwait(false))
+                throw new InvalidOperationException($"Template instance '{templateInstanceId}' not found.");
+            defId = r.GetString(0);
+            defVerId = r.GetString(1);
+            version = r.GetInt32(2);
+            createdAt = r.GetFieldValue<DateTimeOffset>(3);
+            updatedAt = r.GetFieldValue<DateTimeOffset>(4);
+            data = r.GetString(5);
+        }
+
+        var baseJson = JsonNode.Parse(data)!.AsObject();
+        var baseProps = baseJson["properties"]!.AsObject();
+        baseProps[ElsaBrainCellBridgeService.PropTenant] = "00000000-0000-0000-0000-00000000f111";
+        baseProps[ElsaBrainCellBridgeService.PropSeat] = "seat-rk-filler";
+
+        await using var tx = await conn.BeginTransactionAsync().ConfigureAwait(false);
+        await using var ins = new NpgsqlCommand("""
+            INSERT INTO "Elsa"."WorkflowInstances"
+                ("Id", "DefinitionId", "DefinitionVersionId", "Version", "Status", "SubStatus",
+                 "CorrelationId", "CreatedAt", "UpdatedAt", "Data", "DataCompressionAlgorithm")
+            VALUES
+                (@id, @defId, @defVerId, @ver, 'Running', 'Suspended',
+                 @corr, @created, @updated, @data, NULL);
+            """, conn, tx);
+        var pId = ins.Parameters.Add("id", NpgsqlTypes.NpgsqlDbType.Text);
+        ins.Parameters.AddWithValue("defId", defId);
+        ins.Parameters.AddWithValue("defVerId", defVerId);
+        ins.Parameters.AddWithValue("ver", version);
+        var pCorr = ins.Parameters.Add("corr", NpgsqlTypes.NpgsqlDbType.Text);
+        ins.Parameters.AddWithValue("created", createdAt);
+        ins.Parameters.AddWithValue("updated", updatedAt);
+        var pData = ins.Parameters.Add("data", NpgsqlTypes.NpgsqlDbType.Text);
+
+        for (var i = 0; i < count; i++)
+        {
+            var fid = $"{idPrefix}{i:D3}";
+            baseJson["id"] = fid;
+            pId.Value = fid;
+            pCorr.Value = $"rk-filler-{i:D3}";
+            pData.Value = baseJson.ToJsonString();
+            await ins.ExecuteNonQueryAsync().ConfigureAwait(false);
+        }
+        await tx.CommitAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Creates a temporary <c>NOBYPASSRLS</c> PostgreSQL login role granted full access on the test
+    /// database's <c>"Elsa"</c> schema so a reader cell can be paused by a test-only RLS policy while
+    /// the superuser writer cell bypasses RLS cleanly.
+    /// </summary>
+    public static async Task<NonBypassRlsRole> CreateReaderRoleAsync(string connStr, string dbName)
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var roleName = $"tamma_rk_rdr_{suffix}";
+        const string password = "tamma_rk_reader_pw";
+        await using (var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connStr) { Pooling = false }.ConnectionString))
+        {
+            await conn.OpenAsync().ConfigureAwait(false);
+            await ExecAsync(conn, $"""
+                CREATE ROLE "{roleName}" LOGIN PASSWORD '{password}' NOBYPASSRLS;
+                ALTER ROLE "{roleName}" SET enable_seqscan = off;
+                GRANT CONNECT ON DATABASE "{dbName}" TO "{roleName}";
+                GRANT USAGE, CREATE ON SCHEMA "Elsa" TO "{roleName}";
+                GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "Elsa" TO "{roleName}";
+                GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "Elsa" TO "{roleName}";
+                """).ConfigureAwait(false);
+        }
+        var roleConnStr = new NpgsqlConnectionStringBuilder(connStr)
+        {
+            Username = roleName,
+            Password = password,
+        }.ConnectionString;
+        return new NonBypassRlsRole(connStr, dbName, roleName, roleConnStr);
+    }
+
+    /// <summary>
+    /// Installs a test-only <c>RESTRICTIVE</c> RLS <c>SELECT</c> policy on <c>"Elsa"."WorkflowInstances"</c>
+    /// for <paramref name="readerRoleName"/> that pauses on a PostgreSQL advisory lock when a
+    /// <c>READ ONLY</c> snapshot transaction reaches <paramref name="barrierInstanceId"/> (e.g. in batch 2).
+    /// </summary>
+    public static Task<TriggerTrap> InstallReadOnlySnapshotRowBarrierAsync(
+        string connStr, string readerRoleName, string barrierInstanceId)
+    {
+        var objId = Interlocked.Increment(ref s_nextTrapObjId);
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var fn = $"tamma_rk_rls_{suffix}";
+        var allowPol = $"pol_rk_allow_{suffix}";
+        var barrierPol = $"pol_rk_bar_{suffix}";
+        var escapedId = EscapeLiteral(barrierInstanceId);
+        var createSql = $"""
+            CREATE FUNCTION "Elsa"."{fn}"(_id text) RETURNS boolean AS $$
+            BEGIN
+                IF _id = '{escapedId}' AND current_setting('transaction_read_only') = 'on' THEN
+                    PERFORM pg_advisory_xact_lock({TriggerAdvisoryClassId}, {objId});
+                END IF;
+                RETURN TRUE;
+            END;
+            $$ LANGUAGE plpgsql VOLATILE COST 1000;
+            ALTER TABLE "Elsa"."WorkflowInstances" ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY "{allowPol}" ON "Elsa"."WorkflowInstances"
+                FOR ALL TO "{readerRoleName}" USING (TRUE) WITH CHECK (TRUE);
+            CREATE POLICY "{barrierPol}" ON "Elsa"."WorkflowInstances"
+                AS RESTRICTIVE FOR SELECT TO "{readerRoleName}"
+                USING ("Elsa"."{fn}"("Id"));
+            """;
+        var dropSql = $"""
+            DROP POLICY IF EXISTS "{barrierPol}" ON "Elsa"."WorkflowInstances";
+            DROP POLICY IF EXISTS "{allowPol}" ON "Elsa"."WorkflowInstances";
+            ALTER TABLE "Elsa"."WorkflowInstances" DISABLE ROW LEVEL SECURITY;
+            DROP FUNCTION IF EXISTS "Elsa"."{fn}"(text);
+            """;
+        return TriggerTrap.InstallAsync(connStr, TriggerAdvisoryClassId, objId, createSql, dropSql);
+    }
+
+    /// <summary>
     /// Prepares an unclaimed-recovery fixture: adds an orphan bookmark row and removes the live
     /// bookmark and claim rows.
     /// </summary>
@@ -1331,6 +1543,34 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         if (_disposed) return;
         _disposed = true;
         await DropDatabaseQuietlyAsync(_adminConnStr, _templateDbName).ConfigureAwait(false);
+    }
+}
+
+internal sealed class NonBypassRlsRole(
+    string adminConnStr, string dbName, string roleName, string connectionString) : IAsyncDisposable
+{
+    public string RoleName { get; } = roleName;
+    public string ConnectionString { get; } = connectionString;
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            NpgsqlConnection.ClearAllPools();
+            await using var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(adminConnStr) { Pooling = false }.ConnectionString);
+            await conn.OpenAsync().ConfigureAwait(false);
+            await PostgresKillHarness.ExecAsync(conn, $"""
+                REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA "Elsa" FROM "{RoleName}";
+                REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA "Elsa" FROM "{RoleName}";
+                REVOKE ALL PRIVILEGES ON SCHEMA "Elsa" FROM "{RoleName}";
+                REVOKE ALL PRIVILEGES ON DATABASE "{dbName}" FROM "{RoleName}";
+                DROP ROLE IF EXISTS "{RoleName}";
+                """).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best-effort cleanup of test role.
+        }
     }
 }
 

@@ -893,6 +893,48 @@ public class DesktopCodingDisputeBridgeTests
         (coding.ElsaInstanceId, coding.StageId, coding.WaitingFor).Should().Be((r.ElsaInstanceId, P.Green, "step"));
     }
 
+    [Test]
+    public async Task A_request_to_the_flow_without_the_capability_respects_pending_cancel_and_never_advances_parent_claim()
+    {
+        await SeedFlowsAsync(Tool(), Question());
+        var start = Start(P.WorkflowId, WithFlows);
+        var r = await ToolMissingAsync(await GreenAsync(start));
+        var flow = At(Spawned(r));
+
+        // Store a pending claim on the coding parent AND mark the coding parent for cancellation.
+        var parentState = await StoredAsync(r.ElsaInstanceId);
+        var parentBm = DesktopStepMailbox.Read(parentState.Properties[DesktopStepMailbox.DirectiveProperty])!.BookmarkId!;
+        var acq = await _fence.AcquireAsync(r.ElsaInstanceId, createIfMissing: true, default);
+        await _fence.TryClaimBookmarkAsync(
+            r.ElsaInstanceId, acq!.Generation, parentBm,
+            JsonSerializer.Serialize(new Dictionary<string, string>
+            {
+                [DesktopStepMailbox.InputChildren] = "[]",
+                [DesktopStepMailbox.InputSpawnedChildIds] = "[]",
+            }),
+            allowUnclaimedRecovery: true, deleteBookmarkFallback: null, default);
+
+        using (var scope = _provider.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var inst = (await store.FindAsync(new WorkflowInstanceFilter { Id = r.ElsaInstanceId }))!;
+            inst.WorkflowState.Properties[ElsaBrainCellBridgeService.PropCancelRequested] = "cancelled";
+            await store.SaveAsync(inst);
+        }
+
+        // Calling the child flow without refusal_flows enters EndRefusalFlowAboveAsync:
+        // it must NOT execute the parent's stored claim; it finishes cancellation through the marked parent.
+        var res = await SendAsync(flow, "look", Look("available"), Older);
+        (res.StatusCode, res.Error).Should().Be((409, "instance_finished"));
+
+        var parentAfter = await StoredAsync(r.ElsaInstanceId);
+        var flowAfter = await StoredAsync(flow.ElsaInstanceId);
+        parentAfter.SubStatus.Should().Be(WorkflowSubStatus.Cancelled);
+        flowAfter.SubStatus.Should().Be(WorkflowSubStatus.Cancelled);
+        DesktopEventLedger.ReadEvents(flowAfter)
+            .Should().ContainSingle(e => e.Kind == DesktopRunEventKinds.Cancelled && e.ReasonCode == "parent_cancelled");
+    }
+
     /// <summary>The request dies after the support was taken off and before the flow was cancelled.</summary>
     [TestCase("available", true)]
     [TestCase("not_available", true)]
