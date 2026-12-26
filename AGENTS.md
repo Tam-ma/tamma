@@ -86,6 +86,11 @@ command, the installed copy is too old: `uv tool install --force git+https://git
 
 <!-- agent-trail:end -->
 
+## Flows
+
+Before you design, build, change or document a flow, read [`docs/guides/flows.md`](docs/guides/flows.md): one thing per step,
+one level per map, and the page shows what runs.
+
 ## Benchmark rules
 
 Before any benchmark work (running, judging, adding tasks, reporting results), read
