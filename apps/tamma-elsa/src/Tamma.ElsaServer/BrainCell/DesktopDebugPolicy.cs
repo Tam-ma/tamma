@@ -89,6 +89,14 @@ public sealed record DesktopDebugState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SameResultAutoAnswered { get; init; }
 
+    /// <summary>The client declared <see cref="BrainCellCapabilities.SettleChoices"/> at start.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SettleChoices { get; init; }
+
+    /// <summary>The client declared <see cref="BrainCellCapabilities.MarkedAnswers"/> at start.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MarkedAnswers { get; init; }
+
     /// <summary>What Tamma chose where nobody stated a preference. Never the person's answers.</summary>
     public IReadOnlyList<Assumption>? Assumptions { get; init; }
 
@@ -334,6 +342,17 @@ public static partial class DesktopDebugPolicy
             [Verify] = (DebugChecklist.VerifyReport.ToArray(), DebugChecklist.VerifyMustRun.ToArray()),
         };
 
+    /// <summary>
+    /// Must-run checks that a stage also accepts as <see cref="CheckNotApplicable"/> when at least
+    /// one command ran to check whether it applies. The engine sees only codes and counts, so the
+    /// fix review judges the written evidence.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> MustRunAllowingNotApplicable =
+        new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal)
+        {
+            [Fix] = new HashSet<string>(DebugChecklist.FixAllowNotApplicableWithCommands, StringComparer.Ordinal),
+        };
+
     /// <summary>What a passing receipt of <paramref name="stage"/> carries (<see cref="StageOutputs"/>); null for an unknown stage.</summary>
     public static IReadOnlyList<StageOutput>? OutputsOf(string stage)
     {
@@ -460,7 +479,9 @@ public static partial class DesktopDebugPolicy
         int retryLimit = MaxRetries,
         IReadOnlyList<Assumption>? assumptions = null, string? originalRequest = null, string? measuredFailureJson = null,
         bool approvalChanges = false,
-        bool keepCountsOnAutoRetry = true)
+        bool keepCountsOnAutoRetry = true,
+        bool settleChoices = false,
+        bool markedAnswers = false)
         => new()
         {
             ApprovalChanges = approvalChanges && BrainCellProtocolVersion.IsAtLeastV2(BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2)),
@@ -471,6 +492,8 @@ public static partial class DesktopDebugPolicy
             IntakeRoundLimit = Math.Clamp(intakeRoundLimit, 0, 10),
             RetryLimit = Math.Clamp(retryLimit, 0, 10),
             KeepCountsOnAutoRetry = keepCountsOnAutoRetry,
+            SettleChoices = settleChoices,
+            MarkedAnswers = markedAnswers,
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
@@ -625,6 +648,7 @@ public static partial class DesktopDebugPolicy
 
         if (RequiredChecks.TryGetValue(s.Stage, out var required))
         {
+            MustRunAllowingNotApplicable.TryGetValue(s.Stage, out var allowNotApplicable);
             var reported = (d?.Checks ?? new()).GroupBy(c => c.Check, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
             foreach (var code in required.Report)
@@ -632,8 +656,9 @@ public static partial class DesktopDebugPolicy
                 var mustRun = required.MustRun.Contains(code) && !(code == "repro" && s.NoRepro);
                 if (!reported.TryGetValue(code, out var c)) { missing.Add("check:" + code); continue; }
                 var ran = c.Status is CheckDone or CheckFailed;
-                if (mustRun && !ran) missing.Add("check:" + code);
-                else if (ran && c.Commands < 1) missing.Add("commands:" + code);
+                var allowedNotApplicable = c.Status == CheckNotApplicable && allowNotApplicable?.Contains(code) == true;
+                if (mustRun && !ran && !allowedNotApplicable) missing.Add("check:" + code);
+                else if ((ran || allowedNotApplicable) && c.Commands < 1) missing.Add("commands:" + code);
                 // The fix's own checks must pass; verify reports failures on purpose (they send the fix back).
                 if (s.Stage == Fix && c.Status == CheckFailed) missing.Add("failed:" + code);
             }
@@ -788,7 +813,7 @@ public static partial class DesktopDebugPolicy
                 {
                     s.NoRepro ? "a regression test covers the root cause" : "the reproduction passes in the target runtime",
                     "the failure at the root cause is loud and handled, not swallowed",
-                    "the logging that would have made this bug obvious is added",
+                    "logging is reported as done with the log statement and run output in the evidence document, or as not_applicable with the reason in the evidence document and at least one inspection command",
                     "the failure path has tests",
                     "the full test suite passes",
                     "no test was skipped, deleted or weakened",
@@ -818,10 +843,24 @@ public static partial class DesktopDebugPolicy
                     new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }),
                     new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, run),
                 }),
+            // The engine sees only codes and counts, so the reviewer reads the evidence document
+            // of the latest fix try and judges the logging report against the diff and code.
             Review => (BrainRole.Reviewer, ModelTier.Frontier,
-                "Review the fix against the root-cause document and the regression test. Approve it, or list the changes it needs. "
+                "Review the fix against the root-cause document and the regression test. "
+                + "Check the `logging` report in the evidence document of the latest fix try. "
+                + "For `not_applicable`, judge whether the written reason holds (no log statement is expected). "
+                + "For `done`, find the named log statement in the diff or code and check that the run output contains it. "
+                + "For `done`, if the log statement or its run output is missing, report it as a finding with a stable id. "
+                + "For `not_applicable`, if the reason is wrong, report that as a finding with a stable id. "
+                + "Approve it, or list the changes it needs. "
                 + FixReviewRules + RecheckOnly(s) + DesktopAssumptions.CheckRule + DesktopAssumptions.RequestOnComputer,
-                new List<string> { "the fix removes the documented cause", "review_approved reported", "every finding in review_issues with a stable id" },
+                new List<string>
+                {
+                    "the fix removes the documented cause",
+                    "the logging report in the latest fix try's evidence document is checked (for done: log statement and run output; for not_applicable: written reason)",
+                    "review_approved reported",
+                    "every finding in review_issues with a stable id",
+                },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read) }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
@@ -879,8 +918,13 @@ public static partial class DesktopDebugPolicy
             ? "There is no reproduction: add a regression test for the root cause. "
             : "The regression test from the reproduce stage must now pass in the target runtime. ");
         sb.Append("Run the full test suite too. Do not catch-all, disable the feature, or skip or weaken a test. ");
+        // The engine sees only check codes and command counts, so the fix step records the full
+        // evidence in its evidence document for the reviewer to judge.
         sb.Append("Report each of these in debug.checks: `error_handling` (at the root cause the failure is loud and handled, not swallowed), ");
-        sb.Append("`logging` (add the logging that would have made this bug obvious, with the project's own logger and no user data or secret), ");
+        sb.Append("`logging` (where the changed path can fail and a logger is called for, add the logging that would have made this bug obvious, with the project's own logger and no user data or secret. ");
+        sb.Append("Report `done` only for logging that is really there: name the log statement (file and line) in the evidence document and show output of a run that contains it. A test command alone is not evidence of logging. ");
+        sb.Append("Report `not_applicable` when nothing in the changed path can fail or there is no logger and none is called for: write the reason in the evidence document and run at least one inspection command to look (counted in `commands`). ");
+        sb.Append("Put the log statement and run output (for `done`), or the reason (for `not_applicable`), in the evidence document, not only in the reply's notes), ");
         sb.Append("`tracing` (add a trace or metric if the path needed one; not_applicable otherwise), `regression_test` and `failure_path_tests` ");
         sb.Append("(tests for the failure path). ");
         if (s.Rework is not null)
@@ -889,7 +933,8 @@ public static partial class DesktopDebugPolicy
             sb.Append(ApprovalChanges.CommitApprovedNote).Append(' ');
         if (s.InstrumentationAdded)
             sb.Append("The hunt added temporary instrumentation: remove it, or keep it as permanent observability, and report debug.instrumentation = removed | kept with the reason in the evidence document. ");
-        sb.Append("Report debug.repro_passed, tests_passed, the patch as one document, and the commands with their summarized output as one evidence document.");
+        sb.Append("Report debug.repro_passed, tests_passed, the patch as one document, and the commands with their summarized output as one evidence document. ");
+        sb.Append("Include the evidence for all checks in this step's evidence document on every try, also when nothing changed, because the fix review reads only the evidence document of the latest fix try.");
         if (s.Rejection.Count > 0)
             sb.Append("\n\nThe last fix was sent back: ").Append(string.Join(", ", s.Rejection)).Append('.');
         if (s.Rejection.Contains(ReviewChanges))
@@ -1212,11 +1257,15 @@ public static partial class DesktopDebugPolicy
             ? $" Tried: {l.Rounds.ToString(CultureInfo.InvariantCulture)} fix review round(s), then a different approach; last result: {DesktopReviewProgress.Explain(l)}."
             : null;
         var seq = s.WaitSeq + 1;
+        var wait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, settle.Trigger!), tried, prefix);
+        // The wait after a settle without an answer is the person's when settle_choices is declared without marked_answers.
+        if (s.SettleChoices && !s.MarkedAnswers && settle.Decision == DesktopReviewSettle.Person)
+            wait = AsPersonOnlyWait(wait);
         return s with
         {
             Settle = settle,
             WaitSeq = seq,
-            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, settle.Trigger!), tried, prefix),
+            PendingWait = wait,
         };
     }
 
@@ -1326,6 +1375,9 @@ public static partial class DesktopDebugPolicy
         DesktopDebugState s, bool timedOut, string? choice, string? answer = null, string by = DesktopLoopSettle.ByPerson, bool keepCounters = false)
     {
         if (s.IsTerminal) return s;
+        // The wait after a settle without an answer is the person's.
+        if (!timedOut && by != DesktopLoopSettle.ByPerson && IsPersonOnlySettleWait(s, s.PendingWait))
+            return s with { PendingWait = AsPersonOnlyWait(s.PendingWait!, handedOver: true) };
         if (AutomaticAnswers.HandOver(s.PendingWait, timedOut, choice, by) is { } handed) return s with { PendingWait = handed };
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
         {
@@ -1492,6 +1544,8 @@ public static partial class DesktopDebugPolicy
     private static DesktopDebugState Retry(DesktopDebugState s, IReadOnlyList<string>? missing = null)
     {
         var used = (s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0) + 1;
+        if (s.SettleChoices && DesktopReviewSettle.ExhaustedWithoutAnswer(s.Stage, s.Settle, used, s.RetryLimit + 1, s.AnsweredResultCode))
+            return SettleWithoutAnAnswer(s, s.Settle!);
         var result = ResultOf(s.Stage, missing);
         var next = s with
         {
@@ -1666,15 +1720,45 @@ public static partial class DesktopDebugPolicy
         return Go(s with { Settle = settle }, DesktopReviewSettle.NextStage(settle));
     }
 
+    private static DesktopDebugState SettleWithoutAnAnswer(DesktopDebugState s, ReviewSettle settle)
+        => AfterTally(ClearAnswered(s) with
+        {
+            Attempts = s.Attempts.Where(a => a.Key != s.Stage).ToDictionary(a => a.Key, a => a.Value, StringComparer.Ordinal),
+            IsRevision = false,
+            Missing = Array.Empty<string>(),
+        }, DesktopReviewSettle.DecideWithoutAnswer(s.Stage, settle));
+
+    private static bool IsPersonOnlySettleWait(DesktopDebugState s, PendingHumanWait? wait)
+        => s.SettleChoices && !s.MarkedAnswers && wait is not null
+           && DesktopReviewSettle.IsSettleStage(s.Stage)
+           && wait.ReasonCode is DesktopReviewSettle.ReasonPerson
+               or DesktopReviewProgress.StuckReason
+               or DesktopReviewProgress.RoundCapReason;
+
+    private static PendingHumanWait AsPersonOnlyWait(PendingHumanWait wait, bool handedOver = false)
+        => wait with
+        {
+            ActionKey = null,
+            AutomaticRound = false,
+            PersonOnly = true,
+            HandedOver = handedOver || wait.HandedOver,
+            Options = wait.Options.Select(o => o.ActionKey is null ? o : o with { ActionKey = null }).ToList(),
+        };
+
     private static DesktopDebugState AfterTally(DesktopDebugState s, ReviewSettle settle)
     {
         var next = s with { Settle = settle };
         if (!settle.IsDecided) return Go(next, SettleOrchestrator);
+        if (settle.Trigger is not null) return LoopSettleWait(next, settle, string.Empty);
         var seq = s.WaitSeq + 1;
+        var wait = DesktopReviewSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, ReviewLabel(settle.ReviewStage));
+        // The wait after a settle without an answer is the person's when settle_choices is declared without marked_answers.
+        if (s.SettleChoices && !s.MarkedAnswers && settle.Decision == DesktopReviewSettle.Person)
+            wait = AsPersonOnlyWait(wait);
         return next with
         {
             WaitSeq = seq,
-            PendingWait = DesktopReviewSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, ReviewLabel(settle.ReviewStage)),
+            PendingWait = wait,
         };
     }
 
