@@ -35,6 +35,10 @@ public sealed record DesktopCodingState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool CommitApproved { get; init; }
 
+    /// <summary>One-receipt note from a commit decision (denied commit approved/retried, or rework requested); cleared on every receipt.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CommitNote { get; init; }
+
     /// <summary>The task is a bug: green uses <c>developer/implement-fix</c>.</summary>
     public bool IsBug { get; init; }
 
@@ -912,7 +916,7 @@ public static partial class DesktopCodingPolicy
     public static DesktopCodingState Advance(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null)
     {
         if (s.IsTerminal) return s;
-        s = s with { CommitApproved = false };
+        s = s with { CommitApproved = false, CommitNote = null };
         if (s.Rework is not { } rework) return AdvanceWithDisputes(s, outcome, receiptJson, childResultsJson);
         var next = AdvanceWithDisputes(s with { Rework = rework with { Answered = true } }, outcome, receiptJson, childResultsJson);
         if (!rework.Answered && !next.IsTerminal && ApprovalChanges.IsUnchanged(receiptJson)
@@ -1158,14 +1162,18 @@ public static partial class DesktopCodingPolicy
         if (commitDenied && s.IsChild && c is not ("approve" or "retry"))
             return Terminal(cleared, Halt, "cancelled", $"The person stopped this part at its {s.Stage} stage.");
         if (commitDenied && c == "approve")
-            return cleared with { IsRevision = true, LastNotes = DesktopCyclePolicy.CommitAfterAll(answer), LastNotesBy = null };
+            return cleared with { IsRevision = false, CommitNote = DesktopCyclePolicy.CommitAfterAll(answer), LastNotes = null, LastNotesBy = null };
         // What the next brief says when the person said nothing.
-        var (oldNotes, oldNotesBy) = commitDenied ? (DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal, null) : (s.LastNotes, s.LastNotesBy);
+        var commitDeniedNote = commitDenied && string.IsNullOrWhiteSpace(answer)
+            ? DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal
+            : null;
+        var (oldNotes, oldNotesBy) = commitDenied ? (null, null) : (s.LastNotes, s.LastNotesBy);
         if (keepCounters && c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             return cleared with
             {
                 IsRevision = true,
                 AutoRetriedStages = s.AutoRetriedStages.Append(s.Stage).Distinct(StringComparer.Ordinal).ToList(),
+                CommitNote = commitDeniedNote,
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
             };
@@ -1180,6 +1188,7 @@ public static partial class DesktopCodingPolicy
                 // The decision about a stuck loop is still to come, and it needs what the loop tried.
                 SelfReviewLoop = DesktopReviewSettle.IsSettleStage(s.Stage) ? s.SelfReviewLoop : null,
                 AlternativeAttempt = false,
+                CommitNote = commitDeniedNote,
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? oldNotes : Truncate(answer.Trim(), 2_000),
                 LastNotesBy = string.IsNullOrWhiteSpace(answer) ? oldNotesBy : by,
                 // The answered result is kept, so the same result straight after it asks again at once.
@@ -2060,6 +2069,8 @@ public static partial class DesktopCodingPolicy
 
         if (s.CommitApproved)
             sb.Append('\n').Append(ApprovalChanges.CommitApprovedNote).Append('\n');
+        if (!string.IsNullOrWhiteSpace(s.CommitNote))
+            sb.Append('\n').Append(s.CommitNote).Append('\n');
         if (s.IsRevision)
         {
             var budget = BudgetKey(s.Stage);

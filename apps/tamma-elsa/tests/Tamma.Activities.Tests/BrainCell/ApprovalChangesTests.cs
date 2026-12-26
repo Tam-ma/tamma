@@ -428,4 +428,95 @@ public class ApprovalChangesTests
         D.ApplyHumanResponse(debugAsked, false, "request_changes", null, Orchestrator).SettleExtraRounds[D.Review].Should().Be(1);
         D.ApplyHumanResponse(debugAsked, false, "request_changes", null, DesktopLoopSettle.ByPerson).SettleExtraRounds.Should().BeEmpty();
     }
+
+    // ── review 2 fixes (points 2 & 5) ───────────────────────────────────
+
+    [Test]
+    public void Denied_commit_and_rework_notes_do_not_leak_across_coding_debug_cycle_and_subtask()
+    {
+        var redSha = new string('a', 64);
+        var redReceipt = C.ReceiptJsonFor(C.Red, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, TestsPassed = false,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = new string('d', 64), ByteLen = 10 } },
+            Coding = new CodingReceipt
+            {
+                Checks = C.RequiredChecks(C.Red).Select(id => new CodingCheck { Id = id, Status = C.StatusDone, Evidence = "ran tests: ok" }).ToList(),
+                TestsWritten = 3, TestsFailed = 3, FailReason = C.FailAssertion, RedTestsSha256 = redSha,
+            },
+        })!;
+
+        // 1. Coding: denied commit -> approve ("The person let the commit go in after all").
+        var codingDenied = C.Advance(Coding(C.Red), W.OutcomeDenied, null);
+        var codingAfterAll = C.ApplyHumanResponse(codingDenied, false, "approve", null);
+        C.StepFor(codingAfterAll).Brief.Should().Contain("The person let the commit go in after all");
+        var codingGreen = C.Advance(codingAfterAll, W.OutcomeSucceeded, redReceipt);
+        codingGreen.Stage.Should().Be(C.Green);
+        var codingGreenFailed = C.Advance(codingGreen, W.OutcomeFailed, """{"status":"failed"}""");
+        codingGreenFailed.Stage.Should().Be(C.Green);
+        C.StepFor(codingGreenFailed).Brief.Should().NotContain("The person let the commit go in after all");
+        var codingRedFailed = C.Advance(codingAfterAll, W.OutcomeFailed, """{"status":"failed"}""");
+        C.StepFor(codingRedFailed).Brief.Should().NotContain("The person let the commit go in after all");
+
+        // 2. Coding: denied commit -> retry without answer ("The commit was denied").
+        var codingDeniedOld = C.Advance(Coding(C.Red, on: false), W.OutcomeDenied, null);
+        var codingRetry = C.ApplyHumanResponse(codingDeniedOld, false, "retry", null);
+        C.StepFor(codingRetry).Brief.Should().Contain(P.CommitDeniedNote.Trim());
+        var codingRetryGreen = C.Advance(codingRetry, W.OutcomeSucceeded, redReceipt);
+        var codingRetryGreenFailed = C.Advance(codingRetryGreen, W.OutcomeFailed, """{"status":"failed"}""");
+        C.StepFor(codingRetryGreenFailed).Brief.Should().NotContain(P.CommitDeniedNote.Trim());
+
+        // 3. Coding: approval -> request_changes ("The person wants a change before the commit").
+        var codingAsked = C.Advance(Coding(C.Red), W.OutcomeNeedsApproval, Asks(P.Implement));
+        var codingRework = C.ApplyHumanResponse(codingAsked, false, "request_changes", null);
+        C.StepFor(codingRework).Brief.Should().Contain("The person wants a change before the commit");
+        var codingReworkGreen = C.Advance(codingRework, W.OutcomeSucceeded, redReceipt);
+        var codingReworkGreenFailed = C.Advance(codingReworkGreen, W.OutcomeFailed, """{"status":"failed"}""");
+        C.StepFor(codingReworkGreenFailed).Brief.Should().NotContain("The person wants a change before the commit");
+
+        // 4. Debug: denied commit -> approve and normal approval -> approve.
+        var debugDenied = D.Advance(D.Initial(approvalChanges: true) with { Stage = D.Fix }, W.OutcomeDenied, null);
+        var debugApproved = D.ApplyHumanResponse(debugDenied, false, "approve", null);
+        D.StepFor(debugApproved).Brief.Should().Contain(ApprovalChanges.CommitApprovedNote);
+        var debugFailed = D.Advance(debugApproved, W.OutcomeFailed, null);
+        D.StepFor(debugFailed).Brief.Should().NotContain(ApprovalChanges.CommitApprovedNote);
+
+        // 5. Cycle root: denied commit -> approve, denied commit -> retry, and push -> request_changes.
+        var cycleDenied = P.Advance(At(P.Implement), W.OutcomeDenied, null);
+        var cycleAfterAll = Say(cycleDenied, "approve");
+        P.StepFor(cycleAfterAll).Brief.Should().Contain("The person let the commit go in after all");
+        var cycleImplFailed = P.Advance(cycleAfterAll, W.OutcomeFailed, null);
+        P.StepFor(cycleImplFailed).Brief.Should().NotContain("The person let the commit go in after all");
+        var cycleVerifyFailed = P.Advance(Done(cycleAfterAll), W.OutcomeFailed, null);
+        cycleVerifyFailed.Stage.Should().Be(P.Repair);
+        P.StepFor(cycleVerifyFailed).Brief.Should().NotContain("The person let the commit go in after all");
+
+        var cycleDeniedOld = P.Advance(At(P.Implement, on: false), W.OutcomeDenied, null);
+        var cycleRetry = Say(cycleDeniedOld, "retry");
+        P.StepFor(cycleRetry).Brief.Should().Contain(P.CommitDeniedNote.Trim());
+        var cycleRetryRepair = P.Advance(Done(cycleRetry), W.OutcomeFailed, null);
+        P.StepFor(cycleRetryRepair).Brief.Should().NotContain(P.CommitDeniedNote.Trim());
+
+        var cycleRework = Say(Ask(At(P.Push)), "request_changes");
+        P.StepFor(cycleRework).Brief.Should().Contain("The person wants a change before the push");
+        var cycleReworkRepair = P.Advance(Done(cycleRework), W.OutcomeFailed, null);
+        cycleReworkRepair.Stage.Should().Be(P.Repair);
+        P.StepFor(cycleReworkRepair).Brief.Should().NotContain("The person wants a change before the push");
+
+        // 6. Cycle subtask: denied commit -> approve and approval -> request_changes.
+        var subDenied = P.Advance(At(P.Implement, child: true), W.OutcomeDenied, null);
+        var subAfterAll = Say(subDenied, "approve");
+        P.StepFor(subAfterAll).Brief.Should().Contain("The person let the commit go in after all");
+        var subFailed = P.Advance(subAfterAll, W.OutcomeFailed, null);
+        P.StepFor(subFailed).Brief.Should().NotContain("The person let the commit go in after all");
+        var subVerifyFailed = P.Advance(Done(subAfterAll), W.OutcomeFailed, null);
+        subVerifyFailed.Stage.Should().Be(P.Repair);
+        P.StepFor(subVerifyFailed).Brief.Should().NotContain("The person let the commit go in after all");
+
+        var subRework = Say(Ask(At(P.Implement, child: true)), "request_changes");
+        P.StepFor(subRework).Brief.Should().Contain("The person wants a change before the commit");
+        var subReworkFailed = P.Advance(subRework, W.OutcomeFailed, null);
+        P.StepFor(subReworkFailed).Brief.Should().NotContain("The person wants a change before the commit");
+    }
+
 }
