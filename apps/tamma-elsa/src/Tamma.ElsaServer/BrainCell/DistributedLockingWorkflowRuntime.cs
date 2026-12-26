@@ -70,8 +70,8 @@ public static class WorkflowInstanceLock
         => RunAsync(distributedLocks, localLocks, lockKey, timeout, ct, _ => action(), claimFence, createClaimIfMissing);
 
     /// <summary>
-    /// True when <paramref name="provider"/> provides real locking. Elsa's default DI registration
-    /// (<see cref="NoopDistributedSynchronizationProvider"/>) acquires a no-op handle, so treating
+    /// True when <paramref name="provider"/> provides real locking. Elsa's
+    /// <see cref="NoopDistributedSynchronizationProvider"/> hands out handles that lock nothing, so treating
     /// it as present would silently bypass <see cref="BrainCellInstanceLocks"/>.
     /// </summary>
     public static bool IsEffectiveDistributedLock(IDistributedLockProvider? provider)
