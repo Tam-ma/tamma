@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using NUnit.Framework;
 using Tamma.ElsaServer.BrainCell;
@@ -644,15 +646,17 @@ public class ApprovalChangesTests
             },
         })!;
 
-        // 1. Saved engine-25 state holding generated CommitAfterAll(null) in LastNotes (LastNotesBy == null).
+        // 1. Saved engine-25 state (no stateVersion) holding generated CommitAfterAll(null) in LastNotes (LastNotesBy == null).
         var savedNoText = C.Serialize(Coding(C.Red, on: false) with
         {
+            StateVersion = 0,
             IsRevision = true,
             LastNotes = P.CommitAfterAll(null),
             LastNotesBy = null,
             CommitNote = null,
         });
         var loadedNoText = C.Deserialize(savedNoText);
+        loadedNoText.StateVersion.Should().Be(C.CurrentStateVersion);
         loadedNoText.CommitNote.Should().Be(P.CommitAfterAll(null));
         loadedNoText.LastNotes.Should().BeNull();
         C.StepFor(loadedNoText).Brief.Should().Contain("The person let the commit go in after all");
@@ -664,6 +668,7 @@ public class ApprovalChangesTests
         // 2. Saved engine-25 state holding CommitAfterAll(personText): only the engine-generated sentence moves to CommitNote; the person's note stays in LastNotes.
         var savedWithText = C.Serialize(Coding(C.Red, on: false) with
         {
+            StateVersion = 0,
             IsRevision = true,
             LastNotes = P.CommitAfterAll("keep the helper small"),
             LastNotesBy = null,
@@ -683,6 +688,7 @@ public class ApprovalChangesTests
         {
             var savedPerson = C.Serialize(Coding(C.Red, on: false) with
             {
+                StateVersion = 0,
                 IsRevision = true,
                 LastNotes = note,
                 LastNotesBy = DesktopLoopSettle.ByPerson,
@@ -698,6 +704,7 @@ public class ApprovalChangesTests
         var deniedGenerated = P.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal;
         var savedDenied = C.Serialize(Coding(C.Red, on: false) with
         {
+            StateVersion = 0,
             IsRevision = true,
             LastNotes = deniedGenerated,
             LastNotesBy = null,
@@ -709,5 +716,123 @@ public class ApprovalChangesTests
         var greenDenied = C.Advance(loadedDenied, W.OutcomeSucceeded, redReceipt);
         var greenDeniedFailed = C.Advance(greenDenied, W.OutcomeFailed, """{"status":"failed"}""");
         C.StepFor(greenDeniedFailed).Brief.Should().NotContain(P.CommitDeniedNote.Trim());
+    }
+
+    private sealed record LegacyCodingStateWithoutVersion
+    {
+        public required string Stage { get; init; }
+        public required bool IsChild { get; init; }
+        public required string IssueJson { get; init; }
+        public bool ApprovalChanges { get; init; }
+        public bool CommitApproved { get; init; }
+        public string? LastNotes { get; init; }
+    }
+
+    [Test]
+    public void Versioned_coding_state_blocks_receipt_spoofing_migrates_once_clears_approval_on_rework_and_rolls_back()
+    {
+        // 1. New state whose denied-commit receipt notes repeat CommitApprovedNote or CommitAfterAll stays unchanged on loading.
+        foreach (var spoofedNote in new[] { ApprovalChanges.CommitApprovedNote, P.CommitAfterAll(null) })
+        {
+            var deniedReceipt = BrainCellWire.Serialize(new StepReceipt
+            {
+                Status = ReceiptStatus.Failed,
+                ActionOutcome = ActionOutcome.Denied,
+                Notes = spoofedNote,
+            });
+            var denied = C.Advance(Coding(C.Red), W.OutcomeDenied, deniedReceipt);
+            denied.PendingWait.Should().NotBeNull();
+            denied.CommitApproved.Should().BeFalse();
+
+            var json = C.Serialize(denied);
+            JsonNode.Parse(json)!["stateVersion"].Should().NotBeNull("new state must carry a state version");
+            JsonNode.Parse(json)!["stateVersion"]!.GetValue<int>().Should().Be(C.CurrentStateVersion);
+            var reloaded = C.Deserialize(json);
+            reloaded.CommitApproved.Should().BeFalse("receipt notes must never set CommitApproved on load");
+            reloaded.CommitNote.Should().BeNull("new versioned state must not be migrated");
+            reloaded.LastNotes.Should().Be(spoofedNote);
+
+            // And asking for changes at that denied commit produces a brief with only the rework instruction.
+            var rework = C.ApplyHumanResponse(reloaded, false, "request_changes", null);
+            rework.CommitApproved.Should().BeFalse();
+            C.StepFor(rework).Brief.Should().Contain("The person wants a change before the commit")
+                .And.NotContain(ApprovalChanges.CommitApprovedNote);
+        }
+
+        // 2. Old engine-25 state (no stateVersion) is migrated once and never again on subsequent loads,
+        //    and never derives CommitApproved = true from LastNotes.
+        var oldObj = JsonNode.Parse(C.Serialize(Coding(C.Red, on: false) with
+        {
+            IsRevision = true,
+            LastNotes = P.CommitAfterAll(null),
+            LastNotesBy = null,
+            CommitNote = null,
+            CommitApproved = false,
+        }))!.AsObject();
+        oldObj.Remove("stateVersion");
+        var migratedOnce = C.Deserialize(oldObj.ToJsonString());
+        migratedOnce.CommitNote.Should().Be(P.CommitAfterAll(null));
+        migratedOnce.LastNotes.Should().BeNull();
+        migratedOnce.CommitApproved.Should().BeFalse();
+        JsonNode.Parse(C.Serialize(migratedOnce))!["stateVersion"]!.GetValue<int>().Should().Be(C.CurrentStateVersion);
+
+        // After migration, a subsequent receipt whose notes repeat the sentence is NOT migrated on the next load.
+        var afterReceipt = migratedOnce with { CommitNote = null, LastNotes = P.CommitAfterAll(null), LastNotesBy = null };
+        var loadedAgain = C.Deserialize(C.Serialize(afterReceipt));
+        loadedAgain.CommitNote.Should().BeNull("already-versioned state must not be migrated again");
+        loadedAgain.LastNotes.Should().Be(P.CommitAfterAll(null));
+        loadedAgain.CommitApproved.Should().BeFalse();
+
+        // Even an unversioned record whose LastNotes equals CommitApprovedNote must never set CommitApproved = true.
+        var oldSpoof = JsonNode.Parse(C.Serialize(Coding(C.Red, on: false) with
+        {
+            IsRevision = true,
+            LastNotes = ApprovalChanges.CommitApprovedNote,
+            LastNotesBy = null,
+            CommitNote = null,
+            CommitApproved = false,
+        }))!.AsObject();
+        oldSpoof.Remove("stateVersion");
+        var loadedOldSpoof = C.Deserialize(oldSpoof.ToJsonString());
+        loadedOldSpoof.CommitApproved.Should().BeFalse("migration must never derive CommitApproved from text");
+
+        // An unversioned engine-25 record that already moved to green (!IsRevision) with stale CommitAfterAll drops it cleanly.
+        var oldAdvanced = JsonNode.Parse(C.Serialize(Coding(C.Green, on: false) with
+        {
+            IsRevision = false,
+            LastNotes = P.CommitAfterAll(null),
+            LastNotesBy = null,
+            CommitNote = null,
+        }))!.AsObject();
+        oldAdvanced.Remove("stateVersion");
+        var loadedOldAdvanced = C.Deserialize(oldAdvanced.ToJsonString());
+        loadedOldAdvanced.StateVersion.Should().Be(C.CurrentStateVersion);
+        loadedOldAdvanced.CommitNote.Should().BeNull();
+        loadedOldAdvanced.LastNotes.Should().BeNull();
+        var oldAdvancedFailed = C.Advance(loadedOldAdvanced, W.OutcomeFailed, """{"status":"failed"}""");
+        C.StepFor(oldAdvancedFailed).Brief.Should().NotContain("The person let the commit go in after all");
+
+        // 3. ChangeFirst clears an existing CommitApproved flag in both coding and debug so the brief has only changes.
+        var codingWithApproval = C.Advance(Coding(C.Red), W.OutcomeNeedsApproval, Asks(P.Implement)) with { CommitApproved = true };
+        var codingRework = C.ApplyHumanResponse(codingWithApproval, false, "request_changes", null);
+        codingRework.CommitApproved.Should().BeFalse();
+        C.StepFor(codingRework).Brief.Should().Contain("The person wants a change before the commit")
+            .And.NotContain(ApprovalChanges.CommitApprovedNote);
+
+        var debugWithApproval = D.Advance(D.Initial(approvalChanges: true) with { Stage = D.Fix }, W.OutcomeNeedsApproval,
+            """{"status":"succeeded","action_outcome":"needs_approval"}""") with { CommitApproved = true };
+        var debugRework = D.ApplyHumanResponse(debugWithApproval, false, "request_changes", null);
+        debugRework.CommitApproved.Should().BeFalse();
+        D.StepFor(debugRework).Brief.Should().Contain("The person wants a change before the commit")
+            .And.NotContain(ApprovalChanges.CommitApprovedNote);
+
+        // 4. Rollback: an engine without the StateVersion property can still deserialize the new state cleanly.
+        var fresh = Coding(C.Red) with { LastNotes = "keep me" };
+        var freshJson = C.Serialize(fresh);
+        JsonNode.Parse(freshJson)!["stateVersion"]!.GetValue<int>().Should().Be(C.CurrentStateVersion);
+        var rolledBack = JsonSerializer.Deserialize<LegacyCodingStateWithoutVersion>(freshJson, C.StateJson);
+        rolledBack.Should().NotBeNull();
+        (rolledBack!.Stage, rolledBack.IsChild, rolledBack.ApprovalChanges, rolledBack.LastNotes)
+            .Should().Be((C.Red, false, true, "keep me"));
     }
 }

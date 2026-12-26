@@ -925,6 +925,7 @@ public static partial class DesktopDebugPolicy
         if (ApprovalChanges.IsChoice(choice))
             return cleared with
             {
+                CommitApproved = false,
                 Rework = new ApprovalRework(wait.WaitId, Fix, "commit", denied),
                 Attempts = new Dictionary<string, int>(), FixRounds = 0, Rehypothesized = false, ReviewLoop = null,
                 SettleExtraRounds = new Dictionary<string, int>(),

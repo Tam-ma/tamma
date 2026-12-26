@@ -125,6 +125,7 @@ public static partial class DesktopCodingPolicy
         AlternativeAttempt = false,
         LastResultCode = null,
         AnsweredResultCode = null,
+        CommitApproved = false,
         CommitNote = ApprovalChanges.NoteFor("commit"),
         LastNotes = null,
         LastNotesBy = null,

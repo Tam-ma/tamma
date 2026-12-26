@@ -18,6 +18,10 @@ public sealed record DesktopCodingCheck(string StageId, string Id, string Status
 /// </summary>
 public sealed record DesktopCodingState
 {
+    /// <summary>Schema version of persisted coding state; absent (0) on engine-25 and older records.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int StateVersion { get; init; }
+
     public required string Stage { get; init; }
     public required bool IsChild { get; init; }
     public required string IssueJson { get; init; }
@@ -539,6 +543,7 @@ public static partial class DesktopCodingPolicy
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
         {
+            StateVersion = CurrentStateVersion,
             Stage = Design,
             IsChild = isChild,
             IssueJson = BrainCellWire.Serialize(issue),
@@ -1290,44 +1295,52 @@ public static partial class DesktopCodingPolicy
 
     // ── Helpers ─────────────────────────────────────────────────────────
 
+    /// <summary>Current persisted schema version for <see cref="DesktopCodingState"/>.</summary>
+    public const int CurrentStateVersion = 1;
+
     public static string Serialize(DesktopCodingState s) => JsonSerializer.Serialize(s, StateJson);
 
     private static readonly string CommitAfterAllBase = DesktopCyclePolicy.CommitAfterAll(null);
     private static readonly string CommitAfterAllWithSaid = CommitAfterAllBase + " They said: ";
     private static readonly string CommitDeniedGeneratedNote = DesktopCyclePolicy.CommitDeniedNote + DesktopLoopSettle.PersonsWordsAreLocal;
-    private static readonly string CommitReworkGeneratedNote = ApprovalChanges.NoteFor("commit");
 
     public static DesktopCodingState Deserialize(string json)
         => MigrateSavedState(JsonSerializer.Deserialize<DesktopCodingState>(json, StateJson)
                              ?? throw new InvalidOperationException("Empty desktop coding state."));
 
     /// <summary>
-    /// Engine-25 runs stored engine-generated commit-decision instructions in <c>LastNotes</c>
-    /// (with <c>LastNotesBy == null</c>). Move only the engine-generated sentence into the
-    /// one-receipt field on load so it cannot leak into later stage briefs, while leaving any
-    /// person-authored note in <c>LastNotes</c>.
+    /// Engine-25 and older runs have no <c>StateVersion</c> (0) and stored engine-generated
+    /// commit-decision instructions in <c>LastNotes</c> (with <c>LastNotesBy == null</c>).
+    /// Migrate unversioned records once on load into <c>CommitNote</c> without ever deriving
+    /// <c>CommitApproved</c> from text, while leaving versioned records and person-authored notes untouched.
     /// </summary>
     private static DesktopCodingState MigrateSavedState(DesktopCodingState s)
     {
-        if (s.CommitNote is not null || s.LastNotesBy is not null || string.IsNullOrWhiteSpace(s.LastNotes))
+        if (s.StateVersion >= CurrentStateVersion)
             return s;
-        if (s.LastNotes == CommitAfterAllBase
-            || s.LastNotes == CommitDeniedGeneratedNote
-            || s.LastNotes == CommitReworkGeneratedNote)
-            return s with { CommitNote = s.LastNotes, LastNotes = null };
-        if (s.LastNotes == ApprovalChanges.CommitApprovedNote)
-            return s with { CommitApproved = true, LastNotes = null };
-        if (s.LastNotes.StartsWith(CommitAfterAllWithSaid, StringComparison.Ordinal))
+        var versioned = s with { StateVersion = CurrentStateVersion };
+        if (versioned.CommitNote is not null
+            || versioned.LastNotesBy is not null
+            || string.IsNullOrWhiteSpace(versioned.LastNotes))
+            return versioned;
+        // Only an active revision with no open wait still needs the one-shot commit instruction;
+        // a run that already advanced (!IsRevision) or paused on another wait (PendingWait != null)
+        // simply drops the stale generated sentence so it cannot leak into later briefs.
+        var needsOneShot = versioned.IsRevision && versioned.PendingWait is null;
+        if (versioned.LastNotes == CommitAfterAllBase
+            || versioned.LastNotes == CommitDeniedGeneratedNote)
+            return versioned with { CommitNote = needsOneShot ? versioned.LastNotes : null, LastNotes = null };
+        if (versioned.LastNotes.StartsWith(CommitAfterAllWithSaid, StringComparison.Ordinal))
         {
-            var personNote = s.LastNotes[CommitAfterAllWithSaid.Length..];
-            return s with
+            var personNote = versioned.LastNotes[CommitAfterAllWithSaid.Length..];
+            return versioned with
             {
-                CommitNote = CommitAfterAllBase,
+                CommitNote = needsOneShot ? CommitAfterAllBase : null,
                 LastNotes = string.IsNullOrWhiteSpace(personNote) ? null : personNote,
                 LastNotesBy = string.IsNullOrWhiteSpace(personNote) ? null : DesktopLoopSettle.ByPerson,
             };
         }
-        return s;
+        return versioned;
     }
 
     public const string DebugNote =
