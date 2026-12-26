@@ -12,8 +12,7 @@ import {
   convertElsaWorkflow,
   matchesSemVerRange,
 } from './elsaConverter';
-import { buildGraph } from './layout';
-import { buildMapLayout } from './mapLayout';
+import { prepareLayout } from './routedLayout';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = resolve(__dirname, '..', 'scripts', 'convert-elsa.js');
@@ -420,8 +419,7 @@ describe('Fix 1: Sub-flow navigation resolves exact, ^, and ~ ranges to highest 
     expect(nodeOf('call-missing-id').subWorkflowTargetId).toBeUndefined();
 
     for (const wf of ds1.workflows) {
-      expect(buildGraph(wf).nodes).toHaveLength(wf.nodes.length);
-      expect(buildMapLayout(wf).stations).toHaveLength(wf.nodes.length);
+      expect(prepareLayout(wf).nodes).toHaveLength(wf.nodes.length);
     }
   });
 });
