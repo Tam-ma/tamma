@@ -240,6 +240,60 @@ public class RealKillFlowValidationTests
         checkActive.Should().Throw<AssertionException>("a leaked executable grandchild in /active must fail");
         tracker.Count(PostgresKillHarness.SampleTurnFlowId, "work").Should().Be(1);
 
+        var activeWithDuplicateChildId = new ActiveRunDto
+        {
+            RunId = "r-1",
+            ElsaInstanceId = "main-1",
+            WorkflowId = PostgresKillHarness.SampleMainFlowId,
+            WorkflowVersion = "sample-main@1.0.0",
+            StageId = "ask_part",
+            StageLabel = "Ask",
+            WaitingFor = "children",
+            BookmarkToken = "bm-main",
+            Children = new()
+            {
+                new ActiveRunDto
+                {
+                    RunId = "r-1",
+                    ElsaInstanceId = "part-1",
+                    WorkflowId = PostgresKillHarness.SamplePartFlowId,
+                    WorkflowVersion = "sample-part@1.0.0",
+                    StageId = "draft_turn",
+                    StageLabel = "Draft",
+                    WaitingFor = "children",
+                    BookmarkToken = "bm-part",
+                    Children = new()
+                    {
+                        new ActiveRunDto
+                        {
+                            RunId = "r-1",
+                            ElsaInstanceId = "turn-1",
+                            WorkflowId = PostgresKillHarness.SampleTurnFlowId,
+                            WorkflowVersion = "sample-turn@1.0.0",
+                            StageId = "ask_user",
+                            StageLabel = "Ask",
+                            WaitingFor = "human",
+                            BookmarkToken = "bm-turn",
+                        },
+                        new ActiveRunDto
+                        {
+                            RunId = "r-1",
+                            ElsaInstanceId = "turn-1",
+                            WorkflowId = PostgresKillHarness.SampleTurnFlowId,
+                            WorkflowVersion = "sample-turn@1.0.0",
+                            StageId = "work",
+                            StageLabel = "Work",
+                            WaitingFor = "step",
+                            BookmarkToken = "bm-turn-dup",
+                            Decision = new InternalCellDecision.Execute(leakedStep),
+                        },
+                    },
+                },
+            },
+        };
+        Action checkDuplicate = () => CatalogScriptRealKillTests.AssertActiveTreeHasNoExecutableSteps(activeWithDuplicateChildId, tracker);
+        checkDuplicate.Should().Throw<AssertionException>("duplicate instance ids in /active must fail instead of skipping the second node");
+
         var parentWithFinishedChildStillExecutable = new InternalCellDirectiveResponse
         {
             ElsaInstanceId = "part-1",
@@ -330,13 +384,25 @@ public class RealKillFlowValidationTests
                 .Select(n => n!.AsObject())
                 .Single(c => !c.TryGetPropertyValue("parentContextId", out var p) || p is null);
 
-        // 2. Decoys outside the root context's Variables["state"] entry (in root properties, in a child context,
-        // and under another variable key) must all be ignored.
+        // 2. When the literal "state" key is missing, a suffix key like "other-scope:state" must NOT be accepted.
+        var missingLiteralNode = System.Text.Json.Nodes.JsonNode.Parse(stateJson)!.AsObject();
+        var missingLiteralVars = FindRootCtx(missingLiteralNode)["properties"]!.AsObject()[varsKey]!.AsObject();
+        missingLiteralVars.Remove("state");
+        missingLiteralVars["other-scope:state"] = decoyJson;
+        using (var missingLiteralDoc = System.Text.Json.JsonDocument.Parse(missingLiteralNode.ToJsonString()))
+        {
+            Action readMissingLiteral = () => PostgresKillHarness.ExtractCatalogFlowState(missingLiteralDoc.RootElement);
+            readMissingLiteral.Should().Throw<InvalidOperationException>().WithMessage("*not found*");
+        }
+
+        // 3. Decoys outside the root context's literal Variables["state"] entry (in root properties, in a child context,
+        // under another variable key, or under a scoped suffix key) must all be ignored.
         var node = System.Text.Json.Nodes.JsonNode.Parse(stateJson)!.AsObject();
         node["properties"]!.AsObject()["decoy_state_copy"] = decoyJson;
         var childCtx = GetAecsArray(node).Select(n => n!.AsObject()).First(c => c["parentContextId"] is not null);
         childCtx["properties"]!.AsObject()[varsKey] = new System.Text.Json.Nodes.JsonObject { ["state"] = decoyJson };
         FindRootCtx(node)["properties"]!.AsObject()[varsKey]!.AsObject()["decoy_state"] = decoyJson;
+        FindRootCtx(node)["properties"]!.AsObject()[varsKey]!.AsObject()["other-scope:state"] = decoyJson;
         using (var decoyDoc = System.Text.Json.JsonDocument.Parse(node.ToJsonString()))
         {
             var extracted = PostgresKillHarness.ExtractCatalogFlowState(decoyDoc.RootElement);
@@ -344,22 +410,58 @@ public class RealKillFlowValidationTests
             extracted.Results.Should().BeNull();
         }
 
-        // 3. Adding a second matching state variable in root Variables must throw as ambiguous.
-        var ambiguousNode = System.Text.Json.Nodes.JsonNode.Parse(stateJson)!.AsObject();
-        FindRootCtx(ambiguousNode)["properties"]!.AsObject()[varsKey]!.AsObject()["other-scope:state"] = decoyJson;
-        using (var ambiguousDoc = System.Text.Json.JsonDocument.Parse(ambiguousNode.ToJsonString()))
+        // 4. Duplicate literal "state" entries in root Variables must throw as ambiguous.
+        var duplicateLiteralJson = $$"""
+            {
+              "activityExecutionContexts": [
+                {
+                  "id": "root-ctx",
+                  "parentContextId": null,
+                  "properties": {
+                    "{{varsKey}}": {
+                      "state": {{System.Text.Json.JsonSerializer.Serialize(CatalogFlowPolicy.Serialize(realExtracted))}},
+                      "state": {{System.Text.Json.JsonSerializer.Serialize(decoyJson)}}
+                    }
+                  }
+                }
+              ]
+            }
+            """;
+        using (var dupDoc = System.Text.Json.JsonDocument.Parse(duplicateLiteralJson))
         {
-            Action readAmbiguous = () => PostgresKillHarness.ExtractCatalogFlowState(ambiguousDoc.RootElement);
-            readAmbiguous.Should().Throw<InvalidOperationException>().WithMessage("*ambiguous*");
+            Action readDup = () => PostgresKillHarness.ExtractCatalogFlowState(dupDoc.RootElement);
+            readDup.Should().Throw<InvalidOperationException>().WithMessage("*ambiguous*");
         }
 
-        // 4. Removing Variables from the root context must throw a clear failure rather than falling back to any decoy.
+        // 5. Removing Variables from the root context must throw a clear failure rather than falling back to any decoy.
         FindRootCtx(node)["properties"]!.AsObject().Remove(varsKey);
         using (var missingDoc = System.Text.Json.JsonDocument.Parse(node.ToJsonString()))
         {
             Action readMissing = () => PostgresKillHarness.ExtractCatalogFlowState(missingDoc.RootElement);
             readMissing.Should().Throw<InvalidOperationException>().WithMessage($"*{varsKey}*");
         }
+    }
+
+    [Test]
+    public void ValidateRequiredSchemaColumns_accepts_expected_types_and_rejects_wrong_type_or_missing_column()
+    {
+        var valid = PostgresKillHarness.RequiredSchemaColumns
+            .ToDictionary(c => (c.Table, c.Column), c => c.AllowedDataTypes[0]);
+        PostgresKillHarness.ValidateRequiredSchemaColumns(valid);
+
+        var wrongBookmarkType = new Dictionary<(string Table, string Column), string>(valid)
+        {
+            [("tamma_brain_run_claims", "claimed_bookmark_id")] = "integer",
+        };
+        Action checkWrongType = () => PostgresKillHarness.ValidateRequiredSchemaColumns(wrongBookmarkType);
+        checkWrongType.Should().Throw<InvalidOperationException>()
+            .WithMessage("Harness compatibility check failed — harness does not fit this engine version:*claimed_bookmark_id*");
+
+        var missingColumn = new Dictionary<(string Table, string Column), string>(valid);
+        missingColumn.Remove(("tamma_brain_run_claims", "claimed_bookmark_id"));
+        Action checkMissing = () => PostgresKillHarness.ValidateRequiredSchemaColumns(missingColumn);
+        checkMissing.Should().Throw<InvalidOperationException>()
+            .WithMessage("Harness compatibility check failed — harness does not fit this engine version:*claimed_bookmark_id*");
     }
 
     [Test]

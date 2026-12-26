@@ -226,8 +226,8 @@ public class CatalogScriptRealKillTests
 
         void Walk(ActiveRunDto node)
         {
-            if (!visited.Add(node.ElsaInstanceId))
-                return;
+            visited.Add(node.ElsaInstanceId).Should().BeTrue(
+                $"active tree must not contain duplicate instance id '{node.ElsaInstanceId}'");
             if (node.Decision is InternalCellDecision.Execute exec)
             {
                 tracker.RecordStep(
@@ -2006,6 +2006,13 @@ public class CatalogScriptRealKillTests
         allBeforeSweeps.Count.Should().BeLessThan(BrainCellParkedRunService.DefaultPageSize);
         allBeforeSweeps.Count.Should().BeLessThan(BrainCellParkedRunService.DefaultMaxCandidatesPerSweep);
 
+        var (genBeforeA, _, _) = await PostgresKillHarness.GetClaimRowAsync(
+            db.ConnectionString, handlesA.MainWaitingPart.ElsaInstanceId);
+        var (genBeforeB, _, _) = await PostgresKillHarness.GetClaimRowAsync(
+            db.ConnectionString, handlesB.MainWaitingPart.ElsaInstanceId);
+        genBeforeA.Should().NotBeNull("target root A must have a claim row after advancing past prepare");
+        genBeforeB.Should().NotBeNull("target root B must have a claim row after advancing past prepare");
+
         await PostgresKillHarness.BackdateInstanceTimestampsAsync(db.ConnectionString, runAIds, TimeSpan.FromDays(30));
         await PostgresKillHarness.BackdateInstanceTimestampsAsync(db.ConnectionString, runBIds, TimeSpan.FromDays(30));
         await PostgresKillHarness.BackdateInstanceTimestampsAsync(db.ConnectionString, canaryRetentionIds, TimeSpan.FromDays(30));
@@ -2028,6 +2035,16 @@ public class CatalogScriptRealKillTests
             "Finished",
             "Cancelled",
             expectedDirectiveReasonCode: "run_expired");
+
+        // Confirm both target roots were actually checked by the startup sweep before any client call.
+        var (genAfterA, _, _) = await PostgresKillHarness.GetClaimRowAsync(
+            db.ConnectionString, handlesA.MainWaitingPart.ElsaInstanceId);
+        var (genAfterB, _, _) = await PostgresKillHarness.GetClaimRowAsync(
+            db.ConnectionString, handlesB.MainWaitingPart.ElsaInstanceId);
+        genAfterA.Should().NotBeNull();
+        genAfterA!.Value.Should().BeGreaterThan(genBeforeA!.Value, "startup sweep must have checked target root A");
+        genAfterB.Should().NotBeNull();
+        genAfterB!.Value.Should().BeGreaterThan(genBeforeB!.Value, "startup sweep must have checked target root B");
 
         using var client2 = new SignedBridgeHttpClient(server2);
 

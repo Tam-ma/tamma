@@ -1402,11 +1402,9 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             throw new InvalidOperationException($"Root activity execution context properties['{varsKey}'] must be an object, got {varsObj.ValueKind}.");
 
         var matches = new List<(string Key, JsonElement Value)>();
-        var suffix = ":" + variableId;
         foreach (var entry in varsObj.EnumerateObject())
         {
-            if (string.Equals(entry.Name, variableId, StringComparison.Ordinal)
-                || entry.Name.EndsWith(suffix, StringComparison.Ordinal))
+            if (string.Equals(entry.Name, variableId, StringComparison.Ordinal))
                 matches.Add((entry.Name, entry.Value));
         }
 
@@ -1414,7 +1412,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             throw new InvalidOperationException($"Workflow variable '{variableId}' was not found in root activity execution context properties['{varsKey}'].");
         if (matches.Count > 1)
             throw new InvalidOperationException(
-                $"Workflow variable '{variableId}' is ambiguous in root activity execution context properties['{varsKey}'] ({matches.Count} entries: {string.Join(", ", matches.Select(m => m.Key))}).");
+                $"Workflow variable '{variableId}' is ambiguous in root activity execution context properties['{varsKey}'] ({matches.Count} entries).");
 
         var rawVal = UnwrapValueObject(matches[0].Value);
         if (rawVal.ValueKind != JsonValueKind.String)
@@ -1450,6 +1448,50 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         }
     }
 
+    internal static readonly (string Table, string Column, string[] AllowedDataTypes)[] RequiredSchemaColumns =
+    {
+        ("WorkflowInstances", "Id", new[] { "text", "character varying" }),
+        ("WorkflowInstances", "ParentWorkflowInstanceId", new[] { "text", "character varying" }),
+        ("WorkflowInstances", "Status", new[] { "text", "character varying" }),
+        ("WorkflowInstances", "SubStatus", new[] { "text", "character varying" }),
+        ("WorkflowInstances", "CreatedAt", new[] { "timestamp with time zone" }),
+        ("WorkflowInstances", "UpdatedAt", new[] { "timestamp with time zone" }),
+        ("WorkflowInstances", "Data", new[] { "text", "character varying" }),
+        ("WorkflowInstances", "DataCompressionAlgorithm", new[] { "text", "character varying" }),
+        ("Bookmarks", "Id", new[] { "text", "character varying" }),
+        ("Bookmarks", "WorkflowInstanceId", new[] { "text", "character varying" }),
+        ("tamma_brain_run_claims", "instance_id", new[] { "text" }),
+        ("tamma_brain_run_claims", "generation", new[] { "bigint" }),
+        ("tamma_brain_run_claims", "claimed_bookmark_id", new[] { "text" }),
+        ("tamma_brain_run_claims", "claimed_input_json", new[] { "text" }),
+    };
+
+    internal static void ValidateRequiredSchemaColumns(IReadOnlyDictionary<(string Table, string Column), string> existingColumns)
+    {
+        var missing = RequiredSchemaColumns
+            .Where(c => !existingColumns.ContainsKey((c.Table, c.Column)))
+            .ToList();
+        if (missing.Count > 0)
+            throw new InvalidOperationException(
+                "Harness compatibility check failed — harness does not fit this engine version: missing required column(s): "
+                + string.Join(", ", missing.Select(m => $"\"Elsa\".\"{m.Table}\".\"{m.Column}\"")));
+
+        var wrongTypes = new List<string>();
+        foreach (var (table, column, allowedTypes) in RequiredSchemaColumns)
+        {
+            var actualType = existingColumns[(table, column)];
+            if (!allowedTypes.Contains(actualType, StringComparer.OrdinalIgnoreCase))
+            {
+                wrongTypes.Add(
+                    $"\"Elsa\".\"{table}\".\"{column}\" (expected {string.Join(" or ", allowedTypes)}, got '{actualType}')");
+            }
+        }
+        if (wrongTypes.Count > 0)
+            throw new InvalidOperationException(
+                "Harness compatibility check failed — harness does not fit this engine version: incompatible column type(s): "
+                + string.Join(", ", wrongTypes));
+    }
+
     /// <summary>Check the harness against a newly started sample workflow.</summary>
     public static async Task VerifyHarnessCompatibilityAsync(
         string connStr,
@@ -1467,39 +1509,19 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
             await using var conn = new NpgsqlConnection(connStr);
             await conn.OpenAsync().ConfigureAwait(false);
 
-            var requiredColumns = new (string Table, string Column)[]
-            {
-                ("WorkflowInstances", "Id"),
-                ("WorkflowInstances", "ParentWorkflowInstanceId"),
-                ("WorkflowInstances", "Status"),
-                ("WorkflowInstances", "SubStatus"),
-                ("WorkflowInstances", "CreatedAt"),
-                ("WorkflowInstances", "UpdatedAt"),
-                ("WorkflowInstances", "Data"),
-                ("WorkflowInstances", "DataCompressionAlgorithm"),
-                ("Bookmarks", "Id"),
-                ("Bookmarks", "WorkflowInstanceId"),
-                ("tamma_brain_run_claims", "instance_id"),
-                ("tamma_brain_run_claims", "generation"),
-                ("tamma_brain_run_claims", "claimed_bookmark_id"),
-                ("tamma_brain_run_claims", "claimed_input_json"),
-            };
-
-            var existingColumns = new HashSet<(string Table, string Column)>();
+            var existingColumns = new Dictionary<(string Table, string Column), string>();
             await using (var colCmd = new NpgsqlCommand("""
-                SELECT table_name, column_name
+                SELECT table_name, column_name, data_type
                 FROM information_schema.columns
                 WHERE table_schema = 'Elsa';
                 """, conn))
             await using (var r = await colCmd.ExecuteReaderAsync().ConfigureAwait(false))
             {
                 while (await r.ReadAsync().ConfigureAwait(false))
-                    existingColumns.Add((r.GetString(0), r.GetString(1)));
+                    existingColumns[(r.GetString(0), r.GetString(1))] = r.GetString(2);
             }
 
-            var missing = requiredColumns.Where(c => !existingColumns.Contains(c)).ToList();
-            if (missing.Count > 0)
-                throw Mismatch("missing required column(s): " + string.Join(", ", missing.Select(m => $"\"Elsa\".\"{m.Table}\".\"{m.Column}\"")));
+            ValidateRequiredSchemaColumns(existingColumns);
 
             // Exercise every harness reader on the newly started probe run.
             var snapshot = await GetInstanceSnapshotAsync(connStr, startedInstanceId).ConfigureAwait(false);
