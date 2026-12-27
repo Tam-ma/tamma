@@ -56,32 +56,8 @@ public sealed class BrainCellParkedRunService(
     /// <summary>Most idle instances read per sweep, eligible or not.</summary>
     public int MaxScannedPerSweep { get; init; } = DefaultMaxScannedPerSweep;
 
-    /// <summary>Offset picker for the initial randomized start after a restart (defaults to <see cref="Random.Shared"/>).</summary>
-    internal Func<int, int>? InitialOffsetPicker { get; init; }
-
-    private readonly record struct KeysetCursor(DateTimeOffset UpdatedAt, string Id);
-
-    private sealed class SweepCursorState
-    {
-        public bool Initialized;
-        public KeysetCursor? Cursor;
-        public KeysetCursor? UpperBound;
-        public KeysetCursor? WrapStopAt;
-        public bool Wrapped;
-
-        public void ResetRound()
-        {
-            Cursor = null;
-            UpperBound = null;
-            WrapStopAt = null;
-            Wrapped = false;
-        }
-    }
-
-    // Keyset (UpdatedAt, Id) cursors for both cancel and idle phases so busy rows never starve later candidates.
-    private readonly SweepCursorState _idleCursor = new();
-    private readonly SweepCursorState _cancelRunningCursor = new();
-    private readonly SweepCursorState _cancelFinishedCursor = new();
+    // Where the next sweep starts reading: runs that wait for a person stay in front for as long as it takes.
+    private int _scanFrom;
     private bool _delayRepairPending = true;
 
     /// <summary>Every enabled cell, whatever its pool.</summary>
@@ -175,345 +151,49 @@ public sealed class BrainCellParkedRunService(
            && ElsaBrainCellBridgeService.IsAtClientStep(DesktopStepMailbox.Read(raw))
            && !ElsaBrainCellBridgeService.IsOpenEndedWait(instance.WorkflowState, idleBefore);
 
-    private async Task<List<WorkflowInstance>> FindPageResilientAsync(
-        IWorkflowInstanceStore store, IReadOnlyList<string> ids, CancellationToken ct)
-    {
-        try
-        {
-            return (await store.FindManyAsync(new WorkflowInstanceFilter { Ids = ids.ToList() }, ct).ConfigureAwait(false)).ToList();
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-        {
-            logger.LogWarning("Brain cell parked-run sweep could not load page of {Count} instance(s) ({ErrorType}); isolating unreadable rows.",
-                ids.Count, ex.GetType().Name);
-            var loaded = new List<WorkflowInstance>(ids.Count);
-            foreach (var id in ids)
-            {
-                try
-                {
-                    var one = await store.FindManyAsync(new WorkflowInstanceFilter { Id = id }, ct).ConfigureAwait(false);
-                    loaded.AddRange(one);
-                }
-                catch (Exception oneEx) when (oneEx is not OperationCanceledException || !ct.IsCancellationRequested)
-                {
-                    logger.LogWarning("Brain cell parked-run sweep skipped an unreadable instance ({ErrorType}).",
-                        oneEx.GetType().Name);
-                }
-            }
-            return loaded;
-        }
-    }
-
-    private static int CompareKeyset(DateTimeOffset updatedAt, string id, KeysetCursor cursor)
-    {
-        var cmp = updatedAt.CompareTo(cursor.UpdatedAt);
-        return cmp != 0 ? cmp : string.CompareOrdinal(id, cursor.Id);
-    }
-
-    private int PickInitialOffset(int count)
-        => count <= 1 ? 0 : (InitialOffsetPicker ?? (n => Random.Shared.Next(n)))(count);
-
-    private async Task<IReadOnlyList<(string Id, DateTimeOffset UpdatedAt)>> ReadOrderedPageAsync(
-        IWorkflowInstanceStore store,
-        IRunClaimFence? fence,
-        WorkflowStatus status,
-        WorkflowSubStatus? subStatus,
-        DateTimeOffset? beforeUpdated,
-        KeysetCursor? after,
-        KeysetCursor? atMost,
-        int take,
-        CancellationToken ct)
-    {
-        if (fence is not null)
-        {
-            var sqlPage = await fence.ReadOrderedSweepPageAsync(
-                status, subStatus, beforeUpdated,
-                after is { } c ? (c.UpdatedAt, c.Id) : null,
-                atMost is { } u ? (u.UpdatedAt, u.Id) : null,
-                take, ct).ConfigureAwait(false);
-            if (sqlPage is not null)
-                return sqlPage;
-        }
-
-        var filter = new WorkflowInstanceFilter
-        {
-            WorkflowStatus = status,
-            WorkflowSubStatus = subStatus,
-            BeforeLastUpdated = beforeUpdated,
-        };
-        var order = new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending);
-        var summaries = await store.SummarizeManyAsync(filter, order, ct).ConfigureAwait(false);
-        return summaries
-            .Select(s => (s.Id, UpdatedAt: s.UpdatedAt ?? s.CreatedAt))
-            .OrderBy(s => s.UpdatedAt)
-            .ThenBy(s => s.Id, StringComparer.Ordinal)
-            .Where(s => (after is not { } c || CompareKeyset(s.UpdatedAt, s.Id, c) > 0)
-                        && (atMost is not { } u || CompareKeyset(s.UpdatedAt, s.Id, u) <= 0))
-            .Take(take)
-            .ToList();
-    }
-
-    private async Task<(KeysetCursor? UpperBound, KeysetCursor? StartAfter)> ReadRoundBoundsAsync(
-        IWorkflowInstanceStore store,
-        IRunClaimFence? fence,
-        WorkflowStatus status,
-        WorkflowSubStatus? subStatus,
-        DateTimeOffset? beforeUpdated,
-        bool pickRandomStart,
-        CancellationToken ct)
-    {
-        Func<int, int>? picker = pickRandomStart ? PickInitialOffset : null;
-        if (fence is not null)
-        {
-            var (supported, sqlUpper, sqlStart) = await fence.ReadSweepRoundBoundsAsync(
-                status, subStatus, beforeUpdated, picker, ct).ConfigureAwait(false);
-            if (supported)
-                return (
-                    sqlUpper is { } u ? new KeysetCursor(u.UpdatedAt, u.Id) : null,
-                    sqlStart is { } s ? new KeysetCursor(s.UpdatedAt, s.Id) : null);
-        }
-
-        var filter = new WorkflowInstanceFilter
-        {
-            WorkflowStatus = status,
-            WorkflowSubStatus = subStatus,
-            BeforeLastUpdated = beforeUpdated,
-        };
-        var order = new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending);
-        var ordered = (await store.SummarizeManyAsync(filter, order, ct).ConfigureAwait(false))
-            .Select(s => (s.Id, UpdatedAt: s.UpdatedAt ?? s.CreatedAt))
-            .OrderBy(s => s.UpdatedAt)
-            .ThenBy(s => s.Id, StringComparer.Ordinal)
-            .ToList();
-        if (ordered.Count == 0) return (null, null);
-
-        var upper = new KeysetCursor(ordered[^1].UpdatedAt, ordered[^1].Id);
-        if (!pickRandomStart || ordered.Count <= 1) return (upper, null);
-
-        var startIndex = PickInitialOffset(ordered.Count);
-        var startAfter = startIndex <= 0
-            ? (KeysetCursor?)null
-            : new KeysetCursor(ordered[startIndex - 1].UpdatedAt, ordered[startIndex - 1].Id);
-        return (upper, startAfter);
-    }
-
-    private async Task<List<string>> ScanOrderedAsync(
-        IWorkflowInstanceStore store,
-        IRunClaimFence? fence,
-        WorkflowStatus status,
-        WorkflowSubStatus? subStatus,
-        DateTimeOffset? beforeUpdated,
-        SweepCursorState state,
-        int quota,
-        string phaseLabel,
-        Func<WorkflowInstance, string?> selectCandidate,
-        HashSet<string> seen,
-        CancellationToken ct)
-    {
-        if (state.UpperBound is null)
-        {
-            var pickRandomStart = !state.Initialized;
-            var (upperBound, startAfter) = await ReadRoundBoundsAsync(
-                store, fence, status, subStatus, beforeUpdated, pickRandomStart, ct).ConfigureAwait(false);
-            if (upperBound is null)
-                return new List<string>();
-
-            state.Initialized = true;
-            state.UpperBound = upperBound;
-            state.Cursor = startAfter;
-            state.WrapStopAt = startAfter;
-            state.Wrapped = false;
-        }
-
-        var selected = new List<string>();
-        var scanned = 0;
-        var lastAdvanced = state.Cursor;
-        var roundComplete = false;
-
-        while (scanned < MaxScannedPerSweep && selected.Count < quota)
-        {
-            var ceiling = state.Wrapped ? state.WrapStopAt : state.UpperBound;
-            var take = Math.Min(PageSize, MaxScannedPerSweep - scanned);
-            var page = await ReadOrderedPageAsync(
-                store, fence, status, subStatus, beforeUpdated, lastAdvanced, ceiling, take, ct).ConfigureAwait(false);
-            if (page.Count == 0)
-            {
-                if (!state.Wrapped && state.WrapStopAt is not null)
-                {
-                    state.Wrapped = true;
-                    lastAdvanced = null;
-                    continue;
-                }
-                roundComplete = true;
-                break;
-            }
-
-            scanned += page.Count;
-            var found = await FindPageResilientAsync(store, page.Select(p => p.Id).ToList(), ct).ConfigureAwait(false);
-            var foundById = new Dictionary<string, WorkflowInstance>(found.Count, StringComparer.Ordinal);
-            foreach (var inst in found)
-                foundById[inst.Id] = inst;
-
-            var reachedEndOfPage = true;
-            for (var idx = 0; idx < page.Count; idx++)
-            {
-                var summary = page[idx];
-                lastAdvanced = new KeysetCursor(summary.UpdatedAt, summary.Id);
-                if (!foundById.TryGetValue(summary.Id, out var instance))
-                    continue;
-
-                try
-                {
-                    if (selectCandidate(instance) is { } candidateId && seen.Add(candidateId))
-                    {
-                        selected.Add(candidateId);
-                        if (selected.Count >= quota)
-                        {
-                            reachedEndOfPage = idx == page.Count - 1;
-                            break;
-                        }
-                    }
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-                {
-                    logger.LogWarning("Brain cell parked-run sweep skipped unparseable {Phase} candidate ({ErrorType}).", phaseLabel, ex.GetType().Name);
-                }
-            }
-
-            // Compare against the round ceiling by exact key equality rather than .NET ordinal ordering
-            // so the comparison stays consistent with PostgreSQL's native collation and index order.
-            var reachedCeiling = reachedEndOfPage
-                && (page.Count < take
-                    || (ceiling is { } ceil && lastAdvanced is { } cur
-                        && cur.UpdatedAt == ceil.UpdatedAt
-                        && string.Equals(cur.Id, ceil.Id, StringComparison.Ordinal)));
-            if (reachedCeiling)
-            {
-                if (!state.Wrapped && state.WrapStopAt is not null)
-                {
-                    state.Wrapped = true;
-                    lastAdvanced = null;
-                    if (scanned < MaxScannedPerSweep && selected.Count < quota)
-                        continue;
-                    break;
-                }
-                roundComplete = true;
-                break;
-            }
-        }
-
-        // Advance past every tried candidate even when the per-sweep quota is used up;
-        // reset the round only once the scan finishes the round's bounded range.
-        if (roundComplete)
-            state.ResetRound();
-        else
-            state.Cursor = lastAdvanced;
-        return selected;
-    }
-
     /// <summary>Runs one bounded sweep and returns how many runs were closed (0 when off).</summary>
     public async Task<int> SweepOnceAsync(CancellationToken ct)
     {
         if (!AppliesTo(options)) return 0;
         var idleBefore = IdleBefore(time.GetUtcNow(), options.ParkedRunHours);
 
-        var cancelSeen = new HashSet<string>(StringComparer.Ordinal);
-        var cancelIds = new List<string>();
-        int closed = 0, failed = 0;
-
-        // 1. Cancel recovery runs independently of idle selection, with separate per-status shares
-        //    and database-ordered (UpdatedAt, Id) keyset cursors.
-        var runningQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep / 2);
-        var finishedQuota = MaxCandidatesPerSweep <= 1 ? 1 : Math.Max(1, MaxCandidatesPerSweep - runningQuota);
-
-        string? SelectCancelCandidate(WorkflowInstance instance)
-            => instance.WorkflowState is not null
-               && ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
-               && ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) <= BrainFlows.BrainEngine.ApiVersion
-               && ElsaBrainCellBridgeService.IsCancelRequested(instance.WorkflowState)
-                ? instance.Id
-                : null;
-
-        try
-        {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-            var fence = scope.ServiceProvider.GetService<IRunClaimFence>();
-            try
-            {
-                cancelIds.AddRange(await ScanOrderedAsync(
-                    store, fence, WorkflowStatus.Running, subStatus: null, beforeUpdated: null,
-                    _cancelRunningCursor, runningQuota, "cancel", SelectCancelCandidate, cancelSeen, ct).ConfigureAwait(false));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                failed++;
-                logger.LogWarning("Brain cell parked-run sweep could not scan running cancels ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-            }
-
-            try
-            {
-                cancelIds.AddRange(await ScanOrderedAsync(
-                    store, fence, WorkflowStatus.Finished, WorkflowSubStatus.Cancelled, beforeUpdated: null,
-                    _cancelFinishedCursor, finishedQuota, "cancel", SelectCancelCandidate, cancelSeen, ct).ConfigureAwait(false));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                failed++;
-                logger.LogWarning("Brain cell parked-run sweep could not scan finished half-cancellations ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-        {
-            failed++;
-            logger.LogWarning("Brain cell parked-run cancel scan failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-        }
-
-        foreach (var instanceId in cancelIds)
-        {
-            try
-            {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                if (scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>() is not ElsaBrainCellBridgeService bridge)
-                    return closed;
-                if (await bridge.FinishInterruptedCancelAsync(instanceId, ct).ConfigureAwait(false))
-                    closed++;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                failed++;
-                logger.LogWarning("Brain cell parked-run sweep could not finish a cancel ({ErrorType}); retrying next sweep.", ex.GetType().Name);
-            }
-        }
-
-        // 2. Idle selection and expiry run independently on their own (UpdatedAt, Id) keyset cursor.
         var roots = new List<string>();
-        try
+        await using (var scope = scopeFactory.CreateAsyncScope())
         {
-            await using var scope = scopeFactory.CreateAsyncScope();
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-            var fence = scope.ServiceProvider.GetService<IRunClaimFence>();
-            var seen = new HashSet<string>(cancelSeen, StringComparer.Ordinal);
-            roots.AddRange(await ScanOrderedAsync(
-                store, fence, WorkflowStatus.Running, subStatus: null, beforeUpdated: idleBefore,
-                _idleCursor, MaxCandidatesPerSweep, "idle",
-                instance =>
+            var filter = new WorkflowInstanceFilter
+            {
+                WorkflowStatus = WorkflowStatus.Running,
+                BeforeLastUpdated = idleBefore,
+            };
+            var order = new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            int offset = _scanFrom, end = _scanFrom + MaxScannedPerSweep;
+            _scanFrom = 0;
+            for (; offset < end && roots.Count < MaxCandidatesPerSweep; offset += PageSize)
+            {
+                var page = (await store.SummarizeManyAsync(filter, PageArgs.FromRange(offset, Math.Min(PageSize, end - offset)), order, ct)
+                    .ConfigureAwait(false)).Items.Select(s => s.Id).ToList();
+                if (page.Count == 0) break;
+
+                // Only an instance parked at a client step can make its run closeable; a child
+                // groups under its root, which decides for the whole run.
+                var found = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = page }, ct).ConfigureAwait(false);
+                foreach (var instance in found.OrderBy(i => i.UpdatedAt))
                 {
-                    if (instance.WorkflowState is null
-                        || !ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool)
-                        || !IsParkedAtClientStep(instance, idleBefore)
-                        || ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion)
-                        return null;
-                    return string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
-                },
-                seen, ct).ConfigureAwait(false));
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-        {
-            failed++;
-            logger.LogWarning("Brain cell parked-run idle selection failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+                    if (!ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool) || !IsParkedAtClientStep(instance, idleBefore)) continue;
+                    // A run pinned to a flow version this cell cannot run waits for a newer cell, untouched.
+                    if (ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion) continue;
+                    var rootId = string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;
+                    if (seen.Add(rootId) && roots.Count < MaxCandidatesPerSweep) roots.Add(rootId);
+                }
+                if (page.Count < PageSize) break;
+            }
+            if (offset >= end && roots.Count < MaxCandidatesPerSweep) _scanFrom = end;
+            if (roots.Count == 0) return 0;
         }
 
+        int closed = 0, failed = 0;
         foreach (var rootId in roots)
         {
             try

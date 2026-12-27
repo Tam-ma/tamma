@@ -1240,7 +1240,7 @@ public class WaitForDesktopStepActivity : Activity
     public static IEnumerable<string> ActionKeysOf(string stepJson)
         => DeclaredActionCallsOf(stepJson).Select(c => c.ActionKey).Distinct(StringComparer.Ordinal).ToList();
 
-    public static bool TakesNothingToDo(string stepJson)
+    private static bool TakesNothingToDo(string stepJson)
     {
         using var doc = JsonDocument.Parse(stepJson);
         return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("accepts_action_outcomes", out var taken)

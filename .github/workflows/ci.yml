@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, feat/wave-a, feat/engine-mvp, feat/deployment]
+    branches: [main, feat/wave-a, feat/engine-mvp, feat/deployment, release/engine-29]
   pull_request:
     branches: [main, feat/wave-a]
 

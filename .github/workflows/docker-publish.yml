@@ -19,7 +19,7 @@ name: Build & Publish Docker Images
 
 on:
   push:
-    branches: [main]
+    branches: [main, release/engine-29]
     tags: ['v*', 'qa-*']
   pull_request:
     branches: [main]

@@ -1277,30 +1277,6 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
     }
 
     /// <summary>
-    /// Writes <see cref="ElsaBrainCellBridgeService.PropCancelRequested"/> directly onto a stored
-    /// workflow instance's JSON properties (used to plant a canary cancel run before booting an observer cell).
-    /// </summary>
-    public static async Task SetCancelRequestedMarkAsync(string connStr, string instanceId, string reason = "cancelled")
-    {
-        await using var conn = new NpgsqlConnection(connStr);
-        await conn.OpenAsync().ConfigureAwait(false);
-        string? data;
-        await using (var sel = new NpgsqlCommand("""SELECT "Data" FROM "Elsa"."WorkflowInstances" WHERE "Id" = @id;""", conn))
-        {
-            sel.Parameters.AddWithValue("id", instanceId);
-            data = (await sel.ExecuteScalarAsync().ConfigureAwait(false)) as string;
-        }
-        var root = JsonNode.Parse(data ?? throw new InvalidOperationException($"Missing Data for {instanceId}"))!.AsObject();
-        var props = root["properties"]?.AsObject() ?? new JsonObject();
-        root["properties"] = props;
-        props[ElsaBrainCellBridgeService.PropCancelRequested] = reason;
-        await using var upd = new NpgsqlCommand("""UPDATE "Elsa"."WorkflowInstances" SET "Data" = @data, "DataCompressionAlgorithm" = NULL WHERE "Id" = @id;""", conn);
-        upd.Parameters.AddWithValue("id", instanceId);
-        upd.Parameters.AddWithValue("data", root.ToJsonString());
-        await upd.ExecuteNonQueryAsync().ConfigureAwait(false);
-    }
-
-    /// <summary>
     /// Waits deterministically until <paramref name="instanceId"/> reaches the expected Status,
     /// optional SubStatus, and optional Directive ReasonCode in the same persisted snapshot.
     /// </summary>
@@ -1925,7 +1901,7 @@ internal sealed class PostgresKillHarness : IAsyncDisposable
         var targetKey = PostgresAdvisoryDistributedLockProvider.ComputeAdvisoryKey(WorkflowInstanceLock.KeyForInstance(targetInstanceId));
         var targetHi = (long)unchecked((uint)(targetKey >> 32));
         var targetLo = (long)unchecked((uint)targetKey);
-        var keyPattern = $"%pg_try_advisory_lock(% /* key:{targetKey.ToString(System.Globalization.CultureInfo.InvariantCulture)} */";
+        const string keyPattern = "%pg_try_advisory_lock(%";
 
         long? parentHi = null;
         long? parentLo = null;

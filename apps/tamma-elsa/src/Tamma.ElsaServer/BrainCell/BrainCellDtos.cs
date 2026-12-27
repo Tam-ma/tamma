@@ -2740,15 +2740,6 @@ public sealed class InternalCellDirectiveResponse
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? DoneActions { get; set; }
 
-    /// <summary>
-    /// On the answer to a cancel by <c>run_id</c> only, and only ever true: at least one instance
-    /// in the run lacked a cumulative done-actions summary and had a truncated or unreadable event
-    /// ledger, so <see cref="DoneActions"/> may be incomplete.
-    /// </summary>
-    [JsonPropertyName("done_actions_incomplete")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public bool? DoneActionsIncomplete { get; set; }
-
     /// <summary>On the answer to a start only: whether this flow or a flow it starts lands code in the repository (<see cref="BrainFlowFacts"/>).</summary>
     [JsonPropertyName("delivers_changes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

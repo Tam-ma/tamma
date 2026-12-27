@@ -318,54 +318,6 @@ public class StepActionOutcomeAttributionTests
     }
 
     [Test]
-    public async Task Sync_cancel_with_pending_claim_records_one_action_outcome_event()
-    {
-        var fence = new InMemoryRunClaimFence();
-        await using var host = await BuildCodedHostAsync(fence);
-        const string runId = "run-sync-cancel-claim";
-        var atSync = await DriveCycleToSyncAsync(host, runId);
-        var receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, Changed = false };
-
-        using (var scope = host.CreateScope())
-        {
-            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
-            bridge.AfterBookmarkClaimForTesting = () => throw new OperationCanceledException("stop after claim");
-            await FluentActions.Awaiting(() => bridge.NextStepAsync(new InternalCellNextStepRequest
-            {
-                RunId = runId,
-                Caller = Caller(),
-                ElsaInstanceId = atSync.ElsaInstanceId,
-                BookmarkToken = atSync.BookmarkToken,
-                StepSeq = 1,
-                StageId = DesktopCyclePolicy.Sync,
-                Receipt = receipt,
-            }, default)).Should().ThrowAsync<OperationCanceledException>();
-        }
-
-        var c1 = await BridgeAsync(host, b => b.CancelAsync(new InternalCellCancelRequest
-        {
-            RunId = runId,
-            Caller = Caller(),
-            ElsaInstanceId = null,
-        }, default));
-        c1.Ok.Should().BeTrue($"{c1.StatusCode} {c1.Error}");
-
-        var c2 = await BridgeAsync(host, b => b.CancelAsync(new InternalCellCancelRequest
-        {
-            RunId = runId,
-            Caller = Caller(),
-            ElsaInstanceId = null,
-        }, default));
-        c2.Ok.Should().BeTrue($"{c2.StatusCode} {c2.Error}");
-
-        var events = await EventsAsync(host, runId, atSync.ElsaInstanceId);
-        var syncOutcomes = events.Where(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.StageId == DesktopCyclePolicy.Sync).ToList();
-        syncOutcomes.Should().ContainSingle();
-        syncOutcomes[0].ActionOutcome.Should().Be("done");
-        syncOutcomes[0].ActionKey.Should().BeNull();
-    }
-
-    [Test]
     public async Task Unasked_action_outcome_on_step_without_declared_call_records_no_event()
     {
         await using var host = await BuildCodedHostAsync();
